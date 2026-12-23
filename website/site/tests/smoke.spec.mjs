@@ -552,6 +552,46 @@ for (const ex of EXERCISES) {
   });
 }
 
+// A press with the keyboard draws the widget again, and the focus stays on the
+// same button.
+async function keepsFocus(button) {
+  await button.focus();
+  await button.press("Enter");
+  await expect(button).toBeFocused();
+}
+
+// The lines of moves that once stopped the module: every exercise of the page
+// stays alive after them.
+test("/paxos/single-decree/: a late Commit does not stop the exercises", async ({ page }) => {
+  const w = watch(page);
+  await page.goto("paxos/single-decree/#lab=duel");
+  const lab = page.locator(".panel", { has: page.locator(".lab-tabs") });
+  const deliverNoCommit = async () => {
+    const next = lab.locator(`.lab-wire .lab-msg:not([data-kind="Commit"])`).first();
+    while (await next.count()) await next.getByRole("button", { name: "Deliver" }).click();
+  };
+  await lab.getByRole("button", { name: "Proposer 5 opens a ballot for alpha" }).click();
+  await deliverNoCommit();
+  await lab.getByRole("button", { name: "Proposer 8 opens a ballot for bravo" }).click();
+  await deliverNoCommit();
+  await lab.getByRole("button", { name: "Deliver all" }).click();
+  await expect(lab.locator(".lab-wire")).toContainText("Nothing is on the wire");
+  await expect(lab.locator(".lab-chosen")).not.toContainText("two values");
+  // "Deliver all" is disabled after its press: the focus goes to no other
+  // button, so a second press changes nothing.
+  await lab.getByRole("button", { name: "Start again" }).click();
+  await lab.getByRole("button", { name: "Proposer 5 opens a ballot for alpha" }).click();
+  await lab.getByRole("button", { name: "Deliver all" }).press("Enter");
+  await expect(lab.getByRole("button", { name: "Deliver all" })).toBeDisabled();
+  await expect(lab).toBeFocused();
+  const drawn = await lab.textContent();
+  await page.keyboard.press("Enter");
+  expect(await lab.textContent()).toBe(drawn);
+  await keepsFocus(lab.locator(".lab-tab").nth(1));
+  await expect(lab.locator(".lab-tab.now")).toHaveCount(1);
+  w.check();
+});
+
 test("/paxos/quorums/: the quorum picker answers from the wasm", async ({ page }) => {
   const w = watch(page);
   await page.goto("paxos/quorums/");
@@ -562,6 +602,14 @@ test("/paxos/quorums/: the quorum picker answers from the wasm", async ({ page }
   await picker.locator(".picker-acceptor").nth(1).click();
   await expect(picker.locator(".picker-acceptor.down")).toHaveCount(2);
   await expect(picker.locator(".picker-result")).not.toHaveText(before);
+  // One acceptor of each column is up and no row is whole: no election.
+  await picker.getByRole("button", { name: "Majority" }).click();
+  await picker.getByRole("button", { name: "Grid" }).click();
+  await picker.locator(".picker-acceptor").nth(0).click();
+  await picker.locator(".picker-acceptor").nth(4).click();
+  await expect(picker.locator(".picker-line").first()).toContainText("no");
+  await expect(picker.locator(".picker-line").first()).toContainText("one full row");
+  await keepsFocus(picker.locator(".picker-acceptor").nth(2));
   w.check();
 });
 
@@ -577,6 +625,8 @@ test("/engineering/grid-quorums/: the quorum widget answers from the wasm", asyn
     await cells.nth(i).click();
   }
   await expect(widget.locator(".strip")).toContainText("BLOCKED");
+  await expect(widget.locator(".eng-verdict")).toContainText("every acceptor of one row");
+  await keepsFocus(cells.last());
   w.check();
 });
 
@@ -592,6 +642,10 @@ test("/consensus/driver/: the Ready widget elects a leader and commits a write",
   await node0.getByRole("button", { name: "write" }).click();
   await widget.getByRole("button", { name: "deliver all" }).click();
   await expect(node0.locator(".lab-state")).toContainText("1 chosen");
+  // The leader that a timeout elected keeps its place on the next ticks.
+  const tick = node0.getByRole("button", { name: "tick" });
+  for (let i = 0; i < 3; i++) await keepsFocus(tick);
+  await expect(node0).toContainText("leader");
   w.check();
 });
 
@@ -687,9 +741,12 @@ test("/paxos/multi-paxos/: Show me how plays by itself with motion, and Skip sto
   await expect(lab.locator(".lab-msg")).toHaveCount(0);
   // Show me how plays by itself, at the fastest speed.
   await lab.locator(".lab-show-btn").click();
-  await lab.locator(".lab-narrator-speed").click();
+  await lab.locator(".lab-narrator-speed").press("Enter");
   await expect(lab.locator(".lab-narrator-play")).toHaveText("Pause");
   await expect(lab.locator(".lab-narrator-at")).toHaveText(/^Step 2\//, { timeout: 20000 });
+  // The pressed button is still there with another text: it keeps the focus
+  // while the messages of the steps are drawn.
+  await expect(lab.locator(".lab-narrator-speed")).toBeFocused();
   // Pause: a step that plays ends, and then nothing moves on.
   await lab.locator(".lab-narrator-play").click();
   await expect(lab.locator(".lab-narrator-play")).toHaveText("Play");

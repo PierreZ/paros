@@ -108,8 +108,8 @@ pub trait System: Send + Sync + 'static {
     }
 
     /// The tasks of the write path that the topology of the seed drew: the
-    /// batchers and the unbatchers, which hold nothing and through which a
-    /// write goes. The judge of the quiet tail asks each of them to run
+    /// batchers, the unbatchers and the proxy leaders, which hold nothing
+    /// and through which a write goes. The judge of the quiet tail asks each of them to run
     /// before it calls the journal settled. A system with no such task
     /// gives none.
     fn write_path(&self, ctx: &SimContext) -> Option<Vec<TaskId>> {
@@ -155,11 +155,20 @@ pub trait System: Send + Sync + 'static {
         true
     }
 
-    /// Does a move onto `nodes` keep a majority of nodes that are not lost?
-    /// The quiet tail asks this. A system that loses no node says yes.
-    fn keeps_majority(&self, ctx: &SimContext, nodes: &[TaskId]) -> bool {
+    /// Does a move onto `nodes` keep what its quorum system needs of nodes
+    /// that are not lost (a majority, or all but the failures that a grid
+    /// tolerates)? The quiet tail asks this. A system that loses no node
+    /// says yes.
+    fn keeps_quorum(&self, ctx: &SimContext, nodes: &[TaskId]) -> bool {
         let _ = (ctx, nodes);
         true
+    }
+
+    /// The sizes of a configuration that a move of the operator names: 3
+    /// or 5 nodes, or the one size of a grid journal (`rows * cols`).
+    fn move_sizes(&self, ctx: &SimContext) -> Vec<usize> {
+        let _ = ctx;
+        vec![3, 5]
     }
 
     /// A connection to the system, for the workload.

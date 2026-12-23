@@ -1,15 +1,20 @@
 //! What a run did, in memory outside the machines, so it survives every
 //! restart.
 //!
-//! Three rules are judged here, at the moment that a machine breaks one:
+//! Five rules are judged here, at the moment that a machine breaks one:
 //!
 //! - **One cell.** The machines that hold a plan hold the same one. Each
 //!   plan has a random cell tenant, and each task names it.
-//! - **A store is formatted once.** A node never finds its store gone, if no
-//!   fault took it. The matchmaker of a store that was written never reads a
-//!   store that is new.
+//! - **Only what is booked.** A machine runs a task of a tenant only when the
+//!   controller booked that task at its address.
+//! - **A store is formatted once.** A node or a matchmaker never finds its
+//!   store gone, if no fault took it. A matchmaker reads the store that the format made, with
+//!   all that it wrote since: the writes that its store answered, with or
+//!   without the ones that a stop cut.
 //! - **A lost task never runs again.** After a machine lost its disk, no
 //!   task of its earlier life runs from a store.
+//! - **One id for one disk.** A machine finds the manifest that it wrote. It
+//!   is a new machine only when a fault took that manifest.
 //!
 //! The events of each journal go to a [`Registry`] of journal-sim, for the
 //! judge of votes and the judge of the quiet tail.
@@ -21,12 +26,16 @@ use journal_sim::event::{Event, JournalRef, Registry};
 use journal_sim::runner::Recorder;
 use journal_sim::topology::TaskId;
 use journal_sim::under_test::{matchmaker_task, node_task};
-use moonpool_sim::{SimContext, TimeProvider};
+use moonpool_sim::{SimContext, SimFaultEvent, SimFaultRecord, TimeProvider};
 use paros_consensus::journal::JournalId;
-use paros_control::cell::{Plan, Task, TenantId};
+use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry};
+use paros_control::cell::{Description, MachineId, Plan, Task, TenantId};
 use paros_journal::config::Role;
+use paros_journal_moonpool::address;
+use parosd::Found;
 
 use crate::ledger::Ledger;
+use crate::socket;
 
 const KEY: &str = "parosd-sim record";
 
@@ -44,15 +53,35 @@ struct Inner {
     lost: BTreeSet<Task>,
     /// The tasks that a machine lost with its whole disk.
     disks: BTreeSet<Task>,
-    /// The matchmakers whose store was written.
-    written: BTreeSet<Task>,
+    /// What the store of each matchmaker holds.
+    matchmakers: BTreeMap<Task, Written>,
     /// The machines that run now.
     up: BTreeSet<String>,
     plan: Option<Plan>,
+    /// Each journal that the controller booked, or is about to.
+    booked: BTreeMap<JournalId, Description>,
     quiet: bool,
     counts: BTreeMap<&'static str, u64>,
     reds: Vec<String>,
     story: Vec<String>,
+}
+
+/// What the store of a matchmaker holds, from the writes of its task.
+struct Written {
+    /// With each write that the store answered.
+    kept: MemRegistry,
+    /// Also with the writes that the store did not answer yet, or that a stop
+    /// or an error cut: they are on the disk, all or none.
+    cut: Option<MemRegistry>,
+}
+
+impl Default for Written {
+    fn default() -> Self {
+        Self {
+            kept: MemRegistry::formatted(),
+            cut: None,
+        }
+    }
 }
 
 /// What a machine did, over all its starts.
@@ -60,6 +89,11 @@ struct Inner {
 struct Machine {
     /// How many times its disk was wiped, at its last start.
     wipes: usize,
+    /// The id that it had at its last start on this disk.
+    id: Option<MachineId>,
+    /// Its manifest is on the disk: a task ran, from a store or for a lost
+    /// node, or a start found it.
+    kept: bool,
     /// The tasks that ran from a store of its disk.
     stores: BTreeSet<Task>,
     /// The cell of the tasks that it runs since its last start.
@@ -72,12 +106,37 @@ fn now_ms(ctx: &SimContext) -> u64 {
     u64::try_from(ctx.time().now().as_millis()).unwrap_or(u64::MAX)
 }
 
+/// Whether a fault damaged a file on the disk of the machine of `ctx`: a bad
+/// read or write, or a power loss that hurt its manifest.
+fn disk_struck(ctx: &SimContext) -> bool {
+    let me = ctx.my_ip();
+    let struck = |fault: &SimFaultRecord| match &fault.event {
+        SimFaultEvent::StorageReadFault { ip, .. }
+        | SimFaultEvent::StorageWriteFault { ip, .. } => ip == me,
+        SimFaultEvent::StorageCrashSectors {
+            ip,
+            path,
+            latent,
+            shorn,
+            lost_synced,
+            ..
+        } => {
+            let hurt = [latent, shorn, lost_synced];
+            ip == me && path.contains("/manifest/") && hurt.iter().any(|hurt| !hurt.is_empty())
+        }
+        _ => false,
+    };
+    ctx.faults().count(struck) > 0
+}
+
 /// The name of `task` in the event stream of its journal.
 fn task_id(task: Task) -> TaskId {
     match task.role {
         Role::Matchmaker(id) => matchmaker_task(id),
         Role::Node(id) | Role::Controller(id) => node_task(id),
-        Role::Batcher(_) | Role::Unbatcher(_) => unreachable!("a cell books no batcher"),
+        Role::Batcher(_) | Role::Unbatcher(_) | Role::ProxyLeader(_) => {
+            unreachable!("a cell books no stateless task")
+        }
     }
 }
 
@@ -120,6 +179,8 @@ impl Record {
         let mut inner = self.lock();
         let machine = inner.machines.entry(ctx.my_ip().to_owned()).or_default();
         machine.planting = entries;
+        // The break gives the machine the id that it wants.
+        (machine.id, machine.kept) = (None, false);
     }
 
     /// The manifest of [`Record::plants`] that is not on the disk yet.
@@ -181,6 +242,23 @@ impl Record {
         self.lock().plan = Some(plan);
     }
 
+    /// The controller is about to book `journal`.
+    pub fn books(&self, journal: Description) {
+        let id = journal.booking().journal;
+        self.lock().booked.insert(id, journal);
+    }
+
+    /// The controller never books `journal`.
+    pub fn unbooks(&self, journal: JournalId) {
+        self.lock().booked.remove(&journal);
+    }
+
+    /// Each journal of [`Record::books`].
+    #[must_use]
+    pub fn booked(&self) -> Vec<JournalId> {
+        self.lock().booked.keys().copied().collect()
+    }
+
     /// The recorder of `task`.
     #[must_use]
     pub fn recorder(&self, task: Task, ctx: &SimContext) -> Recorder {
@@ -209,10 +287,34 @@ impl Record {
         machine.cell = None;
         let disk_gone = wipes > machine.wipes;
         machine.wipes = wipes;
+        if disk_gone {
+            (machine.id, machine.kept) = (None, false);
+        }
         drop(inner);
         self.note(ctx, format_args!("starts, disk wiped: {disk_gone}"));
         if disk_gone {
             self.lose_all(ctx);
+        }
+    }
+
+    /// The machine of `ctx` starts as `id`, from what it `found` on its
+    /// disk.
+    pub fn finds(&self, ctx: &SimContext, id: MachineId, found: Found) {
+        let mut inner = self.lock();
+        let me = ctx.my_ip();
+        let machine = inner.machines.entry(me.to_owned()).or_default();
+        let right = match found {
+            Found::Manifest => machine.id.is_none_or(|last| last == id),
+            Found::New { damaged, .. } => !machine.kept || (damaged && disk_struck(ctx)),
+        };
+        machine.id = Some(id);
+        machine.kept = found == Found::Manifest;
+        if !right {
+            let why = format!("one id: {me} is {:x} now, and it found {found:?}", id.0);
+            inner.reds.push(why);
+        }
+        if matches!(found, Found::New { damaged: true, .. }) {
+            *inner.counts.entry("damaged manifest").or_default() += 1;
         }
     }
 
@@ -261,6 +363,18 @@ impl Record {
         self.note(ctx, format_args!("runs {}", task.name()));
         let mut inner = self.lock();
         let me = ctx.my_ip();
+        inner.machines.entry(me.to_owned()).or_default().kept = true;
+        if let Some(journal) = inner.booked.get(&task.journal) {
+            let here = address(socket(me), &task.name());
+            let booked = journal.config().address(task.role) == Some(&here);
+            if booked && journal.booking().tenant == task.tenant {
+                *inner.counts.entry("task of a created journal").or_default() += 1;
+            } else {
+                let why = format!("booked: {me} runs {}, which is not its task", task.name());
+                inner.reds.push(why);
+            }
+            return;
+        }
         inner.machines.entry(me.to_owned()).or_default().cell = Some(task.tenant);
         let other = inner
             .machines
@@ -310,24 +424,124 @@ impl Record {
     pub fn finds_no_store(&self, task: Task) {
         let mut inner = self.lock();
         if inner.lost.contains(&task) {
-            *inner.counts.entry("lost node found no store").or_default() += 1;
+            let what = match task.role {
+                Role::Node(_) => "lost node found no store",
+                _ => "lost matchmaker found no store",
+            };
+            *inner.counts.entry(what).or_default() += 1;
         } else {
             let why = format!("format: the store of {} is gone", task.name());
             inner.reds.push(why);
         }
     }
 
-    /// The matchmaker `task` wrote to its store.
-    pub fn wrote(&self, task: Task) {
-        self.lock().written.insert(task);
+    /// The matchmaker `task` begins to write `writes` to its store.
+    pub fn writes(&self, task: Task, writes: &[MatchmakerWriteOp]) {
+        let mut inner = self.lock();
+        let store = inner.matchmakers.entry(task).or_default();
+        let mut next = store.kept.clone();
+        for write in writes {
+            next.apply(write);
+        }
+        store.cut = Some(next);
     }
 
-    /// The matchmaker `task` read its store: is it `new`?
-    pub fn read(&self, task: Task, new: bool) {
+    /// The store of the matchmaker `task` answered: the writes are durable.
+    pub fn wrote(&self, task: Task) {
         let mut inner = self.lock();
-        if new && inner.written.contains(&task) {
-            let why = format!("format: the store of {} is new again", task.name());
+        let store = inner.matchmakers.entry(task).or_default();
+        if let Some(next) = store.cut.take() {
+            store.kept = next;
+        }
+    }
+
+    /// The matchmaker `task` read `found` from its store.
+    pub fn read(&self, task: Task, found: MemRegistry) {
+        let mut inner = self.lock();
+        let store = inner.matchmakers.entry(task).or_default();
+        let kept = found == store.kept || store.cut.as_ref() == Some(&found);
+        let new = found == MemRegistry::formatted();
+        *store = Written {
+            kept: found,
+            cut: None,
+        };
+        if !kept {
+            let what = if new { "is new again" } else { "lost a write" };
+            let why = format!("format: the store of {} {what}", task.name());
             inner.reds.push(why);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use paros_consensus::matchmaker::MatchmakerHardState;
+    use paros_consensus::membership::MatchmakerId;
+    use paros_consensus::{Ballot, NodeId};
+
+    use super::*;
+
+    const TASK: Task = Task {
+        tenant: TenantId(1),
+        journal: JournalId(2),
+        role: Role::Matchmaker(MatchmakerId(3)),
+    };
+
+    fn floor(round: u64) -> [MatchmakerWriteOp; 1] {
+        let watermark = Ballot {
+            round,
+            node: NodeId(1),
+            ..Ballot::zero()
+        };
+        [MatchmakerWriteOp::SetGcWatermark { watermark }]
+    }
+
+    /// The store after the writes of `floors`.
+    fn store(floors: &[u64]) -> MemRegistry {
+        let mut store = MemRegistry::formatted();
+        for round in floors {
+            store.apply(&floor(*round)[0]);
+        }
+        store
+    }
+
+    /// The reds of a matchmaker that wrote the floors 1 and 2, got the answer
+    /// of the first write only, and then read each of `reads`.
+    fn reds(reads: &[MemRegistry]) -> usize {
+        let record = Record::default();
+        record.read(TASK, store(&[]));
+        record.writes(TASK, &floor(1));
+        record.wrote(TASK);
+        record.writes(TASK, &floor(2));
+        for found in reads {
+            record.read(TASK, found.clone());
+        }
+        record.lock().reds.len()
+    }
+
+    #[test]
+    fn a_matchmaker_reads_back_what_it_wrote() {
+        // The write that the stop cut is there, or not.
+        assert_eq!(reds(&[store(&[1])]), 0);
+        assert_eq!(reds(&[store(&[1, 2])]), 0);
+        // What one start read, the next one reads too.
+        assert_eq!(reds(&[store(&[1, 2]), store(&[1])]), 1);
+        assert_eq!(reds(&[store(&[1]), store(&[1, 2])]), 1);
+        // A lost write, and a store that is new again.
+        assert_eq!(reds(&[store(&[2])]), 0, "floor 2 covers floor 1");
+        assert_eq!(reds(&[store(&[])]), 1);
+        assert_eq!(reds(&[store(&[1, 3])]), 1);
+    }
+
+    /// A matchmaker that drops the plan of a set that was not chosen has the
+    /// store of the format again. That is what it wrote.
+    #[test]
+    fn a_store_can_be_as_new_by_its_own_writes() {
+        let record = Record::default();
+        let dropped = MatchmakerWriteOp::SetScalars(MatchmakerHardState::formatted());
+        record.writes(TASK, &[dropped]);
+        record.wrote(TASK);
+        record.read(TASK, store(&[]));
+        assert_eq!(record.lock().reds.len(), 0);
     }
 }

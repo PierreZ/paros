@@ -1,8 +1,8 @@
 use paros_consensus::journal::Seq;
 
-use super::{Fold, FoldError, Folded};
+use super::{Fold, FoldError, Folded, OPEN_RUNS};
 use crate::machine::StateMachine;
-use crate::record::{Record, crc32c, run};
+use crate::record::{Record, crc32c, rest, run};
 
 /// A sum of the numbers that the commands add.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -90,7 +90,7 @@ fn a_fold_restored_from_a_checkpoint_equals_the_whole_fold() {
     fold_all(&mut whole, &records);
     assert_eq!(whole.checkpoint(), Some(Seq(2)));
 
-    let mut late = Fold::from_floor(Seq(2));
+    let mut late = Fold::from_floor(Seq(2), Seq(100));
     assert_eq!(late.state(), None);
     fold_all(&mut late, &records[2..]);
     assert_eq!((late.next(), late.state()), (whole.next(), whole.state()));
@@ -98,23 +98,153 @@ fn a_fold_restored_from_a_checkpoint_equals_the_whole_fold() {
 }
 
 #[test]
-fn a_run_behind_other_records_is_not_taken() {
-    let mut fold = Fold::new(Sum::default());
-    let mut records = vec![add(4), add(6)];
-    // The run says it covers below 1, but it lands at 2: position 1 would
-    // be skipped.
+fn a_run_behind_other_records_is_taken_and_skips_none() {
+    // The run covers the command at 0, and it lands at 3: the commands at 1
+    // and 2 stand between.
+    let mut records = vec![add(4), add(6), add(1)];
     records.extend(run_of(1, 4));
-    fold_all(&mut fold, &records);
-    assert_eq!((fold.state(), fold.checkpoint()), (Some(&Sum(10)), None));
+    records.push(add(2));
+    let mut whole = Fold::new(Sum::default());
+    fold_all(&mut whole, &records);
+    // A fold that holds a state applies nothing again.
+    assert_eq!(
+        (whole.state(), whole.checkpoint()),
+        (Some(&Sum(13)), Some(Seq(1)))
+    );
+    // A truncate to 1 keeps the two commands, and a new fold applies them.
+    let mut late = Fold::<Sum>::from_floor(Seq(1), Seq(records.len() as u64));
+    let folded = fold_all(&mut late, &records[1..]);
+    assert!(folded.iter().all(Result::is_ok));
+    assert_eq!(
+        (late.state(), late.checkpoint()),
+        (whole.state(), whole.checkpoint())
+    );
 }
 
 #[test]
-fn a_record_inside_a_run_drops_it() {
+fn a_run_that_names_records_that_did_not_land_is_void() {
+    let mut records = vec![add(4)];
+    records.extend(run_of(3, 9));
     let mut fold = Fold::new(Sum::default());
-    let mut records = run_of(0, 7);
-    records.insert(2, add(1));
+    let folded = fold_all(&mut fold, &records);
+    assert!(folded[1..].iter().all(|f| *f == Ok(Folded::Void)));
+    assert_eq!((fold.state(), fold.checkpoint()), (Some(&Sum(4)), None));
+}
+
+#[test]
+fn a_run_for_an_older_position_never_takes_the_checkpoint_back() {
+    // The run for 1 begins, the run for 2 is whole, and then the one for 1
+    // ends. A whole copy of the run for 1 comes last.
+    let old = run_of(1, 5);
+    let mut records = vec![add(5), add(7), old[0].clone()];
+    records.extend(run_of(2, 12));
+    records.extend(old[1..].iter().cloned());
+    records.extend(old.iter().cloned());
+    let mut whole = Fold::new(Sum::default());
+    fold_all(&mut whole, &records);
+    assert_eq!(
+        (whole.state(), whole.checkpoint()),
+        (Some(&Sum(12)), Some(Seq(2)))
+    );
+    // A fold from the floor at 2 misses the command at 1: the run for 1 is
+    // not for it, before the run for 2 and after it.
+    records.splice(2..2, old.iter().cloned());
+    let mut late = Fold::<Sum>::from_floor(Seq(2), Seq(records.len() as u64));
+    let folded = fold_all(&mut late, &records[2..]);
+    assert!(folded.iter().all(Result::is_ok));
+    assert_eq!(
+        (late.state(), late.checkpoint()),
+        (Some(&Sum(12)), Some(Seq(2)))
+    );
+}
+
+#[test]
+fn the_open_runs_have_a_bound_and_every_fold_drops_the_same_one() {
+    // One run more than the bound begins, each one behind one command more.
+    let first = run_of(1, 1);
+    let mut records = vec![add(1), first[0].clone()];
+    let mut runs = Vec::new();
+    for sum in 2_u8.. {
+        records.push(add(1));
+        let run = run_of(records.len() as u64, u64::from(sum));
+        records.push(run[0].clone());
+        runs.push(run);
+        if runs.len() == OPEN_RUNS {
+            break;
+        }
+    }
+    let mut whole = Fold::new(Sum::default());
+    fold_all(&mut whole, &records);
+    assert_eq!(whole.runs.len(), OPEN_RUNS);
+    // The run for 1 is gone: its end does nothing, in an old fold and in one
+    // from the floor at 1. The next run is still whole.
+    records.extend(first[1..].iter().cloned());
+    let ended = records.len();
+    records.extend(runs[0][1..].iter().cloned());
+    fold_all(&mut whole, &records[ended - first.len() + 1..ended]);
+    assert_eq!(whole.checkpoint(), None);
+    fold_all(&mut whole, &records[ended..]);
+    assert_eq!(whole.checkpoint(), Some(Seq(3)));
+    let mut late = Fold::<Sum>::from_floor(Seq(1), Seq(records.len() as u64));
+    fold_all(&mut late, &records[1..ended]);
+    assert_eq!((late.state(), late.checkpoint()), (None, None));
+    fold_all(&mut late, &records[ended..]);
+    assert_eq!(
+        (late.state(), late.checkpoint()),
+        (whole.state(), whole.checkpoint())
+    );
+}
+
+#[test]
+fn a_new_fold_takes_the_first_whole_run_above_the_floor() {
+    // The run for the floor at 1 never ends, and the one for 3 is whole: its
+    // state holds the command at 2.
+    let mut records = vec![add(5), run_of(1, 5)[0].clone(), add(7)];
+    records.extend(run_of(3, 12));
+    let mut late = Fold::<Sum>::from_floor(Seq(1), Seq(records.len() as u64));
+    fold_all(&mut late, &records[1..]);
+    assert_eq!(
+        (late.state(), late.checkpoint()),
+        (Some(&Sum(12)), Some(Seq(3)))
+    );
+}
+
+#[test]
+fn a_run_that_never_ends_goes_away_with_the_next_one() {
+    let mut records = vec![add(5)];
+    records.extend(run_of(1, 5).into_iter().take(2));
+    records.push(add(7));
+    let covers = records.len() as u64;
+    let mut fold = Fold::new(Sum::default());
     fold_all(&mut fold, &records);
-    assert_eq!((fold.state(), fold.checkpoint()), (Some(&Sum(1)), None));
+    assert_eq!(fold.runs.len(), 1);
+    fold_all(&mut fold, &run_of(covers, 12));
+    assert_eq!((fold.runs.len(), fold.checkpoint()), (0, Some(Seq(covers))));
+}
+
+#[test]
+fn a_command_inside_a_run_applies_and_stays_in_its_state() {
+    // The run at 1 covers the command at 0. A command and a record of no
+    // format land inside it, in a journal with many writers.
+    let mut records = vec![add(7)];
+    records.extend(run_of(1, 7));
+    records.insert(3, add(1));
+    records.insert(4, vec![9]);
+    records.push(add(2));
+    let mut whole = Fold::new(Sum::default());
+    let folded = fold_all(&mut whole, &records);
+    assert_eq!(folded[3], Ok(Folded::Applied(8)));
+    assert_eq!(whole.state(), Some(&Sum(10)));
+    assert_eq!(whole.checkpoint(), Some(Seq(1)));
+    // A fold from the floor at 1 gets the same state.
+    let mut late = Fold::<Sum>::from_floor(Seq(1), Seq(records.len() as u64));
+    let folded = fold_all(&mut late, &records[1..]);
+    assert!(folded.iter().all(Result::is_ok));
+    assert_eq!(folded[2], Ok(Folded::InRun));
+    assert_eq!(
+        (late.state(), late.checkpoint()),
+        (whole.state(), whole.checkpoint())
+    );
 }
 
 #[test]
@@ -131,7 +261,7 @@ fn a_run_with_no_end_or_a_wrong_end_is_never_taken() {
     wrong.push(
         Record::End {
             covers_up_to: Seq(0),
-            chunks: 99,
+            length: 99,
             checksum: crc32c(0, &7_u64.to_le_bytes()),
         }
         .encode()
@@ -146,7 +276,7 @@ fn a_run_with_no_end_or_a_wrong_end_is_never_taken() {
     wrong.push(
         Record::End {
             covers_up_to: Seq(0),
-            chunks: 3,
+            length: 8,
             checksum: 1,
         }
         .encode()
@@ -158,9 +288,9 @@ fn a_run_with_no_end_or_a_wrong_end_is_never_taken() {
 }
 
 #[test]
-fn the_records_of_another_run_do_not_complete_the_open_one() {
+fn two_runs_that_overlap_are_both_whole() {
     // Two writers, each with its run cut into several writes: the run of B
-    // begins at 1, a command at 2 drops it, the run of A begins at 3, and
+    // begins at 1, a command lands at 2, the run of A begins at 3, and
     // the chunks and the end of the run of B land after it. Taken by the
     // run of A, they would give a state that misses the command at 2.
     let mut records = vec![add(5)];
@@ -172,29 +302,152 @@ fn the_records_of_another_run_do_not_complete_the_open_one() {
     records.extend(b[1..].iter().cloned());
     let mut fold = Fold::new(Sum::default());
     fold_all(&mut fold, &records);
-    assert_eq!((fold.state(), fold.checkpoint()), (Some(&Sum(12)), None));
-    // A new member from the floor at 3 takes nothing either.
-    let mut late = Fold::<Sum>::from_floor(Seq(3));
-    let folded = fold_all(&mut late, &records[3..]);
-    assert!(folded.iter().any(Result::is_err));
-    assert_eq!(late.state(), None);
+    assert_eq!(
+        (fold.state(), fold.checkpoint()),
+        (Some(&Sum(12)), Some(Seq(1)))
+    );
+    records.extend(a[1..].iter().cloned());
+    fold_all(&mut fold, &records[records.len() - a.len() + 1..]);
+    assert_eq!(
+        (fold.state(), fold.checkpoint()),
+        (Some(&Sum(12)), Some(Seq(3)))
+    );
+    // A new member gets the same state from each floor.
+    for floor in [1, 3] {
+        let end = Seq(records.len() as u64);
+        let mut late = Fold::<Sum>::from_floor(Seq(floor), end);
+        let from = usize::try_from(floor).expect("a small position");
+        fold_all(&mut late, &records[from..]);
+        assert_eq!(
+            (late.state(), late.checkpoint()),
+            (Some(&Sum(12)), Some(Seq(3)))
+        );
+    }
 }
 
 #[test]
 fn a_fold_from_a_floor_with_no_run_there_refuses_and_stays() {
-    let mut fold = Fold::<Sum>::from_floor(Seq(3));
+    let mut fold = Fold::<Sum>::from_floor(Seq(3), Seq(5));
+    assert_eq!(fold.apply(Seq(3), &add(1)), Ok(Folded::InRun));
     assert_eq!(
-        fold.apply(Seq(3), &add(1)),
-        Err(FoldError::NoCheckpointAtFloor { at: Seq(3) })
+        fold.apply(Seq(4), &add(1)),
+        Err(FoldError::NoCheckpointAtFloor { at: Seq(4) })
     );
-    assert_eq!(fold.next(), Seq(3));
+    assert_eq!(fold.next(), Seq(4));
     let records = run_of(3, 5);
-    let mut no_end = Fold::<Sum>::from_floor(Seq(3));
-    fold_all(&mut no_end, &records[..records.len() - 1]);
+    let mut wrong_end = Fold::<Sum>::from_floor(Seq(3), Seq(8));
+    fold_all(&mut wrong_end, &records[..records.len() - 1]);
+    let end = Record::End {
+        covers_up_to: Seq(3),
+        length: 99,
+        checksum: 0,
+    };
     assert_eq!(
-        no_end.apply(no_end.next(), &add(1)),
+        wrong_end.apply(wrong_end.next(), &end.encode()),
         Err(FoldError::NoCheckpointAtFloor { at: Seq(7) })
     );
+}
+
+#[test]
+fn a_run_at_the_floor_that_does_not_end_before_the_truncate_is_refused() {
+    // The journal ended at 9 when it was truncated to 3. The run at 3 has no
+    // end below 9, and commands go on after it.
+    let run = run_of(3, 5);
+    let mut fold = Fold::<Sum>::from_floor(Seq(3), Seq(9));
+    fold_all(&mut fold, &run[..run.len() - 1]);
+    assert_eq!(fold.next(), Seq(7));
+    assert_eq!(fold.apply(Seq(7), &add(1)), Ok(Folded::InRun));
+    let refused = Err(FoldError::NoCheckpointAtFloor { at: Seq(8) });
+    assert_eq!(fold.apply(Seq(8), &add(1)), refused);
+    // The fold stays there, also for the end of the run.
+    assert_eq!(fold.apply(Seq(8), &run[run.len() - 1]), refused);
+    assert_eq!((fold.next(), fold.state()), (Seq(8), None));
+}
+
+/// The records of a run that a member cut into chunks of `chunk` bytes.
+fn cut_run(covers_up_to: u64, sum: u64, chunk: usize) -> Vec<Vec<u8>> {
+    run(Seq(covers_up_to), &sum.to_le_bytes(), chunk)
+        .iter()
+        .map(|r| r.encode().to_vec())
+        .collect()
+}
+
+#[test]
+fn a_copy_of_a_record_of_a_run_changes_nothing() {
+    // Each prefix of the run goes again after each record, as when a write
+    // with no answer lands late.
+    let run = run_of(1, 5);
+    let mut records = vec![add(5)];
+    for ends in 1..=run.len() {
+        records.push(run[ends - 1].clone());
+        if ends < run.len() {
+            records.extend(run[..ends].iter().cloned());
+        }
+    }
+    records.extend(run.iter().cloned());
+    let mut fold = Fold::new(Sum::default());
+    let folded = fold_all(&mut fold, &records);
+    let taken = Ok(Folded::Taken {
+        covers_up_to: Seq(1),
+    });
+    assert_eq!(folded.iter().filter(|f| **f == taken).count(), 1);
+    assert_eq!(
+        (fold.state(), fold.checkpoint()),
+        (Some(&Sum(5)), Some(Seq(1)))
+    );
+}
+
+#[test]
+fn a_run_goes_on_from_the_bytes_that_landed() {
+    let run = run_of(1, 5);
+    let mut fold = Fold::new(Sum::default());
+    fold_all(&mut fold, &[add(5)]);
+    assert_eq!(fold.landed(Seq(1)), None);
+    // The second chunk is lost: the third one and the end do not count.
+    fold_all(&mut fold, &[run[0].clone(), run[1].clone()]);
+    fold_all(&mut fold, &run[3..]);
+    assert_eq!(
+        (fold.landed(Seq(1)).map(<[u8]>::len), fold.checkpoint()),
+        (Some(3), None)
+    );
+    let rest = rest(Seq(1), &5_u64.to_le_bytes(), 3, 2);
+    let rest: Vec<_> = rest.iter().map(|r| r.encode().to_vec()).collect();
+    fold_all(&mut fold, &rest);
+    assert_eq!(
+        (fold.landed(Seq(1)), fold.checkpoint()),
+        (None, Some(Seq(1)))
+    );
+}
+
+#[test]
+fn two_members_that_write_the_same_run_end_it_together() {
+    // The two cut the state in other sizes, and their records alternate.
+    for (first, second) in [(3, 3), (3, 2), (2, 3), (1, 8), (8, 1)] {
+        let (a, b) = (cut_run(1, 5, first), cut_run(1, 5, second));
+        let mut records = vec![add(5)];
+        for index in 0..a.len().max(b.len()) {
+            records.extend(a.get(index).cloned());
+            records.extend(b.get(index).cloned());
+        }
+        let mut fold = Fold::new(Sum::default());
+        fold_all(&mut fold, &records);
+        assert_eq!(fold.checkpoint(), Some(Seq(1)), "{first} and {second}");
+    }
+}
+
+#[test]
+fn a_run_with_the_bytes_of_another_program_is_not_taken() {
+    // Each of the two runs is whole, and the bytes of the wrong one landed
+    // first. The next run is not touched.
+    let (wrong, right) = (run_of(1, 9), run_of(1, 5));
+    let mut records = vec![add(5), wrong[0].clone(), wrong[1].clone()];
+    records.extend(right);
+    let mut fold = Fold::new(Sum::default());
+    fold_all(&mut fold, &records);
+    assert_eq!((fold.landed(Seq(1)), fold.checkpoint()), (None, None));
+    let covers = records.len() as u64;
+    fold_all(&mut fold, &run_of(covers, 5));
+    assert_eq!(fold.checkpoint(), Some(Seq(covers)));
 }
 
 #[test]

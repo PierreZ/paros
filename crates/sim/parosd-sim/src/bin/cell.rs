@@ -5,8 +5,8 @@
 //! - `cell canary <level> <seeds>`: each seed two times, to see that a seed
 //!   replays.
 //! - `cell replay <level> <seed>`: one seed that a report named.
-//! - `cell format-again|older-manifest <level> <seeds>`: machines that break
-//!   the format rule. A red seed is expected.
+//! - `cell format-again|older-manifest|loses-manifest|loses-store|stops-reading
+//!   <level> <seeds>`: machines that break a rule. A red seed is expected.
 
 use std::process::ExitCode;
 
@@ -22,7 +22,8 @@ fn main() -> ExitCode {
     };
     let Some(campaign) = campaign else {
         eprintln!(
-            "usage: cell run|canary|format-again|older-manifest <level> <seeds> \
+            "usage: cell run|canary|format-again|older-manifest|loses-manifest|loses-store\
+             |stops-reading <level> <seeds> \
              | cell replay <level> <seed>"
         );
         return ExitCode::FAILURE;
@@ -47,6 +48,9 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
         "replay" => Some(Campaign::new(level, 1).replay(number)),
         "format-again" => Some(Campaign::new(level, seeds).plant(Break::FormatAgain)),
         "older-manifest" => Some(Campaign::new(level, seeds).plant(Break::OlderManifest)),
+        "loses-manifest" => Some(Campaign::new(level, seeds).plant(Break::LosesManifest)),
+        "loses-store" => Some(Campaign::new(level, seeds).plant(Break::LosesStore)),
+        "stops-reading" => Some(Campaign::new(level, seeds).plant(Break::StopsReading)),
         _ => None,
     }
 }

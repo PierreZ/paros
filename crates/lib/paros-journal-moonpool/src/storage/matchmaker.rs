@@ -12,7 +12,9 @@ use paros_consensus::matchmaker::{
 use paros_journal::ports::Storage;
 
 use super::files;
-use super::files::{clear, commit_failed, device_failed, merge, open_failed, read_failed, refused};
+use super::files::{
+    clear, commit_failed, device_failed, gone, merge, open_failed, read_failed, refused,
+};
 use super::node::{ballot_id, id_ballot};
 
 /// The position of the scalars of a matchmaker. Each registration takes
@@ -44,9 +46,9 @@ const MARK: &[u8] = b"paros-journal matchmaker";
 /// generation of the matchmaker set, and the clear of the registrations
 /// below a raised watermark carries the round of that watermark.
 ///
-/// A store with no journal (never formatted, or a wiped disk) does not
-/// load: the task stops, and its matchmaker never serves under its id
-/// again (#1766 (matchmaker failure: one owner), rule 1). Only
+/// A store with no journal (never formatted, a wiped disk, or a [`clear`] that
+/// a stop cut) refuses to load ([`is_gone`](super::is_gone)): the task stops,
+/// and its matchmaker never serves under its id again (#1766 (matchmaker failure: one owner), rule 1). Only
 /// [`MatchmakerStore::format`] writes the identity mark, once, when the
 /// program creates the task.
 pub struct MatchmakerStore<P: LocalStorageProvider> {
@@ -146,10 +148,7 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
         .await
         .map_err(|e| open_failed("the store of a matchmaker does not open", e))?;
         let Some((mut journal, _recovery)) = opened else {
-            return Err(refused(
-                "the store of a matchmaker",
-                "it was never formatted",
-            ));
+            return Err(gone("the store of a matchmaker"));
         };
         if journal.meta() != MARK {
             return Err(refused(
@@ -286,10 +285,10 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
             }
         }
     }
-    /// A matchmaker store scrubs nothing while it runs: any damage loses
-    /// the whole store, and the next load refuses on it (a merge that meets
-    /// damage stops the task, see `files::merge`). Each call so ends a
-    /// pass.
+    /// A matchmaker store scrubs nothing while it runs: no peer gives it a
+    /// damaged entry back, so the damage loses the whole store, and the next
+    /// load refuses on it (a merge that meets a damaged entry stops the
+    /// task, see `files::merge`). Each call so ends a pass.
     fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<bool>> {
         std::future::ready(Ok(true))
     }

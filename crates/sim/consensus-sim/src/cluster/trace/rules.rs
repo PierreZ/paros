@@ -248,7 +248,8 @@ const GRID: &[Rule] = &[
 
 /// `ReadsTrace`: the read basis of a beat, its fence, a round on a basis
 /// that a later leadership passed, a read that must see a completed write,
-/// and an answer whose read fence ends the round.
+/// an answer above the basis that a round refuses, and a round served
+/// after such a refusal.
 const READS: &[Rule] = &[
     exists!("a node learns its read basis from a beat", ClusterEvent::Basis { node, ballot, .. } if *node != ballot.node),
     exists!(
@@ -288,29 +289,22 @@ const READS: &[Rule] = &[
             })
         },
     },
+    exists!(
+        "a round refuses an answer above its read basis",
+        ClusterEvent::ReadFold { refused: true, .. }
+    ),
     Rule {
-        name: "an answer above the read basis ends the read",
+        name: "a round that refused an answer is served",
         met: |events| {
-            let mut basis = BTreeMap::new();
-            let mut fences = BTreeMap::new();
+            let mut refused = BTreeSet::new();
             events.iter().any(|e| match e {
-                ClusterEvent::ReadStart { ctx, ballot, .. } => {
-                    basis.insert(*ctx, *ballot);
-                    false
-                }
-                ClusterEvent::ReadAck {
-                    acceptor,
-                    ctx,
-                    fence: Some(fence),
-                    ..
+                ClusterEvent::ReadFold {
+                    ctx, refused: true, ..
                 } => {
-                    fences.insert((*acceptor, *ctx), *fence);
+                    refused.insert(*ctx);
                     false
                 }
-                ClusterEvent::ReadFold { acceptor, ctx, .. } => fences
-                    .get(&(*acceptor, *ctx))
-                    .zip(basis.get(ctx))
-                    .is_some_and(|(fence, basis)| fence > basis),
+                ClusterEvent::ReadServe { ctx, .. } => refused.contains(ctx),
                 _ => false,
             })
         },

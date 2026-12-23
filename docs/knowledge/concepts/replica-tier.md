@@ -7,7 +7,8 @@ replica adds read capacity and never a vote, so the replica tier scales apart fr
 ([SRSM §3.3]). In paros a replica is a `ReplicaNode` (#144): a `Replica` over a durable chosen
 log, with no `Acceptor` at all. It executes each chosen batch on the journal state, one request
 at a time through the client table, and the replica `slot % replicas` answers the clients of the
-slot (#1789 (C3)). It also serves journal reads from its own chosen prefix, so read load leaves
+slot (#1789 (C3)); every replica answers a copy of a request (#1990 (every replica answers a
+copy)). It also serves journal reads from its own chosen prefix, so read load leaves
 the acceptors.
 
 ## 1. Problem
@@ -39,15 +40,16 @@ watermark (`ChosenWatermark`), in a batch that an fsync covers (`WriteOp::Report
 replica half (`replica/learned.rs`), and catch-up is served from that learned log, by a node as by
 a `ReplicaNode`. The acceptor floor follows the **floor point** (`node/watermark.rs`): each
 learner reports its durable watermark on a beat answer, the leader takes the (f+1)-th highest
-report (over the replicas when the configuration in force has a tier, else over its members) and
-carries it on its beats, and every node drops its votes below it. Below that point, the learned
-logs are the only copies of a slot, and the learners serve one another. The module doc lists
+report (over the replicas when the configuration in force has a tier, else over its members; on a
+matchmaker deployment never past its own chosen prefix) and carries it on its beats, and every
+node drops its votes below it. Below that point, the learned logs are the only copies of a slot, and the learners serve one another. The module doc lists
 what is left, coupling by coupling: a leader does no work below the floor of its own
 replica (`settled_floor`), while its votes there stay until the floor point passes them; the recovery pump does not propose again a slot that the node's
 replica learned under a page (a move's Phase 1 bypass needs it); and the journal fold is judged
 at apply. A learn writes no vote, and the GC fence counts the acceptor floors of a Phase-2
-quorum of `C_b` (Matchmaker Paxos §3.5 scenario 3, #1781 (GC scenario 3)): below its floor an
-acceptor holds no vote, and `f + 1` learners hold every slot there. The campaign reads no replica: it asks Phase 1
+quorum of `C_b` (Matchmaker Paxos §3.5 scenario 3, #1781 (GC scenario 3)), and the reports of
+`f + 1` learners of `C_b`: below its floor an acceptor holds no vote, and `f + 1` learners hold
+every slot there. The campaign reads no replica: it asks Phase 1
 from the floor point, and a faulty-reported slot stays in the CTRL repair probe until a floor
 point passes it (#1791 (C5 code) part 3).
 
@@ -60,8 +62,13 @@ point passes it (#1791 (C5 code) part 3).
 3. The replica `slot % replica_count` (`ReplicaId::replier_of`) sends the results of the slot
    to an unbatcher (`ReplicaReady::results`, a `ResultBatch`); the unbatcher answers each
    client. With no replica tier, the leader's own replica answers. The proposer holds no waiter for a
-   request of a client: only the replier answers it. A request of no client is answered by its
-   proposer from its outcome (paros-journal).
+   request of a client. A request of no client is answered by its proposer from its outcome
+   (paros-journal).
+   **Every** replica of the tier answers a copy of a client's last request
+   (`Outcome::Repeat`), in any slot, as frankenpaxos's `Replica.executeCommand` does. So a client
+   whose replier is down gets its answer with a re-send, from each other replica that applies the
+   slot of the copy (a replica that jumps past it answers nothing). The client gets one answer from
+   each replica that runs, and keeps the first.
 4. A beat gives it the commit watermark and the leader hint. When the watermark is ahead of its
    prefix, it sends `CatchUpRequest` to the beat's sender.
 5. A client reads leaderless (§3.4): its reader asks a row of acceptors for their vote
@@ -139,10 +146,13 @@ replica waits until its prefix covers the maximum vote watermark of a row, and s
   (control: `Mutant::CorruptCommit`).
 - Core probes of `replica.rs`: "compaction: a retained retry holds the floor down", "apply: a walk
   yields with the next slot already chosen"; of the reply: "reply: the replica of a slot answers
-  its clients", "reply: a leader's colocated replica answers clients".
+  its clients", "reply: a replica answers a copy in a slot of another one", "reply: a leader's
+  colocated replica answers clients".
 - `consensus-sim`'s oracles "the replica of a slot answers its clients" and "a reply gives a
-  request the outcome it got when it ran", with the walk site "cluster: the replica of a slot
-  answered a client".
+  request the outcome it got when it ran", with the walk sites "cluster: the replica of a slot
+  answered a client" and "cluster: a replica answered a copy in another's slot". The first oracle
+  also judges the copies (control: `Mutant::SilentCopies`, a copy answered by its slot's replier
+  alone).
 
 **Divergences from the sources:**
 
@@ -161,7 +171,8 @@ replica waits until its prefix covers the maximum vote watermark of a row, and s
   (witnesses 147148122662988833 and 12015710127796105877). Reads are now served from the fold the
   batch reported, then the next page is released (#550, commit `f2d71f5`).
 - **Votes dropped too early.** A leader that took its floor point from fewer than `f + 1` reports
-  would let an acceptor drop the last vote of a slot that only `f` learners held. The count is
+  would let an acceptor drop the last vote of a slot that only `f` learners held. The `f` is the one
+  of the configuration: 2 for five members, unless the operator names a lower one. The count is
   `AcceptorConfig::floor_point`; `FloorPoint` of [`specs/tla/node/Node.tla` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/Node.tla) judges each raise of a
   trace against it.
 - **A no-op fill below the acceptor floor.** A new leader that started its gap fill at its own
@@ -169,6 +180,16 @@ replica waits until its prefix covers the maximum vote watermark of a row, and s
   gone. The win starts the allocator and the fill at the acceptor floor (`node/election.rs`).
 - **A replica in a quorum.** A replica id inside the node pool would let a learner be counted as a
   voter. The sim asserts it never is.
+- **A replica that is seated again, empty.** Its new store holds nothing below the floor point. A
+  leader that kept the highest report of each replica counted the lost store for ever, and could
+  raise the floor point to slots that one replica held. The leader counts the answer to its latest
+  beat (`replica/report.rs`, #1994). The new store then heals from its peers.
+- **A learner that leaves the tier.** A move that drops the tier strands the slots that only its
+  replicas hold below the acceptor floor, because a node takes catch-up only from a learner of the
+  configuration in force. The core has no rule for a replica that leaves, so a leader and an owner's
+  order refuse a move that changes the size of a tier the node believes in force
+  (`ReconfigureRefusal::TierChange`, #1976). A node that missed the move to a first tier can
+  still campaign with its older configuration (L35 in `docs/design/known-limits.md`).
 
 ## 11. Relatives
 

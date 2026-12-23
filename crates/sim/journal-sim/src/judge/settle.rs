@@ -67,14 +67,17 @@
 //!    configuration since the faults stopped, and books it until then. So
 //!    a retirement that waits for the
 //!    matchmakers' check for ever is unsettled.
-//! 8. Each task of the write path (each batcher and each unbatcher,
-//!    [`Event::WritePath`]) runs: its last event is [`Event::Serves`], not
-//!    [`Event::Stops`]. A client sends each write through one batcher and
+//! 8. Each task of the write path (each batcher, each unbatcher and each
+//!    proxy leader, [`Event::WritePath`]) runs: its last event is
+//!    [`Event::Serves`], not [`Event::Stops`]. A client sends each write through one batcher and
 //!    gets each reply through one unbatcher, as the clients of
 //!    Compartmentalized Paxos do, and never around them. The handle draws a
 //!    batcher at random for each copy of a request, so while any batcher is
 //!    down a call can draw it at each copy until its timeout; a reply that
-//!    an unbatcher that is down should carry is lost the same way. So a
+//!    an unbatcher that is down should carry is lost the same way. The
+//!    leader hands the Phase 2 of each slot to one proxy leader, by slot
+//!    and round: a slot of a proxy that is down stalls until a new round
+//!    moves it to the next proxy. So a
 //!    journal whose write path did not come back after the faults stopped
 //!    did not converge.
 //!

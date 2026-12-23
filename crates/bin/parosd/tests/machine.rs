@@ -3,25 +3,28 @@
 //! under faults.
 
 use std::collections::BTreeMap;
-use std::future::pending;
+use std::future::{pending, poll_fn};
 use std::net::SocketAddr;
+use std::path::Path;
 use std::pin::pin;
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use clap::Parser;
 use futures::future::{Either, select};
-use moonpool_rpc::{RpcConfig, RpcDriver};
+use moonpool_rpc::{RpcConfig, RpcDriver, RpcHandle};
 use moonpool_sim::{
     Process, SimContext, SimProviders, SimulationBuilder, SimulationError, SimulationResult,
-    TimeProvider, Workload,
+    StorageProvider, TimeProvider, Workload,
 };
-use paros_client::{Calls, Client, Formed, InitError, Patience, rpc_config};
-use paros_control::cell::{Plan, WriteLimits};
+use paros_client::{CallError, Calls, Client, Formed, InitError, Patience, rpc_config};
+use paros_control::cell::{MachineId, Plan, WriteLimits};
 use paros_journal_moonpool::JournalRpc;
+use paros_protocol::{ListRequest, ListTenantsRequest, OpenRequest, Status};
 use parosctl::Cli;
-use parosd::{MachineError, Settings, Unwatched, join};
+use parosd::{Found, MachineError, Reports, Settings, join};
 
 /// The machines of the cell: the processes `10.0.1.1` to `10.0.1.5`.
 const MACHINES: u8 = 5;
@@ -34,6 +37,10 @@ const OTHER: WriteLimits = WriteLimits {
 
 /// More time than a machine needs to learn the plan, or to stop.
 const LONG: Duration = Duration::from_secs(20);
+
+/// The time for an answer of a machine that can read the control journal: a
+/// few calls that the network loses or that meet a slow read.
+const READS_AGAIN: Duration = Duration::from_secs(10);
 
 /// The time between two looks at [`Machines`].
 const POLL: Duration = Duration::from_millis(50);
@@ -54,12 +61,27 @@ struct Life {
     limits: WriteLimits,
     /// Whether it knows the other machines.
     others: bool,
+    fault: Option<Fault>,
+}
+
+/// What is wrong with a start of a machine.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    /// A file of its manifest is gone, and the machine stops as soon as it
+    /// says so.
+    Damaged,
+    /// A stop cut the deletion of each matchmaker store just before its last
+    /// file.
+    Cut,
+    /// The machine does not run.
+    Down,
 }
 
 const FIRST: Life = Life {
     dir: "first",
     limits: WriteLimits::DEFAULT,
     others: true,
+    fault: None,
 };
 
 /// What the operator asked of each machine, and how each machine ended.
@@ -73,6 +95,11 @@ struct Started {
     /// Which of these starts runs now.
     runs: usize,
     ended: Option<String>,
+    /// The id of the machine at its last start, and what it found on the
+    /// disk.
+    found: Option<(MachineId, Found)>,
+    /// How many stores held files just before the last start.
+    stores: usize,
 }
 
 impl Machines {
@@ -83,6 +110,8 @@ impl Machines {
             times: 1,
             runs: 0,
             ended: None,
+            found: None,
+            stores: 0,
         }))
     }
 
@@ -98,11 +127,27 @@ impl Machines {
             started.life = life;
             started.times += 1;
             started.ended = None;
+            started.found = None;
         });
         while self.with(&machine, |started| started.runs < started.times) {
             ctx.time().sleep(POLL).await.map_err(failed)?;
         }
         Ok(())
+    }
+
+    /// What the last start of `machine` found on its disk.
+    async fn found(
+        &self,
+        ctx: &SimContext,
+        machine: SocketAddr,
+    ) -> SimulationResult<(MachineId, Found)> {
+        loop {
+            let found = self.with(&machine.ip().to_string(), |started| started.found);
+            if let Some(found) = found {
+                return Ok(found);
+            }
+            ctx.time().sleep(POLL).await.map_err(failed)?;
+        }
     }
 
     /// Why `machine` ended by itself, if it did within [`LONG`].
@@ -117,6 +162,54 @@ impl Machines {
         }
         Ok(None)
     }
+}
+
+/// Deletes a file of the manifest in `dir`, as a bad disk or an operator
+/// would.
+async fn damage(ctx: &SimContext, dir: &str) -> SimulationResult<()> {
+    let manifest = format!("{dir}/manifest");
+    let files = ctx.storage().list_dir(&manifest).await.map_err(failed)?;
+    let hint = files
+        .iter()
+        .find(|file| Path::new(file).extension() == Some("hint".as_ref()));
+    let hint = hint.expect("the manifest has a hint file");
+    let hint = format!("{manifest}/{hint}");
+    ctx.storage().delete(&hint).await.map_err(failed)
+}
+
+/// Deletes each file but the last one of each matchmaker store in `dir`, in
+/// the order of a machine that clears a lost store.
+async fn cut(ctx: &SimContext, dir: &str) -> SimulationResult<()> {
+    let (storage, tasks) = (ctx.storage(), format!("{dir}/tasks"));
+    for store in storage.list_dir(&tasks).await.map_err(failed)? {
+        if !store.contains("-matchmaker-") {
+            continue;
+        }
+        let store = format!("{tasks}/{store}");
+        let mut files = storage.list_dir(&store).await.map_err(failed)?;
+        files.sort_by_key(|file| file != "meta");
+        assert!(files.len() > 1, "a whole store");
+        files.pop();
+        for file in files {
+            let file = format!("{store}/{file}");
+            storage.delete(&file).await.map_err(failed)?;
+        }
+    }
+    Ok(())
+}
+
+/// How many stores in `dir` hold files.
+async fn stores(ctx: &SimContext, dir: &str) -> SimulationResult<usize> {
+    let (storage, tasks) = (ctx.storage(), format!("{dir}/tasks"));
+    if !storage.exists(&tasks).await.map_err(failed)? {
+        return Ok(0);
+    }
+    let mut count = 0;
+    for store in storage.list_dir(&tasks).await.map_err(failed)? {
+        let files = storage.list_dir(&format!("{tasks}/{store}")).await;
+        count += usize::from(!files.map_err(failed)?.is_empty());
+    }
+    Ok(count)
 }
 
 /// One machine: [`parosd::run`], started as the operator says.
@@ -144,8 +237,40 @@ impl Process for Machine {
                     limits: life.limits,
                     ..Settings::new(at, life.dir, others)
                 };
+                if life.fault == Some(Fault::Damaged) {
+                    damage(ctx, life.dir).await?;
+                }
+                if life.fault == Some(Fault::Cut) {
+                    cut(ctx, life.dir).await?;
+                }
+                let held = stores(ctx, life.dir).await?;
+                machines.with(me, |started| started.stores = held);
                 let run = async {
-                    let error = parosd::run(ctx.providers().clone(), &settings, &Unwatched).await;
+                    if life.fault == Some(Fault::Down) {
+                        return pending().await;
+                    }
+                    let finds = Reports(|id, found| {
+                        machines.with(me, |started| started.found = Some((id, found)));
+                    });
+                    let error = {
+                        let mut run = pin!(parosd::run(ctx.providers().clone(), &settings, &finds));
+                        let cut = life.fault == Some(Fault::Damaged);
+                        poll_fn(|cx| match run.as_mut().poll(cx) {
+                            Poll::Ready(error) => Poll::Ready(Some(error)),
+                            Poll::Pending => {
+                                let said = machines.with(me, |started| started.found.is_some());
+                                if cut && said {
+                                    Poll::Ready(None)
+                                } else {
+                                    Poll::Pending
+                                }
+                            }
+                        })
+                        .await
+                    };
+                    let Some(error) = error else {
+                        return pending().await;
+                    };
                     let ended = match error {
                         MachineError::Broken(why) => why,
                         MachineError::Failed(error) => format!("failed: {error}"),
@@ -155,10 +280,7 @@ impl Process for Machine {
                 };
                 let again = async {
                     while machines.with(me, |started| started.times) == times {
-                        ctx.time()
-                            .sleep(Duration::from_millis(50))
-                            .await
-                            .map_err(failed)?;
+                        ctx.time().sleep(POLL).await.map_err(failed)?;
                     }
                     Ok::<_, SimulationError>(())
                 };
@@ -183,6 +305,12 @@ enum Case {
     LostDisks,
     /// A machine starts with other write limits.
     OtherLimits,
+    /// A machine starts after its manifest lost a file.
+    DamagedManifest,
+    /// A machine starts after a stop cut the deletion of a store.
+    CutDeletion,
+    /// The control journal has no majority.
+    NoMajority,
 }
 
 struct Operator(Machines, Case);
@@ -211,13 +339,16 @@ impl Workload for Operator {
             machines.clone(),
             patience,
         );
-        let calls = Calls::new(providers, rpc, machines, patience);
+        let calls = Calls::new(providers.clone(), rpc.clone(), machines, patience);
         let case = async {
             self.init(ctx).await?;
             let plan = join::plan(&calls).await.map_err(failed)?;
             match self.1 {
                 Case::LostDisks => lost_disks(ctx, &self.0, &client, &plan).await,
                 Case::OtherLimits => other_limits(ctx, &self.0).await,
+                Case::DamagedManifest => damaged_manifest(ctx, &self.0, &calls, &plan).await,
+                Case::CutDeletion => cut_deletion(ctx, &self.0, &plan).await,
+                Case::NoMajority => no_majority(ctx, &self.0, &providers, &rpc, &plan).await,
             }
         };
         match select(pin!(case), pin!(driver.run())).await {
@@ -296,6 +427,141 @@ async fn other_limits(ctx: &SimContext, machines: &Machines) -> SimulationResult
     Ok(())
 }
 
+async fn damaged_manifest(
+    ctx: &SimContext,
+    machines: &Machines,
+    calls: &Calls<SimProviders>,
+    plan: &Plan,
+) -> SimulationResult<()> {
+    let member = plan.control().nodes.members.values().next();
+    let first = *member.expect("three first nodes");
+    let machine = plan.machines()[&first];
+    let blank = Found::New {
+        damaged: false,
+        stores: 0,
+    };
+    assert_eq!(machines.found(ctx, machine).await?, (first, blank));
+
+    machines.start(ctx, machine, FIRST).await?;
+    let kept = (first, Found::Manifest);
+    assert_eq!(machines.found(ctx, machine).await?, kept);
+
+    let held = || machines.with(&machine.ip().to_string(), |started| started.stores);
+    let damaged = Life {
+        fault: Some(Fault::Damaged),
+        ..FIRST
+    };
+    machines.start(ctx, machine, damaged).await?;
+    let (_, found) = machines.found(ctx, machine).await?;
+    let stores = held();
+    assert!(stores > 0, "the machine had stores");
+    let deletes = Found::New {
+        damaged: true,
+        stores,
+    };
+    assert_eq!(found, deletes);
+
+    // It stopped when it said so: every store is still there.
+    machines.start(ctx, machine, FIRST).await?;
+    let (new, found) = machines.found(ctx, machine).await?;
+    assert_eq!((held(), found), (stores, deletes));
+    assert_ne!(new, first);
+    // It answers once the stores are gone.
+    assert_eq!(calls.machine(machine).await, Some(new));
+    machines.start(ctx, machine, FIRST).await?;
+    assert_eq!(machines.found(ctx, machine).await?, (new, Found::Manifest));
+    assert_eq!(held(), 0);
+    // The journals replace the lost tasks. The fault engine fails the run
+    // when a journal does not have all its copies at the end.
+    ctx.time().sleep(LONG).await.map_err(failed)
+}
+
+async fn cut_deletion(ctx: &SimContext, machines: &Machines, plan: &Plan) -> SimulationResult<()> {
+    let member = plan.control().matchmakers.members.values().next();
+    let machine = plan.machines()[member.expect("a first matchmaker")];
+    let held = || machines.with(&machine.ip().to_string(), |started| started.stores);
+    machines.start(ctx, machine, FIRST).await?;
+    let whole = held();
+    let left = Life {
+        fault: Some(Fault::Cut),
+        ..FIRST
+    };
+    machines.start(ctx, machine, left).await?;
+    assert_eq!(held(), whole, "a part of each store is left");
+    assert_eq!(machines.end(ctx, machine).await?, None, "the machine runs");
+    // It deleted the rest of each lost store, and starts again without it.
+    machines.start(ctx, machine, FIRST).await?;
+    assert!(held() < whole, "the lost stores are gone");
+    assert_eq!(machines.end(ctx, machine).await?, None, "the machine runs");
+    Ok(())
+}
+
+/// A machine that cannot read the control journal says "not ready" before
+/// the call of the client ends.
+async fn no_majority(
+    ctx: &SimContext,
+    machines: &Machines,
+    providers: &SimProviders,
+    rpc: &RpcHandle<SimProviders>,
+    plan: &Plan,
+) -> SimulationResult<()> {
+    let nodes = plan.control().nodes.members.values();
+    let nodes: Vec<SocketAddr> = nodes.map(|id| plan.machines()[id]).collect();
+    let mut sockets = plan.machines().values();
+    let up = *sockets
+        .find(|at| !nodes.contains(at))
+        .expect("a machine with no first node of the control journal");
+    let once = Patience {
+        total: Duration::ZERO,
+        ..Patience::DEFAULT
+    };
+    let calls = |patience| Calls::new(providers.clone(), rpc.clone(), vec![up], patience);
+    let (one_try, calls) = (calls(once), calls(Patience::DEFAULT));
+    let list = async |calls: &Calls<SimProviders>| {
+        calls
+            .catalog(|at| at.list_tenants(), &ListTenantsRequest::default())
+            .await
+    };
+    // It read the control journal one time.
+    while list(&calls).await.is_err() {
+        ctx.time().sleep(POLL).await.map_err(failed)?;
+    }
+    let down = Life {
+        fault: Some(Fault::Down),
+        ..FIRST
+    };
+    for node in &nodes {
+        machines.start(ctx, *node, down).await?;
+    }
+    for _ in 0..10 {
+        let asked = ctx.time().now();
+        // The network can refuse one try at once. The machine still has to
+        // answer in the time of one call.
+        let mut said = list(&one_try).await.err();
+        while said == Some(CallError::NoAnswer) && ctx.time().now() < asked + once.call {
+            ctx.time().sleep(POLL).await.map_err(failed)?;
+            said = list(&one_try).await.err();
+        }
+        assert_eq!(said, Some(CallError::NotReady));
+        let answered = ctx.time().now() < asked + once.call;
+        assert!(answered, "the call ended with no answer");
+    }
+    // This answer needs no read.
+    let bad = calls.catalog(|at| at.open(), &OpenRequest::default()).await;
+    assert_eq!(bad.err(), Some(CallError::Refused(Status::BadRequest)));
+    let bad = calls.catalog(|at| at.list(), &ListRequest::default()).await;
+    assert_eq!(bad.err(), Some(CallError::Refused(Status::BadRequest)));
+    for node in &nodes {
+        machines.start(ctx, *node, FIRST).await?;
+    }
+    ctx.time().sleep(LONG).await.map_err(failed)?;
+    let asked = ctx.time().now();
+    assert!(list(&calls).await.is_ok(), "the machine reads again");
+    let took = ctx.time().now().saturating_sub(asked);
+    assert!(took < READS_AGAIN, "the machine reads again after {took:?}");
+    Ok(())
+}
+
 fn run(case: Case) {
     let machines = Machines::default();
     let operated = machines.clone();
@@ -322,4 +588,19 @@ fn init_never_says_ready_for_a_cell_that_lost_a_majority() {
 #[test]
 fn a_machine_refuses_a_cell_with_other_write_limits() {
     run(Case::OtherLimits);
+}
+
+#[test]
+fn a_machine_says_that_its_manifest_is_damaged_before_it_deletes_its_stores() {
+    run(Case::DamagedManifest);
+}
+
+#[test]
+fn a_machine_runs_after_a_stop_cut_the_deletion_of_a_store() {
+    run(Case::CutDeletion);
+}
+
+#[test]
+fn a_machine_says_not_ready_in_time_when_the_control_journal_has_no_majority() {
+    run(Case::NoMajority);
 }

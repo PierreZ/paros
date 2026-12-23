@@ -1,18 +1,20 @@
 //! The bytes of every value of a cell that leaves a machine: a version,
-//! then little-endian fields. The format is version 0: it is not frozen.
+//! then little-endian fields. The format is version 1: it is not frozen.
 //!
 //! A reader is total: bytes that hold no value give `None`, never a panic.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr, SocketAddrV6};
 
 use paros_consensus::journal::{JournalId, WriterMode};
+use paros_consensus::membership::QuorumSystem;
 
 use super::id::{MachineId, TaskId, TenantId};
 use super::placement::{Booking, Seats};
 use super::plan::WriteLimits;
+use super::shape::{IndexRole, IndexSeat, Shape};
 
-const VERSION: u8 = 0;
+const VERSION: u8 = 1;
 
 pub(super) struct Writer(Vec<u8>);
 
@@ -67,6 +69,14 @@ impl Writer {
         self.0.extend_from_slice(&socket.port().to_le_bytes());
     }
 
+    /// An id, or none.
+    pub(super) fn optional(&mut self, id: Option<u64>) {
+        self.u8(u8::from(id.is_some()));
+        if let Some(id) = id {
+            self.u64(id);
+        }
+    }
+
     pub(super) fn text(&mut self, text: &str) {
         self.bytes(text.as_bytes());
     }
@@ -96,11 +106,48 @@ impl Writer {
         self.u64(booking.tenant.0);
         self.u64(booking.journal.0);
         self.u8(u8::from(booking.writers == WriterMode::Multi));
+        self.shape(&booking.shape);
         self.seats(&booking.nodes.members);
         self.seats(&booking.nodes.spares);
         self.seats(&booking.matchmakers.members);
         self.seats(&booking.matchmakers.spares);
         self.seats(&booking.controllers);
+        self.count(booking.places.values().map(Vec::len).sum());
+        for (seat, on) in &booking.places {
+            for machine in on {
+                self.index_seat(*seat);
+                self.u64(machine.0);
+            }
+        }
+    }
+
+    fn shape(&mut self, shape: &Shape) {
+        match shape.quorum {
+            QuorumSystem::Majority => self.u8(0),
+            QuorumSystem::Grid { rows, cols } => {
+                self.u8(1);
+                self.count(rows);
+                self.count(cols);
+            }
+        }
+        self.count(shape.counts().count());
+        for (role, count) in shape.counts() {
+            self.u8(role.tag());
+            self.u32(count);
+        }
+    }
+
+    fn index_seat(&mut self, seat: IndexSeat) {
+        self.u8(seat.role.tag());
+        self.u32(seat.index);
+    }
+
+    /// Tasks with an index, in order.
+    pub(super) fn index_seats(&mut self, seats: &BTreeSet<IndexSeat>) {
+        self.count(seats.len());
+        for seat in seats {
+            self.index_seat(*seat);
+        }
     }
 }
 
@@ -176,6 +223,19 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// An id, or none.
+    #[expect(
+        clippy::option_option,
+        reason = "as in every reader, the outer option says whether the bytes hold a value"
+    )]
+    pub(super) fn optional<I>(&mut self, id: impl Fn(u64) -> I) -> Option<Option<I>> {
+        if self.flag()? {
+            Some(Some(id(self.u64()?)))
+        } else {
+            Some(None)
+        }
+    }
+
     pub(super) fn limits(&mut self) -> Option<WriteLimits> {
         let limits = WriteLimits {
             records: self.u32()?,
@@ -217,6 +277,7 @@ impl<'a> Reader<'a> {
             } else {
                 WriterMode::Single
             },
+            shape: self.shape()?,
             nodes: Seats {
                 members: self.seats()?,
                 spares: self.seats()?,
@@ -226,6 +287,64 @@ impl<'a> Reader<'a> {
                 spares: self.seats()?,
             },
             controllers: self.seats()?,
+            places: self.places()?,
         })
+    }
+
+    fn shape(&mut self) -> Option<Shape> {
+        let size = |input: &mut Self| usize::try_from(input.u32()?).ok();
+        let quorum = match self.u8()? {
+            0 => QuorumSystem::Majority,
+            1 => QuorumSystem::grid(size(self)?, size(self)?),
+            _ => return None,
+        };
+        let mut shape = Shape::new(quorum);
+        let mut last = None;
+        for _ in 0..self.u32()? {
+            let role = IndexRole::from_tag(self.u8()?)?;
+            let count = self.u32()?;
+            if count == 0 || last >= Some(role) {
+                return None;
+            }
+            last = Some(role);
+            shape = shape.with(role, count);
+        }
+        Some(shape)
+    }
+
+    fn index_seat(&mut self) -> Option<IndexSeat> {
+        Some(IndexSeat {
+            role: IndexRole::from_tag(self.u8()?)?,
+            index: self.u32()?,
+        })
+    }
+
+    /// Tasks with an index. A repeated one, or one out of order, is no value.
+    pub(super) fn index_seats(&mut self) -> Option<BTreeSet<IndexSeat>> {
+        let mut seats = BTreeSet::new();
+        for _ in 0..self.u32()? {
+            let seat = self.index_seat()?;
+            if seats.last() >= Some(&seat) {
+                return None;
+            }
+            seats.insert(seat);
+        }
+        Some(seats)
+    }
+
+    /// The machines of the tasks with an index, in the order of the tasks.
+    fn places(&mut self) -> Option<BTreeMap<IndexSeat, Vec<MachineId>>> {
+        let mut places: BTreeMap<IndexSeat, Vec<MachineId>> = BTreeMap::new();
+        for _ in 0..self.u32()? {
+            let (seat, machine) = (self.index_seat()?, MachineId(self.u64()?));
+            if places
+                .last_key_value()
+                .is_some_and(|(last, _)| *last > seat)
+            {
+                return None;
+            }
+            places.entry(seat).or_default().push(machine);
+        }
+        Some(places)
     }
 }

@@ -575,10 +575,10 @@ fn settle_under_c_old(nodes: &mut [ColocatedNode], mms: &mut [Matchmaker]) -> Ba
 /// - `W` is chosen at `{0, 3}` of `C_new`. The reader asks `C_old`, and only
 ///   nodes 1 and 2 answer: a Phase-1 quorum of `C_old`.
 ///
-/// Expected: the answer of node 1 names `b_new` above the basis and ends
-/// the round. No read is served below `W`.
+/// Expected: the answer of node 1 names `b_new` above the basis and is
+/// not counted. No read is served below `W`.
 #[test]
-fn a_promise_above_the_basis_ends_the_round_even_when_the_configuration_was_ignored() {
+fn a_promise_above_the_basis_is_not_counted_even_when_the_configuration_was_ignored() {
     let wide = [0, 1, 2, 3, 4];
     let lagging = [0, 1, 2];
     let mut nodes = vec![
@@ -625,12 +625,15 @@ fn a_promise_above_the_basis_ends_the_round_even_when_the_configuration_was_igno
         served.is_empty(),
         "stale read: served {served:?} below W at {w_slot:?}"
     );
-    assert_eq!(
-        reader.counters().superseded,
-        1,
-        "node 1's answer ends the round"
-    );
-    assert!(reader.is_open(9), "the read waits for a newer basis");
+    // Node 0 is away and node 1 refuses: node 2 alone is no quorum.
+    let refused: Vec<_> = reader
+        .rounds()
+        .pending()
+        .iter()
+        .flat_map(|round| round.refused().iter().copied())
+        .collect();
+    assert_eq!(refused, vec![NodeId(1)], "node 1 names b_new");
+    assert!(reader.is_open(9), "the read waits for another answer");
 }
 
 /// A node of the full `2 × 2` grid `G = {0, 1, 2, 3}` (rows `{0, 1}` and
@@ -738,12 +741,11 @@ fn a_phase1_seals_each_row_of_an_old_full_grid() {
     let _ = reader.read(0, NodeId(0), Some(0));
     let (served, _) = run_reader(&mut nodes, &mut reader, |_| true);
     assert!(
-        served.iter().all(|r| r.index >= Some(w_slot)),
+        served.is_empty(),
         "stale read: served {served:?} below W at {w_slot:?} over the row {{0, 1}} of G"
     );
-    assert_eq!(
-        reader.counters().superseded,
-        1,
+    assert!(
+        reader.counters().superseded >= 1,
         "the answer of node 1 names b2 and ends the round"
     );
 }

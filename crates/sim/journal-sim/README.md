@@ -2,14 +2,14 @@
 
 The simulation of one paros journal under moonpool-sim: clients make the
 four calls, an operator and journal controllers change the nodes and the
-matchmakers, faults stay on while they run, and nine judges read one event
+matchmakers, faults stay on while they run, and judges read one event
 stream. A seed in three of eight runs a journal with many writers. `AGENTS.md` is the map of the code.
 
 ## The judges
 
 Each judge is a pure state machine over the event stream. It shares no code
 and no type with the journal, so it cannot agree with a bug. Each one has
-hand-written histories in `tests/judges.rs`, and each red test names its
+hand-written histories in `tests/judges.rs` and `tests/stores.rs`, and each red test names its
 rule.
 
 - **chain**: the writers write one hash chain. Every acknowledged block is
@@ -30,6 +30,12 @@ rule.
 - **votes**: an acceptor never takes back what it promised or voted, and
   never writes a vote below its promise, except a rewrite of the vote that
   it holds (a scrub). A stale accept is red at its write, sent or not.
+- **stores**: what the store of a node or a matchmaker reads back at a
+  boot is what its writes left there: every batch that the store returned
+  for, and the last batch whole, not at all, or its records without its
+  scalars when a crash came before the store returned. A record that is
+  gone is red, unless the boot reports it damaged; the fault engine must
+  then see that damage (`src/under_test/agreement.rs`).
 - **writers**: on a journal with many writers, each write lands once and
   whole, at the position that its answer names, and after every write that
   was acknowledged before it was sent; a refused write never shows; no
@@ -39,11 +45,18 @@ rule.
   tail, three writers write at once, and each one must see its writes
   acknowledged, sending each unknown write again under its ticket (the same
   request of the client table), which must land once.
+- **agreement**: the tasks hold one thing where the protocol allows one. All
+  the votes at one slot and ballot name one value, all the learned records
+  of a slot too, a ballot binds one configuration, and a generation has one
+  matchmaker set.
+- **views**: an answer agrees with the view that it carries. A truncate that
+  applied trimmed what it asked for, a refusal names a reason, a refused
+  write never shows, and a journal that had a leader always names one.
 - **settle**, the judge of the quiet tail: after the faults stop, the
   journal converges to one stable state. Each move, retirement, handover
   of the matchmakers and heal of a wiped node that started ends; one live
   node leads; each member follows the leader's configuration; each
-  matchmaker of the set in force serves it; each batcher and unbatcher
+  matchmaker of the set in force serves it; each batcher, unbatcher and proxy leader
   runs again; and one more write is acknowledged. The journal must stay
   settled, with one leader, ballot and configuration, for four windows of
   beats as the polls of the quiet tail see it: a journal that keeps
@@ -81,6 +94,13 @@ faults and the inputs stay as in a replicated seed. A replicated journal
 refuses a move to fewer than three nodes: such a set survives no failure,
 and a damage hidden since before the move breaks it once the old members
 retire.
+
+About three replicated seeds in ten whose node processes hold one run an
+acceptor grid (Compartmentalized Paxos §3.2, `JournalConfig::quorum`): 2 by 2,
+2 by 3 or 3 by 2. Every configuration of that journal has the grid's shape,
+every move of the operator names `rows * cols` nodes, and the fault engine
+keeps all but one node of each configuration (`paros_journal::shard::keep_of`),
+the failures that the grid tolerates.
 
 ## The nightly run
 
@@ -126,8 +146,8 @@ races a read inside one read window), a move onto a node that a
 matchmaker holds retired (the controller or the settle tail offers a
 node that left before the retirement that the operator asked shows), a
 move refused because the round counter ran out (the judge of the inputs
-is red on it), and the controller holds of rules 11 and 13 (one pool for
-every node, and only majorities).
+is red on it), and the controller hold of rule 11 (one pool for every
+node).
 
 ### The four calls, as the client sees them
 
@@ -163,12 +183,16 @@ every node, and only majorities).
 | mark | `paros-journal: a node answers a read truncated` | a read below the first position is refused |
 | mark | `paros-journal: a node answers not leader` | a node that does not lead names the leader it knows |
 | mark | `paros-journal: a write is applied across a move` | a write proposed before a move is acknowledged after it |
+| mark | `paros-journal: a grid journal chooses writes in every column` | a node of a journal on an acceptor grid learns writes chosen in each column of the grid |
+| mark | `paros-journal: a grid leader leads with a prior configuration` | a leader of a grid journal leads while a configuration before its own is in force: its Phase 1 sealed a row of it |
 | mark | `paros-journal: a leader proposes a batch` | a leader proposes a batch of requests as one slot (§4.1) |
 | mark | `paros-journal: a leader drops a copy of a request in flight` | a leader proposes no copy of a request that a slot it proposed at its ballot holds |
+| mark | `paros-journal: a node draws a timeout as it joins or leaves` | a node that a move puts into or takes out of the configuration of its next campaign draws a new election timeout |
 | mark | `paros-journal: a node announces itself to the controllers` | a node tells each controller that did not ask it for feedback for two controller beats where it is |
 | mark | `paros-journal: a matchmaker announces itself to the controllers` | a matchmaker tells each controller that did not ask it for feedback for two controller beats where it is |
 | mark | `paros-journal: a node gives a batch back` | a node that does not lead gives a batch back to its sender, with a hint |
 | mark | `paros-journal: a node persists the packets that wait at once` | a node steps the packets that wait behind its input, and persists them once (group commit) |
+| mark | `paros-journal: a proxy leader runs the Phase 2 of a slot` | a proxy leader sends the `Accept`s of a slot that a leader delegated, or its `Commit` (§3.1) |
 | mark | `paros-journal: a batcher sends a batch` | a batcher sends a lane to the node it believes leads (§4.1) |
 | mark | `paros-journal: a batcher moves to the hinted leader` | a batcher follows the hint of a node that does not lead |
 | mark | `paros-journal: a batcher asks every node on a client resend` | a batcher sends a copy that a client sent again to every node (D9) |
@@ -229,6 +253,8 @@ every node, and only majorities).
 | mark | `paros-journal: a node answers a retire waits: no floor` | a node with no effective floor does not retire |
 | mark | `paros-journal: a node answers a retire waits: checking` | a node retires only once every matchmaker checked it |
 | mark | `paros-journal: a node answers stepped down` | a leader steps down on the order of rule 2 (#1711) |
+| mark | `paros-journal: a node at its call bound refuses a call` | a node that remembers `held_calls` calls answers a new one busy (L27) |
+| mark | `paros-journal: a node at its read bound refuses a read` | a node that holds `held_calls` reads or readers answers a new read busy (L27) |
 
 ### Each step of a matchmaker handover (MMP §5)
 
@@ -262,17 +288,18 @@ every node, and only majorities).
 | mark | `journal-sim: a handover ends after a target member is lost` | a member of the target loses its store during the handover, and the handover ends (rule 6) |
 | mark | `journal-sim: a matchmaker set hands over to itself` | a set hands over to its own members, under a new generation |
 | mark | `reconfigurer: a member takes the bootstrap after the first write closed` | a member of the chosen set that missed the bootstrap takes it later and serves |
-| mark | `paros-journal: a node declares the shard of its registration` | each registered configuration keeps a majority, whoever leads next |
+| mark | `paros-journal: a node declares the shard of its registration` | each registered configuration keeps its quorum (`keep_of`), whoever leads next |
 | mark | `paros-journal: a floor at every matchmaker ends a registration` | a stale campaign's registration ends once every matchmaker holds a floor above its bound |
 | mark | `paros-journal: the node pool keeps a booked move's spare` | a move takes its spare from the node pool from its booking on, before its call leaves |
 | mark | `paros-journal: a deposed fence node ends a booked move` | a booking of a caller that never calls again ends once no node can start its move |
 | mark | `paros-journal: a node waits longer after a lost campaign` | nodes that hear no leader do not restart each other's election for ever |
-| mark | `paros-journal: a moving leader declares its target` | a leader's move keeps its target a majority if the move times out |
+| mark | `paros-journal: a moving leader declares its target` | a leader's move keeps the quorum of its target (`keep_of`) if the move times out |
 | mark | `paros-journal: a node answers a move once it is registered` | the operator hears that a move started only after a matchmaker quorum registered it |
 | mark | `paros-journal: a deposed leader's view is dropped` | a deposed leader never replaces the view of the leader that deposed it |
-| mark | `paros-journal: a caller declares the move it books` | a booked target keeps a majority before its leader declares it |
-| mark | `paros-journal: controller: declares the move it orders` | a controller's target keeps a majority before its leader declares it |
-| mark | `paros-journal: controller: a quorum of the target answers` | a controller calls a move only once a quorum of its target answered |
+| mark | `paros-journal: a caller declares the move it books` | a booked target keeps its quorum (`keep_of`) before its leader declares it |
+| mark | `paros-journal: controller: declares the move it orders` | a controller's target keeps its quorum (`keep_of`) before its leader declares it |
+| mark | `paros-journal: controller: drops a late feedback` | a late answer never replaces what its sender said since |
+| mark | `paros-journal: controller: a quorum of the target answers` | a controller calls a move only once all but the failures that its target tolerates answered |
 | mark | `paros-journal: a lost node answers it is lost` | a node whose store is lost answers the controller that it is lost |
 | mark | `paros-journal: a floor ends the shard of a registration` | the protection of a registration ends once a floor passes its ballot |
 | mark | `paros-journal: handover: a node learns the set it is told` | a steady leader learns a set that it never met (#1762) |
@@ -301,6 +328,7 @@ every node, and only majorities).
 | mark | `paros-journal: controller: hold, unsettled` | rule 8: a recovery is open, no order |
 | mark | `paros-journal: controller: hold, gc not effective` | rule 9: an old configuration is in force, no order |
 | mark | `paros-journal: controller: hold, no spare` | rule 10: no spare, no order |
+| mark | `paros-journal: controller: hold, the target loses a column` | rule 13: a grid configuration with the spare has a column with no fresh Phase-2 quorum, no order |
 | mark | `paros-journal: controller: hold, phase 1 lost` | rule 4: the fresh members are no Phase-1 quorum, no order |
 
 ### Moves, wipes and retirements, as the workload and the shards see them
@@ -353,14 +381,20 @@ every node, and only majorities).
 | mark | `learn: a learn heals a faulty learned record` | a faulty learned record is written again by a later learn (catch-up, a Chosen or a Phase 1 heal) |
 | mark | `journal-sim: a sealed state outgrows the metainfo` | the client table of a journal has no bound: a truncation seals a table larger than a metainfo block, and the node store keeps it |
 | mark | `journal-sim: a node boots with a damaged sealed state` | rot of the sealed state loses the base of a replica and no vote: the node boots with no floor |
+| mark | `journal-sim: a sealed state is ahead of its metainfo` | the sealed state holds a floor that the metainfo does not, as after a crash that kept the entry of a batch and lost its metainfo: the node takes the floors that the entry proves |
+| mark | `journal-sim: a node boots with a vote above its stored promise` | a crash keeps a vote of the last batch and loses its metainfo: the vote proves its promise |
 | mark | `journal-sim: a peer heals a damaged sealed state` | a node that lost its sealed state takes it again from the trim point of a peer |
 | mark | `journal-sim: the journal healed after a damage` | the journal settles after rot lost the state of a node |
 | count | `damaged` | a node that lost its state to rot never runs again under its id |
 
-### The recording wrappers: the judge of votes reads them
+### The recording wrappers: the judges of the votes, of the stores and of the quiet tail read them
 
 | Kind | Name | Proves |
 |---|---|---|
+| count | `store batch durable` | the store of a node returns for a batch |
+| count | `store read` | a node reads its store back at a boot |
+| count | `matchmaker store batch durable` | the store of a matchmaker returns for a batch |
+| count | `matchmaker store read` | a matchmaker reads its store back at a boot |
 | count | `boot` | a node boots from its disk |
 | count | `promise` | a node makes a promise durable |
 | count | `vote` | a node makes a vote durable |

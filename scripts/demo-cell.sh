@@ -240,6 +240,7 @@ echo "== a damaged manifest makes a new machine, and the journals go on"
 stop TERM 1
 rm cell/1/manifest/*.hint
 start 1
+wait_until "cat 1.log" "the manifest is damaged.* that it deletes: [1-9]" "$LIMIT"
 wait_until "$(printf '%q init' "$parosctl")" "$(socket_of 1) .*lost its disk" "$LIMIT"
 journals_work
 

@@ -433,29 +433,169 @@ fn open_phase1(n: &mut ColocatedNode, prior: &[AcceptorConfig]) -> Vec<NodeId> {
     targets
 }
 
-/// A paging campaign's keep-alive asks only the members of its
-/// configurations. A pool node outside them can still promise: the tally
-/// ignores it, and the keep-alive never reaches it.
-#[test]
-fn a_keep_alive_skips_a_promiser_outside_the_configurations() {
+/// A campaign of node 0 in `{0, 1, 2}` with the spare node 3, that pages
+/// the suffix of node 1.
+fn paging_with_a_spare() -> ColocatedNode {
     let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2, 3], 1);
     let targets = open_phase1(&mut n, &[cfg(&[0, 1, 2])]);
     assert!(!targets.contains(&NodeId(3)), "Phase 1 skips the spare");
     n.set_election_timeout(1_000);
-    let camp = n.ballot();
-    n.step(promise(3, camp));
-    assert!(!n.is_leader(), "the spare's promise counts for nothing");
-    // Node 1 answers one page of a longer suffix: the campaign pages it.
     let page = BTreeMap::from([(Slot(0), (ballot(0, 2), ucmd(9, 0, 1)))]);
-    n.step(promise(1, camp).accepted(page).next(Some(Slot(1))));
+    n.step(promise(1, n.ballot()).accepted(page).next(Some(Slot(1))));
     assert!(!n.is_leader(), "a paged answer is not complete yet");
     let _ = drain(&mut n);
+    n
+}
+
+/// A paging campaign keeps a spare quiet: the spare may campaign, and its
+/// higher ballot would end a campaign that reads a long suffix. Its promise
+/// still counts for nothing.
+#[test]
+fn a_paging_campaign_keeps_a_spare_quiet() {
+    let mut n = paging_with_a_spare();
+    let camp = n.ballot();
     n.tick();
-    let keep_alive = sent_to(&drain(&mut n), "Prepare");
+    let sent = drain(&mut n);
+    let keep_alive: Vec<Message> = sent
+        .into_iter()
+        .filter(|(to, m)| *to == NodeId(3) && matches!(m, Message::Prepare { .. }))
+        .map(|(_, m)| m)
+        .collect();
+    assert_eq!(keep_alive.len(), 1, "one keep-alive: {keep_alive:?}");
+
+    let mut spare = deployed_node(3, &[0, 1, 2], &[0, 1, 2, 3], 1);
+    spare.set_election_timeout(1_000);
+    spare.tick();
+    spare.tick();
+    assert_eq!(spare.election_elapsed(), 2);
+    spare.step(keep_alive[0].clone());
+    assert_eq!(spare.election_elapsed(), 0, "the spare's clock restarts");
+
+    n.step(promise(3, camp));
+    assert!(!n.is_leader(), "the spare's promise counts for nothing");
+}
+
+/// A removed member can hold votes that the campaign never reads. The
+/// keep-alive draws none of them, and no acceptor floor refuses it.
+#[test]
+fn a_keep_alive_draws_no_vote_of_a_removed_member() {
+    let mut n = paging_with_a_spare();
+    let camp = n.ballot();
+    n.tick();
+    let sent = drain(&mut n);
+    let (_, keep_alive) = sent
+        .iter()
+        .find(|(to, m)| *to == NodeId(3) && matches!(m, Message::Prepare { .. }))
+        .expect("the removed member gets a keep-alive");
+
+    let mut removed = deployed_node(3, &[0, 1, 2, 3], &[0, 1, 2, 3], 1);
+    for slot in 0..20 {
+        removed.step(accept(1, ballot(0, 1), slot, ucmd(9, slot, 1)));
+    }
+    let _ = drain(&mut removed);
+    removed.step(keep_alive.clone());
+    let answers = drain(&mut removed);
+    let [
+        (
+            NodeId(0),
+            Message::Promise {
+                ballot,
+                accepted,
+                next_from_slot,
+                ..
+            },
+        ),
+    ] = answers.as_slice()
+    else {
+        panic!("one promise: {answers:?}");
+    };
+    assert_eq!(*ballot, camp);
+    assert!(accepted.is_empty(), "no vote crosses: {accepted:?}");
+    assert_eq!(*next_from_slot, None);
+}
+
+/// A leader with an open repair probe asks the prior configurations again, so
+/// a prior member can refuse it, although no round asks that member.
+#[test]
+fn a_nack_of_a_prior_member_deposes_a_leader_with_an_open_probe() {
+    let mut n = deployed_node(0, &[0, 3, 4], &[0, 1, 2, 3, 4, 5], 1);
+    open_phase1(&mut n, &[cfg(&[0, 1, 2])]);
+    n.set_election_timeout(1_000);
+    let camp = n.ballot();
+    let votes = BTreeMap::from([(Slot(0), (ballot(0, 2), ucmd(9, 0, 1)))]);
+    let faulty = BTreeMap::from([(Slot(1), ballot(0, 2))]);
+    n.step(promise(3, camp));
+    n.step(promise(1, camp).accepted(votes).faulty(faulty));
+    assert!(n.is_leader());
+    assert!(n.proposer().probe().is_some(), "slot 1 is blocked");
+    assert!(n.proposer().rounds().is_open_at(Slot(0), camp));
+    let _ = drain(&mut n);
+    let nack = |from: u64| Message::Nack {
+        from: NodeId(from),
+        ballot: camp,
+        slot: Slot(0),
+        floor: Slot(0),
+    };
+    n.step(nack(5));
+    assert!(n.is_leader(), "node 5 is in no configuration");
+    n.step(nack(2));
+    assert!(!n.is_leader(), "the probe asks node 2");
+}
+
+/// A `Nack` of `camp` at slot 1.
+fn nack_at_one(from: u64, camp: Ballot, floor: u64) -> Message {
+    Message::Nack {
+        from: NodeId(from),
+        ballot: camp,
+        slot: Slot(1),
+        floor: Slot(floor),
+    }
+}
+
+/// The `Nack` of a spare leaves the campaign open: the win needs no answer
+/// of it. The `Nack` of a member ends the campaign.
+#[test]
+fn a_nack_of_a_spare_does_not_end_a_campaign() {
+    let mut n = paging_with_a_spare();
+    let camp = n.ballot();
+    n.step(nack_at_one(3, camp, 0));
+    assert_eq!(n.role(), NodeRole::Candidate, "a spare's Nack is ignored");
+    n.step(nack_at_one(2, camp, 0));
+    assert_eq!(n.role(), NodeRole::Follower, "a member's Nack ends it");
+}
+
+/// The `Nack` of a node outside the leader's configuration can come after
+/// the win, at a slot where the new leader has a round open: the node got the
+/// first `Prepare` as the owner of an abandoned ballot, or as a member of a
+/// configuration that a testimony dropped. It does not end the leadership,
+/// because the round asks only members. The `Nack` of a member ends it.
+#[test]
+fn a_late_nack_of_a_spare_does_not_depose_the_leader() {
+    let mut n = paging_with_a_spare();
+    let camp = n.ballot();
+    let page = BTreeMap::from([(Slot(1), (ballot(0, 2), ucmd(9, 1, 1)))]);
+    n.step(promise(1, camp).first_slot(Slot(1)).accepted(page));
+    assert!(n.is_leader(), "the last page wins");
+    let _ = drain(&mut n);
     assert!(
-        !keep_alive.contains(&NodeId(3)),
-        "a keep-alive never reaches a node outside the configurations: {keep_alive:?}"
+        n.proposer().rounds().is_open_at(Slot(1), camp),
+        "the leader recovers slot 1"
     );
+    n.step(nack_at_one(3, camp, 0));
+    assert!(n.is_leader(), "a spare's Nack does not depose the leader");
+    n.step(nack_at_one(2, camp, 0));
+    assert!(!n.is_leader(), "a member's Nack deposes it");
+}
+
+/// The acceptor floor that a `Nack` carries is a fact about chosen slots, so
+/// a candidate learns it from a spare too, and its campaign stays open.
+#[test]
+fn a_nack_of_a_spare_still_teaches_its_floor() {
+    let mut n = paging_with_a_spare();
+    let camp = n.ballot();
+    n.step(nack_at_one(3, camp, 5));
+    assert_eq!(n.acceptor().first_slot(), Slot(5), "the floor is learned");
+    assert_eq!(n.role(), NodeRole::Candidate, "the campaign stays open");
 }
 
 /// A keep-alive asks a peer that answered and is a member of the campaign's
@@ -1755,6 +1895,48 @@ fn a_candidate_asks_the_owner_of_an_abandoned_ballot() {
     assert!(n.is_leader(), "the owner's testimony drops {{0,1,2,3}}");
 }
 
+/// The campaign needs the testimony of the owner of an abandoned ballot, a
+/// node outside its configurations: the owner's `Nack` ends the campaign, and
+/// the floor that it carries is where the next one asks from. Once the owner
+/// testified, its `Nack` ends nothing.
+#[test]
+fn a_nack_of_an_owner_ends_a_campaign_that_waits_for_its_testimony() {
+    let new = cfg(&[0, 1, 2, 3, 5]);
+    let old = cfg(&[0, 1, 2, 3]);
+    let open = || {
+        let mut n = deployed_node(2, &[0, 1, 2, 3, 5], &[0, 1, 2, 3, 4, 5], 1);
+        let floor = ballot(12, 0);
+        let stale = ballot(13, 4);
+        n.step(prepare(4, stale));
+        let _ = drain(&mut n);
+        campaign(&mut n);
+        let b = n.ballot();
+        drain_match_requests(&mut n);
+        let history = [(floor, new.clone()), (stale, old.clone())];
+        let step = n.on_match_reply(registered(0, b, &history, floor));
+        assert!(matches!(step, MatchStep::Completed { .. }), "{step:?}");
+        let _ = drain(&mut n);
+        n
+    };
+    let nack = |ballot: Ballot| Message::Nack {
+        from: NodeId(4),
+        ballot,
+        slot: Slot(0),
+        floor: Slot(5),
+    };
+
+    let mut n = open();
+    n.step(nack(n.ballot()));
+    assert_eq!(n.role(), NodeRole::Follower, "the owner's Nack ends it");
+    assert_eq!(n.acceptor().first_slot(), Slot(5), "the floor is learned");
+
+    let mut n = open();
+    n.step(testifying_promise(4, n.ballot(), Some(ballot(13, 4))));
+    assert_eq!(n.role(), NodeRole::Candidate, "the quorums are missing");
+    n.step(nack(n.ballot()));
+    assert_eq!(n.role(), NodeRole::Candidate, "its testimony is in already");
+}
+
 /// An owner outside the pool is never asked: no message leaves the pool.
 #[test]
 fn a_candidate_never_asks_an_owner_outside_its_pool() {
@@ -2246,6 +2428,32 @@ fn a_released_belief_stores_the_configuration_a_matchmaker_keeps() {
         assert_eq!(request.config, cfg(&[0, 1]));
         assert_eq!(request.bound, Bound::Heard(kept));
     }
+}
+
+/// The feedback names the configuration of the next campaign: a refusal
+/// stores the one in use, which leaves the node outside, while its belief
+/// still names it. Rule 2 of `paros-controller` reads it.
+#[test]
+fn a_refused_campaign_reports_that_the_next_one_leaves_the_node_outside() {
+    let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2], 3);
+    assert!(n.feedback().next_member, "the bootstrap names node 0");
+    campaign(&mut n);
+    let b = n.ballot();
+    let refusal = MatchRefusal::Released {
+        watermark: ballot(8, 2),
+        newest: Some((ballot(9, 2), cfg(&[1, 2]))),
+    };
+    for matchmaker in [0, 1] {
+        let _ = n.on_match_reply(refused(matchmaker, b, refusal.clone()));
+    }
+    let feedback = n.feedback();
+    assert!(
+        feedback.acceptors.contains(feedback.id),
+        "the belief still names node 0"
+    );
+    assert!(!feedback.next_member, "its next campaign does not");
+    let _ = n.order_configuration(&cfg(&[0, 1]));
+    assert!(n.feedback().next_member, "an order names it again");
 }
 
 /// An owner's order is bound to no ballot, and a released refusal never

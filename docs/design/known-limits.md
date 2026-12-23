@@ -31,6 +31,21 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   knows is dead is a change to the paper: it needs a simulation judge with a red control and
   Pierre's go.
 
+- **L35. A replica tier, once deployed, keeps its size** (#1976 (a learner that leaves the
+  replica tier)). The core has no rule for a learner that leaves the tier: a node takes catch-up
+  only from a learner of the configuration in force. So a leader and an owner's order refuse a move that changes the
+  `replica_count` of the configuration that the node believes in force when it is above zero
+  (`ReconfigureRefusal::TierChange`). A first tier on a configuration with none is allowed, so
+  that a running journal can add a tier. The refusal does not cover a campaign: a node that
+  missed the move to a first tier, by a crash or a partition, still campaigns with its older
+  configuration (as `node/matchmaking.rs` allows), and if it wins, the tier is dropped. No
+  program of the tree changes a tier today (`paros-journal` builds none, controller rule 12 and
+  every `consensus-sim` flavor keep the counts). What
+  would decide the point: a retirement rule for a replica that the configuration in force does not
+  count (it stops only once the floor point over the learners in force reaches its acceptor
+  floor). The reports are no part of it: a report counts only for the leadership whose beat it
+  answers (D7 of `docs/design/paper-departures.md`), and a move is a new ballot.
+
 ## The journal controller
 
 - **L15. No walk makes the thresholds of the controller matter** (`journal-controller.md`). The walk of the
@@ -82,9 +97,10 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   before the set in force too.
 - **L27. Bounds of the moonpool adapter and of a node's memory** (fresh review C5 of the stage 1
   close-out, 2026-12-12). These bounds are known and not checked at the call:
-  - A node remembers each client call that it took, and each call that waits, for
-    `pending_ticks` (L25), with no limit on their count: a client that sends many call ids grows
-    the memory of the node by its call rate times `pending_ticks`.
+  - A node remembers each client call that it took for `pending_ticks` (L25), and holds each
+    read that waits and each reader it knows. Each of the three counts is bounded by
+    `Tunables::held_calls` (4,096 by default): past it the node answers `ClientAnswer::Busy`, and
+    the handle calls again later or at another node.
   - The mailbox of a task in paros-journal-moonpool holds at most `MAILBOX_PACKETS` packets and
     `MAILBOX_FRAMES` frames of bytes (an empty mailbox always takes one packet). A packet beyond
     either bound is dropped, as a lost packet is.
@@ -104,11 +120,16 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   by Pierre on 2026-12-12). These limits are choices, not faults. Each one is lifted only for a
   user that needs it: parosd is their user. (Many writers, the first one, was lifted by #1837
   (many writers in paros-journal and journal-sim).)
-  - **A majority only.** Each configuration of nodes and each matchmaker set uses majority
-    quorums (`QuorumSystem::Majority`). The core builds grids, but the journal and its
-    controller do not use them. So the holds of rules 11 and 13 of `paros-controller` (a
-    spare outside a pool, and a new configuration that loses a column) never fire in this
-    journal: it has one pool for every node, and only majorities.
+  - **Grids: one silent member at a time, no 3 by 3.** A journal may choose an acceptor grid
+    for its configurations (`JournalConfig::quorum`), and every configuration is built with
+    it (`JournalConfig::configuration`; `scripts/check-journal-quorum.sh` fails on a quorum
+    system that the code of the journal names outside `config.rs`, other than as a pattern).
+    journal-sim runs 2 by 2, 2 by 3 and 3 by 2 grids, which tolerate one failure; no seed has
+    the processes of a 3 by 3 grid. The controller replaces one silent member at a time, so
+    with two silent members of a grid it holds (rule 13) until one answers again; the rule
+    12 that replaces several is #1868 (roles in the journal), step 2. The hold of rule 11 (a
+    spare outside a pool) never fires: every node has the one pool of the journal. Each
+    matchmaker set uses majority quorums.
   - **A lost matchmaker store is not healed under its id.** A wiped node never runs again
     under its id, and the controller moves the journal onto a spare. A matchmaker store with
     no identity mark refuses every bootstrap, so it never serves again under its id, and item
@@ -159,8 +180,8 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   journal controller) declares the target before the call leaves, because the leader declares
   the move only once the call reaches it, and a target wiped in between is registered with a
   lost majority. A journal controller chooses the target from feedback that can be older than
-  a wipe, so it sends the call only once a Phase-1 quorum of the target answered an ask sent
-  after the booking. The shards of the registrations and of the bookings belong to the run, not
+  a wipe, so it sends the call only once all but the failures that the target tolerates
+  answered an ask sent after the booking, a Phase-1 quorum among them. The shards of the registrations and of the bookings belong to the run, not
   to the task that declared them (the `Ledger` of `paros_journal::shard`): a floor that any node
   knows ends every registration below it, so a node that restarted, retired or lost its disk
   leaves its registrations only until the next floor, and a caller ends the bookings of its
@@ -168,10 +189,17 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   the view of its leader names no next or older configuration. Six gaps stay:
   - The shard of a registration ends once a floor above its ballot is effective, or once every
     matchmaker of the latest set reported a floor above its bound and none keeps its
-    configuration; a node then opens no new one. An order, or a stale campaign (a node outside
-    the configuration in force) while one matchmaker has not taken the floor, keeps its shard
-    until then: that matchmaker would register a late copy of the request (#1853 (stale
-    registration and booking shards)).
+    configuration; a node then opens no new one. An order and the campaigns of one configuration
+    end apart, and the shard ends with the last of them. A registration that the ledger knows
+    only from the report of a matchmaker also ends once every member of a later set reported and
+    none keeps it. A campaign with an answer of the old set from before it stopped can have
+    heard one, or can still hear one there: it can lose its Phase 1, and the next one asks the
+    new set. An order, or a stale campaign (a node outside the configuration in force) while one
+    matchmaker has not taken the floor, keeps its shard until then: that matchmaker would
+    register a late copy of the request (#1853 (stale registration and booking shards)). A boot
+    of a node ends its orders that a crash lost before their persist. An order of a node that
+    never boots on its store again, and that no member of the matchmaker set in force keeps, has
+    no rule that ends it (#2011 (order of a lost node)).
   - A registration and a booking have no records. Each node
     store claims them (`paros_journal::shard::node_families`), so a host whose node store a
     wipe erased counts as no copy, also when a later call names it, and a damage of the store's
@@ -222,10 +250,15 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   entry. A handle speaks as one pseudonym for each request it has in flight at one time and uses
   its pseudonyms again, but each new handle (a restart of its process) draws new ones. So the
   table grows with the handles that ever ran. It lives in the sealed state of each node store,
-  one entry that each truncation writes whole, and in each `TrimmedTo`. The entry has no local
-  twin: a node that loses it to rot needs a peer, and a journal of one node does not heal it. No frame bound counts it,
-  and a table larger than a frame stops the catch-up of a node that is below the floor. Forgetting a client is a rule that the papers
-  do not give (a late copy of a forgotten client's request would run again), so it needs a
+  which each truncation writes whole, and a `TrimmedTo` carries it in pages of at most
+  `Limits::table_page` rows (#1874 (bound the client table)), so no frame bounds the whole table.
+  The learner holds the pages it gathered in memory until it jumps, and a gather ends only if
+  the peer's floor stays at one point for its round trips: a journal that truncates more often
+  than that keeps a node below the floor of a table larger than one page (4,096 rows by
+  default). The
+  entry has no local twin: a node that loses it to rot needs a peer, and a journal of one node
+  does not heal it. Forgetting a client is a rule that the papers do not give (a late copy of a
+  forgotten client's request would run again), so it needs a
   simulation judge with a red control first.
 - **L33. A ticket lives in the memory of its handle** (#1872 (resume a request after
   `Unknown`)). On a many-writer journal (`JournalConfig::writer_mode`) the log does not
@@ -242,5 +275,6 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   campaign can come up to 32 s after the quorum is back, and up to 64 s when only nodes outside
   the configuration that they store can campaign: such a node waits two timeouts. A lost
   `Prepare` or two campaigns at once can cost one more timeout. A campaign that takes longer than
-  the longest range can still be restarted by other nodes. The first range comes back once a
+  the longest range can still be restarted by the campaigns of other members (a `Prepare` of a
+  node outside the configuration does not restart a member's clock). The first range comes back once a
   leader lasts.

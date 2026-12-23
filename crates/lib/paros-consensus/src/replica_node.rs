@@ -54,8 +54,11 @@
 //!   each request alone, through the client table. One replica, `slot %
 //!   replica_count` ([`crate::membership::ReplicaId::replier_of`]), sends
 //!   the results of the slot to an unbatcher ([`ReplicaReady::results`]);
-//!   the proposer holds no waiter for a request of a client: only the
-//!   replier answers it. A `ReplicaNode` also serves leaderless reads
+//!   the proposer holds no waiter for a request of a client. Every replica
+//!   of the tier answers a **copy** of a client's last request, whatever
+//!   its slot (frankenpaxos `Replica.executeCommand`): while a replica is
+//!   down, the clients of its slots get their answers with a re-send, from
+//!   each other replica that applies its slot. A `ReplicaNode` also serves leaderless reads
 //!   on the chosen log (§3.4).
 //!
 //! # The couplings: what still ties an acceptor to a chosen index?
@@ -82,7 +85,9 @@
 //! A learn writes no vote, and the matchmaker GC fence counts the acceptor
 //! floors of a Phase-2 quorum of `C_b` (Matchmaker Paxos §3.5, scenario 3,
 //! #1781 (GC on the learners' watermark)): below them `f + 1` learners hold
-//! each slot, and the quorum refuses a Phase 1 there.
+//! each slot, and the quorum refuses a Phase 1 there. Those learners can all
+//! be members of an old configuration, so GC also waits until the floor point
+//! over the learners of `C_b` is above the fence (`node/gc.rs`).
 //!
 //! **Still load-bearing:**
 //!
@@ -120,19 +125,19 @@ pub mod ready;
 
 use crate::belief::{Belief, Judgement};
 use crate::contract::config::Config;
-use crate::contract::limits::{CATCHUP_BATCH, Limits, READ_BATCH, READ_TTL_TICKS};
+use crate::contract::limits::{CATCHUP_BATCH, Limits, READ_BATCH, READ_TTL_TICKS, TABLE_PAGE};
 use crate::contract::message::{Audience, Message, Party, ReadAt};
 use crate::contract::reply::ResultBatch;
 use crate::contract::storage::Storage;
 use crate::contract::write::WriteOp;
 use crate::journal::state::JournalState;
-use crate::journal::{Command, Seq};
+use crate::journal::{ClientId, Command, Seq};
 use crate::membership::{AcceptorConfig, MAX_ROLE_COUNT, ReaderId, ReplicaId};
 use crate::quorum_read::{HeldReads, ReadBasis};
-use crate::replica::catch_up::CatchUp;
 use crate::replica::catch_up::serve::{Served, serve};
+use crate::replica::catch_up::{CatchUp, Page};
 use crate::replica::learned::{LearnedBoot, LearnedLog};
-use crate::replica::{Replica, UnbatcherTurn};
+use crate::replica::{Answers, Replica, UnbatcherTurn};
 use crate::types::{Ballot, NodeId, Slot};
 
 /// Monotone counters this incarnation, for the driver's audit report and
@@ -169,7 +174,8 @@ pub struct ReplicaCounters {
 #[derive(Clone, Debug)]
 pub struct ReplicaNode {
     /// Its place in the replica tier: it answers the clients of each slot
-    /// `s` with `s % replica_count == id` ([`ReplicaId::replier_of`]).
+    /// `s` with `s % replica_count == id` ([`ReplicaId::replier_of`]), and
+    /// a copy of a request in any slot.
     id: ReplicaId,
     /// Who this replica is (outside the pool), the acceptors it pulls from
     /// before it has heard a leader, and the deployment's replica count.
@@ -361,7 +367,13 @@ impl ReplicaNode {
                     self.counters.ignored += 1;
                 }
             }
-            Message::TrimmedTo { from, point, state } => self.on_trimmed_to(from, point, state),
+            Message::TrimmedTo {
+                from,
+                point,
+                state,
+                start,
+                next,
+            } => self.on_trimmed_to(from, point, state, start, next),
             // A replica is no acceptor: the GC floor and the floor point a
             // beat carries are for the acceptors, not for it.
             Message::Heartbeat {
@@ -372,8 +384,13 @@ impl ReplicaNode {
                 fence,
                 gc_floor: _,
                 floor: _,
-            } => self.on_heartbeat(from, ballot, commit, config, fence),
-            Message::CatchUpRequest { from, from_slot } => self.on_catchup_request(from, from_slot),
+                beat,
+            } => self.on_heartbeat(from, ballot, beat, commit, config, fence),
+            Message::CatchUpRequest {
+                from,
+                from_slot,
+                table_from,
+            } => self.on_catchup_request(from, from_slot, table_from),
             Message::Read { reply_to, ctxs, at } => self.on_read(reply_to, &ctxs, at),
             _ => self.counters.ignored += 1,
         }
@@ -510,6 +527,7 @@ impl ReplicaNode {
         &mut self,
         from: NodeId,
         ballot: Ballot,
+        beat: u64,
         commit: Option<Slot>,
         config: Option<AcceptorConfig>,
         fence: Option<Slot>,
@@ -532,7 +550,9 @@ impl ReplicaNode {
             self.request_catch_up(from, self.replica.first_unchosen());
         }
         // The replica's report answers the beat (frankenpaxos's
-        // `ChosenWatermark`), synced before it leaves.
+        // `ChosenWatermark`), synced before it leaves. It names the beat, so
+        // the leader tells it from an answer of the store that this place of
+        // the tier had before.
         let watermark = self.catch_up_need();
         if watermark > self.reported {
             self.pending_writes.push(WriteOp::Report(watermark));
@@ -543,6 +563,8 @@ impl ReplicaNode {
             Message::ChosenWatermark {
                 from: self.config.id,
                 replica: self.id,
+                ballot,
+                beat,
                 watermark,
             },
         ));
@@ -557,20 +579,34 @@ impl ReplicaNode {
     /// replica's learned log from `from_slot`, or its trim point. Any
     /// address but its own: a node of the pool, or another replica of the
     /// tier, which the driver routes and this replica cannot tell apart.
-    fn on_catchup_request(&mut self, from: NodeId, from_slot: Slot) {
+    fn on_catchup_request(&mut self, from: NodeId, from_slot: Slot, table_from: Option<ClientId>) {
         if from == self.config.id {
             self.counters.ignored += 1;
             return;
         }
         let writes = self.pending_writes.len();
         let me = self.config.id;
-        match serve(&self.replica, &self.log, from_slot, self.limits.page_bytes) {
-            Some(Served::Trimmed { point, state }) => self.pending_messages.push((
+        match serve(
+            &self.replica,
+            &self.log,
+            from_slot,
+            table_from,
+            self.limits.page_bytes,
+            self.limits.table_page,
+        ) {
+            Some(Served::Trimmed {
+                point,
+                state,
+                start,
+                next,
+            }) => self.pending_messages.push((
                 Audience::Node(from),
                 Message::TrimmedTo {
                     from: me,
                     point,
                     state,
+                    start,
+                    next,
                 },
             )),
             Some(Served::Page(entries)) => self.pending_messages.push((
@@ -674,8 +710,15 @@ impl ReplicaNode {
     /// A peer's trim point: only a pooled node's, and only as the answer to
     /// a request of this replica below the point. An unasked point (a peer
     /// that pushes its prefix) makes the replica ask that peer.
-    fn on_trimmed_to(&mut self, from: NodeId, point: Slot, state: JournalState) {
-        if !self.in_pool(from) || point <= self.log.floor() {
+    fn on_trimmed_to(
+        &mut self,
+        from: NodeId,
+        point: Slot,
+        state: JournalState,
+        start: Option<ClientId>,
+        next: Option<ClientId>,
+    ) {
+        if !self.in_pool(from) || point <= self.log.floor() || state.clients.len() > TABLE_PAGE {
             self.counters.ignored += 1;
             return;
         }
@@ -683,6 +726,19 @@ impl ReplicaNode {
             self.request_catch_up(from, self.catch_up_need());
             return;
         }
+        // A client table larger than one page crosses in several pages of
+        // one point: the replica gathers them, as a node does.
+        let state = match self.catch_up.take_page(point, state, start, next) {
+            Page::Whole(state) => state,
+            Page::More(_) | Page::Restart => {
+                self.request_catch_up(from, self.catch_up_need());
+                return;
+            }
+            Page::Ignore => {
+                self.counters.ignored += 1;
+                return;
+            }
+        };
         self.trim_to(point, state);
         self.catch_up.answered();
         // The walk after the jump may apply a `Truncate` above the point.
@@ -770,6 +826,7 @@ impl ReplicaNode {
             Message::CatchUpRequest {
                 from: self.config.id,
                 from_slot,
+                table_from: self.catch_up.table_from(need),
             },
         ));
     }
@@ -838,27 +895,45 @@ impl ReplicaNode {
     }
 
     /// Answer the clients of the slots the walk applied past `walked`
-    /// (Compartmentalized Paxos §3.3): this replica answers a slot `s` when
+    /// (Compartmentalized Paxos §3.3, frankenpaxos `Replica.executeCommand`):
+    /// this replica answers every request of a slot `s` when
     /// `s % replica_count` names it, under the count of the configuration
-    /// it believes in force. Two replicas that disagree on the count can
-    /// both answer a slot, or neither: the client table makes a duplicate
-    /// safe, and the client's re-send heals a missing reply.
+    /// it believes in force, and the copies ([`Answers::Copies`]) of every
+    /// other slot. Two replicas that disagree on the count can both answer a
+    /// slot, or neither, and a copy gets one answer from each replica: the
+    /// client keeps the first one. The client's re-send heals a missing
+    /// reply, also while a replica is down. A replica of an id outside the
+    /// tier answers nothing.
     fn answer_clients(&mut self, walked: usize) {
         let count = self.belief.config().replica_count();
         let unbatchers = self.config.unbatcher_count;
-        let before = self.pending_results.len();
+        if !usize::try_from(self.id.0).is_ok_and(|id| id < count) {
+            return;
+        }
+        let mut answered = (false, false);
         for committed in &self.replica.committed()[walked..] {
-            if ReplicaId::replier_of(committed.slot, count) != Some(self.id) {
-                continue;
-            }
-            if let Some(batch) = self.unbatcher_turn.batch(committed, unbatchers) {
+            let answers = if ReplicaId::replier_of(committed.slot, count) == Some(self.id) {
+                Answers::Every
+            } else {
+                Answers::Copies
+            };
+            if let Some(batch) = self.unbatcher_turn.batch(committed, answers, unbatchers) {
                 self.pending_results.push(batch);
+                match answers {
+                    Answers::Every => answered.0 = true,
+                    Answers::Copies => answered.1 = true,
+                }
             }
         }
         probe!(
             sometimes,
-            self.pending_results.len() > before,
+            answered.0,
             "reply: the replica of a slot answers its clients"
+        );
+        probe!(
+            sometimes,
+            answered.1,
+            "reply: a replica answers a copy in a slot of another one"
         );
     }
 

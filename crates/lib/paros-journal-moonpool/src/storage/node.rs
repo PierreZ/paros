@@ -172,6 +172,8 @@ struct Sealed {
     /// The promise of the batch that wrote the entry, which its id holds.
     promise: Ballot,
     damaged: bool,
+    /// The entry holds a floor that the metainfo does not.
+    ahead: bool,
 }
 
 /// Reads the sealed state of `journal`, and sets the replica's floor of
@@ -204,10 +206,12 @@ async fn load_sealed<P: LocalStorageProvider>(
             state: meta.sealed.clone(),
             promise: Ballot::zero(),
             damaged: false,
+            ahead: false,
         }),
         Some((_, Ok(entry))) => {
             let (first, floor, state): (Slot, _, _) = postcard::from_bytes(&entry.payload)
                 .map_err(|e| refused("the sealed state of a node does not decode", e))?;
+            let ahead = first > meta.first || floor > meta.learned_first;
             meta.first = meta.first.max(first);
             meta.learned_first = floor;
             meta.sealed = JournalState::default();
@@ -217,6 +221,7 @@ async fn load_sealed<P: LocalStorageProvider>(
                 state,
                 promise: id_ballot(&entry.id),
                 damaged: false,
+                ahead,
             })
         }
         Some((_, Err(ReadError::Damaged { id, .. }))) => {
@@ -227,6 +232,7 @@ async fn load_sealed<P: LocalStorageProvider>(
                 state: JournalState::default(),
                 promise: id_ballot(&id),
                 damaged: true,
+                ahead: false,
             })
         }
         Some((_, Err(failed))) => Err(read_failed(
@@ -247,9 +253,26 @@ pub struct NodeImage {
     faulty: Vec<(Slot, Ballot)>,
     learned: BTreeMap<Slot, (Ballot, Command)>,
     learned_faulty: Vec<Slot>,
+    /// A vote is above the promise of the metainfo.
+    vote_ahead: bool,
 }
 
 impl NodeImage {
+    /// Whether the entry of the sealed state held a floor that the metainfo
+    /// did not: a crash kept the entry of a batch and lost its metainfo, or a
+    /// boot that read the entry damaged wrote a lower floor of the replica.
+    #[must_use]
+    pub fn sealed_ahead(&self) -> bool {
+        self.sealed.ahead
+    }
+
+    /// Whether the crash before this load kept a vote of the last batch and
+    /// lost its metainfo: the vote raised the promise of the image.
+    #[must_use]
+    pub fn vote_ahead(&self) -> bool {
+        self.vote_ahead
+    }
+
     /// Whether the entry of the sealed state was damaged: the node boots
     /// with an empty one and no floor, and learns it again from a peer.
     #[must_use]
@@ -269,8 +292,10 @@ impl NodeImage {
             .values()
             .map(|(ballot, _)| *ballot)
             .chain(self.faulty.iter().map(|(_, ballot)| *ballot));
+        let highest = votes.max().unwrap_or_default();
         let promise = &mut self.meta.hard.max_promised_ballot;
-        *promise = votes.fold((*promise).max(self.sealed.promise), Ord::max);
+        self.vote_ahead = highest > *promise;
+        *promise = highest.max(*promise).max(self.sealed.promise);
     }
 }
 
@@ -542,6 +567,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             faulty,
             learned,
             learned_faulty,
+            vote_ahead: false,
         };
         image.raise_promise();
         self.open = Some((journal, image.meta.clone()));

@@ -1,6 +1,6 @@
 use paros_consensus::journal::Seq;
 
-use super::{MAGIC, Record, crc32c, run};
+use super::{MAGIC, Record, crc32c, rest, run};
 
 #[test]
 fn the_crc_is_crc32c() {
@@ -20,15 +20,17 @@ fn every_record_comes_back_from_its_bytes() {
         },
         Record::Chunk {
             covers_up_to: Seq(42),
+            offset: 7,
             bytes: vec![0, 1, 2],
         },
         Record::Chunk {
             covers_up_to: Seq(1),
+            offset: 0,
             bytes: Vec::new(),
         },
         Record::End {
             covers_up_to: Seq(42),
-            chunks: 3,
+            length: 3,
             checksum: 0xDEAD_BEEF,
         },
     ] {
@@ -57,7 +59,7 @@ fn bytes_of_another_format_are_no_record() {
     assert_eq!(Record::decode(&good[..good.len() - 1]), None);
     let end = Record::End {
         covers_up_to: Seq(0),
-        chunks: 1,
+        length: 1,
         checksum: 2,
     }
     .encode()
@@ -76,23 +78,39 @@ fn a_run_cuts_the_state_into_chunks_and_sums_them() {
             },
             Record::Chunk {
                 covers_up_to: Seq(5),
+                offset: 0,
                 bytes: b"ab".to_vec()
             },
             Record::Chunk {
                 covers_up_to: Seq(5),
+                offset: 2,
                 bytes: b"cd".to_vec()
             },
             Record::Chunk {
                 covers_up_to: Seq(5),
+                offset: 4,
                 bytes: b"e".to_vec()
             },
             Record::End {
                 covers_up_to: Seq(5),
-                chunks: 3,
+                length: 5,
                 checksum: crc32c(0, b"abcde")
             },
         ]
     );
+    // The rest of a run after three bytes landed: other cuts, the same end.
+    assert_eq!(
+        rest(Seq(5), b"abcde", 3, 8),
+        vec![
+            Record::Chunk {
+                covers_up_to: Seq(5),
+                offset: 3,
+                bytes: b"de".to_vec()
+            },
+            records[4].clone(),
+        ]
+    );
+    assert_eq!(rest(Seq(5), b"abcde", 5, 2), vec![records[4].clone()]);
     assert_eq!(
         run(Seq(0), b"", 8),
         vec![
@@ -101,7 +119,7 @@ fn a_run_cuts_the_state_into_chunks_and_sums_them() {
             },
             Record::End {
                 covers_up_to: Seq(0),
-                chunks: 0,
+                length: 0,
                 checksum: 0
             }
         ]

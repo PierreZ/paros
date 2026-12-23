@@ -10,18 +10,18 @@ description: A journal can lay its acceptors out in a grid. A write touches one 
 ## The problem
 
 With a plain majority, each write goes to a majority of all acceptors. Add acceptors to share
-the load, and each write gets more expensive, not cheaper.
+the load, and each write costs more.
 
 ## The technique
 
 Lay the acceptors out in a grid of `r` rows and `w` columns, with `r, w >= 2`
-(Compartmentalized Paxos §3.2). At round `n`, slot `s` goes to column `(s + n) mod w`.
+(Compartmentalized Paxos §3.2). With no proxy leader, slot `s` goes to column `(s + n) mod w` at round `n`.
 
 A write needs **every** acceptor of its column; an election needs **every** acceptor of one row.
 A row and a column always share one acceptor, so an election meets every write.
 
 When an acceptor is down, its column cannot take a write. The leader never sends an `Accept`
-again: when the log stalls, a new round gives the slot another column.
+again: when the log stalls, new rounds move the slot to the other columns.
 
 ## Stop some acceptors
 
@@ -42,5 +42,5 @@ a leader asks before it counts a vote.
 ## In paros
 
 - [`QuorumSystem::grid`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/membership/quorum_system.rs) builds the grid, and `column_of` picks the column of a slot.
-- [`node/recover.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/node/recover.rs) opens a new round when the log stalls, and the new ballot gives the slot the next column.
+- [`node/recover.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/node/recover.rs) opens the new round, which gives the slot the next pair of proxy leader and column.
 - The [Quorums](../../paxos/quorums/) page steps through a grid run, message by message.

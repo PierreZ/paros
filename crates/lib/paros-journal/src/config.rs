@@ -42,7 +42,7 @@ pub use address_book::{AddressBook, address_of, endpoint_of};
 use paros_consensus::Config;
 use paros_consensus::journal::{ClientAddress, JournalId, Op, Request, WriterMode};
 use paros_consensus::matchmaker::MatchmakerConfig;
-use paros_consensus::membership::MatchmakerId;
+use paros_consensus::membership::{AcceptorConfig, MatchmakerId, QuorumSystem, ShapeError};
 use paros_consensus::{Limits, NodeId, Value};
 
 /// Where a task or a handle receives its packets. The network of the
@@ -92,6 +92,11 @@ impl Address {
 /// ([`Tunables::fits_batch`]): the network bounds its frames with it.
 pub const REPLY_ADDRESS_BYTES: usize = 129;
 
+/// The most bytes of one row of the client table on the wire: its client
+/// and request ids and its outcome. A trim point carries at most one
+/// write's worth of rows ([`JournalConfig::core_limits`]).
+pub const TABLE_ROW_BYTES: usize = 80;
+
 /// One task of a journal: the consensus role that it runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Role {
@@ -112,6 +117,11 @@ pub enum Role {
     /// An unbatcher (§4.2), by its index in [`JournalConfig::unbatchers`].
     /// It keeps nothing on disk.
     Unbatcher(usize),
+    /// A proxy leader of Compartmentalized Paxos (§3.1), by its index in
+    /// [`JournalConfig::proxy_leaders`], its
+    /// [`ProxyId`](paros_consensus::membership::ProxyId). It keeps nothing
+    /// on disk.
+    ProxyLeader(usize),
 }
 
 impl Role {
@@ -124,6 +134,7 @@ impl Role {
             Role::Controller(_) => "controller",
             Role::Batcher(_) => "batcher",
             Role::Unbatcher(_) => "unbatcher",
+            Role::ProxyLeader(_) => "proxy leader",
         }
     }
 }
@@ -162,6 +173,13 @@ pub struct Tunables {
     /// `call_timeout / tick`, or a node drops a call that its handle still
     /// waits for (the default keeps 10 s against 3 s).
     pub pending_ticks: u64,
+    /// The most client calls that a node remembers ([`Tunables::pending_ticks`]
+    /// long), the most reads that it holds, and the most readers whose
+    /// address it keeps, each counted alone. A call or a read past the
+    /// bound gets [`ClientAnswer::Busy`](crate::wire::ClientAnswer::Busy)
+    /// and is not taken, so a client that sends many call ids cannot grow
+    /// the memory of a node without a limit. Floor: above zero.
+    pub held_calls: usize,
     /// How many beats of its controller a handover of the matchmaker set
     /// may first run with no progress before the controller gives it up.
     /// Each give-up doubles that patience, up to 64 times this value, so a
@@ -169,7 +187,9 @@ pub struct Tunables {
     /// here once the matchmakers in the controller's view report a newer
     /// set. A controller that meets the stopped set finishes it later (item
     /// M1 of `paros_controller::rules`), and the operator can ask again.
-    /// Floor: above zero.
+    /// After lost rounds of the decree a controller waits up to 63 beats
+    /// before it opens the next one, so a value below 64 can give a handover
+    /// up during that wait. Floor: above zero.
     pub handover_stall_ticks: u64,
     /// The time between two beats of a journal controller: at each one it
     /// asks every task for its feedback and evaluates its rules once.
@@ -197,10 +217,19 @@ pub struct Tunables {
     /// bounds a slot's value: a batch's writes carry at most one write's
     /// worth of records and bytes together. Floor: above zero.
     pub batch_requests: usize,
+    /// How long a batcher holds the first request of a lane at most before
+    /// it sends the lane, so that more requests can join the batch. A lone
+    /// request pays it. Apart from [`Tunables::tick`], which also sets the
+    /// elections and the re-sends of the nodes. A delay above
+    /// the tick acts as the tick, because a beat sends the lane too. Floor:
+    /// none; with zero a batcher waits for no other request.
+    pub batch_delay: Duration,
     /// How long a handle waits for the reply to a request before it sends
     /// the same request again: to another batcher, or, with no batcher, to
     /// every node of the journal. The client
-    /// table runs a request once, however many copies reach the leader.
+    /// table runs a request once, however many copies reach the leader. It is
+    /// also the period at which an operator call with no answer asks the
+    /// matchmakers for the live nodes; the call itself goes once.
     /// Floor: above zero, and below [`Tunables::call_timeout`].
     pub resend: Duration,
     /// The time limit of one I/O of the storage of a node or a matchmaker
@@ -218,23 +247,26 @@ pub struct Tunables {
 impl Tunables {
     /// The default tunables: a beat every 50 ms, an election timeout of
     /// 10 to 20 beats, at most 32 times longer after lost campaigns, a call timeout of 3 s, a handover that may stall
-    /// for 100 beats (5 s), at most 64 beats (3.2 s) between two re-sends
+    /// for 100 beats of its controller (25 s), at most 64 beats (3.2 s) between two re-sends
     /// of the open rounds, a controller that beats every 250 ms, a write
     /// of at most 1,024 records and 10 MB (10,000,000 bytes, the size limit
-    /// of a `FoundationDB` transaction), batches of at most 16 requests,
-    /// a re-send of a request after 500 ms with no reply, and a storage
-    /// call that fails after 30 s.
+    /// of a `FoundationDB` transaction), batches of at most 16 requests
+    /// that wait 1 ms for more, a re-send of a request after 500 ms with no
+    /// reply, a node that holds at most 4,096 calls, reads and readers, and a
+    /// storage call that fails after 30 s.
     pub const DEFAULT: Self = Self {
         tick: Duration::from_millis(50),
         election_ticks: (10, 20),
         election_doublings: 5,
         call_timeout: Duration::from_secs(3),
         pending_ticks: 200,
+        held_calls: 4096,
         handover_stall_ticks: 100,
         controller_tick: Duration::from_millis(250),
         write_records: 1024,
         write_bytes: 10_000_000,
         batch_requests: 16,
+        batch_delay: Duration::from_millis(1),
         resend: Duration::from_millis(500),
         storage_timeout: Duration::from_secs(30),
     };
@@ -303,6 +335,7 @@ impl Tunables {
             "the election range is not empty"
         );
         assert!(self.pending_ticks > 0, "a node keeps a call for a tick");
+        assert!(self.held_calls > 0, "a node holds a call");
         assert!(
             self.handover_stall_ticks > 0,
             "a handover runs for a tick before its node gives it up"
@@ -336,9 +369,11 @@ impl Default for Tunables {
 /// handle.
 ///
 /// Every journal of this version has matchmakers (Matchmaker Paxos), runs
-/// on a majority, writes with one writer or many
-/// ([`JournalConfig::writer_mode`]), and has no proxy leader and
-/// no replica. The nodes of a configuration are its acceptors.
+/// on the quorum system of [`JournalConfig::quorum`] (a majority or an
+/// acceptor grid), writes with one writer or many
+/// ([`JournalConfig::writer_mode`]), may hand Phase 2 to proxy leaders
+/// ([`JournalConfig::proxy_leaders`]), and has no replica. The nodes of a
+/// configuration are its acceptors.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JournalConfig {
     /// The id of the journal.
@@ -376,6 +411,20 @@ pub struct JournalConfig {
     /// unbatcher sends each result to its client. Empty: the leader sends
     /// each result to its client. An unbatcher keeps nothing on disk.
     pub unbatchers: Vec<Address>,
+    /// The address of each proxy leader (Compartmentalized Paxos §3.1), by
+    /// its [`ProxyId`](paros_consensus::membership::ProxyId), the index
+    /// here: the leader hands the Phase 2 of each slot to one of them
+    /// (`AcceptorConfig::proxy_of`), which sends the `Accept`s, folds the
+    /// `Accepted`s and tells every node the slot is chosen. Every
+    /// configuration of the journal names this many proxy leaders. Empty:
+    /// the leader runs Phase 2 itself. A proxy leader keeps nothing on disk.
+    pub proxy_leaders: Vec<Address>,
+    /// The quorum system of every configuration of the journal
+    /// ([`JournalConfig::with_quorum`]): [`QuorumSystem::Majority`] by
+    /// default, or an acceptor grid (Compartmentalized Paxos §3.2). It is
+    /// fixed for the life of the journal, so every configuration of a grid
+    /// journal names `rows * cols` nodes.
+    pub quorum: QuorumSystem,
     /// The limits of the core. The tasks run the core under
     /// [`JournalConfig::core_limits`]: these, with a page byte budget of
     /// at most one write.
@@ -444,6 +493,8 @@ impl JournalConfig {
             controllers: BTreeMap::new(),
             batchers: Vec::new(),
             unbatchers: Vec::new(),
+            proxy_leaders: Vec::new(),
+            quorum: QuorumSystem::Majority,
             limits: Limits::DEFAULT,
             tunables: Tunables::DEFAULT,
             writer_mode: WriterMode::Single,
@@ -468,20 +519,28 @@ impl JournalConfig {
             members.iter().all(|id| self.nodes.contains_key(id)),
             "a member is a node of the journal"
         );
+        assert!(
+            self.quorum.admits(members.len()),
+            "the quorum system of the journal admits the first configuration"
+        );
         self.members = members.into_iter().collect();
         self
     }
 
     /// The limits that the core runs under: [`JournalConfig::limits`], with
     /// a page byte budget (`Limits::page_bytes`) of at most
-    /// [`Tunables::write_bytes`]. A promise page or a catch-up page then
-    /// carries at most one write's worth of bytes, whatever its count of
-    /// entries.
+    /// [`Tunables::write_bytes`], and a page of the client table
+    /// (`Limits::table_page`) of at most as many rows as one write holds
+    /// ([`TABLE_ROW_BYTES`]), one at least. A promise page, a catch-up page
+    /// or a trim point then carries at most one write's worth of bytes,
+    /// whatever its count of entries.
     #[must_use]
     pub fn core_limits(&self) -> Limits {
         let write_bytes = u64::try_from(self.tunables.write_bytes).unwrap_or(u64::MAX);
+        let rows = (self.tunables.write_bytes / TABLE_ROW_BYTES).max(1);
         Limits {
             page_bytes: self.limits.page_bytes.min(write_bytes),
+            table_page: self.limits.table_page.min(rows),
             ..self.limits
         }
     }
@@ -564,6 +623,64 @@ impl JournalConfig {
         self
     }
 
+    /// The same journal, with these proxy leaders (Compartmentalized Paxos
+    /// §3.1), each by its index. Every configuration of the journal names
+    /// as many: the first one, and each one that a move or the controller
+    /// makes from it. A journal runs no proxy leader alone: zero, or two
+    /// or more (a configuration deploys no role alone). The list is fixed
+    /// for the life of the journal: each configuration in force carries
+    /// its count, and the controller orders a move with the count of the
+    /// configuration in force, so a restart with another list is refused
+    /// by the controller's check on each order.
+    ///
+    /// # Panics
+    ///
+    /// If it names exactly one proxy leader: a programmer error.
+    #[must_use]
+    pub fn with_proxy_leaders(mut self, proxy_leaders: impl IntoIterator<Item = Address>) -> Self {
+        self.proxy_leaders = proxy_leaders.into_iter().collect();
+        assert_ne!(
+            self.proxy_leaders.len(),
+            1,
+            "a journal runs no proxy leader alone: zero, or two or more"
+        );
+        self
+    }
+
+    /// The same journal, with the quorum system `quorum` for every
+    /// configuration. Call it after [`JournalConfig::with_members`]; each
+    /// task checks the first configuration again when it builds its core
+    /// configuration ([`JournalConfig::node_config`]).
+    ///
+    /// # Panics
+    ///
+    /// If `quorum` does not admit the first configuration (a grid that does
+    /// not tile its members): a programmer error.
+    #[must_use]
+    pub fn with_quorum(mut self, quorum: QuorumSystem) -> Self {
+        assert!(
+            quorum.admits(self.members.len()),
+            "the quorum system admits the first configuration"
+        );
+        self.quorum = quorum;
+        self
+    }
+
+    /// The configuration of the journal over `members`: the quorum system
+    /// of the journal ([`JournalConfig::quorum`]) and its proxy leaders,
+    /// with no replica and no endpoint. Every place that builds a
+    /// configuration of the journal from its members builds it here, or
+    /// the error when `members` is no configuration of the journal (empty,
+    /// or a size that the grid does not tile).
+    ///
+    /// # Errors
+    ///
+    /// The [`ShapeError`] of the first rule that `members` breaks.
+    pub fn configuration(&self, members: Vec<NodeId>) -> Result<AcceptorConfig, ShapeError> {
+        AcceptorConfig::try_new(members, self.quorum)
+            .and_then(|config| config.try_with_counts(self.proxy_leaders.len(), 0))
+    }
+
     /// The same journal, with the writer mode `mode`.
     #[must_use]
     pub fn with_writer_mode(mut self, mode: WriterMode) -> Self {
@@ -582,9 +699,8 @@ impl JournalConfig {
     }
 
     /// Every task of the journal, with its address: the nodes, the
-    /// matchmakers, the journal controllers, the batchers, then the
-    /// unbatchers. A program runs each of
-    /// them once.
+    /// matchmakers, the journal controllers, the batchers, the unbatchers,
+    /// then the proxy leaders. A program runs each of them once.
     #[must_use]
     pub fn tasks(&self) -> Vec<(Role, Address)> {
         let nodes = self
@@ -609,11 +725,17 @@ impl JournalConfig {
             .iter()
             .enumerate()
             .map(|(index, address)| (Role::Unbatcher(index), address.clone()));
+        let proxy_leaders = self
+            .proxy_leaders
+            .iter()
+            .enumerate()
+            .map(|(index, address)| (Role::ProxyLeader(index), address.clone()));
         nodes
             .chain(matchmakers)
             .chain(controllers)
             .chain(batchers)
             .chain(unbatchers)
+            .chain(proxy_leaders)
             .collect()
     }
 
@@ -626,7 +748,22 @@ impl JournalConfig {
             Role::Controller(id) => self.controllers.get(&id),
             Role::Batcher(index) => self.batchers.get(index),
             Role::Unbatcher(index) => self.unbatchers.get(index),
+            Role::ProxyLeader(index) => self.proxy_leaders.get(index),
         }
+    }
+
+    /// The configuration that a proxy leader is built from
+    /// (`ProxyLeader::new`): the first configuration of the journal, with
+    /// no proxy count (a proxy runs no proxy). A proxy leader is no node;
+    /// the id is the first member's, and a proxy leader reads only the
+    /// bootstrap configuration and whether the journal has matchmakers. On
+    /// a journal with matchmakers each delegation carries the configuration
+    /// of its round, so the bootstrap is never the configuration of one.
+    #[must_use]
+    pub fn proxy_config(&self) -> Config {
+        let mut config = self.node_config(self.members[0]);
+        config.proxy_count = 0;
+        config
     }
 
     /// The configuration of the core for node `id`: the members of the
@@ -635,6 +772,11 @@ impl JournalConfig {
     /// matchmaker is in its matchmaker pool. A storage of
     /// a node holds it from its creation, and gives it back at each boot
     /// (`paros_consensus::Storage::initial_state`).
+    ///
+    /// # Panics
+    ///
+    /// When the first configuration is no configuration of the journal
+    /// ([`JournalConfig::configuration`]): a programmer error.
     #[must_use]
     pub fn node_config(&self, id: NodeId) -> Config {
         let mut config = Config::new(id, self.journal).with_peers(self.members.iter().copied());
@@ -642,7 +784,14 @@ impl JournalConfig {
         config.matchmakers.clone_from(&self.matchmaker_members);
         config.matchmaker_pool = self.matchmakers.keys().copied().collect();
         config.unbatcher_count = self.unbatchers.len();
+        config.proxy_count = self.proxy_leaders.len();
+        config.quorum_system = self.quorum;
         config.writer_mode = self.writer_mode;
+        assert!(
+            self.configuration(self.members.clone()).is_ok(),
+            "the first configuration is a configuration of the journal: its quorum system \
+             admits it, and its proxy leaders outnumber the failures that it tolerates"
+        );
         config.endpoints = self
             .members
             .iter()
@@ -673,6 +822,72 @@ mod tests {
         let nodes = [1, 2, 3, 4].map(|n| (NodeId(n), Address(format!("node-{n}"))));
         let matchmakers = [0, 1, 2, 3].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
         JournalConfig::new(JournalId(1), nodes, matchmakers)
+    }
+
+    #[test]
+    #[should_panic(expected = "a journal runs no proxy leader alone")]
+    fn a_journal_runs_no_proxy_leader_alone() {
+        let _ = journal().with_proxy_leaders([Address::from("proxy-0")]);
+    }
+
+    #[test]
+    fn each_proxy_leader_is_a_task_at_its_address() {
+        let config =
+            journal().with_proxy_leaders([Address::from("proxy-0"), Address::from("proxy-1")]);
+        let proxies: Vec<_> = config
+            .tasks()
+            .into_iter()
+            .filter(|(role, _)| matches!(role, Role::ProxyLeader(_)))
+            .collect();
+        assert_eq!(
+            proxies,
+            [
+                (Role::ProxyLeader(0), Address::from("proxy-0")),
+                (Role::ProxyLeader(1), Address::from("proxy-1")),
+            ]
+        );
+        assert_eq!(
+            config.address(Role::ProxyLeader(1)),
+            Some(&Address::from("proxy-1"))
+        );
+        assert_eq!(config.address(Role::ProxyLeader(2)), None);
+        assert_eq!(
+            config.node_config(NodeId(1)).proxy_count,
+            2,
+            "a node delegates Phase 2 to the proxy leaders"
+        );
+    }
+
+    #[test]
+    fn every_configuration_has_the_quorum_system_of_the_journal() {
+        let majority = journal();
+        assert_eq!(majority.quorum, QuorumSystem::Majority);
+        let three = majority.configuration(vec![NodeId(1), NodeId(2), NodeId(3)]);
+        assert_eq!(three.map(|c| c.quorum_system()), Ok(QuorumSystem::Majority));
+        let grid = QuorumSystem::Grid { rows: 2, cols: 2 };
+        let config = journal()
+            .with_proxy_leaders([Address::from("proxy-0"), Address::from("proxy-1")])
+            .with_quorum(grid);
+        assert_eq!(config.node_config(NodeId(1)).quorum_system, grid);
+        let four = config
+            .configuration([1, 2, 3, 4].map(NodeId).to_vec())
+            .expect("a 2 by 2 grid tiles four nodes");
+        assert_eq!(four.quorum_system(), grid);
+        assert_eq!(four.proxy_count(), 2, "and names the proxy leaders");
+        assert!(
+            config
+                .configuration(vec![NodeId(1), NodeId(2), NodeId(3)])
+                .is_err(),
+            "a grid journal has no configuration of three nodes"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "the quorum system admits the first configuration")]
+    fn a_grid_tiles_the_first_configuration() {
+        let _ = journal()
+            .with_members([NodeId(1), NodeId(2), NodeId(3)])
+            .with_quorum(QuorumSystem::Grid { rows: 2, cols: 2 });
     }
 
     #[test]
@@ -740,6 +955,23 @@ mod tests {
             config.core_limits().promise_page,
             config.limits.promise_page
         );
+    }
+
+    #[test]
+    fn a_page_of_the_client_table_holds_at_most_one_write() {
+        let mut config = journal();
+        assert_eq!(
+            config.core_limits().table_page,
+            config.limits.table_page,
+            "a 10 MB write holds a default page"
+        );
+        config.tunables.write_bytes = 10 * TABLE_ROW_BYTES;
+        assert_eq!(config.core_limits().table_page, 10);
+        config.tunables.write_bytes = 1;
+        assert_eq!(config.core_limits().table_page, 1, "a page holds a row");
+        config.tunables.write_bytes = 10 * TABLE_ROW_BYTES;
+        config.limits.table_page = 3;
+        assert_eq!(config.core_limits().table_page, 3, "a smaller page stays");
     }
 
     #[test]

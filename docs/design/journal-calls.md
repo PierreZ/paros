@@ -160,7 +160,7 @@ writes during a handover. Both calls are refused with a `ChangeRefusal`; nothing
 |---|---|---|
 | `Stale` | both | The configuration in force is not bound to `since`, or the set that the controller sees in force is not of `generation`. Read `members()` again. |
 | `Unchanged` | move | The new configuration is the one in force. |
-| `UnknownMember` | both | The list names a member outside its pool, or is longer than the pool: the handle refuses it before it sends (as it refuses `retire` of a node outside the pool). A node refuses an empty list, and a configuration that the core cannot build. |
+| `UnknownMember` | both | The list names a member outside its pool, or is longer than the pool: the handle refuses it before it sends (as it refuses `retire` of a node outside the pool). A node refuses an empty list, and a configuration that the core cannot build or that changes the size of a replica tier (the journal builds none): on a grid journal, a list whose size the grid does not tile (`rows * cols` nodes, `JournalConfig::configuration`). |
 | `Moving` | move | The last move is not done. One move runs at a time. |
 | `Retired` | move | The matchmakers hold a node of the new configuration retired. |
 | `Unproven` | handover | The controller has no fresh feedback that shows the set in force (it just started). Ask again after a beat. |

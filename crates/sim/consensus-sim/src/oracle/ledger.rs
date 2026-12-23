@@ -44,13 +44,19 @@
 //!    when a disk drops its votes below a slot, at least `f + 1` learners
 //!    (nodes or replicas) reported a durable watermark at or above it (D7
 //!    of `docs/design/paper-departures.md`). Below the floor their logs are
-//!    the only copies of a slot.
+//!    the only copies of a slot. A node that retires is gone for good, so its
+//!    report counts no more: each floor in place, and each later one, rests
+//!    on `f + 1` learners that stay.
+//! 10. **A collected configuration is not the last copy** ([`GC_HELD`]):
+//!     when a leader's GC floor is effective, its old configurations may go
+//!     for good, so `f + 1` learners of its own configuration reported a
+//!     durable watermark above the election fence (MMP §3.5, scenario 3).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use paros_consensus::contract::Reply;
 use paros_consensus::journal::{
-    Command, JournalState, JournalView, Outcome, WriterMode, command_fingerprint,
+    ClientId, Command, JournalState, JournalView, Outcome, WriterMode, command_fingerprint,
 };
 use paros_consensus::{Ballot, NodeId, Slot};
 
@@ -74,6 +80,8 @@ pub const ONE_PROPOSAL: &str = "a ballot proposes one command per slot";
 pub const REPLY_RAN: &str = "a reply gives a request the outcome it got when it ran";
 /// Oracle 9.
 pub const FLOOR_HELD: &str = "f + 1 learners hold every slot below an acceptor floor";
+/// Oracle 10.
+pub const GC_HELD: &str = "f + 1 learners in force hold what a collected configuration chose";
 
 /// The durable facts of one run.
 #[derive(Debug)]
@@ -102,8 +110,13 @@ pub struct Ledger {
     /// Per `(slot, ballot)`, the fingerprint of the command its first
     /// `Accept` carried, and the party that sent it. Never pruned.
     proposals: BTreeMap<(Slot, Ballot), (u64, String)>,
-    /// Per learner (by name), the highest watermark it reported durable.
+    /// Per learner (by name), the highest watermark it reported durable. A
+    /// retired node has none.
     reported: BTreeMap<String, Slot>,
+    /// Per disk (by name), its acceptor floor. A retired node has none.
+    floors: BTreeMap<String, Slot>,
+    /// The nodes (by name) that retired.
+    retired: BTreeSet<String>,
 }
 
 impl Ledger {
@@ -123,6 +136,8 @@ impl Ledger {
             journal: JournalSpec::new(mode),
             proposals: BTreeMap::new(),
             reported: BTreeMap::new(),
+            floors: BTreeMap::new(),
+            retired: BTreeSet::new(),
         }
     }
 
@@ -381,6 +396,25 @@ impl Ledger {
         );
     }
 
+    /// Whether the slot of `reply` holds a copy of its request: one that ran
+    /// before, in an earlier slot or earlier in the batch.
+    ///
+    /// # Panics
+    ///
+    /// As [`JournalSpec::judge`](super::journal::JournalSpec::judge).
+    pub fn holds_a_copy(&mut self, reply: &Reply) -> bool {
+        let (chosen, commands) = (&self.chosen, &self.commands);
+        let command = |s: Slot| chosen.get(&s).and_then(|(_, print)| commands.get(print));
+        let (_, outcomes) = self.journal.judge(reply.slot, command);
+        command(reply.slot)
+            .map_or(&[][..], Command::requests)
+            .iter()
+            .zip(outcomes)
+            .any(|(r, o)| {
+                r.client == reply.client && r.id == reply.id && matches!(o, Outcome::Repeat(_))
+            })
+    }
+
     /// Oracle 5 at a trim-point jump: `who` wrote `state` as the journal
     /// state before `point`. Its view and its client table are the ones
     /// that the rules give the chosen log below `point`, so a jump never
@@ -393,6 +427,27 @@ impl Ledger {
     /// If a slot below `point` was never chosen, or the view or the client
     /// table of `state` is not the one the rules give.
     pub fn jumped(&mut self, who: &str, point: Slot, state: &JournalState) {
+        self.paged(who, point, state, None, None);
+    }
+
+    /// Oracle 5 on one page of a trim point: `state` carries the clients
+    /// from `start` (the first one when `None`) up to `next` (excluded;
+    /// the last one when `None`). Its view is the one the rules give the
+    /// chosen log below `point`, and its rows are exactly the rows of that
+    /// range that the rules give: no row is missing, extra or changed.
+    ///
+    /// # Panics
+    ///
+    /// If a slot below `point` was never chosen, or the view or the rows
+    /// of `state` are not the ones the rules give.
+    pub fn paged(
+        &mut self,
+        who: &str,
+        point: Slot,
+        state: &JournalState,
+        start: Option<ClientId>,
+        next: Option<ClientId>,
+    ) {
         let Some(last) = point.0.checked_sub(1) else {
             return;
         };
@@ -405,7 +460,15 @@ impl Ledger {
             point.0,
             state.view(),
         );
-        let table = self.journal.table_after(Slot(last), lookup);
+        let in_page = |client: &ClientId| {
+            start.is_none_or(|start| *client >= start) && next.is_none_or(|next| *client < next)
+        };
+        let table: BTreeMap<_, _> = self
+            .journal
+            .table_after(Slot(last), lookup)
+            .into_iter()
+            .filter(|(client, _)| in_page(client))
+            .collect();
         let carried: BTreeMap<_, _> = state
             .clients
             .iter()
@@ -413,7 +476,7 @@ impl Ledger {
             .collect();
         assert!(
             table == carried,
-            "{JOURNAL_FOLD}: {who} jumped to slot {} with the client table {carried:?}, the rules give {table:?}",
+            "{JOURNAL_FOLD}: {who} jumped to slot {} with the client table {carried:?}, the rules give {table:?} from {start:?} to {next:?}",
             point.0,
         );
     }
@@ -449,6 +512,13 @@ impl Ledger {
         }
     }
 
+    /// The disk named `disk` is lost, and an empty one takes its place: oracle
+    /// 6 judges the new disk from its start.
+    pub fn wiped(&mut self, disk: &str) {
+        self.chosen_index.remove(disk);
+        self.durable.remove(disk);
+    }
+
     /// Oracle 6 while the disk's node runs: the disk named `disk` now holds
     /// `index` as its chosen index.
     ///
@@ -476,18 +546,79 @@ impl Ledger {
 
     /// The learner `who` wrote a report of `watermark` (`WriteOp::Report`):
     /// its disk holds every slot below it.
+    ///
+    /// # Panics
+    ///
+    /// If `who` retired: a retired node writes nothing.
     pub fn reported(&mut self, who: &str, watermark: Slot) {
+        assert!(
+            !self.retired.contains(who),
+            "{who} reports after it retired"
+        );
         let known = self.reported.entry(who.to_owned()).or_insert(watermark);
         *known = (*known).max(watermark);
     }
 
+    /// The highest durable watermark that the learner `who` reported.
+    #[must_use]
+    pub fn report_of(&self, who: &str) -> Option<Slot> {
+        self.reported.get(who).copied()
+    }
+
     /// Oracle 9: the disk named `disk` drops its votes below `floor`, in a
-    /// deployment built to survive `f` failures.
+    /// deployment built to survive `f` failures. A replica that lost its
+    /// store counts at its highest report here;
+    /// [`FLOOR_SEATED`](super::seats::FLOOR_SEATED) judges the floor point
+    /// against the stores that are left.
     ///
     /// # Panics
     ///
-    /// If fewer than `f + 1` learners reported `floor`.
-    pub fn floor_raised(&self, disk: &str, floor: Slot, f: usize) {
+    /// If fewer than `f + 1` learners that did not retire reported `floor`.
+    pub fn floor_raised(&mut self, disk: &str, floor: Slot, f: usize) {
+        self.floor_held(disk, floor, f);
+        self.floors.insert(disk.to_owned(), floor);
+    }
+
+    /// Oracle 9 when a node leaves: the node named `who` retired, so its log
+    /// is gone. Each acceptor floor in place still rests on `f + 1` learners.
+    ///
+    /// # Panics
+    ///
+    /// If fewer than `f + 1` learners that did not retire reported the floor
+    /// of a disk that stays.
+    pub fn retired(&mut self, who: &str, f: usize) {
+        self.retired.insert(who.to_owned());
+        self.reported.remove(who);
+        self.floors.remove(who);
+        for (disk, floor) in &self.floors {
+            self.floor_held(disk, *floor, f);
+        }
+    }
+
+    /// Oracle 10: the GC floor of the leader `who` is effective. On a walk
+    /// whose replicas lose stores,
+    /// [`Seats::collects`](super::seats::Seats::collects) judges the tier in
+    /// its place.
+    /// `learners` names the learners of its configuration, and `fence` is
+    /// the last slot that an older configuration can have chosen.
+    ///
+    /// # Panics
+    ///
+    /// If fewer than `f + 1` of `learners` reported a watermark above
+    /// `fence`.
+    pub fn collected(&self, who: &str, learners: &[String], fence: Slot, f: usize) {
+        let holders: Vec<&String> = learners
+            .iter()
+            .filter(|name| self.reported.get(*name).is_some_and(|w| *w > fence))
+            .collect();
+        assert!(
+            holders.len() > f,
+            "{GC_HELD}: {who} collected the configurations below its ballot, and of its learners {learners:?} only {holders:?} reported past slot {} (f = {f})",
+            fence.0
+        );
+    }
+
+    fn floor_held(&self, disk: &str, floor: Slot, f: usize) {
         let holders: Vec<&String> = self
             .reported
             .iter()
@@ -496,8 +627,9 @@ impl Ledger {
             .collect();
         assert!(
             holders.len() > f,
-            "{FLOOR_HELD}: {disk} raised its acceptor floor to {}, which only {holders:?} reported (f = {f})",
-            floor.0
+            "{FLOOR_HELD}: {disk} has its acceptor floor at {}, which only {holders:?} reported (f = {f}, retired {:?})",
+            floor.0,
+            self.retired
         );
     }
 }
@@ -679,6 +811,36 @@ mod tests {
         ledger.reported("node 1", Slot(3));
         ledger.floor_raised("node 2", Slot(3), 1);
         let message = panics(|| ledger.floor_raised("node 2", Slot(4), 1));
+        assert!(message.contains(FLOOR_HELD), "{message}");
+    }
+
+    #[test]
+    fn a_collected_configuration_leaves_f_plus_one_holders() {
+        let mut ledger = ledger();
+        let new: Vec<String> = [2, 3, 4].map(|id| format!("node {id}")).into();
+        for node in ["node 0", "node 1", "node 2"] {
+            ledger.reported(node, Slot(4));
+        }
+        ledger.reported("node 3", Slot(3));
+        let message = panics(|| ledger.collected("node 2", &new, Slot(3), 1));
+        assert!(message.contains(GC_HELD), "{message}");
+        ledger.reported("node 3", Slot(4));
+        ledger.collected("node 2", &new, Slot(3), 1);
+    }
+
+    #[test]
+    fn a_floor_rests_on_learners_that_stay() {
+        let mut ledger = ledger();
+        for node in ["node 0", "node 1", "node 2"] {
+            ledger.reported(node, Slot(4));
+        }
+        ledger.floor_raised("node 3", Slot(4), 1);
+        ledger.retired("node 0", 1);
+        // A late beat still carries the point, and two learners hold it.
+        ledger.floor_raised("node 4", Slot(4), 1);
+        let message = panics(|| ledger.retired("node 1", 1));
+        assert!(message.contains(FLOOR_HELD), "{message}");
+        let message = panics(|| ledger.floor_raised("node 5", Slot(4), 1));
         assert!(message.contains(FLOOR_HELD), "{message}");
     }
 

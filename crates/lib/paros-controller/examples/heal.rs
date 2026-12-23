@@ -74,6 +74,7 @@ fn node(id: u64, config: &AcceptorConfig) -> NodeFeedback {
         ballot: LEADS,
         acceptors: config.clone(),
         since: SINCE,
+        next_member: config.contains(NodeId(id)),
         pool: (1..=4).map(NodeId).collect(),
         retire_mark: RetireMark::default(),
         retirement_unchecked: None,

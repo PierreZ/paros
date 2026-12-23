@@ -9,9 +9,11 @@ use moonpool_core::{LocalTimeProvider, RandomProvider};
 use moonpool_rpc::{
     AccessClass, BootstrapAddress, RpcHandle, RpcMethod, RpcProviders, ServiceClient, WellKnownRef,
 };
+use paros_control::cell::MachineId;
 use paros_protocol::{
-    CatalogClient, CellControllerClient, CreateReply, FormationClient, HealthReply, ListReply,
-    OpenReply, PlanReply, RegisterReply, Status, WHERE_IS, WhereIs, WhereReply, WhereRequest,
+    CatalogClient, CellControllerClient, CreateReply, FormationClient, HealthReply,
+    IdentifyRequest, ListReply, OpenReply, PlanReply, RegisterReply, Status, WHERE_IS, WhereIs,
+    WhereReply, WhereRequest,
 };
 
 /// How long a call is tried.
@@ -23,24 +25,35 @@ pub struct Patience {
     /// The shortest pause after every machine was asked. The pause is
     /// random, up to two times this. Floor: above zero.
     pub pause: Duration,
-    /// How many times every machine is asked. Floor: 1.
-    pub rounds: u32,
+    /// How long a call goes on. Every machine is asked at least one time,
+    /// also with zero, and the call that waits when the time is over still
+    /// gets its [`Patience::call`]. A call to the controller needs more than
+    /// the time that a cell takes to give itself a new one.
+    pub total: Duration,
 }
 
 impl Patience {
-    /// 3 seconds for a call, 250 ms between rounds, 20 rounds.
+    /// 3 seconds for a call, 250 ms between rounds, 30 seconds in all.
     pub const DEFAULT: Self = Self {
         call: Duration::from_secs(3),
         pause: Duration::from_millis(250),
-        rounds: 20,
+        total: Duration::from_secs(30),
     };
 }
+
+/// The text of [`CallError::NotReady`].
+pub(crate) const NOT_READY: &str =
+    "the machines answer, but the cell is not ready: it may have no controller now";
 
 /// Why a call has no answer to use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallError {
     /// No machine answered in time. The call may have an effect.
     NoAnswer,
+    /// Machines answered until the end, and none could serve the call: the
+    /// cell has no controller now, or a machine did not read enough of the
+    /// control journal. The call may have an effect.
+    NotReady,
     /// The cell refused the call.
     Refused(Status),
     /// The answer has no meaning: the two sides have different versions.
@@ -51,6 +64,7 @@ impl fmt::Display for CallError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoAnswer => f.write_str("no machine of the cell answered in time"),
+            Self::NotReady => f.write_str(NOT_READY),
             Self::Refused(status) => write!(f, "the cell refused the call: {status:?}"),
             Self::Version => f.write_str("this program and the cell have different versions"),
         }
@@ -84,6 +98,16 @@ answer!(
     PlanReply
 );
 
+/// What one try of a call gave.
+enum Once<T> {
+    Reply(T),
+    /// The machine answers, and the service does not: the machine knows no
+    /// such service, or the reference that it gave is stale.
+    NoService,
+    /// The machine does not answer.
+    Silent,
+}
+
 /// The calls of one cell, through any of its machines.
 ///
 /// It keeps no reference: each call asks a machine where the service is, so
@@ -109,8 +133,8 @@ impl<P: RpcProviders> Calls<P> {
         patience: Patience,
     ) -> Self {
         assert!(
-            !patience.call.is_zero() && !patience.pause.is_zero() && patience.rounds > 0,
-            "a call is tried once, waits for its answer, and pauses"
+            !patience.call.is_zero() && !patience.pause.is_zero(),
+            "a call waits for its answer, and pauses"
         );
         Self {
             providers,
@@ -128,13 +152,21 @@ impl<P: RpcProviders> Calls<P> {
         &self.machines
     }
 
-    pub(crate) fn patience(&self) -> Patience {
-        self.patience
+    /// The end of the patience of a call that starts now.
+    pub(crate) fn end(&self) -> Duration {
+        self.providers.time().now() + self.patience.total
     }
 
-    /// Waits between two rounds. `false` when the runtime shuts down: no
-    /// answer comes any more.
-    pub(crate) async fn pause(&self) -> bool {
+    fn over(&self, end: Duration) -> bool {
+        self.providers.time().now() >= end
+    }
+
+    /// Waits between two rounds of a call that goes on until `end`. `false`
+    /// when there is no other round: it is over, or the runtime shuts down.
+    pub(crate) async fn pause(&self, end: Duration) -> bool {
+        if self.over(end) {
+            return false;
+        }
         let pause = self.patience.pause;
         let more = self.providers.random().random_ratio();
         let time = self.providers.time();
@@ -150,16 +182,23 @@ impl<P: RpcProviders> Calls<P> {
         request: &M::Request,
     ) -> Option<M::Reply> {
         let bind = |at: &WhereReply| FormationClient::bind(at.formation.as_ref()?, &self.rpc).ok();
-        for _ in 0..self.patience.rounds {
+        let end = self.end();
+        loop {
             let reply = self.once(machine, |at| bind(at).map(&call), request);
-            if let Some(reply) = reply.await {
+            if let Once::Reply(reply) = reply.await {
                 return Some(reply);
             }
-            if !self.pause().await {
-                break;
+            if !self.pause(end).await {
+                return None;
             }
         }
-        None
+    }
+
+    /// The id of the machine at `socket`, or `None` when it did not answer in
+    /// time. A machine that lost its disk has a new id.
+    pub async fn machine(&self, socket: SocketAddr) -> Option<MachineId> {
+        let asked = self.formation(socket, |at| at.identify(), &IdentifyRequest {});
+        Some(MachineId(asked.await?.machine))
     }
 
     /// Sends `request` to a call of the catalog of a machine.
@@ -213,16 +252,21 @@ impl<P: RpcProviders> Calls<P> {
     }
 
     /// Sends `request` one time to the service that `route` picks from what
-    /// `machine` knows. `None` without an answer: the reference may be stale.
+    /// `machine` knows.
     async fn once<M: RpcMethod>(
         &self,
         machine: SocketAddr,
         route: impl Fn(&WhereReply) -> Option<ServiceClient<P, M>>,
         request: &M::Request,
-    ) -> Option<M::Reply> {
-        let service = route(&self.where_is(machine).await?)?;
+    ) -> Once<M::Reply> {
+        let Some(at) = self.where_is(machine).await else {
+            return Once::Silent;
+        };
+        let Some(service) = route(&at) else {
+            return Once::NoService;
+        };
         let call = service.try_get_reply_within(request, self.patience.call);
-        call.await.ok()
+        call.await.map_or(Once::NoService, Once::Reply)
     }
 
     /// Sends `request` to the service that `route` picks, until an answer
@@ -237,24 +281,44 @@ impl<P: RpcProviders> Calls<P> {
         M: RpcMethod,
         M::Reply: Answer,
     {
-        for _ in 0..self.patience.rounds {
+        let end = self.end();
+        // Whether a machine answered in the last whole round. `None` before
+        // the end of the first one.
+        let mut round: Option<bool> = None;
+        loop {
+            let mut answered = false;
             for machine in &self.machines {
+                if let Some(before) = round
+                    && self.over(end)
+                {
+                    answered |= before;
+                    break;
+                }
                 // Every failure asks again: a call that did run is safe to
                 // repeat.
-                let Some(reply) = self.once(*machine, &route, request).await else {
-                    continue;
+                let reply = match self.once(*machine, &route, request).await {
+                    Once::Reply(reply) => reply,
+                    Once::NoService => {
+                        answered = true;
+                        continue;
+                    }
+                    Once::Silent => continue,
                 };
                 match Status::try_from(reply.status()) {
-                    Ok(Status::NotReady) => {}
+                    Ok(Status::NotReady) => answered = true,
                     Ok(Status::Done) => return Ok(reply),
                     Ok(status) => return Err(CallError::Refused(status)),
                     Err(_) => return Err(CallError::Version),
                 }
             }
-            if !self.pause().await {
-                break;
+            round = Some(answered);
+            if !self.pause(end).await {
+                return Err(if answered {
+                    CallError::NotReady
+                } else {
+                    CallError::NoAnswer
+                });
             }
         }
-        Err(CallError::NoAnswer)
     }
 }

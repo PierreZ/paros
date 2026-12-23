@@ -8,7 +8,7 @@ use crate::contract::limits::{Limits, READ_TTL_TICKS};
 use crate::contract::mem_storage::MemStorage;
 use crate::contract::message::{Audience, Message, Party, ReadAt};
 use crate::contract::write::WriteOp;
-use crate::journal::state::{JournalState, WriterMode};
+use crate::journal::state::{JournalState, Outcome, WriterMode};
 use std::collections::BTreeMap;
 
 use crate::journal::{Command, Control, Entry, LeaderUuid, Seq};
@@ -46,6 +46,8 @@ struct Tier {
     applied: Vec<Vec<(Slot, Command)>>,
     /// The quorum reads each replica served, in order.
     served: Vec<Vec<crate::quorum_read::ReadState>>,
+    /// The result batches each replica sent, in order.
+    results: Vec<Vec<crate::contract::ResultBatch>>,
 }
 
 impl Tier {
@@ -73,6 +75,7 @@ impl Tier {
             disks,
             applied: vec![Vec::new(); REPLICAS.len()],
             served: vec![Vec::new(); REPLICAS.len()],
+            results: vec![Vec::new(); REPLICAS.len()],
         }
     }
 
@@ -117,6 +120,7 @@ impl Tier {
                 .map(|c| (c.slot, c.command.clone())),
         );
         self.served[r].extend(ready.read_states().iter().copied());
+        self.results[r].extend(ready.results().iter().cloned());
         let out = ready
             .messages()
             .iter()
@@ -612,6 +616,7 @@ fn heartbeat(
         fence,
         gc_floor: None,
         floor: Slot(0),
+        beat: 1,
     }
 }
 
@@ -736,7 +741,7 @@ fn a_replica_with_a_faulty_record_pulls_from_every_acceptor_until_healed() {
     assert_eq!(addressees(&out), vec![0, 1, 2]);
     assert!(out.iter().all(|(_, m)| matches!(
         m,
-        Message::CatchUpRequest { from, from_slot } if *from == NodeId(10) && *from_slot == Slot(1)
+        Message::CatchUpRequest { from, from_slot, table_from: None } if *from == NodeId(10) && *from_slot == Slot(1)
     )));
     assert_eq!(tier.replicas[0].counters().catch_up_requests, 3);
     tier.deliver(out, |_, _| true);
@@ -1108,6 +1113,8 @@ fn a_trim_point_at_or_below_the_floor_is_a_no_op() {
         from: NodeId(0),
         point: Slot(0),
         state: JournalState::default(),
+        start: None,
+        next: None,
     });
     let ready = replica.ready();
     assert!(
@@ -1352,6 +1359,8 @@ fn a_replica_takes_a_trim_point_only_as_an_answer() {
         from: NodeId(from),
         point: Slot(4),
         state: JournalState::default(),
+        start: None,
+        next: None,
     };
     let mut replica = plain_replica(Limits::DEFAULT);
     replica.step(trimmed(0));
@@ -1377,6 +1386,8 @@ fn a_replica_takes_a_trim_point_only_as_an_answer() {
         from: NodeId(0),
         point: Slot(0),
         state: JournalState::default(),
+        start: None,
+        next: None,
     });
     assert_eq!(
         replica.counters().ignored,
@@ -1399,6 +1410,8 @@ fn a_replica_request_answered_by_entries_closes_the_trim_point_gate() {
         from: NodeId(0),
         point: Slot(4),
         state: JournalState::default(),
+        start: None,
+        next: None,
     });
     let _ = sent(&mut replica);
     let entries: BTreeMap<Slot, (Ballot, Command)> =
@@ -1413,6 +1426,8 @@ fn a_replica_request_answered_by_entries_closes_the_trim_point_gate() {
         from: NodeId(0),
         point: Slot(8),
         state: JournalState::default(),
+        start: None,
+        next: None,
     });
     assert_eq!(
         replica.first_slot(),
@@ -1459,6 +1474,8 @@ fn a_replica_answers_a_beat_with_its_synced_watermark() {
             Message::ChosenWatermark {
                 from: NodeId(10),
                 replica: crate::membership::ReplicaId(0),
+                ballot: ballot(1),
+                beat: 1,
                 watermark: Slot(2),
             }
         )],
@@ -1526,6 +1543,7 @@ fn a_replica_serves_a_peer_a_page_of_its_learned_log() {
     replica.step(Message::CatchUpRequest {
         from: NodeId(11),
         from_slot: Slot(0),
+        table_from: None,
     });
     let out = sent_all(&mut replica);
     let expected: BTreeMap<Slot, (Ballot, Command)> =
@@ -1546,8 +1564,325 @@ fn a_replica_serves_a_peer_a_page_of_its_learned_log() {
     replica.step(Message::CatchUpRequest {
         from: NodeId(10),
         from_slot: Slot(0),
+        table_from: None,
     });
     assert_eq!(sent_all(&mut replica), Vec::new());
     assert_eq!(replica.counters().ignored, ignored + 1);
     assert_eq!(replica.counters().served, 1);
+}
+
+/// The request `client` sends as its first: a write of one record at `seq`.
+fn first_request(client: u64, seq: u64) -> crate::journal::Request {
+    crate::journal::Request {
+        client: crate::journal::ClientId(client),
+        id: crate::journal::RequestId(1),
+        reply_to: crate::journal::ClientAddress::default(),
+        op: crate::journal::Op::Write(Entry {
+            leader: LeaderUuid(1),
+            seq: Seq(seq),
+            records: vec![Value::from(vec![u8::try_from(seq).expect("small seq")])],
+        }),
+    }
+}
+
+/// The clients that replica `r` answered in `slot`, in batch order.
+fn clients_answered(t: &Tier, r: usize, slot: u64) -> Vec<u64> {
+    t.results[r]
+        .iter()
+        .filter(|batch| batch.slot == Slot(slot))
+        .flat_map(|batch| batch.replies.iter().map(|reply| reply.client.0))
+        .collect()
+}
+
+/// Two replicas, and replica 0 is down for the whole run. The first run of
+/// a request is answered by the replica `slot % 2` alone; a copy is answered
+/// by every replica (frankenpaxos `Replica.executeCommand`), so one re-send
+/// of each client gets its answer from the replica that runs.
+#[test]
+fn one_resend_is_answered_while_one_of_two_replicas_is_down() {
+    let mut t = Tier::new();
+    t.elect();
+    let up = |to: NodeId, _: &Message| to != NodeId(REPLICAS[0]);
+    t.claim(up);
+    let send = |t: &mut Tier, k: u64| {
+        let sent = t.nodes[0].propose(vec![first_request(100 + k, k - 1)]);
+        assert!(
+            matches!(sent, crate::node::ProposeResult::Accepted(_)),
+            "{sent:?}"
+        );
+        let q = t.drain_node(0);
+        t.deliver(q, up);
+    };
+    let unanswered = |t: &Tier| -> Vec<u64> {
+        (1..=8)
+            .filter(|k| {
+                !t.results[1]
+                    .iter()
+                    .flat_map(|batch| &batch.replies)
+                    .any(|reply| reply.client.0 == 100 + k)
+            })
+            .collect()
+    };
+    for k in 1..=8 {
+        send(&mut t, k);
+    }
+    let first = unanswered(&t);
+    assert_eq!(first, [2, 4, 6, 8], "the slots of the replica that is down");
+    for k in first {
+        send(&mut t, k);
+    }
+    assert_eq!(unanswered(&t), Vec::<u64>::new(), "one re-send is enough");
+}
+
+/// A slot that holds a first run and a copy: its replier answers both, and
+/// the other replica answers the copy alone, with the outcome of the first
+/// run. A copy in the same batch as its first run is a copy too.
+#[test]
+fn a_replica_answers_only_the_copies_in_a_slot_of_another_one() {
+    let mut t = Tier::new();
+    t.elect();
+    t.claim(|_, _| true);
+    let mut send = |requests: Vec<crate::journal::Request>| {
+        let _ = t.nodes[0].propose(requests);
+        let q = t.drain_node(0);
+        t.deliver(q, |_, _| true);
+    };
+    send(vec![first_request(101, 0)]);
+    send(vec![first_request(101, 0), first_request(102, 1)]);
+    send(vec![first_request(103, 2), first_request(103, 2)]);
+    // Slot 1 is a first run: replica 1 alone.
+    assert_eq!(clients_answered(&t, 0, 1), Vec::<u64>::new());
+    assert_eq!(clients_answered(&t, 1, 1), [101]);
+    // Slot 2 is replica 0's, slot 3 is replica 1's.
+    assert_eq!(clients_answered(&t, 0, 2), [101, 102]);
+    assert_eq!(clients_answered(&t, 1, 2), [101]);
+    assert_eq!(clients_answered(&t, 0, 3), [103]);
+    assert_eq!(clients_answered(&t, 1, 3), [103, 103]);
+    // The copy carries the outcome of the first run.
+    let outcomes = |r: usize, slot: u64| -> Vec<_> {
+        t.results[r]
+            .iter()
+            .filter(|batch| batch.slot == Slot(slot))
+            .flat_map(|batch| batch.replies.iter().map(|reply| reply.outcome.clone()))
+            .collect()
+    };
+    let ran = outcomes(1, 1);
+    assert!(
+        matches!(ran[..], [Outcome::Accepted { count: 1, .. }]),
+        "{ran:?}"
+    );
+    assert_eq!(outcomes(1, 2), ran);
+    assert_eq!(outcomes(0, 2)[..1], ran[..]);
+}
+
+/// Only a replica of the tier answers: one whose id is the replica count,
+/// and one that believes in no tier, apply a slot with a copy and answer
+/// nobody. The last replica of the tier answers.
+#[test]
+fn a_replica_outside_the_tier_answers_no_copy() {
+    let batches = |id: u64, replica_count: usize| {
+        let config = Config {
+            replica_count,
+            ..config(10)
+        };
+        let mut replica = ReplicaNode::new(
+            crate::membership::ReplicaId(id),
+            &MemStorage::new(config),
+            Limits::DEFAULT,
+        );
+        // Slot 0 holds the first run, the slots 1 and 2 a copy each.
+        for slot in 0..3 {
+            replica.step(Message::Commit {
+                from: Party::Node(NodeId(0)),
+                ballot: Ballot {
+                    round: 1,
+                    node: NodeId(0),
+                    step: 0,
+                },
+                slot: Slot(slot),
+                command: Command::single(first_request(101, 0)),
+            });
+        }
+        assert_eq!(replica.replica().chosen_index(), Some(Slot(2)));
+        replica.ready().results().len()
+    };
+    assert_eq!(batches(1, 2), 2, "the last replica of the tier");
+    assert_eq!(batches(2, 2), 0, "the id is the count");
+    assert_eq!(batches(0, 0), 0, "no tier");
+}
+
+/// Replica 11 learns the slots 3 and 4 alone and reports them, then its
+/// machine is lost and a new one takes its place, empty. Replica 10 learns
+/// the two slots late. The leader heard the empty store, so it does not count
+/// the report of the lost one: the acceptors keep their votes until the new
+/// store holds the slots.
+#[test]
+fn a_replica_seated_again_empty_is_not_counted_at_the_report_of_its_lost_store() {
+    let mut tier = Tier::new();
+    tier.elect();
+    for seq in 1..=3 {
+        tier.propose(seq, |_, _| true);
+    }
+    let not_to_10 = |to: NodeId, _: &Message| to != NodeId(10);
+    for seq in 4..=5 {
+        tier.propose(seq, not_to_10);
+    }
+    tier.beat(not_to_10);
+    assert_eq!(tier.replicas[1].replica().chosen_index(), Some(Slot(4)));
+    tier.disks[1] = MemStorage::new(config(11));
+    tier.replicas[1] = ReplicaNode::new(
+        crate::membership::ReplicaId(1),
+        &tier.disks[1],
+        Limits::DEFAULT,
+    );
+    // The new store answers a beat, and its catch-up is lost.
+    let no_history = |_: NodeId, m: &Message| {
+        !matches!(
+            m,
+            Message::CatchUpResponse { .. } | Message::TrimmedTo { .. }
+        )
+    };
+    tier.beat(no_history);
+    // Replica 10 heals from the beat's catch-up, and reports the slots.
+    let no_history_to_11 = |to: NodeId, m: &Message| to != NodeId(11) || no_history(to, m);
+    for _ in 0..3 {
+        tier.beat(no_history_to_11);
+    }
+    assert_eq!(tier.replicas[0].replica().chosen_index(), Some(Slot(4)));
+    assert_eq!(tier.replicas[1].replica().chosen_index(), None);
+    for node in &tier.nodes {
+        assert_eq!(
+            node.acceptor().first_slot(),
+            Slot(0),
+            "one replica holds the slots"
+        );
+    }
+    // The new store heals, and the point moves again.
+    for _ in 0..3 {
+        tier.beat(|_, _| true);
+    }
+    for node in &tier.nodes {
+        assert_eq!(node.acceptor().first_slot(), Slot(5));
+    }
+}
+
+/// A replica gathers the pages of a trim point as a node does: it asks the
+/// same node for each next page, ignores a copy of a page it took, and
+/// jumps only with the last one, holding the whole table.
+#[test]
+fn a_replica_gathers_every_page_of_a_trim_point() {
+    use crate::journal::state::{Executed, Outcome};
+    use crate::journal::{ClientId, RequestId};
+    let page = |client: u64, start: Option<u64>, next: Option<u64>| {
+        let mut state = JournalState::default();
+        state.clients.insert(
+            ClientId(client),
+            Executed {
+                id: RequestId(client),
+                outcome: Outcome::Accepted {
+                    seq: Seq(client),
+                    count: 1,
+                },
+            },
+        );
+        Message::TrimmedTo {
+            from: NodeId(0),
+            point: Slot(4),
+            state,
+            start: start.map(ClientId),
+            next: next.map(ClientId),
+        }
+    };
+    let mut replica = plain_replica(Limits::DEFAULT);
+    replica.step(page(1, None, Some(2)));
+    let _ = sent(&mut replica);
+    replica.step(page(1, None, Some(2)));
+    assert_eq!(
+        replica.first_slot(),
+        Slot(0),
+        "the first page does not jump"
+    );
+    let asked = sent(&mut replica);
+    assert!(
+        matches!(asked.as_slice(), [(to, Message::CatchUpRequest { table_from: Some(ClientId(2)), .. })]
+            if *to == NodeId(0)),
+        "the replica asks the same node for the next page: {asked:?}"
+    );
+    replica.step(page(1, None, Some(2)));
+    assert!(
+        sent(&mut replica).is_empty(),
+        "a copy of a taken page asks nothing"
+    );
+    replica.step(page(2, Some(2), None));
+    assert_eq!(replica.first_slot(), Slot(4), "the last page jumps");
+    assert_eq!(
+        replica
+            .replica()
+            .journal()
+            .clients
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        [ClientId(1), ClientId(2)],
+        "the jump holds the whole table"
+    );
+}
+
+/// A replica ignores, and counts, a trim-point page longer than
+/// `TABLE_PAGE` and a page that does not follow what it holds; it takes a
+/// page of exactly `TABLE_PAGE` rows.
+#[test]
+fn a_replica_ignores_a_trim_point_page_it_cannot_take() {
+    use crate::contract::limits::TABLE_PAGE;
+    use crate::journal::state::{Executed, Outcome};
+    use crate::journal::{ClientId, RequestId};
+    let rows = |from: u64, to: u64| {
+        let mut state = JournalState::default();
+        for client in from..=to {
+            state.clients.insert(
+                ClientId(client),
+                Executed {
+                    id: RequestId(client),
+                    outcome: Outcome::Accepted {
+                        seq: Seq(client),
+                        count: 1,
+                    },
+                },
+            );
+        }
+        state
+    };
+    let trim = |state: JournalState, start: Option<u64>, next: Option<u64>| Message::TrimmedTo {
+        from: NodeId(0),
+        point: Slot(4),
+        state,
+        start: start.map(ClientId),
+        next: next.map(ClientId),
+    };
+    let ceiling = TABLE_PAGE as u64;
+    let mut replica = plain_replica(Limits::DEFAULT);
+    replica.step(trim(rows(1, 1), None, Some(2)));
+    let _ = sent(&mut replica);
+    replica.step(trim(rows(1, 1), None, Some(2)));
+    let _ = sent(&mut replica);
+    let before = replica.counters().ignored;
+    replica.step(trim(rows(5, 5), Some(5), None));
+    assert_eq!(
+        replica.counters().ignored,
+        before + 1,
+        "a page that does not follow"
+    );
+    replica.step(trim(rows(2, ceiling + 2), Some(2), None));
+    assert_eq!(
+        replica.counters().ignored,
+        before + 2,
+        "a page past the ceiling"
+    );
+    assert_eq!(replica.first_slot(), Slot(0), "no jump");
+    replica.step(trim(rows(2, ceiling + 1), Some(2), None));
+    assert_eq!(
+        replica.first_slot(),
+        Slot(4),
+        "a page of exactly the ceiling jumps"
+    );
 }

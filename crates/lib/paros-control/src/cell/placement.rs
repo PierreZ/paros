@@ -1,8 +1,23 @@
 //! The placement of a journal: which machine carries which of its tasks.
 //!
-//! A journal is born with [`MEMBERS`] nodes and up to [`SPARES`] spare
-//! nodes, on different machines, and the same for its matchmakers. Its
-//! spares are all that it has to heal with.
+//! The [`Shape`] of the journal gives the count of each role. When a machine
+//! loses its disk, the machine that replaces it at the same address takes its
+//! seats ([`Cell::missing`](super::Cell::missing)). So a booking gets more
+//! spares and more controllers during its life, always at the addresses of
+//! its birth.
+//!
+//! The rules of the placement:
+//!
+//! - Two nodes of one journal are never on one machine, spares included: the
+//!   loss of a machine takes one acceptor at most.
+//! - The same holds for each other role. Tasks of different roles share
+//!   machines.
+//! - Every task is on a machine of the team of the journal.
+//! - The matchmakers are on the first members. The spare matchmakers are on
+//!   the other machines of the team, the spares of the team last.
+//! - The controllers and the tasks with an index hold no data. Role by role,
+//!   each goes to the machine of the team that answers and has the fewest
+//!   tasks.
 //!
 //! A journal lives on one team of machines, as a key range of
 //! `FoundationDB` lives on one server team. A team is a copyset: when enough
@@ -21,24 +36,16 @@ use paros_consensus::membership::MatchmakerId;
 use paros_journal::config::Role;
 
 use super::id::{MachineId, TaskId, TenantId};
-use super::team::{Loads, Team, choose};
-
-/// The members of a journal at its birth, for the nodes and for the
-/// matchmakers.
-pub const MEMBERS: usize = 3;
-
-/// The most spares of a journal, for the nodes and for the matchmakers.
-pub const SPARES: usize = 2;
-
-/// The controllers of a journal.
-pub const CONTROLLERS: usize = 3;
+use super::shape::{IndexSeat, Shape};
+use super::team::{Loads, Now, choose};
 
 /// The machines of one kind of task of a journal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Seats<I> {
     /// The first members.
     pub members: BTreeMap<I, MachineId>,
-    /// The tasks that wait to take the place of a lost member.
+    /// The tasks that wait to take the place of a lost member. The ones that
+    /// came after the birth have the higher ids.
     pub spares: BTreeMap<I, MachineId>,
 }
 
@@ -52,8 +59,8 @@ impl<I: Copy + Ord> Seats<I> {
 
 /// The ids of a journal, and the machine of each of its tasks.
 ///
-/// A booking is for ever: the cell never withdraws one, and never gives an
-/// id again.
+/// A booking is for ever: the cell never withdraws a task, and never gives an
+/// id again. It only grows ([`Command::Seat`](super::Command::Seat)).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Booking {
     /// The tenant of the journal. With the id of the journal, it is the key
@@ -63,12 +70,17 @@ pub struct Booking {
     pub journal: JournalId,
     /// Who may write the journal, for ever.
     pub writers: WriterMode,
+    /// The quorum system and the count of each role, for ever.
+    pub shape: Shape,
     /// The nodes.
     pub nodes: Seats<NodeId>,
     /// The matchmakers.
     pub matchmakers: Seats<MatchmakerId>,
     /// The controllers of the journal, which heal it.
     pub controllers: BTreeMap<NodeId, MachineId>,
+    /// The machines of each task with an index, in the order in which they
+    /// came: each one replaced the one before it, at the same address.
+    pub places: BTreeMap<IndexSeat, Vec<MachineId>>,
 }
 
 /// The last id that a cell gives to a task. The placement never comes near it.
@@ -80,12 +92,12 @@ pub enum Fault {
     /// An id is below the next free one, is there two times, or is above
     /// the last id of a cell.
     UsedId,
-    /// Not [`MEMBERS`] members, more than [`SPARES`] spares, or not
-    /// [`CONTROLLERS`] controllers.
+    /// The shape is not valid, or the tasks are not the ones that the shape
+    /// asks for.
     WrongCount,
     /// A journal of the cell itself has the wrong writer mode.
     WrongWriters,
-    /// Two tasks of one kind share a machine.
+    /// Two tasks of one role share a machine.
     SharedMachine,
     /// A machine is not in service in the cell.
     NotInService(MachineId),
@@ -97,7 +109,7 @@ impl fmt::Display for Fault {
             Self::UsedId => f.write_str("an id is not new"),
             Self::WrongCount => f.write_str("the number of tasks is wrong"),
             Self::WrongWriters => f.write_str("a journal of the cell has the wrong writers"),
-            Self::SharedMachine => f.write_str("two tasks of one kind share a machine"),
+            Self::SharedMachine => f.write_str("two tasks of one role share a machine"),
             Self::NotInService(machine) => write!(f, "{machine} is not in service"),
         }
     }
@@ -115,10 +127,14 @@ impl Booking {
             .controllers
             .iter()
             .map(|(id, on)| (Role::Controller(*id), *on));
-        nodes.chain(matchmakers).chain(controllers)
+        let places = self
+            .places
+            .iter()
+            .flat_map(|(seat, on)| on.iter().map(|on| (seat.task(), *on)));
+        nodes.chain(matchmakers).chain(controllers).chain(places)
     }
 
-    /// The ids of the tasks.
+    /// The ids of the tasks that have one.
     pub(super) fn ids(&self) -> impl Iterator<Item = u64> + '_ {
         let nodes = self.nodes.all().map(|(id, _)| id.raw());
         let matchmakers = self.matchmakers.all().map(|(id, _)| id.raw());
@@ -129,31 +145,38 @@ impl Booking {
     /// The first free id after this booking, when each of its ids is new:
     /// not below `next`, there once, and not above [`LAST_ID`].
     pub(super) fn ids_from(&self, next: u64) -> Result<u64, Fault> {
-        let mut seen = BTreeSet::new();
-        for id in self.ids() {
-            if !(next..=LAST_ID).contains(&id) || !seen.insert(id) {
-                return Err(Fault::UsedId);
-            }
-        }
-        Ok(seen.last().map_or(next, |last| last + 1))
+        free_after(self.ids(), next)
     }
 
-    /// Checks the counts, and that tasks of one kind are on different
-    /// machines that are all `usable`.
-    pub(super) fn check(&self, usable: impl Fn(MachineId) -> bool) -> Result<(), Fault> {
-        let counts = |members: usize, spares: usize| members == MEMBERS && spares <= SPARES;
-        if !counts(self.nodes.members.len(), self.nodes.spares.len())
-            || !counts(
-                self.matchmakers.members.len(),
-                self.matchmakers.spares.len(),
-            )
-            || self.controllers.len() != CONTROLLERS
+    /// Checks a booking at its birth: [`Booking::check`], with at most
+    /// [`Shape::SPARES`] spares of each kind, [`Shape::CONTROLLERS`]
+    /// controllers, and one machine for each task with an index.
+    pub(super) fn check_birth(&self, usable: impl Fn(MachineId) -> bool) -> Result<(), Fault> {
+        let spares = self.nodes.spares.len().max(self.matchmakers.spares.len());
+        if spares > Shape::SPARES
+            || self.controllers.len() != Shape::CONTROLLERS
+            || self.places.values().any(|on| on.len() != 1)
         {
             return Err(Fault::WrongCount);
         }
-        let mut kinds = BTreeSet::new();
+        self.check(usable)
+    }
+
+    /// Checks the counts that hold for the whole life of a booking, and that
+    /// tasks of one role are on different machines that are all `usable`.
+    pub(super) fn check(&self, usable: impl Fn(MachineId) -> bool) -> Result<(), Fault> {
+        if !self.shape.valid()
+            || self.nodes.members.len() != self.shape.members()
+            || self.matchmakers.members.len() != Shape::MATCHMAKERS
+            || self.controllers.len() < Shape::CONTROLLERS
+            || !self.places.keys().copied().eq(self.shape.index_seats())
+            || self.places.values().any(Vec::is_empty)
+        {
+            return Err(Fault::WrongCount);
+        }
+        let mut roles = BTreeSet::new();
         for (role, machine) in self.tasks() {
-            if !kinds.insert((role.name(), machine)) {
+            if !roles.insert((role.name(), machine)) {
                 return Err(Fault::SharedMachine);
             }
             if !usable(machine) {
@@ -164,56 +187,119 @@ impl Booking {
     }
 }
 
+/// The first free id after `ids`, when each of them is new: not below `next`,
+/// there once, and not above [`LAST_ID`].
+pub(super) fn free_after(ids: impl Iterator<Item = u64>, next: u64) -> Result<u64, Fault> {
+    let mut seen = BTreeSet::new();
+    for id in ids {
+        if !(next..=LAST_ID).contains(&id) || !seen.insert(id) {
+            return Err(Fault::UsedId);
+        }
+    }
+    Ok(seen.last().map_or(next, |last| last + 1))
+}
+
 /// What a new journal is, before it has a place.
 #[derive(Clone, Copy)]
 pub(super) struct Wanted {
     pub(super) tenant: TenantId,
     pub(super) journal: JournalId,
     pub(super) writers: WriterMode,
+    pub(super) shape: Shape,
 }
 
 /// Books the journal `wanted` on a team of `machines`, next to the journals
-/// of `booked`, with task ids from `next`. `None` when fewer than
-/// [`MEMBERS`] machines answer: `machines` says it for each one.
+/// of `booked`, with task ids from `next`. `None` when fewer machines answer
+/// than the journal has members: `machines` says it for each one. `now` names
+/// the machines in service.
 ///
-/// The nodes and the matchmakers have the same members and the same
-/// spares, so a journal has one copyset, not two. The controllers hold no
-/// data: they take the machines of the team that answer and have the fewest tasks.
+/// The module gives the rules. The nodes and the matchmakers are on the same
+/// team, so a journal has one copyset, not two.
 pub(super) fn place<'a>(
     wanted: Wanted,
     machines: impl Iterator<Item = (MachineId, bool)>,
     booked: impl Iterator<Item = &'a Booking> + Clone,
+    now: &Now,
     next: u64,
 ) -> Option<Booking> {
-    let loads = Loads::new(machines, booked.clone());
-    let team = choose(&loads, booked)?;
+    let loads = Loads::new(machines, booked.clone(), now);
+    let team = choose(&loads, booked, now, wanted.shape.members())?;
+    let (first, others) = team.members().split_at(Shape::MATCHMAKERS);
+    let others = others.iter().chain(team.spares());
     let mut ids = next..;
     let mut id = || ids.next().expect("a cell never uses every u64");
-    let nodes = seats(&team, || NodeId(id()));
-    let matchmakers = seats(&team, || MatchmakerId(id()));
-    let mut quiet: Vec<MachineId> = team.machines().collect();
-    quiet.sort_by_key(|machine| (loads.silent(*machine), loads.tasks(*machine), *machine));
-    let controllers = quiet.into_iter().take(CONTROLLERS);
+    let nodes = Seats {
+        members: seats(team.members(), || NodeId(id())),
+        spares: seats(team.spares(), || NodeId(id())),
+    };
+    let matchmakers = Seats {
+        members: seats(first, || MatchmakerId(id())),
+        spares: seats(others.take(Shape::SPARES), || MatchmakerId(id())),
+    };
+    let mut quiet = Quiet {
+        machines: team
+            .machines()
+            .map(|on| (loads.silent(on), loads.tasks(on), on))
+            .collect(),
+    };
+    let with_data = nodes.all().map(|(_, on)| on);
+    quiet.add(with_data.chain(matchmakers.all().map(|(_, on)| on)));
+    let controllers = seats(&quiet.take(Shape::CONTROLLERS), || NodeId(id()));
+    let mut places = BTreeMap::new();
+    for (role, count) in wanted.shape.counts() {
+        let on = quiet.take(usize::try_from(count).ok()?);
+        let on = (0..count).zip(on);
+        places.extend(on.map(|(index, on)| (IndexSeat { role, index }, vec![on])));
+    }
     Some(Booking {
         tenant: wanted.tenant,
         journal: wanted.journal,
         writers: wanted.writers,
+        shape: wanted.shape,
         nodes,
         matchmakers,
-        controllers: controllers.map(|machine| (NodeId(id()), machine)).collect(),
+        controllers,
+        places,
     })
 }
 
-/// The seats of one kind on `team`. The spares keep the order of the team:
+/// A new task on each of `machines`. The spares keep the order of the team:
 /// the controller of a journal takes the first spare first, so the journals
 /// of a team heal on the same machine and stay one copyset.
-fn seats<I: Ord>(team: &Team, mut id: impl FnMut() -> I) -> Seats<I> {
-    let mut on = |machines: &[MachineId]| {
-        let seats = machines.iter().map(|machine| (id(), *machine));
-        seats.collect::<BTreeMap<I, MachineId>>()
-    };
-    Seats {
-        members: on(team.members()),
-        spares: on(team.spares()),
+fn seats<'a, I: Ord>(
+    machines: impl IntoIterator<Item = &'a MachineId>,
+    mut id: impl FnMut() -> I,
+) -> BTreeMap<I, MachineId> {
+    machines.into_iter().map(|on| (id(), *on)).collect()
+}
+
+/// The machines of a team, to find the ones with the fewest tasks.
+struct Quiet {
+    /// Whether the machine is silent, its tasks, and its id.
+    machines: Vec<(bool, usize, MachineId)>,
+}
+
+impl Quiet {
+    /// Counts one more task on each of `on`.
+    fn add(&mut self, on: impl Iterator<Item = MachineId>) {
+        for on in on {
+            let mut machines = self.machines.iter_mut();
+            if let Some((_, tasks, _)) = machines.find(|(.., one)| *one == on) {
+                *tasks += 1;
+            }
+        }
+    }
+
+    /// The machines for `count` tasks of one role: the ones that answer first,
+    /// then the ones with the fewest tasks. It counts the new tasks.
+    fn take(&mut self, count: usize) -> Vec<MachineId> {
+        self.machines.sort_unstable();
+        let taken = self.machines.iter_mut().take(count);
+        taken
+            .map(|(_, tasks, on)| {
+                *tasks += 1;
+                *on
+            })
+            .collect()
     }
 }

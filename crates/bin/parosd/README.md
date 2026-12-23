@@ -13,8 +13,10 @@ parosd --listen 127.0.0.1:4501 --data ./cell/1 --cell 127.0.0.1:4501,127.0.0.1:4
 - `--cell`, or `PAROS_CELL`, names the machines of the cell. A machine that lost
   its disk asks them for the plan.
 
-The program prints one line on stderr when it starts, and one when it fails. SIGINT and
-SIGTERM end it at once with code 0. The other exit codes:
+The program prints two lines on stderr when it starts, and one when it fails.
+The second line says which machine it is, and warns before it deletes the stores
+of an older one. SIGINT and SIGTERM end it at once with code 0. The other exit
+codes:
 
 | Code | Meaning |
 |---|---|
@@ -34,9 +36,12 @@ returns only on an error.
 - `src/flags.rs` and `src/main.rs`: the program.
 - `src/disk.rs`: the manifest and the directory of each store, with the format
   rule.
+- `src/follow.rs`: reads the control journal again and again, and gives the
+  state of the cell to the machine. It answers the calls that need a new read.
 - `src/tasks.rs`: runs the tasks of paros-journal, each on its own store.
-- `src/watch.rs`: what a program sees of the tasks. A simulation puts its
-  recorders there. A program that wants nothing gives `Unwatched`.
+- `src/watch.rs`: what a program sees of the disk that the machine found and of
+  its tasks. A simulation puts its recorders there. A program that wants only
+  what the machine found gives `Reports`.
 - `src/answer.rs`: the answer to each call of a cell, a pure function of the
   state that the machine holds.
 - `src/join.rs`: the two calls that bring a machine in the cell. `plan` asks any
@@ -51,11 +56,18 @@ The rules of a cell are in `crates/lib/paros-control`, and the design is in
 2. `parosctl init` gives it the plan of the cell. The machine writes the plan
    in its manifest, formats the stores that the plan gives to its id, and
    answers. Its tasks run.
-3. At a restart, it runs the tasks of its manifest at once. It waits for no
-   other machine.
-4. After it lost its disk, it draws a new id. It gets the plan from another
-   machine, finds its old id at its own address, and answers that the nodes of
-   that id are lost. The journals heal on their spares.
+3. It reads the control journal again and again. It formats and runs each task
+   that a new record books on it. A read that fails changes nothing, and no
+   read stops a task.
+4. At a restart, it runs the tasks of its manifest at once. It waits for no
+   other machine. It says "not ready" to a client until it read the control
+   journal to its end.
+5. After it lost its disk, it draws a new id. A damaged manifest is a lost disk:
+   the machine deletes every store that is left, and tells `Watch::opened`
+   first. It gets the plan from another machine and reads the control journal.
+   It finds its old id at its own address, and answers that the nodes of that id
+   are lost. The journals heal on their spares. It gets no new journal before it
+   is registered, which needs #1898 (the cell controller).
 
 When the disk fails or does not answer in time, `run` returns
 `MachineError::Failed`. The program must end the whole process and start it
@@ -75,13 +87,12 @@ leader and for a read, on real sockets. `scripts/demo-cell.sh` runs it.
 - No credential and no encryption: use `127.0.0.1`, or a network that you trust.
 - Linux is the tested system. On macOS, a flush does not reach the drive, so a
   power cut can lose an acknowledged write.
-- The program logs nothing between its start and its end. It does not say that
-  its manifest is damaged: `parosctl init` then names the machine as one that
-  lost its disk.
-- The machine does not read the control journal yet. It runs only the two
-  journals of the cell, and it answers "not ready" to `open`, `list` and
-  `list_tenants`.
+- The program says what it found on its disk when it starts, and logs nothing
+  more until its end.
 - No machine is the controller yet, so `WhereIs` names none (#1898, the cell
   controller).
-- A machine must read the control journal to its end before it answers `open`,
-  `list` or `list_tenants`: `src/answer.rs` only turns a state into an answer.
+- The state of a machine is as old as its last read (`Settings::follow`). It is
+  enough to open a journal that it holds. Before the machine says that a journal
+  or a tenant is not there, or gives a list, it reads the control journal again.
+  Without a majority of that journal these calls say "not ready", within two
+  times `Settings::slow_read` when the disk of the machine is not slow.

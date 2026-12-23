@@ -6,6 +6,7 @@
 use super::*;
 use crate::collector::GcStep;
 use crate::matchmaker::{GcAck, GcRequest, ReconfigurePurpose, ReconfigureRequest};
+use crate::node::replication::SOON_TICKS;
 
 /// Three nodes and three matchmakers; node 0 leads, then shrinks the
 /// configuration from `{0, 1, 2}` to `{0, 1}` and decides one write under
@@ -51,13 +52,13 @@ fn shrunk_cluster_after(proposed: u64) -> ([ColocatedNode; 3], Vec<Matchmaker>) 
 
 /// The GC requests the leader has out now (a delivery above may have drained
 /// earlier copies: the driver's re-send cadence queues them again).
-fn gc_requests(n: &mut ColocatedNode) -> Vec<(MatchmakerId, GcRequest)> {
+pub(super) fn gc_requests(n: &mut ColocatedNode) -> Vec<(MatchmakerId, GcRequest)> {
     n.resend_gc();
     drain_with(n, |ready| ready.gc_requests().to_vec()).1
 }
 
 /// Each addressed matchmaker answers its request as a driver does.
-fn answer(mms: &mut [Matchmaker], requests: &[(MatchmakerId, GcRequest)]) -> Vec<GcAck> {
+pub(super) fn answer(mms: &mut [Matchmaker], requests: &[(MatchmakerId, GcRequest)]) -> Vec<GcAck> {
     requests
         .iter()
         .map(|(id, request)| {
@@ -474,6 +475,7 @@ fn a_beat_s_floor_above_its_ballot_is_ignored() {
         fence: None,
         gc_floor: Some(floor),
         floor: Slot(0),
+        beat: 1,
     };
     n.step(beat(ballot(12, 1)));
     n.ready().advance();
@@ -551,6 +553,7 @@ fn a_check_that_closes_under_a_later_belief_lets_nothing_retire() {
         fence: None,
         gc_floor: Some(w),
         floor: Slot(0),
+        beat: 1,
     };
     n.step(beat(w));
     n.ready().advance();
@@ -571,4 +574,452 @@ fn a_check_that_closes_under_a_later_belief_lets_nothing_retire() {
         "no checked mark under a later belief"
     );
     assert!(!n.may_retire(w));
+}
+
+/// The writes of [`move_onto_fresh_nodes`]: more than nine catch-up pages of
+/// `CATCHUP_BATCH` entries, and a learner gets one page for each beat.
+const LONG_LOG: u64 = 600;
+
+/// Node `i` registers its campaign or its move, and every message is
+/// delivered.
+fn register(nodes: &mut [ColocatedNode], mms: &mut [Matchmaker], i: usize) {
+    let requests = drain_match_requests(&mut nodes[i]);
+    for reply in matchmake(mms, requests) {
+        nodes[i].on_match_reply(reply);
+    }
+}
+
+/// Node 0 leads `{0, 1, 2}` and chooses [`LONG_LOG`] slots, and the floor
+/// point of these members passes them all. The nodes 3, 4 and 5 start
+/// after that. When `beat`, one beat of node 0 reaches them. Then node 0 moves
+/// the journal onto `{3, 4, 5}` and resigns.
+fn move_onto_fresh_nodes(beat: bool) -> (Vec<ColocatedNode>, Vec<Matchmaker>) {
+    let pool = [0, 1, 2, 3, 4, 5];
+    let mut nodes: Vec<ColocatedNode> = (0..6)
+        .map(|id| deployed_node(id, &[0, 1, 2], &pool, 1))
+        .collect();
+    let mut mms = registries(1);
+    let to_old = |nodes: &mut [ColocatedNode]| {
+        let sent = drain(&mut nodes[0]);
+        deliver_filtered(nodes, sent, |to, _| to.0 < 3);
+    };
+    campaign(&mut nodes[0]);
+    register(&mut nodes, &mut mms, 0);
+    to_old(&mut nodes);
+    assert!(nodes[0].is_leader());
+    nodes[0].set_election_timeout(NO_CHECK_QUORUM);
+    for seq in 0..LONG_LOG {
+        let _ = nodes[0].propose_entry(entry(1, seq + 1, 7));
+        to_old(&mut nodes);
+    }
+    // Two beats: the members report, then the leader carries the point.
+    for _ in 0..2 {
+        nodes[0].tick();
+        to_old(&mut nodes);
+    }
+    for n in &nodes[..3] {
+        assert_eq!(n.acceptor().first_slot(), Slot(LONG_LOG));
+    }
+    if beat {
+        nodes[0].tick();
+        pump(&mut nodes, 0);
+    }
+    assert!(matches!(
+        nodes[0].reconfigure(&cfg(&[3, 4, 5])),
+        ReconfigureResult::Started(_)
+    ));
+    register(&mut nodes, &mut mms, 0);
+    pump(&mut nodes, 0);
+    for _ in 0..5 {
+        if nodes[0].is_leader() {
+            nodes[0].tick();
+            pump(&mut nodes, 0);
+        }
+    }
+    assert!(!nodes[0].is_leader(), "the removed leader resigns");
+    (nodes, mms)
+}
+
+/// Node `i` campaigns, and every message is delivered.
+fn elect(nodes: &mut [ColocatedNode], mms: &mut [Matchmaker], i: usize) {
+    campaign(&mut nodes[i]);
+    register(nodes, mms, i);
+    pump(nodes, i);
+}
+
+/// Node 3 leads `{3, 4, 5}` until its GC floor is effective, and the nodes
+/// 0, 1 and 2 retire on it. Each slot below the acceptor floors of the
+/// members in force then has `f + 1 = 2` learners among them.
+fn retire_the_old_members(mut nodes: Vec<ColocatedNode>, mut mms: Vec<Matchmaker>) {
+    assert!(nodes[3].is_leader(), "node 3 leads {{3, 4, 5}}");
+    nodes[3].set_election_timeout(NO_CHECK_QUORUM);
+    let mut watermark = None;
+    for _ in 0..200 {
+        nodes[3].tick();
+        pump(&mut nodes, 3);
+        let requests = gc_requests(&mut nodes[3]);
+        for ack in answer(&mut mms, &requests) {
+            if let GcStep::Effective { watermark: w, .. } = nodes[3].on_gc_ack(&ack) {
+                watermark = Some(w);
+            }
+        }
+        if watermark.is_some() {
+            break;
+        }
+    }
+    let watermark = watermark.expect("the floor of node 3 is effective");
+    // One more beat carries the effective floor to the removed nodes.
+    nodes[3].tick();
+    pump(&mut nodes, 3);
+    for n in &mut nodes[..3] {
+        assert!(n.check_retirement(watermark), "a node asks its check");
+        let requests = drain_match_requests(n);
+        for reply in matchmake(&mut mms, requests) {
+            n.on_match_reply(reply);
+        }
+        assert!(n.may_retire(watermark), "a removed node may retire");
+    }
+    let in_force = &nodes[3..];
+    for n in in_force {
+        assert_eq!(n.acceptor().first_slot(), Slot(LONG_LOG));
+    }
+    let holders = |slot: u64| {
+        let held = in_force
+            .iter()
+            .filter(|n| n.chosen_at(Slot(slot)).is_some());
+        held.count()
+    };
+    let orphans: Vec<u64> = (0..LONG_LOG).filter(|slot| holders(*slot) < 2).collect();
+    assert!(
+        orphans.is_empty(),
+        "the nodes that may retire hold the last copies of the slots {orphans:?}"
+    );
+}
+
+/// A move onto fresh nodes, whose acceptor floors come from the floor point
+/// of the configuration that leaves (#1962 (GC lets the last copies go)).
+/// The members of that configuration may retire only when `f + 1` learners
+/// of the new one hold every slot below the floor. No message is lost once
+/// the fresh nodes run.
+#[test]
+fn a_retired_configuration_leaves_f_plus_one_learners_of_each_slot_below_the_floor() {
+    let (mut nodes, mut mms) = move_onto_fresh_nodes(true);
+    for n in &nodes[3..] {
+        assert_eq!(
+            n.acceptor().first_slot(),
+            Slot(LONG_LOG),
+            "a beat taught it"
+        );
+    }
+    elect(&mut nodes, &mut mms, 3);
+    retire_the_old_members(nodes, mms);
+}
+
+/// The same move with no beat of the old leadership at the new members: a
+/// `Nack` of an old member teaches each of them the floor (`on_nack`).
+#[test]
+fn a_floor_taught_by_a_nack_of_the_configuration_that_leaves_covers_its_gc() {
+    let (mut nodes, mut mms) = move_onto_fresh_nodes(false);
+    for i in 3..6 {
+        assert_eq!(nodes[i].acceptor().first_slot(), Slot(0), "no beat came");
+        // An old member refuses a campaign from slot 0, below its floor.
+        elect(&mut nodes, &mut mms, i);
+        assert!(!nodes[i].is_leader());
+        assert_eq!(nodes[i].acceptor().first_slot(), Slot(LONG_LOG));
+    }
+    // A matchmaker refuses a round below the last one it registered, and
+    // the node campaigns again above it.
+    for _ in 0..4 {
+        if !nodes[3].is_leader() {
+            elect(&mut nodes, &mut mms, 3);
+        }
+    }
+    retire_the_old_members(nodes, mms);
+}
+
+/// Nodes 0 to 6 are the members, with `f = 1`, and node 0 leads. The network
+/// cuts nodes 0, 1 and 2 from the rest. Node 3 wins, moves the journal onto
+/// nodes 3, 7 and 8, and makes its GC floor effective. It then chooses four
+/// more slots, whose `Commit`s reach only nodes 1 and 2. Node 0 still leads
+/// its own ballot. Returns the nodes and the first of the four slots.
+fn an_old_leader_beats_on() -> (Vec<ColocatedNode>, Slot) {
+    let pool: Vec<u64> = (0..9).collect();
+    let members: Vec<u64> = (0..7).collect();
+    let mut nodes: Vec<ColocatedNode> = pool
+        .iter()
+        .map(|id| deployed_node(*id, &members, &pool, 1))
+        .collect();
+    let mut mms = registries(1);
+    elect(&mut nodes, &mut mms, 0);
+    for n in &mut nodes {
+        n.set_election_timeout(NO_CHECK_QUORUM);
+    }
+    // The operator names the lower `f`: nodes 1 and 2 are then `f + 1`.
+    let moved = nodes[0].reconfigure(&cfg(&members).with_failures(1));
+    assert!(matches!(moved, ReconfigureResult::Started(_)));
+    register(&mut nodes, &mut mms, 0);
+    pump(&mut nodes, 0);
+    assert_eq!(nodes[0].acceptors().failures(), 1);
+    let _ = nodes[0].propose_entry(entry(1, 1, 7));
+    pump(&mut nodes, 0);
+    for _ in 0..2 {
+        nodes[0].tick();
+        pump(&mut nodes, 0);
+    }
+    let far_side = |nodes: &mut Vec<ColocatedNode>| {
+        let sent = drain(&mut nodes[3]);
+        deliver_filtered(nodes, sent, |to, _| to.0 >= 3);
+    };
+    // The first campaign can be below the ballot of node 0.
+    while !nodes[3].is_leader() {
+        campaign(&mut nodes[3]);
+        register(&mut nodes, &mut mms, 3);
+        far_side(&mut nodes);
+    }
+    nodes[3].set_election_timeout(NO_CHECK_QUORUM);
+    let moved = nodes[3].reconfigure(&cfg(&[3, 7, 8]));
+    assert!(matches!(moved, ReconfigureResult::Started(_)));
+    register(&mut nodes, &mut mms, 3);
+    far_side(&mut nodes);
+    for _ in 0..10 {
+        nodes[3].tick();
+        far_side(&mut nodes);
+        let requests = gc_requests(&mut nodes[3]);
+        for ack in answer(&mut mms, &requests) {
+            let _ = nodes[3].on_gc_ack(&ack);
+        }
+    }
+    assert!(nodes[3].gc_effective().is_some(), "the old members may go");
+    let first = nodes[3].proposer().next_slot();
+    for seq in 2..6 {
+        let _ = nodes[3].propose_entry(entry(1, seq, 7));
+        let sent = drain(&mut nodes[3]);
+        deliver_filtered(&mut nodes, sent, |to, msg| match msg {
+            Message::Commit { .. } => to.0 == 1 || to.0 == 2,
+            _ => to.0 >= 3,
+        });
+    }
+    assert!(nodes[0].is_leader(), "node 0 heard no later ballot");
+    (nodes, first)
+}
+
+/// Two beats of node 0: its members answer the first one, and the second one
+/// reaches the members of the later configuration.
+fn beat_at_the_later_members(nodes: &mut [ColocatedNode]) {
+    for later in [false, true] {
+        nodes[0].tick();
+        let sent = drain(&mut nodes[0]);
+        deliver_filtered(nodes, sent, |to, msg| match msg {
+            Message::Heartbeat { .. } => (to.0 >= 7) == later,
+            Message::HeartbeatAck { .. } => to.0 == 0,
+            _ => false,
+        });
+    }
+}
+
+/// A leader that does not know the later ballot hears that `f + 1` of its
+/// members hold slots which that ballot chose. Its floor point stops at its
+/// own prefix: the later configuration keeps its votes, because the old
+/// members may retire.
+#[test]
+fn the_floor_point_of_a_deposed_leader_stops_at_its_own_prefix() {
+    let (mut nodes, first) = an_old_leader_beats_on();
+    assert!(nodes[1].first_unchosen() > first && nodes[2].first_unchosen() > first);
+    beat_at_the_later_members(&mut nodes);
+    for later in [7, 8] {
+        let acceptor = nodes[later].acceptor();
+        assert!(
+            acceptor.first_slot() <= first,
+            "node {later} keeps its votes"
+        );
+        assert!(acceptor.records().contains_key(&first));
+    }
+}
+
+/// A trim point names no ballot. A leader that jumps past its prefix and past
+/// the acceptor floor may skip slots of a later ballot, so it stops leading,
+/// and no floor point of it covers them.
+#[test]
+fn a_leader_that_jumps_past_the_acceptor_floor_stops_leading() {
+    let (mut nodes, first) = an_old_leader_beats_on();
+    let _ = nodes[0].catch_up_request(first);
+    nodes[0].step(Message::TrimmedTo {
+        from: NodeId(1),
+        point: Slot(first.0 + 4),
+        state: crate::journal::JournalState::default(),
+        start: None,
+        next: None,
+    });
+    assert!(nodes[0].first_unchosen() > first, "the jump is taken");
+    beat_at_the_later_members(&mut nodes);
+    for later in [7, 8] {
+        let acceptor = nodes[later].acceptor();
+        assert!(acceptor.records().contains_key(&first), "node {later}");
+    }
+    assert!(!nodes[0].is_leader(), "the jump ends the leadership");
+    // Node 0 waits for a live leader before it campaigns: the beat of node
+    // 3 stops its clock, and it never campaigns against node 3.
+    nodes[0].set_election_timeout(NO_CHECK_QUORUM);
+    nodes[3].tick();
+    let sent = drain(&mut nodes[3]);
+    deliver_filtered(&mut nodes, sent, |to, msg| {
+        to.0 == 0 && matches!(msg, Message::Heartbeat { .. })
+    });
+    assert_eq!(nodes[0].leader(), Some(NodeId(3)));
+    for _ in 0..4 * SOON_TICKS {
+        nodes[0].tick();
+        let _ = drain(&mut nodes[0]);
+    }
+    assert_eq!(nodes[0].leader(), Some(NodeId(3)));
+    assert_eq!(
+        nodes[0].ballot(),
+        nodes[3].ballot(),
+        "node 0 follows node 3 and does not campaign"
+    );
+    assert!(nodes[3].is_leader());
+}
+
+/// A leader at the highest ballot that jumps past its acceptor floor stops
+/// leading, and its followers still wait for its beats. It campaigns after
+/// `SOON_TICKS` with no leader, not after its election timeout; with no
+/// election clock it never campaigns by itself.
+#[test]
+fn a_leader_that_jumps_past_its_floor_campaigns_soon() {
+    for timeout in [NO_CHECK_QUORUM, 0] {
+        let ids: [u64; 3] = [0, 1, 2];
+        let mut nodes = ids.map(|id| deployed_node(id, &ids, &ids, 1));
+        elect(&mut nodes, &mut registries(1), 0);
+        let _ = nodes[0].propose_entry(entry(1, 1, 7));
+        pump(&mut nodes, 0);
+        let led = nodes[0].ballot();
+        let own = nodes[0].first_unchosen();
+        nodes[0].end_past_floor(Slot(own.0 + 1));
+        assert!(!nodes[0].is_leader());
+        assert_eq!(
+            nodes[1].leader(),
+            Some(NodeId(0)),
+            "node 1 waits for node 0"
+        );
+        nodes[0].set_election_timeout(timeout);
+        // `SOON_TICKS` is two ticks: none after one, a campaign after two.
+        nodes[0].tick();
+        assert_eq!(nodes[0].ballot(), led, "one tick is too soon");
+        nodes[0].tick();
+        if timeout == 0 {
+            assert_eq!(nodes[0].ballot(), led, "no clock, no campaign");
+        } else {
+            assert!(
+                nodes[0].ballot().round > led.round,
+                "node 0 campaigns again, above its old round"
+            );
+        }
+    }
+}
+
+/// A floor point covers the slots below the acceptor floor already, so a
+/// leader that jumps no higher leads on.
+#[test]
+fn a_leader_that_jumps_below_the_acceptor_floor_leads_on() {
+    let (mut nodes, first) = an_old_leader_beats_on();
+    let point = Slot(first.0 + 4);
+    nodes[0].raise_acceptor_floor(point);
+    let _ = nodes[0].catch_up_request(first);
+    nodes[0].step(Message::TrimmedTo {
+        from: NodeId(1),
+        point,
+        state: crate::journal::JournalState::default(),
+        start: None,
+        next: None,
+    });
+    assert!(nodes[0].first_unchosen() >= point, "the jump is taken");
+    assert!(nodes[0].is_leader());
+}
+
+/// A jump to the leader's own prefix, over a hole of its fold, skips no slot
+/// of a later ballot, so the leader leads on.
+#[test]
+fn a_leader_that_jumps_to_its_own_prefix_leads_on() {
+    let ids: [u64; 3] = [0, 1, 2];
+    let mut nodes = ids.map(|id| deployed_node(id, &ids, &ids, 1));
+    elect(&mut nodes, &mut registries(1), 0);
+    let _ = nodes[0].propose_entry(entry(1, 1, 7));
+    pump(&mut nodes, 0);
+    let own = nodes[0].first_unchosen();
+    assert!(own > nodes[0].acceptor().first_slot());
+    nodes[0].end_past_floor(own);
+    assert!(nodes[0].is_leader());
+    nodes[0].end_past_floor(Slot(own.0 + 1));
+    assert!(!nodes[0].is_leader(), "one slot more ends the leadership");
+}
+
+/// With the default `f` of each size, and as many members down for good as the
+/// configuration tolerates, the floor point passes every chosen slot and the
+/// GC floor of each move is effective: 5 to 5, 5 to 3, 3 to 5, and moves that
+/// change only `f`.
+#[test]
+fn the_floor_point_and_gc_advance_with_f_members_down_through_each_size() {
+    let pool: Vec<u64> = (0..9).collect();
+    let mut nodes: Vec<ColocatedNode> = pool
+        .iter()
+        .map(|id| deployed_node(*id, &[0, 1, 2, 3, 4], &pool, 1))
+        .collect();
+    let mut mms = registries(1);
+    let mut seq = 0;
+    let mut run = |nodes: &mut Vec<ColocatedNode>, to: Option<AcceptorConfig>, down: &[u64]| {
+        let flow = |nodes: &mut Vec<ColocatedNode>| {
+            for _ in 0..40 {
+                let mut sent = Vec::new();
+                for n in nodes.iter_mut() {
+                    sent.extend(drain(n));
+                }
+                if sent.is_empty() {
+                    break;
+                }
+                for (dst, msg) in sent {
+                    if !down.contains(&dst.0) {
+                        step_at(nodes, dst, msg);
+                    }
+                }
+            }
+        };
+        match to {
+            None => campaign(&mut nodes[0]),
+            Some(config) => assert!(matches!(
+                nodes[0].reconfigure(&config),
+                ReconfigureResult::Started(_)
+            )),
+        }
+        register(nodes, &mut mms, 0);
+        nodes[0].set_election_timeout(NO_CHECK_QUORUM);
+        flow(nodes);
+        assert!(nodes[0].is_leader());
+        for _ in 0..3 {
+            seq += 1;
+            let _ = nodes[0].propose_entry(entry(1, seq, 7));
+            flow(nodes);
+        }
+        let end = nodes[0].first_unchosen();
+        for _ in 0..12 {
+            nodes[0].tick();
+            flow(nodes);
+            let requests = gc_requests(&mut nodes[0]);
+            for ack in answer(&mut mms, &requests) {
+                let _ = nodes[0].on_gc_ack(&ack);
+            }
+        }
+        let f = nodes[0].acceptors().failures();
+        assert_eq!(nodes[0].acceptor().first_slot(), end, "floor, f = {f}");
+        assert!(nodes[0].gc_effective().is_some(), "GC, f = {f}");
+    };
+    run(&mut nodes, None, &[3, 4]);
+    run(
+        &mut nodes,
+        Some(cfg(&[0, 1, 2, 3, 4]).with_failures(1)),
+        &[3, 4],
+    );
+    run(&mut nodes, Some(cfg(&[0, 1, 2, 3, 4])), &[3, 4]);
+    run(&mut nodes, Some(cfg(&[0, 1, 2, 3, 5])), &[3, 4]);
+    run(&mut nodes, Some(cfg(&[0, 1, 2, 5, 6])), &[3, 4]);
+    run(&mut nodes, Some(cfg(&[0, 1, 2])), &[2, 3, 4]);
+    run(&mut nodes, Some(cfg(&[0, 1, 2, 5, 7])), &[2, 3, 4, 7]);
 }

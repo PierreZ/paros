@@ -49,7 +49,8 @@ impl Tracer {
         });
     }
 
-    /// `readack`: the first answer of an acceptor to a round.
+    /// `readack`: the first answer of an acceptor to a round, and each later
+    /// one that names another fence.
     pub(super) fn read_ack(
         &mut self,
         audience: &Audience,
@@ -72,7 +73,7 @@ impl Tracer {
         let Some(&token) = self.read_rounds.get(&(host, *ctx)) else {
             return;
         };
-        if self.read_acks.insert((*from, token)) {
+        if self.read_acks.insert((*from, token, *config_since)) {
             events.push(ClusterEvent::ReadAck {
                 acceptor: *from,
                 ctx: token,

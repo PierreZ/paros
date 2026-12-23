@@ -28,8 +28,10 @@ pub struct Transfer {
 pub struct Outcome {
     /// The transfer moved its amount. Else the ledger refused it.
     pub taken: bool,
-    /// The number of transfers in the history, this one included.
+    /// The number of transfers in the history up to this one.
     pub nth: u64,
+    /// The position where it applied.
+    pub at: u64,
 }
 
 /// One transfer in the history of a ledger.
@@ -133,6 +135,9 @@ pub enum Event {
     Turn(MemberId),
     /// The member did its turn.
     TurnDone(MemberId),
+    /// The member proposes a transfer in the turn of another one, or its
+    /// call ended.
+    Joins(MemberId, bool),
     /// Every turn is done and nobody writes any more: the end of the
     /// journal.
     Tail(u64),
@@ -158,8 +163,12 @@ pub struct Phase {
     /// The member that stopped after a write, until it goes on, starts
     /// again, or another member truncated the journal.
     pub stopped: Option<MemberId>,
+    /// The member that won the writer last.
+    pub led: Option<MemberId>,
     /// The member that has the turn.
     pub turn: Option<MemberId>,
+    /// The members that propose in the turn of another one, one bit each.
+    pub joining: u8,
     /// The end of the journal, once nobody writes any more.
     pub tail: Option<u64>,
 }
@@ -190,6 +199,9 @@ impl Registry {
     /// Adds `event` to the stream.
     pub fn record(&self, event: Event) {
         let mut stream = self.lock();
+        if let Event::Boot(member) = &event {
+            stream.phase.joining &= !(1 << member);
+        }
         match &event {
             Event::Stopped(member) => stream.phase.stopped = Some(*member),
             Event::Resumed(member) | Event::Boot(member)
@@ -200,7 +212,10 @@ impl Registry {
             Event::Truncated(member) if stream.phase.stopped != Some(*member) => {
                 stream.phase.stopped = None;
             }
+            Event::Led { member, .. } => stream.phase.led = Some(*member),
             Event::Quiet => stream.phase.quiet = true,
+            Event::Joins(member, true) => stream.phase.joining |= 1 << member,
+            Event::Joins(member, false) => stream.phase.joining &= !(1 << member),
             Event::Turn(member) => stream.phase.turn = Some(*member),
             Event::TurnDone(_) => stream.phase.turn = None,
             Event::Tail(tail) => stream.phase.tail = Some(*tail),

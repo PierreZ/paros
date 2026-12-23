@@ -410,7 +410,21 @@ impl World {
         let admitted = match result {
             Some(ProposeResult::NotLeader(hint)) => {
                 self.narration.truncate(mark);
-                return Err(not_leader(id, hint, "the client must ask"));
+                let leads = self.nodes[index]
+                    .as_ref()
+                    .is_some_and(ColocatedNode::is_leader);
+                return Err(if leads {
+                    ActionError::new(
+                        ActionErrorCode::NotLeader,
+                        format!(
+                            "node {} leads from outside the configuration: it takes no new \
+                             write, waits for its open slots, then resigns",
+                            id.0
+                        ),
+                    )
+                } else {
+                    not_leader(id, hint, "the client must ask")
+                });
             }
             Some(ProposeResult::Accepted(slot)) => Some(slot),
             None => None,

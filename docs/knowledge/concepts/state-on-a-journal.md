@@ -62,9 +62,21 @@ appends and then plays the log until that entry and returns the result" ([LSP §
 
 - **A write with no answer.** With one writer, the member sends the same records again at the
   same position (`Member::settle`). The journal answers a copy of a write it took as a duplicate,
-  under any writer (`docs/design/journal-calls.md`), so the command applies once.
+  under any writer (`docs/design/journal-calls.md`), so the command applies once. A journal can
+  answer each write later than the member waits. So when the copy gets no answer either, the member
+  reads at the position. While the member is the writer, its record there says that the write landed,
+  and nothing there says that it can still land. After another writer took the journal, nothing there
+  says that it never lands, and the same bytes do not say who wrote them (`Error::Found`). `Member::truncate` reads the floor in the same
+  way. With many writers, the journal knows no copy: the member never sends the command again. The program
+  proposes the command again, and the state machine applies it once by an id in the command.
+- **A checkpoint with no answer.** The member calls `Member::checkpoint` again. It reads how many
+  bytes of its run landed (`Fold::landed`) and writes the rest of the same run. If its fold took the
+  run, only the last answer was lost. If the run did not land and still has room among the open ones
+  (`Fold::has_room`), its first write can still land: the member writes the same run again, and a
+  copy is void. Else the member starts a new run from its state of now.
 - **A new member.** It reads from position 0; a journal that was truncated answers `Truncated`
-  with its floor, and the member starts again from the floor, where a checkpoint run begins.
+  with its floor, and the member starts again from the floor. A checkpoint run for the floor stands
+  above it.
 - **A new writer.** `Member::lead` is a compare-and-set on the writer it saw
   ([writer-fence](writer-fence.md)); then it folds every record of the earlier writer.
 
@@ -72,26 +84,41 @@ appends and then plays the log until that entry and returns the result" ([LSP §
 
 - Same records in the same order, deterministic `apply` ⇒ same state at the same position
   ([PMS §3]).
-- A checkpoint run counts only when its `Begin` lands at the position it covers. Each `Chunk`
-  and `End` names its run by that position, and any other record inside the run (a record of
-  another run too) drops it ([`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture) §3.9; the rule `ViewTrue` of the
-  coordination store in [`docs/architecture/04-roles.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/04-roles.md)). So a run never skips a record, with one
-  writer or many.
-- A truncate goes only to a run that the fold took, so the first record above the floor begins a
-  whole run, and a new member gets the whole state.
+- A checkpoint run is all the records that name one position `c`, from a `Begin` to an `End`. Its
+  state covers every record below `c`. With many writers, other records can land between `c` and
+  the `Begin`, and inside the run. A truncate to `c` keeps them, so a new member restores the state
+  and then applies every command from `c` on, once. So a run never skips a record.
+- Each `Chunk` names the offset of its first byte, and the `End` names the length of the state. A
+  record of a run counts only when it goes on where the run stands, so a copy, or a record after a
+  hole, is void. The checkpoint is a function of the state only, so two members that write the run
+  for one position write the same bytes, and each one can end the run of the other.
+- Runs for different positions do not touch each other. Whether a run is whole depends only on its
+  own records, and all of them land at `c` or later, so every member decides the same. The
+  checkpoint of a member only rises, and a member that holds a state keeps it.
+- At most four runs are open at once. One more drops the run for the lowest position, for every
+  member that can take that run, because each other `Begin` lands above that position.
+- A truncate goes only to the position of a run that the fold took, so that run is above the floor,
+  and a new member gets the whole state.
 - A deposed writer changes nothing: the journal refuses its writes and truncates
   ([writer-fence](writer-fence.md)).
 
 ## 7. Liveness
 
-- A `sync` reads to the end of the journal at its first read, so it ends under steady writes.
-- With many writers, a checkpoint can starve: a record that lands between the read and the run
-  drops the run. This is an open point of the coordination store (§12, L14).
+- A `sync` reads to the end of the journal at its first read, so it ends under steady writes. When
+  it meets a floor, it reads to the end that the refused read named: the run for the floor was whole
+  before the truncate, so it ends below that. If it does not, another client truncated the journal,
+  and the fold refuses it (`FoldError::NoCheckpointAtFloor`). Only a member that
+  reads more slowly than the others truncate goes on from floor to floor.
+- With many writers, the commands of others do not stop a checkpoint, also when they land before
+  each of its records.
+- A checkpoint in several writes ends also when every answer is lost: each write that lands moves the
+  run on, also when it lands after the next read. A member that writes a new run each time never ends
+  one, when each answer comes too late.
 
 ## 8. Costs
 
 - A proposal: one write and the reads to fold up to it.
-- A checkpoint: one run of `2 + ⌈state / chunk⌉` records, in as few writes as the limits of the
+- A checkpoint, when no answer is lost: one run of `2 + ⌈state / chunk⌉` records, in as few writes as the limits of the
   journal allow, then a truncate.
 
 ## 9. In paros
@@ -101,9 +128,11 @@ appends and then plays the log until that entry and returns the result" ([LSP §
   `record.rs` (`Record`, `MAGIC`, `crc32c`).
 - `crates/lib/paros-journal-port`: the trait `Journal` of the four calls, which the `Handle` of
   paros-journal implements, and `MemJournal`.
-- Judges: `tests/scenarios.rs` of paros-replicated-state-machine on `MemJournal`. `crates/sim/replicated-state-machine-sim` runs members with
-  one writer on the whole journal under faults, with five judges: agreement, once, fresh,
+- Judges: `tests/scenarios.rs` of paros-replicated-state-machine on `MemJournal`. `crates/sim/replicated-state-machine-sim` runs members
+  in both writer modes on the whole journal under faults, with five judges: agreement, once, fresh,
   contract and converge.
+- A state machine on it: the election of `paros-client` (`election/state.rs`), on a journal with
+  many writers. `docs/design/cell.md` has its rules, and `crates/sim/election-sim` its judges.
 - Divergence from Delos: no LocalStore and no playback cursor on disk. A member keeps its state
   in memory and rebuilds it from the journal, as a stateless coordinator does
   ([`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture) §3.9: local copies of a fold are caches only).
@@ -113,15 +142,24 @@ appends and then plays the log until that entry and returns the result" ([LSP §
 ## 10. Pitfalls
 
 - A record that does not decode is data: the fold voids it, never panics.
-- A checkpoint written behind other records would skip them: hence the rule of the `Begin`
-  position.
-- With many writers, the records of two runs can mix. A `Chunk` that did not name its run let
-  one run end on the chunks of another, and the state lost a command (found by the review of
-  PR #1754, test `the_records_of_another_run_do_not_complete_the_open_one`).
+- A new member must keep the commands from the floor on, also the ones before the `Begin`: the run
+  does not hold them.
+- A run for a position below the floor can still end after the truncate. A new member must not take
+  it: the commands between that position and the floor are gone.
+- With many writers, the records of two runs can mix, so each `Chunk` and `End` names its run (test
+  `two_runs_that_overlap_are_both_whole`).
 - A deposed writer gets `Truncated` (judged before the fence) once the new writer truncated
   above its tail; the member treats any refusal that names another writer as deposed.
-- A state machine whose `checkpoint` depends on history breaks "restored equals folded".
-- With many writers, a write sent again can land two times: the member never sends it again.
+- A state machine whose `checkpoint` depends on history breaks "restored equals folded". With many
+  writers it also spoils the run of another member for the same position.
+- With one writer, a deposed member can read past its own tail before it knows. Its run covers up to
+  where its state stands, not up to its tail: else a new member applies some commands twice.
+- A run that goes on is for the position where it began, which can be far behind the end of the
+  journal. A truncate to it keeps every later command.
+- With many writers, a command sent again can land two times: the member never sends it again, and a
+  state machine whose program proposes again carries its own id (`Ledger::by_id` of the simulation).
+- A read from a new member can meet a truncate of another member: the fold then holds no state at
+  the end of the read, and `Member::sync` reads on until it took a run.
 
 ## 11. Relatives
 

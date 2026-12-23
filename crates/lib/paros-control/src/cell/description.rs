@@ -11,6 +11,7 @@ use super::id::MachineId;
 use super::machine::Task;
 use super::placement::Booking;
 use super::plan::WriteLimits;
+use super::shape::IndexRole;
 
 /// A booking with the addresses of its machines: enough to run a task of
 /// the journal, or to open a handle on it.
@@ -23,7 +24,8 @@ pub struct Description {
 
 impl Description {
     /// The description, or `None` when `booking` has a wrong shape or a
-    /// machine with no address, or when `limits` are not valid.
+    /// machine with no address, when a task with an index has two addresses, or
+    /// when `limits` are not valid.
     pub(super) fn new(
         booking: Booking,
         sockets: BTreeMap<MachineId, SocketAddr>,
@@ -31,6 +33,13 @@ impl Description {
     ) -> Option<Self> {
         booking.check(|on| sockets.contains_key(&on)).ok()?;
         booking.ids_from(1).ok()?;
+        let one_address = |on: &Vec<MachineId>| {
+            let mut pairs = on.windows(2);
+            pairs.all(|pair| sockets.get(&pair[0]) == sockets.get(&pair[1]))
+        };
+        if !booking.places.values().all(one_address) {
+            return None;
+        }
         limits.valid().then_some(Self {
             booking,
             sockets,
@@ -53,6 +62,9 @@ impl Description {
     /// The configuration of the journal. This is the one place that builds
     /// a configuration from the state of a cell.
     ///
+    /// It carries no quorum system: paros-journal runs each journal on a
+    /// majority, and [`Shape::CELL`](super::Shape::CELL) is one.
+    ///
     /// The address of a task is `ip:port/task`, on the one runtime of its
     /// machine (the form of `address` in paros-journal-moonpool), with
     /// [`Task::name`].
@@ -67,6 +79,13 @@ impl Description {
             };
             Address(format!("{}/{}", self.sockets[&machine], task.name()))
         };
+        // Each machine of a task with an index has the same address, so the last
+        // one names the task as well as the others.
+        let places = |wanted: IndexRole| {
+            let places = booking.places.iter();
+            let places = places.filter(move |(seat, _)| seat.role == wanted);
+            places.filter_map(|(seat, on)| Some(at(seat.task(), *on.last()?)))
+        };
         let nodes = booking.nodes.all();
         let matchmakers = booking.matchmakers.all();
         let controllers = booking.controllers.iter();
@@ -78,7 +97,8 @@ impl Description {
         .with_writer_mode(booking.writers)
         .with_members(booking.nodes.members.keys().copied())
         .with_matchmaker_members(booking.matchmakers.members.keys().copied())
-        .with_controllers(controllers.map(|(id, on)| (*id, at(Role::Controller(*id), *on))));
+        .with_controllers(controllers.map(|(id, on)| (*id, at(Role::Controller(*id), *on))))
+        .with_batchers(places(IndexRole::Batcher), places(IndexRole::Unbatcher));
         config.tunables = self.limits.tunables();
         config
     }

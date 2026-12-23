@@ -75,7 +75,8 @@ sequenceDiagram
 
 ## 5. Recovery flow
 
-- **A laggard below a peer's floor.** The peer answers `TrimmedTo { point, state }`. The laggard
+- **A laggard below a peer's floor.** The peer answers `TrimmedTo { point, state, start, next }`,
+  the client table of `state` in pages (`Limits::table_page` rows each). The laggard
   drops what it holds below `point`, moves its chosen index to at least `point − 1`, raises its
   floor, takes the journal state, and catches up from there (`on_trimmed_to`). A point at or below
   its own floor teaches nothing.
@@ -97,7 +98,9 @@ sequenceDiagram
   refuses its `Prepare`, which tells it that those slots are already chosen (the `node/gc.rs` module doc).
 - **The jump moves no promise** (#180). A trim point says nothing about a ballot, so a node that
   jumps keeps every promise it made, and a candidate still collects promises by Phase 1. The jump
-  only raises the floor and the chosen index, which is the same fact the peer already holds.
+  only raises the floor and the chosen index, which is the same fact the peer already holds. A leader
+  that jumps past its acceptor floor on a matchmaker deployment stops leading (`end_past_floor`),
+  and a member campaigns again after two ticks with no leader.
 - **One decision for every node.** Because truncation is a decided command judged at apply, every
   node computes the same `first_seq` at the same slot. The floor itself may lag per node; the
   journal's view does not.
@@ -108,7 +111,8 @@ sequenceDiagram
 The compaction floor is per node and says "these slots are gone here"; the GC watermark is per
 matchmaker and says "these configurations are gone". A compaction
 does not move the acceptor floor: the votes stay until the floor point of `f + 1` learners passes
-them. A GC request waits for a Phase-2 quorum of `C_b` whose acceptor floor is above its fence
+them. A GC request waits for a Phase-2 quorum of `C_b` whose acceptor floor is above its fence,
+and for `f + 1` learners of `C_b` that hold the slots there
 ([configuration GC](configuration-gc.md)).
 
 ## 7. Liveness
@@ -147,7 +151,8 @@ them. A GC request waits for a Phase-2 quorum of `C_b` whose acceptor floor is a
 - `consensus-sim`'s flavors `Flavor::compaction` and `Flavor::compartments_compacting`, with the
   sites "cluster: a node's disk dropped a truncated prefix", "cluster: a node jumped to a trim
   point" and "cluster: a truncate raised first_seq".
-- The oracle `FLOOR_HELD` of `consensus-sim`: `f + 1` learners reported each acceptor floor.
+- The oracle `FLOOR_HELD` of `consensus-sim`: `f + 1` learners that did not retire reported each
+  acceptor floor.
 - Controls: `Mutant::CompactPastFold` (refused by the trace check), `Mutant::CorruptTrimJump`
   (caught by `JOURNAL_FOLD`) and `Mutant::FloorOnCompaction` (caught by `FLOOR_HELD`).
 

@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use crate::journal::Command;
 use crate::journal::state::JournalState;
+use crate::journal::{ClientId, Command};
 use crate::membership::{AcceptorConfig, ProxyId, ReaderId, ReplicaId};
 use crate::types::{Ballot, NodeId, Slot};
 
@@ -426,6 +426,11 @@ pub enum Message {
         from: NodeId,
         /// First slot the requester still needs (its `chosen_index + 1`).
         from_slot: Slot,
+        /// The first client of the client table that the requester still
+        /// needs from a trim point that it takes in pages
+        /// ([`Message::TrimmedTo::next`]); `None` asks from the first row.
+        /// A server whose floor is at or below `from_slot` ignores it.
+        table_from: Option<ClientId>,
     },
     /// An up-to-date peer → the lagging requester: the decided `(ballot, entry)`
     /// per slot for a bounded range at or after the request's `from_slot`. Every
@@ -463,8 +468,18 @@ pub enum Message {
         /// The journal state the serving peer's log folded to below `point`
         /// (#204): those slots never reach the requester, so without this its
         /// journal fold would restart from nothing and judge every later write
-        /// against the wrong writer and the wrong next position.
+        /// against the wrong writer and the wrong next position. Its client
+        /// table holds one page: the rows from `start` on, at most
+        /// [`Limits::table_page`](crate::contract::limits::Limits::table_page)
+        /// of them. A requester ignores a page of more than
+        /// [`TABLE_PAGE`](crate::contract::limits::TABLE_PAGE) rows.
         state: JournalState,
+        /// The first client of this page: `None` for the first page.
+        start: Option<ClientId>,
+        /// The first client of the next page, `None` on the last page. The
+        /// requester asks for it ([`Message::CatchUpRequest::table_from`]),
+        /// and jumps only once it holds every page of one point.
+        next: Option<ClientId>,
     },
 
     // ---- Liveness ----
@@ -513,6 +528,12 @@ pub enum Message {
         /// `f + 1` replicas reported.
         #[cfg_attr(feature = "serde", serde(default))]
         floor: Slot,
+        /// The number of this beat: how many beats its sender broadcast
+        /// since it booted, this one included. A replica of the tier echoes
+        /// it with the ballot ([`Message::ChosenWatermark`]), so the leader
+        /// orders the answers of a place of the tier.
+        #[cfg_attr(feature = "serde", serde(default))]
+        beat: u64,
     },
 
     // ---- Leaderless reads (Paxos Quorum Reads, #143) ----
@@ -523,8 +544,8 @@ pub enum Message {
     /// Fire-and-forget, never re-sent: a round whose row does not answer
     /// within the read window is dropped, and the client asks again.
     /// Carries no ballot and no configuration: the reader tallies the
-    /// answers over the configuration of its basis, and ends the round if an
-    /// answer names a newer ballot.
+    /// answers over the configuration of its basis, and does not count an
+    /// answer that names a newer ballot.
     PreRead {
         /// The reader the `PreReadAck` is addressed to.
         reply_to: ReaderId,
@@ -547,8 +568,8 @@ pub enum Message {
         /// The read fence of the answering node, on a matchmaker
         /// deployment: its durable promise, or the ballot of the
         /// configuration it believes in force when that is higher. The
-        /// reader abandons a read when this is above the basis it was
-        /// opened against: a campaign above the basis reached this node,
+        /// reader does not count an answer when this is above the basis of
+        /// its round: a campaign above the basis reached this node,
         /// and its leadership may have chosen a write under a configuration
         /// whose columns the read's row need not meet. `None` on plain
         /// Multi-Paxos, whose configuration never moves.
@@ -603,8 +624,7 @@ pub enum Message {
         /// The follower's acceptor floor, on a matchmaker deployment: what
         /// the leader's garbage collection (#123, MMP §3.5 scenario 3)
         /// counts toward "a Phase-2 quorum of `C_b` refuses a Phase 1 below
-        /// my fence, and `f + 1` learners hold the prefix". Absent on plain
-        /// Multi-Paxos, which has no GC.
+        /// my fence". Absent on plain Multi-Paxos, which has no GC.
         #[cfg_attr(feature = "serde", serde(default))]
         floor: Option<Slot>,
         /// The follower's vote watermark
@@ -631,13 +651,19 @@ pub enum Message {
     /// §3.3). Every slot below `watermark` is learned, readable and on disk
     /// at the replica, synced before this message left
     /// (`WriteOp::Report`). The leader's floor point counts the reports of
-    /// the tier of the configuration in force. No durable obligation at the
-    /// leader: a report is a fact, at any ballot.
+    /// the tier of the configuration in force that answer its own beats, and
+    /// keeps the answer to the latest beat of each place: a place of the
+    /// tier can get a new store, which holds less than the lost one. No
+    /// durable obligation at the leader.
     ChosenWatermark {
         /// The replica's address (outside the pool).
         from: NodeId,
         /// The replica's place in the tier.
         replica: ReplicaId,
+        /// The ballot of the beat it answers, echoed.
+        ballot: Ballot,
+        /// The number of the beat it answers, echoed.
+        beat: u64,
         /// The replica's watermark.
         watermark: Slot,
     },

@@ -15,7 +15,7 @@
 //!    the store is empty or damaged, the disk lost it: a node runs as a
 //!    lost node, which votes no more.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::SocketAddr;
 
@@ -46,17 +46,16 @@ impl Task {
     /// address, and the directory of its store.
     ///
     /// The ids are in hexadecimal, so the longest name has 61 bytes. The
-    /// network of a journal takes 64.
-    ///
-    /// # Panics
-    ///
-    /// When a cell books no task of this role: a programmer error.
+    /// network of a journal takes 64. A role with an index gives the index in
+    /// place of an id.
     #[must_use]
     pub fn name(&self) -> String {
         let id = match self.role {
             Role::Node(id) | Role::Controller(id) => id.0,
             Role::Matchmaker(id) => id.0,
-            Role::Batcher(_) | Role::Unbatcher(_) => panic!("a cell books no batcher"),
+            Role::Batcher(index) | Role::Unbatcher(index) | Role::ProxyLeader(index) => {
+                index as u64
+            }
         };
         let (tenant, journal) = (self.tenant.0, self.journal.0);
         format!("{tenant:016x}-{journal:x}-{}-{id:x}", self.role.name())
@@ -89,7 +88,7 @@ impl Entry {
     ///
     /// # Panics
     ///
-    /// When a cell books no task of the role: a programmer error.
+    /// When the entry names a proxy leader: a cell books none.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Writer::new();
@@ -108,7 +107,9 @@ impl Entry {
                     Role::Node(id) => (0, id.0),
                     Role::Matchmaker(id) => (1, id.0),
                     Role::Controller(id) => (2, id.0),
-                    Role::Batcher(_) | Role::Unbatcher(_) => panic!("a cell books no batcher"),
+                    Role::Batcher(index) => (5, *index as u64),
+                    Role::Unbatcher(index) => (6, *index as u64),
+                    Role::ProxyLeader(_) => panic!("a cell books no proxy leader"),
                 };
                 out.u8(2);
                 out.u8(kind);
@@ -135,6 +136,8 @@ impl Entry {
                     0 => Role::Node(NodeId(id)),
                     1 => Role::Matchmaker(MatchmakerId(id)),
                     2 => Role::Controller(NodeId(id)),
+                    5 => Role::Batcher(usize::try_from(id).ok()?),
+                    6 => Role::Unbatcher(usize::try_from(id).ok()?),
                     _ => return None,
                 };
                 let journal = Description::from_bytes(input.bytes()?)?;
@@ -253,6 +256,25 @@ impl Manifest {
     #[must_use]
     pub fn plan(&self) -> Option<&Plan> {
         self.plan.as_ref()
+    }
+
+    /// The journals that have every one of their tasks of this machine
+    /// formatted.
+    #[must_use]
+    pub fn whole_journals(&self) -> BTreeSet<JournalId> {
+        let whole = |journal: &&Description| {
+            let booking = journal.booking();
+            let mut here = booking.tasks().filter(|(_, on)| *on == self.machine);
+            here.all(|(role, _)| {
+                self.tasks.contains_key(&Task {
+                    tenant: booking.tenant,
+                    journal: booking.journal,
+                    role,
+                })
+            })
+        };
+        let journals = self.tasks.values().filter(whole);
+        journals.map(|one| one.booking().journal).collect()
     }
 
     /// The tasks whose stores are formatted, each with its journal.

@@ -49,8 +49,26 @@ use crate::wire::{ChangeRefusal, ClientAnswer, Packet};
 /// this range after each re-send (`low..high`, so the re-sends are 2 to 4
 /// beats apart), so that two controllers that run the decree of the same
 /// set do not re-open it at the same beat for ever. A handover that starts
-/// re-sends at the next beat.
+/// re-sends at the next beat. After a lost round of the decree the range is
+/// longer ([`wait_after_lost_rounds`]).
 const RESEND_TICKS: (u64, u64) = (1, 4);
+
+/// The most times lost rounds double the range of [`RESEND_TICKS`].
+const LOST_ROUND_DOUBLINGS: u32 = 4;
+
+/// The range that a controller draws its wait from, in beats, before it
+/// opens the decree again after it lost `lost` rounds to other controllers:
+/// [`RESEND_TICKS`], whose end doubles with each lost round up to
+/// 2^[`LOST_ROUND_DOUBLINGS`] times. A round needs two round trips and the
+/// durable writes of the matchmakers. On a network where that takes longer
+/// than the wait, each controller opens a higher round before the one of
+/// another controller ends, and with a fixed range they can do so for ever.
+/// With the doubling, soon one controller draws a wait that is shorter than
+/// the others by a whole round, and its round ends.
+fn wait_after_lost_rounds(lost: u32) -> (u64, u64) {
+    let (low, high) = RESEND_TICKS;
+    (low, high << lost.min(LOST_ROUND_DOUBLINGS))
+}
 
 /// The most times a controller doubles its patience with a handover after
 /// it gives one up: `handover_stall_ticks` times 2 to this power.
@@ -114,6 +132,7 @@ impl<N: Network> Controller<'_, N> {
         self.handover.start_naming(set, target, endpoints)?;
         self.saw_vote = false;
         self.resend_in = 0;
+        self.lost_round = false;
         self.told.clear();
         hint!("paros-journal: a controller starts a handover").await;
         self.flush_handover().await;
@@ -299,6 +318,19 @@ impl<N: Network> Controller<'_, N> {
         {
             self.saw_vote = true;
         }
+        if matches!(step, ReconfigurerStep::Preempted { .. }) {
+            self.lost_rounds = self.lost_rounds.saturating_add(1);
+            self.lost_round = true;
+        }
+        if matches!(
+            step,
+            ReconfigurerStep::Chosen { .. } | ReconfigurerStep::Superseded { .. }
+        ) {
+            // The decree ended, so no round waits: the controller tells the
+            // chosen set again at the pace of a re-send.
+            self.lost_round = false;
+            self.resend_in = self.resend_in.min(RESEND_TICKS.1 - 1);
+        }
         mark_step(&step);
         self.answer_handover(&step).await;
         self.tell_served_set().await;
@@ -424,6 +456,7 @@ impl<N: Network> Controller<'_, N> {
             if latest != self.patience_generation {
                 self.patience_generation = latest;
                 self.patience = self.config.tunables.handover_stall_ticks;
+                self.lost_rounds = 0;
             }
             return;
         }
@@ -438,6 +471,10 @@ impl<N: Network> Controller<'_, N> {
             self.patience =
                 patience_after_give_up(self.patience, self.config.tunables.handover_stall_ticks);
             return;
+        }
+        if std::mem::take(&mut self.lost_round) {
+            let (low, high) = wait_after_lost_rounds(self.lost_rounds);
+            self.resend_in = random.between(low, high);
         }
         if self.resend_in > 0 {
             self.resend_in -= 1;
@@ -968,7 +1005,20 @@ fn mark_step(step: &ReconfigurerStep) {
 
 #[cfg(test)]
 mod tests {
-    use super::{PATIENCE_DOUBLINGS, patience_after_give_up};
+    use super::{
+        LOST_ROUND_DOUBLINGS, PATIENCE_DOUBLINGS, RESEND_TICKS, patience_after_give_up,
+        wait_after_lost_rounds,
+    };
+
+    #[test]
+    fn each_lost_round_doubles_the_wait_up_to_its_cap() {
+        let (low, high) = RESEND_TICKS;
+        assert_eq!(wait_after_lost_rounds(0), (low, high));
+        assert_eq!(wait_after_lost_rounds(1), (low, 2 * high));
+        let cap = (low, high << LOST_ROUND_DOUBLINGS);
+        assert_eq!(wait_after_lost_rounds(LOST_ROUND_DOUBLINGS), cap);
+        assert_eq!(wait_after_lost_rounds(u32::MAX), cap);
+    }
 
     #[test]
     fn each_give_up_doubles_the_patience_up_to_its_cap() {

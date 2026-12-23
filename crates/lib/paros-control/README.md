@@ -12,19 +12,22 @@ above this one.
 
 1. `examples/cell.rs`: a cell of five machines from its birth to a new
    controller. Run it with `cargo run -p paros-control --example cell`.
-2. `src/cell/command.rs`: the three commands (`Register`, `CreateTenant`,
-   `Create`), their answers and refusals.
+2. `src/cell/command.rs`: the four commands (`Register`, `CreateTenant`,
+   `Create`, `Seat`), their answers and refusals.
 3. `src/cell/state.rs`: the state, and the rule of each command.
-4. `src/cell/placement.rs`, then `src/cell/team.rs`: which machines carry a
-   new journal, and the copysets that the journals share.
+4. `src/cell/shape.rs`: the quorum system of a journal and the count of each
+   role. Then `src/cell/placement.rs` and `src/cell/team.rs`: which machines
+   carry a new journal, and the copysets that the journals share.
 5. `src/cell/machine.rs`: the manifest, and `work`, what a machine runs.
-6. `src/cell/description.rs`: the one function that builds a `JournalConfig`.
-7. `tests/cell.rs`: one test for each rule.
-8. `crates/lib/paros-protocol/src/lib.rs`: the calls and their messages.
-9. `crates/lib/paros-client/examples/client.rs`: a program that uses a cell,
-   then `crates/lib/paros-client/src/client.rs`.
-10. `crates/bin/parosctl/src/lib.rs`: the commands and what they print.
-11. `crates/bin/parosd/examples/cell_sim.rs`: the commands against a cell
+6. `src/cell/reign.rs`: when the controller may write, rule by rule. Then
+   `src/cell/health.rs`: which machines answer.
+7. `src/cell/description.rs`: the one function that builds a `JournalConfig`.
+8. `tests/`: one test for each rule.
+9. `crates/lib/paros-protocol/src/lib.rs`: the calls and their messages.
+10. `crates/lib/paros-client/examples/client.rs`: a program that uses a cell,
+    then `crates/lib/paros-client/src/client.rs`.
+11. `crates/bin/parosctl/src/lib.rs`: the commands and what they print.
+12. `crates/bin/parosd/examples/cell_sim.rs`: the commands against a cell
     whose controller dies.
 
 `src/cell/plan.rs` (what `cell init` gives to each machine), `src/cell/id.rs`

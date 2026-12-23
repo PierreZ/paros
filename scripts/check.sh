@@ -58,13 +58,22 @@ run "examples of the composing crates" scripts/check-examples.sh
 # core's rustdoc names no paros:: path that the facade lacks; no example or README names
 # a method that left the public API.
 run "what a user of the published crates meets" scripts/check-public-crates.sh
+# A plan that skips a job when one of its inputs changed hides a red.
+run "plans of the CI jobs" python3 scripts/ci-plan.py self-test
 # The docs workflow runs these two on every change, also one that starts no Rust job.
 run "dead paths in Markdown" bash -c 'python3 scripts/check-doc-paths.py --self-test && python3 scripts/check-doc-paths.py'
 run "limit numbers" bash -c 'python3 scripts/check-limit-numbers.py --self-test && python3 scripts/check-limit-numbers.py'
 # postcard does not describe itself: no field may be skipped when it serializes.
 run "serde shape of stores and wire" bash -c 'scripts/check-serde-shape.sh --self-test && scripts/check-serde-shape.sh'
+# Every configuration of a journal has the quorum system of the journal.
+run "one quorum system for each journal" bash -c 'scripts/check-journal-quorum.sh --self-test && scripts/check-journal-quorum.sh'
 run "cargo clippy" dev cargo clippy --all-targets -- --deny warnings
-run "unit tests of the pure crates" dev cargo nextest run -p paros-consensus -p paros-controller --lib
+# A link to a private or missing item is an error.
+run "rustdoc links" dev env RUSTDOCFLAGS="-D warnings" cargo doc --no-deps \
+  -p paros-consensus -p paros-controller -p paros-journal -p paros-journal-moonpool \
+  -p paros-control -p paros-protocol -p paros-client -p parosctl -p parosd
+run "unit tests of the pure crates" dev cargo nextest run -p paros-consensus -p paros-controller --lib \
+  --features paros-consensus/serde
 
 echo
 if [ ${#failed[@]} -eq 0 ]; then

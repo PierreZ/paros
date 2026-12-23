@@ -9,7 +9,9 @@ use paros_journal::config::Tunables;
 
 use super::bytes::{Reader, Writer};
 use super::id::{MachineId, TenantId};
-use super::placement::{self, Booking, MEMBERS, Wanted};
+use super::placement::{self, Booking, Wanted};
+use super::shape::Shape;
+use super::team::Now;
 
 /// The size of the largest write, the same for every journal of the cell.
 ///
@@ -83,7 +85,8 @@ pub struct CellIds {
 /// journals.
 ///
 /// - The **control journal** has one writer, the controller.
-/// - The **journal of the election** has many writers. No code uses it yet.
+/// - The **journal of the election** has many writers: its
+///   candidates (`election` of `paros-client`).
 ///
 /// Every machine holds the same plan. It gives the first state of the fold
 /// ([`Cell::formed`](super::Cell::formed)), so a machine finds the two
@@ -111,7 +114,7 @@ pub struct Plan {
 /// Why a list of machines is no plan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlanError {
-    /// The plan names fewer than [`MEMBERS`] machines.
+    /// The plan names fewer machines than a journal has members.
     TooFewMachines,
     /// Two machines have the same id or the same address.
     Repeated,
@@ -127,7 +130,10 @@ pub enum PlanError {
 impl fmt::Display for PlanError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::TooFewMachines => write!(f, "a cell starts with {MEMBERS} machines or more"),
+            Self::TooFewMachines => {
+                let least = Shape::CELL.members();
+                write!(f, "a cell starts with {least} machines or more")
+            }
             Self::Repeated => f.write_str("two machines have the same id or the same address"),
             Self::WriteLimits => f.write_str("a write limit is too small or too large"),
             Self::BadIds => f.write_str("an id of the cell is zero or there two times"),
@@ -163,11 +169,13 @@ impl Plan {
                 tenant: ids.tenant,
                 journal,
                 writers,
+                shape: Shape::CELL,
             };
             placement::place(
                 wanted,
                 machines.keys().map(|id| (*id, true)),
                 booked.iter(),
+                &Now::default(),
                 next,
             )
             .ok_or(PlanError::TooFewMachines)
@@ -214,7 +222,7 @@ impl Plan {
         let mut next = FIRST_ID;
         for booking in [&self.control, &self.election] {
             next = booking
-                .check(|machine| self.machines.contains_key(&machine))
+                .check_birth(|machine| self.machines.contains_key(&machine))
                 .and_then(|()| booking.ids_from(next))
                 .map_err(|_| PlanError::BadBooking)?;
         }

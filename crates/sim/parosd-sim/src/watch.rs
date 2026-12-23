@@ -11,13 +11,13 @@ use journal_sim::under_test::recorded::{
 };
 use moonpool_sim::SimContext;
 use paros_consensus::WriteOp;
-use paros_consensus::matchmaker::{MatchmakerHardState, MatchmakerWriteOp, RegistryStorage};
-use paros_control::cell::Task;
+use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry, RegistryStorage};
+use paros_control::cell::{MachineId, Task};
 use paros_journal::config::{Address, Role};
 use paros_journal::ports::{Network, Storage};
 use paros_journal::wire::Packet;
 use paros_journal_moonpool::storage::{self, NodeImage};
-use parosd::Watch;
+use parosd::{Found, Watch};
 
 use crate::record::Record;
 
@@ -82,6 +82,12 @@ impl Watch for Watched {
 
     type Network<N: Network> = Seen<N>;
 
+    fn opened(&self, machine: MachineId, found: Found) {
+        let what = format_args!("is {:x}, found {found:?}", machine.0);
+        self.record.note(&self.ctx, what);
+        self.record.finds(&self.ctx, machine, found);
+    }
+
     fn node<S>(&self, task: Task, store: S) -> Self::Node<S>
     where
         S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
@@ -122,7 +128,12 @@ impl Watch for Watched {
                 self.record.lose_all(&self.ctx);
                 self.record.lose_with_disk(task, &self.ctx);
             }
-            self.record.count("lost node answers");
+            self.record
+                .count(if self.record.booked().contains(&task.journal) {
+                    "lost node of a created journal answers"
+                } else {
+                    "lost node answers"
+                });
             return Seen::Lost(network);
         }
         let recorder = self.record.recorder(task, &self.ctx);
@@ -175,6 +186,12 @@ pub struct Losing<S: Storage> {
 }
 
 impl<S: Storage> Losing<S> {
+    /// The disk holds no store of the task.
+    fn gone(&self) {
+        self.record.finds_no_store(self.task);
+        lock(&self.stores).insert(self.task, false);
+    }
+
     fn judge<T>(&self, result: io::Result<T>) -> io::Result<T> {
         if result.as_ref().is_err_and(storage::is_damage) {
             self.record.count(match self.task.role {
@@ -183,6 +200,9 @@ impl<S: Storage> Losing<S> {
             });
             self.record.lose(self.task, &self.ctx);
             lock(&self.stores).insert(self.task, false);
+        }
+        if result.as_ref().is_err_and(storage::is_gone) {
+            self.gone();
         }
         result
     }
@@ -196,8 +216,7 @@ impl<S: Storage> Storage for Losing<S> {
         let loaded = self.inner.load().await;
         let image = self.judge(loaded)?;
         if (self.blank)(&image) {
-            self.record.finds_no_store(self.task);
-            lock(&self.stores).insert(self.task, false);
+            self.gone();
         } else {
             self.record.runs_from_store(self.task, &self.ctx);
         }
@@ -215,8 +234,7 @@ impl<S: Storage> Storage for Losing<S> {
     }
 }
 
-/// The store of a matchmaker, judged: once it was written, it is never new
-/// again.
+/// The store of a matchmaker, judged: it reads back what it wrote.
 pub struct Formats<S> {
     inner: S,
     task: Task,
@@ -233,17 +251,16 @@ where
 
     async fn load(&mut self) -> io::Result<S::Image> {
         let image = self.inner.load().await?;
-        let new = image.initial_state() == MatchmakerHardState::formatted()
-            && image.registrations().is_empty();
-        self.record.read(self.task, new);
+        let registrations = image.registrations().into_iter().collect();
+        let found = MemRegistry::new(image.initial_state(), registrations);
+        self.record.read(self.task, found);
         Ok(image)
     }
 
     async fn persist(&mut self, writes: &[MatchmakerWriteOp]) -> io::Result<()> {
+        self.record.writes(self.task, writes);
         self.inner.persist(writes).await?;
-        if !writes.is_empty() {
-            self.record.wrote(self.task);
-        }
+        self.record.wrote(self.task);
         Ok(())
     }
 
