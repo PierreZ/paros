@@ -30248,7 +30248,7 @@
           }
         },
         {
-          "says": "A Nack carries no ballot. The old leader steps down, and a value from the wire never picks its next ballot.",
+          "says": "A Nack does not carry the higher ballot. The old leader steps down, and a value from the wire never picks its next ballot.",
           "from": 25,
           "to": 25,
           "choices": [

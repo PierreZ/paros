@@ -3,7 +3,8 @@
 //
 // It reads every HTML file of dist/ and checks each `href` and `src`:
 //   - a link inside the site (under /paros/, or relative) names a file of
-//     dist/, and its `#anchor` names an `id` of the target page;
+//     dist/, not an old address that only redirects, and its `#anchor` names an
+//     `id` of the target page;
 //   - a link to this repository on GitHub (`blob/<ref>/<path>` or
 //     `tree/<ref>/<path>`) names a file or folder that exists at that ref:
 //     the working tree for `main` (so a pull request is checked against its
@@ -55,7 +56,7 @@ function page(file) {
   const links = [...body.matchAll(/\s(href|src)="([^"]*)"/g)].map((m) => decode(m[2]));
   const refresh = /<meta http-equiv="refresh" content="\d+;url=([^"]*)"/.exec(html);
   if (refresh) links.push(decode(refresh[1]));
-  const p = { ids, links };
+  const p = { ids, links, stub: !!refresh };
   pages.set(file, p);
   return p;
 }
@@ -170,6 +171,7 @@ for (const file of files) {
     if (!url.pathname.startsWith(BASE)) { bad(`outside ${BASE}`); continue; }
     const target = served(url.pathname);
     if (!target) { bad("no such page or file"); continue; }
+    if (target.endsWith(".html") && page(target).stub && !page(file).stub) { bad("an old address that only redirects: link to the new page"); continue; }
     if (url.hash && url.hash !== "#" && target.endsWith(".html")) {
       const id = decodeURIComponent(url.hash.slice(1));
       // `#run=…`, `#lab=…`: an address a script reads, not an element.

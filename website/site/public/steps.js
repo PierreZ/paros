@@ -107,6 +107,7 @@
         b.addEventListener("click", function () { shape = s.id; down = {}; render(); });
         shapes.appendChild(b);
       });
+      window.keepFocus(panel);
       render();
 
       function render() {
@@ -135,7 +136,7 @@
           p.appendChild(document.createTextNode(" " + what + " " + why));
           result.appendChild(p);
         }
-        var need1 = answer.grid ? "It needs one acceptor of every column." : "It needs " + answer.sizes[0] + " of " + answer.members.length + ".";
+        var need1 = answer.grid ? "It needs one full row." : "It needs " + answer.sizes[0] + " of " + answer.members.length + ".";
         var need2 = answer.grid ? "It needs one full column. A slot goes to one column, so only the slots of a full column can be chosen." : "It needs " + answer.sizes[1] + " of " + answer.members.length + ".";
         line(answer.phase1, "Phase 1 quorum: an election and a leaderless read can finish.", need1);
         line(answer.phase2, "Phase 2 quorum: a write can be chosen.", need2);

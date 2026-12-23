@@ -5,8 +5,8 @@
 //! `crates/lib/paros-consensus/examples/common/cluster.rs`, with one thing a step-through needs added: a **durability
 //! seam** that can cut a batch in half.
 //!
-//! The order never changes, and it is the order `paros::roles::node::ready` uses
-//! with a real disk underneath:
+//! The order never changes, and it is the order a driver uses
+//! with a real disk underneath (the `Ready` docs of `paros-consensus`):
 //!
 //! 1. `ready()`, copy every bucket out, `advance()` — the guard is never held
 //!    across a disk write or a recorded action.
@@ -238,7 +238,7 @@ impl World {
     fn commit_batch(&mut self, index: usize, batch: Batch) {
         let id = self.pool[index];
         // `Truncate` waits until after the application apply: see the module
-        // doc, and `paros::roles::node::ready`.
+        // doc.
         let (truncates, writes): (Vec<WriteOp>, Vec<WriteOp>) =
             batch.writes.into_iter().partition(|write| {
                 matches!(write, WriteOp::Truncate { .. } | WriteOp::AcceptorFloor(_))

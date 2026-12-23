@@ -80,10 +80,10 @@ const spans = (d: string) => d.split("`").map((part, i) => ({ code: i % 2 === 1,
       <p class="aside"><a href={url("consensus/")}>The library</a> · <a href={url("consensus/driver/")}>the driver loop</a> · <a href={url("consensus/deployments/")}>the deployments</a> · <a href={url("consensus/proof/")}>how it is checked</a></p>
     </Panel>
 
-    <Panel num="03" title="The journal" meta="paros-journal, simulation only">
+    <Panel num="03" title="The journal" meta="paros-journal">
       <p>One ordered, durable log for each journal id, with four calls: <code>Write</code>, <code>Read</code>, <code>Truncate</code> and <code>SetLeader</code>.
         <code>paros-journal</code> runs one journal on the core, with a controller that heals it.
-        It runs in its example and in moonpool-sim only.</p>
+        It runs in simulation and in its examples, one of them on real sockets.</p>
       <p class="aside"><a href={`${REPO}/blob/main/docs/design/journal-calls.md`}>What each call promises</a> · <a href={`${REPO}/blob/main/docs/design/known-limits.md`}>its limits</a> ("The journal library"). The service around it, <a href={url("parosd/")}><code>parosd</code></a>, is not built; the version before the
         rewrite is at the tag <a href={TAG}><code>v0.2.0-alpha.1</code></a>.</p>
     </Panel>

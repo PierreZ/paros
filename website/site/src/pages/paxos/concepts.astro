@@ -4,6 +4,7 @@
 // and its first paragraph. The site keeps no second text: change the card.
 import Doc from "../../layouts/Doc.astro";
 import { url, REPO } from "../../nav";
+import { same } from "../../lib/lists.mjs";
 
 const index = import.meta.glob("../../../../../docs/knowledge/concepts.md", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
 const cards = import.meta.glob("../../../../../docs/knowledge/concepts/*.md", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
@@ -28,10 +29,11 @@ const SHOWN: Record<string, [string, string]> = {
   "reconfiguration": ["Matchmaker Paxos", "paxos/matchmaker/"],
   "configuration-gc": ["Matchmaker Paxos", "paxos/matchmaker/"],
   "matchmaker-generations": ["Matchmaker Paxos", "paxos/matchmaker/"],
-  "corrupted-storage-recovery": ["When fsync fails", "engineering/fsync/"],
+  "corrupted-storage-recovery": ["The safety case", "engineering/#consensus"],
   "truncation": ["Multi-Paxos", "paxos/multi-paxos/"],
-  "boot-safety": ["When fsync fails", "engineering/fsync/"],
+  "boot-safety": ["Break the rule", "paxos/single-decree/#lab=two-values"],
   "writer-fence": ["Multi-Paxos", "paxos/multi-paxos/"],
+  "state-on-a-journal": ["parosd", "parosd/"],
   "journal-controller": ["Matchmaker Paxos", "paxos/matchmaker/"],
 };
 
@@ -69,17 +71,20 @@ function read(slug: string) {
 }
 
 // The order and the status come from the index of the knowledge base.
+// Each card of the index has its page in SHOWN, a card that is not verified
+// yet too: it shows up here once it is.
 const table = Object.values(index)[0];
-const rows = table.split("\n")
+const all = table.split("\n")
   .map((l) => l.split("|").map((c) => c.trim()))
-  .filter((c) => c.length > 6 && /\(concepts\/[a-z0-9-]+\.md\)/.test(c[3]) && c[4] === "verified")
-  .map((c) => ({ slug: c[3].match(/concepts\/([a-z0-9-]+)\.md/)![1], code: c[5] }));
+  .filter((c) => c.length > 6 && /\(concepts\/[a-z0-9-]+\.md\)/.test(c[3]))
+  .map((c) => ({ slug: c[3].match(/concepts\/([a-z0-9-]+)\.md/)![1], status: c[4], code: c[5] }));
+same("cards of the knowledge base", "SHOWN of the Concepts page", all.map((r) => r.slug), Object.keys(SHOWN));
+const rows = all.filter((r) => r.status === "verified");
 const entries = rows.map((r) => ({ ...r, ...read(r.slug), shown: SHOWN[r.slug] }));
-for (const e of entries) if (!e.shown) throw new Error(`no page for the card ${e.slug}: add it to SHOWN`);
 const groups = [...new Set(entries.map((e) => e.group))];
 ---
 <Doc title="Concepts" kicker="Paxos" section="paxos/"
-  description="Each idea that paros uses, in a few sentences. Each entry comes from a card of the knowledge base, and links to the page that shows it and to the full card with its sources.">
+  description="Each verified idea of paros, in a few sentences. Each entry comes from a card of the knowledge base, and links to the page that shows it and to the full card with its sources.">
   <p>The words of the <a href={url("paxos/#words")}>Paxos flavors</a> page are used here
   with the same meaning. A code path is in <code>paros-consensus/src/</code> unless it names a crate.</p>
   <nav class="concept-toc label" aria-label="Groups">

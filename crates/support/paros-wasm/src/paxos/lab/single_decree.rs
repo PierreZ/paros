@@ -336,8 +336,8 @@ const TWO_GUIDE: &[Step] = &[
         },
     },
     Step {
-        says: "Acceptor 2 loses its disk. It starts again with no promise and no vote. paros \
-               refuses this boot; here the rule is off.",
+        says: "Acceptor 2 loses its disk. It starts again with no promise and no vote. The \
+               driver of paros refuses this boot; here the rule is off.",
         play: |lab| lab.extra("Acceptor 2 loses its disk"),
     },
     Step {
@@ -362,12 +362,12 @@ pub(super) const TWO_VALUES: Exercise = Exercise {
     task: "In this build, an acceptor can lose its disk and answer again. Get two \
            different values chosen.",
     rule_off: Some(
-        "An acceptor boots on an empty disk. paros refuses this boot: it is the rule that \
-         this exercise turns off.",
+        "An acceptor boots on an empty disk. The driver of paros refuses this boot: it is \
+         the rule that this exercise turns off.",
     ),
     done: "A majority that forgets its vote is no longer a majority. This is why an \
-           acceptor writes to disk before it answers, and why paros refuses to boot a \
-           member whose disk is empty.",
+           acceptor writes to disk before it answers, and why the driver of paros refuses \
+           to boot a member whose disk is empty.",
     setup_on: Setup::Level(DECREE),
     setup: |_| {},
     intro: TWO_INTRO,
