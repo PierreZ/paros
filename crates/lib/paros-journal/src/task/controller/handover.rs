@@ -306,7 +306,11 @@ impl<N: Network> Controller<'_, N> {
             &reply.outcome,
             ReconfigureOutcome::Promised { vote: Some(_), .. }
         );
+        let paged = page_of(&reply.outcome);
         let step = self.handover.on_reply(reply);
+        if step != ReconfigurerStep::Ignored {
+            mark_page(paged);
+        }
         // Only a promise the decree counted tells of a vote: a repeated or
         // late promise of an earlier generation or ballot is ignored by the
         // reconfigurer, and the vote it carries says nothing of this decree.
@@ -913,6 +917,63 @@ fn serving_members(
             })
         })
         .collect()
+}
+
+/// A page of a handover that a reply carries or asks for (departure M16).
+#[derive(Clone, Copy)]
+enum Page {
+    /// A stop answer past the first page of its registry.
+    LaterStop,
+    /// A target asks a page past the first of the bootstrap.
+    LaterBootstrap,
+    /// A target asks the bootstrap from its first page again: it restarted
+    /// or dropped a transfer.
+    RestartBootstrap,
+}
+
+/// The page that `outcome` carries or asks for, if it is one past the
+/// first or a bootstrap asked again from the start.
+fn page_of(outcome: &ReconfigureOutcome) -> Option<Page> {
+    match outcome {
+        ReconfigureOutcome::Stopped { page, .. } if page.from_ballot.is_some() => {
+            Some(Page::LaterStop)
+        }
+        ReconfigureOutcome::BootstrapPaged {
+            next_from_ballot, ..
+        } => Some(if next_from_ballot.is_some() {
+            Page::LaterBootstrap
+        } else {
+            Page::RestartBootstrap
+        }),
+        _ => None,
+    }
+}
+
+/// Marks a page of a handover that the reconfigurer took: the simulation
+/// must page both halves of a handover, and see a target start a
+/// bootstrap again.
+fn mark_page(page: Option<Page>) {
+    match page {
+        Some(Page::LaterStop) => {
+            probe!(
+                reachable,
+                "paros-journal: handover: a stop answer comes in pages"
+            );
+        }
+        Some(Page::LaterBootstrap) => {
+            probe!(
+                reachable,
+                "paros-journal: handover: a bootstrap goes in pages"
+            );
+        }
+        Some(Page::RestartBootstrap) => {
+            probe!(
+                reachable,
+                "paros-journal: handover: a target restarts the bootstrap"
+            );
+        }
+        None => {}
+    }
 }
 
 /// Marks each step of a matchmaker handover that a reply moves (MMP §5):

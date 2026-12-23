@@ -274,6 +274,9 @@ node).
 | mark | `paros-journal: handover: a controller runs one on its rules` | a controller runs a handover on item M1 or M2 of its rules (#1766) |
 | mark | `paros-journal: handover: a matchmaker stops` | a matchmaker of the old set freezes |
 | mark | `paros-journal: handover: the stop closes at a majority` | the stop closes at f + 1 answers |
+| mark | `paros-journal: handover: a stop answer comes in pages` | a frozen registry larger than `Limits::registry_page` comes in pages (M16) |
+| mark | `paros-journal: handover: a bootstrap goes in pages` | a target asks the next page of a bootstrap, and it goes (M16) |
+| mark | `paros-journal: handover: a target restarts the bootstrap` | a target that restarted or dropped a transfer asks its first page again (M16) |
 | mark | `paros-journal: handover: a target takes the bootstrap` | a target takes the reconstructed state |
 | mark | `paros-journal: handover: a target majority holds the bootstrap` | the decree opens once a majority of the target holds the bootstrap |
 | mark | `paros-journal: handover: a target promises the decree` | the decree runs Phase 1 |

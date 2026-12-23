@@ -552,7 +552,8 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   does not match its digest starts again. The values and the fold are those of the paper: a frozen
   registry never changes, so the pages of one member rebuild its `L_i`, and the stop quorum folds
   whole registries. Why: a registry grows with each campaign above the GC watermark, and one
-  answer would pass the frame of the network (L21, #1873 (page the handover registry)). Check: the
+  answer would pass the frame of the network (#1708 (packet above the frame limit), #1873 (page
+  the handover registry)). Check: the
   handover model (`models/handover.rs`) pages each seed (one to three registrations a page),
   forges pages (a page that claims to be the last, a page that lost a registration), and checks
   that a counted registry is the one on the disk of its member (claim 11); the unit tests of

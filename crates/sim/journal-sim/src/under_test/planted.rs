@@ -35,6 +35,11 @@ pub enum Break {
     /// A handover is left half done: the decree of the successor never
     /// reaches a matchmaker, so the set stays stopped with no successor.
     HalfHandover,
+    /// The pages of a bootstrap are lost: a handover hands over its first
+    /// page and no later one, so no target holds the bootstrap of a
+    /// registry of more than one page. The journal runs with a registry
+    /// page of one ([`super::ParosJournal::config`]).
+    LostPage,
     /// A member never learns the log: the node of the seed that has the break
     /// never hears what was chosen, from the leader or from a peer. It votes
     /// and follows the leader like any other.
@@ -55,6 +60,10 @@ impl Break {
             (Break::HalfHandover, ToMatchmaker::Reconfigure(request)) => {
                 matches!(request.purpose, ReconfigurePurpose::DecreeAccept { .. })
             }
+            (Break::LostPage, ToMatchmaker::Reconfigure(request)) => matches!(
+                &request.purpose,
+                ReconfigurePurpose::Bootstrap { page, .. } if page.from_ballot.is_some()
+            ),
             _ => false,
         }
     }

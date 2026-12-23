@@ -10,12 +10,13 @@ mod patience;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use moonpool_buggify::{buggify_with_prob, hint};
+use moonpool_buggify::{buggify_fault_with_prob, buggify_with_prob, hint};
 use paros_consensus::contract::limits::{READ_BATCH, READ_TTL_TICKS};
 use paros_consensus::contract::message::Audience;
 use paros_consensus::contract::reply::ResultBatch;
 use paros_consensus::contract::write::Bound;
 use paros_consensus::journal::{ClientId, Command, Op, Request, RequestId};
+use paros_consensus::matchmaker::ToMatchmaker;
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem, ReaderId};
 use paros_consensus::node::{OrderResult, ProposeResult, ReconfigureRefusal};
 use paros_consensus::replica::LogRead;
@@ -1628,6 +1629,14 @@ where
             }
             let me = self.book.get(self.id).cloned();
             for (to, request) in to_matchmakers {
+                // A simulation sometimes holds the garbage collection of a
+                // seed until its faults stop: the registrations of each
+                // campaign stay above the watermark, so that a handover of
+                // the matchmakers hands over a registry of many pages. The
+                // core asks again at each `resend_gc`.
+                if matches!(request, ToMatchmaker::Gc(_)) && buggify_fault_with_prob!(1.0) {
+                    continue;
+                }
                 if let (Some(address), Some(me)) = (self.book.matchmaker(to), &me) {
                     let packet = Packet::ToMatchmaker {
                         request,

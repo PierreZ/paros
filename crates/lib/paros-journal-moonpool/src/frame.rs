@@ -14,7 +14,11 @@
 //! - a promise page and a catch-up page of the core carry at most
 //!   `Limits::promise_page` and [`CATCHUP_BATCH`] entries, and at most one
 //!   write's worth of bytes (`JournalConfig::core_limits`); a registry page
-//!   carries at most `Limits::registry_page` configurations of the pool;
+//!   carries at most `Limits::registry_page` configurations of the pool,
+//!   whether a matchmaker answers a campaign with it or a handover of the
+//!   matchmakers carries it (a stop answer and a bootstrap); the leader
+//!   feedback carries at most `Limits::registry_page` earlier
+//!   configurations (`LeaderFeedback::prior`);
 //!   a trim point (`TrimmedTo`) carries at most `Limits::table_page` rows of
 //!   the client table;
 //! - an address is at most [`ADDRESS_BYTES`] bytes, and the reply address
@@ -37,16 +41,13 @@
 //! start can chain [`rpc_config`], one call for each journal: the result
 //! carries every one.
 //!
-//! One kind of packet carries data that the core does not page yet: the
-//! registry that a handover of the matchmakers hands over
-//! (`ReconfigureOutcome::Stopped`, `ReconfigurePurpose::Bootstrap`). It
-//! holds the registrations above the garbage-collection watermark, so only
-//! the garbage collection bounds it (L21 of `docs/design/known-limits.md`).
-//! The leader feedback reports at most `Limits::registry_page` earlier
-//! configurations (`LeaderFeedback::prior`), which the page of
-//! registrations below bounds. A packet
-//! larger than the frame of the runtime is refused with
-//! [`crate::PacketTooLarge`], never sent to be lost.
+//! One list travels whole: the retired nodes of a registry, in each
+//! registry page of a handover and in the feedback of a matchmaker. It
+//! holds one id for each node that ever retired, and the bound counts at
+//! most [`RETIRED_PER_POOL`] times the pool of the journal (L21 of
+//! `docs/design/known-limits.md`). A packet larger than the frame of the
+//! runtime is refused with [`crate::PacketTooLarge`], never sent to be
+//! lost.
 
 use moonpool_rpc::RpcConfig;
 use moonpool_rpc::protocol::request_envelope_len;
@@ -57,6 +58,13 @@ use paros_journal::config::{JournalConfig, REPLY_ADDRESS_BYTES, TABLE_ROW_BYTES}
 /// longest text of a socket is an IPv6 address with a scope id and a port
 /// (58 bytes).
 pub const SOCKET_BYTES: usize = 64;
+
+/// The retired nodes that a packet carries, for each node and matchmaker
+/// of the pool of the journal: [`frame_bytes`] counts the retired set of a
+/// registry as at most this many ids for each of them. A node that leaves
+/// for good and a machine that comes back under a new id each add one id
+/// (L21 of `docs/design/known-limits.md`).
+pub const RETIRED_PER_POOL: usize = 2;
 
 /// The most bytes of the name of a task, the part of an address after the
 /// socket.
@@ -186,6 +194,9 @@ pub fn body_bytes(config: &JournalConfig) -> usize {
     // worth of rows, or one row. A trim point carries no command, so the
     // larger of the two pages bounds a packet.
     let table = limits.table_page.saturating_mul(TABLE_ROW);
+    // The retired nodes of a registry: in a registry page of a handover and
+    // in a matchmaker's feedback, whole.
+    let retired = pool * RETIRED_PER_POOL * VARINT;
     // Beside its pages, a packet carries at most a few configurations (an
     // `Accept` with its configuration, a matchmaker answer with its set, a
     // matchmaker's feedback with its set, the successor, the newest
@@ -196,6 +207,7 @@ pub fn body_bytes(config: &JournalConfig) -> usize {
     commands
         .max(table)
         .saturating_add(registrations)
+        .saturating_add(retired)
         .saturating_add(beside)
 }
 
@@ -216,7 +228,9 @@ mod tests {
         Request, RequestId, Seq,
     };
     use paros_consensus::matchmaker::{
-        FromMatchmaker, MatchOutcome, MatchReply, Registration, RegistrationKind,
+        FromMatchmaker, MatchOutcome, MatchReply, ReconfigureOutcome, ReconfigurePurpose,
+        ReconfigureReply, ReconfigureRequest, Registration, RegistrationKind, RegistryPage,
+        ToMatchmaker,
     };
     use paros_consensus::membership::{
         AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, QuorumSystem, ReaderId,
@@ -491,8 +505,6 @@ mod tests {
         ]
     }
 
-    /// The largest control packets of the journal of `config`: a full
-    /// registry page of the matchmakers and the members of the journal.
     /// The longest address of a task: the longest IPv6 socket address and
     /// the longest task name.
     fn longest_address() -> Address {
@@ -511,6 +523,52 @@ mod tests {
             .with_endpoints(pool.into_iter().map(|id| (id, endpoint.clone())).collect())
     }
 
+    /// A full page of a handover of the journal of `config`, a stop answer
+    /// and a bootstrap: the most retired nodes, and `registry`, a page of
+    /// registrations that is not the last.
+    fn handover(
+        config: &JournalConfig,
+        set: &MatchmakerSet,
+        registry: &BTreeMap<Ballot, Registration>,
+    ) -> Vec<Packet> {
+        let retired = (0..config.nodes.len() + config.matchmakers.len())
+            .flat_map(|i| (0..RETIRED_PER_POOL).map(move |k| (i * RETIRED_PER_POOL + k) as u64))
+            .map(|i| NodeId(u64::MAX - i))
+            .collect();
+        let page = RegistryPage {
+            digest: u64::MAX,
+            gc_watermark: ballot(),
+            retired,
+            from_ballot: Some(ballot()),
+            history: registry.clone(),
+            next_from_ballot: Some(ballot()),
+        };
+        vec![
+            Packet::FromMatchmaker(FromMatchmaker::Reconfigure(ReconfigureReply {
+                matchmaker: MatchmakerId(u64::MAX),
+                outcome: ReconfigureOutcome::Stopped {
+                    generation: MatchmakerGeneration(u64::MAX),
+                    page: page.clone(),
+                    successor: Some(set.clone()),
+                    decree_promised: ballot(),
+                },
+            })),
+            Packet::ToMatchmaker {
+                request: ToMatchmaker::Reconfigure(ReconfigureRequest {
+                    from: NodeId(u64::MAX),
+                    purpose: ReconfigurePurpose::Bootstrap {
+                        set: set.clone(),
+                        page,
+                    },
+                }),
+                reply_to: longest_address(),
+            },
+        ]
+    }
+
+    /// The largest control packets of the journal of `config`: a full
+    /// registry page of a campaign and of a handover (a stop answer and a
+    /// bootstrap), the members of the journal and a full leader feedback.
     fn control(config: &JournalConfig) -> Vec<Packet> {
         let pool: Vec<NodeId> = config.nodes.keys().copied().collect();
         let whole = whole(config);
@@ -518,7 +576,7 @@ mod tests {
             MatchmakerGeneration(u64::MAX),
             config.matchmakers.keys().copied().collect(),
         );
-        let registry = (0..config.core_limits().registry_page)
+        let registry: BTreeMap<Ballot, Registration> = (0..config.core_limits().registry_page)
             .map(|i| {
                 let at = Ballot {
                     round: u64::MAX - i as u64,
@@ -532,7 +590,8 @@ mod tests {
                 (at, registration)
             })
             .collect();
-        vec![
+        let mut packets = handover(config, &set, &registry);
+        packets.extend([
             Packet::FromMatchmaker(FromMatchmaker::Match(MatchReply {
                 matchmaker: MatchmakerId(u64::MAX),
                 to: NodeId(u64::MAX),
@@ -591,7 +650,8 @@ mod tests {
                     whole: true,
                 },
             },
-        ]
+        ]);
+        packets
     }
 
     /// Every largest packet fits the frame of its journal, sent to the

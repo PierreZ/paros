@@ -402,6 +402,18 @@ pub const MUST_REACH: &[Must] = &[
         "the stop closes at f + 1 answers",
     ),
     mark(
+        "paros-journal: handover: a stop answer comes in pages",
+        "a frozen registry larger than `Limits::registry_page` comes in pages (M16)",
+    ),
+    mark(
+        "paros-journal: handover: a bootstrap goes in pages",
+        "a target asks the next page of a bootstrap, and it goes (M16)",
+    ),
+    mark(
+        "paros-journal: handover: a target restarts the bootstrap",
+        "a target that restarted or dropped a transfer asks its first page again (M16)",
+    ),
+    mark(
         "paros-journal: handover: a target takes the bootstrap",
         "a target takes the reconstructed state",
     ),

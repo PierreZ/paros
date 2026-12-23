@@ -60,19 +60,17 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
 
 ## The journal library
 
-- **L21. One packet of the journal has no byte limit** (#1708 (packet above the frame
-  limit)). The data path is bounded since 2026-12-12: write limits, a `TooLarge` refusal, pages
-  of one write and a frame sized from them. The leader feedback reports at most
-  `Limits::registry_page` earlier configurations (`LeaderFeedback::prior`, with the count it
-  leaves out in `prior_cut`). One packet still carries data that only the garbage collection
-  bounds: the registry that a handover of the matchmakers hands over
-  (`ReconfigureOutcome::Stopped`, `ReconfigurePurpose::Bootstrap`). It holds every registration above the GC watermark, so a long run of
-  campaigns with no leader that makes its floor effective can grow it past one frame. The adapter then refuses the packet
-  (`PacketTooLarge`) and journal-sim fails the seed. A frame of 10 MB holds tens of thousands
-  of registrations. Also, a journal that restarts with lower write limits can hold a write
-  above them; nothing checks it. A page of the handover transfer, like the registry pages of
-  matchmaking, is a change of the handover protocol: it needs a simulation judge with a
-  red control and Pierre's go.
+- **L21. The retired set of a registry travels whole** (#1708 (packet above the frame
+  limit), #1873 (page the handover registry)). Every packet has a byte bound: write limits, a
+  `TooLarge` refusal, pages of one write, registry pages of `Limits::registry_page`
+  registrations for a campaign and for a handover, and a leader feedback with at most
+  `Limits::registry_page` earlier configurations. One list is not paged: the retired nodes of
+  a registry, in each page of a handover and in `MatchmakerFeedback::retired`. It holds one id
+  for each node that ever retired, and a machine that comes back under a new id adds one.
+  `frame_bytes` counts at most `RETIRED_PER_POOL` (2) ids for each node and matchmaker of the
+  pool; a journal that retires more meets `PacketTooLarge`, and journal-sim fails the seed.
+  Also, a journal that restarts with lower write limits can hold a write above them; nothing
+  checks it.
 - **L25. A node takes each operator call once only while it remembers it** (#1731 (a repeated
   Truncate trims an acknowledged block)). The network delivers a packet at most once and a
   handle never reuses a call id; as defence in depth, a node takes only the first copy of an
@@ -110,7 +108,9 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
     either bound is dropped, as a lost packet is.
   - A moonpool-journal batch holds at most 65,535 writes. A matchmaker installs a registry
     in one batch, so a registry above about 65,000 registrations is refused at every load, and
-    the matchmaker stops. L21 stops the run before: such a registry does not fit one frame.
+    the matchmaker stops. Since #1873 a handover carries the registry in pages, so this batch is
+    the first bound that a very long run with no leader meets. An install in several batches
+    belongs to the store of `paros-journal-moonpool`, not to the protocol.
   - The metainfo of a node store (its configuration and its scalars) must fit one metainfo
     block of moonpool-journal (about 4 KB). A pool of about a hundred nodes with large ids does
     not fit, and the node does not format.

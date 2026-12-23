@@ -629,6 +629,16 @@ fn a_handover_left_half_done_turns_red() {
     a_change_that_never_ends_turns_red(Break::HalfHandover, "a handover was left half done");
 }
 
+/// The planted break of lost pages: a handover hands over the first page of
+/// its bootstrap and no later one, with a registry page of one, so no
+/// target of a registry of more than one page holds the bootstrap. Without
+/// the pages that come after the first (#1873 (page the handover
+/// registry)), the handover is left half done.
+#[test]
+fn a_handover_whose_pages_are_lost_turns_red() {
+    a_change_that_never_ends_turns_red(Break::LostPage, "a handover was left half done");
+}
+
 /// The seeds of a member that never learns the log. The judge named it in 10
 /// of 48 seeds when measured, so 60 seeds miss it about one run in a million.
 /// A seed that moves the member is red for the move instead: the old
