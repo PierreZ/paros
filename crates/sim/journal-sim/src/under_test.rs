@@ -1858,8 +1858,9 @@ impl System for ParosJournal {
         let mut stale: Vec<String> = Vec::new();
         let in_force = shards.get(&nodes);
         // A registration that names another configuration than the one in
-        // force: a later floor or a floor that every matchmaker took ends
-        // each one (#1853 (stale registration shards)).
+        // force: a later floor, a floor that every matchmaker took or a
+        // later matchmaker set ends each one (#1853 (stale registration
+        // shards)).
         let registrations = format!("journal {} registration of node ", self.journal.0);
         for name in shards.names() {
             if !name.starts_with(&registrations) {

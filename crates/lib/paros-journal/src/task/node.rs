@@ -719,10 +719,11 @@ where
     /// `ballot`, in a shard of its own, until a garbage-collection floor
     /// above the highest ballot that registered it is effective
     /// ([`Self::end_passed_registrations`]), or until every matchmaker
-    /// refuses it. Until then each later campaign
-    /// that meets the registration at one matchmaker needs a majority of
-    /// `members` (MMP §3.2), whoever leads: the shard of the nodes names
-    /// only what the leader knows is in force. A stale campaign (a node
+    /// refuses its stale campaigns as released and a floor passed each
+    /// order that registered it ([`shard::report_matchmaker`]). Until then
+    /// each later campaign that meets the registration at one matchmaker
+    /// needs a majority of `members` (MMP §3.2), whoever leads: the shard of
+    /// the nodes names only what the leader knows is in force. A stale campaign (a node
     /// outside the configuration in force, with an old stored
     /// configuration) can register an old configuration above the floor of
     /// the leader, so a configuration is needed again after the leader
