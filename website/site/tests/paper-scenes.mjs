@@ -27,7 +27,7 @@ export const STAGE = {
     { say: "A message to `C1` crosses the rows of the matchmakers and of `C0`.",
       do: [
         { op: "msg", from: "p", to: ["b1", "b2", "b3"], label: "Phase2A(1, x)" },
-        { op: "slots", id: "l", cells: [{ label: "x", state: "chosen" }, { label: "", state: "hole" }, { label: "w", state: "executed" }] },
+        { op: "slots", id: "l", cells: [{ label: "x", state: "chosen" }, { label: "", state: "hole" }, { label: "w", state: "executed" }, { label: "v", state: "faulty" }] },
         { op: "mark", id: "s", state: "voted" },
         { op: "show", id: "r" },
       ] },

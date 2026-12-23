@@ -18,7 +18,7 @@ in the repository; the old service is named only as "at the tag". No long book p
 | `/` | `src/pages/index.astro` | what paros is now: the flavors to learn, the core, the journal to come |
 | `/paxos/` | `src/pages/paxos/*.md`, `index.astro` | the course map (`src/course.ts`), the map of the flavors and the words; one page per flavor: the problem, a story and a step-through diagram, the rule, where in paros |
 | `/paxos/concepts/` | `src/pages/paxos/concepts.astro` | one entry per verified card of `docs/knowledge/concepts/`, built from the card at build time: a new card needs its page in `SHOWN`, or the build fails |
-| `/paxos/papers/` | `src/papers.ts`, `src/papers/`, `src/pages/paxos/papers/` + `public/paper.js` | the papers behind the flavors, as one course of four parts: one page per topic, in paper order, with prose and one or two scripted drawings (see "The paper walkthroughs") |
+| `/paxos/papers/` | `src/papers.ts`, `src/papers/`, `src/pages/paxos/papers/` + `public/paper.js` | the papers behind the flavors, as one course of five parts: one page per topic, in paper order, with prose and one or two scripted drawings (see "The paper walkthroughs") |
 | `/consensus/` | `src/pages/consensus/*` | the `paros-consensus` library: what the crate is and each flavor with its type and example (`index.astro`), the driver loop with the `Ready` widget (`driver.md`), the three deployments and the matchmaker (`deployments.md`), how it is checked (`proof.md`). Each Paxos page's "In paros" section links its Consensus page, and back |
 | `/engineering/` | `src/pages/engineering/*` + `public/engineering.js` | how paros is made safe: the safety case (`index.astro`: one row per safety claim of `paros-consensus` and of the layered parosd (each model adds its row in the pull request that merges it), with its model and invariant, trace spec, walk and oracle, the controls and mutants that must die, and its state: checked, model only or open, with the issue; the open rows stay), one page each for Specular (`specular.md`), simulation (`simulation.md`) and mutants and assertions (`mutants.md`), and grid quorums with its live widget. A figure on these pages comes from a dated run, with its date |
 | `/parosd/` | `src/pages/parosd/index.astro` | the service that paros is for: what it will be, the goals of paros (read at build time from the table of `docs/design/goals.md`, "The goals"), the limits (nothing of it is built), and how to run the version before the rewrite at the tag. One page: the design is in [`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture), and the page links it and copies no rule. A design page comes back when its code is built |
@@ -175,7 +175,7 @@ new names its own day (`date` of its `tlc`).
 ## The paper walkthroughs
 
 `/paxos/papers/<paper>/<topic>/` tells a paper like a presentation. The walkthroughs are one course
-of four parts, in the order of `order` of their descriptors:
+of five parts, in the order of `order` of their descriptors:
 
 | `order` | `slug` | The part |
 |---|---|---|
@@ -183,6 +183,7 @@ of four parts, in the order of `order` of their descriptors:
 | 2 | `multi-paxos` | Multi-Paxos, from the same papers |
 | 3 | `matchmaker` | Matchmaker Paxos |
 | 4 | `compartmentalized` | Compartmentalized Paxos |
+| 5 | `ctrl` | protocol-aware recovery (CTRL), `docs/references/papers/protocol-aware-recovery/` |
 
 The pager goes through all parts in one line. The last page that the reader opened stays in the
 browser only, and the index shows "Continue". `src/papers.ts` finds the files, so a new part or
@@ -212,7 +213,7 @@ A scene has one of three kinds:
 
 The pages are short and read like slides (`src/layouts/Paper.astro`, `public/paper.js`):
 
-- **Chapters.** A page shows its part (of the 4 of the course, `COURSE`), its chapter, its place in
+- **Chapters.** A page shows its part (of the 5 of the course, `COURSE`), its chapter, its place in
   both, and one tick for each page of the chapter. The index folds each chapter.
 - **The short path.** The `core` topics of all parts, in course order, for the main ideas only. The
   index marks them "★ short path" and can show them alone. A core page links the next one, also in
@@ -252,6 +253,7 @@ Rules:
 - **Two marks are red.** `down` ✕ is a dead process, and `wrong` ✗ is a rule that the run breaks (two
   values chosen, a wrong answer). A run that only waits is not `wrong`.
 - **A slot is `chosen`, then `executed`.** A replica that executed the slot shows it with "»".
+  A damaged entry of a log on disk is `faulty`: "≠" and the colour of a fault.
 - **A `server`** (SV) is one box that is proposer, acceptor and learner. A `log` has no tag: a name
   service, a master, an operator, a garbage collector, a row of rounds.
 - **A mark can have the word of the scene** in the key: `marks: { chosen: "fits" }`. Its colour keeps

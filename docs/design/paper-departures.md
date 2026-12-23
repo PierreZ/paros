@@ -73,7 +73,11 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   is not counted. The round ends once the rest of its row holds no quorum, and its reads try again
   on the newest basis that the reader has. The reader keeps the acceptors that refused on its
   basis, and a read that names no row goes to a row that they do not stop
-  while there is one (`AcceptorConfig::read_row`): an acceptor can promise a campaign that never wins. The read index
+  while there is one (`AcceptorConfig::read_row`): an acceptor can promise a campaign that never wins.
+  In the same way it goes past an acceptor that left a round with no answer for
+  `READ_SILENT_TICKS`, until that one answers any question. SRSM §3.4 lets a reader ask any
+  row, so this changes no safety rule: the judges are `READ_PAST_SILENCE` and `ROW_SERVES` of
+  consensus-sim (`cluster/silent.rs`), and no Specular model checks it. The read index
   is the maximum watermark raised to the basis's fence. Two rows of a full-column grid never meet, so a Phase 1 of ballot b takes one promise in each row of
   each older configuration of `H_b` (the seal, #1209 (seal each row of a full grid),
   `AcceptorConfig::has_phase1_seal`). Why: a read on an old configuration can miss a write of a
@@ -250,6 +254,20 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   with the controls `DeafToProxies` (the leader hears no answer), `PromptBeats` (an answer hides
   that the proxy leader is slow), `DeafToReturned` (a proxy leader that comes back gets no
   slot) and `FirstTakesAll` (the leader skips in every round). No Specular run checked it yet (#1949 (questions for Specular)).
+- **D15. The replica tier of a journal is a fixed list, a lost replica starts again empty under
+  its index, and the nodes still learn.** SRSM §3.3 has a fixed set of replicas and no disk
+  fault; frankenpaxos never replaces a replica. paros-journal: `JournalConfig::replicas` is fixed
+  for the life of a journal, and every configuration names that many replicas (L35 of
+  `known-limits.md`). A replica whose store is lost is formatted again under the same index
+  (`JournalConfig::replica_config`) and catches up from the nodes of its pool; it holds no
+  promise and no vote. Open: the leader keeps the highest report of each replica
+  (`node/watermark.rs`), so the old watermark of a lost replica still counts in the floor point;
+  PR 2 judges this case, and #1949 holds the question for Specular. Each node keeps its
+  learned log beside the tier (the module doc of `replica_node.rs` says why a node stays a
+  learner). Why: a replica is named by its index (`ReplicaId::replier_of`, the rows of a read),
+  so the tier keeps its indexes. Check: none yet. The example `replicas` of paros-journal runs
+  a tier with no fault; journal-sim judges the tier under faults in step 3 of #1868 (roles in
+  the journal), PR 2.
 
 ## Matchmaker Paxos
 
