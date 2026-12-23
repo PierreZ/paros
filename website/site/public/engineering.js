@@ -87,6 +87,7 @@ function readyLab(mount, engine) {
   const wireUi = panel("02", "The wire", null);
   const readyUi = panel("03", "What the last input gave the driver", null);
   mount.replaceChildren(nodesUi.panel, wireUi.panel, readyUi.panel);
+  window.keepFocus(mount);
 
   function act(input) {
     const answer = JSON.parse(lab.act(JSON.stringify(input)));
@@ -193,6 +194,7 @@ function picker(mount, engine) {
   const result = el("div", "eng-top");
   ui.body.append(controls, grid, result);
   mount.replaceChildren(ui.panel);
+  window.keepFocus(mount);
   let down = new Set();
 
   rSel.onchange = cSel.onchange = () => { down = new Set(); draw(); };
@@ -224,9 +226,9 @@ function picker(mount, engine) {
         ["Election and tail read", chip(v.phase1 ? "CAN FINISH" : "BLOCKED", v.phase1 ? "done" : "gap")],
         ["Columns that take writes", chip(`${writes} OF ${v.cols}`, writes === v.cols ? "done" : writes ? "" : "gap")],
       ]),
-      el("p", "eng-verdict", `A write needs every acceptor of one column. An election needs one acceptor of every column. ${
+      el("p", "eng-verdict", `A write needs every acceptor of one column. An election needs every acceptor of one row. ${
         v.phase1 ? (writes === v.cols ? "Every quorum still holds." : writes ? "A slot in a lost column moves to the next column that is whole; an election can still finish and reconfigure." : "No column is whole, so no write can finish. An election can still finish and reconfigure.")
-          : writes ? "No election can finish: a whole column is down. The leader in place still writes to the columns that are whole." : "Nothing can finish."}`),
+          : writes ? "No election can finish: every row has an acceptor down. The leader in place still writes to the columns that are whole." : "Nothing can finish."}`),
     );
   }
   draw();

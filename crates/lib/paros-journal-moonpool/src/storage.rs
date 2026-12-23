@@ -56,7 +56,9 @@
 //! that moonpool refuses to open on (both copies of a header or of the
 //! metainfo, a lost batch, a hint and its entry both damaged). The store
 //! then refuses with an error that [`is_damage`]: the task does not run
-//! again under its id, as on a wiped disk. A node is replaced by a spare
+//! again under its id, as on a wiped disk. The store of a matchmaker with no
+//! journal refuses with [`is_gone`], and is lost in the same way to a program
+//! that formatted it. A node is replaced by a spare
 //! (the journal controller), never repaired in place: its promises and
 //! votes are gone, and no peer holds what it promised. What a program does
 //! with a matchmaker whose store lost its state: it never serves under its
@@ -116,7 +118,7 @@ mod list;
 mod matchmaker;
 mod node;
 
-pub use files::{StoreKind, clear, is_damage, journal_id, refuses};
+pub use files::{StoreKind, clear, is_damage, is_gone, journal_id, refuses};
 pub use list::EntryList;
 pub use matchmaker::{MatchmakerStore, SCALARS};
 pub use node::{NodeImage, NodeRecord, NodeStore};

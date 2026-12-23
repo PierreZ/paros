@@ -29,7 +29,7 @@ use futures::future::{self, Either};
 use futures::stream::{FuturesUnordered, StreamExt};
 use journal_sim::event::{Event, Registry};
 use journal_sim::judge::settle::Settle;
-use journal_sim::judge::{self, Judge, Verdict, votes::Votes};
+use journal_sim::judge::{self, Judge, Verdict, stores::Stores, votes::Votes};
 use journal_sim::under_test::{matchmaker_task, node_task};
 use moonpool_rpc::{RpcConfig, RpcDriver, RpcHandle};
 use moonpool_sim::{
@@ -42,8 +42,7 @@ use paros_client::{
 };
 use paros_consensus::Value;
 use paros_consensus::journal::{LeaderUuid, Seq};
-use paros_control::cell::placement::MEMBERS;
-use paros_control::cell::{Booking, Cell, Description, MachineId, Plan, Task};
+use paros_control::cell::{Booking, Cell, Description, MachineId, Plan, Shape, Task};
 use paros_journal::config::{JournalConfig, Role};
 use paros_journal::handle::{CallError, Handle};
 use paros_journal_moonpool::address::host;
@@ -137,9 +136,7 @@ impl Workload for Program {
         // broken rule must not hide behind it.
         let mut reds = record.reds();
         for (journal, registry) in Registry::all(ctx.state()) {
-            for (name, verdict) in
-                judge::judge(vec![Box::new(Votes::default())], &registry.since(0))
-            {
+            for (name, verdict) in judge::judge(safety(), &registry.since(0)) {
                 if let Verdict::Red { at, why } = verdict {
                     reds.push(format!(
                         "{name}: journal {:x}, event {at}: {why}",
@@ -155,6 +152,11 @@ impl Workload for Program {
             Err(SimulationError::InvalidState(reds.join("; ")))
         }
     }
+}
+
+/// The judges of the nodes and the matchmakers of a journal.
+fn safety() -> Vec<Box<dyn Judge>> {
+    vec![Box::new(Votes::default()), Box::new(Stores::default())]
 }
 
 /// Runs `work` on the runtime of `driver`.
@@ -185,7 +187,7 @@ async fn receiving<T>(
 fn seen<T>(answer: Result<T, ClientError>) -> SimulationResult<Option<T>> {
     match answer {
         Ok(answer) => Ok(Some(answer)),
-        Err(ClientError::NoAnswer) => Ok(None),
+        Err(ClientError::NoAnswer | ClientError::NotReady) => Ok(None),
         Err(error) => Err(failed(format!("one state: {error}"))),
     }
 }
@@ -436,8 +438,10 @@ impl Runtime {
         let reply = loop {
             match calls.catalog(|at| at.open(), &request).await {
                 Ok(reply) => break reply,
-                Err(CallsError::NoAnswer) if self.over(end) => return Ok(None),
-                Err(CallsError::NoAnswer) => {}
+                Err(CallsError::NoAnswer | CallsError::NotReady) if self.over(end) => {
+                    return Ok(None);
+                }
+                Err(CallsError::NoAnswer | CallsError::NotReady) => {}
                 Err(error) => {
                     let why = format!("one state: open {id:?} after its creation: {error}");
                     return Err(failed(why));
@@ -650,7 +654,7 @@ impl Runtime {
     }
 
     /// The cell has a created journal, and on some seeds the most that a run
-    /// creates, if three machines are in service.
+    /// creates, if enough machines are in service for one.
     async fn has_journal(
         &self,
         controller: &mut Controller<'_>,
@@ -662,7 +666,7 @@ impl Runtime {
                 return Err(failed("liveness: the cell takes no command"));
             }
             if controller.create_journal(end).await?.is_none()
-                && self.with_old_id(controller.cell(), end).await? < MEMBERS
+                && self.with_old_id(controller.cell(), end).await? < Shape::CELL.members()
             {
                 break;
             }
@@ -753,7 +757,7 @@ impl Runtime {
                 let of = client.tenant(created.tenant);
                 let listed = loop {
                     match of.list().await {
-                        Err(ClientError::NoAnswer) if !self.over(end) => {}
+                        Err(ClientError::NoAnswer | ClientError::NotReady) if !self.over(end) => {}
                         listed => break listed,
                     }
                 };

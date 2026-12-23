@@ -1,11 +1,11 @@
 //! The breaks that a judge must turn red. A break of the format rule changes
-//! the manifest of a machine before it starts, as a wrong machine would leave
-//! it. [`Break::StopsReading`] changes the settings of the machine. The
+//! the manifest or the stores of a machine before it starts, as a wrong machine
+//! would leave them. [`Break::StopsReading`] changes the settings of the machine. The
 //! machine itself runs unchanged.
 
 use std::io;
 
-use moonpool_sim::{RandomProvider, SimContext};
+use moonpool_sim::{RandomProvider, SimContext, StorageProvider};
 use paros_control::cell::Entry;
 use paros_journal::config::Role;
 use paros_journal_moonpool::storage::{EntryList, JournalConfig, clear};
@@ -26,6 +26,9 @@ pub enum Break {
     OlderManifest,
     /// A machine that restarts lost its whole manifest, and no fault took it.
     LosesManifest,
+    /// A machine that restarts lost the stores of its matchmakers, and no
+    /// fault took them.
+    LosesStore,
     /// A machine reads the control journal one time after it starts, and then
     /// only when a client asks for something that it does not hold.
     StopsReading,
@@ -51,6 +54,19 @@ impl Break {
             if ctx.random().random_bool(0.3) {
                 clear(ctx.storage(), &dir).await?;
                 record.count("planted break");
+            }
+            return Ok(());
+        }
+        if self == Self::LosesStore {
+            let tasks = format!("{DIR}/tasks");
+            if !ctx.storage().exists(&tasks).await? || !ctx.random().random_bool(0.3) {
+                return Ok(());
+            }
+            for store in ctx.storage().list_dir(&tasks).await? {
+                if store.contains("-matchmaker-") {
+                    clear(ctx.storage(), &format!("{tasks}/{store}")).await?;
+                    record.count("planted break");
+                }
             }
             return Ok(());
         }

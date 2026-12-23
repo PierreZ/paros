@@ -57,7 +57,7 @@ use crate::proposer::Proposer;
 use crate::quorum_read::{HeldReads, ReadBasis, ReadState};
 use crate::replica::catch_up::CatchUp;
 use crate::replica::learned::LearnedLog;
-use crate::replica::report::Reports;
+use crate::replica::report::{Reports, TierReport};
 use crate::replica::{ChosenLog, Replica, UnbatcherTurn};
 use crate::types::{Ballot, NodeId, Slot};
 
@@ -139,8 +139,9 @@ pub enum NodeRole {
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProposeResult {
-    /// This node is not the leader; the client should retry the hinted node
-    /// (`None` if leadership is currently unknown).
+    /// This node is not the leader, or it leads from outside its
+    /// configuration and is about to resign; the client should retry the
+    /// hinted node (`None` if no next leader is known).
     NotLeader(Option<NodeId>),
     /// Admitted at this slot; answer from the slot's outcome once applied, when
     /// the command applied there is this one (else `Unknown`).
@@ -418,9 +419,13 @@ pub struct ColocatedNode {
     /// incarnation, synced before it left (`WriteOp::Report`). Volatile: a
     /// restart reports again, with a sync.
     reported: Slot,
-    /// The highest report of each replica this node heard
-    /// ([`Reports`]): what its floor point counts while it leads.
+    /// The reports of the learners this node heard ([`Reports`]): what its
+    /// floor point counts while it leads.
     reports: Reports,
+    /// How many beats this node broadcast since it booted: the number of its
+    /// last one. A node that restarts leads again only at a new ballot, so
+    /// `(ballot, number)` names one beat. Volatile.
+    beats: u64,
     /// Driver-supplied randomized election timeout, in ticks. `0` disables the
     /// election clock (the sentinel until the driver seeds one).
     election_timeout: u64,
@@ -563,9 +568,9 @@ impl ColocatedNode {
                 command,
             } => self.on_commit(from, ballot, slot, &command),
             Message::Recover { ballot, slot, .. } => self.on_recover(ballot, slot),
-            Message::CatchUpRequest { from, from_slot } => self.on_catchup_request(from, from_slot),
-            Message::CatchUpResponse { from, entries } => self.on_catchup_response(from, entries),
-            Message::TrimmedTo { from, point, state } => self.on_trimmed_to(from, point, state),
+            msg @ (Message::CatchUpRequest { .. }
+            | Message::CatchUpResponse { .. }
+            | Message::TrimmedTo { .. }) => self.step_catch_up(msg),
             Message::Heartbeat {
                 from,
                 ballot,
@@ -574,6 +579,7 @@ impl ColocatedNode {
                 fence,
                 gc_floor,
                 floor,
+                beat: _,
             } => {
                 self.hear_floor_point(from, floor);
                 self.on_heartbeat(from, ballot, commit, config, fence, gc_floor);
@@ -590,8 +596,13 @@ impl ColocatedNode {
             Message::ChosenWatermark {
                 from,
                 replica,
+                ballot,
+                beat,
                 watermark,
-            } => self.on_chosen_watermark(from, replica, watermark),
+            } => {
+                let report = TierReport::new(ballot, beat, watermark);
+                self.on_chosen_watermark(from, replica, report);
+            }
             Message::PreRead { reply_to, ctx } => self.on_pre_read(reply_to, ctx),
             Message::Read { reply_to, ctxs, at } => self.on_read(reply_to, &ctxs, at),
             // A reader's answers go to the reader, never to a node.
@@ -608,7 +619,8 @@ impl ColocatedNode {
 
     /// Client entry point (#204; Compartmentalized Paxos §4.1): get the
     /// `batch` of requests decided into the next slot, each request judged
-    /// alone at apply. Only the leader admits it; a non-leader returns
+    /// alone at apply. Only the leader admits it, and not once it is
+    /// settled outside its configuration; any other node returns
     /// [`ProposeResult::NotLeader`] with a redirect hint, and a batcher sends
     /// the batch again to the next leader ([`crate::batcher`]). Nothing about
     /// a request is judged here — not its writer, not its position, not
@@ -666,6 +678,15 @@ impl ColocatedNode {
         delegation: Delegation,
     ) -> ProposeResult {
         assert!(!batch.is_empty(), "a proposed batch holds a request");
+        if self.leaves_once_drained() {
+            self.assert_landed();
+            probe!(
+                reachable,
+                "reconfiguration: a leader outside its configuration refuses a batch"
+            );
+            // No hint: this node is the only leader it knows.
+            return ProposeResult::NotLeader(None);
+        }
         self.propose_command(Command::Batch(batch), column, delegation)
     }
 
@@ -845,16 +866,13 @@ impl ColocatedNode {
             self.tick_check_quorum();
             self.tick_move();
             // A leader its own reconfiguration removed from the acceptor set
-            // (#122): it drives the change to completion — its inherited
-            // rounds decided, its recovery and repair closed — and then
-            // resigns, so an ordinary election lands leadership inside the
-            // new configuration (a node outside its configuration waits two
+            // (#122): it drives the change to completion (its recovery, its
+            // repair and its fence closed), then admits no batch
+            // (`propose_in`), and resigns once its open rounds are decided,
+            // so an ordinary election lands leadership inside the new
+            // configuration (a node outside its configuration waits two
             // election timeouts, so a member campaigns first).
-            if self.role == NodeRole::Leader
-                && !self.is_acceptor()
-                && self.leadership_settled()
-                && self.proposer.rounds().by_slot().is_empty()
-            {
+            if self.leaves_once_drained() && self.proposer.rounds().by_slot().is_empty() {
                 probe!(
                     reachable,
                     "reconfiguration: a leader its own reconfiguration removed resigns"

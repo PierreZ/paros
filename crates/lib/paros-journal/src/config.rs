@@ -92,6 +92,11 @@ impl Address {
 /// ([`Tunables::fits_batch`]): the network bounds its frames with it.
 pub const REPLY_ADDRESS_BYTES: usize = 129;
 
+/// The most bytes of one row of the client table on the wire: its client
+/// and request ids and its outcome. A trim point carries at most one
+/// write's worth of rows ([`JournalConfig::core_limits`]).
+pub const TABLE_ROW_BYTES: usize = 80;
+
 /// One task of a journal: the consensus role that it runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Role {
@@ -112,6 +117,11 @@ pub enum Role {
     /// An unbatcher (§4.2), by its index in [`JournalConfig::unbatchers`].
     /// It keeps nothing on disk.
     Unbatcher(usize),
+    /// A proxy leader of Compartmentalized Paxos (§3.1), by its index in
+    /// [`JournalConfig::proxy_leaders`], its
+    /// [`ProxyId`](paros_consensus::membership::ProxyId). It keeps nothing
+    /// on disk.
+    ProxyLeader(usize),
 }
 
 impl Role {
@@ -124,6 +134,7 @@ impl Role {
             Role::Controller(_) => "controller",
             Role::Batcher(_) => "batcher",
             Role::Unbatcher(_) => "unbatcher",
+            Role::ProxyLeader(_) => "proxy leader",
         }
     }
 }
@@ -162,6 +173,13 @@ pub struct Tunables {
     /// `call_timeout / tick`, or a node drops a call that its handle still
     /// waits for (the default keeps 10 s against 3 s).
     pub pending_ticks: u64,
+    /// The most client calls that a node remembers ([`Tunables::pending_ticks`]
+    /// long), the most reads that it holds, and the most readers whose
+    /// address it keeps, each counted alone. A call or a read past the
+    /// bound gets [`ClientAnswer::Busy`](crate::wire::ClientAnswer::Busy)
+    /// and is not taken, so a client that sends many call ids cannot grow
+    /// the memory of a node without a limit. Floor: above zero.
+    pub held_calls: usize,
     /// How many beats of its controller a handover of the matchmaker set
     /// may first run with no progress before the controller gives it up.
     /// Each give-up doubles that patience, up to 64 times this value, so a
@@ -233,15 +251,16 @@ impl Tunables {
     /// of the open rounds, a controller that beats every 250 ms, a write
     /// of at most 1,024 records and 10 MB (10,000,000 bytes, the size limit
     /// of a `FoundationDB` transaction), batches of at most 16 requests
-    /// that wait 1 ms for more,
-    /// a re-send of a request after 500 ms with no reply, and a storage
-    /// call that fails after 30 s.
+    /// that wait 1 ms for more, a re-send of a request after 500 ms with no
+    /// reply, a node that holds at most 4,096 calls, reads and readers, and a
+    /// storage call that fails after 30 s.
     pub const DEFAULT: Self = Self {
         tick: Duration::from_millis(50),
         election_ticks: (10, 20),
         election_doublings: 5,
         call_timeout: Duration::from_secs(3),
         pending_ticks: 200,
+        held_calls: 4096,
         handover_stall_ticks: 100,
         controller_tick: Duration::from_millis(250),
         write_records: 1024,
@@ -316,6 +335,7 @@ impl Tunables {
             "the election range is not empty"
         );
         assert!(self.pending_ticks > 0, "a node keeps a call for a tick");
+        assert!(self.held_calls > 0, "a node holds a call");
         assert!(
             self.handover_stall_ticks > 0,
             "a handover runs for a tick before its node gives it up"
@@ -350,8 +370,9 @@ impl Default for Tunables {
 ///
 /// Every journal of this version has matchmakers (Matchmaker Paxos), runs
 /// on a majority, writes with one writer or many
-/// ([`JournalConfig::writer_mode`]), and has no proxy leader and
-/// no replica. The nodes of a configuration are its acceptors.
+/// ([`JournalConfig::writer_mode`]), may hand Phase 2 to proxy leaders
+/// ([`JournalConfig::proxy_leaders`]), and has no replica. The nodes of a
+/// configuration are its acceptors.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JournalConfig {
     /// The id of the journal.
@@ -389,6 +410,14 @@ pub struct JournalConfig {
     /// unbatcher sends each result to its client. Empty: the leader sends
     /// each result to its client. An unbatcher keeps nothing on disk.
     pub unbatchers: Vec<Address>,
+    /// The address of each proxy leader (Compartmentalized Paxos §3.1), by
+    /// its [`ProxyId`](paros_consensus::membership::ProxyId), the index
+    /// here: the leader hands the Phase 2 of each slot to one of them
+    /// (`AcceptorConfig::proxy_of`), which sends the `Accept`s, folds the
+    /// `Accepted`s and tells every node the slot is chosen. Every
+    /// configuration of the journal names this many proxy leaders. Empty:
+    /// the leader runs Phase 2 itself. A proxy leader keeps nothing on disk.
+    pub proxy_leaders: Vec<Address>,
     /// The limits of the core. The tasks run the core under
     /// [`JournalConfig::core_limits`]: these, with a page byte budget of
     /// at most one write.
@@ -457,6 +486,7 @@ impl JournalConfig {
             controllers: BTreeMap::new(),
             batchers: Vec::new(),
             unbatchers: Vec::new(),
+            proxy_leaders: Vec::new(),
             limits: Limits::DEFAULT,
             tunables: Tunables::DEFAULT,
             writer_mode: WriterMode::Single,
@@ -487,14 +517,18 @@ impl JournalConfig {
 
     /// The limits that the core runs under: [`JournalConfig::limits`], with
     /// a page byte budget (`Limits::page_bytes`) of at most
-    /// [`Tunables::write_bytes`]. A promise page or a catch-up page then
-    /// carries at most one write's worth of bytes, whatever its count of
-    /// entries.
+    /// [`Tunables::write_bytes`], and a page of the client table
+    /// (`Limits::table_page`) of at most as many rows as one write holds
+    /// ([`TABLE_ROW_BYTES`]), one at least. A promise page, a catch-up page
+    /// or a trim point then carries at most one write's worth of bytes,
+    /// whatever its count of entries.
     #[must_use]
     pub fn core_limits(&self) -> Limits {
         let write_bytes = u64::try_from(self.tunables.write_bytes).unwrap_or(u64::MAX);
+        let rows = (self.tunables.write_bytes / TABLE_ROW_BYTES).max(1);
         Limits {
             page_bytes: self.limits.page_bytes.min(write_bytes),
+            table_page: self.limits.table_page.min(rows),
             ..self.limits
         }
     }
@@ -577,6 +611,30 @@ impl JournalConfig {
         self
     }
 
+    /// The same journal, with these proxy leaders (Compartmentalized Paxos
+    /// §3.1), each by its index. Every configuration of the journal names
+    /// as many: the first one, and each one that a move or the controller
+    /// makes from it. A journal runs no proxy leader alone: zero, or two
+    /// or more (a configuration deploys no role alone). The list is fixed
+    /// for the life of the journal: each configuration in force carries
+    /// its count, and the controller orders a move with the count of the
+    /// configuration in force, so a restart with another list is refused
+    /// by the controller's check on each order.
+    ///
+    /// # Panics
+    ///
+    /// If it names exactly one proxy leader: a programmer error.
+    #[must_use]
+    pub fn with_proxy_leaders(mut self, proxy_leaders: impl IntoIterator<Item = Address>) -> Self {
+        self.proxy_leaders = proxy_leaders.into_iter().collect();
+        assert_ne!(
+            self.proxy_leaders.len(),
+            1,
+            "a journal runs no proxy leader alone: zero, or two or more"
+        );
+        self
+    }
+
     /// The same journal, with the writer mode `mode`.
     #[must_use]
     pub fn with_writer_mode(mut self, mode: WriterMode) -> Self {
@@ -595,9 +653,8 @@ impl JournalConfig {
     }
 
     /// Every task of the journal, with its address: the nodes, the
-    /// matchmakers, the journal controllers, the batchers, then the
-    /// unbatchers. A program runs each of
-    /// them once.
+    /// matchmakers, the journal controllers, the batchers, the unbatchers,
+    /// then the proxy leaders. A program runs each of them once.
     #[must_use]
     pub fn tasks(&self) -> Vec<(Role, Address)> {
         let nodes = self
@@ -622,11 +679,17 @@ impl JournalConfig {
             .iter()
             .enumerate()
             .map(|(index, address)| (Role::Unbatcher(index), address.clone()));
+        let proxy_leaders = self
+            .proxy_leaders
+            .iter()
+            .enumerate()
+            .map(|(index, address)| (Role::ProxyLeader(index), address.clone()));
         nodes
             .chain(matchmakers)
             .chain(controllers)
             .chain(batchers)
             .chain(unbatchers)
+            .chain(proxy_leaders)
             .collect()
     }
 
@@ -639,7 +702,22 @@ impl JournalConfig {
             Role::Controller(id) => self.controllers.get(&id),
             Role::Batcher(index) => self.batchers.get(index),
             Role::Unbatcher(index) => self.unbatchers.get(index),
+            Role::ProxyLeader(index) => self.proxy_leaders.get(index),
         }
+    }
+
+    /// The configuration that a proxy leader is built from
+    /// (`ProxyLeader::new`): the first configuration of the journal, with
+    /// no proxy count (a proxy runs no proxy). A proxy leader is no node;
+    /// the id is the first member's, and a proxy leader reads only the
+    /// bootstrap configuration and whether the journal has matchmakers. On
+    /// a journal with matchmakers each delegation carries the configuration
+    /// of its round, so the bootstrap is never the configuration of one.
+    #[must_use]
+    pub fn proxy_config(&self) -> Config {
+        let mut config = self.node_config(self.members[0]);
+        config.proxy_count = 0;
+        config
     }
 
     /// The configuration of the core for node `id`: the members of the
@@ -655,6 +733,7 @@ impl JournalConfig {
         config.matchmakers.clone_from(&self.matchmaker_members);
         config.matchmaker_pool = self.matchmakers.keys().copied().collect();
         config.unbatcher_count = self.unbatchers.len();
+        config.proxy_count = self.proxy_leaders.len();
         config.writer_mode = self.writer_mode;
         config.endpoints = self
             .members
@@ -686,6 +765,40 @@ mod tests {
         let nodes = [1, 2, 3, 4].map(|n| (NodeId(n), Address(format!("node-{n}"))));
         let matchmakers = [0, 1, 2, 3].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
         JournalConfig::new(JournalId(1), nodes, matchmakers)
+    }
+
+    #[test]
+    #[should_panic(expected = "a journal runs no proxy leader alone")]
+    fn a_journal_runs_no_proxy_leader_alone() {
+        let _ = journal().with_proxy_leaders([Address::from("proxy-0")]);
+    }
+
+    #[test]
+    fn each_proxy_leader_is_a_task_at_its_address() {
+        let config =
+            journal().with_proxy_leaders([Address::from("proxy-0"), Address::from("proxy-1")]);
+        let proxies: Vec<_> = config
+            .tasks()
+            .into_iter()
+            .filter(|(role, _)| matches!(role, Role::ProxyLeader(_)))
+            .collect();
+        assert_eq!(
+            proxies,
+            [
+                (Role::ProxyLeader(0), Address::from("proxy-0")),
+                (Role::ProxyLeader(1), Address::from("proxy-1")),
+            ]
+        );
+        assert_eq!(
+            config.address(Role::ProxyLeader(1)),
+            Some(&Address::from("proxy-1"))
+        );
+        assert_eq!(config.address(Role::ProxyLeader(2)), None);
+        assert_eq!(
+            config.node_config(NodeId(1)).proxy_count,
+            2,
+            "a node delegates Phase 2 to the proxy leaders"
+        );
     }
 
     #[test]
@@ -753,6 +866,23 @@ mod tests {
             config.core_limits().promise_page,
             config.limits.promise_page
         );
+    }
+
+    #[test]
+    fn a_page_of_the_client_table_holds_at_most_one_write() {
+        let mut config = journal();
+        assert_eq!(
+            config.core_limits().table_page,
+            config.limits.table_page,
+            "a 10 MB write holds a default page"
+        );
+        config.tunables.write_bytes = 10 * TABLE_ROW_BYTES;
+        assert_eq!(config.core_limits().table_page, 10);
+        config.tunables.write_bytes = 1;
+        assert_eq!(config.core_limits().table_page, 1, "a page holds a row");
+        config.tunables.write_bytes = 10 * TABLE_ROW_BYTES;
+        config.limits.table_page = 3;
+        assert_eq!(config.core_limits().table_page, 3, "a smaller page stays");
     }
 
     #[test]

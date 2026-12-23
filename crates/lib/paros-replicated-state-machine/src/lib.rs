@@ -11,8 +11,8 @@
 //! - writes a checkpoint run of the state ([`Member::checkpoint`]), and
 //!   truncates the journal only below a run that its fold took
 //!   ([`Member::truncate`]);
-//! - starts, when it is new, from the first record above the floor, which
-//!   begins a checkpoint run.
+//! - starts, when it is new, from the floor of the journal: it restores the
+//!   checkpoint run for the floor, and applies every command above the floor.
 //!
 //! The library reaches the journal only through the trait
 //! [`paros_journal_port::Journal`] (re-exported as [`journal`]): the handle

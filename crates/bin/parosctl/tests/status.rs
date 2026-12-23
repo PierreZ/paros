@@ -11,7 +11,7 @@ use paros_client::{JournalName, MachineId, TenantId, TenantName, WriteLimits};
 use paros_consensus::journal::{JournalId, WriterMode};
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_consensus::{Ballot, NodeId};
-use paros_control::cell::{Booking, Cell, CellIds, Plan, Seats};
+use paros_control::cell::{Booking, Cell, CellIds, Plan, Seats, Shape};
 use paros_journal::wire::Members;
 use paros_protocol::Health;
 use parosctl::status::{
@@ -36,6 +36,7 @@ fn journal(members: [u8; 3], spares: [u8; 2]) -> JournalFact {
         tenant: TenantId(1),
         journal: JournalId(9),
         writers: WriterMode::Single,
+        shape: Shape::CELL,
         nodes: Seats {
             members: members.map(node).into(),
             spares: spares.map(node).into(),
@@ -45,6 +46,7 @@ fn journal(members: [u8; 3], spares: [u8; 2]) -> JournalFact {
             spares: spares.map(matchmaker).into(),
         },
         controllers: members.map(|n| (NodeId(20 + u64::from(n)), id(n))).into(),
+        places: BTreeMap::new(),
     };
     let ids = CellIds {
         tenant: TenantId(1),

@@ -177,6 +177,22 @@ pub struct Committed {
 /// programmer error.
 #[must_use]
 pub fn replies_of(committed: &Committed) -> Vec<Reply> {
+    replies(committed, Answers::Every)
+}
+
+/// The requests of an applied slot that one replica answers (frankenpaxos
+/// `Replica.executeCommand`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Answers {
+    /// Every request that did not come stale: the slot's replier.
+    Every,
+    /// Only the copies of a request that ran before ([`Outcome::Repeat`]):
+    /// each other replica of the tier.
+    Copies,
+}
+
+/// The replies to the requests of `committed` that `answers` names.
+fn replies(committed: &Committed, answers: Answers) -> Vec<Reply> {
     let requests = committed.command.requests();
     assert!(
         requests.len() == committed.outcomes.len(),
@@ -190,6 +206,7 @@ pub fn replies_of(committed: &Committed) -> Vec<Reply> {
             let outcome = match outcome {
                 Outcome::Stale => return None,
                 Outcome::Repeat(first) => (**first).clone(),
+                _ if answers == Answers::Copies => return None,
                 outcome => outcome.clone(),
             };
             Some(Reply {
@@ -217,15 +234,16 @@ pub(crate) struct UnbatcherTurn {
 }
 
 impl UnbatcherTurn {
-    /// The result batch of `committed`, routed to the next of
-    /// `unbatcher_count` unbatchers (none when the count is zero), or
-    /// `None` when the slot answers nobody.
+    /// The result batch of `committed` for the requests that `answers`
+    /// names, routed to the next of `unbatcher_count` unbatchers (none when
+    /// the count is zero), or `None` when it answers nobody.
     pub(crate) fn batch(
         &mut self,
         committed: &Committed,
+        answers: Answers,
         unbatcher_count: usize,
     ) -> Option<ResultBatch> {
-        let replies = replies_of(committed);
+        let replies = replies(committed, answers);
         if replies.is_empty() {
             return None;
         }

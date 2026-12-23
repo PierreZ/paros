@@ -51,7 +51,9 @@ buckets in a fixed order (the `Ready` doc, `paros-consensus/src/node/ready.rs`):
 
 1. **Persist** `Ready::writes`, in order. Fsync the batch when `MustSync::for_batch` says
    `Sync`.
-2. **Send** `Ready::messages`, only after step 1 is durable.
+2. **Send** `Ready::messages`, only after step 1 is durable. Until the flush ends, the driver gives
+   the node no other input: a second copy of a `Prepare` would get a `Promise` that needs no write
+   of its own, and that answer would leave before the promise is durable.
 3. **Learn** `Ready::committed`: ack the clients waiting on those slots.
 4. **Answer** `Ready::read_states`, after step 3.
 5. Call `Ready::advance`.

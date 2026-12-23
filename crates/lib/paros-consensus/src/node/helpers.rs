@@ -459,7 +459,8 @@ impl ColocatedNode {
 
     /// A `CatchUpRequest` from this node for the decided range from
     /// `from_slot`. It records the lowest open slot asked ([`CatchUp`]): a
-    /// `TrimmedTo` is taken only as an answer to an open request.
+    /// `TrimmedTo` is taken only as an answer to an open request. While the
+    /// node gathers the pages of a trim point, it asks for the next one.
     ///
     /// [`CatchUp`]: crate::replica::catch_up::CatchUp
     pub(super) fn catch_up_request(&mut self, from_slot: Slot) -> Message {
@@ -468,6 +469,7 @@ impl ColocatedNode {
         Message::CatchUpRequest {
             from: self.config.id,
             from_slot,
+            table_from: self.catch_up.table_from(need),
         }
     }
 
@@ -582,5 +584,20 @@ impl ColocatedNode {
         self.proposer.recovery().is_none()
             && self.proposer.probe().is_none()
             && self.proposer.fence().is_none()
+    }
+
+    /// Whether this node leads from outside its configuration, the
+    /// leadership is settled and no move of it is open: only its open
+    /// rounds are left to decide. Its own reconfiguration removed it, or it
+    /// won an election with a configuration that does not name it (any node
+    /// of the pool may campaign): a member must lead in both cases. It admits no batch, so no new write holds
+    /// it (a read may still make it fill a slot), and it resigns on the tick
+    /// that finds no open round. A round that never decides ends the
+    /// leadership at the election timeout (`recover_by_new_round`).
+    pub(super) fn leaves_once_drained(&self) -> bool {
+        self.role == NodeRole::Leader
+            && !self.is_acceptor()
+            && self.leadership_settled()
+            && self.matchmaking.is_none()
     }
 }

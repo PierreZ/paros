@@ -3,14 +3,18 @@
 //! campaign must fail with that oracle's message.
 
 use consensus_sim::campaign::try_campaign;
-use consensus_sim::cluster::{Cluster, Flavor, Mutant, REPLIER, WRITER_ANSWERED};
+use consensus_sim::cluster::{
+    Cluster, Flavor, Mutant, PROXY_FORGETS, READ_ANSWERED, READ_PAST_REFUSAL, REMOVED_LEADER_ENDS,
+    REPLIER, WRITER_ANSWERED,
+};
 use consensus_sim::oracle::healed::{HEALED, NO_FALSE_SILENCE};
 use consensus_sim::oracle::journal::{JOURNAL_FOLD, ONCE_IN_JOURNAL};
 use consensus_sim::oracle::ledger::{
-    COMMIT_BACKED, FLOOR_HELD, LEARNED_CHOSEN, ONE_PROPOSAL, ONE_VALUE, PERSIST_BEFORE_SEND,
-    PREFIX_SHRINKS, REPLY_RAN,
+    COMMIT_BACKED, FLOOR_HELD, GC_HELD, LEARNED_CHOSEN, ONE_PROPOSAL, ONE_VALUE,
+    PERSIST_BEFORE_SEND, PREFIX_SHRINKS, REPLY_RAN,
 };
 use consensus_sim::oracle::reads::READ_SEES_WRITES;
+use consensus_sim::oracle::seats::FLOOR_SEATED;
 use moonpool_walk::Walk;
 
 /// The seeds that every control walks, from seed 1: one bound for all, so
@@ -28,6 +32,8 @@ fn caught(flavor: Flavor, mutant: Mutant, oracle: &str) {
     let walk = Walk::<Cluster>::new()
         .seeds(SEEDS)
         .env_prefix(None)
+        .chaos_steps(flavor.chaos_steps)
+        .deliveries_per_step(flavor.deliveries, 8)
         .model(move |cx| Cluster::build(flavor.clone(), cx));
     match try_campaign(&walk, &[]) {
         Ok(coverage) => panic!(
@@ -104,6 +110,11 @@ fn a_replier_that_answers_no_client_is_caught_by_the_replier_oracle() {
 }
 
 #[test]
+fn a_copy_that_only_its_replier_answers_is_caught_by_the_replier_oracle() {
+    caught(Flavor::many_writers(), Mutant::SilentCopies, REPLIER);
+}
+
+#[test]
 fn a_leader_that_answers_no_client_is_caught_by_the_replier_oracle() {
     caught(Flavor::multi_paxos(), Mutant::DropReplies, REPLIER);
 }
@@ -139,10 +150,49 @@ fn a_sequential_read_below_its_index_is_caught_by_the_read_oracle() {
 }
 
 #[test]
+fn a_network_that_loses_every_pre_read_ack_is_caught_by_the_read_judge() {
+    caught(
+        Flavor::compartments(),
+        Mutant::LosePreReadAcks,
+        READ_ANSWERED,
+    );
+}
+
+#[test]
+fn a_reader_that_one_refusal_stops_is_caught_by_the_judge_of_the_cut() {
+    for flavor in [Flavor::cut_off_reads(), Flavor::cut_off_grid_reads()] {
+        caught(flavor, Mutant::RefusalStopsReads, READ_PAST_REFUSAL);
+    }
+}
+
+#[test]
+fn a_removed_leader_that_never_drains_is_caught_by_the_judge_of_the_move() {
+    caught(
+        Flavor::removed_leader(),
+        Mutant::UndrainedLeader,
+        REMOVED_LEADER_ENDS,
+    );
+}
+
+#[test]
+fn a_proxy_that_keeps_a_chosen_round_is_caught_by_the_judge_of_the_proxies() {
+    caught(Flavor::proxies(), Mutant::ProxyKeepsRound, PROXY_FORGETS);
+}
+
+#[test]
 fn no_recover_is_caught_by_the_liveness_judge() {
     caught(
         Flavor::multi_paxos(),
         Mutant::NoRecover,
+        "the model did not converge",
+    );
+}
+
+#[test]
+fn a_leader_that_does_not_pull_is_caught_by_the_liveness_judge() {
+    caught(
+        Flavor::behind_replicas(),
+        Mutant::NoPull,
         "the model did not converge",
     );
 }
@@ -192,6 +242,57 @@ fn an_inflated_nack_floor_is_caught_by_the_floor_oracle() {
 }
 
 #[test]
+fn a_floor_taken_as_a_report_is_caught_by_the_gc_oracle() {
+    caught(Flavor::slow_learners(), Mutant::FloorAsReport, GC_HELD);
+}
+
+#[test]
+fn a_report_to_an_earlier_ballot_is_caught_by_the_seats_oracle() {
+    caught(
+        Flavor::seated_again(),
+        Mutant::EarlierReportCounts,
+        FLOOR_SEATED,
+    );
+}
+
+#[test]
+fn a_gc_that_waits_for_no_replica_is_caught_by_the_gc_oracle() {
+    caught(Flavor::seated_again_moved(), Mutant::EarlyGc, GC_HELD);
+}
+
+#[test]
+fn a_gc_that_counts_a_lost_store_is_caught_by_the_gc_oracle() {
+    caught(
+        Flavor::seated_again_moved(),
+        Mutant::LostStoreCollects,
+        GC_HELD,
+    );
+}
+
+#[test]
+fn a_lost_store_that_still_counts_is_caught_by_the_seats_oracle() {
+    caught(
+        Flavor::seated_again(),
+        Mutant::LostStoreCounts,
+        FLOOR_SEATED,
+    );
+}
+
+#[test]
+fn a_floor_past_the_prefix_of_an_old_leader_is_caught_by_the_floor_oracle() {
+    caught(
+        Flavor::old_leader(),
+        Mutant::FloorOfALaterBallot,
+        FLOOR_HELD,
+    );
+}
+
+#[test]
+fn a_floor_point_of_two_among_five_is_caught_by_the_floor_oracle() {
+    caught(Flavor::compaction(), Mutant::FloorOfTwo, FLOOR_HELD);
+}
+
+#[test]
 fn a_torn_fanout_is_caught_by_one_proposal_per_ballot() {
     caught(Flavor::multi_paxos(), Mutant::TornFanout, ONE_PROPOSAL);
 }
@@ -199,6 +300,16 @@ fn a_torn_fanout_is_caught_by_one_proposal_per_ballot() {
 #[test]
 fn dropped_controller_orders_are_caught_by_goal_2() {
     caught(Flavor::healing(), Mutant::DropOrders, HEALED);
+}
+
+#[test]
+fn dropped_controller_orders_of_a_grid_are_caught_by_goal_2() {
+    caught(Flavor::healing_grid(), Mutant::DropOrders, HEALED);
+}
+
+#[test]
+fn dropped_controller_orders_are_caught_while_the_matchmakers_move() {
+    caught(Flavor::healing_grid_handover(), Mutant::DropOrders, HEALED);
 }
 
 #[test]

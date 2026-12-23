@@ -1,0 +1,172 @@
+//! The shape of a journal: its quorum system, and how many tasks of each
+//! role it has.
+//!
+//! Every booking carries its own shape, so a cell can give another one to
+//! its next journals, and a journal that exists keeps the one of its birth.
+//!
+//! The tasks are of two kinds:
+//!
+//! - A node, a matchmaker and a controller has an **id** that is never used
+//!   again. The machine that replaces a lost one runs a new task with a new id.
+//! - A task of an [`IndexRole`] has an **index** for the life of the
+//!   journal ([`IndexSeat`]). The machine that replaces a lost one runs the
+//!   same task, at the same address.
+
+use paros_consensus::membership::QuorumSystem;
+use paros_journal::config::Role;
+
+/// A role whose tasks have an index in place of an id.
+///
+/// The order is the one of the tags in the bytes: 3 for a batcher and 4 for
+/// an unbatcher. The tags 1 (replica) and 2 (proxy leader) are kept for the two
+/// other roles of Compartmentalized Paxos.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum IndexRole {
+    /// A batcher (§4.1).
+    Batcher,
+    /// An unbatcher (§4.2).
+    Unbatcher,
+}
+
+impl IndexRole {
+    /// Every role with an index, in their order.
+    pub const ALL: [Self; 2] = [Self::Batcher, Self::Unbatcher];
+
+    pub(super) fn tag(self) -> u8 {
+        match self {
+            Self::Batcher => 3,
+            Self::Unbatcher => 4,
+        }
+    }
+
+    pub(super) fn from_tag(tag: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|role| role.tag() == tag)
+    }
+}
+
+/// One task of an [`IndexRole`] in its journal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct IndexSeat {
+    /// The role.
+    pub role: IndexRole,
+    /// The index, from zero.
+    pub index: u32,
+}
+
+impl IndexSeat {
+    /// The role as the journal names it.
+    ///
+    /// # Panics
+    ///
+    /// When a `u32` does not fit a `usize`: paros runs on no such machine.
+    #[must_use]
+    pub fn task(self) -> Role {
+        let index = usize::try_from(self.index).expect("a u32 fits a usize");
+        match self.role {
+            IndexRole::Batcher => Role::Batcher(index),
+            IndexRole::Unbatcher => Role::Unbatcher(index),
+        }
+    }
+}
+
+/// The quorum system of a journal and the count of each of its roles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shape {
+    /// The quorum system of the nodes. With a grid, member `i` of the
+    /// sorted members is at row `i / cols` and column `i % cols`.
+    pub quorum: QuorumSystem,
+    /// The tasks of each role of [`IndexRole::ALL`].
+    counts: [u32; IndexRole::ALL.len()],
+}
+
+impl Shape {
+    /// The shape of every new journal of a cell, the two of the cell itself
+    /// included.
+    pub const CELL: Self = Self::new(QuorumSystem::Majority);
+
+    /// The matchmakers that are members of the first set.
+    pub const MATCHMAKERS: usize = 3;
+
+    /// The most spares of a journal at its birth, for the nodes and for the
+    /// matchmakers.
+    pub const SPARES: usize = 2;
+
+    /// The controllers of a journal at its birth.
+    pub const CONTROLLERS: usize = 3;
+
+    /// The members of a journal on a majority.
+    const MAJORITY_MEMBERS: usize = 3;
+
+    /// A journal on `quorum`, with no task of an [`IndexRole`].
+    #[must_use]
+    pub const fn new(quorum: QuorumSystem) -> Self {
+        Self {
+            quorum,
+            counts: [0; IndexRole::ALL.len()],
+        }
+    }
+
+    /// The same shape, with `count` tasks of `role`.
+    #[must_use]
+    pub fn with(mut self, role: IndexRole, count: u32) -> Self {
+        for (one, known) in IndexRole::ALL.into_iter().zip(&mut self.counts) {
+            if one == role {
+                *known = count;
+            }
+        }
+        self
+    }
+
+    /// The nodes that are members of the first configuration.
+    #[must_use]
+    pub fn members(&self) -> usize {
+        match self.quorum {
+            QuorumSystem::Majority => Self::MAJORITY_MEMBERS,
+            QuorumSystem::Grid { rows, cols } => rows.saturating_mul(cols),
+        }
+    }
+
+    /// The most machines that carry a journal of this shape at its birth.
+    #[must_use]
+    pub fn most_machines(&self) -> usize {
+        self.members().saturating_add(Self::SPARES)
+    }
+
+    /// How many machines the journal can lose at the same time, whichever
+    /// they are, and still work. A machine has one task of each role at most, so
+    /// it is the smallest number over the roles.
+    #[must_use]
+    pub fn tolerates(&self) -> usize {
+        let nodes = self.quorum.tolerated_failures(self.members());
+        let matchmakers = QuorumSystem::Majority.tolerated_failures(Self::MATCHMAKERS);
+        let one_is_enough = self.counts().map(|(_, count)| count - 1).min();
+        let one_is_enough = one_is_enough.map_or(usize::MAX, |least| {
+            usize::try_from(least).unwrap_or(usize::MAX)
+        });
+        nodes.min(matchmakers).min(one_is_enough)
+    }
+
+    /// Each role with an index that the journal has, with its count.
+    pub fn counts(&self) -> impl Iterator<Item = (IndexRole, u32)> + '_ {
+        let counts = IndexRole::ALL.into_iter().zip(self.counts);
+        counts.filter(|(_, count)| *count > 0)
+    }
+
+    /// Every task with an index, in order.
+    pub fn index_seats(&self) -> impl Iterator<Item = IndexSeat> + '_ {
+        self.counts()
+            .flat_map(|(role, count)| (0..count).map(move |index| IndexSeat { role, index }))
+    }
+
+    /// Whether a journal can have this shape: it survives one lost machine,
+    /// and no role with an index has more tasks than the journal has members, so
+    /// each task of it finds its own machine.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        self.members() >= Self::MATCHMAKERS
+            && self.tolerates() > 0
+            && self
+                .counts()
+                .all(|(_, count)| usize::try_from(count).is_ok_and(|count| count <= self.members()))
+    }
+}

@@ -24,6 +24,7 @@ use journal_sim::level::Level;
 use journal_sim::system::System as _;
 use journal_sim::under_test::ParosJournal;
 use journal_sim::under_test::journals::ParosJournals;
+use journal_sim::under_test::lossy::Loss;
 use journal_sim::under_test::planted::Break;
 use journal_sim::under_test::writers::WriterBreak;
 use journal_sim::workload::JournalWorkload;
@@ -390,6 +391,121 @@ fn a_stale_accept_turns_red() {
     );
 }
 
+/// The seeds of each planted break of the stores: a seed is red when a node
+/// or a matchmaker that wrote such a record boots again. Between 20 and 37
+/// seeds of 100 were red when measured, so all of these are green in about
+/// one run in a million. They run in batches ([`BATCH`]).
+const LOSS_SEEDS: usize = 60;
+
+/// The seeds of one batch of a control that is red on a part of its seeds:
+/// it stops after the first batch with a red seed.
+const BATCH: usize = 12;
+
+/// Runs the journal whose stores lose the writes of kind `loss`, and checks
+/// that a seed turns red in the judge of the stores, and that no seed turns
+/// red without it: the judge names the loss at the boot, before it does
+/// harm.
+fn a_loss_of_a_store_turns_red(loss: Loss, level: Level) {
+    let mut red = Vec::new();
+    for _ in 0..LOSS_SEEDS / BATCH {
+        red = Campaign::new(ParosJournal::losing(loss), level)
+            .seeds(BATCH)
+            .run()
+            .red;
+        if !red.is_empty() {
+            break;
+        }
+    }
+    assert!(
+        !red.is_empty(),
+        "no seed turned red on a store that loses {loss:?}"
+    );
+    for red in &red {
+        assert!(
+            red.cause.contains("judge stores:") && red.cause.contains("took back"),
+            "red without the judge of the stores, seed {}: {}",
+            red.seed,
+            red.cause
+        );
+    }
+}
+
+/// The planted break of a node store that loses the promise.
+#[test]
+fn a_node_that_loses_its_promise_turns_red() {
+    a_loss_of_a_store_turns_red(Loss::Promise, Level::Reboot);
+}
+
+/// The planted break of a node store that loses the floor of the acceptor.
+#[test]
+fn a_node_that_loses_its_acceptor_floor_turns_red() {
+    a_loss_of_a_store_turns_red(Loss::AcceptorFloor, Level::Reboot);
+}
+
+/// The planted break of a node store that loses the trimmed state. The rot
+/// level boots a node after a trim more often than the reboot level.
+#[test]
+fn a_node_that_loses_its_trimmed_state_turns_red() {
+    a_loss_of_a_store_turns_red(Loss::Trimmed, Level::Rot);
+}
+
+/// The planted break of a matchmaker store that loses the GC watermark.
+#[test]
+fn a_matchmaker_that_loses_its_watermark_turns_red() {
+    a_loss_of_a_store_turns_red(Loss::Watermark, Level::Reboot);
+}
+
+/// The planted break of a node store that loses each vote.
+#[test]
+fn a_node_that_loses_its_votes_turns_red() {
+    a_loss_of_a_store_turns_red(Loss::Votes, Level::Reboot);
+}
+
+/// The planted break of a node store that loses the registration fence: no
+/// client sees it.
+#[test]
+fn a_node_that_loses_its_fence_turns_red() {
+    a_loss_of_a_store_turns_red(Loss::Fence, Level::Reboot);
+}
+
+/// The planted break of a node store that loses the stored configuration:
+/// no client sees it.
+#[test]
+fn a_node_that_loses_its_configuration_turns_red() {
+    a_loss_of_a_store_turns_red(Loss::Config, Level::Reboot);
+}
+
+/// The planted break of a node store that loses each learned record.
+#[test]
+fn a_node_that_loses_its_learned_records_turns_red() {
+    a_loss_of_a_store_turns_red(Loss::Learned, Level::Reboot);
+}
+
+/// The planted break of a node store that loses the chosen index.
+#[test]
+fn a_node_that_loses_its_chosen_index_turns_red() {
+    a_loss_of_a_store_turns_red(Loss::ChosenIndex, Level::Reboot);
+}
+
+/// The planted break of a node store that loses the highest ballot that the
+/// node won: no client sees it.
+#[test]
+fn a_node_that_loses_its_won_ballot_turns_red() {
+    a_loss_of_a_store_turns_red(Loss::Won, Level::Reboot);
+}
+
+/// The planted break of a matchmaker store that loses its scalars.
+#[test]
+fn a_matchmaker_that_loses_its_scalars_turns_red() {
+    a_loss_of_a_store_turns_red(Loss::Scalars, Level::Reboot);
+}
+
+/// The planted break of a matchmaker store that loses each registration.
+#[test]
+fn a_matchmaker_that_loses_its_registrations_turns_red() {
+    a_loss_of_a_store_turns_red(Loss::Registrations, Level::Reboot);
+}
+
 /// The seeds of each planted break of a change: about one seed in three
 /// draws the change that a break keeps from ending (6 of 20 seeds for the
 /// handover when measured), so 40 seeds miss it about one run in a million.
@@ -535,6 +651,11 @@ const CERTAIN_SEEDS: usize = 4;
 /// run of 60,000.
 const STUCK_SEEDS: usize = 12;
 
+/// The seeds of the control of a lossy store in the second journal: about
+/// one seed in three is red, as with one journal ([`LOSS_SEEDS`]), so all of
+/// these are green in about one run in a million.
+const SECOND_LOSS_SEEDS: usize = 48;
+
 /// Two journals on the same machines, with every fault: one wipe, one crash
 /// or one failed disk hits both. Each one heals, and the judges of each one
 /// stay green.
@@ -549,26 +670,29 @@ fn two_journals_on_the_same_machines_are_green() {
 /// that a seed turns red for `rule` in the second journal, and that no line
 /// of a red seed names the first one.
 fn only_the_broken_journal_turns_red(broken: ParosJournal, level: Level, seeds: usize, rule: &str) {
-    let report = ParosJournals::new([ParosJournal::default(), broken])
-        .campaign(level)
-        .seeds(seeds)
-        .run();
-    assert!(
-        report
-            .red
-            .iter()
-            .any(|red| red.cause.contains("journal 2: judge ") && red.cause.contains(rule)),
-        "no seed turned red for {rule:?} in the second journal: {:?}",
-        report.red
-    );
-    for red in &report.red {
-        assert!(
-            red.cause.contains("journal 2: ") && !red.cause.contains("journal 1: "),
-            "red for the correct journal, seed {}: {}",
-            red.seed,
-            red.cause
-        );
+    let mut left = seeds;
+    while left > 0 {
+        let batch = left.min(BATCH);
+        left -= batch;
+        let red = ParosJournals::new([ParosJournal::default(), broken])
+            .campaign(level)
+            .seeds(batch)
+            .run()
+            .red;
+        for red in &red {
+            assert!(
+                red.cause.contains("journal 2: ") && !red.cause.contains("journal 1: "),
+                "red for the correct journal, seed {}: {}",
+                red.seed,
+                red.cause
+            );
+        }
+        let ruled = |cause: &str| cause.contains("journal 2: judge ") && cause.contains(rule);
+        if red.iter().any(|red| ruled(&red.cause)) {
+            return;
+        }
     }
+    panic!("no seed of {seeds} turned red for {rule:?} in the second journal");
 }
 
 /// The planted break of two requests in flight, in the second journal only:
@@ -593,6 +717,18 @@ fn a_stale_accept_in_the_second_journal_turns_it_red() {
         Level::Reboot,
         CERTAIN_SEEDS,
         "judge votes:",
+    );
+}
+
+/// The planted break of a store that loses the stored configuration, in the
+/// second journal only: the judge of the stores.
+#[test]
+fn a_loss_of_a_store_in_the_second_journal_turns_it_red() {
+    only_the_broken_journal_turns_red(
+        ParosJournal::losing(Loss::Config),
+        Level::Reboot,
+        SECOND_LOSS_SEEDS,
+        "judge stores:",
     );
 }
 

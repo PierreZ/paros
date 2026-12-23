@@ -443,6 +443,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
+name = "election-sim"
+version = "0.3.0"
+dependencies = [
+ "async-trait",
+ "journal-sim",
+ "moonpool-sim",
+ "paros-client",
+ "paros-consensus",
+ "paros-journal",
+ "paros-replicated-state-machine",
+]
+
+[[package]]
 name = "elliptic-curve"
 version = "0.14.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -752,17 +765,17 @@ dependencies = [
 [[package]]
 name = "moonpool-assertions"
 version = "0.9.0"
-source = "git+https://github.com/PierreZ/moonpool?rev=fb0988e4daa4cc609736aa77d6c5765e1ebecd2f#fb0988e4daa4cc609736aa77d6c5765e1ebecd2f"
+source = "git+https://github.com/PierreZ/moonpool?rev=a0e2182edf661f4d09adb05f6f8e620d2266b9fd#a0e2182edf661f4d09adb05f6f8e620d2266b9fd"
 
 [[package]]
 name = "moonpool-buggify"
 version = "0.9.0"
-source = "git+https://github.com/PierreZ/moonpool?rev=fb0988e4daa4cc609736aa77d6c5765e1ebecd2f#fb0988e4daa4cc609736aa77d6c5765e1ebecd2f"
+source = "git+https://github.com/PierreZ/moonpool?rev=a0e2182edf661f4d09adb05f6f8e620d2266b9fd#a0e2182edf661f4d09adb05f6f8e620d2266b9fd"
 
 [[package]]
 name = "moonpool-core"
 version = "0.9.0"
-source = "git+https://github.com/PierreZ/moonpool?rev=fb0988e4daa4cc609736aa77d6c5765e1ebecd2f#fb0988e4daa4cc609736aa77d6c5765e1ebecd2f"
+source = "git+https://github.com/PierreZ/moonpool?rev=a0e2182edf661f4d09adb05f6f8e620d2266b9fd#a0e2182edf661f4d09adb05f6f8e620d2266b9fd"
 dependencies = [
  "futures",
  "libc",
@@ -776,7 +789,7 @@ dependencies = [
 [[package]]
 name = "moonpool-explorer"
 version = "0.9.0"
-source = "git+https://github.com/PierreZ/moonpool?rev=fb0988e4daa4cc609736aa77d6c5765e1ebecd2f#fb0988e4daa4cc609736aa77d6c5765e1ebecd2f"
+source = "git+https://github.com/PierreZ/moonpool?rev=a0e2182edf661f4d09adb05f6f8e620d2266b9fd#a0e2182edf661f4d09adb05f6f8e620d2266b9fd"
 dependencies = [
  "libc",
  "moonpool-assertions",
@@ -785,7 +798,7 @@ dependencies = [
 [[package]]
 name = "moonpool-journal"
 version = "0.9.0"
-source = "git+https://github.com/PierreZ/moonpool?rev=fb0988e4daa4cc609736aa77d6c5765e1ebecd2f#fb0988e4daa4cc609736aa77d6c5765e1ebecd2f"
+source = "git+https://github.com/PierreZ/moonpool?rev=a0e2182edf661f4d09adb05f6f8e620d2266b9fd#a0e2182edf661f4d09adb05f6f8e620d2266b9fd"
 dependencies = [
  "crc32c",
  "moonpool-buggify",
@@ -796,7 +809,7 @@ dependencies = [
 [[package]]
 name = "moonpool-rpc"
 version = "0.9.0"
-source = "git+https://github.com/PierreZ/moonpool?rev=fb0988e4daa4cc609736aa77d6c5765e1ebecd2f#fb0988e4daa4cc609736aa77d6c5765e1ebecd2f"
+source = "git+https://github.com/PierreZ/moonpool?rev=a0e2182edf661f4d09adb05f6f8e620d2266b9fd#a0e2182edf661f4d09adb05f6f8e620d2266b9fd"
 dependencies = [
  "futures",
  "moonpool-buggify",
@@ -811,7 +824,7 @@ dependencies = [
 [[package]]
 name = "moonpool-rpc-derive"
 version = "0.9.0"
-source = "git+https://github.com/PierreZ/moonpool?rev=fb0988e4daa4cc609736aa77d6c5765e1ebecd2f#fb0988e4daa4cc609736aa77d6c5765e1ebecd2f"
+source = "git+https://github.com/PierreZ/moonpool?rev=a0e2182edf661f4d09adb05f6f8e620d2266b9fd#a0e2182edf661f4d09adb05f6f8e620d2266b9fd"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -821,7 +834,7 @@ dependencies = [
 [[package]]
 name = "moonpool-sim"
 version = "0.9.0"
-source = "git+https://github.com/PierreZ/moonpool?rev=fb0988e4daa4cc609736aa77d6c5765e1ebecd2f#fb0988e4daa4cc609736aa77d6c5765e1ebecd2f"
+source = "git+https://github.com/PierreZ/moonpool?rev=a0e2182edf661f4d09adb05f6f8e620d2266b9fd#a0e2182edf661f4d09adb05f6f8e620d2266b9fd"
 dependencies = [
  "async-task",
  "async-trait",
@@ -848,12 +861,12 @@ dependencies = [
 [[package]]
 name = "moonpool-tla"
 version = "0.9.0"
-source = "git+https://github.com/PierreZ/moonpool?rev=fb0988e4daa4cc609736aa77d6c5765e1ebecd2f#fb0988e4daa4cc609736aa77d6c5765e1ebecd2f"
+source = "git+https://github.com/PierreZ/moonpool?rev=a0e2182edf661f4d09adb05f6f8e620d2266b9fd#a0e2182edf661f4d09adb05f6f8e620d2266b9fd"
 
 [[package]]
 name = "moonpool-walk"
 version = "0.9.0"
-source = "git+https://github.com/PierreZ/moonpool?rev=fb0988e4daa4cc609736aa77d6c5765e1ebecd2f#fb0988e4daa4cc609736aa77d6c5765e1ebecd2f"
+source = "git+https://github.com/PierreZ/moonpool?rev=a0e2182edf661f4d09adb05f6f8e620d2266b9fd#a0e2182edf661f4d09adb05f6f8e620d2266b9fd"
 dependencies = [
  "moonpool-assertions",
  "moonpool-buggify",
@@ -987,6 +1000,7 @@ dependencies = [
  "paros-control",
  "paros-journal",
  "paros-journal-moonpool",
+ "paros-journal-port",
  "paros-protocol",
  "paros-replicated-state-machine",
 ]

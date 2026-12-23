@@ -8,7 +8,7 @@ const ORACLES = oracles();
 const SIM = `${REPO}/tree/main/crates/sim/consensus-sim`;
 ---
 <Doc title="Simulation" kicker="Engineering" section="engineering/"
-  description="Seeded random walks run the real state machines with faults on. Oracles that share no code with the core judge the run, and TLC checks each walk against its model.">
+  description="Seeded random walks run the real state machines with faults on. Oracles that share no code with the core judge the run, and some walks are kept as traces for Specular.">
 
   <h2 id="problem">The problem</h2>
   <p>A model checks the model, not the code. A unit test checks the case that its author thought
@@ -27,11 +27,10 @@ const SIM = `${REPO}/tree/main/crates/sim/consensus-sim`;
     <tbody>{ORACLES.map((o) => <tr><td><a href={`${REPO}/blob/main/${o.file}`}><code>{o.name}</code></a></td><td>{o.says}</td></tr>)}</tbody>
   </table>
 
-  <h2 id="each-walk-is-a-trace">Each walk is a trace for Specular</h2>
-  <p>Each walk writes its steps in the trace format of
-  <a href={url("engineering/specular/")}>Specular</a>, which checks its TLA+ model against them. Each
-  view must meet its rules, or the test fails, and the planted bugs that the oracles miss give
-  the traces that a model must refuse.</p>
+  <h2 id="traces">Some walks are traces for Specular</h2>
+  <p>The flavors with a trace view write some of their walks in the trace format of
+  <a href={url("engineering/specular/")}>Specular</a>, which checks its TLA+ model against them on
+  demand. The planted bugs that the oracles miss give the traces that a model must refuse.</p>
 
   <h2 id="probes">Every probe reached</h2>
   <p>A rare branch of the core is a <code>probe!</code> at its line. The walks branch from the runs
@@ -40,7 +39,7 @@ const SIM = `${REPO}/tree/main/crates/sim/consensus-sim`;
 
   <aside class="callout" data-tag="What it does not do">
     <ul>
-      <li>These walks run the core only. A journal runs in <code>journal-sim</code>, with members in <code>replicated-state-machine-sim</code>, and a cell in <code>parosd-sim</code>.</li>
+      <li>These walks run the core only. The layers above run in <code>journal-sim</code>, <code>replicated-state-machine-sim</code>, <code>election-sim</code> and <code>parosd-sim</code>.</li>
       <li>It measures the branches of the code, not the states of the model.</li>
       <li>The core is never buggified. A rare path is reached only through what a driver may do.</li>
     </ul>

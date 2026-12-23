@@ -12,6 +12,7 @@ use paros_consensus::{Ballot, NodeId};
 use paros_journal::ports::Storage;
 
 use super::MatchmakerStore;
+use crate::storage::{is_damage, is_gone, refuses};
 
 struct Dir(PathBuf);
 
@@ -95,7 +96,42 @@ fn a_store_never_formatted_does_not_load() {
     run(async {
         let provider = TokioStorageProvider::new();
         let mut store = MatchmakerStore::new(provider, dir.path(), ID, JournalConfig::small());
-        assert!(store.load().await.is_err());
+        assert!(is_gone(&store.load().await.expect_err("no store")));
+    });
+}
+
+/// A stop can cut a [`clear`] after each file. What is left says that the
+/// store is lost, so the next start clears the rest.
+#[test]
+fn a_store_that_is_deleted_in_part_is_lost() {
+    let dir = Dir::new("mm-cut");
+    run(async {
+        let mut store = formatted(&dir).await;
+        store.load().await.expect("load");
+        let files = || {
+            let files = std::fs::read_dir(dir.path()).expect("the directory of the store");
+            files.map(|file| file.expect("a file").path())
+        };
+        // `clear` deletes the metainfo first, then the rest in any order.
+        std::fs::remove_file(dir.0.join("meta")).expect("the metainfo");
+        let mut cuts = 0;
+        loop {
+            let error = store.load().await.expect_err("a lost store");
+            assert!(refuses(&error));
+            // A file pair with no metainfo is damage. Without a pair there is
+            // no journal, also while its reserve is left.
+            let pairs = files().filter(|file| file.extension().is_some()).count();
+            assert_eq!(
+                (is_damage(&error), is_gone(&error)),
+                (pairs > 0, pairs == 0)
+            );
+            let Some(next) = files().min() else {
+                break;
+            };
+            std::fs::remove_file(next).expect("delete");
+            cuts += 1;
+        }
+        assert!(cuts > 2, "the store has a file pair and a reserve");
     });
 }
 

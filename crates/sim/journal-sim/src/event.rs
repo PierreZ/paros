@@ -14,7 +14,8 @@
 //!   ([`crate::runner::Recorder`]): what each acceptor promises and votes
 //!   once it is durable ([`Event::Boot`], [`Event::Promise`],
 //!   [`Event::Vote`]), each promise and vote that it sends
-//!   ([`Event::PromiseSent`], [`Event::VoteSent`]), the loss of its
+//!   ([`Event::PromiseSent`], [`Event::VoteSent`]), each batch that a
+//!   store takes and what the store reads back at a boot ([`store`]), the loss of its
 //!   disk ([`Event::Wiped`]), its retirement ([`Event::Retired`]), and what
 //!   each node and each matchmaker reports about itself in its feedback
 //!   ([`Event::NodeReport`], [`Event::MatchmakerReport`]);
@@ -31,6 +32,8 @@
 //! before. A judge reads the registry directly, with no message on the
 //! simulated network.
 
+pub mod store;
+
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -38,6 +41,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use moonpool_sim::StateHandle;
 
 use crate::operation::{Answer, Change, ChangeAnswer, Digest, Operation};
+use store::{MatchmakerImage, MatchmakerWrite, NodeImage, NodeWrite};
 
 /// Which journal of the run: the number of its id. A run with one journal
 /// runs [`JournalRef::default`].
@@ -201,6 +205,51 @@ pub enum Event {
         n: u64,
         /// `H` after this block.
         h: Digest,
+    },
+    /// A node hands a batch of writes to its store, before the store writes
+    /// it. The batch is durable at the next [`Event::Persisted`] of the
+    /// node. A crash or a failed disk before it leaves the batch in doubt.
+    Persists {
+        /// The acceptor of the node.
+        acceptor: AcceptorId,
+        /// The writes, in order.
+        writes: Vec<NodeWrite>,
+    },
+    /// The store of a node made its last batch durable
+    /// ([`Event::Persists`]).
+    Persisted {
+        /// The acceptor of the node.
+        acceptor: AcceptorId,
+    },
+    /// A node booted and read its store back, recorded before its
+    /// [`Event::Boot`].
+    StoreRead {
+        /// The acceptor of the node.
+        acceptor: AcceptorId,
+        /// What it read.
+        image: Box<NodeImage>,
+    },
+    /// A matchmaker hands a batch of writes to its store, as
+    /// [`Event::Persists`] does for a node.
+    MatchmakerPersists {
+        /// The matchmaker.
+        matchmaker: MatchmakerRef,
+        /// The writes, in order.
+        writes: Vec<MatchmakerWrite>,
+    },
+    /// The store of a matchmaker made its last batch durable.
+    MatchmakerPersisted {
+        /// The matchmaker.
+        matchmaker: MatchmakerRef,
+    },
+    /// A matchmaker booted and read its store back.
+    MatchmakerStoreRead {
+        /// The matchmaker.
+        matchmaker: MatchmakerRef,
+        /// What it read.
+        image: Box<MatchmakerImage>,
+        /// The scalars are the ones that the format of a store writes.
+        formatted: bool,
     },
     /// An acceptor booted with this promise, these votes and these damaged
     /// records read from its disk.
@@ -381,7 +430,8 @@ pub enum Event {
     /// learns that from the `Members` answers.
     FirstMembers(Vec<crate::topology::TaskId>),
     /// The tasks of the write path, as the topology of the seed draws
-    /// them: the batchers and the unbatchers. The workload records it
+    /// them: the batchers, the unbatchers and the proxy leaders. The
+    /// workload records it
     /// once, before its first call. A stream without it has no such task.
     WritePath(Vec<crate::topology::TaskId>),
     /// A task of the write path started to run.
@@ -459,6 +509,12 @@ impl Event {
     #[must_use]
     pub fn system_kind(&self) -> Option<&'static str> {
         match self {
+            Event::Persists { .. } => Some("store batch"),
+            Event::Persisted { .. } => Some("store batch durable"),
+            Event::StoreRead { .. } => Some("store read"),
+            Event::MatchmakerPersists { .. } => Some("matchmaker store batch"),
+            Event::MatchmakerPersisted { .. } => Some("matchmaker store batch durable"),
+            Event::MatchmakerStoreRead { .. } => Some("matchmaker store read"),
             Event::Boot { .. } => Some("boot"),
             Event::Promise { .. } => Some("promise"),
             Event::Vote { .. } => Some("vote"),

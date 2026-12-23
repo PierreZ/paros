@@ -105,6 +105,9 @@ impl MembersWorkload {
                     let _ = ctx.time().sleep(POLL).await;
                 }
             }
+            while registry.phase().joining != 0 {
+                let _ = ctx.time().sleep(POLL).await;
+            }
             settle(
                 ctx,
                 &below,
@@ -138,16 +141,16 @@ impl MembersWorkload {
             config,
             driver,
         } = self.journal.open(ctx, call_timeout(ctx)).await?;
-        let journal = Planted::new(
-            Line::new(handle, count, self.writers, ctx),
-            self.planted,
-            count,
-            ctx,
-        );
         let limits = Limits {
             records: config.tunables.write_records,
             bytes: config.tunables.write_bytes,
         };
+        let journal = Planted::new(
+            Line::new(handle, count, limits, ctx),
+            self.planted,
+            count,
+            ctx,
+        );
         let mut program = Program::new(ctx, &journal, limits, self.writers, self.planted, count);
         let reads = async {
             while !program.sync().await {
@@ -284,10 +287,11 @@ impl Workload for MembersWorkload {
             "member restarted",
             boots.saturating_sub(count + ends) as u64,
         );
-        // The promises, the votes and the client table of the journal
-        // below: a break there explains a red judge above it.
+        // The promises, the votes, the stores and the client table of the
+        // journal below: a break there explains a red judge above it.
         let journal: Vec<Box<dyn judge::Judge>> = vec![
             Box::new(judge::votes::Votes::default()),
+            Box::new(judge::stores::Stores::default()),
             Box::new(judge::once::Once::default()),
         ];
         let mut red = judges::reds(&events);

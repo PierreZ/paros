@@ -296,12 +296,13 @@ impl Collector {
         );
     }
 
-    /// Whether the prefix up to the fence is covered (MMP §3.5 scenario 3):
-    /// a Phase-2 quorum of `config` reports an acceptor floor above the
-    /// fence. Below an acceptor floor every slot is chosen and `f + 1`
-    /// learners hold it (the floor point, `node/watermark.rs`), and the
-    /// acceptor refuses a `Prepare` there, so every future Phase-1 quorum
+    /// Whether `config` is informed of the prefix up to the fence (MMP §3.5
+    /// scenario 3): a Phase-2 quorum of `config` reports an acceptor floor
+    /// above the fence. Below an acceptor floor every slot is chosen, and
+    /// the acceptor refuses a `Prepare` there, so every future Phase-1 quorum
     /// of `config` meets a member that sends the candidate to the learners.
+    /// It does not say that a learner of `config` holds the prefix: the
+    /// wiring asks that too (`node/gc.rs`).
     ///
     /// `own` is this node's own `(id, acceptor floor)` when it is a member
     /// of `config` — the local half of the tally, which arrives by no ack.

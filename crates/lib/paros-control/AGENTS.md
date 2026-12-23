@@ -15,6 +15,9 @@ paros-journal for `JournalConfig` and its types, never for a task.
   is never withdrawn. It grows, always at the addresses of its birth:
   `check_birth` has the counts of a new one, `check` the ones that hold for ever. The ids of the tasks come from one counter
   of the cell, the ones of the tenants and journals from the caller, at random.
+- `src/cell/shape.rs` → `Shape`, `IndexRole`, `IndexSeat`: the quorum system and the
+  count of each role. A new role with an index is a variant of `IndexRole` with
+  its tag, and the compiler shows the other places.
 - `src/cell/team.rs` → `TEAMS_PER_MACHINE` and the choice of the team of a new
   journal. A team is read back from the bookings by address, never stored.
 - `src/cell/machine.rs` → `Manifest`, `Task`, `Work`, `work`. `work` never
@@ -27,8 +30,10 @@ paros-journal for `JournalConfig` and its types, never for a task.
   builds a `JournalConfig`.
 - `src/cell/plan.rs` → `Plan`, `CellIds`, `WriteLimits`. The plan holds the
   bookings of the control journal and of the journal of the election. `src/cell/id.rs` → the names
-  and the ids. `src/cell/bytes.rs` → the bytes, version 0, by hand: a pure
+  and the ids. `src/cell/bytes.rs` → the bytes, version 1, by hand: a pure
   crate has no serde. A reader is total.
 - `examples/cell.rs` → the one example, run by the `checks` job.
+- `src/cell/tests.rs` → the rules of a journal of another shape than
+  `Shape::CELL`.
 - `tests/` → one test for each rule: `cell.rs`, `register.rs`, `health.rs`,
   `reign.rs`, `seats.rs`. Each fails when its rule is taken out.

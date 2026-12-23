@@ -477,7 +477,7 @@ impl<'a> World<'a> {
             for controller in self.controllers.values_mut() {
                 for feedback in &feedback {
                     let packet = Packet::Feedback {
-                        ask: 0,
+                        ask: controller.asked,
                         feedback: Feedback::Matchmaker(feedback.clone()),
                     };
                     done(controller.take(packet));
@@ -943,7 +943,7 @@ fn a_handover_of_a_superseded_set_is_answered_stale() {
     let controller = world.controllers.get_mut(&NodeId(101)).expect("it runs");
     for feedback in before {
         done(controller.take(Packet::Feedback {
-            ask: 0,
+            ask: controller.asked,
             feedback: Feedback::Matchmaker(feedback),
         }));
     }
@@ -998,7 +998,7 @@ fn a_handover_of_the_set_in_force_is_answered_once_it_proposes() {
     let controller = world.controllers.get_mut(&NodeId(101)).expect("it runs");
     for feedback in before {
         done(controller.take(Packet::Feedback {
-            ask: 0,
+            ask: controller.asked,
             feedback: Feedback::Matchmaker(feedback),
         }));
     }
@@ -1031,7 +1031,7 @@ fn a_stale_promise_with_a_vote_does_not_refuse_the_call() {
     let controller = world.controllers.get_mut(&NodeId(101)).expect("it runs");
     for feedback in before {
         done(controller.take(Packet::Feedback {
-            ask: 0,
+            ask: controller.asked,
             feedback: Feedback::Matchmaker(feedback),
         }));
     }
@@ -1108,7 +1108,7 @@ fn a_handover_whose_target_was_already_chosen_is_answered_stale() {
     let controller = world.controllers.get_mut(&NodeId(101)).expect("it runs");
     for feedback in before {
         done(controller.take(Packet::Feedback {
-            ask: 0,
+            ask: controller.asked,
             feedback: Feedback::Matchmaker(feedback),
         }));
     }
@@ -1136,7 +1136,7 @@ fn a_controller_with_an_old_view_never_replaces_the_shard_of_a_later_set() {
     let late = world.controllers.get_mut(&NodeId(101)).expect("it runs");
     for feedback in before {
         done(late.take(Packet::Feedback {
-            ask: 0,
+            ask: late.asked,
             feedback: Feedback::Matchmaker(feedback),
         }));
     }
@@ -1175,7 +1175,7 @@ fn a_booking_of_a_replaced_set_by_a_controller_that_went_down_ends() {
         for member in [0, 1] {
             let feedback = world.matchmakers[&MatchmakerId(member)].feedback();
             done(stale.take(Packet::Feedback {
-                ask: 0,
+                ask: stale.asked,
                 feedback: Feedback::Matchmaker(feedback),
             }));
         }
@@ -1212,7 +1212,7 @@ fn a_stale_booking_ends_once_its_old_members_serve_a_later_set() {
     for member in [0, 1] {
         let feedback = world.matchmakers[&MatchmakerId(member)].feedback();
         done(stale.take(Packet::Feedback {
-            ask: 0,
+            ask: stale.asked,
             feedback: Feedback::Matchmaker(feedback),
         }));
     }

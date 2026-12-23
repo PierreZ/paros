@@ -8,7 +8,7 @@
 //! group of processes of its own ([`Tasks::groups`]): the nodes and the
 //! matchmakers, which the fault engine of moonpool judges on what the
 //! journal declares; the controllers, which hold nothing and take any
-//! fault; and the batchers and the unbatchers, which hold nothing either. The runner places the tasks in the processes of their group and
+//! fault; and the batchers, the unbatchers and the proxy leaders, which hold nothing either. The runner places the tasks in the processes of their group and
 //! starts each one at each boot, with the recording wrappers
 //! around its storage and its network ([`recorded`]). The client of the
 //! workload is a `paros-journal` handle: the four calls, and the changes of
@@ -82,11 +82,13 @@ pub mod aimed_rot;
 pub mod disks;
 pub mod full_disk;
 pub mod journals;
+pub mod lossy;
 pub mod owners;
 pub mod planted;
 pub mod record_rot;
 pub mod recorded;
 pub mod stale;
+mod translate;
 pub mod writers;
 
 use std::collections::BTreeSet;
@@ -109,13 +111,13 @@ use moonpool_sim::{
 };
 use paros_consensus::contract::Limits;
 use paros_consensus::journal::{JournalId, LeaderUuid, Seq as CoreSeq, WriterMode};
-use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId};
+use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, QuorumSystem};
 use paros_consensus::{NodeId, Value};
 use paros_journal::config::{Address, JournalConfig};
 use paros_journal::handle::{CallError, Handle, Ticket};
 use paros_journal::task::{
     Policy, TaskError, run_batcher, run_controller, run_lost_node, run_matchmaker, run_node,
-    run_unbatcher,
+    run_proxy_leader, run_unbatcher,
 };
 use paros_journal::wire::{ChangeRefusal, ClientCall, Packet, RetireWait};
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, RpcNetwork, storage};
@@ -133,7 +135,8 @@ use crate::topology::{Group, MOST_JOURNALS, Shape, Task, TaskId, Topology};
 use crate::workload::{controller_restarts_on, moves_on, wipes_on};
 use crate::writes::WriteLimits;
 use agreement::Agreement;
-use disks::Disks;
+use disks::{Disks, MatchmakerDisk, NodeDisk};
+use lossy::{Loss, Lossy};
 use planted::{Break, Planted};
 use recorded::{Framed, Ordered, RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage};
 use stale::{SharedStorage, StaleAccepts};
@@ -165,6 +168,14 @@ const BATCHER: &str = "batcher";
 /// The role of an unbatcher task (§4.2).
 const UNBATCHER: &str = "unbatcher";
 
+/// The role of a proxy leader task (Compartmentalized Paxos §3.1).
+const PROXY_LEADER: &str = "proxy leader";
+
+/// The counts of proxy leaders that a seed draws from: a journal with none
+/// runs the Phase 2 of each slot on its leader, and a journal runs no
+/// proxy leader alone.
+const PROXY_LEADER_COUNTS: [usize; 3] = [0, 2, 3];
+
 /// The most batchers, and the most unbatchers, that a seed draws. A seed
 /// draws each count from zero: a journal with none sends the requests of
 /// its handle to the node it believes leads, and the replies from the
@@ -185,20 +196,22 @@ const PAGES: &str = "journal-sim core pages";
 
 /// The pages of the core of this seed, drawn on the first call: half of
 /// the seeds run the default pages (each at its ceiling), the others draw
-/// small pages of the recovery, the promises and the apply walk, one to
-/// eight entries, so that each walks its continuation: a recovery over many
-/// batches, a `Promise` over many pages, and an apply walk that yields.
+/// small pages of the recovery, the promises, the apply walk and the
+/// client table of a trim point, one to eight entries, so that each walks
+/// its continuation: a recovery over many batches, a `Promise` over many
+/// pages, an apply walk that yields, and a trim point over many pages.
 fn core_pages(ctx: &SimContext) -> Limits {
-    let (recovery_page, promise_page, apply_page) =
-        if let Some(pages) = ctx.state().get::<(usize, usize, usize)>(PAGES) {
+    let (recovery_page, promise_page, apply_page, table_page) =
+        if let Some(pages) = ctx.state().get::<(usize, usize, usize, usize)>(PAGES) {
             pages
         } else {
             let random = ctx.random();
             let pages = if random.random_bool(0.5) {
                 let d = Limits::DEFAULT;
-                (d.recovery_page, d.promise_page, d.apply_page)
+                (d.recovery_page, d.promise_page, d.apply_page, d.table_page)
             } else {
                 (
+                    random.random_range(1..9usize),
                     random.random_range(1..9usize),
                     random.random_range(1..9usize),
                     random.random_range(1..9usize),
@@ -211,6 +224,7 @@ fn core_pages(ctx: &SimContext) -> Limits {
         recovery_page,
         promise_page,
         apply_page,
+        table_page,
         ..Limits::DEFAULT
     }
 }
@@ -237,6 +251,27 @@ fn handover_stall(ctx: &SimContext, default: u64) -> u64 {
     };
     ctx.state().publish(STALL, stall);
     stall
+}
+
+/// The key of the call bound of a seed in its state.
+const HELD: &str = "journal-sim held calls";
+
+/// How many calls, reads and readers a node of this seed holds, drawn on
+/// the first call: half of the seeds keep the default, the others hold 8
+/// to 64, so that the clients and the operator meet the bound and get
+/// `Busy` answers.
+fn held_calls(ctx: &SimContext, default: usize) -> usize {
+    if let Some(held) = ctx.state().get::<usize>(HELD) {
+        return held;
+    }
+    let random = ctx.random();
+    let held = if random.random_bool(0.5) {
+        default
+    } else {
+        random.random_range(8..65usize)
+    };
+    ctx.state().publish(HELD, held);
+    held
 }
 
 /// The key of the batch delay of a seed in its state.
@@ -346,6 +381,8 @@ pub struct ParosJournal {
     past_the_edge: bool,
     /// The planted break of a change of members ([`planted`]), if any.
     planted: Option<Break>,
+    /// The planted break of the stores ([`lossy`]), if any.
+    loss: Option<Loss>,
     /// The planted break of a writer rule ([`writers`]), if any. Such a
     /// journal has many writers on every seed.
     writer_break: Option<WriterBreak>,
@@ -369,8 +406,8 @@ impl ParosJournal {
         JournalId(self.journal.0)
     }
 
-    /// Runs the stateless `task`: a journal controller, a batcher or an
-    /// unbatcher. None keeps anything: a crash of its process loses only
+    /// Runs the stateless `task`: a journal controller, a batcher, an
+    /// unbatcher or a proxy leader. None keeps anything: a crash of its process loses only
     /// what it holds, the handles send their requests again, and a
     /// controller learns the journal again from the feedback of its tasks.
     async fn stateless<N: paros_journal::ports::Network>(
@@ -401,6 +438,8 @@ impl ParosJournal {
         let network = RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {}));
         if task.role == BATCHER {
             run_batcher(config, index, network, clock).await
+        } else if task.role == PROXY_LEADER {
+            run_proxy_leader(config, index, network).await
         } else {
             run_unbatcher(config, index, network).await
         }
@@ -581,6 +620,17 @@ impl ParosJournal {
         })
     }
 
+    /// The journal with the planted break `loss` of the stores: a store
+    /// loses one kind of write in silence. The judge of the stores must turn
+    /// red on it.
+    #[must_use]
+    pub fn losing(loss: Loss) -> Self {
+        Self {
+            loss: Some(loss),
+            ..Self::default()
+        }
+    }
+
     /// The journal with the planted break of a stale accept: a node writes
     /// and answers an accept below its durable promise. The judge of votes
     /// must turn red on it.
@@ -679,31 +729,23 @@ impl Retired {
 
 /// Runs matchmaker `task` on its store, beside the driver of its runtime,
 /// until it stops.
-///
-/// # Errors
-///
-/// The simulated disk failed when the store opened.
 async fn serve_matchmaker(
     ctx: &SimContext,
     config: &JournalConfig,
     task: &Task,
-    disks: &Disks,
+    store: Lossy<MatchmakerDisk>,
     driver: RpcDriver<SimProviders>,
     network: SimNetwork,
     recorder: &Recorder,
-) -> Result<Result<Result<(), TaskError>, io::Error>, Stop> {
-    let inner = disks.matchmaker(ctx, task.id);
-    let storage = RecordedMatchmakerStorage::new(
-        inner.await.map_err(disk)?,
-        recorder,
-        Agreement::matchmaker(ctx, recorder),
-    );
+) -> Result<Result<(), TaskError>, io::Error> {
+    let storage =
+        RecordedMatchmakerStorage::new(store, recorder, Agreement::matchmaker(ctx, recorder));
     let network = RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {}));
     // A large future: it lives on the heap.
     let id = matchmaker_id(task.id);
     let clock = MoonpoolClock(ctx.time().clone());
     let matchmaker = Box::pin(run_matchmaker(config, id, storage, network, clock));
-    Ok(beside(driver, matchmaker).await)
+    beside(driver, matchmaker).await
 }
 
 /// How often a machine checks whether the journal still names its lost
@@ -956,8 +998,8 @@ async fn controller<N: paros_journal::ports::Network>(
     }
 }
 
-/// The index of the batcher or unbatcher `task` in the configuration of
-/// the journal: its place among the tasks of its role.
+/// The index of the batcher, unbatcher or proxy leader `task` in the
+/// configuration of the journal: its place among the tasks of its role.
 fn stateless_index(topology: &Topology, task: &Task) -> usize {
     topology
         .tasks
@@ -1021,11 +1063,13 @@ fn journal_config(
     .with_batchers(
         tasks(&[BATCHER]).map(|(_, address)| address),
         tasks(&[UNBATCHER]).map(|(_, address)| address),
-    );
+    )
+    .with_proxy_leaders(tasks(&[PROXY_LEADER]).map(|(_, address)| address));
     config.tunables.write_records = usize::try_from(limits.records).expect("a limit of a seed");
     config.tunables.write_bytes = usize::try_from(limits.bytes).expect("a limit of a seed");
     config.tunables.handover_stall_ticks =
         handover_stall(ctx, config.tunables.handover_stall_ticks);
+    config.tunables.held_calls = held_calls(ctx, config.tunables.held_calls);
     config.tunables.batch_delay =
         batch_delay(ctx, config.tunables.batch_delay, config.tunables.tick);
     config.limits = core_pages(ctx);
@@ -1274,12 +1318,12 @@ impl Tasks for ParosJournal {
     /// and pool the journal controller declares; the journal controllers,
     /// which hold nothing and take any fault at random (#1766 (matchmaker
     /// failure: one owner), open point 4); and the other stateless tasks
-    /// (the batchers and the unbatchers), which take any fault at random
-    /// too. The nodes, the matchmakers and the controllers are spread: each
+    /// (the batchers, the unbatchers and the proxy leaders), which take
+    /// any fault at random too. The nodes, the matchmakers and the controllers are spread: each
     /// runs on a machine of its own, as a placement of a journal puts them,
     /// so each copy of a shard is on its own machine, and the loss of one
-    /// machine takes one controller. The batchers and the unbatchers share
-    /// their machines.
+    /// machine takes one controller. The batchers, the unbatchers and the
+    /// proxy leaders share their machines.
     fn groups(&self) -> Vec<Group> {
         vec![
             Group {
@@ -1305,7 +1349,7 @@ impl Tasks for ParosJournal {
             },
             Group {
                 name: "stateless",
-                roles: &[BATCHER, UNBATCHER],
+                roles: &[BATCHER, UNBATCHER, PROXY_LEADER],
                 processes: 1..=2,
                 faults: GroupFaults::Random,
                 spread: false,
@@ -1357,6 +1401,15 @@ impl Tasks for ParosJournal {
         // Swarm: zero to two batchers and zero to two unbatchers.
         let batchers = ctx.random().random_range(0..MOST_BATCHERS + 1);
         let unbatchers = ctx.random().random_range(0..MOST_BATCHERS + 1);
+        // Swarm: zero, two or three proxy leaders, more than the failures
+        // that the first configuration tolerates (a tier of `f + 1` or
+        // more, `AcceptorConfig::try_with_counts`).
+        let failures = QuorumSystem::Majority.tolerated_failures(nodes);
+        let counts: Vec<usize> = PROXY_LEADER_COUNTS
+            .into_iter()
+            .filter(|count| *count == 0 || *count > failures)
+            .collect();
+        let proxy_leaders = counts[ctx.random().random_range(0..counts.len())];
         let mut roles = vec![NODE; nodes];
         roles.extend(vec![SPARE; spares]);
         roles.extend(vec![MATCHMAKER; matchmakers]);
@@ -1364,6 +1417,7 @@ impl Tasks for ParosJournal {
         roles.extend(vec![CONTROLLER; controllers]);
         roles.extend(vec![BATCHER; batchers]);
         roles.extend(vec![UNBATCHER; unbatchers]);
+        roles.extend(vec![PROXY_LEADER; proxy_leaders]);
         Shape {
             roles,
             // The journal declares its own shards: its leader knows which
@@ -1467,13 +1521,16 @@ impl ParosJournal {
         let blank = blank && !self.rebook_wiped;
         let (driver, network) = runtime(ctx, &config, &task.address, &task_address(task)).await?;
         let clock = MoonpoolClock(ctx.time().clone());
-        let ran = if [CONTROLLER, BATCHER, UNBATCHER].contains(&task.role) {
+        let ran = if [CONTROLLER, BATCHER, UNBATCHER, PROXY_LEADER].contains(&task.role) {
             let stateless = self.stateless(ctx, &config, task, topology, network, &recorder);
             beside(driver, stateless).await
         } else if matchmaker {
             let lost = disks.blank(task.id);
-            let ran =
-                serve_matchmaker(ctx, &config, task, &disks, driver, network, &recorder).await?;
+            let store = Lossy {
+                inner: disks.matchmaker(ctx, task.id).await.map_err(disk)?,
+                loss: self.loss,
+            };
+            let ran = serve_matchmaker(ctx, &config, task, store, driver, network, &recorder).await;
             if lost {
                 // A matchmaker must refuse its blank disk, and nothing else:
                 // then it never runs again in this iteration.
@@ -1483,16 +1540,9 @@ impl ParosJournal {
             ran
         } else {
             let id = node_id(task.id);
-            let inner = disks
-                .node(ctx, task.id, config.node_config(id))
-                .await
-                .map_err(disk)?;
-            let storage = RecordedStorage {
-                inner,
-                recorder: recorder.clone(),
-                agreement: Agreement::node(ctx, &recorder),
-                sealed_damaged: false,
-            };
+            let storage = self
+                .node_store(ctx, &disks, task, &config, &recorder)
+                .await?;
             // The node is retired once its answer `Retired` leaves: a crash
             // of the process right after it boots the node no more (the
             // early exit above), so the event is recorded here, once.
@@ -1558,6 +1608,29 @@ impl ParosJournal {
             return ran.map_err(task_stopped).map(|()| Ended::Rests);
         }
         Ok(if node { Ended::Lost } else { Ended::Rests })
+    }
+
+    /// The store of node `task`, recorded, with the planted break of the
+    /// stores, if any.
+    async fn node_store(
+        &self,
+        ctx: &SimContext,
+        disks: &Disks,
+        task: &Task,
+        config: &JournalConfig,
+        recorder: &Recorder,
+    ) -> Result<RecordedStorage<Lossy<NodeDisk>>, Stop> {
+        let node = config.node_config(node_id(task.id));
+        let inner = disks.node(ctx, task.id, node).await.map_err(disk)?;
+        Ok(RecordedStorage {
+            inner: Lossy {
+                inner,
+                loss: self.loss,
+            },
+            recorder: recorder.clone(),
+            agreement: Agreement::node(ctx, recorder),
+            sealed_damaged: false,
+        })
     }
 
     /// Runs the machine of node `task`: its node, and after each loss of
@@ -1798,7 +1871,7 @@ impl System for ParosJournal {
             topology
                 .tasks
                 .iter()
-                .filter(|task| task.role == BATCHER || task.role == UNBATCHER)
+                .filter(|task| [BATCHER, UNBATCHER, PROXY_LEADER].contains(&task.role))
                 .map(|task| task.id)
                 .collect(),
         )
@@ -1810,8 +1883,9 @@ impl System for ParosJournal {
         let mut stale: Vec<String> = Vec::new();
         let in_force = shards.get(&nodes);
         // A registration that names another configuration than the one in
-        // force: a later floor or a floor that every matchmaker took ends
-        // each one (#1853 (stale registration shards)).
+        // force: a later floor, a floor that every matchmaker took or a
+        // later matchmaker set ends each one (#1853 (stale registration
+        // shards)).
         let registrations = format!("journal {} registration of node ", self.journal.0);
         for name in shards.names() {
             if !name.starts_with(&registrations) {
@@ -1892,6 +1966,24 @@ impl System for ParosJournal {
     /// `{1, 3}`, which a lost node 3 leaves with no majority.
     fn keeps_majority(&self, ctx: &SimContext, nodes: &[TaskId]) -> bool {
         majority_kept(&lost_nodes(ctx, self.journal), nodes)
+    }
+
+    /// 3 or 5 nodes, each a size whose configuration the proxy leaders of
+    /// the journal can serve: none, or more than the failures that it
+    /// tolerates (`JournalConfig::configuration`).
+    fn move_sizes(&self, ctx: &SimContext) -> Vec<usize> {
+        let proxies = runner::topology(ctx, self)
+            .of_journal(self.journal)
+            .tasks
+            .iter()
+            .filter(|task| task.role == PROXY_LEADER)
+            .count();
+        [3, 5]
+            .into_iter()
+            .filter(|size| {
+                proxies == 0 || proxies > QuorumSystem::Majority.tolerated_failures(*size)
+            })
+            .collect()
     }
 
     fn controllers(&self, ctx: &SimContext) -> Controllers {

@@ -15,7 +15,7 @@ Other [quorum](../#quorum) shapes move the cost between elections and writes.
 
 ## The story
 
-Six nodes in a grid of 2 rows and 3 columns. Phase 1 needs one acceptor of **every** column,
+Six nodes in a grid of 2 rows and 3 columns. Phase 1 needs one **full row**,
 and Phase 2 needs one **full column**. So a write touches 2 of 6 acceptors.
 
 <div data-steps><p class="aside">The step-through diagram needs JavaScript.</p></div>
@@ -47,7 +47,7 @@ acceptor, and two values are chosen.
 
 <aside class="callout" data-tag="What it does not do">
 <ul>
-<li>In a grid a write needs the full column, so a column with a dead node chooses none of its slots at that ballot. The leader never sends an Accept again: when the log stalls, a new round gives the slot the next column (the column of slot s is (s + round) mod columns), so a dead node costs one round.</li>
+<li>In a grid a write needs the full column, so a column with a dead node chooses none of its slots at that ballot. The leader never sends an Accept again: when the log stalls, a new round gives the slot the next column (with no proxy leader, the column of slot s is (s + round) mod columns), so a dead node costs one round.</li>
 <li>No other shape: a quorum system is a majority or the grid of Compartmentalized Paxos.</li>
 </ul>
 </aside>

@@ -8,6 +8,7 @@ use journal_sim::operation::Writers;
 use moonpool_sim::{RandomProvider, SimContext};
 use paros_consensus::Value;
 use paros_consensus::journal::{LeaderUuid, Seq};
+use paros_replicated_state_machine::fold::OPEN_RUNS;
 use paros_replicated_state_machine::journal::{CallError, Journal};
 use paros_replicated_state_machine::record::{self, Record};
 
@@ -15,7 +16,18 @@ use paros_replicated_state_machine::record::{self, Record};
 pub const NO_STATE: &[u8] = b"no state";
 
 /// The kinds of foreign writes.
-const KINDS: u8 = 8;
+const KINDS: u8 = 10;
+
+/// The `Begin`s of runs from `at` on, one more than a fold keeps open: each
+/// open run below `at` is dropped.
+fn crowd(at: Seq) -> Vec<Record> {
+    (at.0..)
+        .take(OPEN_RUNS + 1)
+        .map(|covers| Record::Begin {
+            covers_up_to: Seq(covers),
+        })
+        .collect()
+}
 
 /// Records that change no state, when the first one lands at `at`. Each one
 /// is at most 40 bytes.
@@ -23,11 +35,12 @@ fn records(random: &impl RandomProvider, at: Seq) -> Vec<Value> {
     let begin = Record::Begin { covers_up_to: at };
     let chunk = Record::Chunk {
         covers_up_to: at,
+        offset: 0,
         bytes: NO_STATE.to_vec(),
     };
-    let end = |chunks, checksum| Record::End {
+    let end = |length, checksum| Record::End {
         covers_up_to: at,
-        chunks,
+        length,
         checksum,
     };
     let run = match random.random_range(0..KINDS) {
@@ -48,10 +61,14 @@ fn records(random: &impl RandomProvider, at: Seq) -> Vec<Value> {
         4 => record::run(Seq(at.0.saturating_sub(1)), NO_STATE, 8),
         // The end of a run that never began.
         5 => vec![chunk, end(1, 0)],
-        // A run with another count of chunks.
+        // A run with another length.
         6 => vec![begin, end(1, 0)],
+        // Runs that never end, one more than a fold keeps open.
+        7 => crowd(at),
+        // A run that lands below the position it covers.
+        8 => record::run(Seq(at.0 + 100), NO_STATE, 8),
         // A run with another checksum.
-        _ => vec![begin, chunk, end(1, 0)],
+        _ => vec![begin, chunk, end(NO_STATE.len() as u64, 0)],
     };
     run.iter().map(Record::encode).collect()
 }
@@ -83,6 +100,26 @@ pub async fn write(
     for write in records(ctx.random(), at).chunks(per_write) {
         let written = journal.write(me, at, write.to_vec()).await?;
         at = Seq(written.seq.0 + written.count);
+    }
+    Ok(())
+}
+
+/// Begins one run more than a fold keeps open, on a `journal` with many
+/// writers, at most `per_write` in one write: the fold drops the run that
+/// another member did not end yet.
+///
+/// # Errors
+///
+/// A call of the journal failed: no answer came.
+pub async fn write_crowd(journal: &impl Journal, per_write: usize) -> Result<(), CallError> {
+    let at = match journal.read(Seq(0), 1).await {
+        Ok(page) => page.view.next_seq,
+        Err(CallError::Truncated(view)) => view.next_seq,
+        Err(error) => return Err(error),
+    };
+    let begins: Vec<Value> = crowd(at).iter().map(Record::encode).collect();
+    for write in begins.chunks(per_write) {
+        journal.write(LeaderUuid::UNSET, at, write.to_vec()).await?;
     }
     Ok(())
 }

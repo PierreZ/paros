@@ -29,8 +29,9 @@ test them.
   cell books this journal, and the journal of the election, on the first
   machines.
 - **One controller at a time.** The writer of the control journal is the
-  controller. It answers `create_tenant`, `create` and `register`. How a
-  machine becomes the controller comes with #1909 (the election).
+  controller. It answers `create_tenant`, `create` and `register`. The
+  election says which machine it is ("The election" below). The program that
+  joins it comes with #1898 (the cell controller).
 - **Tenants.** Each journal belongs to one tenant, and its name is unique in
   that tenant. A tenant and a journal have a name, a string, and an id, a
   `u64`. The two journals of the cell belong to the **cell tenant**, which has
@@ -55,6 +56,11 @@ test them.
   machine, reads the control journal itself, finds its old id at its own
   address, and answers that the nodes of that id are lost. The journals
   replace them with no controller.
+- **A booking carries its shape.** The shape is the quorum system of the
+  journal and the count of each role. Every new journal has the shape
+  `Shape::CELL`: three nodes on a majority, three matchmakers, up to two spares
+  of each, and three controllers. A later default never changes a journal
+  that exists.
 - **A journal heals itself.** Each journal has its own controllers and up to
   two spare nodes and two spare matchmakers. The cell controller does not
   take part.
@@ -99,6 +105,30 @@ test them.
    spare when no other one is left. With fewer than three that answer, `create`
    says "not ready".
 
+## The placement of a journal
+
+`paros-control` places any shape by the same rules
+(`crates/lib/paros-control/src/cell/placement.rs`):
+
+- Two nodes of one journal are never on one machine, spares included. So the
+  loss of one machine takes one acceptor at most, also after a heal.
+- The same holds for each other role. Tasks of different roles share machines.
+- Every task is on a machine of the team of the journal.
+- The matchmakers are on the first three members. The spare matchmakers are on
+  the other machines of the team, the spares of the team last.
+- The controllers, the batchers and the unbatchers hold no data. Role by role,
+  each goes to the machine of the team that answers and has the fewest tasks.
+- A shape survives the loss of one machine, or the cell refuses it.
+
+A batcher and an unbatcher have an index in place of an id. When its machine
+loses its disk, the new machine at that address runs the same index, at the
+same address. So the configuration of the journal does not change.
+
+No journal has a batcher, an unbatcher or an acceptor grid yet: #1987 (the
+Compartmentalized roles in a cell) changes `Shape::CELL`. The configuration of a
+journal carries no grid before #1868 (the Compartmentalized roles in the
+journal).
+
 ## Copysets
 
 A journal is lost when two of its three members lose their disks. With a free
@@ -120,7 +150,7 @@ et al., USENIX ATC 2013).
 - A new team starts from the machine that is in the fewest teams, then takes
   the pair that overlaps the least with the other teams. FoundationDB tries
   random teams and keeps the best one. `paros-control` has no random value, so it
-  looks at every pair.
+  looks at every pair. For a grid of four it looks at every group of three.
 - When the cell has its teams, a new journal takes the team with the least
   load. A machine that is in fewer than two teams gets a new team first.
 - A team is a set of addresses: the replacement of a lost machine is in the
@@ -165,9 +195,51 @@ covers the first three of this list, and `machine_reads_an_old_state`,
 | `open_while_the_journal_heals` | The client reads and writes from the configuration that `open` gave |
 | `client_knows_one_dead_machine` | The client reaches the cell through another machine |
 
+## The election
+
+The module `election` of `paros-client` elects one leader. Each candidate is a
+library in its own machine, and the journal of the election is the only server.
+
+- **Sessions.** A candidate opens a session with a `Join`, and the position of
+  that record is the name of the session. It renews its session, and each
+  renewal has a number. The oldest open session has the turn.
+- **Terms.** The number of a term is the position of the record that gave the
+  turn to its session. So a term has one holder, and terms only grow.
+- **The end of a session.** The candidate resigns, or another candidate saw no
+  record of the session for `Config::timeout` and writes an `Expire`. The
+  `Expire` names the last record that its writer saw, so it does nothing to a
+  session that wrote after it. No clock is compared between two machines.
+- **The lease.** A leader leads for `Config::lease` after it sent the last
+  renewal that landed, by its own clock. The lease is shorter than the timeout,
+  so a leader that is cut stops before the others replace it, while the two
+  clocks run at about the same speed.
+  A candidate that waited can have little of its lease left when its turn
+  comes: then it renews once before it leads.
+- **A candidate that cannot read.** Its writes can still land, and they alone
+  would keep its turn for ever. But only a read to the end of the journal gives
+  it a term. So a candidate stops its renewals when no read reached that end
+  for one lease, also when it leads. Its session goes silent, and another
+  candidate ends it.
+- **The term is no lock.** What the controller changes needs a fence: the
+  winner takes the control journal with `SetLeader`, and the control journal
+  then refuses the writer before it.
+- **A write with no answer** goes again only as a new command. A command of a
+  session that ended does nothing, and neither does an old renewal.
+  A join carries no session. One that lands after its candidate left opens a
+  session that nobody renews, and it can hold the turn for one timeout.
+- **The length of the journal.** Every candidate writes, and only the leader
+  writes a checkpoint and truncates. A candidate that waits renews at half of
+  the lease, which is less often than the leader with the default times, so a
+  cell at rest writes less. The records that the others write before a
+  checkpoint or inside it stay in the journal.
+
+`crates/sim/election-sim` judges these rules under the faults of
+`journal-sim`. No Specular run checked them:
+#1949 (questions for Specular) holds the question.
+
 ## Limits
 
-- No code elects a controller, and no code checks the health of a machine.
+- No machine joins the election, and no code checks the health of a machine.
   The rules exist, pure, in `paros-control`: when the controller may write
   (`cell/reign.rs`) and which machines answer (`cell/health.rs`). The loop
   that runs them comes in `parosd` with #1898 (the cell controller).
@@ -178,7 +250,6 @@ covers the first three of this list, and `machine_reads_an_old_state`,
   `cell init` ended, it ends with an error that says so, never with "ready".
   The journals can still run, if they moved to their spares in time. Else the
   operator empties the machines and starts again.
-- No code uses the journal of the election yet: #1909 (the election) does.
 - A journal heals only on the spares that it got at its birth, two at most. The
   rule that gives it new ones exists, pure (`Cell::missing` in
   `paros-control`). The controller that writes them comes with #1912 (new
@@ -200,4 +271,4 @@ covers the first three of this list, and `machine_reads_an_old_state`,
 - A tenant is a name space, not a wall: there is no access token, so any
   client reads every tenant. There is no quota either.
 - The cell deletes and moves no journal and no tenant.
-- The format of the bytes is version 0.
+- The format of the bytes is version 1. It is not frozen.
