@@ -12,7 +12,7 @@ use std::io;
 use paros_consensus::WriteOp;
 use paros_consensus::contract::AcceptorWrite;
 use paros_consensus::matchmaker::MatchmakerWriteOp;
-use paros_journal::ports::Storage;
+use paros_journal::ports::{Scrubbed, Storage};
 
 /// The kind of write that a broken store loses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,7 +105,7 @@ impl<S: Storage<Write: Losable>> Storage for Lossy<S> {
         self.inner.persist(&kept).await
     }
 
-    async fn scrub(&mut self, soon: bool) -> io::Result<bool> {
+    async fn scrub(&mut self, soon: bool) -> io::Result<Scrubbed> {
         self.inner.scrub(soon).await
     }
 }

@@ -8,7 +8,7 @@ use paros_consensus::journal::{
     Command, Entry, JournalId as ParosJournal, LeaderUuid, Op, Request, Seq,
 };
 use paros_consensus::{Ballot, Config, NodeId, Slot, Storage as CoreStorage, Value, WriteOp};
-use paros_journal::ports::Storage;
+use paros_journal::ports::{Scrubbed, Storage};
 
 use super::{NodeImage, NodeRecord, NodeStore, ballot_id, id_ballot, learned_key};
 use crate::storage::{StoreKind, journal_id};
@@ -626,7 +626,7 @@ fn the_scrubs_of_an_idle_store_write_nothing() {
         for soon in [true, false] {
             let mut passes = 0;
             for _ in 0..2 * crate::storage::SCRUB_EVERY {
-                passes += u32::from(store.scrub(soon).await.expect("a beat"));
+                passes += u32::from(store.scrub(soon).await.expect("a beat") == Scrubbed::Pass);
             }
             assert!(passes >= 2, "each pace ends a pass over the whole store");
         }
@@ -648,18 +648,21 @@ fn a_scrub_reports_a_pass_over_the_whole_store() {
         let promise = WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot(1, 2)));
         store.persist(&[promise]).await.expect("persist");
         for _ in 1..crate::storage::SCRUB_EVERY {
-            assert!(
-                !store.scrub(false).await.expect("a beat"),
+            assert_eq!(
+                store.scrub(false).await.expect("a beat"),
+                Scrubbed::Nothing,
                 "no scrub before its beat"
             );
         }
-        assert!(
+        assert_eq!(
             store.scrub(false).await.expect("a beat"),
+            Scrubbed::Pass,
             "the scrub of the beat reads all of a small store"
         );
         // The store of a spare that still owes a pass scrubs at every beat.
-        assert!(
+        assert_eq!(
             store.scrub(true).await.expect("a beat"),
+            Scrubbed::Pass,
             "a spare scrubs at once"
         );
     });

@@ -22,7 +22,7 @@ use paros_consensus::{Ballot, ColocatedNode, Message, NodeId, Slot, WriteOp};
 
 use self::patience::Patience;
 use crate::config::{Address, AddressBook, JournalConfig, Replication, Role};
-use crate::ports::{Clock, Network, Random, Storage};
+use crate::ports::{Clock, Network, Random, Scrubbed, Storage};
 use crate::race::{First, first};
 use crate::shard;
 use crate::task::{TaskError, announce_to, next_beat_after, send_reply};
@@ -183,7 +183,8 @@ struct Node<'a, S, N> {
     passes: u8,
     /// The node was out of its configuration at its last scrub.
     spare: bool,
-    /// The scrub of a member rests until this time ([`rest_after`]).
+    /// The scrub of a member rests until this time
+    /// ([`Tunables::scrub_rest`](crate::config::Tunables::scrub_rest)).
     rests_until: Duration,
     /// For each controller and each node, by its address, the tick of its
     /// last ask for feedback (a controller), or of the last announcement
@@ -224,25 +225,6 @@ enum Flow {
 /// that wakes it, and the packets that already wait behind it
 /// ([`Node::take_waiting`]).
 const TAKE_AT_ONCE: usize = 64;
-
-/// How many times the time of a scrub the node then rests from it.
-const SCRUB_REST: u32 = 15;
-
-/// The longest rest after a scrub. So a pass over a store ends in a bounded
-/// time on any disk: this for each part, and the time to read it.
-const SCRUB_REST_MOST: Duration = Duration::from_secs(10);
-
-/// How long a node does not scrub after a scrub that took `took`.
-///
-/// The beats alone would give the scrub the same number of reads on every
-/// disk. A machine runs the nodes of many journals on one disk, and on a slow
-/// one these reads would take most of it: every vote and every read of the
-/// journals would wait behind them. With this rest, the scrub of one node waits
-/// for its disk a sixteenth of the time at most, while the rest is below its
-/// limit.
-fn rest_after(took: Duration) -> Duration {
-    took.saturating_mul(SCRUB_REST).min(SCRUB_REST_MOST)
-}
 
 /// Runs node `id` of the journal until it retires, or its storage or its
 /// network fails.
@@ -544,8 +526,8 @@ where
     /// its configuration needs a new pass: rot that strikes it while it is
     /// out stays unread until a pass reads it.
     ///
-    /// After a scrub that took long, it scrubs nothing for a while
-    /// ([`rest_after`]). A spare that owes a pass does not rest.
+    /// After a call that read, a member rests
+    /// ([`Tunables::scrub_rest`](crate::config::Tunables::scrub_rest)).
     async fn scrub(&mut self, clock: &impl Clock) -> Result<(), TaskError> {
         let spare = !self.core.is_acceptor();
         if spare != self.spare {
@@ -556,13 +538,22 @@ where
         let soon = spare && self.passes > 0;
         let start = clock.now();
         if !soon && start < self.rests_until {
+            probe!(reachable, "paros-journal: a node rests from its scrub");
             return Ok(());
         }
-        if self.storage.scrub(soon).await.map_err(TaskError::Storage)? {
+        let scrubbed = self.storage.scrub(soon).await;
+        let scrubbed = scrubbed.map_err(TaskError::Storage)?;
+        if scrubbed == Scrubbed::Pass {
             self.passes = self.passes.saturating_sub(1);
         }
-        let end = clock.now();
-        self.rests_until = end.saturating_add(rest_after(end.saturating_sub(start)));
+        // A call that read nothing says nothing about the disk.
+        if scrubbed != Scrubbed::Nothing {
+            let tunables = &self.config.tunables;
+            let end = clock.now();
+            let took = end.saturating_sub(start);
+            let rest = took.saturating_mul(tunables.scrub_rest);
+            self.rests_until = end.saturating_add(rest.min(tunables.scrub_rest_most));
+        }
         Ok(())
     }
 
@@ -1945,8 +1936,8 @@ mod tests {
         fn persist(&mut self, _writes: &[WriteOp]) -> impl Future<Output = io::Result<()>> {
             std::future::ready(Err(io::Error::other("this test boots only")))
         }
-        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<bool>> {
-            std::future::ready(Ok(true))
+        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<Scrubbed>> {
+            std::future::ready(Ok(Scrubbed::Pass))
         }
     }
 
@@ -2152,7 +2143,7 @@ mod tests {
             std::future::pending()
         }
 
-        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<bool>> {
+        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<Scrubbed>> {
             std::future::pending()
         }
     }
@@ -2208,8 +2199,8 @@ mod tests {
             std::future::ready(Ok(()))
         }
 
-        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<bool>> {
-            std::future::ready(Ok(true))
+        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<Scrubbed>> {
+            std::future::ready(Ok(Scrubbed::Pass))
         }
     }
 
@@ -2379,12 +2370,12 @@ mod tests {
 
     /// A node storage that ends its first pass at the third scrub, then one at
     /// each scrub, and keeps what each one was asked.
-    struct Scrubbed<'a> {
+    struct SoonAsked<'a> {
         image: Option<MemStorage>,
         soon: &'a Mutex<Vec<bool>>,
     }
 
-    impl Storage for Scrubbed<'_> {
+    impl Storage for SoonAsked<'_> {
         type Image = Option<MemStorage>;
         type Write = WriteOp;
 
@@ -2396,10 +2387,14 @@ mod tests {
             std::future::ready(Ok(()))
         }
 
-        fn scrub(&mut self, soon: bool) -> impl Future<Output = io::Result<bool>> {
+        fn scrub(&mut self, soon: bool) -> impl Future<Output = io::Result<Scrubbed>> {
             let mut asked = self.soon.lock().unwrap();
             asked.push(soon);
-            std::future::ready(Ok(asked.len() >= 3))
+            std::future::ready(Ok(if asked.len() >= 3 {
+                Scrubbed::Pass
+            } else {
+                Scrubbed::Part
+            }))
         }
     }
 
@@ -2432,7 +2427,7 @@ mod tests {
         for (node, first) in [(1, true), (2, false)] {
             let node = NodeId(node);
             let soon = Mutex::default();
-            let storage = Scrubbed {
+            let storage = SoonAsked {
                 image: Some(MemStorage::new(config.node_config(node))),
                 soon: &soon,
             };
@@ -2470,11 +2465,15 @@ mod tests {
         }
     }
 
-    /// A node storage whose scrubs take `takes`, and that keeps when each one
-    /// began.
+    /// A node storage that scrubs at each eighth call, or at once for a spare
+    /// that owes a pass. Each of its scrubs takes `takes`, and it keeps when
+    /// each one began. A call that reads nothing takes `idle`, as when a
+    /// clock jumps during it.
     struct SlowScrub<'a> {
         image: Option<MemStorage>,
         takes: Duration,
+        idle: Duration,
+        calls: u32,
         elapsed: &'a SharedTime,
         began: &'a Mutex<Vec<Duration>>,
     }
@@ -2491,22 +2490,30 @@ mod tests {
             std::future::ready(Ok(()))
         }
 
-        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<bool>> {
+        fn scrub(&mut self, soon: bool) -> impl Future<Output = io::Result<Scrubbed>> {
+            self.calls += 1;
+            if !soon && !self.calls.is_multiple_of(8) {
+                self.elapsed.pass(self.idle);
+                return std::future::ready(Ok(Scrubbed::Nothing));
+            }
             self.began.lock().unwrap().push(self.elapsed.now());
             self.elapsed.pass(self.takes);
-            std::future::ready(Ok(false))
+            std::future::ready(Ok(Scrubbed::Part))
         }
     }
 
     /// The times from the start of a scrub of `node` to the next one, when each
-    /// scrub takes `takes`. Node 1 is a spare, node 2 a member.
-    fn between_scrubs(node: u64, takes: Duration) -> Vec<Duration> {
+    /// scrub takes `takes` and each call that reads nothing `idle`. Node 1 is a
+    /// spare, node 2 a member.
+    fn between_scrubs(node: u64, takes: Duration, idle: Duration) -> Vec<Duration> {
         let config = journal(1).with_members([2, 3].map(NodeId));
         let node = NodeId(node);
         let (elapsed, began) = (SharedTime::default(), Mutex::default());
         let storage = SlowScrub {
             image: Some(MemStorage::new(config.node_config(node))),
             takes,
+            idle,
+            calls: 0,
             elapsed: &elapsed,
             began: &began,
         };
@@ -2523,21 +2530,30 @@ mod tests {
 
     #[test]
     fn the_scrub_leaves_a_slow_disk_to_the_journal() {
-        let tick = journal(1).tunables.tick;
-        let within = |takes: Duration, rest: Duration| {
-            for between in between_scrubs(2, takes) {
+        let crate::config::Tunables {
+            tick,
+            scrub_rest_most,
+            ..
+        } = journal(1).tunables;
+        let ms = Duration::from_millis;
+        let rests = |takes: Duration, idle: Duration, rest: Duration| {
+            for between in between_scrubs(2, takes, idle) {
                 let rested = between.saturating_sub(takes);
                 assert!(rested >= rest, "{takes:?}: it rested {rested:?}");
-                // A pass ends in a bounded time, also on the slowest disk.
-                assert!(rested <= rest + 2 * tick, "{takes:?}: it rested {rested:?}");
+                // A pass ends in a bounded time, also on the slowest disk: the
+                // rest, and then the calls to the next scrub.
+                let most = rest + 10 * (tick + idle);
+                assert!(rested <= most, "{takes:?}: it rested {rested:?}");
             }
         };
-        within(Duration::ZERO, Duration::ZERO);
-        within(Duration::from_millis(200), Duration::from_secs(3));
-        within(Duration::from_secs(2), SCRUB_REST_MOST);
+        rests(Duration::ZERO, Duration::ZERO, Duration::ZERO);
+        rests(ms(200), Duration::ZERO, ms(3_000));
+        rests(ms(2_000), Duration::ZERO, scrub_rest_most);
+        // Only a call that read says how slow the disk is.
+        rests(Duration::ZERO, ms(75), Duration::ZERO);
         // A move waits for the pass of a spare.
-        for between in between_scrubs(1, Duration::from_millis(200)) {
-            assert!(between <= Duration::from_millis(200) + 2 * tick);
+        for between in between_scrubs(1, ms(200), Duration::ZERO) {
+            assert!(between <= ms(200) + 2 * tick, "a spare rested {between:?}");
         }
     }
 

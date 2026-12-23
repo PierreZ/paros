@@ -21,6 +21,18 @@ use std::time::Duration;
 use crate::config::Address;
 use crate::wire::Packet;
 
+/// What a call of [`Storage::scrub`] read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scrubbed {
+    /// Nothing: the storage does not check at every call.
+    Nothing,
+    /// A part of what the storage holds.
+    Part,
+    /// The last part: the call ended a pass over everything that the storage
+    /// holds, with no damage found since the last [`Storage::load`].
+    Pass,
+}
+
 /// The durable state of one task.
 ///
 /// One trait covers the shapes of storage that the roles have: a node
@@ -88,10 +100,13 @@ pub trait Storage {
     /// Checks and repairs a part of what the storage holds, between two
     /// batches: a node calls it at each beat, so damage on its disk is
     /// found and repaired with no write to drive it, also in a quiet
-    /// journal. After a call that took long the node does not call it for a
-    /// while, ten seconds at most, so a slow disk keeps time for the journal. A storage that checks nothing returns at once. The method
+    /// journal. After a call that read, the node does not call it for a
+    /// while ([`Tunables::scrub_rest`]), so a slow disk keeps time for the
+    /// journal. A storage that checks nothing returns at once. The method
     /// has no default on purpose: a wrapper around a storage must forward
     /// it, or the scrub of the storage it wraps never runs.
+    ///
+    /// [`Tunables::scrub_rest`]: crate::config::Tunables::scrub_rest
     ///
     /// `soon` says that something waits for the end of a pass: the node
     /// serves in no configuration that it knows, and a move may name it only
@@ -100,18 +115,17 @@ pub trait Storage {
     /// `soon` no more, so an idle spare does not read its disk at that pace
     /// for ever.
     ///
-    /// Returns `true` when this call ended a pass over everything the
-    /// storage holds, with no damage found since the last
-    /// [`Storage::load`]: a node reports that its store is whole once a
+    /// Returns what the call read ([`Scrubbed`]): a node reports that its store is whole once a
     /// pass ended and it repaired what the load handed over as faulty
     /// ([`crate::wire::Feedback::Node`]), and a controller offers only such
-    /// a node as a spare. A storage that checks nothing returns `true`.
+    /// a node as a spare. A storage that checks nothing returns
+    /// [`Scrubbed::Pass`].
     ///
     /// # Errors
     ///
     /// The kinds of the errors are those of [`Storage::load`]. The task
     /// stops, as after a failed [`Storage::persist`].
-    async fn scrub(&mut self, soon: bool) -> io::Result<bool>;
+    async fn scrub(&mut self, soon: bool) -> io::Result<Scrubbed>;
 }
 
 /// The network of one task or one handle: packets to an address, and the

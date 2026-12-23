@@ -94,7 +94,7 @@
 //! the registrations, the bookings and the node pool. Every provider but a
 //! simulator ignores both.
 //!
-//! **Scrub.** Every [`SCRUB_EVERY`] beats of its node
+//! **Scrub.** At every [`SCRUB_EVERY`]th call of its node
 //! (`paros_journal::ports::Storage::scrub`), the node store scrubs about
 //! [`SCRUB_BUDGET`] bytes of its journal ([`Journal::scrub`]): moonpool
 //! repairs a damaged metainfo copy, file header or hint record from its
@@ -105,8 +105,9 @@
 //! report it again and the node stays up until the repair. So a running
 //! node sees rot before a second fault makes its next open refuse. The
 //! beats drive the scrub, not the commits: a quiet journal still repairs
-//! its disk. On a slow disk the node beats without a scrub for a while after
-//! each one that took long. A damaged entry that no key points at any more has no twin
+//! its disk. The node calls at each beat, but not while it rests after a scrub,
+//! so that a slow disk keeps time for the journal
+//! (`paros_journal::config::Tunables::scrub_rest`). A damaged entry that no key points at any more has no twin
 //! and nothing to fetch, but the open still reads its batch: the store
 //! then merges until its file pair is gone
 //! ([`Journal::holds_stale_damage`]).
@@ -133,7 +134,8 @@ pub const MERGE_ABOVE: usize = 4;
 /// The bytes that one merge call may copy.
 pub const MERGE_BUDGET: u64 = 64 << 10;
 
-/// A node store scrubs its journal once every this many beats of its node.
+/// A node store scrubs its journal once every this many calls of its node, one
+/// at each beat at which the node does not rest from the scrub.
 /// The store of a spare that still owes a pass scrubs at every beat, this
 /// many times [`SCRUB_BUDGET`]: it serves no traffic, and a move may name it
 /// only once a pass read its whole store.

@@ -10,7 +10,7 @@ use paros_consensus::contract::{AcceptorWrite, RetireMark, StoredConfig};
 use paros_consensus::journal::Command;
 use paros_consensus::journal::state::JournalState;
 use paros_consensus::{Ballot, Config, HardState, NodeId, Slot, Storage as CoreStorage, WriteOp};
-use paros_journal::ports::Storage;
+use paros_journal::ports::{Scrubbed, Storage};
 use serde::{Deserialize, Serialize};
 
 use super::files;
@@ -453,8 +453,8 @@ pub struct NodeStore<P: LocalStorageProvider> {
     /// raised the replica's floor above it is durable: a load reads the
     /// learned log from that floor and never sees the keys left below it.
     cleared: Slot,
-    /// The beats since the store was created ([`Storage::scrub`]).
-    beats: u64,
+    /// The calls of the scrub since the store was created ([`Storage::scrub`]).
+    scrubs: u64,
 }
 
 impl<P: LocalStorageProvider> NodeStore<P> {
@@ -471,7 +471,7 @@ impl<P: LocalStorageProvider> NodeStore<P> {
             config,
             open: None,
             cleared: Slot(0),
-            beats: 0,
+            scrubs: 0,
         }
     }
 
@@ -664,10 +664,10 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         }
     }
 
-    async fn scrub(&mut self, soon: bool) -> io::Result<bool> {
-        self.beats += 1;
-        if !soon && !self.beats.is_multiple_of(SCRUB_EVERY) {
-            return Ok(false);
+    async fn scrub(&mut self, soon: bool) -> io::Result<Scrubbed> {
+        self.scrubs += 1;
+        if !soon && !self.scrubs.is_multiple_of(SCRUB_EVERY) {
+            return Ok(Scrubbed::Nothing);
         }
         let budget = if soon {
             SCRUB_BUDGET * SCRUB_EVERY
@@ -675,7 +675,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             SCRUB_BUDGET
         };
         let Some((journal, meta)) = &mut self.open else {
-            return Ok(false);
+            return Ok(Scrubbed::Nothing);
         };
         // The keys below the durable floors are dead before the scrub reads
         // the journal: a load never reads them, so their damage is none of
@@ -705,7 +705,13 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             Err(failed) => Err(failed),
         };
         let scrubbed = match scrubbed {
-            Ok(pass_done) => merge(journal).await.map(|()| pass_done),
+            Ok(pass_done) => merge(journal).await.map(|()| {
+                if pass_done {
+                    Scrubbed::Pass
+                } else {
+                    Scrubbed::Part
+                }
+            }),
             Err(failed) => Err(failed),
         };
         if scrubbed.is_err() {

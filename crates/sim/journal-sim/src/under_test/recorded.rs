@@ -39,7 +39,7 @@ use paros_consensus::matchmaker::{
 use paros_consensus::membership::MatchmakerId;
 use paros_consensus::{Message, NodeId, Slot, Storage as _, WriteOp};
 use paros_journal::config::Address;
-use paros_journal::ports::{Network, Storage};
+use paros_journal::ports::{Network, Scrubbed, Storage};
 use paros_journal::wire::{ClientAnswer, ClientCall, Feedback, Packet};
 use paros_journal_moonpool::PacketTooLarge;
 use paros_journal_moonpool::storage::{NodeImage, NodeRecord};
@@ -139,7 +139,7 @@ where
         Ok(())
     }
 
-    async fn scrub(&mut self, soon: bool) -> io::Result<bool> {
+    async fn scrub(&mut self, soon: bool) -> io::Result<Scrubbed> {
         let scrubbed = self.inner.scrub(soon).await;
         self.agreement.judge(scrubbed)
     }
@@ -262,7 +262,7 @@ where
         Ok(())
     }
 
-    async fn scrub(&mut self, soon: bool) -> io::Result<bool> {
+    async fn scrub(&mut self, soon: bool) -> io::Result<Scrubbed> {
         let scrubbed = self.inner.scrub(soon).await;
         self.agreement.judge(scrubbed)
     }
