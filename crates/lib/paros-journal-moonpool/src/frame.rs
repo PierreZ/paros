@@ -205,10 +205,11 @@ mod tests {
 
     use std::collections::BTreeMap;
 
-    use paros_consensus::contract::Party;
+    use paros_consensus::contract::feedback::{LeaderFeedback, NodeFeedback};
     use paros_consensus::contract::limits::READ_BATCH;
     use paros_consensus::contract::message::ReadAt;
     use paros_consensus::contract::reply::{Reply, ResultBatch};
+    use paros_consensus::contract::{Party, RetireMark};
     use paros_consensus::journal::state::{Executed, JournalState};
     use paros_consensus::journal::{
         ClientAddress, ClientId, Command, Entry, JournalId, JournalView, LeaderUuid, Op, Outcome,
@@ -223,7 +224,7 @@ mod tests {
     };
     use paros_consensus::{Ballot, Message, NodeId, Slot, Value};
     use paros_journal::config::{Address, Tunables, endpoint_of};
-    use paros_journal::wire::{ClientAnswer, ClientCall, Members, Packet, PageAsk};
+    use paros_journal::wire::{ClientAnswer, ClientCall, Feedback, Members, Packet, PageAsk};
     use prost::Message as _;
 
     use super::*;
@@ -562,6 +563,32 @@ mod tests {
                     since: ballot(),
                     members: pool.clone(),
                     addresses: pool.iter().map(|id| (*id, longest_address())).collect(),
+                },
+            },
+            // A leader feedback with a full page of prior configurations,
+            // every member missing windows, and the most it can leave out.
+            Packet::Feedback {
+                ask: u64::MAX,
+                feedback: Feedback::Node {
+                    node: NodeFeedback {
+                        id: NodeId(u64::MAX),
+                        ballot: ballot(),
+                        acceptors: whole.clone(),
+                        since: ballot(),
+                        next_member: true,
+                        pool: pool.clone(),
+                        retire_mark: RetireMark { checked: true },
+                        retirement_unchecked: Some(ballot()),
+                        matchmakers: Some(MatchmakerGeneration(u64::MAX)),
+                        leading: Some(LeaderFeedback {
+                            settled: true,
+                            prior: vec![whole.clone(); config.core_limits().registry_page],
+                            prior_cut: usize::MAX,
+                            gc_effective: Some(ballot()),
+                            missed: pool.iter().map(|node| (*node, u64::MAX)).collect(),
+                        }),
+                    },
+                    whole: true,
                 },
             },
         ]
