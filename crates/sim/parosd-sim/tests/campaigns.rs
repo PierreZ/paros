@@ -177,6 +177,7 @@ fn a_cell_holds_on_a_calm_network() {
             "reign goes on in the same term",
             "takeover that outlives its lease",
             "late register refused while faults ran",
+            "machine fails to read a new journal that a client opens",
         ],
     );
 }
@@ -195,7 +196,13 @@ fn a_cell_comes_back_when_every_machine_restarts() {
 
 #[test]
 fn a_cell_holds_under_message_faults() {
-    holds(Level::Messages, &["init stopped in the middle"]);
+    holds(
+        Level::Messages,
+        &[
+            "init stopped in the middle",
+            "machine fails to read a new journal that a client opens",
+        ],
+    );
 }
 
 #[test]
@@ -205,6 +212,7 @@ fn a_cell_holds_under_partitions() {
         &[
             "init stopped in the middle",
             "takeover that outlives its lease",
+            "machine fails to read a new journal that a client opens",
         ],
     );
 }

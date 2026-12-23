@@ -1,7 +1,7 @@
 //! The line between a machine and a journal of its cell.
 //!
 //! It notes every call for the judges ([`crate::reigns`], [`crate::ledger`]).
-//! It holds seven planted breaks. And it brings four faults that are rare
+//! It holds seven planted breaks. And it brings five faults that are rare
 //! without help.
 //!
 //! The controller **stops** just after a write that it owes an answer for,
@@ -19,6 +19,10 @@
 //! nothing from the journal of the election either, until it loses its turn.
 //! Then the call lands just before the one of the next controller, which has
 //! the turn and is refused.
+//!
+//! A machine **fails to read** the control journal while a client waits for it
+//! to open a journal that this read brings. It must not answer from its old
+//! state.
 //!
 //! And a controller that takes the control journal, or that serves, **hears
 //! nothing** from either journal, until just after its lease ran out. The last
@@ -63,6 +67,13 @@ const SERVE_STALLS: f64 = 0.05;
 
 /// The swarm id of the truncates of the control journal with no answer.
 pub(crate) const MUTE: u8 = 16;
+
+/// The swarm id of the reads of the control journal that fail while a client
+/// waits for a machine.
+pub(crate) const FAIL: u8 = 18;
+
+/// The odds that such a read fails.
+const READ_FAILS: f64 = 0.6;
 
 /// The odds that a controller stops between a write and its answer.
 const HALT_ODDS: f64 = 0.1;
@@ -360,6 +371,20 @@ impl<J: Journal> Journal for Line<J> {
 
     async fn read(&self, from: Seq, max: usize) -> Result<Page, CallError> {
         if self.is_cut().await || self.stalls().await {
+            return Err(CallError::Unknown);
+        }
+        // A client asks this machine for a journal, and its state is too old
+        // to know it. The read is the one of the state, not of a controller.
+        let me = self.ctx.my_ip().parse().expect("the address of a machine");
+        if self.is_control
+            && !self.record.is_quiet()
+            && !self.record.reigns().has_turn(self.life)
+            && self.record.an_open_waits(me, from)
+            && swarm_op_enabled(FAIL)
+            && self.ctx.random().random_bool(READ_FAILS)
+        {
+            self.record
+                .count("machine fails to read a new journal that a client opens");
             return Err(CallError::Unknown);
         }
         let page = self.inner.read(from, max).await;

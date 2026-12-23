@@ -73,7 +73,7 @@ use parosd::join::{self, JoinError};
 use crate::campaign::Tally;
 use crate::chain::{self, Chain, Writer};
 use crate::creator::{Created, Creator, JOURNALS, journal_name, journals};
-use crate::line::MUTE;
+use crate::line::{FAIL, MUTE};
 use crate::planted::Break;
 use crate::record::{LATE_REGISTER, Record};
 use crate::shape::{self, diskless};
@@ -437,7 +437,7 @@ impl Runtime {
             journals.clone(),
             me,
             machines,
-            Patience::DEFAULT,
+            Record::of(ctx).pace(ctx).patience,
         );
         let runtime = Self {
             ctx: ctx.clone(),
@@ -551,7 +551,7 @@ impl Runtime {
             self.journals.clone(),
             self.me,
             machines,
-            Patience::DEFAULT,
+            self.record.pace(&self.ctx).patience,
         )
     }
 
@@ -579,7 +579,7 @@ impl Runtime {
     fn calls_for(&self, machines: Vec<SocketAddr>, total: Duration) -> Calls<SimProviders> {
         let patience = Patience {
             total,
-            ..Patience::DEFAULT
+            ..self.record.pace(&self.ctx).patience
         };
         let providers = self.ctx.providers().clone();
         Calls::new(providers, self.rpc.clone(), machines, patience)
@@ -782,7 +782,8 @@ impl Runtime {
     ///
     /// A machine that did not read the creation says "not ready", and never
     /// that there is no such journal: neither to the client that created it,
-    /// nor to a new one, which names no position.
+    /// nor to a new one, which names no position. On some seeds every machine is
+    /// asked at the same time first: few of them are behind, and not for long.
     async fn knows(
         &self,
         machines: Vec<SocketAddr>,
@@ -790,24 +791,47 @@ impl Runtime {
         end: Duration,
     ) -> SimulationResult<Option<Description>> {
         let id = created.entry.booking.journal;
-        let is_new = self.ctx.random().random_bool(0.5);
+        let asks_all = !self.record.is_quiet() && swarm_op_enabled(FAIL);
+        let is_new = asks_all || self.ctx.random().random_bool(0.5);
         let request = OpenRequest {
             tenant: created.tenant.to_string(),
             name: journal_name().to_string(),
             position: (!is_new).then_some(created.entry.at.0),
         };
-        let calls = self.calls(machines);
+        let refused = |error: &CallsError| {
+            failed(format!(
+                "one state: open {id:?} after its creation: {error}"
+            ))
+        };
+        let ask = |machine: SocketAddr| {
+            let (calls, request) = (self.calls_once(machine), &request);
+            // An `open` with a position gets "not ready" from an old state too.
+            let asked = is_new.then_some((machine.ip(), created.entry.at));
+            async move {
+                let open = calls.catalog(|at| at.open(), request);
+                self.record.while_open_waits(asked, open).await
+            }
+        };
+        if asks_all {
+            for answer in future::join_all(machines.iter().copied().map(ask)).await {
+                match answer {
+                    Ok(_) | Err(CallsError::NoAnswer | CallsError::NotReady) => {}
+                    Err(error) => return Err(refused(&error)),
+                }
+            }
+        }
         let reply = loop {
-            match calls.catalog(|at| at.open(), &request).await {
+            // One known machine at a time, so that its read can fail.
+            let machine = machines[self.ctx.random().random_range(0..machines.len())];
+            match ask(machine).await {
                 Ok(reply) => break reply,
                 Err(CallsError::NoAnswer | CallsError::NotReady) if self.over(end) => {
                     return Ok(None);
                 }
-                Err(CallsError::NoAnswer | CallsError::NotReady) => {}
-                Err(error) => {
-                    let why = format!("one state: open {id:?} after its creation: {error}");
-                    return Err(failed(why));
+                Err(CallsError::NoAnswer | CallsError::NotReady) => {
+                    self.ctx.time().sleep(POLL).await.map_err(failed)?;
                 }
+                Err(error) => return Err(refused(&error)),
             }
         };
         let known = Description::from_bytes(&reply.description);
