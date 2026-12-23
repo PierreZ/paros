@@ -351,8 +351,8 @@ healing-grid-handover 2 f7638558a3d0a798
 healing-grid-handover 3 21a244f689b2c910
 healing-grid-handover 4 dfc82a836dae3de9
 healing-grid-handover 5 1eaf4c6098823d86
-healing-grid-handover 6 f65184aaa7eda558
-healing-grid-handover 7 f507ba1cc6b2eb03
+healing-grid-handover 6 28c74a90da350592
+healing-grid-handover 7 618b6db579eb82ed
 healing-grid-handover 8 ae4ac69fa053d8ec
 healing-grid-handover 9 04c00a6e5a178579
 healing-grid-handover 10 b10a2c408c9cbb2f

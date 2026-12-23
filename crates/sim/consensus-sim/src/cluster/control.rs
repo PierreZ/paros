@@ -447,19 +447,22 @@ impl Cluster {
         // Half the seeds: a matchmaker that runs stops too, so that each
         // retirement check waits for it.
         if cx.rng().chance(1, 2) {
-            let running: Vec<MatchmakerId> = self
+            let mut running: Vec<MatchmakerId> = self
                 .matchmakers
                 .iter()
                 .filter(|site| site.live.is_some())
                 .map(|site| site.id)
                 .filter(|id| self.may_hold(*id))
                 .collect();
+            // A member of the set in force three times in four, when one of
+            // them may stop: a spare that stops hinders no check.
+            let in_force = self.set_in_force();
+            let member = |id: &MatchmakerId| in_force.as_ref().is_some_and(|set| set.contains(*id));
+            if running.iter().any(member) && !running.iter().all(member) && cx.rng().chance(3, 4) {
+                running.retain(member);
+            }
             if let Some(&matchmaker) = cx.rng().pick(&running) {
-                sometimes!(
-                    self.set_in_force()
-                        .is_some_and(|set| set.generation.0 > 0 && set.contains(matchmaker)),
-                    super::reach::MATCHMAKER_HELD_LATER
-                );
+                sometimes!(member(&matchmaker), super::reach::MATCHMAKER_HELD);
                 self.control.held = Some(matchmaker);
                 let party = super::Party::Matchmaker(matchmaker);
                 moonpool_walk::Model::crash(self, &party, cx);
@@ -518,9 +521,7 @@ impl Cluster {
     fn serves(&self, id: MatchmakerId, set: &MatchmakerSet) -> bool {
         self.matchmaker(id).live.as_ref().is_some_and(|matchmaker| {
             let feedback = matchmaker.feedback();
-            feedback.active
-                && feedback.set.generation == set.generation
-                && feedback.set.members() == set.members()
+            feedback.active && feedback.set == *set
         })
     }
 

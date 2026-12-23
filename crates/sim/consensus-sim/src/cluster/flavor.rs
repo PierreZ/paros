@@ -1019,7 +1019,7 @@ impl Flavor {
                 reach::CONTROL_RETIRED,
                 reach::HANDED_OVER,
                 reach::MATCHMAKER_WIPED,
-                reach::MATCHMAKER_HELD_LATER,
+                reach::MATCHMAKER_HELD,
                 reach::GC_ACKED,
             ],
             ..Self::healing()
