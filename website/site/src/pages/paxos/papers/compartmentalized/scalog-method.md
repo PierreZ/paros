@@ -13,6 +13,9 @@ In Scalog, a client sends its values to one of many servers, not to a leader. Fr
 the batches of the servers are sealed and get an id. Only the id goes to a protocol such as
 MultiPaxos, which orders it.
 
+The servers are in groups, the *shards*. They tell an *aggregator* what they have (their local
+cuts), and the *root* aggregator is above the others (our reading).
+
 <div data-scene="scalog-method"><p class="aside">The animation needs JavaScript.</p></div>
 
 **Scalog is a protocol that removes one bottleneck; compartmentalization is a method that you apply
@@ -30,7 +33,8 @@ Scalog also differs from Compartmentalized MultiPaxos:
   same problem. Proxy leaders, flexible quorums, unbatchers and separate paths for reads and writes
   remove the other bottlenecks.
 
-They also fail in different ways:
+Scalog is also more complex to operate: you must manage its aggregators. And the two fail in
+different ways:
 
 | What fails | What the paper says |
 |---|---|

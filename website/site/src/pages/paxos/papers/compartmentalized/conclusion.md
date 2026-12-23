@@ -2,7 +2,7 @@
 layout: ../../../../layouts/Paper.astro
 paper: compartmentalized
 topic: conclusion
-scenes: "conclusion"
+scenes: "conclusion conclusion-results"
 description: Find the bottleneck, decouple it, scale it, and look for the next one.
 ---
 
@@ -22,6 +22,8 @@ these values, compared with MultiPaxos (sections 1 and 10):
 | writes only | 6 times | 6.66 times |
 | 90% reads | 16 times | 4.33 times |
 
+<div data-scene="conclusion-results"><p class="aside">The animation needs JavaScript.</p></div>
+
 It needs no complex or special protocol for this.
 
 What the pages of this paper show:
@@ -30,7 +32,7 @@ What the pages of this paper show:
   [becomes the bottleneck](../ablation-without-batches/).
 - **It is a method.** It works on MultiPaxos, [Mencius](../compartmentalized-mencius/) and
   [S-Paxos](../compartmentalized-s-paxos/), and it helps [Scalog](../scalog-comparison/).
-- **It has a limit.** Each replica executes each write.
+- **It has two limits.** One leader orders all the writes, and each replica executes each write.
 - **It has a price.** It uses more machines, and each command
   [takes more network delays](../limits-and-costs/).
 

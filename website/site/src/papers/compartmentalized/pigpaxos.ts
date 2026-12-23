@@ -6,13 +6,13 @@ const scene: Scene = {
   title: "A relay and a proxy leader",
   grid: [4, 4],
   actors: [
-    { id: "g1a", kind: "acceptor", label: "n1", at: [0, 0] },
-    { id: "g1b", kind: "acceptor", label: "n2", at: [1, 0] },
-    { id: "g1c", kind: "acceptor", label: "n3", at: [2, 0] },
+    { id: "g1a", kind: "log", label: "n1", at: [0, 0] },
+    { id: "g1b", kind: "log", label: "n2", at: [1, 0] },
+    { id: "g1c", kind: "log", label: "n3", at: [2, 0] },
     { id: "L", kind: "leader", label: "leader", at: [1, 1] },
-    { id: "g2a", kind: "acceptor", label: "n4", at: [0, 2] },
-    { id: "g2b", kind: "acceptor", label: "n5", at: [1, 2] },
-    { id: "g2c", kind: "acceptor", label: "n6", at: [2, 2] },
+    { id: "g2a", kind: "log", label: "n4", at: [0, 2] },
+    { id: "g2b", kind: "log", label: "n5", at: [1, 2] },
+    { id: "g2c", kind: "log", label: "n6", at: [2, 2] },
     { id: "A", kind: "acceptor", label: "a1–a3", at: [3, 1], hidden: true },
     { id: "P", kind: "proxy-leader", label: "p1", at: [3, 2], hidden: true },
     { id: "R", kind: "replica", label: "r1–r2", at: [3, 3], hidden: true },
@@ -22,7 +22,7 @@ const scene: Scene = {
     { id: "G2", title: "relay group 2", members: ["g2a", "g2b", "g2c"] },
   ],
   steps: [
-    { say: "The leader of PigPaxos picks one random relay in each group. A relay is also a node of its group.",
+    { say: "The leader of PigPaxos picks one or more relays at random. Here it picks one relay in each group.",
       do: [
         { op: "set", id: "g1b", lines: ["relay"] },
         { op: "set", id: "g2b", lines: ["relay"] },
