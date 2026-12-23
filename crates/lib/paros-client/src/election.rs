@@ -278,6 +278,8 @@ pub struct Election<P: LocalProviders, J> {
     joining: bool,
     /// The last read did not reach the end of the journal.
     behind: bool,
+    /// When a read last reached the end of the journal.
+    read_at: Option<Duration>,
     /// The session that the candidate gives up: it is never renewed again.
     leaving: Option<Session>,
 }
@@ -304,6 +306,7 @@ impl<P: LocalProviders, J: Journal> Election<P, J> {
             own: None,
             joining: false,
             behind: false,
+            read_at: None,
             leaving: None,
         }
     }
@@ -440,6 +443,9 @@ impl<P: LocalProviders, J: Journal> Election<P, J> {
     async fn read(&mut self) -> Result<Option<Seq>, Error> {
         let read = answered(self.member.sync().await);
         self.behind = !matches!(read, Ok(Some(_)));
+        if !self.behind {
+            self.read_at = Some(self.now());
+        }
         self.learn(None);
         read
     }
@@ -479,9 +485,14 @@ impl<P: LocalProviders, J: Journal> Election<P, J> {
         let landed = self.row().map(|(_, row)| row.number);
         let waits = self.turn().is_none();
         let heartbeat = clock::heartbeat(&self.config, waits);
+        let reads = self
+            .read_at
+            .is_some_and(|at| now.saturating_sub(at) <= self.config.lease);
         let command = match (&mut self.own, landed) {
             (Some(own), Some(landed)) => {
-                if !own.renewals.due(now, heartbeat) {
+                // Without a read there is no fresh lease. The writes alone
+                // would keep the turn for a candidate that cannot lead.
+                if !reads || !own.renewals.due(now, heartbeat) {
                     return Ok(());
                 }
                 Command::Renew {

@@ -215,6 +215,10 @@ library in its own machine, and the journal of the election is the only server.
   clocks run at about the same speed.
   A candidate that waited can have little of its lease left when its turn
   comes: then it renews once before it leads.
+- **A candidate that cannot read.** Its writes can still land, and they would
+  keep its turn for ever, but with no read it has no lease. So it stops its
+  renewals when no read reached the end of the journal for one lease, and
+  another candidate ends its session.
 - **The term is no lock.** What the controller changes needs a fence: the
   winner takes the control journal with `SetLeader`, and the control journal
   then refuses the writer before it.

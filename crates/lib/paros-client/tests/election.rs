@@ -686,6 +686,31 @@ fn a_candidate_that_cannot_read_joins_once() {
     });
 }
 
+/// Its writes land, and would keep the turn that it cannot use.
+#[test]
+fn a_candidate_that_cannot_read_stops_its_renewals() {
+    run(|journal| {
+        Box::pin(async move {
+            let lease = config().lease;
+            let mut a = journal.election("a");
+            a.lead().await.expect("nobody else leads");
+            let time = journal.ctx.time();
+            let renewals = || journal.commands(|c| matches!(c, Command::Renew { .. }));
+            let before = renewals();
+            journal.set(Mode::Reads(0));
+            let led = time.timeout(lease + config().poll, a.lead()).await;
+            assert!(led.is_err(), "nothing shows the turn");
+            let stopped = renewals();
+            assert!(stopped > before, "one read that fails is no reason to stop");
+            let led = time.timeout(2 * lease, a.lead()).await;
+            assert!(led.is_err(), "nothing shows the turn");
+            assert_eq!(renewals(), stopped);
+            journal.set(Mode::Well);
+            a.lead().await.expect("the journal answers");
+        })
+    });
+}
+
 /// The turn comes to a candidate just before its next renewal.
 #[test]
 fn a_candidate_with_little_lease_left_renews_before_it_leads() {
