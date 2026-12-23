@@ -99,8 +99,8 @@ parosctl read acme/orders
 machine 3 &
 ```
 
-Another machine takes its place in about ten seconds. Until then `status` names
-no controller, and `create` waits for one. Writes and reads do not need the
+Another machine takes its place in ten to fifteen seconds. Until then `status` still
+names the dead one, or none, and `create` waits. Writes and reads do not need the
 controller.
 
 ## Kill all five
@@ -112,8 +112,8 @@ parosctl read acme/orders                # every record
 parosctl status                          # The cell is available.
 ```
 
-For about ten seconds, `status` also says that the cell has no controller: the
-journals answer, and a `create` waits.
+For the first ten to fifteen seconds, `status` also says that no controller answers: the
+journals work, and a `create` waits.
 
 ## Stop
 
@@ -142,5 +142,5 @@ start from nothing.
 - Another version of paros can need an empty `./cell`.
 - `parosctl write` takes the writer place of the journal: a program that wrote
   it before is refused at its next write.
-- When nobody calls it, a `parosd` holds about 35 open files, uses 2 to 3 % of
-  one core, and writes 100 to 250 kB/s to its disk.
+- When nobody calls it, a `parosd` holds 35 to 60 open files, uses up to 6 %
+  of one core, and writes 100 to 250 kB/s to its disk.

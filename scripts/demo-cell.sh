@@ -18,6 +18,8 @@
 # Each wait looks again until it sees the text, and fails after LIMIT
 # seconds. DEMO_MEASURE=1 also prints the CPU time of one idle parosd,
 # and what it writes to its disk. DEMO_LOGS=DIR keeps the log of each parosd.
+# PAROS_DEMO_BREAK=forget is the control: it deletes the disks of two nodes of the
+# journal at once, and the script must fail.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -136,6 +138,7 @@ export PAROS_CELL
 # The commands below are the ones of docs/demo.md, as a person types them
 # (scripts/check-demo.sh).
 export PATH="$programs:$PATH"
+export PAROS_TIMEOUT=$LIMIT
 
 # The loop of each machine, by its number.
 declare -A loops
@@ -234,7 +237,7 @@ says() {
 written=()
 wrote() {
   local said
-  # Not in a loop: a write with no answer can still land, and then a second
+  # One time: a write with no answer can still land, and then a second
   # one writes the record two times.
   said=$("$@") || fail "the write of \`${*: -1}' failed"
   echo "$said"
@@ -245,15 +248,16 @@ wrote() {
 # The journal holds each record that was written, one time, in order.
 read_all() {
   local held
-  held=$(parosctl read acme/orders) || fail "a read failed"
-  [ "$held" = "$(printf '%s\n' "${written[@]}")" ] || fail "the journal holds: $held"
+  local wrong="the journal does not give its records"
+  held=$(parosctl read acme/orders) || fail "$wrong"
+  [ "$held" = "$(printf '%s\n' "${written[@]}")" ] || fail "$wrong, but: $held"
   echo "the journal holds its ${#written[@]} records"
 }
 
 # The number of the machine that `status' names as the controller.
 controller() {
   local at n
-  says "^  Controller  *- 127" parosctl status
+  says "^  Controller  *- 127[0-9.:]*$" parosctl status
   at=$(parosctl status | sed -n 's/^  Controller  *- //p')
   for n in $MACHINES; do [ "$(socket_of "$n")" != "$at" ] || echo "$n"; done
 }
@@ -261,7 +265,7 @@ controller() {
 # `status' names a controller, and it is not machine N.
 controller_is_not() {
   local command="parosctl status | grep '^  Controller  ' | grep -v -- '- $(socket_of "$1")\$'"
-  wait_until "$command" "- 127" "$LIMIT"
+  wait_until "$command" "- 127[0-9.:]*$" "$LIMIT"
 }
 
 echo "== a tenant, a journal, a record"
@@ -277,6 +281,24 @@ parosctl show acme/orders
 says "^The cell is available\.$" parosctl status
 parosctl status
 
+if [ "${PAROS_DEMO_BREAK:-}" = forget ]; then
+  echo "== the control: two nodes of the journal lose their disks at once"
+  # The first command after this one must not wait for long.
+  export PAROS_TIMEOUT=20
+  nodes=$(parosctl show acme/orders | sed -n 's/^  Nodes  *- //p' | tr -d ,)
+  lost=
+  for n in $MACHINES; do
+    [[ " ${nodes% *} " != *" $(socket_of "$n") "* ]] || lost="$lost $n"
+  done
+  # shellcheck disable=SC2086
+  stop KILL $lost
+  for n in $lost; do
+    rm -r "./cell/$n"
+    start "$n"
+  done
+  read_all
+fi
+
 echo "== one machine dies: the journal goes on"
 leads=$(controller)
 other=$((leads % 5 + 1))
@@ -288,6 +310,7 @@ start "$other"
 says "^The cell is available\.$" parosctl status
 
 echo "== the controller dies: another machine takes its place"
+leads=$(controller)
 stop KILL "$leads"
 began=$(now)
 controller_is_not "$leads"

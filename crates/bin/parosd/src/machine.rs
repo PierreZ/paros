@@ -242,6 +242,7 @@ async fn life<P: RpcProviders, W: Watch>(
         cell: None,
         jobs,
         running: BTreeMap::new(),
+        unnamed: Vec::new(),
         ticket: None,
     };
     let (driver, tasks) = (pin!(driver.run().fuse()), pin!(runner.run(started).fuse()));
@@ -271,6 +272,9 @@ struct Machine<'a, S: LocalStorageProvider> {
     jobs: UnboundedSender<Job>,
     /// The tasks that run, and the lost nodes that this machine answers for.
     running: BTreeMap<Task, TaskHealth>,
+    /// The tasks that run for a journal whose name the machine did not read
+    /// yet: the log does not have them.
+    unnamed: Vec<Task>,
     /// The ticket of the last answer to `identify`.
     ticket: Option<u64>,
 }
@@ -442,7 +446,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             self.fits(plan)?;
             forming::took(plan, manifest.socket());
         }
-        let mut started = Vec::new();
+        let mut started = std::mem::take(&mut self.unnamed);
         for (task, work) in work(self.disk.manifest(), self.cell.as_ref()) {
             if self.running.contains_key(&task) {
                 continue;
@@ -453,7 +457,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             self.run(task, work.journal, false);
             started.push(task);
         }
-        events::starts(self.disk.manifest(), self.cell.as_ref(), started, false);
+        self.unnamed = events::starts(self.disk.manifest(), self.cell.as_ref(), started, false);
         let manifest = self.disk.manifest();
         for journal in manifest.whole_journals() {
             forming::formatted(journal, manifest.socket());

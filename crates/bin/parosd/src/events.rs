@@ -48,21 +48,24 @@ fn journal(manifest: &Manifest, cell: Option<&Cell>, task: Task) -> Option<Strin
     })
 }
 
-fn or_unread(name: Option<String>) -> String {
-    name.unwrap_or_else(|| "journals whose names it did not read yet".to_owned())
-}
-
 /// The machine starts `tasks`. A `lost` one only answers that the store of an
-/// earlier machine at this address is lost.
+/// earlier machine at this address is lost. It gives back the tasks of the
+/// journals that have no name yet: call it again with them after the next read
+/// of the control journal.
 pub(crate) fn starts(
     manifest: &Manifest,
     cell: Option<&Cell>,
     tasks: impl IntoIterator<Item = Task>,
     lost: bool,
-) {
-    let mut roles: BTreeMap<Option<String>, BTreeMap<&str, usize>> = BTreeMap::new();
+) -> Vec<Task> {
+    let mut roles: BTreeMap<String, BTreeMap<&str, usize>> = BTreeMap::new();
+    let mut unnamed = Vec::new();
     for task in tasks {
-        let of = roles.entry(journal(manifest, cell, task)).or_default();
+        let Some(name) = journal(manifest, cell, task) else {
+            unnamed.push(task);
+            continue;
+        };
+        let of = roles.entry(name).or_default();
         *of.entry(task.role.name()).or_default() += 1;
     }
     for (name, roles) in roles {
@@ -71,18 +74,19 @@ pub(crate) fn starts(
             count => format!("{count} {role}s"),
         });
         let roles = roles.collect::<Vec<_>>().join(", ");
-        let name = or_unread(name);
         if lost {
             tracing::info!("tells {name} that an earlier disk of this machine is lost: {roles}");
         } else {
             tracing::info!("runs for {name}: {roles}");
         }
     }
+    unnamed
 }
 
 /// `task` ended.
 pub(crate) fn ended(manifest: &Manifest, cell: Option<&Cell>, task: Task, why: Ended) {
-    let name = or_unread(journal(manifest, cell, task));
+    let name = journal(manifest, cell, task);
+    let name = name.unwrap_or_else(|| "a journal whose name it did not read yet".to_owned());
     let role = task.role.name();
     match why {
         Ended::Retired => tracing::info!("the {role} of {name} ended: {why}"),

@@ -60,8 +60,8 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
         }
     }
 
-    /// Runs one task. It returns when the task has nothing more to do: its
-    /// journal replaced it, or it is a matchmaker whose store is lost.
+    /// Runs one task. It returns when the task has nothing more to do: a
+    /// node that retired, or a matchmaker whose store is lost.
     async fn one(&self, job: Job) -> Result<(), MachineError> {
         let Job {
             task,
@@ -93,7 +93,7 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
                         return Ok(());
                     }
                 }
-                run_lost_node(&config, id, network()?).await?;
+                Ok(run_lost_node(&config, id, network()?).await?)
             }
             Role::Matchmaker(id) => {
                 let of = journal_id(task.journal, StoreKind::Matchmaker, id.0);
@@ -105,19 +105,17 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
                 if self.is_lost(task, &dir, &ended).await? {
                     return Ok(());
                 }
-                ended?;
+                Ok(ended?)
             }
             Role::Controller(id) => {
                 let policy = self.policy;
                 let run = run_controller(&config, id, network()?, clock, random, policy);
-                Box::pin(run).await?;
+                Ok(Box::pin(run).await?)
             }
             Role::Batcher(_) | Role::Unbatcher(_) | Role::ProxyLeader(_) => {
                 unreachable!("a cell books no stateless task")
             }
         }
-        self.tell(task, Ended::Retired);
-        Ok(())
     }
 
     fn tell(&self, task: Task, why: Ended) {

@@ -39,6 +39,7 @@ pub struct Cli {
     /// How long the command goes on, in seconds, before it gives up.
     #[arg(
         long,
+        env = "PAROS_TIMEOUT",
         value_name = "SECONDS",
         default_value = "30",
         value_parser = seconds

@@ -16,8 +16,11 @@ parosd --listen 127.0.0.1:4501 --data ./cell/1 --cell 127.0.0.1:4501,127.0.0.1:4
 The program logs on stderr, one line for each fact: what it found on its disk,
 which journals it runs tasks for, a task that ended, when it becomes the
 controller, and the error that ends it. It warns before it deletes the stores of
-an older machine. `--log`, or `PAROSD_LOG`, sets the level. SIGINT and SIGTERM end it at once with code 0. The other exit
-codes:
+an older machine. `--log`, or `PAROSD_LOG`, sets the level.
+
+SIGINT and SIGTERM end the program at once with code 0. A start waits up to ten
+seconds for the lock, because the process before it can still end. The other
+exit codes:
 
 | Code | Meaning |
 |---|---|

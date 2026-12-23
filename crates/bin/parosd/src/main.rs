@@ -11,6 +11,7 @@ use std::io::IsTerminal as _;
 use std::path::Path;
 use std::pin::pin;
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 use clap::Parser;
 use futures::future::{Either, select};
@@ -128,15 +129,29 @@ async fn until_a_signal(settings: &Settings) -> Result<(), MachineError> {
     }
 }
 
+/// How long a new process waits for the directory. The one before it can hold
+/// the lock for a moment after it was killed.
+const LOCK_WAIT: Duration = Duration::from_secs(10);
+
 /// Takes the directory for this process, and makes it when it is not there.
 /// The lock lasts as long as the file.
 fn lock(dir: &str) -> Result<File, MachineError> {
     let at = Path::new(dir).join("LOCK");
     let made = std::fs::create_dir_all(dir).and_then(|()| File::create(&at));
     let file = made.map_err(|error| broken(format!("cannot use {dir}: {error}")))?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(broken(format!("another parosd uses {dir}"))),
-        Err(TryLockError::Error(error)) => Err(broken(format!("cannot lock {dir}: {error}"))),
+    let began = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) if began.elapsed() < LOCK_WAIT => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err(broken(format!("another parosd uses {dir}")));
+            }
+            Err(TryLockError::Error(error)) => {
+                return Err(broken(format!("cannot lock {dir}: {error}")));
+            }
+        }
     }
 }
