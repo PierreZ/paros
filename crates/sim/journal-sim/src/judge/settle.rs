@@ -305,7 +305,8 @@ impl Settle {
     }
 
     /// Why the journal is not steady, if it is not.
-    fn unsteady(&self) -> Option<String> {
+    #[must_use]
+    pub fn unsteady(&self) -> Option<String> {
         if self.steady() {
             return None;
         }

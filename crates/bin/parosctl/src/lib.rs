@@ -125,8 +125,8 @@ pub enum Command {
         #[arg(value_parser = tenant_name)]
         tenant: TenantName,
     },
-    /// Print the roles of a journal, and the machines that the cell booked for
-    /// each one.
+    /// Print the roles of a journal, the machines that the cell booked for
+    /// each one, and which of these machines do not answer.
     Show {
         /// The journal, as in `acme/orders`.
         #[arg(value_name = "TENANT/JOURNAL")]
@@ -396,10 +396,10 @@ impl Command {
             Self::Show { journal } => {
                 let tenant = client.tenant(journal.tenant.clone());
                 let described = tenant.describe(&journal.journal).await;
-                show::show(
-                    journal,
-                    &described.map_err(|error| CommandError::of(error, journal))?,
-                )
+                let described = described.map_err(|error| CommandError::of(error, journal))?;
+                let machines = described.machines().values().copied();
+                let asked = status::who(client, machines).await;
+                show::show(journal, &described, &asked)
             }
             Self::Write { journal, records } if records.is_empty() => {
                 return data::write_input(client, terminal, journal).await;

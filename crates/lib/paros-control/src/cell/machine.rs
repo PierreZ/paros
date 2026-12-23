@@ -89,7 +89,7 @@ impl Entry {
     ///
     /// # Panics
     ///
-    /// When the entry names a proxy leader or a replica: a cell books none.
+    /// When the entry names a replica: a cell books none.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Writer::new();
@@ -108,9 +108,9 @@ impl Entry {
                     Role::Node(id) => (0, id.0),
                     Role::Matchmaker(id) => (1, id.0),
                     Role::Controller(id) => (2, id.0),
+                    Role::ProxyLeader(index) => (4, *index as u64),
                     Role::Batcher(index) => (5, *index as u64),
                     Role::Unbatcher(index) => (6, *index as u64),
-                    Role::ProxyLeader(_) => panic!("a cell books no proxy leader"),
                     Role::Replica(_) => panic!("a cell books no replica"),
                 };
                 out.u8(2);
@@ -138,6 +138,7 @@ impl Entry {
                     0 => Role::Node(NodeId(id)),
                     1 => Role::Matchmaker(MatchmakerId(id)),
                     2 => Role::Controller(NodeId(id)),
+                    4 => Role::ProxyLeader(usize::try_from(id).ok()?),
                     5 => Role::Batcher(usize::try_from(id).ok()?),
                     6 => Role::Unbatcher(usize::try_from(id).ok()?),
                     _ => return None,
