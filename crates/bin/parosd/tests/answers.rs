@@ -9,11 +9,11 @@ use paros_consensus::journal::{JournalId, Seq};
 use paros_control::cell::health::TaskHealth;
 use paros_control::cell::{
     Cell, CellIds, Created, Creation, Description, Done, JournalName, MachineId, Plan, Refusal,
-    RequestId, Task, TenantId, TenantName, WriteLimits,
+    Report, RequestId, Task, TenantId, TenantName, View, WriteLimits,
 };
 use paros_protocol::{
-    CatalogRef, CellControllerRef, CreateRequest, FormationRef, ListRequest, ListTenantsRequest,
-    OpenRequest, RegisterRequest, Status,
+    CatalogRef, CellControllerRef, CreateRequest, FormationRef, Health, ListRequest,
+    ListTenantsRequest, OpenRequest, RegisterRequest, Status,
 };
 use paros_replicated_state_machine::StateMachine;
 use parosd::answer;
@@ -288,6 +288,60 @@ fn a_report_names_each_task_and_the_position_of_the_cell() {
     let report = answer::report(MachineId(7), Some(&cell), &tasks);
     assert_eq!(report.position, Some(cell.position().0));
     assert_ne!(cell.position(), read);
+}
+
+#[test]
+fn a_machine_names_the_machines_that_it_knows() {
+    assert_eq!(answer::machines(None).status(), Status::NotReady);
+    let mut cell = Cell::formed(&plan(WriteLimits::DEFAULT));
+    let joins = cell.join(MachineId(9), socket(2));
+    let joins = joins.expect("a free address").expect("a new machine");
+    assert!(cell.apply(Seq(0), joins).is_ok());
+
+    let reply = answer::machines(Some(&cell));
+    assert_eq!(reply.status(), Status::Done);
+    let told = (reply.machines.into_iter()).map(|one| (one.machine, one.socket, one.in_service));
+    let mut expected: Vec<_> = (1..=5)
+        .map(|n| (u64::from(n), socket(n).to_string(), n != 2))
+        .collect();
+    expected.push((9, socket(2).to_string(), true));
+    assert_eq!(told.collect::<Vec<_>>(), expected);
+}
+
+#[test]
+fn the_health_of_each_machine_comes_from_a_whole_round() {
+    let cell = Cell::formed(&plan(WriteLimits::DEFAULT));
+    let machines = cell.machines().iter();
+    let sockets = machines.map(|(id, one)| (*id, one.socket)).collect();
+    let mut view = View::new(&cell, 1);
+    let told = |view: &View| answer::health(Some((view, &sockets)));
+    assert_eq!(answer::health(None).status(), Status::NotReady);
+    assert_eq!(told(&view).status(), Status::NotReady);
+
+    let report = |id: MachineId| Report {
+        machine: id,
+        position: Some(Seq(id.0)),
+        tasks: BTreeMap::from([("node-1".to_owned(), TaskHealth::Lost)]),
+    };
+    let asked = |id: &MachineId| (*id, (id.0 != 4).then(|| report(*id)));
+    view.round(sockets.keys().map(asked).collect());
+    let reply = told(&view);
+    assert_eq!(reply.status(), Status::Done);
+    assert_eq!(reply.machines.len(), 5);
+    for (one, n) in reply.machines.iter().zip(1..) {
+        assert_eq!(
+            (one.machine, &one.socket),
+            (u64::from(n), &socket(n).to_string())
+        );
+        if n == 4 {
+            assert_eq!((one.health(), one.position), (Health::Silent, None));
+            assert_eq!(one.tasks, []);
+        } else {
+            assert_eq!(one.health(), Health::Answers);
+            assert_eq!(one.position, Some(u64::from(n)));
+            assert!(one.tasks[0].name == "node-1" && one.tasks[0].lost);
+        }
+    }
 }
 
 #[test]

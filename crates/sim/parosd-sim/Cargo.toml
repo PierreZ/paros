@@ -25,6 +25,7 @@ paros-journal = { path = "../../lib/paros-journal" }
 paros-journal-moonpool = { path = "../../lib/paros-journal-moonpool" }
 paros-protocol = { path = "../../lib/paros-protocol" }
 paros-replicated-state-machine = { path = "../../lib/paros-replicated-state-machine" }
+parosctl = { path = "../../bin/parosctl" }
 parosd = { path = "../../bin/parosd" }
 async-trait = "0.1"
 futures = "0.3"

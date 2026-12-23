@@ -255,6 +255,13 @@ impl Settle {
             .map_or_else(|_| Vec::new(), |(_, _, report)| report.members.clone())
     }
 
+    /// The matchmakers of the set in force; empty when none reported.
+    #[must_use]
+    pub fn matchmakers(&self) -> Vec<MatchmakerRef> {
+        self.set_in_force()
+            .map_or_else(Vec::new, |set| set.members.clone())
+    }
+
     /// The leadership of the one live leader, if exactly one leads.
     fn lead(&self) -> Option<Lead> {
         self.leader().ok().map(|(leader, _, report)| {

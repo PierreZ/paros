@@ -10,7 +10,8 @@ again, or runs two at the same time.
 Then the program asks the controller of the cell for tenants and up to two
 journals, with real calls. The controller is the one of `parosd`: every machine
 is a candidate, and the one that has the turn serves. The program sends some
-requests again, also after their answer. Each machine reads the control journal
+requests again, also after their answer, and leaves some calls just before their
+answer. Each machine reads the control journal
 and runs its tasks. The program opens each journal by its name, as a client
 does, and writes to it.
 
@@ -24,7 +25,8 @@ moonpool's fault engine chooses the faults. It takes down and wipes as many
 machines as the journals can lose, never more. After the faults stop, the cell
 must form if it did not (or `cell init` must say that the cell lost a
 majority of its first members), each journal must settle, take a write and give back
-every write that it acknowledged. The cell then has a created journal, or fewer
+every write that it acknowledged. A client that has only the name of a created
+journal must read it. The cell then has a created journal, or fewer
 than three machines still have their first id. Every machine must give the same
 tenants and the same journals. One controller must stay: for two timeouts of the election nobody
 else takes the control journal, and it creates a tenant at the start and at the
@@ -60,11 +62,27 @@ end.
   that nobody sent, or loses an acknowledged one.
 - **Liveness**: the cell or a journal does not settle after the faults stop, or
   no controller stays.
+- **Health**: after the faults stop, the controller says of a machine that it
+  answers when it does not, or the reverse. Or it names other tasks of a
+  machine than the cell books on it, or a lost task as one that runs. The harness
+  holds one machine down for this judge: on half of the seeds with a whole cell,
+  and always when another machine lost its disk before. It takes only a machine
+  that every journal can heal without: a journal has two spares, and a lost
+  store uses one.
+- **Status**: `parosctl status` shows as one that answers a machine that was
+  down for the whole command, or one whose address a new machine has. After the
+  faults stop, it does not come to the truth: the machines with their members
+  and spares, the controller, and each journal with its members, its spares and
+  its fault tolerance. Or it takes longer than its time limit.
 - A machine stops with no fault of its disk, or an assert fails.
 
 At the levels with rot, `src/rot.rs` also damages every copy of one record of
 a node. The store of that node then refuses to load, and its machine must
 answer that the node is lost.
+
+The network of a machine also loses the first garbage collections of some moves
+of a journal, so that a `status` can run in the middle of one. The leader sends
+them again.
 
 ## The controls
 
@@ -77,8 +95,14 @@ start, and then only when a client asks for something that it does not hold.
 `LeadsWithoutTerm` takes the control journal with no turn. `LeadsLate` takes it
 after its lease ran out, in a step that it began before. `StopsOnRefusal` is a
 controller that keeps its turn after a refusal and does nothing more.
-`NewIdOnRepeat` writes another request id than the one of the client. A judge
-must turn each one red.
+`NewIdOnRepeat` writes another request id than the one of the client.
+`NeverSilent` is a controller that never says that a machine is silent.
+`HealthHidesTask` is one that says nothing of one task of each machine.
+The names in `Status` are a `parosctl status` that takes no answer for an answer
+(`StatusTrustsSilence`), does not look which machine has an address
+(`StatusTrustsAddress`), believes the first controller or the first members of a
+journal for ever (`StatusKeepsController`, `StatusKeepsMembers`), and has no time
+limit (`StatusHasNoLimit`). A judge must turn each one red.
 
 ## Run it
 

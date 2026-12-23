@@ -792,7 +792,13 @@ async fn no_answer(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
             assert!(matches!(next, Err(JournalError::NotWriter)));
             ctx.time().sleep(long).await.map_err(failed)?;
             while let Err(error) = journal.take_over().await {
-                assert!(matches!(error, JournalError::NoAnswer), "{error}");
+                // One machine can refuse a call while the others are still
+                // silent. Both errors say: ask again.
+                let again = matches!(
+                    error,
+                    JournalError::NoAnswer | JournalError::Open(ClientError::NotReady)
+                );
+                assert!(again, "{error}");
             }
             let read = journal.read(Seq(0), Seq(u64::MAX)).await.map_err(failed)?;
             // The third record can be there, one time.

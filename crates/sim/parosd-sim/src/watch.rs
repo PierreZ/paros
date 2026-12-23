@@ -14,8 +14,8 @@ use journal_sim::under_test::recorded::{
 use journal_sim::under_test::whole::WholeReports;
 use moonpool_sim::SimContext;
 use paros_consensus::WriteOp;
-use paros_consensus::journal::WriterMode;
-use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry, RegistryStorage};
+use paros_consensus::journal::{JournalId, WriterMode};
+use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry, RegistryStorage, ToMatchmaker};
 use paros_control::cell::{Description, MachineId, Step, Task};
 use paros_journal::config::{Address, Role};
 use paros_journal::ports::{Network, Scrub, Storage};
@@ -60,7 +60,7 @@ impl Watched {
             ctx: ctx.clone(),
             record: record.clone(),
             stores: Stores::default(),
-            life: record.reigns().new_life(),
+            life: record.reigns().new_life(ctx.my_ip()),
             level,
             planted,
             whole: Mutex::default(),
@@ -191,19 +191,48 @@ impl Watch for Watched {
         let retired = recorder.clone();
         let retiring = Arc::new(move || retired.retired());
         let network = RecordedNetwork::new(network, recorder, retiring);
-        Seen::Runs(Box::new(if matches!(task.role, Role::Node(_)) {
+        let inner = if matches!(task.role, Role::Node(_)) {
             let whole = lock(&self.whole).get(&task).cloned();
             network.judging(whole.expect("a machine opens the store of a node before its network"))
         } else {
             network
+        };
+        Seen::Runs(Box::new(Running {
+            inner,
+            journal: task.journal,
+            ctx: self.ctx.clone(),
+            record: self.record.clone(),
         }))
+    }
+}
+
+/// The network of a task that runs. It loses some garbage collections
+/// ([`Record::loses_gc`]), as a network can: the leader sends them again.
+pub struct Running<N> {
+    inner: RecordedNetwork<N>,
+    journal: JournalId,
+    ctx: SimContext,
+    record: Record,
+}
+
+impl<N: Network> Running<N> {
+    async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
+        if let Packet::ToMatchmaker {
+            request: ToMatchmaker::Gc(gc),
+            ..
+        } = &packet
+            && self.record.loses_gc(self.journal, gc.watermark, &self.ctx)
+        {
+            return Ok(());
+        }
+        self.inner.send(to, packet).await
     }
 }
 
 /// The network of a task.
 pub enum Seen<N> {
     /// The task runs from its store.
-    Runs(Box<RecordedNetwork<N>>),
+    Runs(Box<Running<N>>),
     /// The task only answers that its store is lost.
     Lost(N),
 }
@@ -218,14 +247,14 @@ impl<N: Network> Network for Seen<N> {
 
     async fn receive(&self) -> io::Result<Packet> {
         match self {
-            Self::Runs(network) => network.receive().await,
+            Self::Runs(network) => network.inner.receive().await,
             Self::Lost(network) => network.receive().await,
         }
     }
 
     fn host(&self, address: &Address) -> String {
         match self {
-            Self::Runs(network) => network.host(address),
+            Self::Runs(network) => network.inner.host(address),
             Self::Lost(network) => network.host(address),
         }
     }

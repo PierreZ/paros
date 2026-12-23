@@ -1134,7 +1134,10 @@ dependencies = [
  "paros-replicated-state-machine",
  "parosctl",
  "prost",
+ "rlimit",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -1154,6 +1157,7 @@ dependencies = [
  "paros-journal-moonpool",
  "paros-protocol",
  "paros-replicated-state-machine",
+ "parosctl",
  "parosd",
 ]
 
@@ -1369,6 +1373,15 @@ checksum = "b4a459cddafb3fe76b31fd8f1108007566c40301feb64dc7b54656eb7388172b"
 dependencies = [
  "crypto-bigint",
  "hmac",
+]
+
+[[package]]
+name = "rlimit"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "89be6f31978e7fb890f29af88b6040c1524cb9b254d20724190c2bb4d438d550"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

@@ -38,6 +38,16 @@ fn the_flags_name_a_machine() {
 }
 
 #[test]
+fn the_log_has_a_level() {
+    let level = |level: &str| {
+        let line = format!("parosd --listen 127.0.0.1:1 --data d --log {level}");
+        parse(&line).map(|flags| flags.log.to_string())
+    };
+    assert_eq!(level("debug"), Ok("debug".to_owned()));
+    assert_eq!(level("loud"), Err(ErrorKind::ValueValidation));
+}
+
+#[test]
 fn an_address_that_nobody_can_call_is_refused() {
     for listen in ["127.0.0.1:0", "0.0.0.0:4501", "[::]:4501"] {
         let flags = parse(&format!("parosd --listen {listen} --data d")).expect("flags");
