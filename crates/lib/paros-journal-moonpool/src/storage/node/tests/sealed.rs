@@ -12,9 +12,9 @@ use paros_consensus::journal::{
 use paros_consensus::{
     ColocatedNode, Config, Limits, Message, NodeId, Slot, Storage as CoreStorage, Value, WriteOp,
 };
-use paros_journal::ports::Storage;
+use paros_journal::ports::{Scrubbed, Storage};
 
-use super::super::{NodeMeta, SEALED};
+use super::super::{INTERIM, NodeMeta, NodeRecord, SEALED};
 use super::{Dir, ID, accept, ballot, ballot_id, config, damage, formatted, learn, run, write};
 use super::{NodeImage, NodeStore, learned_key, same_as};
 
@@ -142,6 +142,124 @@ fn a_damaged_sealed_state_loses_the_base_and_no_vote() {
         assert_eq!(image.sealed_state(), sealed);
         assert_eq!(image.learned_first(), Slot(2));
         assert_eq!(image.initial_state().0.chosen_index, Some(Slot(1)));
+    });
+}
+
+/// A trim jump to `point`, with the state at that point.
+fn jump(point: u64) -> WriteOp {
+    WriteOp::TrimmedTo {
+        point: Slot(point),
+        state: state(3, point),
+    }
+}
+
+/// A store whose sealed state at slot 9 is damaged on the disk.
+async fn lost_at_nine(dir: &Dir) -> Store {
+    let mut store = formatted(dir, JournalConfig::small()).await;
+    loaded(&mut store).await;
+    store.persist(&[jump(9)]).await.expect("persist");
+    drop(store);
+    let payload = postcard::to_allocvec(&(Slot(0), Slot(9), state(3, 9))).expect("encode");
+    damage(dir, &payload);
+    reopened(dir)
+}
+
+/// A node with a damaged sealed state learns an older one from a peer that
+/// lags. The node boots from it, but the damaged entry stays on the disk,
+/// and the store is not whole: slots below the lost floor still have one copy
+/// less. The first state at or above the lost floor ends the damage.
+#[test]
+fn an_older_sealed_state_does_not_end_the_damage() {
+    for healed in [9, 12] {
+        let dir = Dir::new(&format!("node-sealed-older-{healed}"));
+        run(async {
+            let mut store = lost_at_nine(&dir).await;
+            let image = loaded(&mut store).await;
+            assert!(image.sealed_damaged());
+            assert_eq!(image.sealed_unread(), [NodeRecord::Sealed]);
+            // The lost floor outlives a batch with no sealed state.
+            let vote = accept(20, ballot(1, 1), write(20, b"vote"));
+            store.persist(&[vote]).await.expect("persist");
+            for older in [4, 6] {
+                let mut store = reopened(&dir);
+                loaded(&mut store).await;
+                store.persist(&[jump(older)]).await.expect("persist");
+                for _ in 0..4 * crate::storage::SCRUB_EVERY {
+                    let found = store.scrub(true).await.expect("scrub").found;
+                    assert_ne!(found, Scrubbed::Pass, "the lost floor is not back");
+                }
+                let image = loaded(&mut store).await;
+                assert!(!image.sealed_damaged());
+                assert_eq!(image.sealed_unread(), [NodeRecord::Sealed]);
+                assert_eq!(image.sealed_state(), state(3, older));
+                assert_eq!(image.learned_first(), Slot(older));
+                let chosen = image.initial_state().0.chosen_index;
+                assert_eq!(chosen, Some(Slot(older - 1)));
+            }
+            let mut store = reopened(&dir);
+            loaded(&mut store).await;
+            store.persist(&[jump(healed)]).await.expect("persist");
+            let image = loaded(&mut store).await;
+            assert_eq!(image.sealed_unread(), []);
+            assert_eq!(image.sealed_state(), state(3, healed));
+            assert_eq!(image.learned_first(), Slot(healed));
+            let (journal, _) = store.open.as_mut().expect("an open store");
+            let entries = journal.replay(INTERIM..).await.expect("replay");
+            assert_eq!(entries.len(), 1, "the interim state is cleared");
+        });
+    }
+}
+
+/// Both sealed states are damaged: the node boots with no base again, and
+/// still waits for the floor that it lost first.
+#[test]
+fn a_damaged_interim_state_loses_the_base_again() {
+    let dir = Dir::new("node-sealed-interim-damaged");
+    run(async {
+        let mut store = lost_at_nine(&dir).await;
+        loaded(&mut store).await;
+        store.persist(&[jump(4)]).await.expect("persist");
+        drop(store);
+        let payload = postcard::to_allocvec(&(Slot(0), Slot(4), state(3, 4))).expect("encode");
+        damage(&dir, &payload);
+        let mut store = reopened(&dir);
+        let image = loaded(&mut store).await;
+        assert!(image.sealed_damaged());
+        assert_eq!(image.learned_first(), Slot(0));
+        let both = [NodeRecord::Interim, NodeRecord::Sealed];
+        assert_eq!(image.sealed_unread(), both);
+        store.persist(&[jump(6)]).await.expect("persist");
+        let image = loaded(&mut store).await;
+        assert_eq!(image.sealed_unread(), [NodeRecord::Sealed]);
+        assert_eq!(image.learned_first(), Slot(6));
+    });
+}
+
+/// A crash can keep the sealed state that ended the damage and lose the clear
+/// of the interim one. The load takes the newer state, and the next batch
+/// clears the older one.
+#[test]
+fn a_left_interim_state_is_cleared() {
+    let dir = Dir::new("node-sealed-interim-left");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        loaded(&mut store).await;
+        store.persist(&[jump(9)]).await.expect("persist");
+        drop(store);
+        let payload = postcard::to_allocvec(&(Slot(0), Slot(4), state(3, 4))).expect("encode");
+        let mut batch = Batch::new();
+        batch.put(INTERIM, 0, ballot_id(ballot(0, 0)), payload);
+        commit(&dir, batch).await;
+        let mut store = reopened(&dir);
+        let image = loaded(&mut store).await;
+        assert_eq!(image.sealed_state(), state(3, 9));
+        assert_eq!(image.learned_first(), Slot(9));
+        let vote = accept(20, ballot(1, 1), write(20, b"vote"));
+        store.persist(&[vote]).await.expect("persist");
+        let (journal, _) = store.open.as_mut().expect("an open store");
+        let entries = journal.replay(INTERIM..).await.expect("replay");
+        assert_eq!(entries.len(), 1, "the interim state is cleared");
+        assert_eq!(loaded(&mut store).await.sealed_state(), state(3, 9));
     });
 }
 

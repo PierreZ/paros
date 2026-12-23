@@ -85,9 +85,19 @@ const LEARNED: u64 = 1 << 63;
 /// table is in it and has no bound, so it does not fit in the metainfo.
 const SEALED: u64 = u64::MAX;
 
+/// The key of the interim sealed state. A node whose entry at [`SEALED`] is
+/// damaged learns its base again from a peer, and that peer can lag: the
+/// state that it serves can be below the floor that the node lost. A write of
+/// such a state at `SEALED` would end the damage on the disk while the slots
+/// between the two floors have one copy less. So the store keeps the
+/// damaged entry, and writes each state below the lost floor here. The first
+/// state at or above the lost floor goes to `SEALED`, and this key is
+/// cleared.
+const INTERIM: u64 = SEALED - 1;
+
 /// The key of the learned record at `slot`.
 fn learned_key(slot: Slot) -> u64 {
-    let key = LEARNED.checked_add(slot.0).filter(|key| *key < SEALED);
+    let key = LEARNED.checked_add(slot.0).filter(|key| *key < INTERIM);
     key.expect("a slot fits between the first key of the learned log and the sealed state")
 }
 
@@ -103,6 +113,9 @@ pub enum NodeRecord {
     /// The replica's floor, with the state that the slots below it folded
     /// to.
     Sealed,
+    /// The same below a floor that the replica lost, until it has that floor
+    /// again.
+    Interim,
 }
 
 impl NodeRecord {
@@ -111,6 +124,8 @@ impl NodeRecord {
     pub fn of(id: u64) -> Self {
         if id == SEALED {
             Self::Sealed
+        } else if id == INTERIM {
+            Self::Interim
         } else if id >= LEARNED {
             Self::Learned(Slot(id - LEARNED))
         } else {
@@ -125,6 +140,7 @@ impl NodeRecord {
             Self::Vote(slot) => slot.0,
             Self::Learned(slot) => learned_key(slot),
             Self::Sealed => SEALED,
+            Self::Interim => INTERIM,
         }
     }
 }
@@ -175,6 +191,13 @@ struct Sealed {
     damaged: bool,
     /// The entry holds a floor that the metainfo does not.
     ahead: bool,
+    /// The floor of the damaged entry at [`SEALED`], until the replica has a
+    /// state at or above it.
+    lost: Option<Slot>,
+    /// The journal holds an entry at [`INTERIM`].
+    interim: bool,
+    /// The entries at [`SEALED`] and [`INTERIM`] that read damaged.
+    unread: Vec<NodeRecord>,
 }
 
 /// Reads the sealed state of `journal`, and sets the replica's floor of
@@ -189,27 +212,50 @@ struct Sealed {
 /// promise is no longer read ([`NodeImage::raise_promise`]).
 ///
 /// A damaged entry loses the base of the replica and nothing of the
-/// acceptor. The node boots with no floor and no chosen index, keeps its votes
+/// acceptor. The node boots from the interim state ([`INTERIM`]), if there is
+/// one. Else it boots with no floor and no chosen index, keeps its votes
 /// and its learned records, and learns the state again from the trim point
 /// of a peer, as a node that was down for long does.
 async fn load_sealed<P: LocalStorageProvider>(
     journal: &mut Journal<P>,
     meta: &mut NodeMeta,
 ) -> io::Result<Sealed> {
-    let read = journal
-        .replay(SEALED..)
+    let entries = journal
+        .replay(INTERIM..)
         .await
-        .map_err(|e| device_failed("the sealed state of a node does not read", &e, &e))?
-        .into_iter()
-        .next();
-    match read {
-        None => Ok(Sealed {
+        .map_err(|e| device_failed("the sealed state of a node does not read", &e, &e))?;
+    let (mut sealed, mut interim) = (None, None);
+    let mut unread = Vec::new();
+    for (key, read) in entries {
+        if matches!(read, Err(ReadError::Damaged { .. })) {
+            unread.push(NodeRecord::of(key));
+        }
+        if key == SEALED {
+            sealed = Some(read);
+        } else {
+            interim = Some(read);
+        }
+    }
+    let held = interim.is_some();
+    let Some(read) = sealed else {
+        return Ok(Sealed {
             state: meta.sealed.clone(),
-            promise: Ballot::zero(),
-            damaged: false,
-            ahead: false,
-        }),
-        Some((_, Ok(entry))) => {
+            interim: held,
+            unread,
+            ..Sealed::default()
+        });
+    };
+    let lost = match &read {
+        // The metainfo keeps the lost floor while the entry is damaged.
+        Err(ReadError::Damaged { id, .. }) => Some((meta.learned_first, id_ballot(id))),
+        _ => None,
+    };
+    let base = match (lost, interim) {
+        (Some(_), Some(interim)) => interim,
+        _ => read,
+    };
+    let mut loaded = match base {
+        Ok(entry) => {
             let (first, floor, state): (Slot, _, _) = postcard::from_bytes(&entry.payload)
                 .map_err(|e| refused("the sealed state of a node does not decode", e))?;
             let ahead = first > meta.first || floor > meta.learned_first;
@@ -218,29 +264,45 @@ async fn load_sealed<P: LocalStorageProvider>(
             meta.sealed = JournalState::default();
             let below = floor.0.checked_sub(1).map(Slot);
             meta.hard.chosen_index = meta.hard.chosen_index.max(below);
-            Ok(Sealed {
+            Sealed {
                 state,
                 promise: id_ballot(&entry.id),
-                damaged: false,
                 ahead,
-            })
+                ..Sealed::default()
+            }
         }
-        Some((_, Err(ReadError::Damaged { id, .. }))) => {
+        Err(ReadError::Damaged { id, .. }) => {
             meta.learned_first = Slot(0);
             meta.sealed = JournalState::default();
             meta.hard.chosen_index = None;
-            Ok(Sealed {
-                state: JournalState::default(),
+            Sealed {
                 promise: id_ballot(&id),
                 damaged: true,
-                ahead: false,
-            })
+                ..Sealed::default()
+            }
         }
-        Some((_, Err(failed))) => Err(read_failed(
-            "the sealed state of a node does not read",
-            failed,
-        )),
+        Err(failed) => {
+            return Err(read_failed(
+                "the sealed state of a node does not read",
+                failed,
+            ));
+        }
+    };
+    if let Some((floor, promise)) = lost {
+        loaded.promise = loaded.promise.max(promise);
+        loaded.lost = Some(floor);
     }
+    loaded.interim = held;
+    loaded.unread = unread;
+    Ok(loaded)
+}
+
+/// The metainfo that a batch stores: `meta`, with the floor `lost` that the
+/// replica does not have again ([`INTERIM`]).
+fn encode_meta(meta: &NodeMeta, lost: Option<Slot>) -> io::Result<Vec<u8>> {
+    let mut stored = meta.clone();
+    stored.learned_first = stored.learned_first.max(lost.unwrap_or_default());
+    stored.encode()
 }
 
 /// What a node boots from: the scalars of the metainfo, the votes and the
@@ -274,11 +336,18 @@ impl NodeImage {
         self.vote_ahead
     }
 
-    /// Whether the entry of the sealed state was damaged: the node boots
-    /// with an empty one and no floor, and learns it again from a peer.
+    /// Whether the node has no sealed state that reads: it boots with an
+    /// empty one and no floor, and learns it again from a peer.
     #[must_use]
     pub fn sealed_damaged(&self) -> bool {
         self.sealed.damaged
+    }
+
+    /// The entries of the sealed state that read damaged. The node can boot
+    /// from the interim one while the other one is in this list.
+    #[must_use]
+    pub fn sealed_unread(&self) -> &[NodeRecord] {
+        &self.sealed.unread
     }
 
     /// The promise the image boots with: the promise of the metainfo, raised
@@ -454,6 +523,11 @@ pub struct NodeStore<P: LocalStorageProvider> {
     /// raised the replica's floor above it is durable: a load reads the
     /// learned log from that floor and never sees the keys left below it.
     cleared: Slot,
+    /// The floor that the damaged entry at [`SEALED`] held, while it waits
+    /// for a state at or above it.
+    lost: Option<Slot>,
+    /// The journal holds an entry at [`INTERIM`].
+    interim: bool,
     /// No call of the pass of the scrub under way ended with damage that it
     /// knew of ([`Scrubbed::Pass`]).
     clean: bool,
@@ -478,6 +552,8 @@ impl<P: LocalStorageProvider> NodeStore<P> {
             config,
             open: None,
             cleared: Slot(0),
+            lost: None,
+            interim: false,
             clean: true,
             waits: false,
             scrubs: 0,
@@ -537,7 +613,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             .await
             .map_err(|e| device_failed("the log of a node does not read", &e, &e))?;
         let records = journal
-            .replay(learned_key(meta.learned_first)..SEALED)
+            .replay(learned_key(meta.learned_first)..INTERIM)
             .await
             .map_err(|e| device_failed("the learned log of a node does not read", &e, &e))?;
         for (position, read) in votes {
@@ -581,6 +657,8 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         image.raise_promise();
         self.open = Some((journal, image.meta.clone()));
         self.cleared = Slot(0);
+        self.lost = image.sealed.lost;
+        self.interim = image.sealed.interim;
         self.clean = true;
         Ok(Some(image))
     }
@@ -630,13 +708,23 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
                 .map_err(|e| refused("a record of a node does not encode", e))?;
             batch.put(key, ballot.round, ballot_id(*ballot), payload);
         }
+        // A state below the floor that a damaged entry held does not end the
+        // damage: it goes beside it.
+        let lost = self
+            .lost
+            .filter(|lost| next.learned_first < *lost || sealed.is_none());
+        let interim = lost.is_some() && (self.interim || sealed.is_some());
+        if self.interim && !interim {
+            batch.clear(INTERIM..SEALED, next.hard.max_promised_ballot.round);
+        }
         if let Some(sealed) = sealed {
             let payload = postcard::to_allocvec(&(next.first, next.learned_first, sealed))
                 .map_err(|e| refused("the sealed state of a node does not encode", e))?;
             // No ballot chose it: its Paxos time is the promise of the batch,
             // which a load reads back from the id.
             let promise = next.hard.max_promised_ballot;
-            batch.put(SEALED, promise.round, ballot_id(promise), payload);
+            let key = if lost.is_some() { INTERIM } else { SEALED };
+            batch.put(key, promise.round, ballot_id(promise), payload);
         }
         // The floor of the journal, not the one of `before`: a load can raise
         // the acceptor's floor above it (`load_sealed`).
@@ -650,8 +738,8 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         // lost in silence. Witnessed, a double fault of it is a refusal at
         // every load.
         let puts = !votes.is_empty() || !learned.is_empty() || sealed.is_some();
-        if next != before || puts || raised {
-            batch.set_meta(next.encode()?);
+        if next != before || puts || raised || interim != self.interim {
+            batch.set_meta(encode_meta(&next, lost)?);
         }
         if batch.is_empty() {
             return Ok(());
@@ -664,6 +752,8 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             Ok(()) => {
                 *meta = next;
                 self.cleared = cleared;
+                self.lost = lost;
+                self.interim = interim;
                 Ok(())
             }
             Err(failed) => {
@@ -715,7 +805,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
                 meta.hard.max_promised_ballot.round,
             );
             // The metainfo witnesses the batch, as in `persist`.
-            batch.set_meta(meta.encode()?);
+            batch.set_meta(encode_meta(meta, self.lost)?);
             cleared = journal
                 .commit(batch)
                 .await
