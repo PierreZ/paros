@@ -38,9 +38,12 @@
 
 mod batcher;
 mod controller;
+mod counted;
 mod matchmaker;
 mod node;
 mod proxy_leader;
+mod reads;
+mod replica;
 mod unbatcher;
 
 pub use batcher::run_batcher;
@@ -49,6 +52,7 @@ pub use matchmaker::run_matchmaker;
 pub use node::{run_lost_node, run_node};
 pub use paros_controller::Policy;
 pub use proxy_leader::run_proxy_leader;
+pub use replica::run_replica;
 pub use unbatcher::run_unbatcher;
 
 use std::collections::BTreeMap;
@@ -57,11 +61,11 @@ use std::time::Duration;
 
 use paros_consensus::NodeId;
 use paros_consensus::contract::feedback::MatchmakerFeedback;
-use paros_consensus::contract::reply::Reply;
+use paros_consensus::contract::reply::{Reply, ResultBatch};
 use paros_consensus::journal::JournalId;
 use paros_consensus::membership::MatchmakerSet;
 
-use crate::config::{Address, AddressBook, Role};
+use crate::config::{Address, AddressBook, JournalConfig, Role};
 use crate::ports::Network;
 use crate::wire::{Feedback, Packet};
 
@@ -122,6 +126,28 @@ impl std::error::Error for TaskError {}
 /// Sends `reply` to the address that its request named. A request whose
 /// address is no address of this network gets no reply: a correct client
 /// never sends one.
+/// The results of one slot: to the unbatcher that the core named, or, with
+/// no unbatcher, each to its client.
+pub(crate) async fn send_results<N: Network>(
+    network: &N,
+    config: &JournalConfig,
+    batch: ResultBatch,
+) {
+    match batch.unbatcher {
+        Some(unbatcher) => {
+            let index = usize::try_from(unbatcher.0).unwrap_or(usize::MAX);
+            if let Some(address) = config.unbatchers.get(index) {
+                let _ = network.send(address, Packet::Results(batch)).await;
+            }
+        }
+        None => {
+            for reply in batch.replies {
+                send_reply(network, reply).await;
+            }
+        }
+    }
+}
+
 pub(crate) async fn send_reply<N: Network>(network: &N, reply: Reply) {
     if let Some(address) = Address::from_client(&reply.reply_to) {
         let _ = network.send(&address, Packet::Reply(reply)).await;

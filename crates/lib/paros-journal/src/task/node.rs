@@ -2,21 +2,18 @@
 //! its network and its clock, and what the node does with the matchmaker
 //! set, which a journal controller owns ([`handover`]).
 
-mod counted;
 mod handover;
 mod patience;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use moonpool_buggify::{buggify_with_prob, hint};
-use paros_consensus::contract::limits::{READ_BATCH, READ_TTL_TICKS};
+use paros_consensus::contract::limits::READ_TTL_TICKS;
 use paros_consensus::contract::message::Audience;
-use paros_consensus::contract::reply::ResultBatch;
 use paros_consensus::contract::write::Bound;
 use paros_consensus::journal::{ClientId, Command, Op, Request, RequestId};
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem, ReaderId};
 use paros_consensus::node::{OrderResult, ProposeResult, ReconfigureRefusal};
-use paros_consensus::replica::LogRead;
 use paros_consensus::{Ballot, ColocatedNode, Message, NodeId, Slot, WriteOp};
 
 use self::patience::Patience;
@@ -24,8 +21,9 @@ use crate::config::{Address, AddressBook, JournalConfig, Replication, Role};
 use crate::ports::{Clock, Network, Random, Storage};
 use crate::race::{First, first};
 use crate::shard;
-use crate::task::{TaskError, announce_to, next_beat_after, send_reply};
-use counted::Counted;
+use crate::task::counted::Counted;
+use crate::task::reads::{Reads, page};
+use crate::task::{TaskError, announce_to, next_beat_after, send_results};
 
 use crate::wire::{
     ChangeRefusal, ClientAnswer, ClientCall, Feedback, Members, Packet, PageAsk, RetireWait,
@@ -86,16 +84,6 @@ fn not_in_flight(
         .collect()
 }
 
-/// A read of a handle's reader that this node holds until its replica
-/// executed the read's index, with the page it asks for.
-struct Reading {
-    /// Where the page goes: the handle.
-    reply_to: Address,
-    page: PageAsk,
-    /// The tick of the node when the `Read` came.
-    since: u64,
-}
-
 /// A move that this leader started for an operator: its answer waits
 /// until a matchmaker quorum registered the move's ballot.
 struct Moving {
@@ -150,13 +138,11 @@ struct Node<'a, S, N> {
     /// The client calls that this node took, by sender and call id, with
     /// the tick when each came ([`Node::take_once`]).
     taken: BTreeMap<(Address, u64), u64>,
-    /// The address of each reader (Compartmentalized Paxos §3.4) that
-    /// sent this node a `PreRead` or a `Read`, with the tick of the last
-    /// one: the core answers a reader by its name, and the node sends the
-    /// answer to this address.
-    readers: BTreeMap<ReaderId, (Address, u64)>,
-    /// The reads that the core holds, by reader and token.
-    reading: BTreeMap<(ReaderId, u64), Reading>,
+    /// The readers (Compartmentalized Paxos §3.4) that sent this node a
+    /// `PreRead` or a `Read`, and the reads that the core holds: the core
+    /// answers a reader by its name, and the node sends the answer to the
+    /// address the reader last sent from.
+    reads: Reads,
     /// The moves whose answer waits on their registration.
     moving: Vec<Moving>,
     /// The configurations that this node last declared to a simulation as
@@ -303,6 +289,7 @@ where
     let counted = Counted {
         image: &image,
         proxy_count: config.proxy_leaders.len(),
+        replica_count: config.replicas.len(),
     };
     let core = ColocatedNode::new(&counted, config.core_limits())
         .with_unbatcher_count(config.unbatchers.len());
@@ -322,8 +309,7 @@ where
         network,
         proposed: BTreeMap::new(),
         taken: BTreeMap::new(),
-        readers: BTreeMap::new(),
-        reading: BTreeMap::new(),
+        reads: Reads::default(),
         moving: Vec::new(),
         declared: None,
         grid_columns: BTreeSet::new(),
@@ -1050,9 +1036,7 @@ where
         // The core holds a read for one read window: its page and its
         // reader's address stay as long, whatever `pending_ticks` is.
         let read_window = keep.max(READ_TTL_TICKS);
-        let held = |since: u64| now.saturating_sub(since) <= read_window;
-        self.reading.retain(|_, reading| held(reading.since));
-        self.readers.retain(|_, (_, since)| held(*since));
+        self.reads.expire(now, read_window);
         self.taken
             .retain(|_, since| now.saturating_sub(*since) <= keep);
         // A tick can end a CheckQuorum window, so the members that hold the
@@ -1281,26 +1265,9 @@ where
     /// message, or more pages than a `Read` holds, is not a reader's: a
     /// correct handle never sends it, and the node drops it.
     fn take_read(&mut self, reply_to: Address, message: Message, pages: Vec<PageAsk>) {
-        let reader = match &message {
-            Message::PreRead { reply_to, .. } | Message::Read { reply_to, .. } => *reply_to,
-            _ => return,
-        };
-        if pages.len() > READ_BATCH {
-            return;
+        if let Some(message) = self.reads.take(reply_to, message, pages, self.core.ticks()) {
+            self.core.step(message);
         }
-        let now = self.core.ticks();
-        if let Message::Read { ctxs, .. } = &message {
-            for page in pages.into_iter().filter(|page| ctxs.contains(&page.ctx)) {
-                let reading = Reading {
-                    reply_to: reply_to.clone(),
-                    page,
-                    since: now,
-                };
-                self.reading.insert((reader, page.ctx), reading);
-            }
-        }
-        self.readers.insert(reader, (reply_to, now));
-        self.core.step(message);
     }
 
     /// A batch of a batcher or of a handle: the leader proposes it as one
@@ -1366,7 +1333,7 @@ where
     async fn send(&self, pool: &[NodeId], audience: &Audience, message: Message) {
         // An answer to a reader goes to the address it last sent from.
         if let Some(reader) = audience.reader() {
-            if let Some((address, _)) = self.readers.get(&reader) {
+            if let Some(address) = self.reads.address(reader) {
                 let packet = Packet::Peer {
                     from: self.id,
                     message,
@@ -1390,7 +1357,14 @@ where
             }
             return;
         }
-        for to in audience.resolve(pool, self.id) {
+        // The learners are the nodes of the pool and the replicas of the
+        // tier, which no pool names.
+        let replicas: Vec<NodeId> = if *audience == Audience::Learners {
+            self.book.replicas().map(|(replica, _)| replica).collect()
+        } else {
+            Vec::new()
+        };
+        for to in audience.resolve(pool, self.id).into_iter().chain(replicas) {
             if let Some(address) = self.book.get(to) {
                 let packet = Packet::Peer {
                     from: self.id,
@@ -1577,13 +1551,15 @@ where
                 }
             }
             for batch in results {
-                self.send_results(batch).await;
+                send_results(&self.network, self.config, batch).await;
             }
             let mut answers = Vec::new();
             for read in served {
-                if let Some(reading) = self.reading.remove(&read) {
-                    let answer = self.page(reading.page);
-                    answers.push((reading.reply_to, read.1, answer));
+                if let Some((reply_to, ask)) = self.reads.served(read) {
+                    let answer = page(&self.config.tunables, ask, |max, bytes| {
+                        self.core.read_log(ask.from, max, bytes)
+                    });
+                    answers.push((reply_to, read.1, answer));
                 }
             }
             for (reply_to, ctx, answer) in answers {
@@ -1624,42 +1600,6 @@ where
             );
             self.answer(&reply_to, id, ClientAnswer::Reconfiguring(ballot))
                 .await;
-        }
-    }
-
-    /// The results of one slot: to the unbatcher that the core named, or,
-    /// with no unbatcher, each to its client.
-    async fn send_results(&self, batch: ResultBatch) {
-        match batch.unbatcher {
-            Some(unbatcher) => {
-                let index = usize::try_from(unbatcher.0).unwrap_or(usize::MAX);
-                if let Some(address) = self.config.unbatchers.get(index) {
-                    let _ = self.network.send(address, Packet::Results(batch)).await;
-                }
-            }
-            None => {
-                for reply in batch.replies {
-                    send_reply(&self.network, reply).await;
-                }
-            }
-        }
-    }
-
-    /// The page of a read whose linearizable point this node reached. It
-    /// carries at most the write limits, so it fits the frame that a write
-    /// fits. A lone record above the byte limit cannot exist: every record
-    /// came in a write inside the limits.
-    fn page(&self, ask: PageAsk) -> ClientAnswer {
-        let tunables = &self.config.tunables;
-        let max = ask.max.min(tunables.write_records);
-        match self.core.read_log(ask.from, max, tunables.write_bytes) {
-            LogRead::Page(page) => ClientAnswer::Records {
-                from: ask.from,
-                records: page.records,
-                view: page.state,
-            },
-            LogRead::Truncated(view) => ClientAnswer::Truncated(view),
-            LogRead::NotHeld => ClientAnswer::NotServed,
         }
     }
 

@@ -214,6 +214,19 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   pass; the controls `grid_majority`, `plus_one`, `tally_none`, `two_current`, `damage_drop`,
   `repair_peer` and `drop_first` fail), [`specs/tla/ctrl-grid-majority/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/ctrl-grid-majority/) (`majority`) and
   [`specs/tla/ctrl-grid-restart/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/ctrl-grid-restart/) (`grid4_restart`).
+- **D14. The replica tier of a journal is a fixed list, a lost replica starts again empty under
+  its index, and the nodes still learn.** SRSM §3.3 has a fixed set of replicas and no disk
+  fault; frankenpaxos never replaces a replica. paros-journal: `JournalConfig::replicas` is fixed
+  for the life of a journal, and every configuration names that many replicas (L35 of
+  `known-limits.md`). A replica whose store is lost is formatted again under the same index
+  (`JournalConfig::replica_config`) and catches up from the other replicas and the nodes; it
+  holds no promise and no vote, so its first report is its true watermark. Each node keeps its
+  learned log beside the tier (the module doc of `replica_node.rs` says why a node stays a
+  learner). Why: a replica is named by its index (`ReplicaId::replier_of`, the rows of a read),
+  so the tier keeps its indexes; the floor point needs `f + 1` learners of each slot, and the
+  fault engine takes at most `f` replica stores. Check: the example `replicas` of paros-journal
+  runs a tier; journal-sim judges the tier under faults in step 3 of #1868 (roles in the
+  journal), PR 2.
 
 ## Matchmaker Paxos
 

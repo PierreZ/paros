@@ -144,6 +144,8 @@ jobs:
         run: nix develop --command cargo run -p paros-journal --example many_writers
       - name: Run the journal example proxy_leaders
         run: nix develop --command cargo run -p paros-journal --example proxy_leaders
+      - name: Run the journal example replicas
+        run: nix develop --command cargo run -p paros-journal --example replicas
       # One journal on moonpool-rpc under moonpool-sim: three machines, each one runtime with
       # a node and a matchmaker, and a program that makes the four calls
       # (`crates/lib/paros-journal-moonpool/examples/`).
