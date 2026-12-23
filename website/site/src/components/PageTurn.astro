@@ -1,0 +1,16 @@
+---
+// In the <head> of each page of the paper walkthroughs: the change of page
+// (public/paper-pages.css). The browser gives up a transition when the reader goes
+// on before its end; that is no error, so the script takes the answer.
+import { url } from "../nav";
+---
+<link rel="stylesheet" href={url("paper-pages.css")} />
+<script is:inline>
+  ["pageswap", "pagereveal"].forEach(function (name) {
+    window.addEventListener(name, function (e) {
+      if (!e.viewTransition) return;
+      e.viewTransition.ready.catch(function () {});
+      e.viewTransition.finished.catch(function () {});
+    });
+  });
+</script>

@@ -1,0 +1,12 @@
+/* The change of page of the paper walkthroughs (src/layouts/Paper.astro and
+ * their index): the browser fades from one page to the next, and the bars stay in
+ * place. A browser without cross-document view transitions changes the page as
+ * usual, and so does one with reduced motion. */
+@media (prefers-reduced-motion: no-preference) {
+  @view-transition { navigation: auto; }
+  .topbar { view-transition-name: paper-topbar; }
+  .paper-foot { view-transition-name: paper-foot; }
+  ::view-transition-old(root) { animation-duration: 120ms; }
+  ::view-transition-new(root) { animation: 200ms ease-out paper-page; }
+  @keyframes paper-page { from { opacity: 0; transform: translateY(8px); } }
+}

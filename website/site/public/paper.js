@@ -26,13 +26,24 @@
 // one player plays at a time, and with reduced motion there is no Play and each
 // step appears complete. The address ?speed=8 plays 8 times as fast (the smoke
 // test); it never starts the player.
+//
+// The pages change like slides, and only when the reader asks: the left and right
+// arrow keys outside a player, and a swipe outside a player and outside a box that
+// scrolls, follow the links of the pager (those of
+// the bar at the bottom, which is on every page and shown on a phone). The last step of the last scene of a
+// page has the link "Next page".
+//
+// On the index: the open chapters and "Short path only" stay in this browser.
+// Without storage they work until the page closes.
 (function () {
+  function read(key) { try { return window.localStorage.getItem(key); } catch (e) { return null; /* storage blocked */ } }
+  function keep(key, value) { try { window.localStorage.setItem(key, value); } catch (e) { /* storage blocked */ } }
   // The page that the reader opened last: its address, in this browser only.
   var KEY = "paros-paper";
   var resume = document.querySelector("[data-paper-continue]");
   if (resume) {
-    var place = null;
-    try { place = window.localStorage.getItem(KEY); } catch (e) { /* storage blocked */ }
+    var place = read(KEY);
+    chapters(place);
     document.querySelectorAll(".paper-topics a").forEach(function (a) {
       if (a.pathname !== place) return;
       resume.lastElementChild.href = a.href;
@@ -40,9 +51,89 @@
       resume.hidden = false;
     });
   }
+  // The chapters of the index. An open one stays open, and the one of the page
+  // `place` opens when the reader did not close it. With the short path only, each
+  // part that has core pages shows them alone, in open chapters.
+  function chapters(place) {
+    var OPEN = "paros-paper-open", SHORT = "paros-paper-short";
+    var all = Array.from(document.querySelectorAll(".paper-chapter")), open = {}, short = false;
+    try { open = JSON.parse(read(OPEN)) || {}; } catch (e) { /* not ours */ }
+    all.forEach(function (c) {
+      var id = c.dataset.chapter;
+      if (!(id in open)) open[id] = c.open || Array.from(c.querySelectorAll("a")).some(function (a) { return a.pathname === place; });
+      // The click comes before the change, from a key too.
+      c.querySelector("summary").addEventListener("click", function () {
+        if (short) return;
+        open[id] = !c.open;
+        keep(OPEN, JSON.stringify(open));
+      });
+    });
+    function show() {
+      all.forEach(function (c) {
+        var cut = short && c.closest("[data-core]"), core = c.querySelector("li[data-core]");
+        c.querySelectorAll("li").forEach(function (li) { li.hidden = !!cut && !li.hasAttribute("data-core"); });
+        c.hidden = !!cut && !core;
+        c.open = cut ? !!core : !!open[c.dataset.chapter];
+      });
+    }
+    var box = document.querySelector("[data-paper-short]"), button = box && box.querySelector("button");
+    if (button) {
+      box.hidden = false;
+      short = read(SHORT) === "1";
+      button.setAttribute("aria-pressed", short);
+      button.addEventListener("click", function () {
+        short = !short;
+        keep(SHORT, short ? "1" : "0");
+        button.setAttribute("aria-pressed", short);
+        show();
+      });
+    }
+    show();
+  }
+
   var data = document.getElementById("paper-scenes");
   if (!data) return;
-  try { window.localStorage.setItem(KEY, window.location.pathname); } catch (e) { /* storage blocked */ }
+  keep(KEY, window.location.pathname);
+  turnPages();
+
+  // The pages before and after, by a key or a swipe.
+  function turnPages() {
+    function turn(rel) {
+      var a = document.querySelector('.paper-foot a[rel="' + rel + '"]');
+      if (a) window.location.href = a.href;
+    }
+    // Whether the reader is in something that uses the arrow keys or the swipe: a
+    // player, a field, or a box that scrolls sideways.
+    function busy(e) {
+      for (; e && e !== document.body && e.nodeType === 1; e = e.parentElement) {
+        if (e.matches(".paper-scene, input, textarea, select, [contenteditable]")) return true;
+        if (e.scrollWidth > e.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(e).overflowX)) return true;
+      }
+      return false;
+    }
+    document.addEventListener("keydown", function (e) {
+      if (e.defaultPrevented || e.repeat || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || busy(e.target)) return;
+      if (e.key === "ArrowRight") turn("next");
+      else if (e.key === "ArrowLeft") turn("prev");
+    });
+    // One finger, far, flat and quick. The edges of the screen belong to the
+    // browser (its own "back"), and so does a page that is zoomed in.
+    var EDGE = 24, FAR = 60, QUICK = 700, from = null;
+    document.addEventListener("touchstart", function (e) {
+      var t = e.touches[0], zoom = window.visualViewport && window.visualViewport.scale > 1.05;
+      from = e.touches.length > 1 || zoom || t.clientX < EDGE || t.clientX > window.innerWidth - EDGE || busy(e.target)
+        ? null : { x: t.clientX, y: t.clientY, at: e.timeStamp };
+    }, { passive: true });
+    document.addEventListener("touchcancel", function () { from = null; }, { passive: true });
+    document.addEventListener("touchend", function (e) {
+      if (!from || e.touches.length) return;
+      var t = e.changedTouches[0], dx = t.clientX - from.x, dy = t.clientY - from.y, quick = e.timeStamp - from.at < QUICK;
+      from = null;
+      var picked = window.getSelection && String(window.getSelection());
+      if (quick && !picked && Math.abs(dx) > FAR && Math.abs(dx) > 2 * Math.abs(dy)) turn(dx < 0 ? "next" : "prev");
+    }, { passive: true });
+  }
+
   data = JSON.parse(data.textContent);
   var SVG = "http://www.w3.org/2000/svg";
   var MOVE = 1100;     // ms for the messages of a step to cross
@@ -103,7 +194,7 @@
       var used = scene.steps.some(function (step) {
         return Object.keys(step.state.marks).some(function (id) { return step.state.marks[id] === s; });
       });
-      if (used && data.states[s]) entry(data.states[s], "paper-mark " + s, s);
+      if (used && data.states[s]) entry(data.states[s], "paper-mark " + s, (scene.marks || {})[s] || s);
     });
   }
 
@@ -177,10 +268,44 @@
       if (used) entry(data.cells[s], "paper-mark " + s, s);
     });
     if (scene.steps.some(function (step) { return step.msgs.some(function (m) { return m.lost; }); })) entry("✕", "paper-mark lost", "lost message");
+    // The names of the two kinds of path, when the scene has both.
+    var paths = [false, true].map(function (dashed) {
+      return scene.steps.some(function (step) { return step.msgs.some(function (m) { return !!m.dashed === dashed; }); });
+    });
+    if (paths[0] && paths[1]) [false, true].forEach(function (dashed, k) {
+      var s = svg("svg", { class: "paper-sample", width: 26, height: 10 });
+      s.appendChild(svg("path", { d: "M0 5 H26", class: "paper-wire" + (dashed ? " dashed" : "") }));
+      entry(s, "", (scene.paths || ["path 1", "path 2"])[k]);
+    });
 
     var last = scene.steps.length - 1, width = 0, flights = [];
     function stateAt(n) { return n < 0 ? scene.start : scene.steps[n].state; }
     function setsOf(id, st) { return sets.filter(function (s) { return st.lit[s] && st.lit[s].ids.indexOf(id) >= 0; }); }
+
+    // A slot. A long text breaks between its words, and only when it is wider than
+    // the box; a word breaks when it alone is wider ("4-1002:" stays whole).
+    function cell(c) {
+      var e = el("span", "paper-slot " + (c.state || "")), text = (c.label || "\u00a0") + (data.cells[c.state] || "");
+      if (!/[ -]/.test(text)) { e.textContent = text; return e; }
+      text.split(" ").forEach(function (word, k) {
+        if (k) e.appendChild(document.createTextNode(" "));
+        e.appendChild(el("span", "paper-word", word));
+      });
+      return e;
+    }
+    // Slots on more than one row start at the left, like a list, and stand in
+    // columns when that takes no more rows.
+    function tidy(row) {
+      var all = Array.from(row.children), tops = {};
+      all.forEach(function (e) { tops[e.offsetTop] = true; });
+      var rows = Object.keys(tops).length, wide = Math.max.apply(null, all.map(function (e) { return e.offsetWidth; }));
+      var n = Math.floor((row.clientWidth + 2) / (wide + 2));
+      if (rows < 2) return;
+      row.style.justifyContent = "flex-start";
+      if (n < 2 || Math.ceil(all.length / n) > rows) return;
+      row.style.display = "grid";
+      row.style.gridTemplateColumns = "repeat(" + n + ", minmax(0, 1fr))";
+    }
 
     function fill(a, st) {
       var b = boxes[a.id], mark = st.marks[a.id] || "idle", lit = setsOf(a.id, st);
@@ -201,8 +326,9 @@
       (st.lines[a.id] || []).forEach(function (line) { b.appendChild(el("div", "paper-line", line)); });
       if (st.slots[a.id]) {
         var row = el("div", "paper-slots");
-        st.slots[a.id].forEach(function (c) { row.appendChild(el("span", "paper-slot " + (c.state || ""), (c.label || "\u00a0") + (data.cells[c.state] || ""))); });
+        st.slots[a.id].forEach(function (c) { row.appendChild(cell(c)); });
         b.appendChild(row);
+        tidy(row);
       }
       if (st.meters[a.id]) {
         var bar = el("div", "paper-meter");
@@ -296,7 +422,7 @@
     // under them (to the left). Between two rows: it leaves and enters a box at
     // its top or bottom, runs between the rows, and goes through each row on its
     // way in a lane between two columns, at a side, or where no box is.
-    function route(m, visible, back) {
+    function route(m, visible, back, titles) {
       var a = rect(boxes[m.from]), b = rect(boxes[m.to]), ra = rowOf[m.from], rb = rowOf[m.to];
       if (ra === rb) {
         var right = b.x > a.x, y0 = right ? a.t - 2 : a.b + 2, y2 = right ? b.t - 2 : b.b + 2;
@@ -328,11 +454,17 @@
       }
       var way = ways.reduce(function (best, w) { return w.cost + Math.abs(w.x - b.x) < best.cost + Math.abs(best.x - b.x) ? w : best; });
       // The end at a box: to the side of the point that the wire comes from.
-      function port(r, x) {
+      function port(r, x, top) {
         var most = Math.min(24, (r.r - r.l) / 2 - 10);
-        return r.x + Math.max(-most, Math.min(most, (x - r.x) / 4)) + (back ? 6 * dir : 0);
+        var at = r.x + Math.max(-most, Math.min(most, (x - r.x) / 4)) + (back ? 6 * dir : 0);
+        // Beside the title over the box, when the box has room there.
+        if (top) titles.forEach(function (o) {
+          var free = o.r + 8 + (back ? 3 * dir : 0);
+          if (o.b > r.t - 24 && o.t < r.t && at > o.l - 6 && at < o.r + 6 && free <= r.r - 8) at = free;
+        });
+        return at;
       }
-      var n = way.points.length, xa = port(a, n ? way.points[0].x : b.x), xb = port(b, n ? way.points[n - 1].x : a.x);
+      var n = way.points.length, xa = port(a, n ? way.points[0].x : b.x, !down), xb = port(b, n ? way.points[n - 1].x : a.x, down);
       return path([{ x: xa, y: down ? a.b + 1 : a.t - 1 }, { x: xa, y: down ? below(ra, a.b) : above(ra, a.t) }]
         .concat(way.points, [{ x: xb, y: down ? above(rb, b.t) : below(rb, b.b) }, { x: xb, y: down ? b.t - 2 : b.b + 2 }]));
     }
@@ -364,7 +496,7 @@
       var msgs = scene.steps[n].msgs;
       flights = msgs.map(function (m) {
         var back = msgs.some(function (o) { return o.from === m.to && o.to === m.from; });
-        var line = wires.appendChild(svg("path", { d: route(m, visible, back), class: "paper-wire" + (m.lost ? " lost" : "") }));
+        var line = wires.appendChild(svg("path", { d: route(m, visible, back, titles), class: "paper-wire" + (m.lost ? " lost" : m.dashed ? " dashed" : "") }));
         var g = svg("g", { class: "paper-msg" + (m.lost ? " lost" : "") });
         g.appendChild(svg("path", { d: "M-10 -5 L1 0 L-10 5 Z" }));
         if (m.lost) g.appendChild(svg("text", { y: 6 }, "✕"));
@@ -424,19 +556,22 @@
 
   // ---- the chart ----
 
-  // The mark of the points of line `k`: a disc, a square, a triangle, a diamond.
+  // The mark of the points of line `k`: a disc, a square, a triangle, a diamond, a
+  // triangle on its point.
   function shape(k, x, y, r) {
     return ["M" + (x - r) + " " + y + " a" + r + " " + r + " 0 1 0 " + 2 * r + " 0 a" + r + " " + r + " 0 1 0 " + -2 * r + " 0",
       "M" + (x - r) + " " + (y - r) + " h" + 2 * r + " v" + 2 * r + " h" + -2 * r + " Z",
       "M" + x + " " + (y - r) + " l" + r + " " + 2 * r + " h" + -2 * r + " Z",
-      "M" + x + " " + (y - r) + " l" + r + " " + r + " l" + -r + " " + r + " l" + -r + " " + -r + " Z"][k];
+      "M" + x + " " + (y - r) + " l" + r + " " + r + " l" + -r + " " + r + " l" + -r + " " + -r + " Z",
+      "M" + (x - r) + " " + (y - r) + " h" + 2 * r + " l" + -r + " " + 2 * r + " Z"][k];
   }
   var clips = 0;
 
   VIEWS.chart = function (scene, stage, entry, below) {
-    var bars = scene.bars || [], lines = scene.lines || [];
+    var bars = scene.bars || [], lines = scene.lines || [], rules = scene.rules || [];
     var rows = {}, plot = null, key = {}, reveal = [], late = [];
     function withUnit(v) { return print(v) + (scene.unit ? " " + scene.unit : ""); }
+    function about(b) { return b.about ? "≈ " : ""; }
 
     if (bars.length) {
       var box = stage.appendChild(el("div", "paper-bars"));
@@ -445,7 +580,7 @@
         row.dataset.bar = b.id;
         var top = row.appendChild(el("div", "paper-bar-top"));
         top.appendChild(el("span", "paper-text", b.label));
-        top.appendChild(el("span", "paper-text paper-value", withUnit(b.value)));
+        top.appendChild(el("span", "paper-text paper-value", about(b) + withUnit(b.value)));
         row.appendChild(el("div", "paper-track")).appendChild(el("span"));
         if (b.note) row.appendChild(el("div", "paper-text paper-line", b.note));
       });
@@ -474,9 +609,13 @@
     }
     if (bars.length) {
       line(["", scene.unit || "value"], true);
-      bars.forEach(function (b) { line([b.label, print(b.value)]); });
+      bars.forEach(function (b) { line([b.label, about(b) + print(b.value)]); });
     }
-    if (lines.length) {
+    // A free line can have an x twice: one row for each point.
+    if (lines.some(function (l) { return l.free; })) {
+      line(["", scene.x || "x", scene.y || scene.unit || "y"], true);
+      lines.forEach(function (l) { l.points.forEach(function (p) { line([l.name, print(p[0]), print(p[1])]); }); });
+    } else if (lines.length) {
       line([scene.x || "x"].concat(lines.map(function (l) { return l.name; })), true);
       var all = {};
       lines.forEach(function (l) { l.points.forEach(function (p) { all[p[0]] = true; }); });
@@ -487,6 +626,7 @@
         })));
       });
     }
+    rules.forEach(function (r) { line([r.label, withUnit(r.value)]); });
     below(more);
 
     // The plot of a drawing; the lines of `fresh` appear from left to right.
@@ -503,13 +643,13 @@
       if (!plot) return;
       plot.textContent = "";
       lines.forEach(function (l) { key[l.id].style.visibility = st.hidden[l.id] ? "hidden" : ""; });
-      var w = plot.clientWidth, h = plot.clientHeight, taken = [];
+      var w = plot.clientWidth, h = plot.clientHeight, taken = [], limits = [];
       function text(cls, value) { return plot.appendChild(el("span", "paper-text " + cls, value)); }
       var ys = [0, scene.max / 2, scene.max].map(function (v) { var e = text("paper-tick", print(v)); return { v: v, e: e }; });
       var left = Math.max.apply(null, ys.map(function (y) { return y.e.offsetWidth; })) + 6, right = w - 8, top = 8, floor = h - 20;
       var xs = [].concat.apply([], lines.map(function (l) { return l.points.map(function (p) { return p[0]; }); })).sort(function (a, b) { return a - b; });
       var x0 = xs[0], x1 = xs[xs.length - 1];
-      function px(x) { return left + 8 + (right - left - 16) * (x - x0) / (x1 - x0); }
+      function px(x) { return left + 8 + (right - left - 16) * (x1 > x0 ? (x - x0) / (x1 - x0) : 0.5); }
       function py(y) { return floor - (floor - top) * y / scene.max; }
       var art = svg("svg", { class: "paper-layer" });
       plot.insertBefore(art, plot.firstChild);
@@ -524,6 +664,15 @@
         if (used.some(function (u) { return l < u.r + 8 && l + 2 * half > u.l - 8; })) { plot.removeChild(e); return; }
         used.push({ l: l, r: l + 2 * half });
         css(e, { left: l, top: floor + 5 });
+      });
+      // A limit: its line behind the curves, and its label on it.
+      rules.forEach(function (r) {
+        if (st.hidden[r.id]) return;
+        var y = py(r.value), rule = art.appendChild(svg("path", { d: "M" + left + " " + y + " H" + right, class: "paper-limit" }));
+        rule.dataset.rule = r.id;
+        limits.push({ y: y, text: r.label + " " + print(r.value), late: fresh[r.id] });
+        if (fresh[r.id]) late.push(rule);
+        taken.push({ r: { l: left, r: right, t: y - 1, b: y + 1 }, w: 1 });
       });
       var values = [];
       lines.forEach(function (l, k) {
@@ -544,6 +693,14 @@
           if (noted || at === l.points.length - 1) values.push({ x: x, y: y, v: p[1], note: noted ? notes[at] : "", noted: noted, late: fresh[l.id] || (noted && !((marked || {})[l.id] || {}).hasOwnProperty(at)) });
         });
         if (fresh[l.id]) reveal.push(function (t) { r.setAttribute("width", left + (w - left) * t); });
+      });
+      limits.forEach(function (r) {
+        var e = text("paper-limit-label", r.text), half = e.offsetWidth / 2, spots = [];
+        for (var k = 0; k <= 8; k++) [-9, 9].forEach(function (dy) {
+          spots.push({ x: right - half - (right - left - 2 * half) * k / 8, y: r.y + dy, cost: 2 * k + (dy > 0 ? 3 : 0) });
+        });
+        taken.push({ r: settle(e, spots, taken, w, floor), w: 20 });
+        if (r.late) late.push(e);
       });
       values.forEach(function (v) {
         if (v.noted) {
@@ -582,10 +739,19 @@
   // ---- the timeline ----
 
   VIEWS.timeline = function (scene, stage, entry) {
-    var last = scene.steps.length - 1, parts = {}, x, reveal = [], late = [];
+    var last = scene.steps.length - 1, parts = {}, lanes = {}, arrows = [], x, reveal = [], late = [];
     markKey(scene, entry);
-    var times = [].concat.apply([], scene.spans.map(function (s) { return [s.from, s.to]; }))
+    // An open span has no end until a `close`.
+    function open(s) { return s.open || s.to == null; }
+    var links = {}, times = [].concat.apply([], scene.spans.map(function (s) { return open(s) ? [s.from] : [s.from, s.to]; }))
       .concat((scene.ticks || []).map(function (t) { return t.at; }));
+    scene.steps.forEach(function (step) {
+      Object.keys(step.state.ends).forEach(function (id) { times.push(step.state.ends[id]); });
+      Object.keys(step.state.pins).forEach(function (id) { step.state.pins[id].forEach(function (p) { times.push(p.at); }); });
+      Object.keys(step.state.links).forEach(function (id) { links[id + " " + step.state.links[id].label] = step.state.links[id]; });
+    });
+    var ragged = scene.spans.some(open), spanOf = {};
+    scene.spans.forEach(function (s) { spanOf[s.id] = s; });
     var t0 = Math.min.apply(null, times), t1 = Math.max.apply(null, times);
     function stateAt(n) { return n < 0 ? scene.start : scene.steps[n].state; }
     function text(cls, value) { return stage.appendChild(el("span", "paper-text " + cls, value)); }
@@ -596,14 +762,46 @@
       rows[k].push(r);
       return k;
     }
+    function gone(st, s) { return !!(st.hidden[s.id] || st.hidden[s.lane]); }
+    // The right end of a span in a drawing: the edge, for one that is open.
+    function endOf(s, st) {
+      var end = open(s) ? st.ends[s.id] : s.to;
+      return end == null ? stage.clientWidth - 4 : Math.max(x(end), x(s.from) + 8);
+    }
+    // Whether two spans of one lane need two rows. Spans that touch share one, and
+    // an open span takes its room only in the steps that show both.
+    function apart(a, b) {
+      function meet(st) {
+        var al = x(a.from), ar = endOf(a, st), bl = x(b.from), br = endOf(b, st);
+        return al < br - 0.5 && bl < ar - 0.5;
+      }
+      if (!open(a) && !open(b)) return meet(scene.start);
+      for (var k = -1; k <= last; k++) if (!gone(stateAt(k), a) && !gone(stateAt(k), b) && meet(stateAt(k))) return true;
+      return false;
+    }
+    function touch(a, b) {
+      function ends(s) { return [s.to].concat(scene.steps.map(function (step) { return step.state.ends[s.id]; })); }
+      return ends(a).indexOf(b.from) >= 0 || ends(b).indexOf(a.from) >= 0;
+    }
+    function beside(a) { return x(spanOf[a.to].from) - endOf(spanOf[a.from], a.state) < 24; }
+    function near(a, b) { return a.l < b.r + 6 && a.r > b.l - 6; }
 
     // Every span and pin has its place for the whole scene, so nothing moves
     // from one step to the next.
     function layout() {
       stage.textContent = "";
       parts = {};
+      lanes = {};
+      // The links of all steps, each in the first drawing that has it.
+      arrows = Object.keys(links).map(function (id) {
+        var a = links[id], at = scene.steps.findIndex(function (step) {
+          return Object.keys(step.state.links).some(function (k) { return step.state.links[k] === a; });
+        });
+        var two = scene.lanes.filter(function (l) { return l.id === spanOf[a.from].lane || l.id === spanOf[a.to].lane; });
+        return { id: id, from: a.from, to: a.to, label: a.label, state: stateAt(at), lane: two[0].id };
+      });
       var w = stage.clientWidth, y = 10;
-      x = function (t) { return 14 + (w - 28) * (t1 > t0 ? (t - t0) / (t1 - t0) : 0.5); };
+      x = function (t) { return 14 + (w - 28 - (ragged ? 12 : 0)) * (t1 > t0 ? (t - t0) / (t1 - t0) : 0.5); };
       function middle(e, at) {
         var l = Math.max(4, Math.min(w - 4 - e.offsetWidth, at - e.offsetWidth / 2));
         e.style.left = l + "px";
@@ -616,17 +814,21 @@
       });
       y += 16 * tickRows.length + (tickRows.length ? 4 : 0);
       scene.lanes.forEach(function (lane) {
-        css(text("paper-lane", lane.label), { left: 10, top: y });
+        var name = lanes[lane.id] = text("paper-lane", lane.label);
+        css(name, { left: 10, top: y });
         y += 18;
         var rows = [], spans = scene.spans.filter(function (s) { return s.lane === lane.id; }).sort(function (a, b) { return a.from - b.from; });
         spans.forEach(function (s) {
-          var l = x(s.from), r = Math.max(x(s.to), l + 8), p = parts[s.id] = { l: l, w: r - l, pins: {} };
+          var l = x(s.from), r = endOf(s, scene.start), p = parts[s.id] = { s: s, l: l, pins: {} };
           p.bar = stage.appendChild(el("div", "paper-span"));
           p.bar.dataset.span = s.id;
+          if (open(s)) p.bar.appendChild(svg("svg", { class: "paper-ragged", width: 7, height: 16 })).appendChild(svg("path", { d: "M1 0 L6 4 L1 8 L6 12 L1 16" }));
           p.label = text("paper-span-label", s.label + " ✓");
-          var out = middle(p.label, (l + r) / 2);
+          // The label of an open span starts with it, so it stays at the `close`.
+          var out = middle(p.label, open(s) ? l + p.label.offsetWidth / 2 : (l + r) / 2);
           p.width = out.r - out.l;
           p.left = out.l;
+          p.out = out;
           var all = { l: Math.min(l, out.l), r: Math.max(r, out.r) }, pins = [];
           for (var k = 0; k <= last; k++) (stateAt(k).pins[s.id] || []).forEach(function (pin) {
             var id = pin.at + " " + pin.label;
@@ -657,25 +859,71 @@
             all.l = Math.min(all.l, at.l);
             all.r = Math.max(all.r, at.r);
           });
-          p.row = rowFor(rows, all);
+          p.all = all;
+          // The first row that has room. Next to a span that it touches, the label
+          // may go one line down; elsewhere everything keeps its distance.
+          for (p.row = 0; ; p.row++) {
+            var mine = rows[p.row] = rows[p.row] || [];
+            var next = mine.filter(function (o) { return touch(o.s, s) && !apart(o.s, s); });
+            if (!mine.every(function (o) {
+              if (apart(o.s, s) || (o.levels && p.levels && near(o.all, all))) return false;
+              return next.length > 0 || (open(o.s) || open(s) ? !near(o.out, out) : !near(o.all, all));
+            })) continue;
+            p.line = 0;
+            while (mine.some(function (o) { return o.line === p.line && near(o.out, out); })) p.line++;
+            mine.push(p);
+            break;
+          }
         });
-        rows.forEach(function (_, k) {
-          var mine = spans.map(function (s) { return parts[s.id]; }).filter(function (p) { return p.row === k; });
+        rows.forEach(function (mine) {
+          // An arc between two spans side by side goes over their bars.
+          if (arrows.some(function (a) { return mine.indexOf(parts[a.from]) >= 0 && mine.indexOf(parts[a.to]) >= 0 && beside(a); })) y += 14;
+          var lines = Math.max.apply(null, mine.map(function (p) { return p.line; }));
           var pins = 16 * Math.max.apply(null, mine.map(function (p) { return p.levels; }));
           mine.forEach(function (p) {
             var top = y + pins;
-            css(p.bar, { left: p.l, top: top, width: p.w });
-            css(p.label, { left: p.left, top: top + 17, width: Math.ceil(p.width) });
+            p.y = top + 8;
+            css(p.bar, { left: p.l, top: top });
+            css(p.label, { left: p.left, top: top + 17 + 15 * p.line, width: Math.ceil(p.width) });
             Object.keys(p.pins).forEach(function (id) {
               var pin = p.pins[id], t = top - 16 * (pin.row + 1);
               pin.e.style.top = t + "px";
               css(pin.line, { left: pin.x - 1, top: t + 15, height: top + 14 - t - 15 });
             });
           });
-          y += pins + 38;
+          y += pins + 38 + 15 * lines;
         });
+        // The labels of the links that leave or enter this lane first: a line of
+        // their own, so they are on no other text.
+        var bands = [];
+        arrows.forEach(function (a) {
+          if (a.lane !== lane.id || !a.label) return;
+          var x0 = endOf(spanOf[a.from], a.state), x1 = x(spanOf[a.to].from);
+          a.e = text("paper-link-label", a.label);
+          a.e.style.top = y - 4 + 16 * rowFor(bands, middle(a.e, (x0 + x1) / 2)) + "px";
+        });
+        y += 16 * bands.length;
         y += 4;
       });
+      var layer = svg("svg", { class: "paper-layer" });
+      arrows.forEach(function (a) {
+        a.g = layer.appendChild(svg("g", { class: "paper-link" }));
+        a.g.dataset.link = a.from + " " + a.to;
+        var from = parts[a.from], to = parts[a.to], x0 = endOf(from.s, a.state), x1 = to.l, y0 = from.y, y1 = to.y, d, head;
+        if (y0 === y1 && beside(a)) {
+          // Side by side: an arc over the bars.
+          var a0 = Math.max(from.l + 2, x0 - 10), a1 = x1 + 8;
+          d = "M" + a0 + " " + (y0 - 8) + " Q" + (a0 + a1) / 2 + " " + (y0 - 24) + " " + a1 + " " + (y1 - 9);
+          head = "M" + (a1 - 7) + " " + (y1 - 15) + " L" + a1 + " " + (y1 - 8) + " L" + (a1 + 2) + " " + (y1 - 17) + " Z";
+        } else {
+          var bend = Math.max(24, Math.abs(x1 - x0) / 2);
+          d = "M" + x0 + " " + y0 + " C" + Math.min(w - 2, x0 + bend) + " " + y0 + " " + Math.max(2, x1 - bend) + " " + y1 + " " + (x1 - 6) + " " + y1;
+          head = "M" + (x1 - 9) + " " + (y1 - 5) + " L" + x1 + " " + y1 + " L" + (x1 - 9) + " " + (y1 + 5) + " Z";
+        }
+        a.g.appendChild(svg("path", { d: d, class: "paper-link-line" }));
+        a.g.appendChild(svg("path", { d: head, class: "paper-link-head" }));
+      });
+      if (arrows.length) stage.insertBefore(layer, stage.firstChild);
       ticks.forEach(function (t) { css(stage.insertBefore(el("div", "paper-tick-line"), stage.firstChild), { left: t.x, top: t.y, height: y - t.y }); });
       stage.style.height = y + "px";
     }
@@ -683,14 +931,27 @@
       var before = n > 0 ? stateAt(n - 1) : scene.start, st = stateAt(n);
       reveal = [];
       late = [];
+      scene.lanes.forEach(function (lane) { lanes[lane.id].style.visibility = st.hidden[lane.id] ? "hidden" : ""; });
+      arrows.forEach(function (a) {
+        function has(state) {
+          var l = state.links[a.from + " " + a.to];
+          return !!l && l.label === a.label && !gone(state, parts[a.from].s) && !gone(state, parts[a.to].s);
+        }
+        [a.g, a.e].forEach(function (e) {
+          if (!e) return;
+          e.style.visibility = has(st) ? "" : "hidden";
+          if (has(st) && !has(before)) late.push(e);
+        });
+      });
       scene.spans.forEach(function (s) {
-        var p = parts[s.id], mark = st.marks[s.id] || "idle", off = st.hidden[s.id], fresh = n >= 0 && !off && before.hidden[s.id];
-        p.bar.className = "paper-span " + mark + (fresh || (n >= 0 && mark !== (before.marks[s.id] || "idle")) ? " changed" : "");
+        var p = parts[s.id], mark = st.marks[s.id] || "idle", off = gone(st, s), fresh = n >= 0 && !off && gone(before, s);
+        var wide = endOf(s, st) - p.l, was = endOf(s, before) - p.l, ended = open(s) && st.ends[s.id] != null;
+        p.bar.className = "paper-span " + mark + (open(s) && !ended ? " open" : "") + (fresh || (n >= 0 && (mark !== (before.marks[s.id] || "idle") || wide !== was)) ? " changed" : "");
         p.label.textContent = s.label;
         if (data.states[mark]) p.label.appendChild(el("span", "paper-mark " + mark, " " + data.states[mark]));
         p.bar.style.visibility = p.label.style.visibility = off ? "hidden" : "";
-        p.bar.style.width = p.w + "px";
-        if (fresh) reveal.push(function (t) { p.bar.style.width = p.w * t + "px"; });
+        p.bar.style.width = wide + "px";
+        if (fresh || (!off && wide !== was)) reveal.push(function (t) { p.bar.style.width = (fresh ? wide * t : was + (wide - was) * t) + "px"; });
         function has(state, id) { return (state.pins[s.id] || []).some(function (pin) { return pin.at + " " + pin.label === id; }); }
         Object.keys(p.pins).forEach(function (id) {
           var pin = p.pins[id], on = !off && has(st, id);
@@ -711,7 +972,8 @@
     };
   };
 
-  function player(mount, scene) {
+  // `end`: the last scene of the page. Its last step links the next page.
+  function player(mount, scene, end) {
     var panel = el("section", "panel paper-scene");
     panel.setAttribute("aria-label", "Drawing: " + scene.title);
     panel.tabIndex = -1;
@@ -729,7 +991,7 @@
     var key = el("p", "paper-key");
     var view = VIEWS[scene.kind](scene, stage, function (sign, cls, name) {
       var e = key.appendChild(el("span"));
-      e.appendChild(el("span", cls, sign));
+      if (sign.nodeType) e.appendChild(sign); else e.appendChild(el("span", cls, sign));
       e.appendChild(document.createTextNode(" " + name));
     }, function (e) { panel.appendChild(e); });
     if (key.firstChild) panel.appendChild(key);
@@ -761,6 +1023,15 @@
     var playBtn = button("btn primary paper-play", "Play", function () { if (playing) stop(); else play(); });
     var backBtn = button("btn", "Back", function () { stop(); go(at - 1, false); });
     var nextBtn = button("btn", "Next", function () { stop(); go(at + 1, true); });
+    // At the last step the link stands over the button, which is off.
+    var follow = end && document.querySelector('.paper-foot a[rel="next"]'), onward = null;
+    if (follow) {
+      var slot = controls.appendChild(el("span", "paper-next"));
+      slot.appendChild(nextBtn);
+      onward = slot.appendChild(el("a", "btn", "Next page →"));
+      onward.href = follow.getAttribute("href");
+      onward.hidden = true;
+    }
     var againBtn = button("btn", "Restart", restart);
     playBtn.hidden = reduced;
     panel.appendChild(controls);
@@ -801,6 +1072,7 @@
       if (says.dataset.say !== say) { says.dataset.say = say; rich(says, say); }
       backBtn.disabled = at <= 0;
       nextBtn.disabled = at === last;
+      if (onward) onward.hidden = at !== last;
       againBtn.disabled = at === FIRST;
       dots.forEach(function (b, k) {
         b.className = "paper-step" + (k < at ? " done" : k === at ? " now" : "");
@@ -869,9 +1141,10 @@
     players.push({ stop: stop });
   }
 
-  document.querySelectorAll("[data-scene]").forEach(function (mount) {
+  var mounts = document.querySelectorAll("[data-scene]");
+  mounts.forEach(function (mount, k) {
     var scene = data.scenes[mount.dataset.scene];
-    if (scene) player(mount, scene);
+    if (scene) player(mount, scene, k === mounts.length - 1);
   });
   document.addEventListener("visibilitychange", function () {
     if (document.hidden) players.forEach(function (p) { p.stop(); });
