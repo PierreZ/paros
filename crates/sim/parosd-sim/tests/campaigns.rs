@@ -108,9 +108,14 @@ fn holds_in_waves(level: Level) {
 /// Runs rounds at `level` with machines that break a rule, until a
 /// seed is red with a cause that names each of `rules`.
 fn turns_red(level: Level, planted: Break, rules: &[&str]) {
+    turn_red(|| Campaign::new(level, ROUND), planted, rules);
+}
+
+/// [`turns_red`] with rounds of `campaign`.
+fn turn_red(campaign: impl Fn() -> Campaign, planted: Break, rules: &[&str]) {
     let mut red = Vec::new();
     for _ in 0..ROUNDS {
-        let report = Campaign::new(level, ROUND).plant(planted).run();
+        let report = campaign().plant(planted).run();
         println!("{}", report.text());
         red.extend(report.red);
         let named = |rule: &&str| red.iter().any(|(_, cause)| cause.contains(*rule));
@@ -118,7 +123,7 @@ fn turns_red(level: Level, planted: Break, rules: &[&str]) {
             return;
         }
     }
-    panic!("{planted:?} at {level:?} did not turn {rules:?} red: {red:?}");
+    panic!("{planted:?} did not turn {rules:?} red: {red:?}");
 }
 
 #[test]
@@ -292,8 +297,10 @@ fn a_controller_that_hides_a_task_turns_red() {
 
 #[test]
 fn a_controller_that_trusts_an_address_turns_red() {
-    turns_red(
-        Level::Wipe,
+    // In waves a controller serves for longer, so it sees such a machine more
+    // often.
+    turn_red(
+        || Campaign::new(Level::Wipe, 4).in_waves(),
         Break::HealthTrustsAddress,
         &["and its disk is lost"],
     );

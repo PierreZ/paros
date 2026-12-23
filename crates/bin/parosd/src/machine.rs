@@ -375,12 +375,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                         self.join(ticket, plan).await?;
                     }
                 }
-                done = registering.select_next_some() => match done {
-                    Ok(()) => is_registered = true,
-                    // The controller did not take it yet.
-                    Err(JoinError::Call(_)) => {}
-                    Err(error) => return Err(MachineError::Broken(error.to_string())),
-                },
+                done = registering.select_next_some() => is_registered = is_taken(done)?,
                 cell = read.select_next_some() => self.take(cell).await?,
                 leader = leaders.select_next_some() => {
                     here.controller = leader.as_ref().and_then(controller);
@@ -552,6 +547,20 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             journal,
             lost,
         });
+    }
+}
+
+/// Whether the controller took a registration that ended so.
+///
+/// # Errors
+///
+/// It refused the machine for good.
+fn is_taken(done: Result<(), JoinError>) -> Result<bool, MachineError> {
+    match done {
+        Ok(()) => Ok(true),
+        // The controller did not take it yet.
+        Err(JoinError::Call(_)) => Ok(false),
+        Err(error) => Err(MachineError::Broken(error.to_string())),
     }
 }
 
