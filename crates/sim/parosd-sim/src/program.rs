@@ -907,7 +907,8 @@ impl Runtime {
     }
 
     /// The controller says of each machine in service whether it answers. On
-    /// half of the seeds one machine stops first, if no other one is lost.
+    /// half of the seeds one machine stops first, if every journal can heal
+    /// without it.
     async fn true_health(&self, cell: &Cell) -> SimulationResult<()> {
         let mut truth = BTreeMap::new();
         let end = self.ctx.time().now() + HEALTH_FOR;
@@ -925,9 +926,23 @@ impl Runtime {
         // Before a machine stops, `status` knows the cell as it is.
         self.true_status(cell, &truth).await?;
         let whole = truth.values().all(|health| *health == Health::Answers);
-        if whole && self.ctx.random().random_bool(0.5) {
-            let pick = self.ctx.random().random_range(0..truth.len());
-            let id = *truth.keys().nth(pick).expect("a machine");
+        let plan = self.record.plan();
+        let mut bookings: Vec<Booking> = journals(cell).map(|one| one.entry.booking).collect();
+        bookings.extend(
+            plan.iter()
+                .flat_map(|plan| [plan.control(), plan.election()])
+                .cloned(),
+        );
+        let can_stop: Vec<u64> = truth
+            .keys()
+            .copied()
+            .filter(|id| {
+                let heals = |booking| self.record.heals_without(booking, MachineId(*id));
+                bookings.iter().all(heals)
+            })
+            .collect();
+        if whole && !can_stop.is_empty() && self.ctx.random().random_bool(0.5) {
+            let id = can_stop[self.ctx.random().random_range(0..can_stop.len())];
             truth.insert(id, Health::Silent);
             let at = cell.machines()[&MachineId(id)].socket;
             self.record.hold(&at.ip().to_string());
