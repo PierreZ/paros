@@ -6,12 +6,13 @@ scenes: "chains-and-switches nopaxos"
 description: Chain Replication, Ring Paxos and NoPaxos each help the busy leader in their own way, and each one has a cost.
 ---
 
-Other protocols attack the bottlenecks with a chain or with a switch. What does each one gain, and
-what stays slow?
+How do chains and switches help the busy leader? In MultiPaxos, one leader sends each command to the
+other machines, and its throughput is the limit.
 
 <div data-scene="chains-and-switches"><p class="aside">The animation needs JavaScript.</p></div>
 
-**Each of these protocols helps the busy leader in its own way, and each one has a cost.**
+**A chain shares the load more equally between the machines, and a switch does the work of the leader
+in hardware; each one has a cost.**
 
 - **Chain Replication** puts the replicas in a chain. A write goes from the head to the tail, and
   only the tail answers reads. The load is more equal than in MultiPaxos, so the throughput is
@@ -28,8 +29,8 @@ What stays slow, or what it costs:
 
 | Protocol | Limit or need |
 |---|---|
-| Chain Replication | Each replica processes 4 messages per command (2 in Compartmentalized MultiPaxos). The tail is the bottleneck when most commands are reads. It does not tolerate a network partition, so it is not appropriate in all situations. |
-| Ring Paxos | It removes some bottlenecks, not all. It processes a read as it does a write. |
+| Chain Replication | Each replica handles 4 messages per command (2 in Compartmentalized MultiPaxos). The tail is the bottleneck when most commands are reads. It does not tolerate a network partition, so it is not appropriate in all situations. |
+| Ring Paxos | It removes some bottlenecks, not all. It handles a read as it does a write. |
 | NoPaxos | It needs an *ordered unreliable multicast*: messages arrive in order, but some can be lost (our gloss). Its sequencer is hardware. |
 
 NoPaxos and [proxy leaders](../proxy-leaders/) solve the same problem, the busy leader. NoPaxos does

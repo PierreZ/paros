@@ -9,6 +9,9 @@ description: Scalog makes batches very well, but its replicas are the bottleneck
 [Scalog](../scalog-method/) is a replicated shared log. It is fast because of an idea near to
 batchers and unbatchers. Is this one idea sufficient?
 
+The servers of Scalog are in groups, the *shards*. A *local cut* tells what a server has, and an
+*aggregator* collects the local cuts (our reading).
+
 You cannot compare the two directly: Scalog has no state machine replicas. So the authors wrote their
 own Scalog and added replicas (section 8.7).
 
@@ -41,7 +44,7 @@ Figure 36:
 |---|---|---|
 | Scalog | up to 385,000: 2 to 3 ms | 380,000 to 395,000: 3 to 6.5 ms |
 | Scalog, split replicas | up to 610,000: 2 to 3 ms | about 640,000: 3 to 6 ms |
-| Compartm. MultiPaxos | up to 690,000: less than 2 ms | 750,000 to 790,000: 2 to 5 ms |
+| Compartmentalized MultiPaxos | up to 690,000: less than 2 ms | 750,000 to 790,000: 2 to 5 ms |
 
 ## In paros
 

@@ -1,4 +1,4 @@
-// Figure 25 of the paper (f = 1). Each server has five roles:
+// Figure 25 of the paper (f = 1). Each server has five roles, so its name is s:
 // the tag of a box is only the role that the scene follows. The dashed messages
 // are the thin ones of the figure.
 import type { Scene } from "../../papers";
@@ -10,7 +10,7 @@ const scene: Scene = {
     { id: "s1", kind: "leader", label: "s1", at: [1, 0] },
     { id: "s2", kind: "stabilizer", label: "s2", at: [0, 1] },
     { id: "s3", kind: "disseminator", label: "s3", at: [2, 1] },
-    { id: "c2", kind: "client", label: "c2", at: [1, 2] },
+    { id: "c1", kind: "client", label: "c1", at: [1, 2] },
   ],
   groups: [{ id: "servers", title: "2f + 1 servers", members: ["s1", "s2", "s3"] }],
   paths: ["with the command", "no command: an id or a result"],
@@ -18,7 +18,7 @@ const scene: Scene = {
     { say: "Each server has all five roles. A tag shows only the role that we follow here: `s1` is the leader, `s2` a stabilizer and `s3` the disseminator." },
     { say: "The client sends `x` to any server, here `s3`. A solid line carries the command, and a dashed line does not.",
       do: [
-        { op: "msg", from: "c2", to: "s3", label: "x" },
+        { op: "msg", from: "c1", to: "s3", label: "x" },
         { op: "set", id: "s3", lines: ["x"] },
       ] },
     { say: "Server `s3` gives `x` a unique id, and broadcasts both.",
@@ -57,11 +57,10 @@ const scene: Scene = {
         { op: "set", id: "s2", lines: ["id → x", "log i: id"] },
         { op: "set", id: "s3", lines: ["id → x", "log i: id"] },
       ] },
-    { say: "Server `s3` finds `x` in its memory, executes it and answers the client.",
-      do: [
-        { op: "msg", from: "s3", to: "c2", label: "result of x", dashed: true },
-        { op: "set", id: "s3", lines: ["id → x", "log i: id", "did x"] },
-      ] },
+    { say: "Server `s3` finds `x` in its memory and executes it.",
+      do: [{ op: "set", id: "s3", lines: ["id → x", "log i: id", "executed x"] }] },
+    { say: "Then it answers the client.",
+      do: [{ op: "msg", from: "s3", to: "c1", label: "result of x", dashed: true }] },
   ],
 };
 export default scene;

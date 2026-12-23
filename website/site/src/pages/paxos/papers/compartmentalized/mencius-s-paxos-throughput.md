@@ -44,11 +44,11 @@ The median latency at each throughput, read from Figure 30:
 | System | Before the peak | At the peak |
 |---|---|---|
 | Mencius | up to 15,000: less than 4 ms | about 30,000: 8 to 27 ms |
-| Compartm. | up to 220,000: about 2 ms or less | about 250,000: 3 to 4 ms |
+| Compartmentalized Mencius | up to 220,000: about 2 ms or less | about 250,000: 3 to 4 ms |
 | Unreplicated | up to 270,000: less than 2 ms | about 290,000: 6 to 10 ms |
 | **With batches** | | |
 | Mencius | up to 40,000: about 2 ms or less | about 168,000: 22 ms |
-| Compartm. | up to 750,000: less than 2 ms | about 845,000: 3 ms |
+| Compartmentalized Mencius | up to 750,000: less than 2 ms | about 845,000: 3 ms |
 | Unreplicated | up to 960,000: less than 2 ms | about 1,090,000: 2 ms |
 
 ## In paros

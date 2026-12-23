@@ -7,7 +7,7 @@ description: Mencius takes the same steps as MultiPaxos, and it can also add lea
 ---
 
 [Decoupled Mencius](../decoupled-mencius/) has the bottlenecks of MultiPaxos: proposers with two
-jobs, one group of acceptors, and too few replicas. Does it need new solutions?
+jobs, one group of acceptors, and too few replicas. How does it scale: does it need new solutions?
 
 <div data-scene="compartmentalized-mencius"><p class="aside">The animation needs JavaScript.</p></div>
 

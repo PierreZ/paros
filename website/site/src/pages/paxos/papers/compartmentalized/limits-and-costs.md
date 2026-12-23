@@ -18,6 +18,10 @@ More throughput is not free. What does the method cost, and where does it stop?
 - **More machines:** in its write-only test without batches, the paper uses 6.66 times the machines of
   MultiPaxos (section 8.1). You can split fewer roles to use fewer machines.
 
+MultiPaxos needs only four because the server of the leader is also a replica: it executes the
+command and answers (our reading). In Compartmentalized MultiPaxos, the proxy leader and the replica
+are other machines, so each one adds a delay.
+
 If low latency is your goal, the paper tells you to choose a protocol made for it, such as CURP or
 SpecPaxos.
 

@@ -6,16 +6,17 @@ scenes: "decoupled-mencius"
 description: Each server of Mencius has three roles. The first step gives each role its own machines.
 ---
 
-Mencius has many leaders, so no single leader limits it. But its throughput is still not optimal.
-Each server is a leader, an acceptor and a replica at the same time.
+What is the first step to scale [Mencius](../mencius-log/)? It has many leaders, so no single leader
+limits it. But each server is a leader, an acceptor and a replica at the same time, so the
+throughput is still not optimal.
 
 For each command that it leads, a server sends and receives about `3f + 5` messages. It must also
 answer the other servers, which choose their own commands at the same time.
 
 <div data-scene="decoupled-mencius"><p class="aside">The animation needs JavaScript.</p></div>
 
-**Give each role its own machines: Mencius becomes MultiPaxos in which every proposer is a
-leader.** It has at least `f + 1` proposers, `2f + 1` acceptors and `f + 1` replicas.
+**The first step is to give each role its own machines: Mencius becomes MultiPaxos in which every
+proposer is a leader.** It has at least `f + 1` proposers, `2f + 1` acceptors and `f + 1` replicas.
 
 Two things stay different from MultiPaxos:
 

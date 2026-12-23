@@ -6,7 +6,8 @@ scenes: "s-paxos"
 description: S-Paxos chooses the order of command ids, and all servers share the work to copy the commands.
 ---
 
-S-Paxos is a variant of MultiPaxos. Like Mencius, it wants to avoid the bottleneck of one leader.
+How can the leader order large commands without sending them? S-Paxos is a variant of MultiPaxos
+that, like Mencius, wants to avoid the bottleneck of one leader.
 
 The leader of MultiPaxos puts the full command in each `Phase2a`, and it alone sends these
 messages. When a command has many bytes, or when a batch is large, this copy work is most of the
@@ -14,8 +15,8 @@ cost.
 
 <div data-scene="s-paxos"><p class="aside">The animation needs JavaScript.</p></div>
 
-**S-Paxos chooses the order of command ids, not of commands.** All servers share the work to copy
-the commands, so control and data take separate paths.
+**S-Paxos chooses the order of command ids, not of commands.** All servers copy the commands.
+So the commands (data) and their order (control) take separate paths.
 
 An S-Paxos deployment that tolerates `f` faults has `2f + 1` servers. Each server is a MultiPaxos
 proposer, acceptor and replica, and has two more roles:
