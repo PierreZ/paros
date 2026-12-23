@@ -215,9 +215,7 @@ fn control_bytes(config: &JournalConfig) -> usize {
     // a count each (a feedback), two addresses and its fixed fields.
     let beside =
         4 * configuration + pool * 2 * VARINT + 2 * (VARINT + ADDRESS_BYTES) + PACKET_FIXED;
-    registrations
-        .saturating_add(retired)
-        .saturating_add(beside)
+    registrations.saturating_add(retired).saturating_add(beside)
 }
 
 #[cfg(test)]
