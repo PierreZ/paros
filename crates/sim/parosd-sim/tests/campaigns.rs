@@ -107,10 +107,7 @@ fn a_cell_holds_under_partitions() {
 
 #[test]
 fn a_cell_holds_with_long_down_times() {
-    holds(
-        Level::LongDown,
-        &["init gave up", "status in a move", "status with no answer"],
-    );
+    holds(Level::LongDown, &["init gave up", "status in a move"]);
 }
 
 #[test]
@@ -144,7 +141,10 @@ fn a_cell_holds_on_rotting_disks() {
 
 #[test]
 fn a_cell_holds_under_every_fault() {
-    holds(Level::Top, &["machine asked for a restart"]);
+    holds(
+        Level::Top,
+        &["machine asked for a restart", "status with no answer"],
+    );
 }
 
 #[test]
