@@ -15,7 +15,7 @@ const scene: Scene = {
     { id: "c1", label: "8 clients, seconds 10-20", value: 18446 },
   ],
   steps: [
-    { say: "With one client, the first bar is the time with no change. The second bar is the time with one change each second.",
+    { say: "Table 1 of the paper, one client: the first bar is the time with no change. The second bar is the time with one change each second.",
       do: [{ op: "show", id: ["a0", "a1"] }] },
     { say: "With 4 clients, the median is about 3% lower during the changes.", do: [{ op: "show", id: ["b0", "b1"] }] },
     { say: "With 8 clients, it is about 4% lower. The paper calls these differences statistically insignificant.", do: [{ op: "show", id: ["c0", "c1"] }] },

@@ -21,8 +21,8 @@ different information:
 | Coordinated recovery | Phase 2 information of round `i` |
 | Phase 1 bypassing | Phase 1 information of round `i` |
 
-**Phase 1 bypassing works because the leader knows each value that its own round proposed; in
-Fast Paxos it possibly does not.** So Fast Paxos needs coordinated recovery and cannot use the
+**Phase 1 bypassing needs Phase 1 of round `i`, and a leader that knows each value that its own
+round proposed; in Fast Paxos it possibly does not know them.** So Fast Paxos needs coordinated recovery and cannot use the
 bypass. Matchmaker MultiPaxos gets nothing more from coordinated recovery, because the bypass
 already covers it.
 

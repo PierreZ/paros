@@ -7,13 +7,13 @@ const scene: Scene = {
   grid: [3, 3],
   actors: [
     { id: "c", kind: "client", label: "clients", at: [0, 0] },
-    { id: "p1", kind: "leader", label: "p1", at: [0, 1] },
+    { id: "p1", kind: "proposer", label: "p1", at: [0, 1] },
     { id: "p2", kind: "proposer", label: "p2", at: [2, 1] },
     { id: "a", kind: "acceptor", label: "C", at: [0, 2] },
     { id: "m", kind: "matchmaker", label: "all three", at: [2, 2] },
   ],
   steps: [
-    { say: "`p1` leads round 0, and the writes are steady.",
+    { say: "Our example of the messages: `p1` leads round 0, and the writes are steady. The paper does not say which acceptors the new leader selects.",
       do: [{ op: "set", id: "p1", lines: ["leads round 0"] }, { op: "set", id: "m", lines: ["0: C"] }, { op: "msg", from: "c", to: "p1", label: "write" }] },
     { do: [{ op: "msg", from: "p1", to: "a", label: "Phase2A(0)" }] },
     { say: "The leader fails, and no write can continue.",

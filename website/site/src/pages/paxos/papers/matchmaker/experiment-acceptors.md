@@ -19,8 +19,8 @@ change much more often than in a real system?
 
 <div data-scene="experiment-acceptors"><p class="aside">The animation needs JavaScript.</p></div>
 
-**Ten reconfigurations in ten seconds do not disturb the writes; a failed acceptor that stays in
-use does.** Table 1 compares seconds 0-10 with seconds 10-20:
+**Ten reconfigurations in ten seconds have little effect on the writes; a failed acceptor that
+stays in use has a large one.** Table 1 compares seconds 0-10 with seconds 10-20:
 
 | Table 1 | 1 client | 4 clients | 8 clients |
 |---|---|---|---|
@@ -36,11 +36,16 @@ large deviation with 8 clients.
 
 <div data-scene="experiment-acceptors-2"><p class="aside">The animation needs JavaScript.</p></div>
 
-The text differs from the table. It says that the throughput IQR is always below 1% of the
-median; the table shows about 5% with 1 client. The introduction claims an effect below 4% on
-the medians; with 1 client, the median throughput is 6% higher.
+The text of the paper does not always agree with its table. The percentages of the table are our
+calculation:
 
-The text also names Figure 12 for the distributions of this run, but they are in Figure 11.
+| The text says | Table 1 gives |
+|---|---|
+| Throughput IQR: always below 1% of the median | 0.7% to 5.1%; below 1% only with 8 clients, seconds 0-10 |
+| Throughput stdev: always below 4% of the median | 5.2% with 1 client, seconds 0-10; below 4% in the others |
+| Latency median, IQR, stdev: changes of roughly 2%, but for the stdev with 8 clients | medians: 1% to 3%; IQR: -35%, +24%, +8%; stdev with 1 and 4 clients: -25%, +7% |
+| Introduction: an effect below 4% on the medians | throughput with 1 client: +6.1% |
+| Figure 12 has the distributions of this run | they are in Figure 11 |
 
 ## Why the changes are cheap
 
@@ -50,7 +55,9 @@ so the matchmakers only ever return one configuration.
 ## Why the failure hurts
 
 The program is *thrifty*: it sends `Phase2A` to one random Phase 2 quorum, not to every
-acceptor. In Figure 9, the median latency goes from less than 0.5 ms to between 1.5 and 2 ms.
+acceptor. Our reading of Figure 9: the median latency goes from less than 0.5 ms to between 1.5
+and 2 ms. The throughput with 8 clients goes from about 18,000 to about 5,000 commands/s.
+
 The delay of 5 seconds is arbitrary; the leader can reconfigure sooner.
 
 <aside class="callout" data-tag="In paros">

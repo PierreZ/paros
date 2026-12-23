@@ -15,6 +15,9 @@ Phase 2 needs all of them, and Phase 1 needs one of each old configuration. Why 
 below `i`. This is sufficient. If `x` is chosen in round `i` and `y` in a later round `j`, an
 acceptor voted for `y` in `j`, and `P(j)` excludes `x`.
 
+One round cannot choose two values, because each needs all the votes (our reading: the paper skips
+this).
+
 The proof is by strong induction. The proposer finds `k`, the largest round with a vote, and `V`,
 the values with a vote in round `k`.
 
@@ -38,9 +41,9 @@ If `k = -1`, Case 1 covers each lower round, and `any` is safe.
 
 ## What the proof leaves out
 
-It has no garbage collection and no change of the matchmakers. The paper calls these parts
-almost the same as for Matchmaker Paxos. It says that other configurations are a direct extension,
-if they have the quorum intersections of Fast Paxos.
+Garbage collection and the change of the matchmakers: the paper calls them almost the same as for
+Matchmaker Paxos. Other configurations are a direct extension, if they have the quorum intersections
+of Fast Paxos.
 
 <aside class="callout" data-tag="In paros">
 

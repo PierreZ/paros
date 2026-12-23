@@ -12,7 +12,7 @@ const scene: Scene = {
     { id: "x", kind: "acceptor", label: "auxiliary x", at: [2, 1] },
   ],
   steps: [
-    { say: "With no failure, the leader contacts only the `f+1` main acceptors. The auxiliary acceptor does no work.",
+    { say: "Our example with `f = 1`: with no failure, the leader contacts only the `f+1` main acceptors. The auxiliary acceptor does no work.",
       do: [{ op: "msg", from: "p", to: ["a1", "a2"], label: "Phase2A" }] },
     { do: [{ op: "msg", from: "a1", to: "p", label: "Phase2B" }, { op: "msg", from: "a2", to: "p", label: "Phase2B" }, { op: "mark", id: "a1", state: "quorum" }, { op: "mark", id: "a2", state: "quorum" }] },
     { say: "A main acceptor fails.",

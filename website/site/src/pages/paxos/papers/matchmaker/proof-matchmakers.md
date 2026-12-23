@@ -23,7 +23,7 @@ The proof must show that round `j` cannot get `f+1` answers in **any** set.
 | Set | Why no majority of it accepts `Cj` |
 |---|---|
 | the set of `Mi` | `Mi` never had `Cj`. It has `Ci` now, so it ignores round `j`. |
-| each earlier set | If a majority had `Cj`, each later set has it from its start, and `Hi` contains it. |
+| each earlier set | If a majority had `Cj`, each later set would have it from its start, and `Hi` would contain it. It does not. |
 | each later set | A majority has an entry for round `i`, so each later set has it too, and all of its members refuse round `j`. |
 
 A round `j` with no matchmaking has no Phase 2. So nothing is or will be chosen there.
@@ -38,8 +38,8 @@ Cases 2 and 3 and `k = -1` do not change.
 
 ## Where the protocol helps
 
-This part is our reading. The old set stops before it gives its log, so nothing is registered
-after the copy. Paxos chooses one next set, so the chain has no branch.
+This part is our reading. `f+1` old matchmakers stop before they give their logs, so no majority of
+the old set can register a round after the copy. Paxos chooses one next set, so the chain has no branch.
 
 <aside class="callout" data-tag="In paros">
 

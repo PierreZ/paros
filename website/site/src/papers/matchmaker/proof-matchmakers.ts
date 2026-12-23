@@ -23,7 +23,7 @@ const scene: Scene = {
     { id: "N", title: "Mnew", members: NEW },
   ],
   steps: [
-    { say: "Round 5 completed its matchmaking at a majority of `Mold`: `m1` and `m2`.",
+    { say: "Our example: round 5 completed its matchmaking at a majority of `Mold`: `m1` and `m2`.",
       do: [...all(["m1", "m2"], ["5: C5"]), ...all(["m3"], ["empty"]), ...all(NEW, ["not started"]), { op: "lit", set: "r5", ids: ["m1", "m2"], title: "majority that knows round 5" }] },
     { say: "Then the set `Mold` stops. A proposer waits for a majority of its logs.",
       do: [{ op: "msg", from: "p", to: ["m1", "m2", "m3"], label: "StopA()" }] },
@@ -31,7 +31,7 @@ const scene: Scene = {
       do: [{ op: "msg", from: "m3", to: "p", label: "StopB({}, 0)" }] },
     { say: "This majority is `m2` and `m3`. Two majorities of one set share a machine: `m2` knows round 5.",
       do: [{ op: "msg", from: "m2", to: "p", label: "StopB({(5, C5)}, 0)" }, { op: "mark", id: "m1", state: "retired" }, { op: "lit", set: "st", ids: ["m2", "m3"], title: "majority that gives its logs" }, { op: "set", id: "p", lines: ["L = {(5, C5)}"] }] },
-    { say: "Each matchmaker of `Mnew` starts with the union of these logs. So all of them know round 5.",
+    { say: "Each matchmaker of `Mnew` starts with the union of these logs, so all of them know round 5. Before they start, Paxos must also choose `Mnew`; that is not drawn.",
       do: [{ op: "msg", from: "p", to: NEW, label: "L = {(5, C5)}, w = 0" }, ...all(NEW, ["5: C5"]), { op: "set", id: "p", lines: [] }, { op: "lit", set: "r5", ids: null }, { op: "lit", set: "st", ids: null }, { op: "mark", id: "m2", state: "retired" }, { op: "mark", id: "m3", state: "retired" }] },
     { say: "The past: round 7 asks a majority of `Mnew`, and it hears about `C5`.",
       do: [{ op: "msg", from: "p", to: NEW, label: "MatchA(7, C7)" }, ...all(NEW, ["5: C5", "7: C7"])] },

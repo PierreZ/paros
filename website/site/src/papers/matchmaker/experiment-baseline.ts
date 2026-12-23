@@ -12,7 +12,7 @@ const scene: Scene = {
     { id: "q", kind: "acceptor", label: "N'", at: [2, 2] },
   ],
   steps: [
-    { say: "Each client waits for its answer before it writes again. So 8 clients have at most 8 open writes.",
+    { say: "Our example, with the `α = 8` of the paper. Each client waits for its answer before it writes again, so 8 clients have at most 8 open writes.",
       do: [{ op: "msg", from: "c", to: "p", label: "8 writes" }, { op: "set", id: "p", lines: ["α = 8"] }, { op: "set", id: "n", lines: ["in use"] }] },
     { say: "The leader can have at most α unchosen commands. With `α = 8`, no write waits for that limit.",
       do: [{ op: "msg", from: "p", to: "n", label: "Phase2A, slots 0-7" }, { op: "slots", id: "p", cells: [{ label: "0-7 writes", state: "pending" }] }] },

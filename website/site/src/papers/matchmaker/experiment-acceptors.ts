@@ -15,9 +15,9 @@ const scene: Scene = {
     { id: "back", lane: "w", from: 30, to: 32, label: "return", hidden: true },
     { id: "again", lane: "w", from: 32, to: 35, label: "normal", hidden: true },
   ],
-  ticks: [{ at: 0, label: "0 s" }, { at: 10, label: "10 s" }, { at: 20, label: "20 s" }, { at: 25, label: "25 s" }, { at: 30, label: "30 s" }],
+  ticks: [{ at: 10, label: "10 s" }, { at: 20, label: "20 s" }, { at: 25, label: "25 s" }, { at: 30, label: "30 s" }],
   steps: [
-    { say: "The run is 35 seconds. Until second 25, the latency and the throughput of the writes are steady." },
+    { say: "The experiment of Figure 9 is 35 seconds. Until second 25, the latency and the throughput of the writes are steady." },
     { say: "But from second 10 to second 20, the leader changes the acceptors once each second. It selects three random ones from a pool of six.",
       do: [{ op: "show", id: "ten" }] },
     { say: "After each change, the new acceptors take writes within one millisecond. The old ones are garbage collected within five." },
@@ -27,7 +27,7 @@ const scene: Scene = {
       do: [{ op: "show", id: "slow" }] },
     { say: "Second 30: the leader replaces the failed acceptor. The latency and the throughput are normal again within two seconds.",
       do: [{ op: "show", id: "back" }] },
-    { say: "Ten changes did not disturb the writes, and one failed acceptor did.",
+    { say: "Ten changes had little effect on the writes, and one failed acceptor had a large one.",
       do: [{ op: "show", id: "again" }] },
   ],
 };
