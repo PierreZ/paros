@@ -1,5 +1,5 @@
 // Section 8.1: the scale of the text, and the larger values of Figure 29 (read
-// by eye from the plot).
+// from the plot: `about`).
 import type { Scene } from "../../papers";
 
 const scene: Scene = {
@@ -11,11 +11,11 @@ const scene: Scene = {
     { id: "mp", label: "MultiPaxos", value: 25000, note: "16 bytes, 3 machines" },
     { id: "cm", label: "Compartmentalized", value: 150000, note: "16 bytes, 20 machines" },
     { id: "lin", label: "A perfect linear scale", value: 166500, note: "6.66 × 25,000, our arithmetic" },
-    { id: "cm100", label: "Compartmentalized", value: 135000, note: "100 bytes, about, Figure 29" },
-    { id: "cm1000", label: "Compartmentalized", value: 60000, note: "1,000 bytes, about, Figure 29" },
+    { id: "cm100", label: "Compartmentalized", value: 135000, note: "100 bytes, read from Figure 29", about: true },
+    { id: "cm1000", label: "Compartmentalized", value: 60000, note: "1,000 bytes, read from Figure 29", about: true },
     { id: "un", label: "Unreplicated", value: 250000, note: "16 bytes" },
-    { id: "un100", label: "Unreplicated", value: 210000, note: "100 bytes, about, Figure 29" },
-    { id: "un1000", label: "Unreplicated", value: 80000, note: "1,000 bytes, about, Figure 29" },
+    { id: "un100", label: "Unreplicated", value: 210000, note: "100 bytes, read from Figure 29", about: true },
+    { id: "un1000", label: "Unreplicated", value: 80000, note: "1,000 bytes, read from Figure 29", about: true },
   ],
   steps: [
     { say: "Writes only, no batches, values of 16 bytes: the paper measures about 25,000 commands per second for MultiPaxos on 3 machines (section 8.1).",

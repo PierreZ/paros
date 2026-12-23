@@ -10,7 +10,7 @@ const scene: Scene = {
   bars: [
     { id: "b0", label: "MultiPaxos", value: 200000 },
     { id: "b1", label: "Split, batches of 10", value: 300000, note: "2 batchers, 2 unbatchers" },
-    { id: "b2", label: "Batches of 50", value: 357000, note: "about, read from Figure 31b" },
+    { id: "b2", label: "Batches of 50", value: 357000, note: "read from Figure 31b", about: true },
     { id: "b3", label: "Batches of 100", value: 500000, note: "the plot shows about 445,000" },
     { id: "b4", label: "3 unbatchers", value: 800000, note: "the plot shows about 705,000" },
   ],

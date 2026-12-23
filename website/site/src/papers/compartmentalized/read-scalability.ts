@@ -1,6 +1,6 @@
 // Section 8.5, Figure 32a: linearizable reads without batches. The points are
-// read by eye from the plot, but the last one of "100% reads" is the 650,000 of
-// the text. MultiPaxos is flat, so it is a bar: a chart has at most four lines.
+// read from the plot, but the last one of "100% reads" is the 650,000 of the text,
+// and MultiPaxos is the 25,000 of the text.
 import type { Scene } from "../../papers";
 
 const scene: Scene = {
@@ -8,12 +8,12 @@ const scene: Scene = {
   kind: "chart",
   unit: "commands/s",
   max: 700000,
-  bars: [{ id: "mp", label: "MultiPaxos", value: 25000, note: "one value for each load" }],
   lines: [
     { id: "r0", name: "0% reads", points: [[2, 139000], [3, 141000], [4, 146000], [5, 153000], [6, 158000]] },
     { id: "r60", name: "60% reads", points: [[2, 138000], [3, 180000], [4, 211000], [5, 229000], [6, 245000]] },
     { id: "r90", name: "90% reads", points: [[2, 162000], [3, 222000], [4, 277000], [5, 328000], [6, 380000]] },
     { id: "r100", name: "100% reads", points: [[2, 253000], [3, 355000], [4, 456000], [5, 565000], [6, 650000]] },
+    { id: "mp", name: "MultiPaxos, each load", points: [[2, 25000], [3, 25000], [4, 25000], [5, 25000], [6, 25000]] },
   ],
   x: "number of replicas",
   y: "peak throughput",
