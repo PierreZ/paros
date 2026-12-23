@@ -214,8 +214,8 @@ impl<P: RpcProviders, W: Watch, J: Journal> Candidate<'_, P, W, J> {
                     },
                 }
                 match future::select(reign.as_mut(), pin!(election.lead())).await {
-                    // It has no turn to give up, and keeps its place.
-                    Either::Left((resigned, _)) => return resigned,
+                    // Its session can still be the first in line.
+                    Either::Left((resigned, _)) => break resigned?,
                     Either::Right((won, _)) => term = won.map_err(ended)?,
                 }
                 if term.number() != number {

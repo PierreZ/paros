@@ -14,9 +14,11 @@ requests again, also after their answer. Each machine reads the control journal
 and runs its tasks. The program opens each journal by its name, as a client
 does, and writes to it.
 
-`src/line.rs` brings one fault more: the call of a controller that takes the
+`src/line.rs` brings three faults more. The call of a controller that takes the
 control journal gets no answer, comes late, and lands just before the call of
-the next controller. So a machine that has the turn is refused.
+the next controller. So a machine that has the turn is refused. A controller
+stops just after a write that it owes an answer for. And a controller hears
+nothing from the two journals until just after its lease ran out.
 
 moonpool's fault engine chooses the faults. It takes down and wipes as many
 machines as the journals can lose, never more. After the faults stop, the cell
@@ -35,8 +37,9 @@ end.
   the election gives the turn to another machine or to nobody. Or a machine
   takes the control journal, and that is not its step. Or a writer wrote after
   the next one took the journal. The judge reads the election with
-  `truth.rs` of election-sim, and it judges the step, not the call: the fence
-  of the control journal judges a call that is late.
+  `truth.rs` of election-sim. It judges each step, and each call that changes the
+  control journal when it leaves: also the lease must hold then. The fence of
+  the control journal judges a call that lands late.
 - **Create**: one request gets two answers, a request that was served finds its
   name taken, or the control journal does not hold the creation where the
   answer says.

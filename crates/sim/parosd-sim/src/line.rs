@@ -60,6 +60,10 @@ const HALT_ODDS: f64 = 0.1;
 /// The odds that a call which takes the control journal is late.
 const ODDS: f64 = 0.4;
 
+/// How far the timer of a machine, which measures the lease, is from its clock:
+/// the largest drift of moonpool, and one millisecond for the rounding.
+const DRIFT: Duration = Duration::from_millis(151);
+
 /// How long a call waits that gets no answer.
 const NO_ANSWER: Duration = Duration::from_millis(500);
 
@@ -85,11 +89,15 @@ impl<J: Journal> Line<J> {
         }
     }
 
+    /// How long a lease of this machine lasts at most, on its own clock.
+    fn longest_lease(&self) -> Duration {
+        self.record.pace(&self.ctx).election.lease + DRIFT
+    }
+
     /// A call that changes the journal leaves now.
     fn changes(&self) {
         if self.is_control {
-            // The clock of the machine runs up to 5 % slow.
-            let lease = self.record.pace(&self.ctx).election.lease * 20 / 19;
+            let lease = self.longest_lease();
             let now = self.ctx.time().now();
             self.judge(self.record.reigns().changes(self.life, now, lease));
         }
@@ -172,12 +180,11 @@ impl<J: Journal> Line<J> {
             _ => 0.0,
         };
         if (late || swarm_op_enabled(STALL)) && random.random_bool(odds) {
-            let lease = self.record.pace(&self.ctx).election.lease * 20 / 19;
             // After a short time the same machine wins again, after a long
             // one another machine has the turn.
             let longest = if random.random_bool(0.5) { 0.2 } else { 0.9 };
             let more = call.mul_f64(random.random_range(0.05..longest));
-            reigns.stall(self.life, lease + more);
+            reigns.stall(self.life, self.longest_lease() + more);
         }
         let Some(left) = reigns.stalled(self.life, self.ctx.time().now()) else {
             return false;
