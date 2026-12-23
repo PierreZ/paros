@@ -18,7 +18,7 @@ paros-client and the crates below it, never on parosd.
 - `tests/status.rs` → each rule of `status` from facts made by hand, and its
   two texts.
 - `tests/commands.rs` → the grammar and the text of each command.
-  `crates/bin/parosd/tests/journal_calls.rs` runs `write` and `read` on machines.
+  `crates/bin/parosd/tests/client/` runs the commands on machines.
 
 The output has the style of `fdbcli`: short sections, one `name - value` on
 each line, addresses and names in place of ids. A fact that a command could
