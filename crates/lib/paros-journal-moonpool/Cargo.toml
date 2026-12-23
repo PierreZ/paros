@@ -31,6 +31,7 @@ serde = { version = "1", features = ["derive"] }
 
 # The examples run a journal under moonpool-sim and on the tokio providers.
 [dev-dependencies]
+moonpool-buggify = "0.9.0"
 moonpool-sim = "0.9.0"
 async-trait = "0.1"
 futures = "0.3"

@@ -216,6 +216,7 @@ mod tests {
 
     use super::*;
     use crate::config::Address;
+    use crate::ports::Scrubbed;
 
     /// A matchmaker storage whose I/O passes its time limit: a disk that
     /// hangs.
@@ -239,7 +240,7 @@ mod tests {
             std::future::pending()
         }
 
-        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<bool>> {
+        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<Scrubbed>> {
             std::future::pending()
         }
     }
@@ -362,7 +363,7 @@ mod tests {
             std::future::ready(Ok(()))
         }
 
-        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<bool>> {
+        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<Scrubbed>> {
             std::future::pending()
         }
     }

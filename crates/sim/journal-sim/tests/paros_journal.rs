@@ -535,6 +535,31 @@ fn a_matchmaker_that_loses_its_registrations_turns_red() {
     a_loss_of_a_store_turns_red(Loss::Registrations, Level::Reboot);
 }
 
+/// The planted break of a node store whose scrub reads nothing and says that
+/// it ended a pass: the judge of the reports of a whole store turns red on
+/// each seed where rot stands under such a report. The rot level needs no
+/// aimed rot for it: about 4 seeds of 10 were red when measured, so all the
+/// batches of a red-less run come about once in 10^13.
+#[test]
+fn a_node_whose_scrub_reads_nothing_turns_red() {
+    let mut red = Vec::new();
+    for _ in 0..LOSS_SEEDS / BATCH {
+        red = Campaign::new(ParosJournal::losing(Loss::Scrub), Level::Rot)
+            .seeds(BATCH)
+            .run()
+            .red;
+        if !red.is_empty() {
+            break;
+        }
+    }
+    assert!(
+        red.iter().any(|red| red
+            .cause
+            .contains("reports whole over damage it never read")),
+        "no seed turned red for a report of a whole store: {red:?}"
+    );
+}
+
 /// The seeds of each planted break of a change: about one seed in three
 /// draws the change that a break keeps from ending (6 of 20 seeds for the
 /// handover when measured), so 40 seeds miss it about one run in a million.
