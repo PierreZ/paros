@@ -422,29 +422,49 @@ impl<'a, N: Network> Controller<'a, N> {
                 }
             }
             Packet::Feedback {
+                feedback: Feedback::Proxy(feedback),
+                ..
+            } if usize::try_from(feedback.id.0)
+                .is_ok_and(|index| index < self.config.proxy_leaders.len()) =>
+            {
+                // Rule 2 reads it: a proxy leader that works above the
+                // leader keeps the leader.
+                self.view.observe_proxy(feedback);
+            }
+            Packet::Feedback {
                 ask,
                 feedback: Feedback::Matchmaker(feedback),
             } if self.addresses.matchmaker(feedback.id).is_some() => {
-                if !self.in_order(Sender::Matchmaker(feedback.id), ask) {
-                    return;
-                }
-                // The set and its successor name where their members are:
-                // a matchmaker that joined under a new id is in no
-                // `JournalConfig` (#1869 (pool refills)).
-                learn_matchmaker_sets(
-                    &mut self.addresses,
-                    &feedback.set,
-                    feedback.successor.as_ref(),
-                );
-                // A node that a matchmaker holds retired is no spare: rule 6
-                // finishes its retirement.
-                self.held_retired.extend(feedback.retired.iter().copied());
-                self.view.observe_matchmaker(feedback);
+                self.take_matchmaker_feedback(ask, feedback);
             }
             // A feedback of a task that the journal does not have, or a
             // packet that is not a feedback.
             _ => {}
         }
+    }
+
+    /// Keeps the feedback of a matchmaker to the ask `ask`, unless it is
+    /// older than the last one that the view took from it.
+    fn take_matchmaker_feedback(
+        &mut self,
+        ask: u64,
+        feedback: paros_consensus::contract::feedback::MatchmakerFeedback,
+    ) {
+        if !self.in_order(Sender::Matchmaker(feedback.id), ask) {
+            return;
+        }
+        // The set and its successor name where their members are: a
+        // matchmaker that joined under a new id is in no `JournalConfig`
+        // (#1869 (pool refills)).
+        learn_matchmaker_sets(
+            &mut self.addresses,
+            &feedback.set,
+            feedback.successor.as_ref(),
+        );
+        // A node that a matchmaker holds retired is no spare: rule 6
+        // finishes its retirement.
+        self.held_retired.extend(feedback.retired.iter().copied());
+        self.view.observe_matchmaker(feedback);
     }
 
     /// Whether the feedback of `sender` to the ask `ask` is no older than
@@ -485,7 +505,8 @@ impl<'a, N: Network> Controller<'a, N> {
             .addresses
             .nodes()
             .values()
-            .chain(self.addresses.matchmakers().values());
+            .chain(self.addresses.matchmakers().values())
+            .chain(&self.config.proxy_leaders);
         for address in tasks {
             let _ = self.network.send(address, ask.clone()).await;
         }
@@ -672,10 +693,8 @@ impl<'a, N: Network> Controller<'a, N> {
     /// Sends the call that carries `order` to the node that carries it.
     ///
     /// A node rebuilds the configuration of a reconfiguration call as a
-    /// majority of its members, and `since` alone fences the call (the
-    /// node refuses it when the configuration in force moved). So the order
-    /// must ask for a majority with no proxy leader and no replica: the
-    /// journal of this version has none.
+    /// majority of its members with the proxy leaders of the journal
+    /// ([`Self::configure`]), and `since` alone fences the call.
     async fn carry(&mut self, order: Order) {
         let id = self.next_call;
         let (to, call) = match order {
@@ -755,17 +774,22 @@ impl<'a, N: Network> Controller<'a, N> {
     /// a dead member would stay.
     ///
     /// A node rebuilds the configuration of a reconfiguration call as a
-    /// majority of its members, and `since` alone fences the call (the
-    /// node refuses it when the configuration in force moved). So the order
-    /// must ask for a majority with no proxy leader and no replica: the
-    /// journal of this version has none.
+    /// majority of its members with the proxy leaders of the journal, and
+    /// `since` alone fences the call (the node refuses it when the
+    /// configuration in force moved). So the order must ask for a majority
+    /// with those proxy leaders and no replica: the journal of this version
+    /// has none.
     async fn configure(&mut self, leader: NodeId, since: Ballot, config: AcceptorConfig) {
         assert_eq!(
             config.quorum_system(),
             QuorumSystem::Majority,
             "the journal asks for majority configurations only"
         );
-        assert!(!config.has_proxies(), "the journal has no proxy leader");
+        assert_eq!(
+            config.proxy_count(),
+            self.config.proxy_leaders.len(),
+            "every configuration of the journal names its proxy leaders"
+        );
         assert!(!config.has_replicas(), "the journal has no replica");
         let target = (since, config.members().to_vec());
         if self.called.contains(&target) {
