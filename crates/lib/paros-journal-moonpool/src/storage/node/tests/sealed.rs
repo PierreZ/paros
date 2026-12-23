@@ -12,7 +12,7 @@ use paros_consensus::journal::{
 use paros_consensus::{
     ColocatedNode, Config, Limits, Message, NodeId, Slot, Storage as CoreStorage, Value, WriteOp,
 };
-use paros_journal::ports::{Scrubbed, Storage};
+use paros_journal::ports::{ReplicaImage, Scrubbed, Storage};
 
 use super::super::{INTERIM, NodeMeta, NodeRecord, SEALED};
 use super::{Dir, ID, accept, ballot, ballot_id, config, damage, formatted, learn, run, write};
@@ -145,6 +145,34 @@ fn a_damaged_sealed_state_loses_the_base_and_no_vote() {
     });
 }
 
+/// A replica that trimmed its whole log and then lost its sealed state to
+/// damage shows no record and no floor, as a new store does. Its image still
+/// says that the store is not new.
+#[test]
+fn a_trimmed_log_with_a_damaged_sealed_state_is_not_a_new_store() {
+    let dir = Dir::new("node-sealed-not-new");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        assert!(loaded(&mut store).await.is_new());
+        let sealed = state(CROWD, 2);
+        let jump = WriteOp::TrimmedTo {
+            point: Slot(2),
+            state: sealed.clone(),
+        };
+        store.persist(&[jump]).await.expect("persist");
+        assert!(!loaded(&mut store).await.is_new());
+        drop(store);
+        let payload = postcard::to_allocvec(&(Slot(0), Slot(2), &sealed)).expect("encode");
+        damage(&dir, &payload);
+        let image = loaded(&mut reopened(&dir)).await;
+        assert_eq!(
+            (image.learned_first(), image.learned_last()),
+            (Slot(0), None)
+        );
+        assert!(!image.is_new());
+    });
+}
+
 /// A trim jump to `point`, with the state at that point.
 fn jump(point: u64) -> WriteOp {
     WriteOp::TrimmedTo {
@@ -228,6 +256,7 @@ fn a_damaged_interim_state_loses_the_base_again() {
         assert_eq!(image.learned_first(), Slot(0));
         let both = [NodeRecord::Interim, NodeRecord::Sealed];
         assert_eq!(image.sealed_unread(), both);
+        assert!(!image.is_new());
         store.persist(&[jump(6)]).await.expect("persist");
         let image = loaded(&mut store).await;
         assert_eq!(image.sealed_unread(), [NodeRecord::Sealed]);
