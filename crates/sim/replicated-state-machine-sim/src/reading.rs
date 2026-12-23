@@ -44,6 +44,12 @@ impl Run {
     fn is_foreign(&self) -> bool {
         self.bytes.starts_with(NO_STATE)
     }
+
+    /// Does the run hold a part of the state of a member? A `Begin` alone
+    /// does not say who wrote it.
+    fn is_of_a_member(&self) -> bool {
+        !self.bytes.is_empty() && !self.is_foreign()
+    }
 }
 
 /// The records from a floor to the first run that the fold takes.
@@ -76,7 +82,8 @@ pub struct Reading {
 /// What a page holds.
 #[derive(Debug, Default)]
 pub struct Seen {
-    /// The indexes of the commands inside a run of a member.
+    /// The indexes of the commands inside a run of a member, after its first
+    /// chunk.
     pub inside: Vec<usize>,
     /// The indexes of the commands between the floor where the reads started
     /// and the run for it.
@@ -183,7 +190,7 @@ impl Reading {
                 seen.before.push(index);
             }
         }
-        if self.open.values().any(|run| !run.is_foreign()) {
+        if self.open.values().any(Run::is_of_a_member) {
             seen.inside.push(index);
         }
         for run in self.open.values_mut() {

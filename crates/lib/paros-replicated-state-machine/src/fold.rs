@@ -69,10 +69,9 @@ pub enum FoldError {
 }
 
 /// The most runs that a fold keeps open. A run whose writer stopped never
-/// ends, and its bytes stay until a run for a higher position is taken, or one run
-/// too many begins. It is
-/// a part of the format: with another number, two folds of one journal can
-/// take different runs.
+/// ends, and its bytes stay until a run for a higher position is taken, or one
+/// run too many begins. The number is a part of the format: with another one,
+/// two folds of one journal can take different runs.
 pub const OPEN_RUNS: usize = 4;
 
 /// What landed of an open checkpoint run.
@@ -121,9 +120,8 @@ impl<S: StateMachine> Fold<S> {
 
     /// The fold of a journal whose first position is `first_seq`: it holds
     /// no state until it takes a run, and keeps every command until then.
-    /// `next_seq` is the
-    /// end of the journal in a view that has this floor. The run was whole
-    /// before the truncate, so it ends below `next_seq`.
+    /// `next_seq` is the end of the journal in a view that has this floor. The
+    /// run was whole before the truncate, so it ends below `next_seq`.
     #[must_use]
     pub fn from_floor(first_seq: Seq, next_seq: Seq) -> Self {
         Self {
@@ -150,8 +148,7 @@ impl<S: StateMachine> Fold<S> {
     }
 
     /// The end of the records that a fold with no state must read: it takes
-    /// a run below this position. `None` once it holds a
-    /// state.
+    /// a run below this position. `None` once it holds a state.
     #[must_use]
     pub fn run_below(&self) -> Option<Seq> {
         self.state.is_none().then_some(self.run_below)

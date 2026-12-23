@@ -387,7 +387,9 @@ impl<'a> Program<'a> {
     async fn any_move(&mut self) {
         if self.draws(self.pace.foreign) {
             let per_write = self.journal.inner().part(self.limits.records);
-            match foreign::write(self.ctx, self.journal, self.writers, per_write).await {
+            // The program has its own handle: its reads are not the member's.
+            let journal = self.journal.inner();
+            match foreign::write(self.ctx, journal, self.writers, per_write).await {
                 Ok(()) => self.count("foreign records"),
                 Err(CallError::Unexpected | CallError::WrongMode(_) | CallError::TooLarge) => {
                     self.broken("a foreign write", &"in a refusal of its shape");

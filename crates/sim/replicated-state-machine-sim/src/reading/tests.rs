@@ -86,4 +86,36 @@ fn one_run_too_many_drops_the_lowest() {
     assert_eq!(seen.voided, BTreeSet::from([CROWDED]));
     assert!(!reading.open.contains_key(&Seq(0)));
     assert_eq!(reading.open.len(), OPEN_RUNS);
+    // No member wrote a part of these runs.
+    assert_eq!(read(&mut reading, 5, &[COMMAND]).inside, [0; 0]);
+}
+
+#[test]
+fn a_command_after_a_chunk_of_a_member_is_inside() {
+    let mut start = whole(0);
+    let end = start.split_off(2);
+    let records = [start, vec![COMMAND], end].concat();
+    let seen = read(&mut Reading::default(), 0, &records);
+    assert_eq!(seen.inside, [2]);
+    assert_eq!(seen.taken, [(Seq(0), BTreeSet::from([INSIDE]))]);
+}
+
+#[test]
+fn a_run_that_holds_no_state_is_not_taken() {
+    let records = run(Seq(0), NO_STATE, 8);
+    let seen = read(&mut Reading::default(), 0, &records);
+    assert_eq!(seen.taken, []);
+}
+
+#[test]
+fn a_new_floor_forgets_the_runs_below_it() {
+    let mut reading = Reading::default();
+    let begin = Record::Begin {
+        covers_up_to: Seq(1),
+    };
+    read(&mut reading, 0, &[vec![COMMAND, begin], whole(2)].concat());
+    assert_eq!(reading.last, Some(Seq(2)));
+    let seen = read(&mut reading, 9, &whole(9));
+    assert_eq!(seen.taken, [(Seq(9), BTreeSet::new())]);
+    assert_eq!(seen.voided, BTreeSet::new());
 }

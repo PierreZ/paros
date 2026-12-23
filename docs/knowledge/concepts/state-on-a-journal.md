@@ -66,7 +66,8 @@ appends and then plays the log until that entry and returns the result" ([LSP §
   writers, the journal knows no copy: the member never sends the records again. The program
   proposes the command again, and the state machine applies it once by an id in the command.
 - **A new member.** It reads from position 0; a journal that was truncated answers `Truncated`
-  with its floor, and the member starts again from the floor, which a checkpoint run above it covers up to.
+  with its floor, and the member starts again from the floor. A checkpoint run for the floor stands
+  above it.
 - **A new writer.** `Member::lead` is a compare-and-set on the writer it saw
   ([writer-fence](writer-fence.md)); then it folds every record of the earlier writer.
 
