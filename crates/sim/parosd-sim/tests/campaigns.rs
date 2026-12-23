@@ -21,7 +21,13 @@ const ROUND: usize = 6;
 const ROUNDS: usize = 10;
 
 /// What every level must do.
-const ALWAYS: [&str; 24] = [
+const ALWAYS: [&str; 30] = [
+    "chain: a client lost its place",
+    "chain: a client left in a write",
+    "chain: a write with no answer was there",
+    "chain: a write with no answer was not there",
+    "chain: range read",
+    "chain: truncate",
     "cell formed",
     "journal created",
     "task of a created journal",
@@ -49,7 +55,10 @@ const ALWAYS: [&str; 24] = [
 ];
 
 /// Counts that a level with faults must reach while the faults run.
-const UNDER_FAULTS: &[&str] = &["status of a healing journal"];
+const UNDER_FAULTS: &[&str] = &[
+    "status of a healing journal",
+    "chain: write while the faults run",
+];
 
 /// Runs green rounds at `level` until each of [`ALWAYS`] and of `wanted`
 /// happened, and of [`UNDER_FAULTS`] when the level has faults. Where machines
@@ -343,4 +352,14 @@ fn a_creation_under_a_new_request_id_turns_red() {
 #[test]
 fn a_controller_that_registers_a_lost_machine_turns_red() {
     turns_red(Level::Calm, Break::RegistersUnasked, &["service:"]);
+}
+
+#[test]
+fn a_client_that_links_to_an_old_block_turns_red() {
+    turns_red(Level::Calm, Break::ChainKeepsItsEnd, &["does not link"]);
+}
+
+#[test]
+fn a_client_that_takes_silence_for_an_answer_turns_red() {
+    turns_red(Level::Calm, Break::ChainTrustsSilence, &[" holds "]);
 }

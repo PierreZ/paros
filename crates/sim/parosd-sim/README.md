@@ -12,8 +12,12 @@ journals, with real calls. The controller is the one of `parosd`: every machine
 is a candidate, and the one that has the turn serves. The program sends some
 requests again, also after their answer, and leaves some calls just before their
 answer. Each machine reads the control journal
-and runs its tasks. The program opens each journal by its name, as a client
-does, and writes to it.
+and runs its tasks.
+
+One to three clients then write one hash chain on each journal, through
+`paros_client::Journal` (`src/chain.rs`). They take the place of the writer from
+each other, read ranges, truncate below the last block, and leave in the middle
+of a write. Half of them make each call one time only.
 
 `src/line.rs` brings three faults more. The call of a controller that takes the
 control journal gets no answer, comes late, and lands just before the call of
@@ -68,6 +72,11 @@ end.
 - **Votes** (the judge of journal-sim): a node forgets a vote.
 - **Ledger**: a journal gives a record more times than it was sent, gives one
   that nobody sent, or loses an acknowledged one.
+- **Chain**: a block of a created journal does not carry its position, or does
+  not link to the block before it. Or a write that ended with "another program
+  took the journal" is there. Or a write with no answer changes its end after a
+  client took the place of the writer: from then on all its blocks are there, or
+  none for ever.
 - **Liveness**: the cell or a journal does not settle after the faults stop, or
   no controller stays, or a machine does not come in service.
 - **Health**: at any moment, the controller says that a machine answers whose disk
@@ -114,7 +123,9 @@ The names in `Status` are a `parosctl status` that takes no answer for an answer
 (`StatusTrustsSilence`), does not look which machine has an address
 (`StatusTrustsAddress`), believes the first controller or the first members of a
 journal for ever (`StatusKeepsController`, `StatusKeepsMembers`), and has no time
-limit (`StatusHasNoLimit`). `RegistersUnasked` writes the registration of an id that no machine has. A judge
+limit (`StatusHasNoLimit`). `ChainKeepsItsEnd` is a client that takes the place
+again and links to the last block that it wrote. `ChainTrustsSilence` is one that
+takes a write with no answer for one that landed. `RegistersUnasked` writes the registration of an id that no machine has. A judge
 must turn each one red.
 
 ## Run it

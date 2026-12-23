@@ -9,8 +9,8 @@
 //!
 //! **While the faults run.** A [`Creator`] asks the controller of the cell for
 //! tenants and journals. Late calls `register` arrive for machines that lost
-//! their disk. One writer opens each created journal as a client
-//! does, and appends to it. A reader reads each journal.
+//! their disk. The clients of a [`Chain`] open each created
+//! journal by its name and use it. A reader reads each journal.
 //!
 //! **The quiet tail.** The program finishes `cell init` when it did not end,
 //! waits until each journal settles (the judge of the quiet tail of
@@ -37,6 +37,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use futures::future::{self, Either};
+use futures::lock::Mutex;
 use futures::stream::{FuturesUnordered, StreamExt};
 use journal_sim::event::{AcceptorId, Event, Registry};
 use journal_sim::judge::settle::Settle;
@@ -51,9 +52,8 @@ use paros_client::{
     CallError as CallsError, Calls, Client, ClientError, Formed, InitError, JournalHandle,
     JournalReceiver, Patience, rpc_config,
 };
-use paros_consensus::Value;
-use paros_consensus::journal::{JournalId, JournalView, LeaderUuid, Seq};
-use paros_control::cell::{Booking, Cell, Description, MachineId, Plan, Task};
+use paros_consensus::journal::{JournalId, JournalView, Seq};
+use paros_control::cell::{Booking, Cell, Description, MachineId, Plan, Task, TenantName};
 use paros_journal::config::{JournalConfig, Role};
 use paros_journal::handle::{CallError, Handle};
 use paros_journal_moonpool::address::host;
@@ -64,8 +64,8 @@ use parosctl::status::{MachineState, Report};
 use parosd::join::{self, JoinError};
 
 use crate::campaign::Tally;
+use crate::chain::{self, Chain, Writer};
 use crate::creator::{Created, Creator, JOURNALS, journal_name, journals};
-use crate::ledger::Ledger;
 use crate::planted::Break;
 use crate::record::{LATE_REGISTER, Record};
 use crate::status::{self, InForce, Looker};
@@ -155,19 +155,20 @@ struct Runtime {
     journals: JournalRpc<SimProviders>,
     client: Client<SimProviders>,
     looker: Looker,
+    planted: Option<Break>,
 }
 
 pub(crate) type SimHandle = JournalHandle<SimProviders>;
 
 /// Who writes the records that the quiet tail adds to a journal.
 #[derive(Clone, Copy)]
-enum Pen<'a> {
+enum Pen<'a, 'c> {
     /// The controller of the cell: each record is a new tenant.
     Controller(&'a Creator),
     /// The candidates of the election: they renew their sessions.
     Candidates,
-    /// The one writer of a created journal, with its ledger.
-    One(&'a Ledger),
+    /// A client of a created journal.
+    Client(&'a Mutex<Writer<'c>>),
 }
 
 #[async_trait]
@@ -380,6 +381,7 @@ impl Runtime {
             journals,
             client,
             looker: Looker::new(ctx, planted),
+            planted,
         };
         Ok((driver, runtime))
     }
@@ -756,6 +758,7 @@ impl Runtime {
         }
         let Created { tenant, entry } = created;
         let id = entry.booking.journal;
+        let chain = self.chain(id, tenant.clone());
         let of = self.client.tenant(tenant);
         // Between two windows, half of the clients wait for the next one, so
         // that faults strike the opening too.
@@ -773,12 +776,11 @@ impl Runtime {
                 return Ok(());
             }
         };
-        let ledger = self.record.ledger(id);
         if has_faults && in_chaos() {
             self.record.count("created journal opened by name");
         }
         let work = async {
-            let write = self.write_single(&journal, &ledger, end);
+            let write = chain.work(&self.client, end);
             future::try_join(write, self.read_often(&journal, id, end)).await
         };
         receiving(work, receiver).await.map(|_| ())
@@ -792,64 +794,6 @@ impl Runtime {
     async fn broke_a_rule(&self) -> SimulationResult<()> {
         while self.record.reds().is_empty() {
             self.ctx.time().sleep(POLL).await.map_err(failed)?;
-        }
-        Ok(())
-    }
-
-    /// Takes a created journal for the one writer of the run. `None` when
-    /// it did not answer before `end`.
-    async fn lead(
-        &self,
-        journal: &SimHandle,
-        ledger: &Ledger,
-        end: Duration,
-    ) -> SimulationResult<Option<(LeaderUuid, Seq)>> {
-        let random = self.ctx.random();
-        let me = ledger.leader(|| LeaderUuid(u128::from(random.random::<u64>()) + 1));
-        while !self.over(end) {
-            match journal.set_leader(me, None).await {
-                Ok(view) => return Ok(Some((me, view.next_seq))),
-                // An earlier try did it.
-                Err(CallError::LeaderRefused(view)) if view.leader == Some(me) => {
-                    return Ok(Some((me, view.next_seq)));
-                }
-                Err(CallError::Unknown) => {}
-                Err(error) => return Err(failed(format!("take a journal: {error:?}"))),
-            }
-        }
-        Ok(None)
-    }
-
-    /// The one writer of a created journal.
-    async fn write_single(
-        &self,
-        journal: &SimHandle,
-        ledger: &Ledger,
-        end: Duration,
-    ) -> SimulationResult<()> {
-        let Some((me, mut next)) = self.lead(journal, ledger, end).await? else {
-            return Ok(());
-        };
-        while !self.over(end) {
-            let record = ledger.send();
-            let value = Value::from(record.clone());
-            let ticket = journal
-                .write_ticket(me, next, vec![value])
-                .map_err(|error| refused(&error))?;
-            loop {
-                match ticket.wait().await {
-                    Ok(written) => {
-                        ledger.acknowledge(written.seq.0, &record).map_err(failed)?;
-                        self.record.count("write to a created journal");
-                        next = Seq(next.0 + 1);
-                        break;
-                    }
-                    Err(CallError::Unknown) if self.over(end) => return Ok(()),
-                    Err(CallError::Unknown) => {}
-                    Err(error) => return Err(refused(&error)),
-                }
-            }
-            self.sleep_up_to(self.record.between_writes()).await?;
         }
         Ok(())
     }
@@ -900,8 +844,19 @@ impl Runtime {
             }
         }
         ledger.judge(&before, first, &read).map_err(failed)?;
+        if !self.is_of_the_cell(id) {
+            chain::judge(first, &read).map_err(failed)?;
+        }
         self.record.count("whole read");
         Ok(true)
+    }
+
+    /// Is `id` one of the two journals of the cell itself?
+    fn is_of_the_cell(&self, id: JournalId) -> bool {
+        self.record.plan().is_some_and(|plan| {
+            let own = [plan.control(), plan.election()];
+            own.iter().any(|booking| booking.journal == id)
+        })
     }
 
     /// Keeps `page` for the judge of the controller, when the journal `id` is one
@@ -976,8 +931,8 @@ impl Runtime {
         let created = created.map(|(journal, one)| async move {
             self.lose_old_ids(&journal, end).await?;
             let config = journal.config();
-            let ledger = self.record.ledger(config.journal);
-            self.settles_alone(&config, Pen::One(&ledger), end).await?;
+            let chain = self.chain(config.journal, one.tenant.clone());
+            self.settles_with(&chain, &config, end).await?;
             self.reads_by_name(one, end).await
         });
         future::try_join_all(created).await?;
@@ -1387,11 +1342,35 @@ impl Runtime {
         self.true_status(cell, &truth).await
     }
 
+    /// The clients of the created journal `id` of `tenant`.
+    fn chain(&self, id: JournalId, tenant: TenantName) -> Chain {
+        Chain::new(&self.ctx, self.record.ledger(id), tenant, self.planted)
+    }
+
+    /// [`Runtime::settles`], while a client of `chain` writes.
+    async fn settles_with(
+        &self,
+        chain: &Chain,
+        config: &JournalConfig,
+        end: Duration,
+    ) -> SimulationResult<()> {
+        while !self.over(end) {
+            let settled = chain.on_journal(&self.client, async |writer| {
+                let writer = Mutex::new(writer);
+                self.settles_alone(config, Pen::Client(&writer), end).await
+            });
+            if settled.await?.is_some() {
+                return Ok(());
+            }
+        }
+        Err(failed("liveness: a created journal does not open by name"))
+    }
+
     /// [`Runtime::settles`], through a handle of its own.
     async fn settles_alone(
         &self,
         config: &JournalConfig,
-        pen: Pen<'_>,
+        pen: Pen<'_, '_>,
         end: Duration,
     ) -> SimulationResult<()> {
         let (journal, receiver) = self.open(config)?;
@@ -1404,7 +1383,7 @@ impl Runtime {
         &self,
         config: &JournalConfig,
         journal: &SimHandle,
-        pen: Pen<'_>,
+        pen: Pen<'_, '_>,
         end: Duration,
     ) -> SimulationResult<()> {
         let registry = self.record.journal(config.journal, &self.ctx);
@@ -1449,7 +1428,7 @@ impl Runtime {
         config: &JournalConfig,
         registry: &Registry,
         journal: &SimHandle,
-        pen: Pen<'_>,
+        pen: Pen<'_, '_>,
         end: Duration,
     ) -> SimulationResult<()> {
         let mut judge = Settle::default();
@@ -1485,37 +1464,14 @@ impl Runtime {
     /// not take it before `end`.
     async fn write_one(
         &self,
-        pen: Pen<'_>,
+        pen: Pen<'_, '_>,
         journal: &SimHandle,
         end: Duration,
     ) -> SimulationResult<bool> {
-        let ledger = match pen {
-            Pen::Controller(creator) => return creator.create_tenant(end).await,
-            Pen::Candidates => return self.grows(journal, end).await,
-            Pen::One(ledger) => ledger,
-        };
-        loop {
-            let record = ledger.send();
-            let value = vec![Value::from(record.clone())];
-            let Some((me, next)) = self.lead(journal, ledger, end).await? else {
-                return Ok(false);
-            };
-            let ticket = journal.write_ticket(me, next, value);
-            let ticket = ticket.map_err(|error| refused(&error))?;
-            loop {
-                match ticket.wait().await {
-                    Ok(written) => {
-                        ledger.acknowledge(written.seq.0, &record).map_err(failed)?;
-                        return Ok(true);
-                    }
-                    Err(CallError::Unknown) if self.over(end) => return Ok(false),
-                    Err(CallError::Unknown) => {}
-                    // A write of an earlier handle landed since: the next
-                    // position moved.
-                    Err(CallError::Refused(_)) => break,
-                    Err(error) => return Err(refused(&error)),
-                }
-            }
+        match pen {
+            Pen::Controller(creator) => creator.create_tenant(end).await,
+            Pen::Candidates => self.grows(journal, end).await,
+            Pen::Client(writer) => writer.lock().await.write_one(end).await,
         }
     }
 

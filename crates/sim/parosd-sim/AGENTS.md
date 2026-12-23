@@ -12,6 +12,8 @@ recorders and the judges of journal-sim, and the truth of election-sim.
   run has a time limit; only the quiet tail asks for progress. In waves
   (`Campaign::in_waves`) the faults come in two windows with a gap, so that the
   second one strikes a controller that serves.
+- `src/chain.rs` → `Chain`, the clients of a created journal, which write one
+  hash chain through `paros_client::Journal`, and the judge "chain".
 - `src/creator.rs` → the part of the program that asks the controller, and the
   judge "create".
 - `src/line.rs` → `Line`, between a machine and the two journals of the cell: it
