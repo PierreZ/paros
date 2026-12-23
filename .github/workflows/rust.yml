@@ -241,7 +241,7 @@ jobs:
   # minutes of the `test` job. Its inputs are those of `test` (every crate
   # the journal builds on, the consensus core included), so it runs when
   # `test` runs. A campaign runs its seeds on every core, and the campaigns
-  # split over six shards (`--partition count`): their sum fills four cores
+  # split over seven shards (`--partition count`): their sum fills four cores
   # for 80 to 100 minutes, and one shard can take twice as long as
   # another. A runner so holds up to cores x cores
   # simulations at once (about 260 MB for one campaign).
@@ -253,8 +253,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
-    name: journal-sim (${{ matrix.shard }}/6)
+        shard: [1, 2, 3, 4, 5, 6, 7]
+    name: journal-sim (${{ matrix.shard }}/7)
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/nix
@@ -263,7 +263,7 @@ jobs:
           key: journal-sim
           cache-on-failure: true
       - name: Run the campaigns
-        run: nix develop --command cargo nextest run --profile ci --cargo-profile campaigns -p election-sim -p journal-sim -p parosd -p parosd-sim -p replicated-state-machine-sim -E "$CAMPAIGNS" --partition count:${{ matrix.shard }}/6
+        run: nix develop --command cargo nextest run --profile ci --cargo-profile campaigns -p election-sim -p journal-sim -p parosd -p parosd-sim -p replicated-state-machine-sim -E "$CAMPAIGNS" --partition count:${{ matrix.shard }}/7
 
   # Mutation testing of the pull request's diff (Pierre, 2026-12-10: the only
   # mutation testing; no nightly, no full run). cargo-mutants mutates the

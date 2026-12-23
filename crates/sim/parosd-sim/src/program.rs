@@ -554,6 +554,14 @@ impl Runtime {
         let Created { tenant, entry } = created;
         let id = entry.booking.journal;
         let of = self.client.tenant(tenant);
+        // Between two windows, half of the clients wait for the next one, so
+        // that faults strike the opening too.
+        if self.ctx.random().random_bool(0.5) {
+            while !in_chaos() && !self.over(end) {
+                self.ctx.time().sleep(POLL).await.map_err(failed)?;
+            }
+        }
+        let has_faults = in_chaos();
         let (journal, receiver) = loop {
             if let Some(opened) = seen(of.open(&journal_name()).await)? {
                 break opened;
@@ -563,7 +571,9 @@ impl Runtime {
             }
         };
         let ledger = self.record.ledger(id);
-        self.record.count("created journal opened by name");
+        if has_faults && in_chaos() {
+            self.record.count("created journal opened by name");
+        }
         let work = async {
             let write = self.write_single(&journal, &ledger, end);
             future::try_join(write, self.read_often(&journal, id, end)).await
