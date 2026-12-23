@@ -2351,3 +2351,112 @@ fn rule_12_keeps_the_failures_of_the_configuration() {
         "the replacement keeps the f that the configuration was built for"
     );
 }
+
+/// Items M1 and M2 never offer a matchmaker whose store is lost: it refuses
+/// every bootstrap, so the next handover would only bring it back.
+#[test]
+fn a_matchmaker_with_a_lost_store_is_no_spare() {
+    let config = majority(&[1, 2, 3]);
+    let followers = [follower(2, &config), follower(3, &config)];
+    let first = set(0, &[0, 1, 2]);
+    let lost = |id| MatchmakerFeedback {
+        lost: true,
+        ..in_set(id, &first, false, &config)
+    };
+    let served = [
+        in_set(0, &first, true, &config),
+        in_set(1, &first, true, &config),
+    ];
+
+    // Item M2: member 2 and spare 3 lost their stores.
+    let mut feedback = served.to_vec();
+    feedback.extend([lost(2), lost(3)]);
+    let mut view = View::new();
+    let ticks = POLICY.install_ticks + 1;
+    beats(&mut view, ticks, &config, &followers, &feedback);
+    assert_eq!(
+        evaluate(&view, &offer(&[], &[3]), &POLICY),
+        Decision::Hold(HoldReason::NoSpareMatchmaker {
+            matchmaker: MatchmakerId(2)
+        })
+    );
+    // The next spare of the list, whose store is whole, takes its place.
+    feedback.push(in_set(4, &first, false, &config));
+    beats(&mut view, 1, &config, &followers, &feedback);
+    assert_eq!(
+        evaluate(&view, &offer(&[], &[3, 4]), &POLICY),
+        Decision::Order(Order::RunHandover {
+            set: first.clone(),
+            target: [0, 1, 4].map(MatchmakerId).to_vec(),
+        })
+    );
+
+    // Item M1: a stop froze the set, and member 2 does not hold it.
+    let mut view = View::new();
+    for mut member in served {
+        member.active = false;
+        member.stopped = true;
+        view.observe_matchmaker(member);
+    }
+    view.observe_matchmaker(lost(3));
+    assert_eq!(
+        evaluate(&view, &offer(&[], &[3]), &POLICY),
+        Decision::Order(Order::RunHandover {
+            set: first.clone(),
+            target: first.members().to_vec(),
+        })
+    );
+}
+
+/// A retirement check needs every member of the set in force, so a member
+/// that waits for its `Chosen` is told before rule 6 asks again. A
+/// matchmaker outside the set never takes the place of a `Retire`.
+#[test]
+fn a_member_that_missed_its_publication_is_told_before_a_retirement() {
+    let config = majority(&[1, 2, 3]);
+    let (first, second) = (set(0, &[0, 1, 3]), set(1, &[0, 1, 2]));
+    let mut nodes = vec![follower(2, &config), follower(3, &config)];
+    nodes.push(NodeFeedback {
+        retirement_unchecked: Some(SINCE),
+        ..follower(5, &config)
+    });
+    let decide_with = |member_2: bool, outsider: MatchmakerFeedback| {
+        let mut view = View::new();
+        view.tick();
+        let mut leader = leader(&config, &[]);
+        let leading = leader.leading.as_mut().expect("node 1 leads");
+        leading.gc_effective = Some(SINCE);
+        view.observe_node(leader);
+        for node in &nodes {
+            view.observe_node(node.clone());
+        }
+        for id in 0..3 {
+            view.observe_matchmaker(in_set(id, &second, id != 2 || member_2, &config));
+        }
+        view.observe_matchmaker(outsider);
+        evaluate(&view, &offer(&[], &[]), &POLICY)
+    };
+    let quiet = in_set(3, &first, false, &config);
+    let retire = |decision: &Decision| {
+        matches!(
+            decision,
+            Decision::Order(Order::Retire {
+                node: NodeId(5),
+                ..
+            })
+        )
+    };
+    assert_eq!(
+        decide_with(false, quiet.clone()),
+        Decision::Order(Order::Publish {
+            set: second.clone(),
+            to: Learner::Matchmaker(MatchmakerId(2)),
+        })
+    );
+    assert!(retire(&decide_with(true, quiet.clone())));
+    let frozen = MatchmakerFeedback {
+        stopped: true,
+        ..quiet
+    };
+    assert!(retire(&decide_with(true, frozen)));
+}

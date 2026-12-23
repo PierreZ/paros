@@ -13,12 +13,35 @@
 //! routes its answers to the host's address ([`host_of`]).
 
 use moonpool_walk::{Cx, sometimes};
+use paros_consensus::contract::limits::READ_TTL_TICKS;
 use paros_consensus::membership::{QuorumSystem, ReaderId};
 use paros_consensus::quorum_read::{ReadBasis, ReadOpen, ReadState};
 use paros_consensus::reader::Reader;
 use paros_consensus::{Ballot, Message, NodeId, Slot};
 
-use super::{Cluster, ClusterEvent, Envelope, Mutant, Party, Steer, Wire, reach};
+use super::{Action, Cluster, ClusterEvent, Envelope, Mutant, Party, Steer, Wire, reach};
+
+/// The liveness judge of the reads: once the faults stop, the reader of each
+/// host that runs gets the answer of a linearizable read.
+pub const READ_ANSWERED: &str = "a read is answered once the faults stop";
+
+/// The read of the settle rounds that a host's reader waits on.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct SettleRead {
+    /// The token of the last read asked.
+    ctx: Option<u64>,
+    /// The ticks since it was asked.
+    waited: u64,
+    /// The ticks since the last answer.
+    silent: u64,
+}
+
+impl SettleRead {
+    /// The ticks since the last answer.
+    pub(super) fn silent(&self) -> u64 {
+        self.silent
+    }
+}
 
 /// The name of the reader beside the host `host`.
 fn reader_at(host: NodeId) -> ReaderId {
@@ -37,17 +60,7 @@ impl Cluster {
     /// A linearizable read, or (one in four) a sequential read at the
     /// highest index a read answered so far, at the reader of a live host.
     pub(super) fn read(&mut self, cx: &mut Cx<'_, Self>) {
-        let mut hosts: Vec<NodeId> = self
-            .pool
-            .iter()
-            .copied()
-            .filter(|id| self.node(*id).live.is_some())
-            .collect();
-        hosts.extend(
-            self.replica_ids()
-                .into_iter()
-                .filter(|id| self.replica(*id).live.is_some()),
-        );
+        let mut hosts = self.live_hosts();
         if self.flavor.steer == Steer::LaggingReader {
             let lagging: Vec<NodeId> = hosts.iter().copied().filter(|id| self.lags(*id)).collect();
             // Of those, a node that promised above its belief: the reader
@@ -83,7 +96,33 @@ impl Cluster {
             self.read_locally(host, ctx, basis.as_ref(), cx);
             return;
         }
-        let sequential = cx.rng().chance(1, 4);
+        if cx.rng().chance(1, 4) {
+            let seen = self.reads.seen();
+            let asked = if self.flavor.mutant == Some(Mutant::SequentialNoIndex) {
+                None
+            } else {
+                seen
+            };
+            self.reader(host).read_at_least(ctx, target, asked);
+            self.reads.started_at_least(ctx, seen);
+            self.pump_reader(host, cx);
+        } else {
+            self.linearizable_read(host, target, ctx, cx);
+        }
+    }
+
+    /// The nodes and the replicas that run.
+    fn live_hosts(&self) -> Vec<NodeId> {
+        let nodes = self.pool.iter().copied();
+        let nodes = nodes.filter(|id| self.node(*id).live.is_some());
+        let replicas = self.replica_ids().into_iter();
+        let replicas = replicas.filter(|id| self.replica(*id).live.is_some());
+        nodes.chain(replicas).collect()
+    }
+
+    /// The reader beside the live host `host`, on the host's read basis.
+    fn reader(&mut self, host: NodeId) -> &mut Reader {
+        let basis = self.host_basis(host);
         let flush_reads = self.flush_reads;
         let reader = self
             .readers
@@ -92,39 +131,32 @@ impl Cluster {
         if let Some(basis) = basis {
             reader.learn_basis(basis);
         }
-        if sequential {
-            let seen = self.reads.seen();
-            let asked = if self.flavor.mutant == Some(Mutant::SequentialNoIndex) {
-                None
-            } else {
-                seen
-            };
-            reader.read_at_least(ctx, target, asked);
-            self.reads.started_at_least(ctx, seen);
-        } else {
-            // The reader keeps its own basis when it is newer than the
-            // host's: judge the row on the basis the read opens on.
-            let opens_on = reader.basis().cloned();
-            let row = self.unwarned_row(opens_on.as_ref());
-            let later = self
-                .pool
-                .iter()
-                .filter_map(|id| self.node(*id).live.as_ref())
-                .map(|n| n.acceptor().promised())
-                .max();
-            sometimes!(
-                row.is_some() && later > opens_on.as_ref().map(|b| b.since),
-                reach::UNWARNED_ROW
-            );
-            let reader = self.readers.get_mut(&host).expect("inserted above");
-            let opened = reader.read(ctx, target, row);
-            assert_ne!(
-                opened,
-                ReadOpen::TokenInUse,
-                "the walk draws a fresh token for each read"
-            );
-            self.reads.started(ctx);
-        }
+        reader
+    }
+
+    /// A linearizable read with the fresh token `ctx` at the reader of the
+    /// live host `host`, served by `target`.
+    fn linearizable_read(&mut self, host: NodeId, target: NodeId, ctx: u64, cx: &mut Cx<'_, Self>) {
+        // The reader keeps its own basis when it is newer than the host's:
+        // judge the row on the basis the read opens on.
+        let opens_on = self.reader(host).basis().cloned();
+        let row = self.unwarned_row(opens_on.as_ref());
+        let later = self
+            .pool
+            .iter()
+            .filter_map(|id| self.node(*id).live.as_ref())
+            .map(|n| n.acceptor().promised())
+            .max();
+        sometimes!(
+            row.is_some() && later > opens_on.as_ref().map(|b| b.since),
+            reach::UNWARNED_ROW
+        );
+        assert_ne!(
+            self.reader(host).read(ctx, target, row),
+            ReadOpen::TokenInUse,
+            "the walk draws a fresh token for each read"
+        );
+        self.reads.started(ctx);
         self.pump_reader(host, cx);
     }
 
@@ -236,7 +268,26 @@ impl Cluster {
         if !self.readers.contains_key(&host) {
             return;
         }
+        if self.flavor.mutant == Some(Mutant::LosePreReadAcks)
+            && matches!(msg, Message::PreReadAck { .. })
+        {
+            cx.record(ClusterEvent::Planted);
+            return;
+        }
+        if self.stopped_by_a_refusal(host, &msg) {
+            cx.record(ClusterEvent::Planted);
+            return;
+        }
         if let Some(event) = self.read_fold(host, &msg) {
+            if let ClusterEvent::ReadFold {
+                acceptor,
+                refused: true,
+                ..
+            } = &event
+                && self.cut_off_node() == Some(*acceptor)
+            {
+                self.refused_in_the_cut.insert(host);
+            }
             cx.record(event);
         }
         let reader = self.readers.get_mut(&host).expect("checked above");
@@ -251,16 +302,35 @@ impl Cluster {
         self.pump_reader(host, cx);
     }
 
+    /// The [`Mutant::RefusalStopsReads`] bug: whether the driver drops the
+    /// answer `msg`, since an answer above the basis of the reader at `host`
+    /// reached it.
+    fn stopped_by_a_refusal(&mut self, host: NodeId, msg: &Message) -> bool {
+        let Message::PreReadAck { config_since, .. } = msg else {
+            return false;
+        };
+        if self.flavor.mutant != Some(Mutant::RefusalStopsReads) {
+            return false;
+        }
+        let Some(basis) = self.readers[&host].basis().map(|basis| basis.since) else {
+            return false;
+        };
+        if config_since.is_some_and(|fence| fence > basis) {
+            self.stopped_readers.insert(host, basis);
+        }
+        self.stopped_readers.get(&host) == Some(&basis)
+    }
+
     /// The fold of an answer that the reader at `host` is about to step: a
     /// `PreReadAck` from a member of the row of a round it holds open, the
-    /// first from that member, or one whose fence ends the round
-    /// (`QuorumReads::fold` ignores the others).
+    /// first from that member, or the first of it whose fence is above the
+    /// basis (`QuorumReads::fold` ignores the others).
     fn read_fold(&self, host: NodeId, msg: &Message) -> Option<ClusterEvent> {
         let Message::PreReadAck {
             from,
             ctx,
+            watermark,
             config_since,
-            ..
         } = msg
         else {
             return None;
@@ -268,13 +338,74 @@ impl Cluster {
         let reader = self.readers.get(&host)?;
         let round = reader.rounds().pending().iter().find(|r| r.ctx() == *ctx)?;
         let (token, _) = self.tracer.read_round(host, *ctx)?;
-        let supersedes = config_since.is_some_and(|fence| fence > round.since());
-        let counts = supersedes || !round.watermarks().contains_key(from);
+        let refused = config_since.is_some_and(|fence| fence > round.since());
+        let counts =
+            !round.refused().contains(from) && (refused || !round.watermarks().contains_key(from));
         let folds = round.config().is_phase1_addressee(*from, round.row()) && counts;
         folds.then_some(ClusterEvent::ReadFold {
             acceptor: *from,
             ctx: token,
+            watermark: *watermark,
+            fence: *config_since,
+            refused,
         })
+    }
+
+    /// The client of the settle rounds, on a walk that reads: the reader of
+    /// each live host asks a linearizable read, and asks again when its
+    /// read window passed with no answer, until one is answered
+    /// ([`READ_ANSWERED`]). While a node is cut off, the other readers ask
+    /// on after each answer, and `Cluster::tick_cut_off` judges them.
+    pub(super) fn settle_reads(&mut self, cx: &mut Cx<'_, Self>) {
+        if !self.flavor.allows(Action::Read) {
+            return;
+        }
+        let cut_off = self.cut_off_node();
+        for host in self.live_hosts() {
+            if cut_off == Some(host) {
+                continue;
+            }
+            let mut asked = self.settle_reads.get(&host).copied().unwrap_or_default();
+            if asked.ctx.is_some() {
+                asked.waited += 1;
+                asked.silent += 1;
+            }
+            let answered = asked.ctx.is_some_and(|ctx| self.reads.is_answered(ctx));
+            if answered {
+                asked.silent = 0;
+            }
+            let asks = match asked.ctx {
+                None => true,
+                Some(_) if answered => cut_off.is_some(),
+                Some(_) => asked.waited > READ_TTL_TICKS,
+            };
+            if asks {
+                let ctx = self.next_ctx;
+                self.next_ctx += 1;
+                asked.ctx = Some(ctx);
+                asked.waited = 0;
+                self.linearizable_read(host, host, ctx, cx);
+            }
+            self.settle_reads.insert(host, asked);
+        }
+    }
+
+    /// [`READ_ANSWERED`] at the end of a walk: each host that runs has an
+    /// answered read of the settle rounds.
+    pub(super) fn reads_answered(&self) -> Result<(), String> {
+        if !self.flavor.allows(Action::Read) {
+            return Ok(());
+        }
+        for host in self.live_hosts() {
+            let asked = self.settle_reads.get(&host).and_then(|read| read.ctx);
+            if !asked.is_some_and(|ctx| self.reads.is_answered(ctx)) {
+                return Err(format!(
+                    "{READ_ANSWERED}: the reader of {} waits on read {asked:?}",
+                    host.0
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Tick every reader.
@@ -346,6 +477,7 @@ impl Cluster {
                 cx.record(event);
             }
             self.reads.answered(who, state.ctx, state.index);
+            self.answered_past_the_cut(host_of(state.reader));
         }
     }
 }

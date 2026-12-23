@@ -85,13 +85,14 @@ impl ProxyId {
 /// Stable identity of a **replica** of the replica tier (#144,
 /// Compartmentalized Paxos §3.3): a [`crate::ReplicaNode`]. Replicas are
 /// numbered `0..replica_count`, and the replica `slot % replica_count`
-/// answers the clients of the slot's batch ([`ReplicaId::replier_of`]).
+/// answers the clients of the slot's batch ([`ReplicaId::replier_of`]); every
+/// replica answers a copy of a request that ran before.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ReplicaId(pub u64);
 
 impl ReplicaId {
-    /// The replica that answers the clients of `slot` under a tier of
+    /// The replica that answers the first run of the requests of `slot` under a tier of
     /// `replica_count` replicas: `slot % replica_count`. `None` when the
     /// count is zero: no replica tier, and the leader's colocated replica
     /// answers.

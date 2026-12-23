@@ -3,7 +3,10 @@
 //! campaign must fail with that oracle's message.
 
 use consensus_sim::campaign::try_campaign;
-use consensus_sim::cluster::{Cluster, Flavor, Mutant, REPLIER, WRITER_ANSWERED};
+use consensus_sim::cluster::{
+    Cluster, Flavor, Mutant, PROXY_FORGETS, READ_ANSWERED, READ_PAST_REFUSAL, REMOVED_LEADER_ENDS,
+    REPLIER, WRITER_ANSWERED,
+};
 use consensus_sim::oracle::healed::{HEALED, NO_FALSE_SILENCE};
 use consensus_sim::oracle::journal::{JOURNAL_FOLD, ONCE_IN_JOURNAL};
 use consensus_sim::oracle::ledger::{
@@ -105,6 +108,11 @@ fn a_replier_that_answers_no_client_is_caught_by_the_replier_oracle() {
 }
 
 #[test]
+fn a_copy_that_only_its_replier_answers_is_caught_by_the_replier_oracle() {
+    caught(Flavor::many_writers(), Mutant::SilentCopies, REPLIER);
+}
+
+#[test]
 fn a_leader_that_answers_no_client_is_caught_by_the_replier_oracle() {
     caught(Flavor::multi_paxos(), Mutant::DropReplies, REPLIER);
 }
@@ -137,6 +145,36 @@ fn a_sequential_read_below_its_index_is_caught_by_the_read_oracle() {
         Mutant::SequentialNoIndex,
         READ_SEES_WRITES,
     );
+}
+
+#[test]
+fn a_network_that_loses_every_pre_read_ack_is_caught_by_the_read_judge() {
+    caught(
+        Flavor::compartments(),
+        Mutant::LosePreReadAcks,
+        READ_ANSWERED,
+    );
+}
+
+#[test]
+fn a_reader_that_one_refusal_stops_is_caught_by_the_judge_of_the_cut() {
+    for flavor in [Flavor::cut_off_reads(), Flavor::cut_off_grid_reads()] {
+        caught(flavor, Mutant::RefusalStopsReads, READ_PAST_REFUSAL);
+    }
+}
+
+#[test]
+fn a_removed_leader_that_never_drains_is_caught_by_the_judge_of_the_move() {
+    caught(
+        Flavor::removed_leader(),
+        Mutant::UndrainedLeader,
+        REMOVED_LEADER_ENDS,
+    );
+}
+
+#[test]
+fn a_proxy_that_keeps_a_chosen_round_is_caught_by_the_judge_of_the_proxies() {
+    caught(Flavor::proxies(), Mutant::ProxyKeepsRound, PROXY_FORGETS);
 }
 
 #[test]

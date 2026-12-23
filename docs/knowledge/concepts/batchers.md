@@ -54,6 +54,8 @@ executed a batch of `n` sends `n` replies.
 5. Each replica applies the slot and runs each request alone. The replica `slot % replicas`
    (`ReplicaId::replier_of`; the leader's own replica when the deployment has no replica tier)
    sends the slot's `ResultBatch` to an unbatcher, round robin over `Config::unbatcher_count`.
+   Each other replica of the tier sends a `ResultBatch` too when the slot holds a copy of a
+   request that ran before, with the answers of the copies alone.
 6. `Unbatcher::scatter` gives each client its `Reply`.
 
 ```mermaid
