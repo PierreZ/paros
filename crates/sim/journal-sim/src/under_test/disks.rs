@@ -22,6 +22,10 @@
 //! A node whose every location of one record the record rot damaged is
 //! ruined ([`Disks::ruin`]) from the strike on: it refuses at its next
 //! load, so it is lost for good before it reads the damage.
+//!
+//! A replica of the replica tier is the one exception: it holds no promise
+//! and no vote, so a replica whose store a wipe or damage took gets a new
+//! store under the same index ([`Disks::replica`]), and learns again.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -44,8 +48,8 @@ const DISKS: &str = "journal-sim disks";
 /// What the program knows of the disk of one task.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Disk {
-    /// The stores of the node task are formatted, when its process had
-    /// had `wipes` wipes ([`wipes`]).
+    /// The stores of the node task, or the store of the replica task, are
+    /// formatted, when its process had had `wipes` wipes ([`wipes`]).
     Formatted { wipes: usize },
     /// The store of the matchmaker task is formatted, when its process
     /// had had `wipes` wipes.
@@ -148,7 +152,7 @@ impl Disks {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Are the stores of node `task` formatted?
+    /// Are the stores of node or replica `task` formatted?
     fn formatted(&self, task: TaskId) -> bool {
         matches!(self.lock().get(&task), Some(Disk::Formatted { .. }))
     }
@@ -178,6 +182,50 @@ impl Disks {
             &node_dir(self.journal, task),
             node,
             store_config(),
+        ))
+    }
+
+    /// The store of replica `task` of the replica tier, at `index`.
+    /// A replica holds no promise and no vote: when its store is new, wiped
+    /// or `lost` (it refused on damage), the program deletes its files and
+    /// formats a new store with `config`, and the replica starts empty
+    /// under the same index. Returns the store, and whether it is a new
+    /// store that took the place of a lost one.
+    ///
+    /// # Errors
+    ///
+    /// The simulated disk failed.
+    ///
+    /// # Panics
+    ///
+    /// `index` does not fit a `u64`.
+    pub async fn replica(
+        &self,
+        ctx: &SimContext,
+        task: TaskId,
+        index: usize,
+        config: Config,
+        lost: bool,
+    ) -> io::Result<(NodeDisk, bool)> {
+        let id = journal_id(
+            self.journal_id(),
+            StoreKind::Replica,
+            u64::try_from(index).expect("a replica index fits a u64"),
+        );
+        let dir = node_dir(self.journal, task);
+        let again = lost || (self.formatted(task) && self.wiped(ctx, task, ctx.my_ip()));
+        if again || !self.formatted(task) {
+            // A crash before the new store is whole formats it again at
+            // the next boot.
+            self.lock().remove(&task);
+            self.clear_node(ctx, task).await?;
+            NodeStore::format(provider(ctx), &dir, id, store_config(), config).await?;
+            let wipes = wipes(ctx, ctx.my_ip());
+            self.lock().insert(task, Disk::Formatted { wipes });
+        }
+        Ok((
+            NodeStore::new(provider(ctx), &dir, id, store_config()),
+            again,
         ))
     }
 

@@ -93,6 +93,7 @@ pub mod owners;
 pub mod planted;
 pub mod record_rot;
 pub mod recorded;
+pub mod replica;
 pub mod stale;
 mod translate;
 pub mod whole;
@@ -124,7 +125,7 @@ use paros_journal::config::{Address, JournalConfig};
 use paros_journal::handle::{CallError, Handle, Ticket};
 use paros_journal::task::{
     Policy, TaskError, run_batcher, run_controller, run_lost_node, run_matchmaker, run_node,
-    run_proxy_leader, run_unbatcher,
+    run_proxy_leader, run_replica, run_unbatcher,
 };
 use paros_journal::wire::{ChangeRefusal, ClientCall, Packet, RetireWait};
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, RpcNetwork, storage};
@@ -146,6 +147,7 @@ use disks::{Disks, MatchmakerDisk, NodeDisk};
 use lossy::{Loss, Lossy};
 use planted::{Break, Edge, Planted};
 use recorded::{Framed, Ordered, RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage};
+use replica::{Borrowed, Relearned};
 use stale::{SharedStorage, StaleAccepts};
 use whole::WholeReports;
 use writers::WriterBreak;
@@ -187,6 +189,11 @@ const PROXY_LEADER: &str = "proxy leader";
 /// runs the Phase 2 of each slot on its leader, and a journal runs no
 /// proxy leader alone.
 const PROXY_LEADER_COUNTS: [usize; 3] = [0, 2, 3];
+
+/// The role of a replica of the replica tier (Compartmentalized Paxos
+/// §3.3): it learns the chosen log, answers the clients of its slots, and
+/// votes in no configuration.
+const REPLICA: &str = "replica";
 
 /// The most batchers, and the most unbatchers, that a seed draws. A seed
 /// draws each count from zero: a journal with none sends the requests of
@@ -613,8 +620,16 @@ impl ParosJournal {
     /// The configuration of the journal that `topology` runs, with the write
     /// limits of the seed raised to the least record.
     fn config(self, ctx: &SimContext, topology: &Topology) -> JournalConfig {
+        // The tier is checked against the quorum system of the journal, so
+        // it comes after it.
+        let replicas = topology
+            .tasks
+            .iter()
+            .filter(|task| task.role == REPLICA)
+            .map(task_address);
         let mut config = journal_config(ctx, self.id(), topology, self.writers(ctx))
-            .with_quorum(quorum_of(ctx, self.journal));
+            .with_quorum(quorum_of(ctx, self.journal))
+            .with_replicas(replicas);
         let floor = usize::try_from(self.record_floor).expect("a record of a few bytes");
         config.tunables.write_bytes = config.tunables.write_bytes.max(floor);
         config
@@ -1399,6 +1414,13 @@ const MATCHMAKER_PROCESSES: std::ops::RangeInclusive<usize> = 4..=7;
 /// 4), so that the owner of a handover can change.
 const CONTROLLER_PROCESSES: std::ops::RangeInclusive<usize> = 2..=3;
 
+/// How many processes a seed gives the replicas: two or three, one for each
+/// replica, so each replica, a copy of the shard of the tier, is on its own
+/// machine. A seed runs one replica on each of them, when they are more
+/// than the failures that the first configuration tolerates; otherwise it
+/// runs no tier (two processes and five members), and its nodes learn alone.
+const REPLICA_PROCESSES: std::ops::RangeInclusive<usize> = 2..=3;
+
 /// The share of the seeds that run a single journal: one node, no copy
 /// elsewhere (`paros_journal::config::Replication::Single`).
 const SINGLE_ODDS: f64 = 0.125;
@@ -1461,7 +1483,9 @@ impl Tasks for ParosJournal {
     /// which hold nothing and take any fault at random (#1766 (matchmaker
     /// failure: one owner), open point 4); and the other stateless tasks
     /// (the batchers, the unbatchers and the proxy leaders), which take
-    /// any fault at random too. The nodes, the matchmakers and the controllers are spread: each
+    /// any fault at random too. The replicas follow the shard of their tier
+    /// (`paros_journal::shard::replicas`), which the leader declares with
+    /// the nodes. The nodes, the matchmakers, the controllers and the replicas are spread: each
     /// runs on a machine of its own, as a placement of a journal puts them,
     /// so each copy of a shard is on its own machine, and the loss of one
     /// machine takes one controller. The batchers, the unbatchers and the
@@ -1491,6 +1515,13 @@ impl Tasks for ParosJournal {
                 roles: &[CONTROLLER],
                 processes: CONTROLLER_PROCESSES,
                 faults: GroupFaults::Random,
+                spread: true,
+            },
+            Group {
+                name: "replicas",
+                roles: &[REPLICA],
+                processes: REPLICA_PROCESSES,
+                faults: GroupFaults::Dynamic,
                 spread: true,
             },
             Group {
@@ -1580,6 +1611,15 @@ impl Tasks for ParosJournal {
             .filter(|count| *count == 0 || *count > failures)
             .collect();
         let proxy_leaders = counts[ctx.random().random_range(0..counts.len())];
+        // A tier of one replica on each process of the group, when it has
+        // more replicas than the failures that the first configuration
+        // tolerates ([`REPLICA_PROCESSES`]).
+        let replica_processes = Topology::processes_in(ctx, "replicas");
+        let replicas = if replica_processes > failures {
+            replica_processes
+        } else {
+            0
+        };
         let mut roles = vec![NODE; nodes];
         roles.extend(vec![SPARE; spares]);
         roles.extend(vec![MATCHMAKER; matchmakers]);
@@ -1588,6 +1628,7 @@ impl Tasks for ParosJournal {
         roles.extend(vec![BATCHER; batchers]);
         roles.extend(vec![UNBATCHER; unbatchers]);
         roles.extend(vec![PROXY_LEADER; proxy_leaders]);
+        roles.extend(vec![REPLICA; replicas]);
         Shape {
             roles,
             // The journal declares its own shards: its leader knows which
@@ -1636,6 +1677,9 @@ impl ParosJournal {
         if task.role == NODE || task.role == SPARE {
             return self.run_machine(task, topology, ctx, &recorder).await;
         }
+        if task.role == REPLICA {
+            return self.run_replica(task, topology, ctx, &recorder).await;
+        }
         if task.role == MATCHMAKER || task.role == SPARE_MATCHMAKER {
             return self
                 .run_matchmaker_machine(task, topology, ctx, &recorder)
@@ -1648,6 +1692,52 @@ impl ParosJournal {
                 Ok(())
             }
         }
+    }
+}
+
+impl ParosJournal {
+    /// Runs replica `task` of the replica tier until the iteration ends.
+    /// A replica whose store refused on damage, at a level that damages
+    /// disks, runs again at once on a new store under the same index, on
+    /// the same runtime, as a replica whose disk a wipe emptied does at its
+    /// next boot ([`Disks::replica`]): it holds no promise and no vote, and
+    /// catches up from the nodes. At a level with honest disks, damage is
+    /// a finding ([`task_stopped`]).
+    async fn run_replica(
+        &self,
+        task: &Task,
+        topology: &Topology,
+        ctx: &SimContext,
+        recorder: &Recorder,
+    ) -> Result<(), Stop> {
+        let config = self.config(ctx, topology);
+        let index = stateless_index(topology, task);
+        let disks = Disks::of(ctx.state(), self.journal);
+        let (driver, network) = runtime(ctx, &config, &task.address, &task_address(task)).await?;
+        let network = RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {}));
+        let _serving = recorder.serves();
+        let replica = async {
+            let mut lost = false;
+            loop {
+                let (inner, again) = disks
+                    .replica(ctx, task.id, index, config.replica_config(index), lost)
+                    .await
+                    .map_err(disk)?;
+                let store = Relearned { inner, again };
+                let clock = MoonpoolClock(ctx.time().clone());
+                match run_replica(&config, index, store, Borrowed(&network), clock).await {
+                    Err(TaskError::Storage(error))
+                        if storage::is_damage(&error) && self.level.damages_disks() =>
+                    {
+                        // A replica is not lost with its store (no event,
+                        // unlike a node): it starts again empty.
+                        lost = true;
+                    }
+                    ran => return ran.map_err(task_stopped),
+                }
+            }
+        };
+        Box::pin(beside(driver, replica)).await.map_err(stopped)?
     }
 }
 
@@ -2126,7 +2216,7 @@ impl System for ParosJournal {
             topology
                 .tasks
                 .iter()
-                .filter(|task| [BATCHER, UNBATCHER, PROXY_LEADER].contains(&task.role))
+                .filter(|task| [BATCHER, UNBATCHER, PROXY_LEADER, REPLICA].contains(&task.role))
                 .map(|task| task.id)
                 .collect(),
         )
@@ -2229,24 +2319,30 @@ impl System for ParosJournal {
     }
 
     /// The one size of a grid journal, or 3 or 5 nodes; each a size whose
-    /// configuration the proxy leaders of the journal can serve: none, or
-    /// more than the failures that it tolerates
+    /// configuration the proxy leaders and the replicas of the journal can
+    /// serve: none, or more than the failures that it tolerates
     /// (`JournalConfig::configuration`).
     fn move_sizes(&self, ctx: &SimContext) -> Vec<usize> {
         let quorum = quorum_of(ctx, self.journal);
-        let proxies = runner::topology(ctx, self)
-            .of_journal(self.journal)
-            .tasks
-            .iter()
-            .filter(|task| task.role == PROXY_LEADER)
-            .count();
+        let topology = runner::topology(ctx, self).of_journal(self.journal);
+        let count = |role: &str| {
+            topology
+                .tasks
+                .iter()
+                .filter(|task| task.role == role)
+                .count()
+        };
+        let (proxies, replicas) = (count(PROXY_LEADER), count(REPLICA));
         let sizes = match quorum {
             QuorumSystem::Grid { rows, cols } => vec![rows * cols],
             QuorumSystem::Majority => vec![3, 5],
         };
         sizes
             .into_iter()
-            .filter(|size| proxies == 0 || proxies > quorum.tolerated_failures(*size))
+            .filter(|size| {
+                let failures = quorum.tolerated_failures(*size);
+                (proxies == 0 || proxies > failures) && (replicas == 0 || replicas > failures)
+            })
             .collect()
     }
 
