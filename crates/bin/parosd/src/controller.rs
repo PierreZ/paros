@@ -56,6 +56,7 @@ use paros_replicated_state_machine::journal::Journal;
 use paros_replicated_state_machine::{Error, Member, Tunables};
 use prost::Message;
 
+use crate::events::Office;
 use crate::journal;
 use crate::machine::{MachineError, Settings};
 use crate::watch::Watch;
@@ -257,6 +258,8 @@ struct Reigning<'a, P: RpcProviders, W, J> {
     /// The new journal of that request, declared to a simulation, while the
     /// state does not show its booking.
     declared: Option<Declared>,
+    /// Set from the first time that this reign serves.
+    office: Option<Office>,
 }
 
 impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
@@ -284,6 +287,7 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
             ),
             asked: None,
             declared: None,
+            office: None,
         }
     }
 
@@ -324,7 +328,10 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
                     self.declared = None;
                     self.rules.ended(Answer::Done, self.now());
                 }
-                Step::Serve => self.serve().await?,
+                Step::Serve => {
+                    self.office.get_or_insert_with(Office::take);
+                    self.serve().await?;
+                }
                 Step::Resign => {
                     self.give_up();
                     return Ok(());

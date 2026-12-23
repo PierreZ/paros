@@ -80,6 +80,10 @@ pub(crate) async fn follow<P: RpcProviders, W: Watch>(
                 && let Some(cell) = cell
             {
                 given = Some(member.position());
+                tracing::debug!(
+                    "read the control journal up to position {}",
+                    cell.position().0
+                );
                 // The machine reads the states as long as it runs.
                 let _ = cells.unbounded_send(cell.clone());
             }
