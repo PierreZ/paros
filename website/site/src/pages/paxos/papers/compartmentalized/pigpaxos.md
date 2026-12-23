@@ -14,14 +14,14 @@ the acceptors. Is a relay a [proxy leader](../proxy-leaders/)?
 **Not fully: a relay changes only the path of the messages, and a proxy leader also takes work
 away from the leader.**
 
-PigPaxos is a variant of MultiPaxos. For each message, the leader picks one or more relays at
+PigPaxos is a variant of MultiPaxos. For each message, the leader selects one or more relays at
 random. Each relay does this:
 
 1. It sends the message to the other nodes of its group.
 2. It waits for a set number of answers.
 3. It puts them in one message for the leader.
 
-The leader picks new random relays for each message, so a relay that has failed does no long-term
+The leader selects new random relays for each message, so a relay that has failed does no long-term
 damage.
 
 A relay is simpler than a proxy leader. In general, it cannot count a quorum or answer clients for

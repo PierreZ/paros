@@ -57,7 +57,7 @@ const scene: Scene = {
         { op: "msg", from: "c1", to: "p2", label: "x" },
         { op: "meter", id: "p2", value: 1 / 8, label: "x: 1 msg" },
       ] },
-    { say: "Proposer `p2` gives `x` one of its log entries and sends Phase 2a to two acceptors.",
+    { say: "Proposer `p2` gives `x` one of its log entries and sends `Phase2a` to two acceptors.",
       do: [
         { op: "msg", from: "p2", to: ["a1", "a3"], label: "Phase2a⟨i, x⟩" },
         { op: "set", id: "p2", lines: ["i: x"] },
@@ -75,8 +75,8 @@ const scene: Scene = {
     { say: "Proposer `p2` tells the replicas, and they execute `x` in log order. It handled 7 messages for `x`, as a MultiPaxos leader does.",
       do: [
         { op: "msg", from: "p2", to: ["r1", "r2"], label: "chosen⟨i, x⟩" },
-        { op: "set", id: "r1", lines: ["did x"] },
-        { op: "set", id: "r2", lines: ["did x"] },
+        { op: "set", id: "r1", lines: ["executed x"] },
+        { op: "set", id: "r2", lines: ["executed x"] },
         { op: "meter", id: "p2", value: 7 / 8, label: "x: 7 msgs" },
       ] },
     { say: "One replica answers the client.",

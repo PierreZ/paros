@@ -1,6 +1,7 @@
 // Section 9, "Low Latency Replication Protocols": four network delays against six.
 // The paper gives the totals; the path of each delay is a count of this drawing. The
-// MultiPaxos leader is also the replica that answers, as in section 8.1.
+// MultiPaxos leader is also the replica that answers, as in section 8.1. Each
+// protocol has its own client c1 and its own leader p1.
 import type { Scene } from "../../papers";
 
 const scene: Scene = {
@@ -8,12 +9,12 @@ const scene: Scene = {
   grid: [3, 4],
   actors: [
     { id: "c", kind: "client", label: "c1", at: [0, 0] },
-    { id: "L", kind: "leader", label: "l1", at: [0, 1] },
+    { id: "L", kind: "leader", label: "p1", at: [0, 1] },
     { id: "A", kind: "acceptor", label: "a1–a3", at: [0, 2] },
-    { id: "c_", kind: "client", label: "c2", at: [1, 0] },
-    { id: "L_", kind: "leader", label: "l2", at: [1, 1] },
-    { id: "P_", kind: "proxy-leader", label: "p1", at: [1, 2] },
-    { id: "A_", kind: "acceptor", label: "a4–a7", at: [1, 3] },
+    { id: "c_", kind: "client", label: "c1", at: [1, 0] },
+    { id: "L_", kind: "leader", label: "p1", at: [1, 1] },
+    { id: "P_", kind: "proxy-leader", label: "l1", at: [1, 2] },
+    { id: "A_", kind: "acceptor", label: "a grid", at: [1, 3] },
     { id: "R_", kind: "replica", label: "r1", at: [2, 1] },
   ],
   groups: [
@@ -22,7 +23,7 @@ const scene: Scene = {
   ],
   marks: { chosen: "knows that x is chosen" },
   steps: [
-    { say: "The same write goes through both protocols, and each message is one network delay. The paper gives the totals, 4 and 6; this path is our count.",
+    { say: "Each protocol has its own client `c1` and leader `p1`, and gets the same write. Each message is one network delay: the paper gives the totals, 4 and 6, and this path is our count.",
       do: [
         { op: "meter", id: "c", value: 0, label: "0 delays" },
         { op: "meter", id: "c_", value: 0, label: "0 delays" },

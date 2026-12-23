@@ -7,7 +7,7 @@ description: MultiPaxos cannot use more machines. Compartmentalized MultiPaxos c
 ---
 
 In the test without batches, Compartmentalized MultiPaxos uses 6.66 times the machines of MultiPaxos
-(section 8.1): 20 in place of 3, by our count. This looks like a weakness.
+(section 8.1): 20 in place of 3, by our count. Is it faster only because it has more machines?
 
 <div data-scene="machines-for-throughput"><p class="aside">The animation needs JavaScript.</p></div>
 
@@ -31,7 +31,7 @@ The paper also repeats the test without batches with larger values. As expected,
 lowers the peak**. The text gives no numbers, so we read these from Figure 29, in commands per
 second:
 
-| Value | Compartm. | Unreplicated |
+| Value | Compartmentalized | Unreplicated |
 |---|---|---|
 | 100 bytes | about 135,000 | about 210,000 |
 | 1,000 bytes | about 60,000 | about 80,000 |

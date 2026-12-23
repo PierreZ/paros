@@ -38,7 +38,7 @@ linearizable reads (section 8.5). But with 90% reads, its plot shows more for ev
 For 6 replicas, no batches, in thousand commands per second, read from Figures 32a
 and 34:
 
-| Reads | Lin. | Seq. | Event. |
+| Reads | Linearizable | Sequential | Eventual |
 |---|---|---|---|
 | 0% | 158 | 148 | 158 |
 | 60% | 245 | 262 | 280 |

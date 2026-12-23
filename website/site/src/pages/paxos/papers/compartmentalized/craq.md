@@ -6,7 +6,7 @@ scenes: "craq"
 description: In CRAQ, any node answers a read, unless its key has a write in progress. Then the tail must answer.
 ---
 
-CRAQ is another protocol whose reads scale. But its speed depends on **which** keys the clients use.
+How does CRAQ make reads fast? It is another protocol whose reads scale, but its speed depends on **which** keys the clients use.
 The authors compare their own implementation of CRAQ with Compartmentalized MultiPaxos to show this
 (section 8.6).
 

@@ -1,8 +1,7 @@
 // Figure 22 of the paper (f = 1), then the example of the skip message. The
-// player has no kind for a server that has three roles: each one is drawn as a
-// leader. The meter counts the messages of s1 for x, from the arrows of
+// meter counts the messages of s1 for x, from the arrows of
 // the figure. With three servers, s1 owns the entries 0, 3, … 99 and s3 owns
-// 2, 5, … 98.
+// 2, 5, … 98, 101.
 import type { Scene } from "../../papers";
 
 const scene: Scene = {
@@ -10,9 +9,9 @@ const scene: Scene = {
   grid: [3, 3],
   actors: [
     { id: "c1", kind: "client", label: "c1", at: [1, 2] },
-    { id: "s1", kind: "leader", label: "s1", at: [1, 0] },
-    { id: "s2", kind: "leader", label: "s2", at: [0, 1] },
-    { id: "s3", kind: "leader", label: "s3", at: [2, 1] },
+    { id: "s1", kind: "server", label: "s1", at: [1, 0] },
+    { id: "s2", kind: "server", label: "s2", at: [0, 1] },
+    { id: "s3", kind: "server", label: "s3", at: [2, 1] },
   ],
   groups: [{ id: "servers", title: "2f + 1 servers", members: ["s1", "s2", "s3"] }],
   steps: [
@@ -22,13 +21,13 @@ const scene: Scene = {
         { op: "msg", from: "c1", to: "s1", label: "x" },
         { op: "meter", id: "s1", value: 1 / 8, label: "x: 1 msg" },
       ] },
-    { say: "Server `s1` leads `x`. It gives `x` a log entry `i` that it owns, and sends Phase 2a.",
+    { say: "Server `s1` leads `x`. It gives `x` a log entry `i` that it owns, and sends `Phase2a`.",
       do: [
         { op: "msg", from: "s1", to: ["s2", "s3"], label: "Phase2a⟨i, x⟩" },
         { op: "set", id: "s1", lines: ["i: x"] },
         { op: "meter", id: "s1", value: 3 / 8, label: "x: 3 msgs" },
       ] },
-    { say: "The other servers are acceptors. They answer with Phase 2b.",
+    { say: "The other servers are acceptors. They answer with `Phase2b`.",
       do: [
         { op: "msg", from: "s2", to: "s1", label: "Phase2b⟨i, x⟩" },
         { op: "msg", from: "s3", to: "s1", label: "Phase2b⟨i, x⟩" },
@@ -47,11 +46,17 @@ const scene: Scene = {
         { op: "msg", from: "s1", to: "c1", label: "result of x" },
         { op: "meter", id: "s1", value: 1, label: "x: 8 msgs" },
       ] },
-    { say: "Now a slow server (our example). The next free log entry of `s3` is entry 11, and a Phase 2a for entry 99 arrives.",
+    { say: "Now a slow server (our example). The next free log entry of `s3` is only entry 11, but `s1` is already at entry 99.",
       do: [
         { op: "mark", id: "s1", state: "idle" },
         { op: "mark", id: "s2", state: "idle" },
         { op: "mark", id: "s3", state: "idle" },
+        { op: "meter", id: "s1", value: null },
+        { op: "set", id: "s1", lines: ["next: 99"] },
+        { op: "set", id: "s3", lines: ["next: 11"] },
+      ] },
+    { say: "Server `s1` sends the `Phase2a` of a new command `y`, with its entry 99. Server `s3` compares 99 with 11: it is behind.",
+      do: [
         { op: "msg", from: "s1", to: ["s2", "s3"], label: "Phase2a⟨99, y⟩" },
         { op: "set", id: "s1", lines: ["99: y"] },
         { op: "set", id: "s3", lines: ["next: 11", "behind"] },
@@ -70,6 +75,8 @@ const scene: Scene = {
         { op: "set", id: "s2", lines: ["s3's entries:", "noop"] },
         { op: "set", id: "s3", lines: ["its entries:", "noop"] },
       ] },
+    { say: "Server `s3` has caught up. Its next free entry is now 101, and its empty entries no longer stop the log.",
+      do: [{ op: "set", id: "s3", lines: ["next: 101"] }] },
   ],
 };
 export default scene;

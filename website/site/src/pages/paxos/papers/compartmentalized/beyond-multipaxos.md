@@ -24,7 +24,8 @@ protocols that already try to help the leader:
 Each one removes some bottlenecks, not all. The next pages explain each protocol, then split
 it.
 
-The authors also say that they work on Raft and on EPaxos.
+The authors also say that they work on Raft and on EPaxos (section 5). For EPaxos, section 9 points
+to another paper that shows how to do it.
 
 ## In paros
 

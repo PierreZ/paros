@@ -6,19 +6,20 @@ scenes: "decoupled-s-paxos"
 description: S-Paxos gets a set of machines for each of its five roles, and the leader sees only ids.
 ---
 
-In [S-Paxos](../s-paxos/), one server has five roles. To scale one role, the paper first gives each
-role its own machines, as it does for MultiPaxos and Mencius.
+How do you split [S-Paxos](../s-paxos/) into roles? One server has five of them, so you cannot scale
+one role alone.
 
 <div data-scene="decoupled-s-paxos"><p class="aside">The animation needs JavaScript.</p></div>
 
-**No message with a command goes through the leader. The leader sees only ids.**
+**Give each of the five roles its own machines: then no message with a command goes through the
+leader, which sees only ids.** The paper does the same first step for MultiPaxos and Mencius.
 
 The decoupled deployment has these sets, for `f` faults:
 
 | Role | In the drawing | How many |
 |---|---|---|
-| disseminators | `d1`, `d2` | at least `f + 1` |
-| stabilizers | `s1` to `s3` | `2f + 1` |
+| disseminators | `ds1`, `ds2` | at least `f + 1` |
+| stabilizers | `st1` to `st3` | `2f + 1` |
 | proposers | `p1`, `p2` | at least `f + 1` |
 | acceptors | `a1` to `a3` | `2f + 1` |
 | replicas | `r1`, `r2` | `f + 1` |

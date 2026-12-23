@@ -6,7 +6,8 @@ scenes: "decoupling-elsewhere"
 description: Servers and threads were split in the same way before. The paper applies the idea to the roles of a protocol.
 ---
 
-Is this idea new? The paper names works that use a part of it.
+Is it a new idea to split a component, then to scale each part? The paper names works that use a part
+of this idea.
 
 <div data-scene="decoupling-elsewhere"><p class="aside">The animation needs JavaScript.</p></div>
 
@@ -22,11 +23,13 @@ server.**
 - **Scalable Agreement** shares the log in turn between groups of replicas on the same machines. Each
   group has `2f+1` replicas, all proposers and acceptors.
   [Compartmentalized Mencius](../compartmentalized-mencius/) adds the other splits of this paper.
-- **A family of leaderless generalized protocols** has a template with two modules (*generalized*:
-  only commands that depend on each other need an order, our gloss). One finds the
-  dependencies between commands, and the other chooses and executes them. The goal is to unify
-  protocols such as EPaxos and Caesar, but the split can also give speed, so it is an example of
-  compartmentalization.
+
+**A family of leaderless generalized protocols** has a template with two modules (*generalized*: only
+commands that depend on each other need an order, our gloss). One finds the dependencies between commands, and
+the other chooses and executes them.
+
+Its goal is one design for protocols such as EPaxos and Caesar. The split can also give speed, so it is
+an example of compartmentalization.
 
 Threads work in one process, and compartmentalization works on the protocol. One protocol can use
 both.

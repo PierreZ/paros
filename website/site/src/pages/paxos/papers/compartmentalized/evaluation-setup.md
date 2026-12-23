@@ -50,7 +50,7 @@ The rest of the test:
 | Network | never the bottleneck |
 | Each number | average of 3 runs |
 | Spread | the plots show the standard deviation: a shaded region (Figure 28), error bars (Figure 31) |
-| Thriftiness | on, for both Paxos systems: a sender asks only a quorum of acceptors, not all (our gloss) |
+| Acceptors asked | only one quorum, not all, in both Paxos systems (the paper calls this "thriftiness") |
 | Batch size | the best one for each number of clients |
 | Results | throughput and median latency |
 

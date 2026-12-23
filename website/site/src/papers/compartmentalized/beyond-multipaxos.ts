@@ -17,7 +17,7 @@ const scene: Scene = {
   ],
   groups: [
     { id: "mp", title: "MultiPaxos", members: ["p1", "l2", "l1", "l3"] },
-    { id: "next", title: "in progress", members: ["raft", "ep"], hidden: true },
+    { id: "next", title: "other work", members: ["raft", "ep"], hidden: true },
   ],
   marks: { hot: "bottleneck" },
   steps: [
@@ -63,7 +63,7 @@ const scene: Scene = {
         { op: "mark", id: "sp", state: "new" },
         { op: "set", id: "sp", lines: ["decouple", "+ scale"] },
       ] },
-    { say: "The authors say that they also work on Raft and EPaxos.",
+    { say: "The authors say that they also work on Raft and EPaxos (section 5). Another paper of theirs does it for EPaxos (section 9).",
       do: [
         { op: "mark", id: "sp", state: "idle" },
         { op: "show", id: ["raft", "ep", "next"] },

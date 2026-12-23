@@ -3,10 +3,11 @@ layout: ../../../../layouts/Paper.astro
 paper: compartmentalized
 topic: read-law
 scenes: "read-law read-law-curves"
-description: Every replica processes a write and one replica processes a read, so a few writes lower the throughput a lot.
+description: Every replica executes a write and one replica executes a read, so a few writes lower the throughput a lot.
 ---
 
-The results of [the page before](../read-scalability/) show two strange things (section 8.5):
+The results of [the page before](../read-scalability/) show two strange things (section 8.5). Why do a few writes
+cost so much?
 
 - A few more writes lower the throughput a lot. With 90% reads, it is far below 90% of the read-only
   value.
@@ -17,9 +18,11 @@ The results of [the page before](../read-scalability/) show two strange things (
 **A write is work for every replica and a read is work for one, so the peak is
 T = n·α / (n·f_w + f_r).**
 
-There are `n` replicas, and each one processes at most `α` commands per second. A part `f_w` of the
-load is writes, and `f_r = 1 − f_w` is reads. At the peak `T`, the writes are `n·f_w·T` of work and
-the reads are `f_r·T`, and all the replicas together can do `n·α`.
+There are `n` replicas, and each one executes at most `α` commands per second. A part `f_w` of the
+load is writes, and `f_r = 1 − f_w` is reads.
+
+At the peak `T`, the writes cost `n·f_w·T`. The reads cost `f_r·T`. All the replicas together can do
+`n·α`.
 
 <div data-scene="read-law-curves"><p class="aside">The animation needs JavaScript.</p></div>
 
@@ -43,7 +46,7 @@ The formula with `α = 100,000`, in thousand commands per second (our arithmetic
 | 100% | 100 | 100 | 100 |
 
 This is no defect of the protocol: the paper says that every state machine replication protocol
-has it if each replica processes the writes and one processes a read.
+has it if each replica executes the writes and one executes a read.
 
 ## In paros
 

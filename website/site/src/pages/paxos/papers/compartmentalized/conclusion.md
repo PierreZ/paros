@@ -6,12 +6,12 @@ scenes: "conclusion conclusion-results"
 description: Find the bottleneck, decouple it, scale it, and look for the next one.
 ---
 
-State machine replication has throughput bottlenecks. Can we remove them in a systematic way, with no
-exotic protocol?
+What should you keep from this paper? State machine replication has throughput bottlenecks, and one
+method removes them step by step.
 
 <div data-scene="conclusion"><p class="aside">The animation needs JavaScript.</p></div>
 
-**Yes: find the bottleneck, decouple it, scale it, and look for the next one.** The authors call this
+**Find the bottleneck, decouple it, scale it, and look for the next one.** The authors call this
 compartmentalization.
 
 The paper gives a new reference point for the performance of MultiPaxos. It measures
@@ -30,8 +30,8 @@ What the pages of this paper show:
 
 - **One removed bottleneck is not enough.** Another component
   [becomes the bottleneck](../ablation-without-batches/).
-- **It is a method.** It works on MultiPaxos, [Mencius](../compartmentalized-mencius/) and
-  [S-Paxos](../compartmentalized-s-paxos/), and it helps [Scalog](../scalog-comparison/).
+- **It is a method.** It works on MultiPaxos, [Mencius](../mencius-log/) and
+  [S-Paxos](../s-paxos/), and it helps [Scalog](../scalog-method/).
 - **It has two limits.** One leader orders all the writes, and each replica executes each write.
 - **It has a price.** It uses more machines, and each command
   [takes more network delays](../limits-and-costs/).

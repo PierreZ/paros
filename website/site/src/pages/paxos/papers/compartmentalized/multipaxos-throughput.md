@@ -33,7 +33,7 @@ Figure 28b):
 | System | Before the peak | At the peak |
 |---|---|---|
 | MultiPaxos | up to 76,000: 1 ms or less | about 215,000: 17 ms |
-| Compartm. | up to 690,000: less than 2 ms | 750,000 to 790,000: 2 to 5 ms |
+| Compartmentalized | up to 690,000: less than 2 ms | 750,000 to 790,000: 2 to 5 ms |
 | Unreplicated | up to 960,000: less than 2 ms | about 1,040,000: 4 ms |
 
 **Why is the unreplicated system still faster?** The paper removes as much work from the leader as
