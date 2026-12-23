@@ -91,6 +91,13 @@ fn machine(flags: &Flags) -> Result<(), MachineError> {
         "parosd {} in {}",
         settings.socket, settings.dir
     ));
+    // Each store of the machine holds about four open files, and the usual
+    // soft limit of macOS is 256. A machine that cannot raise it still starts.
+    if let Err(error) = rlimit::increase_nofile_limit(u64::MAX) {
+        say(format_args!(
+            "WARNING: cannot raise the limit of open files: {error}"
+        ));
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

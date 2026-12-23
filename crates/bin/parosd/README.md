@@ -23,6 +23,9 @@ codes:
 | 75 | the disk or the network failed: start the same command again. An address that the host does not have now counts here too, because it can come back |
 | 70 | a wrong flag or a bug: the same command fails again |
 
+The program raises its soft limit of open files to the hard one: each store
+holds about four files.
+
 Whoever runs the program starts it again after 75. `scripts/demo-cell.sh` has
 the loop, and runs five machines on one host.
 
