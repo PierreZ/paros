@@ -150,6 +150,11 @@ impl Workload for Program {
         for moment in [DIES_BEFORE_ITS_ANSWER, LOSES_ITS_ANSWER] {
             moonpool_sim::set_activation(moment, ctx.random().random_bool(0.7));
         }
+        if self.waves {
+            // Such a seed always creates before the quiet tail, so it is the
+            // one that surely loses an answer.
+            moonpool_sim::set_activation(LOSES_ITS_ANSWER, true);
+        }
         if ctx.random().random_bool(0.5) {
             return Ok(());
         }

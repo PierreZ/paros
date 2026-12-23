@@ -209,7 +209,7 @@ impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
                     declared.sent = outcome.is_ok();
                 }
                 // The answer can be lost on its way.
-                if !buggify_named!("parosd: the answer of the cell controller is lost", 0.2) {
+                if !buggify_named!("parosd: the answer of the cell controller is lost", 0.4) {
                     asked.answer(&answer::created(outcome));
                 }
             }
