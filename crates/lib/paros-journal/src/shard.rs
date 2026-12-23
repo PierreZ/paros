@@ -205,6 +205,9 @@ pub(crate) struct Ledger {
     /// Each node whose store is lost: it never runs again under its id
     /// ([`lose_node`]).
     lost: BTreeSet<NodeId>,
+    /// The hosts of the replica tier, in index order: fixed for the life
+    /// of the journal ([`declare_first`]).
+    replicas: Vec<String>,
 }
 
 /// What the shard of the node pool ([`node_pool`]) stands on, in hosts:
@@ -690,6 +693,11 @@ impl Ledger {
         self.pool.first_spares = spares.iter().cloned().collect();
     }
 
+    /// The hosts of the replica tier of the journal.
+    fn tier(&mut self, replicas: &[String]) {
+        self.replicas = replicas.to_vec();
+    }
+
     /// The journal controller at `by` offers the spares `spares` and
     /// reports the hosts `gone` gone (hosts). A controller that restarts at
     /// the same address replaces what it offered before; what is gone stays
@@ -797,6 +805,13 @@ fn leader_epoch(ballot: Ballot) -> u128 {
 #[must_use]
 pub fn nodes(journal: JournalId) -> String {
     format!("journal {} nodes", journal.0)
+}
+
+/// The name of the shard of the replica tier of `journal`: the learned
+/// log of each replica (the leader declares it with the shard of the nodes).
+#[must_use]
+pub fn replicas(journal: JournalId) -> String {
+    format!("journal {} replicas", journal.0)
 }
 
 /// The start of the name of the shard of each matchmaker set of `journal`
@@ -1148,6 +1163,15 @@ pub(crate) fn report_matchmaker(
 /// pool follows the leaders that the [`Ledger`] admits by the same rule
 /// ([`node_pool`]). Returns false when the ledger knows the leader is
 /// deposed.
+///
+/// A journal with a replica tier declares the shard of the tier with the
+/// nodes, at the same epoch ([`replicas`]): below the floor point the
+/// acceptors drop their votes, and only the replicas hold the slots. The
+/// floor point counts the `f + 1` replicas that reported highest, so the
+/// tier keeps all but `f` of its stores, `f` the failures that the
+/// configuration of fewest failures among `sets` tolerates. A replica whose
+/// store is lost holds no record of the shard until it learns the slots
+/// again, so the engine counts it as no copy of them.
 pub(crate) fn declare_nodes(
     config: &JournalConfig,
     sets: &[Vec<String>],
@@ -1165,15 +1189,44 @@ pub(crate) fn declare_nodes(
     }
     let admitted = with_ledger(config.journal, |ledger| {
         if ballot.is_some_and(|ballot| !ledger.admit(ballot)) {
-            return false;
+            return None;
         }
         ledger.lead(sets);
-        true
+        Some(ledger.replicas.clone())
     });
-    if admitted == Some(true) {
+    if let Some(Some(tier)) = admitted.as_ref() {
         declare_node_pool(config);
+        if !tier.is_empty() {
+            declare_tier(config, sets, tier, ballot);
+        }
     }
+    let admitted = admitted.map(|tier| tier.is_some());
     admitted != Some(false)
+}
+
+/// Declares the shard of the replica tier `tier` (hosts) of the journal of
+/// `config` at the epoch of `ballot` ([`declare_nodes`]).
+fn declare_tier(
+    config: &JournalConfig,
+    sets: &[Vec<String>],
+    tier: &[String],
+    ballot: Option<Ballot>,
+) {
+    let failures = sets
+        .iter()
+        .map(|set| config.quorum.tolerated_failures(set.len()))
+        .min()
+        .unwrap_or(0);
+    let name = replicas(config.journal);
+    match ballot {
+        None => shard!(name, keep = Keep::AllBut(failures), members = tier),
+        Some(ballot) => shard!(
+            name,
+            keep = Keep::AllBut(failures),
+            members = tier,
+            epoch = leader_epoch(ballot)
+        ),
+    }
 }
 
 /// Declares the shard of the matchmaker set `set` of the journal of
@@ -1636,7 +1689,11 @@ pub fn declare_first(config: &JournalConfig, host: impl Fn(&Address) -> String) 
     let book = AddressBook::new(config);
     let members = hosts(&book, &config.members, &host);
     let spares = hosts(&book, &config.spares(), &host);
-    with_ledger(config.journal, |ledger| ledger.first_spares(&spares));
+    let tier: Vec<String> = config.replicas.iter().map(&host).collect();
+    with_ledger(config.journal, |ledger| {
+        ledger.first_spares(&spares);
+        ledger.tier(&tier);
+    });
     declare_nodes(config, &[members], None);
     let first = MatchmakerSet::new(
         MatchmakerGeneration::default(),
@@ -1659,6 +1716,9 @@ pub fn end_first(config: &JournalConfig) {
         matchmaker_pool(journal),
     ] {
         shard!(name, gone);
+    }
+    if !config.replicas.is_empty() {
+        shard!(replicas(journal), gone);
     }
     if shard::is_active() {
         moonpool_buggify::run::with(|ledgers: &mut Ledgers| ledgers.0.remove(&journal));
@@ -2449,6 +2509,60 @@ mod tests {
         fn declare(&self, declaration: shard::Declaration) {
             self.0.borrow_mut().push(declaration);
         }
+    }
+
+    /// A journal with a replica tier declares the shard of the tier with
+    /// its nodes: all its replicas but the failures that the configuration
+    /// tolerates, at the epoch of the leader. A journal with no tier
+    /// declares none.
+    #[test]
+    fn the_replica_tier_keeps_all_its_stores_but_f() {
+        let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _clear = ClearSink::install(Box::new(Whole(std::rc::Rc::clone(&calls))));
+        let ids = [1, 2, 3, 4].map(|id| (NodeId(id), Address(format!("machine-{id}"))));
+        let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let plain = JournalConfig::new(JournalId(1), ids.clone(), matchmakers.clone())
+            .with_members([1, 2, 3].map(NodeId));
+        let config = JournalConfig::new(JournalId(2), ids, matchmakers)
+            .with_members([1, 2, 3].map(NodeId))
+            .with_replicas((0..3).map(|r| Address(format!("replica-{r}"))));
+        let host = |address: &Address| address.0.clone();
+        let tier = |calls: &[shard::Declaration],
+                    name: &str|
+         -> Vec<(Option<Keep>, Vec<String>, Option<u128>)> {
+            calls
+                .iter()
+                .filter(|call| call.name == name)
+                .map(|call| {
+                    let members = call.sets.as_ref().expect("its members")[0]
+                        .iter()
+                        .map(|replica| replica.address().to_owned())
+                        .collect();
+                    (call.keep, members, call.epoch)
+                })
+                .collect()
+        };
+
+        declare_first(&plain, host);
+        declare_first(&config, host);
+        let replicas3 = names(&["replica-0", "replica-1", "replica-2"]);
+        assert_eq!(tier(&calls.borrow(), "journal 1 replicas"), vec![]);
+        assert_eq!(
+            tier(&calls.borrow(), "journal 2 replicas"),
+            vec![(Some(Keep::AllBut(1)), replicas3.clone(), None)]
+        );
+
+        calls.borrow_mut().clear();
+        let sets = [names(&["machine-2", "machine-3", "machine-4"])];
+        assert!(declare_nodes(&config, &sets, Some(ballot(1, 2))));
+        assert_eq!(
+            tier(&calls.borrow(), "journal 2 replicas"),
+            vec![(
+                Some(Keep::AllBut(1)),
+                replicas3,
+                Some(leader_epoch(ballot(1, 2)))
+            )]
+        );
     }
 
     /// Node 2 lost its store, and node 9 runs on its machine. Node 9 then

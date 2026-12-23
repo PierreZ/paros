@@ -11,7 +11,8 @@
 //! [`JournalConfig::replica_config`], and the replica catches up from the
 //! nodes of its pool. It holds no promise and no vote. The leader keeps the
 //! highest report of each replica, so its old watermark still counts in the
-//! floor point after the loss: step 3 of #1868, PR 2, judges that case.
+//! floor point after the loss, until the replica reports again: the shard
+//! of the tier ([`crate::shard::replicas`]) keeps all the replicas but `f`.
 
 use moonpool_buggify::hint;
 use paros_consensus::membership::{ReaderId, ReplicaId};
@@ -167,7 +168,12 @@ where
                 break;
             };
             let packet = packet.map_err(TaskError::Network)?;
-            if !matches!(packet, Packet::Peer { .. } | Packet::FromProxy { .. }) {
+            if matches!(packet, Packet::Peer { .. } | Packet::FromProxy { .. }) {
+                probe!(
+                    reachable,
+                    "paros-journal: a replica persists the packets that wait at once"
+                );
+            } else {
                 self.drain().await?;
             }
             self.take(packet);

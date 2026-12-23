@@ -220,14 +220,17 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   for the life of a journal, and every configuration names that many replicas (L35 of
   `known-limits.md`). A replica whose store is lost is formatted again under the same index
   (`JournalConfig::replica_config`) and catches up from the nodes of its pool; it holds no
-  promise and no vote. Open: the leader keeps the highest report of each replica
-  (`node/watermark.rs`), so the old watermark of a lost replica still counts in the floor point;
-  PR 2 judges this case, and #1949 holds the question for Specular. Each node keeps its
+  promise and no vote. The leader keeps the highest report of each replica
+  (`node/watermark.rs`), so the old watermark of a lost replica still counts in the floor point
+  until the replica reports again; the shard of the tier (`shard::replicas`) keeps all its
+  replicas but `f`, so the fault engine never takes the stores of `f + 1` of them, and #1949
+  holds the question for Specular. Each node keeps its
   learned log beside the tier (the module doc of `replica_node.rs` says why a node stays a
   learner). Why: a replica is named by its index (`ReplicaId::replier_of`, the rows of a read),
-  so the tier keeps its indexes. Check: none yet. The example `replicas` of paros-journal runs
-  a tier with no fault; journal-sim judges the tier under faults in step 3 of #1868 (roles in
-  the journal), PR 2.
+  so the tier keeps its indexes. Check: journal-sim draws zero, two or three replicas on each
+  seed, on machines of their own that take every fault of the level, and its judges hold; the
+  mark `journal-sim: a replica with a lost store learned again` shows a lost replica that learns
+  from the nodes. The example `replicas` of paros-journal runs a tier with no fault.
 
 ## Matchmaker Paxos
 
