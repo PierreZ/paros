@@ -152,6 +152,8 @@ fn a_compaction_of_one_learner_drops_no_vote() {
         from: NodeId(0),
         point: Slot(5),
         state: crate::journal::JournalState::default(),
+        start: None,
+        next: None,
     });
     assert_eq!(nodes[1].learned_floor(), Slot(5), "the learner jumped");
     assert_eq!(nodes[1].acceptor().first_slot(), Slot(0));

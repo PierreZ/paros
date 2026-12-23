@@ -125,17 +125,17 @@ pub mod ready;
 
 use crate::belief::{Belief, Judgement};
 use crate::contract::config::Config;
-use crate::contract::limits::{CATCHUP_BATCH, Limits, READ_BATCH, READ_TTL_TICKS};
+use crate::contract::limits::{CATCHUP_BATCH, Limits, READ_BATCH, READ_TTL_TICKS, TABLE_PAGE};
 use crate::contract::message::{Audience, Message, Party, ReadAt};
 use crate::contract::reply::ResultBatch;
 use crate::contract::storage::Storage;
 use crate::contract::write::WriteOp;
 use crate::journal::state::JournalState;
-use crate::journal::{Command, Seq};
+use crate::journal::{ClientId, Command, Seq};
 use crate::membership::{AcceptorConfig, MAX_ROLE_COUNT, ReaderId, ReplicaId};
 use crate::quorum_read::{HeldReads, ReadBasis};
-use crate::replica::catch_up::CatchUp;
 use crate::replica::catch_up::serve::{Served, serve};
+use crate::replica::catch_up::{CatchUp, Page};
 use crate::replica::learned::{LearnedBoot, LearnedLog};
 use crate::replica::{Answers, Replica, UnbatcherTurn};
 use crate::types::{Ballot, NodeId, Slot};
@@ -367,7 +367,13 @@ impl ReplicaNode {
                     self.counters.ignored += 1;
                 }
             }
-            Message::TrimmedTo { from, point, state } => self.on_trimmed_to(from, point, state),
+            Message::TrimmedTo {
+                from,
+                point,
+                state,
+                start,
+                next,
+            } => self.on_trimmed_to(from, point, state, start, next),
             // A replica is no acceptor: the GC floor and the floor point a
             // beat carries are for the acceptors, not for it.
             Message::Heartbeat {
@@ -380,7 +386,11 @@ impl ReplicaNode {
                 floor: _,
                 beat,
             } => self.on_heartbeat(from, ballot, beat, commit, config, fence),
-            Message::CatchUpRequest { from, from_slot } => self.on_catchup_request(from, from_slot),
+            Message::CatchUpRequest {
+                from,
+                from_slot,
+                table_from,
+            } => self.on_catchup_request(from, from_slot, table_from),
             Message::Read { reply_to, ctxs, at } => self.on_read(reply_to, &ctxs, at),
             _ => self.counters.ignored += 1,
         }
@@ -569,20 +579,34 @@ impl ReplicaNode {
     /// replica's learned log from `from_slot`, or its trim point. Any
     /// address but its own: a node of the pool, or another replica of the
     /// tier, which the driver routes and this replica cannot tell apart.
-    fn on_catchup_request(&mut self, from: NodeId, from_slot: Slot) {
+    fn on_catchup_request(&mut self, from: NodeId, from_slot: Slot, table_from: Option<ClientId>) {
         if from == self.config.id {
             self.counters.ignored += 1;
             return;
         }
         let writes = self.pending_writes.len();
         let me = self.config.id;
-        match serve(&self.replica, &self.log, from_slot, self.limits.page_bytes) {
-            Some(Served::Trimmed { point, state }) => self.pending_messages.push((
+        match serve(
+            &self.replica,
+            &self.log,
+            from_slot,
+            table_from,
+            self.limits.page_bytes,
+            self.limits.table_page,
+        ) {
+            Some(Served::Trimmed {
+                point,
+                state,
+                start,
+                next,
+            }) => self.pending_messages.push((
                 Audience::Node(from),
                 Message::TrimmedTo {
                     from: me,
                     point,
                     state,
+                    start,
+                    next,
                 },
             )),
             Some(Served::Page(entries)) => self.pending_messages.push((
@@ -686,8 +710,15 @@ impl ReplicaNode {
     /// A peer's trim point: only a pooled node's, and only as the answer to
     /// a request of this replica below the point. An unasked point (a peer
     /// that pushes its prefix) makes the replica ask that peer.
-    fn on_trimmed_to(&mut self, from: NodeId, point: Slot, state: JournalState) {
-        if !self.in_pool(from) || point <= self.log.floor() {
+    fn on_trimmed_to(
+        &mut self,
+        from: NodeId,
+        point: Slot,
+        state: JournalState,
+        start: Option<ClientId>,
+        next: Option<ClientId>,
+    ) {
+        if !self.in_pool(from) || point <= self.log.floor() || state.clients.len() > TABLE_PAGE {
             self.counters.ignored += 1;
             return;
         }
@@ -695,6 +726,19 @@ impl ReplicaNode {
             self.request_catch_up(from, self.catch_up_need());
             return;
         }
+        // A client table larger than one page crosses in several pages of
+        // one point: the replica gathers them, as a node does.
+        let state = match self.catch_up.take_page(point, state, start, next) {
+            Page::Whole(state) => state,
+            Page::More(_) | Page::Restart => {
+                self.request_catch_up(from, self.catch_up_need());
+                return;
+            }
+            Page::Ignore => {
+                self.counters.ignored += 1;
+                return;
+            }
+        };
         self.trim_to(point, state);
         self.catch_up.answered();
         // The walk after the jump may apply a `Truncate` above the point.
@@ -782,6 +826,7 @@ impl ReplicaNode {
             Message::CatchUpRequest {
                 from: self.config.id,
                 from_slot,
+                table_from: self.catch_up.table_from(need),
             },
         ));
     }

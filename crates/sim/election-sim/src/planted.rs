@@ -1,0 +1,40 @@
+//! The planted breaks: each one breaks one rule, at the line between a
+//! candidate and its journal ([`crate::line`]) or in the program of a
+//! candidate ([`crate::candidate`]). A judge must turn red on each one.
+
+/// A planted break.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Break {
+    /// Member 0 reads some commands as garbage, so its fold misses them. The
+    /// judge `agreement` turns red.
+    LostCommand,
+    /// Every member reads some of the records that end a session as garbage.
+    /// All agree on a leader that is gone: the judge `truth` turns red.
+    BlindToEnds,
+    /// Some reads of member 0 say that the journal ends where the read
+    /// starts. The judge `terms` turns red.
+    StaleRead,
+    /// A candidate that asks who leads takes that term for its own. The
+    /// judge `terms` turns red: a term has two holders.
+    TakesAnyTerm,
+    /// The lease of member 0 is much longer than the timeout of the others.
+    /// The judge `learns` turns red.
+    LongLease,
+    /// The times of member 0 are a quarter of those of the others. It ends
+    /// sessions that are alive: the judge `patient` turns red.
+    Hasty,
+    /// The last record of a checkpoint lands as garbage, so none is whole.
+    /// The judge `short` turns red.
+    NoEnd,
+    /// A truncate goes one record too far, into the checkpoint. The judge
+    /// `contract` turns red: no new candidate can start.
+    TruncateIntoRun,
+    /// No renewal reaches the journal. The judge `stays` turns red: each
+    /// leader is ended.
+    Mute,
+    /// No candidate ends the session of another one. The judge `stays` turns
+    /// red: a dead leader keeps its turn.
+    NoExpiry,
+    /// No truncate reaches the journal. The judge `short` turns red.
+    NoTruncate,
+}

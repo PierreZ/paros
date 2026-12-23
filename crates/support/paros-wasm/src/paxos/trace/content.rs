@@ -949,6 +949,7 @@ mod tests {
             &Message::CatchUpRequest {
                 from: NodeId(1),
                 from_slot: Slot(3),
+                table_from: None,
             },
             true,
         );
@@ -982,6 +983,8 @@ mod tests {
                 from: NodeId(1),
                 point: Slot(5),
                 state: paros_consensus::journal::JournalState::default(),
+                start: None,
+                next: None,
             },
             true,
         );

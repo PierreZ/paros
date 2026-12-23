@@ -75,7 +75,8 @@ sequenceDiagram
 
 ## 5. Recovery flow
 
-- **A laggard below a peer's floor.** The peer answers `TrimmedTo { point, state }`. The laggard
+- **A laggard below a peer's floor.** The peer answers `TrimmedTo { point, state, start, next }`,
+  the client table of `state` in pages (`Limits::table_page` rows each). The laggard
   drops what it holds below `point`, moves its chosen index to at least `point − 1`, raises its
   floor, takes the journal state, and catches up from there (`on_trimmed_to`). A point at or below
   its own floor teaches nothing.

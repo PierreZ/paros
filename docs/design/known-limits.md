@@ -97,9 +97,10 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   before the set in force too.
 - **L27. Bounds of the moonpool adapter and of a node's memory** (fresh review C5 of the stage 1
   close-out, 2026-12-12). These bounds are known and not checked at the call:
-  - A node remembers each client call that it took, and each call that waits, for
-    `pending_ticks` (L25), with no limit on their count: a client that sends many call ids grows
-    the memory of the node by its call rate times `pending_ticks`.
+  - A node remembers each client call that it took for `pending_ticks` (L25), and holds each
+    read that waits and each reader it knows. Each of the three counts is bounded by
+    `Tunables::held_calls` (4,096 by default): past it the node answers `ClientAnswer::Busy`, and
+    the handle calls again later or at another node.
   - The mailbox of a task in paros-journal-moonpool holds at most `MAILBOX_PACKETS` packets and
     `MAILBOX_FRAMES` frames of bytes (an empty mailbox always takes one packet). A packet beyond
     either bound is dropped, as a lost packet is.
@@ -182,10 +183,17 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   the view of its leader names no next or older configuration. Six gaps stay:
   - The shard of a registration ends once a floor above its ballot is effective, or once every
     matchmaker of the latest set reported a floor above its bound and none keeps its
-    configuration; a node then opens no new one. An order, or a stale campaign (a node outside
-    the configuration in force) while one matchmaker has not taken the floor, keeps its shard
-    until then: that matchmaker would register a late copy of the request (#1853 (stale
-    registration and booking shards)).
+    configuration; a node then opens no new one. An order and the campaigns of one configuration
+    end apart, and the shard ends with the last of them. A registration that the ledger knows
+    only from the report of a matchmaker also ends once every member of a later set reported and
+    none keeps it. A campaign with an answer of the old set from before it stopped can have
+    heard one, or can still hear one there: it can lose its Phase 1, and the next one asks the
+    new set. An order, or a stale campaign (a node outside the configuration in force) while one
+    matchmaker has not taken the floor, keeps its shard until then: that matchmaker would
+    register a late copy of the request (#1853 (stale registration and booking shards)). A boot
+    of a node ends its orders that a crash lost before their persist. An order of a node that
+    never boots on its store again, and that no member of the matchmaker set in force keeps, has
+    no rule that ends it (#2011 (order of a lost node)).
   - A registration and a booking have no records. Each node
     store claims them (`paros_journal::shard::node_families`), so a host whose node store a
     wipe erased counts as no copy, also when a later call names it, and a damage of the store's
@@ -236,10 +244,15 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   entry. A handle speaks as one pseudonym for each request it has in flight at one time and uses
   its pseudonyms again, but each new handle (a restart of its process) draws new ones. So the
   table grows with the handles that ever ran. It lives in the sealed state of each node store,
-  one entry that each truncation writes whole, and in each `TrimmedTo`. The entry has no local
-  twin: a node that loses it to rot needs a peer, and a journal of one node does not heal it. No frame bound counts it,
-  and a table larger than a frame stops the catch-up of a node that is below the floor. Forgetting a client is a rule that the papers
-  do not give (a late copy of a forgotten client's request would run again), so it needs a
+  which each truncation writes whole, and a `TrimmedTo` carries it in pages of at most
+  `Limits::table_page` rows (#1874 (bound the client table)), so no frame bounds the whole table.
+  The learner holds the pages it gathered in memory until it jumps, and a gather ends only if
+  the peer's floor stays at one point for its round trips: a journal that truncates more often
+  than that keeps a node below the floor of a table larger than one page (4,096 rows by
+  default). The
+  entry has no local twin: a node that loses it to rot needs a peer, and a journal of one node
+  does not heal it. Forgetting a client is a rule that the papers do not give (a late copy of a
+  forgotten client's request would run again), so it needs a
   simulation judge with a red control first.
 - **L33. A ticket lives in the memory of its handle** (#1872 (resume a request after
   `Unknown`)). On a many-writer journal (`JournalConfig::writer_mode`) the log does not

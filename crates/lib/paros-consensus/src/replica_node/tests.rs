@@ -741,7 +741,7 @@ fn a_replica_with_a_faulty_record_pulls_from_every_acceptor_until_healed() {
     assert_eq!(addressees(&out), vec![0, 1, 2]);
     assert!(out.iter().all(|(_, m)| matches!(
         m,
-        Message::CatchUpRequest { from, from_slot } if *from == NodeId(10) && *from_slot == Slot(1)
+        Message::CatchUpRequest { from, from_slot, table_from: None } if *from == NodeId(10) && *from_slot == Slot(1)
     )));
     assert_eq!(tier.replicas[0].counters().catch_up_requests, 3);
     tier.deliver(out, |_, _| true);
@@ -1113,6 +1113,8 @@ fn a_trim_point_at_or_below_the_floor_is_a_no_op() {
         from: NodeId(0),
         point: Slot(0),
         state: JournalState::default(),
+        start: None,
+        next: None,
     });
     let ready = replica.ready();
     assert!(
@@ -1357,6 +1359,8 @@ fn a_replica_takes_a_trim_point_only_as_an_answer() {
         from: NodeId(from),
         point: Slot(4),
         state: JournalState::default(),
+        start: None,
+        next: None,
     };
     let mut replica = plain_replica(Limits::DEFAULT);
     replica.step(trimmed(0));
@@ -1382,6 +1386,8 @@ fn a_replica_takes_a_trim_point_only_as_an_answer() {
         from: NodeId(0),
         point: Slot(0),
         state: JournalState::default(),
+        start: None,
+        next: None,
     });
     assert_eq!(
         replica.counters().ignored,
@@ -1404,6 +1410,8 @@ fn a_replica_request_answered_by_entries_closes_the_trim_point_gate() {
         from: NodeId(0),
         point: Slot(4),
         state: JournalState::default(),
+        start: None,
+        next: None,
     });
     let _ = sent(&mut replica);
     let entries: BTreeMap<Slot, (Ballot, Command)> =
@@ -1418,6 +1426,8 @@ fn a_replica_request_answered_by_entries_closes_the_trim_point_gate() {
         from: NodeId(0),
         point: Slot(8),
         state: JournalState::default(),
+        start: None,
+        next: None,
     });
     assert_eq!(
         replica.first_slot(),
@@ -1533,6 +1543,7 @@ fn a_replica_serves_a_peer_a_page_of_its_learned_log() {
     replica.step(Message::CatchUpRequest {
         from: NodeId(11),
         from_slot: Slot(0),
+        table_from: None,
     });
     let out = sent_all(&mut replica);
     let expected: BTreeMap<Slot, (Ballot, Command)> =
@@ -1553,6 +1564,7 @@ fn a_replica_serves_a_peer_a_page_of_its_learned_log() {
     replica.step(Message::CatchUpRequest {
         from: NodeId(10),
         from_slot: Slot(0),
+        table_from: None,
     });
     assert_eq!(sent_all(&mut replica), Vec::new());
     assert_eq!(replica.counters().ignored, ignored + 1);
@@ -1752,4 +1764,125 @@ fn a_replica_seated_again_empty_is_not_counted_at_the_report_of_its_lost_store()
     for node in &tier.nodes {
         assert_eq!(node.acceptor().first_slot(), Slot(5));
     }
+}
+
+/// A replica gathers the pages of a trim point as a node does: it asks the
+/// same node for each next page, ignores a copy of a page it took, and
+/// jumps only with the last one, holding the whole table.
+#[test]
+fn a_replica_gathers_every_page_of_a_trim_point() {
+    use crate::journal::state::{Executed, Outcome};
+    use crate::journal::{ClientId, RequestId};
+    let page = |client: u64, start: Option<u64>, next: Option<u64>| {
+        let mut state = JournalState::default();
+        state.clients.insert(
+            ClientId(client),
+            Executed {
+                id: RequestId(client),
+                outcome: Outcome::Accepted {
+                    seq: Seq(client),
+                    count: 1,
+                },
+            },
+        );
+        Message::TrimmedTo {
+            from: NodeId(0),
+            point: Slot(4),
+            state,
+            start: start.map(ClientId),
+            next: next.map(ClientId),
+        }
+    };
+    let mut replica = plain_replica(Limits::DEFAULT);
+    replica.step(page(1, None, Some(2)));
+    let _ = sent(&mut replica);
+    replica.step(page(1, None, Some(2)));
+    assert_eq!(
+        replica.first_slot(),
+        Slot(0),
+        "the first page does not jump"
+    );
+    let asked = sent(&mut replica);
+    assert!(
+        matches!(asked.as_slice(), [(to, Message::CatchUpRequest { table_from: Some(ClientId(2)), .. })]
+            if *to == NodeId(0)),
+        "the replica asks the same node for the next page: {asked:?}"
+    );
+    replica.step(page(1, None, Some(2)));
+    assert!(
+        sent(&mut replica).is_empty(),
+        "a copy of a taken page asks nothing"
+    );
+    replica.step(page(2, Some(2), None));
+    assert_eq!(replica.first_slot(), Slot(4), "the last page jumps");
+    assert_eq!(
+        replica
+            .replica()
+            .journal()
+            .clients
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        [ClientId(1), ClientId(2)],
+        "the jump holds the whole table"
+    );
+}
+
+/// A replica ignores, and counts, a trim-point page longer than
+/// `TABLE_PAGE` and a page that does not follow what it holds; it takes a
+/// page of exactly `TABLE_PAGE` rows.
+#[test]
+fn a_replica_ignores_a_trim_point_page_it_cannot_take() {
+    use crate::contract::limits::TABLE_PAGE;
+    use crate::journal::state::{Executed, Outcome};
+    use crate::journal::{ClientId, RequestId};
+    let rows = |from: u64, to: u64| {
+        let mut state = JournalState::default();
+        for client in from..=to {
+            state.clients.insert(
+                ClientId(client),
+                Executed {
+                    id: RequestId(client),
+                    outcome: Outcome::Accepted {
+                        seq: Seq(client),
+                        count: 1,
+                    },
+                },
+            );
+        }
+        state
+    };
+    let trim = |state: JournalState, start: Option<u64>, next: Option<u64>| Message::TrimmedTo {
+        from: NodeId(0),
+        point: Slot(4),
+        state,
+        start: start.map(ClientId),
+        next: next.map(ClientId),
+    };
+    let ceiling = TABLE_PAGE as u64;
+    let mut replica = plain_replica(Limits::DEFAULT);
+    replica.step(trim(rows(1, 1), None, Some(2)));
+    let _ = sent(&mut replica);
+    replica.step(trim(rows(1, 1), None, Some(2)));
+    let _ = sent(&mut replica);
+    let before = replica.counters().ignored;
+    replica.step(trim(rows(5, 5), Some(5), None));
+    assert_eq!(
+        replica.counters().ignored,
+        before + 1,
+        "a page that does not follow"
+    );
+    replica.step(trim(rows(2, ceiling + 2), Some(2), None));
+    assert_eq!(
+        replica.counters().ignored,
+        before + 2,
+        "a page past the ceiling"
+    );
+    assert_eq!(replica.first_slot(), Slot(0), "no jump");
+    replica.step(trim(rows(2, ceiling + 1), Some(2), None));
+    assert_eq!(
+        replica.first_slot(),
+        Slot(4),
+        "a page of exactly the ceiling jumps"
+    );
 }

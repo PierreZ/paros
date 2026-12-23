@@ -303,6 +303,16 @@ fn dropped_controller_orders_are_caught_by_goal_2() {
 }
 
 #[test]
+fn dropped_controller_orders_of_a_grid_are_caught_by_goal_2() {
+    caught(Flavor::healing_grid(), Mutant::DropOrders, HEALED);
+}
+
+#[test]
+fn dropped_controller_orders_are_caught_while_the_matchmakers_move() {
+    caught(Flavor::healing_grid_handover(), Mutant::DropOrders, HEALED);
+}
+
+#[test]
 fn dropped_retire_orders_are_caught_by_goal_2() {
     caught(Flavor::healing(), Mutant::DropRetires, HEALED);
 }

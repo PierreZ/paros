@@ -101,6 +101,9 @@ pub mod reach {
     /// hides a silent member)).
     pub const CONTROL_HEAL_PAST_RETIRE: &str =
         "cluster: a member replaced while a retirement waited";
+    /// The fresh controller replaced several silent members in one move
+    /// (#1868 (grids in the journal)).
+    pub const CONTROL_HEAL_SEVERAL: &str = "cluster: a controller replaced two members at once";
     /// A durable quorum chose a slot.
     pub const CHOSEN: &str = "cluster: a durable quorum chose a slot";
     /// A second leadership was elected after the first.
@@ -263,6 +266,9 @@ pub mod reach {
     /// A matchmaker that served a later generation lost its disk.
     pub const MATCHMAKER_WIPED_LATER: &str =
         "cluster: a matchmaker of a later generation lost its disk";
+    /// A member of the matchmaker set in force stops when the faults stop,
+    /// and stays down until a node is replaced, or no spare node runs.
+    pub const MATCHMAKER_HELD: &str = "cluster: a member of the matchmaker set stays down";
     /// An owner started a handover while the other owner ran one.
     pub const OWNERS_AT_ONCE: &str = "cluster: two owners ran a handover at once";
     /// An owner's decree adopted the set of another owner.
@@ -901,7 +907,7 @@ impl Model for Cluster {
                 // that stopped for good.
                 if self.node(id).live.is_none()
                     && !self.retired.contains(&id)
-                    && self.control.dead != Some(id)
+                    && !self.control.dead.contains(&id)
                 {
                     self.boot_node(id, true, cx);
                 }
@@ -987,12 +993,10 @@ impl Model for Cluster {
         // configuration survives `f` failures with `f + 1` proxies
         // (Compartmentalized Paxos §3.1), and with every proxy gone no slot
         // decides again.
-        let f = AcceptorConfig::new(
-            (0..self.flavor.acceptors).map(NodeId).collect(),
-            self.flavor.quorum,
-        )
-        .failures()
-        .min(self.proxies.len().saturating_sub(1));
+        let f = self
+            .flavor
+            .failures_of(Self::index(self.flavor.acceptors))
+            .min(self.proxies.len().saturating_sub(1));
         let mut dead = self
             .proxies
             .iter()
@@ -1086,7 +1090,7 @@ impl Model for Cluster {
         for site in self
             .nodes
             .iter()
-            .filter(|s| !self.retired.contains(&s.id) && self.control.dead != Some(s.id))
+            .filter(|s| !self.retired.contains(&s.id) && !self.control.dead.contains(&s.id))
         {
             let reached = site.live.as_ref().map(|n| n.replica().first_unchosen());
             if reached.is_none_or(|r| r < frontier) {
@@ -1904,14 +1908,22 @@ impl Cluster {
         self.judge_jump_at(&format!("node {}", id.0), msg);
     }
 
-    /// Oracle 5 on a trim-point jump in flight to `who`: the journal state
+    /// Oracle 5 on a trim-point page in flight to `who`: the journal state
     /// it carries is the one the rules give the chosen slots below its
-    /// point. The check runs before the receiver steps the message, so a
-    /// wrong state is named by the journal rules and not by a later
-    /// assertion of the receiver.
+    /// point, with the rows of its page of the client table. The check
+    /// runs before the receiver steps the message, so a wrong state is
+    /// named by the journal rules and not by a later assertion of the
+    /// receiver. The whole table is judged where a jump is written.
     fn judge_jump_at(&mut self, who: &str, msg: &Message) {
-        if let Message::TrimmedTo { point, state, .. } = msg {
-            self.ledger.jumped(who, *point, state);
+        if let Message::TrimmedTo {
+            point,
+            state,
+            start,
+            next,
+            ..
+        } = msg
+        {
+            self.ledger.paged(who, *point, state, *start, *next);
         }
     }
 
@@ -2374,10 +2386,18 @@ impl Cluster {
             }
             let index = site.disk.hard_state().chosen_index;
             self.fold_digest(digest);
+            // Oracle 5 on the whole table that the replica gathered from
+            // the pages of a trim point.
             for op in &writes {
-                if let WriteOp::Report(watermark) = op {
-                    self.ledger.reported(&who, *watermark);
-                    self.seats.reported(id, *watermark);
+                match op {
+                    WriteOp::TrimmedTo { point, state } => {
+                        self.ledger.jumped(&who, *point, state);
+                    }
+                    WriteOp::Report(watermark) => {
+                        self.ledger.reported(&who, *watermark);
+                        self.seats.reported(id, *watermark);
+                    }
+                    _ => {}
                 }
             }
             self.ledger.disk_chosen(&who, index);
@@ -2444,7 +2464,7 @@ impl Cluster {
             self.tick_removed_leader(cx);
             self.slow_learners.clear();
             if self.flavor.steer == Steer::BehindReplicas {
-                if self.control.dead.is_none() {
+                if self.control.dead.is_empty() {
                     self.stop_node(NodeId(0), cx);
                 }
                 self.sees_a_leader_behind();

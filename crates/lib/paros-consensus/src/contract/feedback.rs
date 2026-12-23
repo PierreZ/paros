@@ -36,6 +36,11 @@ pub struct NodeFeedback {
     pub acceptors: AcceptorConfig,
     /// The ballot that configuration is bound to.
     pub since: Ballot,
+    /// Whether the configuration of its next campaign names the node: the
+    /// one it stores, else the one it believes. A refused campaign stores
+    /// the configuration that the matchmakers keep, and leaves the belief
+    /// as it is.
+    pub next_member: bool,
     /// The node pool it may draw a configuration from.
     pub pool: Vec<NodeId>,
     /// Its durable retire mark.

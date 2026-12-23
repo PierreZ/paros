@@ -846,6 +846,8 @@ fn a_leader_that_jumps_past_the_acceptor_floor_stops_leading() {
         from: NodeId(1),
         point: Slot(first.0 + 4),
         state: crate::journal::JournalState::default(),
+        start: None,
+        next: None,
     });
     assert!(nodes[0].first_unchosen() > first, "the jump is taken");
     beat_at_the_later_members(&mut nodes);
@@ -868,6 +870,8 @@ fn a_leader_that_jumps_below_the_acceptor_floor_leads_on() {
         from: NodeId(1),
         point,
         state: crate::journal::JournalState::default(),
+        start: None,
+        next: None,
     });
     assert!(nodes[0].first_unchosen() >= point, "the jump is taken");
     assert!(nodes[0].is_leader());

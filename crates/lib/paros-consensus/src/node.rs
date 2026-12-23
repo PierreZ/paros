@@ -568,9 +568,9 @@ impl ColocatedNode {
                 command,
             } => self.on_commit(from, ballot, slot, &command),
             Message::Recover { ballot, slot, .. } => self.on_recover(ballot, slot),
-            Message::CatchUpRequest { from, from_slot } => self.on_catchup_request(from, from_slot),
-            Message::CatchUpResponse { from, entries } => self.on_catchup_response(from, entries),
-            Message::TrimmedTo { from, point, state } => self.on_trimmed_to(from, point, state),
+            msg @ (Message::CatchUpRequest { .. }
+            | Message::CatchUpResponse { .. }
+            | Message::TrimmedTo { .. }) => self.step_catch_up(msg),
             Message::Heartbeat {
                 from,
                 ballot,
