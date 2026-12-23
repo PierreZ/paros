@@ -9,11 +9,13 @@ use moonpool_core::{LocalTimeProvider, RandomProvider};
 use moonpool_rpc::{
     AccessClass, BootstrapAddress, RpcHandle, RpcMethod, RpcProviders, ServiceClient, WellKnownRef,
 };
-use paros_control::cell::MachineId;
+use paros_consensus::journal::Seq;
+use paros_control::cell::health::TaskHealth;
+use paros_control::cell::{MachineId, Report};
 use paros_protocol::{
     CatalogClient, CellControllerClient, CreateReply, FormationClient, HealthReply,
-    IdentifyRequest, ListReply, OpenReply, PlanReply, RegisterReply, Status, WHERE_IS, WhereIs,
-    WhereReply, WhereRequest,
+    IdentifyRequest, ListReply, OpenReply, PlanReply, RegisterReply, ReportRequest, Status,
+    TaskReport, WHERE_IS, WhereIs, WhereReply, WhereRequest,
 };
 
 /// How long a call is tried.
@@ -199,6 +201,32 @@ impl<P: RpcProviders> Calls<P> {
     pub async fn machine(&self, socket: SocketAddr) -> Option<MachineId> {
         let asked = self.formation(socket, |at| at.identify(), &IdentifyRequest {});
         Some(MachineId(asked.await?.machine))
+    }
+
+    /// What the machine at `socket` says about itself, or `None` when it did
+    /// not answer `within` this time. It is asked one time.
+    pub async fn report(&self, socket: SocketAddr, within: Duration) -> Option<Report> {
+        let bind = |at: &WhereReply| CatalogClient::bind(at.catalog.as_ref()?, &self.rpc).ok();
+        let request = ReportRequest {};
+        let asked = self.once(socket, |at| Some(bind(at)?.report()), &request);
+        let Ok(Once::Reply(reply)) = self.providers.time().timeout(within, asked).await else {
+            return None;
+        };
+        let health = |task: &TaskReport| {
+            if task.lost {
+                TaskHealth::Lost
+            } else {
+                TaskHealth::Runs
+            }
+        };
+        let tasks = reply.tasks.iter();
+        Some(Report {
+            machine: MachineId(reply.machine),
+            position: reply.position.map(Seq),
+            tasks: tasks
+                .map(|task| (task.name.clone(), health(task)))
+                .collect(),
+        })
     }
 
     /// Sends `request` to a call of the catalog of a machine.
