@@ -6,15 +6,16 @@
 //! declared shard still keeps what its rule needs (moonpool-buggify,
 //! `shard`). Each call is the whole truth for its shard: the last call
 //! wins. So each shard has one caller, the party that decides its members.
-//! The journal declares its shards with the rule "keep a majority" of each
-//! set:
+//! The journal declares its shards with the rule of its quorum system
+//! ([`keep_of`]): each set keeps a majority, or all but
+//! `tolerated_failures` stores on an acceptor grid:
 //!
 //! - its nodes ([`nodes`]): the leader declares them, because only the
 //!   leader knows which configurations are in force: the one it leads
 //!   with, and each prior configuration whose garbage collection is not
 //!   effective, one set each (`sets`: the simulation holds on every one).
 //!   Phase 1 needs a quorum of every configuration in force, so each one
-//!   keeps a majority. A node that starts a move declares it at once,
+//!   keeps what [`keep_of`] asks. A node that starts a move declares it at once,
 //!   the configurations in force and last the target, before the
 //!   registration of the target
 //!   leaves: once the registration reaches a matchmaker quorum, every
@@ -30,7 +31,7 @@
 //!   registration can reach only some matchmakers, and a later leader whose
 //!   campaign met none of them declares its own view in the shard of the
 //!   nodes, while every later campaign that meets one of them needs a
-//!   majority of the configuration (MMP §3.2). A member whose store is lost
+//!   Phase-1 quorum of the configuration (MMP §3.2). A member whose store is lost
 //!   holds no copy, so the shard does not name it ([`lose_node`]): its
 //!   machine may run a new node of the journal, and the simulation counts
 //!   the copies of a shard by machine. The caller that books a
@@ -39,7 +40,11 @@
 //!   leader declares the move only once the call reaches it. A journal
 //!   controller chose the target from feedback that can be older than a
 //!   wipe, so after the declaration it asks the target for feedback, and
-//!   sends the call only once a Phase-1 quorum of it answered. Each call
+//!   sends the call only once all but the failures that it tolerates
+//!   answered, a Phase-1 quorum among them; the booking then names only
+//!   the members that answered. A booking never names a member whose store
+//!   is lost (`held`), and its hosts keep as many copies as the whole
+//!   target needs. Each call
 //!   (a fence and a target) gets its own shard (`Bookings`). It ends when
 //!   the answer says that the move started, or once a later fence passes
 //!   it: a later fence that the handle reads, or a leader bound to a later
@@ -160,7 +165,7 @@ use moonpool_buggify::shard::Keep;
 
 use paros_consensus::journal::JournalId;
 use paros_consensus::membership::{
-    AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, QuorumSystem,
+    MatchmakerGeneration, MatchmakerId, MatchmakerSet, QuorumSystem,
 };
 use paros_consensus::{Ballot, NodeId};
 
@@ -999,7 +1004,7 @@ pub fn matchmakers(journal: JournalId, generation: MatchmakerGeneration) -> Stri
 /// one address, so the clones of one handle share their shards; each
 /// (fence, target) pair has a shard of its own, so two calls of one caller
 /// never replace each other's shard. The shard holds no record: it only
-/// keeps a majority of the hosts of the target.
+/// keeps what [`keep_of`] asks of the hosts of the target.
 #[must_use]
 pub fn booking(journal: JournalId, by: &Address, since: Ballot, members: &[NodeId]) -> String {
     let named: Vec<String> = members.iter().map(|id| id.0.to_string()).collect();
@@ -1012,7 +1017,7 @@ pub fn booking(journal: JournalId, by: &Address, since: Ballot, members: &[NodeI
 
 /// What one caller read of the fences: a caller declares a target before
 /// its call leaves, since the leader declares the move only once the call
-/// reaches it, and a target that loses its majority in between binds every
+/// reaches it, and a target that loses its quorum in between binds every
 /// later campaign once it is registered. The caller books only a call
 /// fenced by the latest fence that it read in force ([`Self::book`]): no
 /// booking can stand for good on a fence that never comes, or on a fence
@@ -1052,12 +1057,18 @@ impl Bookings {
     }
 
     /// Declares the target `members` of the call fenced by `since` that the
-    /// caller at `by` sends next: its hosts `hosts` must keep a majority.
+    /// caller at `by` sends next, on the hosts `hosts`. The hosts `counted`
+    /// keep as many copies as [`keep_of`] asks of the whole target: the
+    /// caller names only the members that may still hold a store ([`held`]),
+    /// and of a proven target only those that answered. The fault engine
+    /// counts a declared host as a copy until a disk shows the shard, and a
+    /// booking holds no record, so a lost member named here would count as
+    /// a copy for as long as the booking stands.
     ///
     /// A fence above every fence that the caller read in force names a
     /// configuration that the caller has no evidence of: nothing is
     /// booked. Such a booking could stand for good (no later fence passes
-    /// a fence that never comes), and it would keep a majority of the
+    /// a fence that never comes), and it would keep the quorum of the
     /// target from every fault for the rest of the run. A fence below the
     /// latest one that the caller read in force is passed already: every
     /// leader that knows the later fence refuses the call, so nothing is
@@ -1074,6 +1085,7 @@ impl Bookings {
         since: Ballot,
         members: &[NodeId],
         hosts: &[String],
+        counted: &[String],
     ) -> bool {
         if !self.reads(since)
             || self.unchanged(since, members)
@@ -1086,8 +1098,8 @@ impl Bookings {
         }
         shard!(
             booking(config.journal, by, since, members),
-            keep = Keep::Majority,
-            members = hosts
+            keep = Keep::AtLeast(keep_of(config).needs(members.len())),
+            members = counted
         );
         declare_node_pool(config);
         true
@@ -1166,6 +1178,29 @@ pub(crate) fn settles_booking(answer: &ClientAnswer) -> bool {
     )
 }
 
+/// What the faults must leave of each configuration of the journal of
+/// `config`, the rule of every shard whose members are the nodes of one
+/// configuration (the nodes, a registration, a booking): a majority on a
+/// majority journal, and all but the failures that the grid tolerates on a
+/// grid journal (`QuorumSystem::tolerated_failures`, `min(rows, cols) - 1`).
+/// With fewer losses than rows, each column keeps a copy of a chosen value
+/// and one row stays whole for Phase 1; with fewer than columns, one column
+/// stays whole for Phase 2.
+#[must_use]
+pub fn keep_of(config: &JournalConfig) -> Keep {
+    keep_for(config.quorum, config.members.len())
+}
+
+/// What the faults must leave of a configuration of `members` nodes under
+/// `quorum` ([`keep_of`]).
+#[must_use]
+pub fn keep_for(quorum: QuorumSystem, members: usize) -> Keep {
+    match quorum {
+        QuorumSystem::Majority => Keep::Majority,
+        grid @ QuorumSystem::Grid { .. } => Keep::AllBut(grid.tolerated_failures(members)),
+    }
+}
+
 /// Whether a call of the journal of `config` onto `members` can start a
 /// move at some node: the target has the shape of a configuration (a
 /// member at least), and the journal is replicated and the target names
@@ -1173,7 +1208,7 @@ pub(crate) fn settles_booking(answer: &ClientAnswer) -> bool {
 /// target from the target alone (`UnknownMember`, `Replication`), or finds
 /// it unchanged, so a call onto it needs no booking.
 pub(crate) fn may_start(config: &JournalConfig, members: &[NodeId]) -> bool {
-    AcceptorConfig::try_new(members.to_vec(), QuorumSystem::Majority).is_ok_and(|target| {
+    config.configuration(members.to_vec()).is_ok_and(|target| {
         config.replication() == Replication::Replicated
             && target.members().len() >= Replication::LEAST
     })
@@ -1204,7 +1239,7 @@ pub fn lose_node(config: &JournalConfig, id: NodeId) {
 }
 
 /// Declares the shard of the registration of `members` by `node`: it must
-/// keep as many copies as a majority of `members`, among the members whose
+/// keep as many copies as [`keep_of`] the journal asks of `members`, among the members whose
 /// store is not lost ([`lose_node`]), or every one of those when fewer are
 /// left. `host` names the process of an address.
 fn shard_registration(
@@ -1214,20 +1249,16 @@ fn shard_registration(
     members: &[NodeId],
     host: &impl Fn(&Address) -> String,
 ) {
-    let held: Vec<NodeId> = with_ledger(config.journal, |ledger| {
-        let held = members.iter().filter(|id| !ledger.lost.contains(id));
-        held.copied().collect()
-    })
-    .unwrap_or_default();
+    let held = held(config, members);
     shard!(
         registration(config.journal, node, members),
-        keep = Keep::AtLeast(Keep::Majority.needs(members.len())),
+        keep = Keep::AtLeast(keep_of(config).needs(members.len())),
         members = hosts(book, &held, host)
     );
 }
 
 /// Declares the configuration `members` that `node` registered at
-/// `ballot`: a majority of it must keep its copies until a
+/// `ballot`: what [`keep_of`] asks of it must keep its copies until a
 /// garbage-collection floor above the highest ballot that registered it is
 /// effective ([`pass_floor`]), or until every matchmaker refuses its stale
 /// campaigns as released and a floor passed each order that registered it
@@ -1308,8 +1339,8 @@ pub(crate) fn report_matchmaker(
 
 /// Declares the nodes of the journal of `config`: `sets`, the hosts of each
 /// configuration in force, oldest first, and last the one the leader leads
-/// with or the target of its move. Each set keeps a majority: Phase 1 needs
-/// a quorum of every configuration in force.
+/// with or the target of its move. Each set keeps what [`keep_of`] asks:
+/// Phase 1 needs a quorum of every configuration in force.
 ///
 /// `ballot` is the ballot of the leader, which must have won its Phase 1,
 /// or `None` for the first declaration of a run ([`declare_first`]). The
@@ -1325,10 +1356,10 @@ pub(crate) fn declare_nodes(
 ) -> bool {
     let name = nodes(config.journal);
     match ballot {
-        None => shard!(name, keep = Keep::Majority, sets = sets),
+        None => shard!(name, keep = keep_of(config), sets = sets),
         Some(ballot) => shard!(
             name,
-            keep = Keep::Majority,
+            keep = keep_of(config),
             sets = sets,
             epoch = leader_epoch(ballot)
         ),
@@ -1620,7 +1651,7 @@ pub(crate) fn end_matchmaker_owner_booking(
 /// The prefixes of the names of the shards of `journal` that hold no
 /// record and that a node store counts for: the registrations
 /// ([`registration`]), the bookings of moves ([`booking`]) and the node pool ([`node_pool`]). Each
-/// but the pool keeps a majority of the hosts of a configuration of nodes,
+/// but the pool keeps what [`keep_of`] asks of the hosts of a configuration of nodes,
 /// and a node store refuses its whole disk on damage that it cannot
 /// repair, so such damage costs its copy of each
 /// (#1839 (damage in a node store does not cost its registration shards)).
@@ -1774,6 +1805,16 @@ pub(crate) fn hosts(
         .collect()
 }
 
+/// The members of `members` whose store is not lost for good in the ledger
+/// of the journal: only they can hold a copy of a shard of `members`.
+pub(crate) fn held(config: &JournalConfig, members: &[NodeId]) -> Vec<NodeId> {
+    with_ledger(config.journal, |ledger| {
+        let held = members.iter().filter(|id| !ledger.lost.contains(id));
+        held.copied().collect()
+    })
+    .unwrap_or_default()
+}
+
 /// The hosts of the matchmakers `members`, in their order.
 pub(crate) fn matchmaker_hosts(
     config: &JournalConfig,
@@ -1865,6 +1906,30 @@ pub(crate) mod tests {
         // A chosen set met with no set before keeps every member.
         assert!(booking.add(&ids(&[1, 2, 3]), 0, 2, &[]));
         assert_eq!(booking.target_slack(), 0);
+    }
+
+    #[test]
+    fn a_configuration_keeps_what_its_quorum_system_tolerates() {
+        let nodes = (1..=9).map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let journal = JournalConfig::new(
+            JournalId(1),
+            nodes,
+            [(MatchmakerId(0), Address::from("mm-0"))],
+        );
+        assert_eq!(keep_of(&journal), Keep::Majority);
+        let grid = |rows, cols| {
+            journal
+                .clone()
+                .with_members((1..=rows * cols).map(|n| NodeId(n as u64)))
+                .with_quorum(QuorumSystem::Grid { rows, cols })
+        };
+        assert_eq!(keep_of(&grid(2, 2)), Keep::AllBut(1));
+        assert_eq!(keep_of(&grid(2, 3)), Keep::AllBut(1));
+        // A majority of nine would let four go, past what a 3 by 3 grid
+        // tolerates: every row would lose a member and Phase 1 would die.
+        assert_eq!(keep_of(&grid(3, 3)), Keep::AllBut(2));
+        assert!(!may_start(&grid(2, 2), &[NodeId(1), NodeId(2), NodeId(3)]));
+        assert!(may_start(&grid(2, 2), &[1, 2, 3, 5].map(NodeId)));
     }
 
     #[test]
@@ -2867,6 +2932,49 @@ pub(crate) mod tests {
         assert_eq!(Keep::AtLeast(2).needs(1), 1);
     }
 
+    /// Node 2 lost its store. A booking of a target that names it counts no
+    /// copy on its machine, and the members left keep as many copies as the
+    /// whole target needs.
+    #[test]
+    fn a_booking_counts_no_copy_of_a_member_whose_store_is_lost() {
+        let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _clear = ClearSink::install(Box::new(Whole(std::rc::Rc::clone(&calls))));
+        let first = [1, 2, 3].map(NodeId);
+        let ids = [1, 2, 3, 4].map(|id| (NodeId(id), Address(format!("machine-{id}"))));
+        let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let config = JournalConfig::new(JournalId(1), ids, matchmakers).with_members(first);
+        let book = AddressBook::new(&config);
+        let host = |address: &Address| address.0.clone();
+        let by = Address("controller-100".to_owned());
+        let target = [NodeId(2), NodeId(3), NodeId(4)];
+        lose_node(&config, NodeId(2));
+        let counted = hosts(&book, &held(&config, &target), &host);
+        assert_eq!(counted, names(&["machine-3", "machine-4"]));
+
+        let mut booked = Bookings::default();
+        booked.read(ballot(1, 1));
+        calls.borrow_mut().clear();
+        assert!(booked.book(
+            &config,
+            &by,
+            ballot(1, 1),
+            &target,
+            &hosts(&book, &target, &host),
+            &counted,
+        ));
+        let mut calls = calls.borrow_mut();
+        let at = calls
+            .iter()
+            .position(|call| call.name.starts_with("journal 1 booking"))
+            .expect("the booking is declared");
+        let call = calls.swap_remove(at);
+        let declared: Vec<String> = call.sets.expect("its members")[0]
+            .iter()
+            .map(|replica| replica.address().to_owned())
+            .collect();
+        assert_eq!((call.keep, declared), (Some(Keep::AtLeast(2)), counted));
+    }
+
     #[test]
     fn every_matchmaker_shard_repairs_nothing_and_every_node_shard_repairs() {
         let declared = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -2911,6 +3019,7 @@ pub(crate) mod tests {
             &by,
             ballot(1, 1),
             &[NodeId(1), NodeId(2)],
+            &hosts(&AddressBook::new(&config), &[NodeId(1), NodeId(2)], &host),
             &hosts(&AddressBook::new(&config), &[NodeId(1), NodeId(2)], &host),
         ));
 

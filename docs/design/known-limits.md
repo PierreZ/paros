@@ -33,8 +33,7 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
 
 - **L35. A replica tier, once deployed, keeps its size** (#1976 (a learner that leaves the
   replica tier)). The core has no rule for a learner that leaves the tier: a node takes catch-up
-  only from a learner of the configuration in force, and the leader keeps the report of each
-  `ReplicaId` for its whole life. So a leader and an owner's order refuse a move that changes the
+  only from a learner of the configuration in force. So a leader and an owner's order refuse a move that changes the
   `replica_count` of the configuration that the node believes in force when it is above zero
   (`ReconfigureRefusal::TierChange`). A first tier on a configuration with none is allowed, so
   that a running journal can add a tier. The refusal does not cover a campaign: a node that
@@ -44,7 +43,8 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   every `consensus-sim` flavor keep the counts). What
   would decide the point: a retirement rule for a replica that the configuration in force does not
   count (it stops only once the floor point over the learners in force reaches its acceptor
-  floor), with reports bound to a configuration.
+  floor). The reports are no part of it: a report counts only for the leadership whose beat it
+  answers (D7 of `docs/design/paper-departures.md`), and a move is a new ballot.
 
 ## The journal controller
 
@@ -120,11 +120,16 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   by Pierre on 2026-12-12). These limits are choices, not faults. Each one is lifted only for a
   user that needs it: parosd is their user. (Many writers, the first one, was lifted by #1837
   (many writers in paros-journal and journal-sim).)
-  - **A majority only.** Each configuration of nodes and each matchmaker set uses majority
-    quorums (`QuorumSystem::Majority`). The core builds grids, but the journal and its
-    controller do not use them. So the holds of rules 11 and 13 of `paros-controller` (a
-    spare outside a pool, and a new configuration that loses a column) never fire in this
-    journal: it has one pool for every node, and only majorities.
+  - **Grids: one silent member at a time, no 3 by 3.** A journal may choose an acceptor grid
+    for its configurations (`JournalConfig::quorum`), and every configuration is built with
+    it (`JournalConfig::configuration`; `scripts/check-journal-quorum.sh` fails on a quorum
+    system that the code of the journal names outside `config.rs`, other than as a pattern).
+    journal-sim runs 2 by 2, 2 by 3 and 3 by 2 grids, which tolerate one failure; no seed has
+    the processes of a 3 by 3 grid. The controller replaces one silent member at a time, so
+    with two silent members of a grid it holds (rule 13) until one answers again; the rule
+    12 that replaces several is #1868 (roles in the journal), step 2. The hold of rule 11 (a
+    spare outside a pool) never fires: every node has the one pool of the journal. Each
+    matchmaker set uses majority quorums.
   - **A lost matchmaker store is not healed under its id.** A wiped node never runs again
     under its id, and the controller moves the journal onto a spare. A matchmaker store with
     no identity mark refuses every bootstrap, so it never serves again under its id, and item
@@ -174,8 +179,8 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   journal controller) declares the target before the call leaves, because the leader declares
   the move only once the call reaches it, and a target wiped in between is registered with a
   lost majority. A journal controller chooses the target from feedback that can be older than
-  a wipe, so it sends the call only once a Phase-1 quorum of the target answered an ask sent
-  after the booking. The shards of the registrations and of the bookings belong to the run, not
+  a wipe, so it sends the call only once all but the failures that the target tolerates
+  answered an ask sent after the booking, a Phase-1 quorum among them. The shards of the registrations and of the bookings belong to the run, not
   to the task that declared them (the `Ledger` of `paros_journal::shard`): a floor that any node
   knows ends every registration below it, so a node that restarted, retired or lost its disk
   leaves its registrations only until the next floor, and a caller ends the bookings of its
@@ -249,7 +254,8 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   The learner holds the pages it gathered in memory until it jumps, and a gather ends only if
   the peer's floor stays at one point for its round trips: a journal that truncates more often
   than that keeps a node below the floor of a table larger than one page (4,096 rows by
-  default). The
+  default). When no peer serves the point any more, the node starts again at the lower point of
+  the live peers, after `Limits::table_patience` of their pages. The
   entry has no local twin: a node that loses it to rot needs a peer, and a journal of one node
   does not heal it. Forgetting a client is a rule that the papers do not give (a late copy of a
   forgotten client's request would run again), so it needs a

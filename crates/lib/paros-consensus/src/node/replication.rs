@@ -1,7 +1,6 @@
 use super::{Ballot, ColocatedNode, Message, NodeId, NodeRole, PULL_FALLBACK_BEATS, Slot};
 use crate::contract::message::Audience;
 use crate::membership::{AcceptorConfig, ProxyId};
-use crate::replica::report::Reporter;
 
 /// The leader's heartbeat cadence, in ticks: a leader beats on **every**
 /// tick ([`ColocatedNode::tick`] broadcasts unconditionally), so this is
@@ -18,6 +17,13 @@ pub const HEARTBEAT_TICKS: u64 = 1;
 
 // `tick` beats unconditionally, so the cadence is one tick by definition.
 const _: () = assert!(HEARTBEAT_TICKS == 1);
+
+/// How long a member waits with no leader before it campaigns, when a jump
+/// past its acceptor floor ended its own campaign or leadership
+/// (`ColocatedNode::end_past_floor`): the least election timeout of the
+/// driver contract (`2 * HEARTBEAT_TICKS`), so a live leader beats before it
+/// fires. A shorter election timeout of the driver wins.
+pub(super) const SOON_TICKS: u64 = HEARTBEAT_TICKS + HEARTBEAT_TICKS;
 
 impl ColocatedNode {
     /// Broadcast one leader beat ([`ColocatedNode::tick`] beats through
@@ -50,7 +56,7 @@ impl ColocatedNode {
         // reports first, and its own acceptor takes the point too, as each
         // follower's does.
         let own = self.report_watermark();
-        self.hear_report(Reporter::Node(self.config.id), own);
+        self.hear_report(self.config.id, own);
         let floor = self.floor_point();
         self.raise_acceptor_floor(floor);
         if gc_floor.is_some() {
@@ -59,6 +65,7 @@ impl ColocatedNode {
                 "only a matchmaker deployment's beat carries a floor"
             );
         }
+        self.beats += 1;
         let beat = Message::Heartbeat {
             from: self.config.id,
             ballot: self.ballot,
@@ -67,6 +74,7 @@ impl ColocatedNode {
             fence,
             gc_floor,
             floor,
+            beat: self.beats,
         };
         // The beat also reaches each proxy of the configuration: a proxy
         // forgets its rounds below the chosen watermark, and a round whose
@@ -114,6 +122,7 @@ impl ColocatedNode {
             if self.role == NodeRole::Follower {
                 self.leader = Some(from);
                 self.election_elapsed = 0;
+                self.campaign_soon = false;
             } else {
                 self.become_follower(Some(from));
             }
@@ -275,7 +284,7 @@ impl ColocatedNode {
     ) {
         // A report is a fact, at any ballot: keep it before the gates of
         // the window below.
-        self.hear_report(Reporter::Node(from), chosen_watermark);
+        self.hear_report(from, chosen_watermark);
         // Quorum sets are keyed by NodeId, over the **active configuration**:
         // a beat reaches the whole pool, but only a member's ack may count
         // toward the `CheckQuorum` window (a joining acceptor

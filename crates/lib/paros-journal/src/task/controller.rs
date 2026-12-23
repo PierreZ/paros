@@ -8,8 +8,9 @@
 //! that arrives ([`Packet::Feedback`]). An order of the rules becomes the
 //! call that an operator makes: a reconfiguration to the leader, a
 //! retirement or a step down to the node. A reconfiguration leaves only
-//! once a Phase-1 quorum of its target answered an ask sent after the
-//! controller booked it (`Controller::configure`), and only while no
+//! once all but the failures that its target tolerates answered an ask
+//! sent after the controller booked it, a Phase-1 quorum among them
+//! (`Controller::configure`), and only while no
 //! later fence passed it. The orders of the matchmaker rule
 //! are acts of the controller itself: it runs a handover, or tells a
 //! matchmaker or a node the set in force. The answer to an order shows only in the next
@@ -31,9 +32,7 @@ mod owners;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use paros_consensus::matchmaker::{FromMatchmaker, MatchmakerReconfigurer};
-use paros_consensus::membership::{
-    AcceptorConfig, MatchmakerGeneration, MatchmakerId, QuorumSystem,
-};
+use paros_consensus::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId};
 use paros_consensus::{Ballot, NodeId};
 use paros_controller::{Decision, HoldReason, Learner, Order, Policy, Spares, View, evaluate};
 
@@ -201,14 +200,21 @@ struct Controller<'a, N> {
     /// the answers to that ask and the later ones prove that the target
     /// runs ([`Self::configure`]).
     booked: BTreeMap<(Ballot, Vec<NodeId>), u64>,
-    /// The fence and the target of each move whose call left, until a later
-    /// fence passes it: an order of it again goes at once.
-    called: BTreeSet<(Ballot, Vec<NodeId>)>,
+    /// The fence and the target of each move whose call left, with the
+    /// members that proved it, until a later fence passes it: an order of
+    /// it again goes at once.
+    called: BTreeMap<(Ballot, Vec<NodeId>), BTreeSet<NodeId>>,
     /// The handover of the matchmaker set that this controller runs, if
     /// any ([`handover`]).
     handover: MatchmakerReconfigurer,
     /// The beats before the next re-send of the handover.
     resend_in: u64,
+    /// The rounds of the decree that this controller lost to another one
+    /// since the matchmakers reported a newer set
+    /// ([`handover::wait_after_lost_rounds`]).
+    lost_rounds: u32,
+    /// A round was lost since the last beat: the next beat draws the wait.
+    lost_round: bool,
     /// The chosen set that this controller met as the successor of the
     /// set it stopped, while a member of it does not serve it: the
     /// controller tells its members again on each re-send of the beat
@@ -305,9 +311,11 @@ impl<'a, N: Network> Controller<'a, N> {
             answered: BTreeMap::new(),
             ordered: None,
             booked: BTreeMap::new(),
-            called: BTreeSet::new(),
+            called: BTreeMap::new(),
             handover: MatchmakerReconfigurer::new(id, random.between(1, u64::MAX)),
             resend_in: 0,
+            lost_rounds: 0,
+            lost_round: false,
             superseded: None,
             told: BTreeSet::new(),
             answering: None,
@@ -734,9 +742,10 @@ impl<'a, N: Network> Controller<'a, N> {
 
     /// Sends the call that carries `order` to the node that carries it.
     ///
-    /// A node rebuilds the configuration of a reconfiguration call as a
-    /// majority of its members with the proxy leaders of the journal
-    /// ([`Self::configure`]), and `since` alone fences the call.
+    /// A node rebuilds the configuration of a reconfiguration call from its
+    /// members (`JournalConfig::configuration`: the quorum system and the
+    /// proxy leaders of the journal, [`Self::configure`]), and `since`
+    /// alone fences the call.
     async fn carry(&mut self, order: Order) {
         let id = self.next_call;
         let (to, call) = match order {
@@ -797,9 +806,12 @@ impl<'a, N: Network> Controller<'a, N> {
     /// leader `leader`.
     ///
     /// The controller declares the target first ([`crate::shard`]), then
-    /// sends the call only once a Phase-1 quorum of the target answered an
-    /// ask sent after that declaration, with a feedback still fresh
-    /// ([`Self::send_proven`]). The feedback that chose
+    /// sends the call only once all but the failures that the target
+    /// tolerates answered an ask sent after that declaration, each with a
+    /// feedback still fresh, a Phase-1 quorum among them
+    /// ([`Self::send_proven`]). The booking then keeps that many copies
+    /// among the members that answered, so the faults after the proof
+    /// never take more than the silent members leave. The feedback that chose
     /// the target can be older than a fault: a node whose disk was wiped
     /// never runs again, and stays fresh in the view until its feedback
     /// ages out. A move onto such a target binds every later campaign to a
@@ -815,17 +827,17 @@ impl<'a, N: Network> Controller<'a, N> {
     /// proof that started again at each turn would never end in a move, so
     /// a dead member would stay.
     ///
-    /// A node rebuilds the configuration of a reconfiguration call as a
-    /// majority of its members with the proxy leaders of the journal, and
-    /// `since` alone fences the call (the node refuses it when the
-    /// configuration in force moved). So the order must ask for a majority
-    /// with those proxy leaders and no replica: the journal of this version
-    /// has none.
+    /// A node rebuilds the configuration of a reconfiguration call from its
+    /// members (`JournalConfig::configuration`: the quorum system and the
+    /// proxy leaders of the journal), and `since` alone fences the call
+    /// (the node refuses it when the configuration in force moved). So the
+    /// order must ask for that quorum system with those proxy leaders and
+    /// no replica: the journal of this version has none.
     async fn configure(&mut self, leader: NodeId, since: Ballot, config: AcceptorConfig) {
         assert_eq!(
             config.quorum_system(),
-            QuorumSystem::Majority,
-            "the journal asks for majority configurations only"
+            self.config.quorum,
+            "every configuration of the journal has its quorum system"
         );
         assert_eq!(
             config.proxy_count(),
@@ -834,13 +846,13 @@ impl<'a, N: Network> Controller<'a, N> {
         );
         assert!(!config.has_replicas(), "the journal has no replica");
         let target = (since, config.members().to_vec());
-        if self.called.contains(&target) {
-            self.send_move(leader, since, config).await;
+        if let Some(proven) = self.called.get(&target).cloned() {
+            self.send_move(leader, since, config, &proven).await;
             return;
         }
         let members = target.1.clone();
         if !self.booked.contains_key(&target) {
-            if !self.book(since, &members) {
+            if !self.book(since, &members, None) {
                 return;
             }
             self.asked += 1;
@@ -880,13 +892,14 @@ impl<'a, N: Network> Controller<'a, N> {
         if let Some(fence) = fence {
             self.bookings.read(fence);
             shard::Bookings::end_below(self.config, &self.me, fence);
-            self.called.retain(|(since, _)| *since >= fence);
+            self.called.retain(|(since, _), _| *since >= fence);
             self.booked.retain(|(since, _), _| *since >= fence);
         }
     }
 
     /// Books the move onto `members`, fenced by `since`, and declares it to
-    /// a simulation: the target keeps a majority from the moment this
+    /// a simulation: the target keeps what `shard::keep_of` asks from the
+    /// moment this
     /// controller books it, before the call reaches the leader
     /// ([`crate::shard`]). Returns false, and books nothing, when `since`
     /// is below a fence that this controller already ordered at or saw a
@@ -895,7 +908,12 @@ impl<'a, N: Network> Controller<'a, N> {
     /// leader still bound to `since` could start it with no booking. So
     /// the caller sends no such call; the rules order again from the view.
     #[must_use]
-    fn book(&mut self, since: Ballot, members: &[NodeId]) -> bool {
+    fn book(
+        &mut self,
+        since: Ballot,
+        members: &[NodeId],
+        proven: Option<&BTreeSet<NodeId>>,
+    ) -> bool {
         // The fence of an order is the fence of a settled leader in the
         // view: the evidence that a handle reads from a leader.
         self.bookings.read(since);
@@ -903,12 +921,16 @@ impl<'a, N: Network> Controller<'a, N> {
             return false;
         }
         if moonpool_buggify::shard::is_active() {
-            let hosts = shard::hosts(&self.addresses, members, &|a: &Address| {
-                self.network.host(a)
-            });
+            let host = |a: &Address| self.network.host(a);
+            let hosts = shard::hosts(&self.addresses, members, &host);
+            let counted: Vec<NodeId> = shard::held(self.config, members)
+                .into_iter()
+                .filter(|id| proven.is_none_or(|answered| answered.contains(id)))
+                .collect();
+            let counted = shard::hosts(&self.addresses, &counted, &host);
             if self
                 .bookings
-                .book(self.config, &self.me, since, members, &hosts)
+                .book(self.config, &self.me, since, members, &hosts, &counted)
             {
                 probe!(
                     reachable,
@@ -919,13 +941,16 @@ impl<'a, N: Network> Controller<'a, N> {
         true
     }
 
-    /// Sends the move that the rules order, once a Phase-1 quorum of its
-    /// target answered an ask sent after its booking, each with a feedback
-    /// that is still fresh in the view ([`Self::configure`]). The view
-    /// counts the age of a feedback from its arrival, so slow answers prove
-    /// as fast ones do, and it holds none of a node whose store is lost.
+    /// Sends the move that the rules order, once its target's answers to
+    /// an ask sent after its booking, each with a feedback that is still
+    /// fresh in the view, leave silent no more members than the target
+    /// tolerates failures, a Phase-1 quorum among them
+    /// (`AcceptorConfig::tolerates_silence_of_the_rest`,
+    /// [`Self::configure`]). The view counts the age of a feedback from its
+    /// arrival, so slow answers prove as fast ones do, and it holds none of
+    /// a node whose store is lost.
     async fn send_proven(&mut self) {
-        let proven = |ordered: &Move| {
+        let answered = |ordered: &Move| -> BTreeSet<NodeId> {
             let from = self
                 .booked
                 .get(&(ordered.since, ordered.config.members().to_vec()));
@@ -936,11 +961,13 @@ impl<'a, N: Network> Controller<'a, N> {
                     && aged.is_some_and(|aged| aged.age <= self.policy.max_age)
             };
             let members = ordered.config.members().iter().copied();
-            ordered
-                .config
-                .has_phase1_quorum(&members.filter(answers).collect())
+            members.filter(answers).collect()
         };
-        if !self.ordered.as_ref().is_some_and(proven) {
+        let Some(proven) = self.ordered.as_ref().map(answered) else {
+            return;
+        };
+        let tolerated = |ordered: &Move| ordered.config.tolerates_silence_of_the_rest(&proven);
+        if !self.ordered.as_ref().is_some_and(tolerated) {
             return;
         }
         let Some(ordered) = self.ordered.take() else {
@@ -952,8 +979,8 @@ impl<'a, N: Network> Controller<'a, N> {
         );
         let target = (ordered.since, ordered.config.members().to_vec());
         self.booked.remove(&target);
-        self.called.insert(target);
-        self.send_move(ordered.leader, ordered.since, ordered.config)
+        self.called.insert(target, proven.clone());
+        self.send_move(ordered.leader, ordered.since, ordered.config, &proven)
             .await;
     }
 
@@ -962,10 +989,16 @@ impl<'a, N: Network> Controller<'a, N> {
     /// the booking again first, and sends nothing when `since` is below a
     /// fence that this controller read since: the call never leaves
     /// without its booking.
-    async fn send_move(&mut self, leader: NodeId, since: Ballot, config: AcceptorConfig) {
+    async fn send_move(
+        &mut self,
+        leader: NodeId,
+        since: Ballot,
+        config: AcceptorConfig,
+        proven: &BTreeSet<NodeId>,
+    ) {
         let id = self.next_call;
         let members = config.members().to_vec();
-        if !self.book(since, &members) {
+        if !self.book(since, &members, Some(proven)) {
             return;
         }
         // The nodes that the move adds: the members of the target outside
@@ -1090,13 +1123,21 @@ fn mark_decision(decision: &Decision) {
         Decision::Hold(HoldReason::NoSpare { .. }) => {
             probe!(reachable, "paros-journal: controller: hold, no spare");
         }
+        // Rule 13 holds on a grid journal: the configuration with the spare
+        // has a column with no fresh member, until the spare or a silent
+        // member answers again. On a majority journal it never holds: a
+        // majority whose silent member a fresh spare replaces keeps the
+        // fresh majority that rule 4 found.
+        Decision::Hold(HoldReason::NewConfigurationLost { .. }) => {
+            probe!(
+                reachable,
+                "paros-journal: controller: hold, the target loses a column"
+            );
+        }
         // Rule 11 holds only for the time that the announcement of a new
         // node takes to reach every member; the move that replaces each
         // silent member asks nothing about the pool of a member that left.
-        // Rule 13 never holds in this journal: a majority whose silent
-        // member a fresh spare replaces keeps the fresh majority that rule
-        // 4 found. The tests of paros-controller reach both, with other
-        // pools and with grids.
+        // The tests of paros-controller reach it with other pools.
         //
         // Item M2 holds only when no matchmaker outside the set in force
         // answers and every stuck member is silent or lost its store: a
@@ -1104,9 +1145,7 @@ fn mark_decision(decision: &Decision) {
         // to itself. The journal-sim seeds keep a spare matchmaker, so they
         // never hold there. The tests of paros-controller reach the hold.
         Decision::Hold(
-            HoldReason::SpareNotAdmitted { .. }
-            | HoldReason::NewConfigurationLost { .. }
-            | HoldReason::NoSpareMatchmaker { .. },
+            HoldReason::SpareNotAdmitted { .. } | HoldReason::NoSpareMatchmaker { .. },
         ) => {}
     }
 }
@@ -1124,7 +1163,7 @@ mod tests {
     use paros_consensus::contract::MemStorage;
     use paros_consensus::contract::feedback::{LeaderFeedback, NodeFeedback};
     use paros_consensus::journal::JournalId;
-    use paros_consensus::membership::{AcceptorConfig, MatchmakerId, MatchmakerSet};
+    use paros_consensus::membership::{AcceptorConfig, MatchmakerId, MatchmakerSet, QuorumSystem};
     use paros_consensus::{Ballot, ColocatedNode};
 
     use super::*;
@@ -2164,7 +2203,7 @@ mod tests {
         let target = |members: [u64; 3]| (Ballot::zero(), members.map(NodeId).to_vec());
         // The move whose call left is not booked any more: it is called.
         assert!(controller.booked.keys().eq([&target([1, 3, 5])]));
-        assert!(controller.called.iter().eq([&target([1, 2, 4])]));
+        assert!(controller.called.keys().eq([&target([1, 2, 4])]));
         let mut leader = feedback(&config, 3);
         leader.since = later();
         leader.leading = Some(LeaderFeedback {
@@ -2176,6 +2215,50 @@ mod tests {
         take(&mut controller, node_packet(leader));
         controller.pass_leader_fence();
         assert!(controller.booked.is_empty() && controller.called.is_empty());
+    }
+
+    /// On a 2x3 grid a whole row is a Phase-1 quorum, but the target
+    /// tolerates one failure only: a move leaves once all but one member
+    /// answered, and a move called again books with the same answers.
+    #[test]
+    fn a_grid_move_leaves_once_all_but_the_failures_it_tolerates_answered() {
+        let nodes = (1..=8).map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let grid = QuorumSystem::Grid { rows: 2, cols: 3 };
+        let config = JournalConfig::new(JournalId(1), nodes, matchmakers)
+            .with_members((1..=6).map(NodeId))
+            .with_quorum(grid);
+        let mut controller = controller(&config);
+        let members = [1, 2, 3, 4, 5, 7];
+        let target = AcceptorConfig::new(members.map(NodeId).to_vec(), grid);
+        let carry = |controller: &mut Controller<'_, Recording>| {
+            done(controller.carry(Order::Configure {
+                leader: NodeId(1),
+                ballot: Ballot::zero(),
+                since: Ballot::zero(),
+                config: target.clone(),
+            }));
+        };
+        carry(&mut controller);
+        let ask = last_ask(&controller);
+        // Four answers hold a whole row, but leave two members silent.
+        for id in [1, 2, 3, 4] {
+            answer(&mut controller, id, ask);
+        }
+        assert_eq!(calls(&controller).len(), 0, "two silent members of a grid");
+        // A fifth answer leaves one member silent: the call leaves, and the
+        // move keeps the members that answered.
+        answer(&mut controller, 5, ask);
+        assert_eq!(calls(&controller).len(), 1);
+        let proven: BTreeSet<NodeId> = [1, 2, 3, 4, 5].map(NodeId).into_iter().collect();
+        let key = (Ballot::zero(), members.map(NodeId).to_vec());
+        assert_eq!(controller.called.get(&key), Some(&proven));
+        // An order of it again goes at once, with no new ask.
+        let sent = asks(&controller).len();
+        carry(&mut controller);
+        assert_eq!(asks(&controller).len(), sent);
+        assert_eq!(calls(&controller).len(), 2);
+        assert_eq!(controller.called.get(&key), Some(&proven));
     }
 
     #[test]

@@ -85,7 +85,8 @@ sequenceDiagram
 - **The proposer is preempted.** A `Nack` names the higher promise. The proposer may retry
   strictly above it. `Decree::on_nack` keeps the highest refusal as the floor for the retry,
   because the caller owns the next ballot (the `decree.rs` module doc: the one place a decree
-  differs from a log).
+  differs from a log). The votes on their way still count (`Decree::on_accepted`): a refusal takes no
+  vote back, so a Phase-2 quorum of votes chooses the value.
 
 ## 6. Why it is safe
 
@@ -118,7 +119,9 @@ Two proposers can preempt each other for ever ([PMS §2.4]). FLP says a fault-to
 consensus cannot guarantee termination in an asynchronous model; the fix is one distinguished
 proposer, chosen with randomness or real time. A `Decree` in paros has no clock of its own:
 its caller drives the retries (the matchmaker reconfigurer, or the machine that received
-`cell init`).
+`cell init`). The journal controller draws a random wait before it reopens a refused decree, from a
+range that doubles with each lost round, up to 16 times: on a slow network a round takes longer than
+a short fixed range.
 
 ## 8. Costs
 

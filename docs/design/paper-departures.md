@@ -105,9 +105,23 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   A leader opens no round and no repair below the floor of its own replica
   (`ColocatedNode::settled_floor`): those slots are chosen, and its replica holds only what they
   folded to. This has no control, because it proposes less and changes no vote.
+  A replica of a tier can lose its disk and be seated again, empty, under its `ReplicaId`. So the
+  leader counts each place of the tier at its answer to the latest beat, also when that report is
+  lower, and only answers to beats of its own ballot (`Heartbeat::beat`, `ChosenWatermark`). A
+  node keeps its highest report: a node that lost its disk comes back under another id. Neither
+  paper nor frankenpaxos covers a replica that comes back empty; frankenpaxos keeps the highest
+  watermark of each replica. The leader may count the lost store until it hears an answer to a
+  beat later than every beat that the lost store answered: this is the one loss that the rule
+  covers. The cost: after an election or a move, a report counts only once its replica answers the
+  new ballot. So with a tier of f + 1 replicas, one replica that is down holds back the floor point
+  of a new ballot, and GC with it (`gc_covered`), until that replica answers again; a tier
+  of 2f + 1 avoids it. Check of this part: the walks `seated_again` and `seated_again_moved` of
+  consensus-sim. The oracle `FLOOR_SEATED` turns red when the leader keeps the highest report, and
+  when it counts a report to an earlier ballot. No Specular run checked it.
   On a matchmaker deployment the floor point never passes the leader's own chosen prefix
   (`ColocatedNode::floor_point`), and a leader that jumps past its prefix and past its acceptor
-  floor stops leading (`end_past_floor`), because a trim point names no ballot. Why: a leader that a later
+  floor stops leading (`end_past_floor`), because a trim point names no ballot. A member then
+  campaigns after two ticks with no leader (`SOON_TICKS`, liveness only). Why: a leader that a later
   ballot deposed may not know it, and its members learn slots of the later ballot from the
   `Commit`s. A floor point there makes the later configuration drop its votes for learners that
   retire, and GC (M9) covers only the slots below the fence. The own prefix of a leader is chosen
@@ -411,31 +425,38 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   owner that orders only through a leader. A removal of this rule needs a simulation
   judge with a red control first. The liveness check of `owner-config/` with per-node stored
   configurations, beats and `Released` refusals is a question for a later Specular run (#1949).
-- **M12. A node is a spare only once a scrub read its whole store.** Neither paper says anything
-  on it: both take stable storage that keeps what it wrote. MMP reuses a node that left (M3).
-  paros: a node reports in its feedback that its store is whole (`Feedback::Node::whole`) once a
-  scrub read all of it, with no damage found, in a pass that began after the store opened and
-  after the node last left its configuration (`Storage::scrub`), and it holds again each record that the store handed over as faulty (no
-  faulty accepted record, no hole under its chosen prefix). The journal controller offers only
-  such a node as a spare (`spare_nodes` in `task/controller.rs`), and the operator of journal-sim
-  names only such a node in a move. Why: rot can strike the store of a node while it is out of
-  every configuration, and nothing reads that store until a move names it again. The move then
-  counts the damaged record as a copy: in journal-sim (top 12407184622061182353) a move onto
-  such a spare left a learned record with 1 clean copy of 3. A member's scrub finds rot while
-  its peers still hold the record; a spare's scrub must end before a move counts on it. Check:
-  no model (the models take stable storage). journal-sim is the control: settle rule 5 asks every
-  spare to report a whole store, and the fault engine's shard rule fails on that seed without the
-  rule. A spare that still owes this pass scrubs at every beat with a larger budget (`SCRUB_EVERY` in
-  `paros-journal-moonpool`), since it serves no traffic: at the pace of a member, a pass over a
-  busy store took longer than the quiet tail of journal-sim. After the pass it
-  scrubs at the pace of a member: an idle spare does not read its disk at every beat for ever.
-  So rot that strikes a spare after its pass is found as late as rot that strikes a member. Limit: a spare can hold a faulty
-  vote of a slot past the end of the log (a late vote of a deposed leader that no quorum took).
-  Only an accept at the slot or an acceptor floor past it drops that vote. A spare gets no
-  accept, and the floor (a leader's floor point, carried on its beats) moves only when the journal
-  chooses more slots. So such a spare stays not whole while the journal is idle, and a client
-  write heals it. The quiet tail of journal-sim writes while a spare is not whole
-  (`Settle::spares_not_whole`).
+- **M12. A node is a spare only once a scrub read its whole store.** Neither paper says anything on
+  it: both take stable storage that keeps what it wrote. MMP reuses a node that left (M3). paros: a
+  node reports in its feedback that its store is whole (`Feedback::Node::whole`) once a scrub read
+  all of it, with no damage found, in a pass that began after the store opened and after the node
+  last left its configuration (`Storage::scrub`), and each entry that the store knows to be damaged
+  is written again: a vote, a learned record, also one above the chosen prefix, and the sealed
+  state. Damage that only a merge of the files removes also keeps the store from being whole until
+  the merge is done. A store that learns of damage after that pass takes its report back: a new
+  pass with no known damage in any of its steps must end first (`Scrubbed::Damage`). The journal
+  controller offers only such a node as a spare (`spare_nodes` in
+  `task/controller.rs`), and the operator of journal-sim names only such a node in a move. Why: rot
+  can strike the store of a node while it is out of every configuration, and nothing reads that
+  store until a move names it again. The move then counts the damaged record as a copy, and a
+  learned record can be left with 1 clean copy of 3. A member's scrub finds rot while its peers
+  still hold the record; a spare's scrub must end before a move counts on it. Check: no model (the
+  models take stable storage). journal-sim compares each report of a whole store with the records
+  that the simulated disk surely reads wrong (`under_test/whole.rs`), and a scrub that reads
+  nothing turns it red (`a_node_whose_scrub_reads_nothing_turns_red`). Settle rule 5 asks every
+  spare to report a whole store. A spare that still owes this pass scrubs at every beat with a
+  larger budget (`SCRUB_EVERY` in `paros-journal-moonpool`), since it serves no traffic: at the
+  pace of a member, a pass over a busy store took longer than the quiet tail of journal-sim. After
+  the pass it scrubs at the pace of a member: an idle spare does not read its disk at every beat
+  for ever. A spare that waits for the write of a damaged record keeps that pace too, since no pass
+  can count before it. So rot that strikes a spare after its pass is found as late as rot that strikes a
+  member. At the pace of a member the node also rests after each scrub, 15 times as long as the
+  scrub took and 10 s at most, so that a slow disk keeps time for the journal
+  (`Tunables::scrub_rest`). Limit: a spare can hold a faulty vote of a slot past the end of the log (a late vote of a
+  deposed leader that no quorum took). Only an accept at the slot or an acceptor floor past it
+  drops that vote. A spare gets no accept, and the floor (a leader's floor point, carried on its
+  beats) moves only when the journal chooses more slots. So such a spare stays not whole while the
+  journal is idle, and a client write heals it. The quiet tail of journal-sim writes while a spare
+  is not whole (`Settle::spares_not_whole`).
 - **M13. A candidate passes a GC floor on.** MMP §3.4: the leader of ballot `b` sends
   `GarbageA⟨b⟩` to the matchmakers, and waits for f + 1 `GarbageB⟨b⟩`. Neither the paper nor
   frankenpaxos says what a matchmaker does that missed the message when that leader is gone.
