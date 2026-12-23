@@ -53,6 +53,8 @@ struct Standing {
     member: Damage,
     /// The store knows of damage since its last pass.
     known: bool,
+    /// The last scrub said that the store knows of damage.
+    waits: bool,
     /// The floors of the acceptor and of the replica.
     floors: (Slot, Slot),
 }
@@ -82,6 +84,7 @@ impl Standing {
         self.keep(&now);
         self.unread = Some(std::mem::replace(&mut self.pass, now));
         self.known = false;
+        self.waits = false;
     }
 
     /// The store knows of damage, over a disk that shows the damage `now`:
@@ -91,6 +94,16 @@ impl Standing {
         self.unread = None;
         self.pass = now;
         self.known = true;
+        self.waits = true;
+    }
+
+    /// The store begins a scrub, over a disk that shows the damage `now`. When
+    /// the last one knew of damage, the next pass that counts begins at this
+    /// one or later, so it reads what struck while the node rested.
+    fn scrub_begins(&mut self, now: Damage) {
+        if self.waits {
+            self.damage_known(now);
+        }
     }
 
     /// Whether some damage stands.
@@ -188,11 +201,23 @@ impl WholeReports {
         }
     }
 
+    /// The store begins a scrub.
+    pub fn scrubs(&self) {
+        let mut standing = self.standing();
+        if standing.waits {
+            let now = self.damage(&standing);
+            standing.scrub_begins(now);
+        }
+    }
+
     /// The store returned from a scrub, which knows `scrubbed`.
     pub fn scrubbed(&self, scrubbed: Scrubbed) {
         let mut standing = self.standing();
         match scrubbed {
-            Scrubbed::Part => self.settle(&mut standing),
+            Scrubbed::Part => {
+                standing.waits = false;
+                self.settle(&mut standing);
+            }
             Scrubbed::Pass => {
                 let now = self.damage(&standing);
                 standing.pass_ended(now);
@@ -280,6 +305,21 @@ mod tests {
         standing.pass_ended(damage([1, 2]));
         assert!(!standing.known);
         assert_eq!(standing.never_read(&damage([1, 2]), true), damage([1]));
+    }
+
+    /// Damage that strikes between two scrubs, while the store knows of other
+    /// damage, is owed by the next pass that counts. Once a scrub knows of no
+    /// damage, a pass can be under way, and it can miss what strikes.
+    #[test]
+    fn a_pass_owes_what_struck_while_the_node_rested() {
+        for (waits, owed) in [(true, damage([2])), (false, damage([]))] {
+            let mut standing = Standing::default();
+            standing.damage_known(damage([1]));
+            standing.waits = waits;
+            standing.scrub_begins(damage([1, 2]));
+            standing.pass_ended(damage([2]));
+            assert_eq!(standing.never_read(&damage([2]), true), owed);
+        }
     }
 
     /// Damage that ended and struck again is new.

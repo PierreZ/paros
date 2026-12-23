@@ -10,7 +10,7 @@ use paros_consensus::contract::{AcceptorWrite, RetireMark, StoredConfig};
 use paros_consensus::journal::Command;
 use paros_consensus::journal::state::JournalState;
 use paros_consensus::{Ballot, Config, HardState, NodeId, Slot, Storage as CoreStorage, WriteOp};
-use paros_journal::ports::{Scrubbed, Storage};
+use paros_journal::ports::{Scrub, Scrubbed, Storage};
 use serde::{Deserialize, Serialize};
 
 use super::files;
@@ -460,8 +460,8 @@ pub struct NodeStore<P: LocalStorageProvider> {
     /// The last call of the scrub left a damaged record that waits for its
     /// write ([`damaged_keys`]).
     waits: bool,
-    /// The beats since the store was created ([`Storage::scrub`]).
-    beats: u64,
+    /// The calls of the scrub since the store was created ([`Storage::scrub`]).
+    scrubs: u64,
 }
 
 impl<P: LocalStorageProvider> NodeStore<P> {
@@ -480,7 +480,7 @@ impl<P: LocalStorageProvider> NodeStore<P> {
             cleared: Slot(0),
             clean: true,
             waits: false,
-            beats: 0,
+            scrubs: 0,
         }
     }
 
@@ -674,8 +674,8 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         }
     }
 
-    async fn scrub(&mut self, soon: bool) -> io::Result<Scrubbed> {
-        self.beats += 1;
+    async fn scrub(&mut self, soon: bool) -> io::Result<Scrub> {
+        self.scrubs += 1;
         // No pass counts while a damaged record waits for its write, and the
         // journal can be idle for ever: the store then keeps the pace of a
         // member, and says at each beat that it is not whole.
@@ -683,12 +683,13 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         let waits =
             self.waits && open.is_some_and(|(journal, _)| !damaged_keys(journal).is_empty());
         let soon = soon && !waits;
-        if !soon && !self.beats.is_multiple_of(SCRUB_EVERY) {
-            return Ok(if waits {
+        if !soon && !self.scrubs.is_multiple_of(SCRUB_EVERY) {
+            let found = if waits {
                 Scrubbed::Damage
             } else {
                 Scrubbed::Part
-            });
+            };
+            return Ok(Scrub { read: false, found });
         }
         let budget = if soon {
             SCRUB_BUDGET * SCRUB_EVERY
@@ -696,7 +697,10 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             SCRUB_BUDGET
         };
         let Some((journal, meta)) = &mut self.open else {
-            return Ok(Scrubbed::Part);
+            return Ok(Scrub {
+                read: false,
+                found: Scrubbed::Part,
+            });
         };
         // The keys below the durable floors are dead before the scrub reads
         // the journal: a load never reads them, so their damage is none of
@@ -739,11 +743,12 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
                     self.waits || journal.holds_stale_damage() || found.hints_unrepaired > 0;
                 let clean = self.clean && !known;
                 self.clean = clean || found.pass_done;
-                match (known, clean && found.pass_done) {
+                let found = match (known, clean && found.pass_done) {
                     (true, _) => Scrubbed::Damage,
                     (false, true) => Scrubbed::Pass,
                     (false, false) => Scrubbed::Part,
-                }
+                };
+                Scrub { read: true, found }
             }),
             Err(failed) => Err(failed),
         };
