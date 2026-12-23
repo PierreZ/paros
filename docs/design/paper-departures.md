@@ -251,6 +251,15 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   that the proxy leader is slow), `DeafToReturned` (a proxy leader that comes back gets no
   slot) and `FirstTakesAll` (the leader skips in every round). No Specular run checked it yet (#1949 (questions for Specular)).
 
+- **D15. A new round for the same slot gets more time.** Paper-silent; frankenpaxos has a fixed
+  period for its `Recover`. A stalled leader opens a new round after one election timeout. When
+  the recovery takes longer than that, each round would end before it chooses the slot. So the
+  leader doubles the time of its rounds each time that the slot met every pair of D1, five times at
+  most, until its log moves, and a `Recover` ends no such longer round (`node/recover.rs`). The
+  rule changes only when a campaign starts, never what it may choose. Check:
+  `rounds_that_choose_nothing_get_more_time_until_the_log_moves`, and the grid journals under
+  wipes of journal-sim.
+
 ## Matchmaker Paxos
 
 The source is "Matchmaker Paxos: A Reconfigurable Consensus Protocol" (Whittaker et al.;

@@ -10,7 +10,7 @@
 
 use super::{
     Acceptor, BTreeMap, Ballot, BeliefSource, ColocatedNode, Command, Config, NodeCounters,
-    NodeRole, Proposer, RecoverClock, Replica, Slot, Storage,
+    NodeRole, Proposer, Recovery, Replica, Slot, Storage,
 };
 use crate::belief::Belief;
 use crate::contract::limits::Limits;
@@ -161,7 +161,7 @@ impl ColocatedNode {
             pull_index: None,
             pull_beats: 0,
             answered: super::proxies::Answered::default(),
-            recover: RecoverClock::default(),
+            recover: Recovery::default(),
             catch_up: CatchUp::default(),
             reported: Slot(0),
             reports: Reports::default(),
