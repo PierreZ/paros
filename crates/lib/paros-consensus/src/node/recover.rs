@@ -57,12 +57,6 @@ impl RecoverClock {
         self.ticks
     }
 
-    /// The log moved or does not stall: nothing to watch.
-    fn clear(&mut self) {
-        self.at = None;
-        self.ticks = 0;
-    }
-
     /// The stall at the watched slot was acted on: wait a full timeout
     /// again before the next act.
     fn restart(&mut self) {
@@ -96,7 +90,6 @@ impl ColocatedNode {
     /// recovers by itself: a test that elects by hand drives it.
     pub(super) fn tick_recover(&mut self) {
         if self.election_timeout == 0 || !self.log_stalls() {
-            self.recover.clear();
             return;
         }
         let at = self.first_unchosen();
