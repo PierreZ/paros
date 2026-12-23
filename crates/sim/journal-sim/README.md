@@ -36,6 +36,11 @@ rule.
   scalars when a crash came before the store returned. A record that is
   gone is red, unless the boot reports it damaged; the fault engine must
   then see that damage (`src/under_test/agreement.rs`).
+- **whole**: a node reports its store whole only after a scrub read, or the
+  node wrote again, each record that the simulated disk surely reads wrong
+  (departure M12): a record under a misdirected, torn or lost write is not
+  among them. It judges inside the process of the node, at each report
+  (`src/under_test/whole.rs`).
 - **writers**: on a journal with many writers, each write lands once and
   whole, at the position that its answer names, and after every write that
   was acknowledged before it was sent; a refused write never shows; no
@@ -56,8 +61,10 @@ rule.
   journal converges to one stable state. Each move, retirement, handover
   of the matchmakers and heal of a wiped node that started ends; one live
   node leads; each member follows the leader's configuration; each
-  matchmaker of the set in force serves it; each batcher, unbatcher and proxy leader
-  runs again; and one more write is acknowledged. The journal must stay
+  matchmaker of the set in force serves it; each batcher, unbatcher and
+  proxy leader runs again; one more write is acknowledged; and each member
+  learns the log up to the highest chosen index that a store held at that
+  answer. The journal must stay
   settled, with one leader, ballot and configuration, for four windows of
   beats as the polls of the quiet tail see it: a journal that keeps
   electing leaders is not a stable state, and neither is one whose
@@ -188,6 +195,8 @@ node).
 | mark | `paros-journal: a leader proposes a batch` | a leader proposes a batch of requests as one slot (§4.1) |
 | mark | `paros-journal: a leader drops a copy of a request in flight` | a leader proposes no copy of a request that a slot it proposed at its ballot holds |
 | mark | `paros-journal: a node draws a timeout as it joins or leaves` | a node that a move puts into or takes out of the configuration of its next campaign draws a new election timeout |
+| mark | `paros-journal: a leader outside waits like a member` | a leader outside its configuration waits for a stalled slot as long as a member, and not for the widest election timeout of a spare |
+| mark | `recover: a leader outside its configuration resigns on a stalled log` | a leader outside its configuration whose slot stays open for a timeout resigns |
 | mark | `paros-journal: a node announces itself to the controllers` | a node tells each controller that did not ask it for feedback for two controller beats where it is |
 | mark | `paros-journal: a matchmaker announces itself to the controllers` | a matchmaker tells each controller that did not ask it for feedback for two controller beats where it is |
 | mark | `paros-journal: a node gives a batch back` | a node that does not lead gives a batch back to its sender, with a hint |
@@ -255,6 +264,7 @@ node).
 | mark | `paros-journal: a node answers stepped down` | a leader steps down on the order of rule 2 (#1711) |
 | mark | `paros-journal: a node at its call bound refuses a call` | a node that remembers `held_calls` calls answers a new one busy (L27) |
 | mark | `paros-journal: a node at its read bound refuses a read` | a node that holds `held_calls` reads or readers answers a new read busy (L27) |
+| mark | `paros-journal: a node rests from its scrub` | a member leaves its disk to the journal after a scrub (`Tunables::scrub_rest`) |
 
 ### Each step of a matchmaker handover (MMP §5)
 

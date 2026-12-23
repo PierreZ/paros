@@ -242,6 +242,25 @@ pub struct Tunables {
     ///
     /// [`Storage`]: crate::ports::Storage
     pub storage_timeout: Duration,
+    /// How many times the time of a scrub a node then rests from it
+    /// ([`Storage::scrub`]). The beats alone would give the scrub the same
+    /// number of reads on every disk. A machine runs the nodes of many
+    /// journals on one disk, and on a slow one the votes and the reads of the
+    /// journals would wait behind these reads. With 15, the scrub of a member
+    /// waits for its disk a sixteenth of the time at most, while the rest is
+    /// below [`Tunables::scrub_rest_most`]. A spare that owes a pass does not
+    /// rest, because a move waits for it, unless its store waits for the write
+    /// of a damaged record: no pass can count before that write. Floor: none;
+    /// with zero a node never rests.
+    ///
+    /// [`Storage::scrub`]: crate::ports::Storage::scrub
+    pub scrub_rest: u32,
+    /// The longest rest after a scrub. It keeps the time of a pass over a
+    /// store bounded on any disk: for each part, this, the beats to the next
+    /// scrub of the storage, and the read. A larger value leaves rot on a
+    /// slow disk unread for longer. Floor: none; with zero a node never
+    /// rests.
+    pub scrub_rest_most: Duration,
 }
 
 impl Tunables {
@@ -252,8 +271,9 @@ impl Tunables {
     /// of at most 1,024 records and 10 MB (10,000,000 bytes, the size limit
     /// of a `FoundationDB` transaction), batches of at most 16 requests
     /// that wait 1 ms for more, a re-send of a request after 500 ms with no
-    /// reply, a node that holds at most 4,096 calls, reads and readers, and a
-    /// storage call that fails after 30 s.
+    /// reply, a node that holds at most 4,096 calls, reads and readers, a
+    /// storage call that fails after 30 s, and a rest of 15 times the time of
+    /// a scrub, 10 s at most.
     pub const DEFAULT: Self = Self {
         tick: Duration::from_millis(50),
         election_ticks: (10, 20),
@@ -269,6 +289,8 @@ impl Tunables {
         batch_delay: Duration::from_millis(1),
         resend: Duration::from_millis(500),
         storage_timeout: Duration::from_secs(30),
+        scrub_rest: 15,
+        scrub_rest_most: Duration::from_secs(10),
     };
 
     /// Whether a write of `records` is inside the write limits

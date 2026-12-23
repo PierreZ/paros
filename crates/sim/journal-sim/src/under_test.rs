@@ -94,6 +94,7 @@ pub mod record_rot;
 pub mod recorded;
 pub mod stale;
 mod translate;
+pub mod whole;
 pub mod writers;
 
 use std::collections::BTreeSet;
@@ -145,7 +146,12 @@ use lossy::{Loss, Lossy};
 use planted::{Break, Edge, Planted};
 use recorded::{Framed, Ordered, RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage};
 use stale::{SharedStorage, StaleAccepts};
+use whole::WholeReports;
 use writers::WriterBreak;
+
+/// The node that never learns the log under [`Break::Lag`]: a member of the
+/// first configuration.
+const LAGS: NodeId = NodeId(1);
 
 /// The role of a node task of the first configuration.
 const NODE: &str = "node";
@@ -386,7 +392,8 @@ pub struct ParosJournal {
     edge: Edge,
     /// Which seeds run an acceptor grid ([`ParosJournal::on_a_grid`]).
     grids: Grids,
-    /// The planted break of a change of members ([`planted`]), if any.
+    /// The planted break that keeps the journal from settling ([`planted`]),
+    /// if any.
     planted: Option<Break>,
     /// The planted break of the stores ([`lossy`]), if any.
     loss: Option<Loss>,
@@ -457,6 +464,7 @@ impl ParosJournal {
     /// and the recorder of its promises, votes and reports.
     fn node_network<N>(
         self,
+        id: NodeId,
         network: N,
         ctx: &SimContext,
         config: &JournalConfig,
@@ -468,7 +476,9 @@ impl ParosJournal {
                 recorder: recorder.clone(),
                 inner: Planted {
                     inner: network,
-                    planted: self.planted,
+                    planted: self
+                        .planted
+                        .filter(|planted| *planted != Break::Lag || id == LAGS),
                 },
                 shards: ctx.shards(),
                 hosts: Self::declared_hosts(config),
@@ -1699,7 +1709,9 @@ impl ParosJournal {
                     }
                 })
             };
-            let network = self.node_network(network, ctx, &config, recorder.clone(), retiring);
+            let network = self
+                .node_network(id, network, ctx, &config, recorder.clone(), retiring)
+                .judging(storage.whole.clone());
             let random = MoonpoolRandom(ctx.random().clone());
             let node = async {
                 let ran = if self.stale_accepts {
@@ -1774,6 +1786,7 @@ impl ParosJournal {
             },
             recorder: recorder.clone(),
             agreement: Agreement::node(ctx, recorder),
+            whole: WholeReports::new(ctx, recorder),
             sealed_damaged: false,
         })
     }
