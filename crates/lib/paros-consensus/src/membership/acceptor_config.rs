@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::MatchmakerSet;
 use super::quorum_system::counted;
 use super::{Endpoint, MAX_ROLE_COUNT, ProxyId, QuorumSystem, ShapeError};
+use crate::quorum_read::Avoided;
 use crate::types::{NodeId, Slot};
 
 /// An acceptor configuration as registered with a matchmaker: a membership
@@ -359,7 +360,9 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     /// the default row while its other members hold a Phase-1 quorum. Else
     /// `ctx` picks one of the rows where they do, so that the reads of a
     /// stopped row spread over the others; the default row when there is
-    /// none.
+    /// none. The acceptors of `silent` gave no answer lately, and one of them
+    /// can still answer: a row with one is taken only when every row that
+    /// `refused` leaves has one.
     ///
     /// # Panics
     ///
@@ -370,33 +373,35 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
         &self,
         ctx: u64,
         chosen: Option<usize>,
-        refused: &BTreeSet<Id>,
+        avoided: &Avoided<Id>,
     ) -> Option<usize> {
         let first = self.quorum_system.read_row(ctx, chosen);
         let QuorumSystem::Grid { rows, .. } = self.quorum_system else {
             return first;
         };
-        if first == chosen || refused.is_empty() {
+        let Avoided { refused, silent } = avoided;
+        if first == chosen || (refused.is_empty() && silent.is_empty()) {
             return first;
         }
-        let answers: BTreeSet<Id> = self
-            .members
-            .iter()
-            .copied()
-            .filter(|id| !refused.contains(id))
-            .collect();
-        let whole = |row: &Option<usize>| self.has_phase1_quorum_in(&answers, *row);
-        if whole(&first) {
-            return first;
+        let none = BTreeSet::new();
+        for silent in [silent, &none] {
+            let members = self.members.iter().copied();
+            let answers: BTreeSet<Id> = members
+                .filter(|id| !refused.contains(id) && !silent.contains(id))
+                .collect();
+            let whole = |row: &Option<usize>| self.has_phase1_quorum_in(&answers, *row);
+            if whole(&first) {
+                return first;
+            }
+            let open: Vec<Option<usize>> = (0..rows).map(Some).filter(whole).collect();
+            if !open.is_empty() {
+                // The tokens of one stopped row are equal modulo `rows`: the
+                // quotient tells them apart.
+                let pick = usize::try_from(ctx / rows as u64 % open.len() as u64);
+                return open[pick.expect("a row index fits")];
+            }
         }
-        let open: Vec<Option<usize>> = (0..rows).map(Some).filter(whole).collect();
-        if open.is_empty() {
-            return first;
-        }
-        // The tokens of one stopped row are equal modulo `rows`: the
-        // quotient tells them apart.
-        let pick = usize::try_from(ctx / rows as u64 % open.len() as u64);
-        open[pick.expect("a row index fits")]
+        first
     }
 
     /// Whether `node` is an acceptor a Phase-1 message in `row` is addressed

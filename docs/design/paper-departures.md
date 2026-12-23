@@ -73,7 +73,11 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   is not counted. The round ends once the rest of its row holds no quorum, and its reads try again
   on the newest basis that the reader has. The reader keeps the acceptors that refused on its
   basis, and a read that names no row goes to a row that they do not stop
-  while there is one (`AcceptorConfig::read_row`): an acceptor can promise a campaign that never wins. The read index
+  while there is one (`AcceptorConfig::read_row`): an acceptor can promise a campaign that never wins.
+  In the same way it goes past an acceptor that left a round with no answer for
+  `READ_SILENT_TICKS`, until that one answers a question again. SRSM §3.4 lets a reader ask any
+  row, so this changes no safety rule: the judges are `READ_PAST_SILENCE` and `ROW_SERVES` of
+  consensus-sim (`cluster/cut_off.rs`), and no Specular model checks it. The read index
   is the maximum watermark raised to the basis's fence. Two rows of a full-column grid never meet, so a Phase 1 of ballot b takes one promise in each row of
   each older configuration of `H_b` (the seal, #1209 (seal each row of a full grid),
   `AcceptorConfig::has_phase1_seal`). Why: a read on an old configuration can miss a write of a

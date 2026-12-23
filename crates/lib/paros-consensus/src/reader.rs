@@ -30,7 +30,18 @@
 //! basis: the reader keeps it, and a read that named no row goes to a row of
 //! the grid that the refusals do not stop. A round that expires with no
 //! quorum of answers asks the replica for its basis too: the members of an
-//! old basis may be gone for good. A replica whose basis is newer than
+//! old basis may be gone for good.
+//!
+//! **A silent acceptor.** A row is whole only with every member, so one that is
+//! down stops each round on its row. The reader notes an acceptor that left a
+//! round with no answer for `READ_SILENT_TICKS`, and a read that names no row
+//! goes to a row with no such acceptor, while there is one. The round that
+//! waits stays open. Once a tick the reader also asks the silent
+//! acceptors that a new round leaves out: any answer ends the note, and none is
+//! counted for that round. Any row is a read quorum (§3.4), so the note only
+//! chooses among right answers.
+//!
+//! A replica whose basis is newer than
 //! a read's refuses it and names its basis
 //! ([`crate::Message::ReadRefused`]): the reader learns the basis and
 //! queues the reads again. Any won basis is safe to read on, old or new
@@ -46,10 +57,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::contract::limits::{READ_BATCH, READ_TTL_TICKS};
+use crate::contract::limits::{READ_BATCH, READ_SILENT_TICKS, READ_TTL_TICKS};
 use crate::contract::message::{Message, ReadAt};
 use crate::membership::ReaderId;
-use crate::quorum_read::{PreReadFold, QuorumReads, ReadBasis, ReadOpen};
+use crate::quorum_read::{Avoided, PreReadFold, QuorumReads, ReadBasis, ReadOpen};
 use crate::types::{Ballot, NodeId, Slot};
 
 /// A lane of the reader: the replica the reads go to, and the row the
@@ -93,9 +104,13 @@ pub struct Reader {
     flush_reads: usize,
     /// The basis the reader reads on.
     basis: Option<ReadBasis<NodeId>>,
-    /// The acceptors that named a ballot above the basis: each refuses
-    /// every later round on it.
-    refusers: BTreeSet<NodeId>,
+    /// The acceptors whose rows a read goes past: the ones that named a ballot
+    /// above the basis, which refuse every later round on it, and the ones
+    /// that left a round with no answer for `READ_SILENT_TICKS`, and gave none
+    /// since.
+    avoided: Avoided<NodeId>,
+    /// Whether the silent acceptors got a question since the last tick.
+    probed: bool,
     /// The linearizable reads that wait for a round, in arrival order.
     queued: Vec<Queued>,
     /// Each linearizable read that is not past its window, with the row
@@ -129,7 +144,8 @@ impl Reader {
             me,
             flush_reads,
             basis: None,
-            refusers: BTreeSet::new(),
+            avoided: Avoided::default(),
+            probed: false,
             queued: Vec::new(),
             born: BTreeMap::new(),
             tally: QuorumReads::new(),
@@ -192,7 +208,11 @@ impl Reader {
         }
         let since = basis.since;
         self.basis = Some(basis);
-        self.refusers.clear();
+        self.avoided.refused.clear();
+        // A node that is down stays down in the next leadership.
+        let members = self.basis.as_ref().map(ReadBasis::config);
+        let member = |id: &NodeId| members.is_some_and(|config| config.contains(*id));
+        self.avoided.silent.retain(member);
         assert!(
             self.basis.as_ref().is_some_and(|b| b.since == since),
             "a newer basis replaces the older"
@@ -311,7 +331,9 @@ impl Reader {
     pub fn tick(&mut self) {
         self.tick_count += 1;
         self.asked.clear();
+        self.probed = false;
         let now = self.tick_count;
+        self.note_silent(now);
         let before = self.queued.len();
         self.queued
             .retain(|q| now.saturating_sub(q.created_tick) <= READ_TTL_TICKS);
@@ -347,6 +369,22 @@ impl Reader {
         self.counters.expired += expired;
         self.flush_ready();
         self.assert_invariants();
+    }
+
+    /// Note the acceptors of the basis that left a round with no answer.
+    fn note_silent(&mut self, now: u64) {
+        let Some(basis) = &self.basis else {
+            return;
+        };
+        let silent = self.tally.unanswered(now, READ_SILENT_TICKS);
+        let silent = silent.into_iter();
+        let silent = silent.filter(|id| basis.config().contains(*id));
+        self.avoided.silent.extend(silent);
+        probe!(
+            sometimes,
+            !self.avoided.silent.is_empty(),
+            "reader: an acceptor left a round of pre-reads with no answer"
+        );
     }
 
     /// The messages to send, each with its addressee, in order.
@@ -406,9 +444,16 @@ impl Reader {
         self.next_round += 1;
         let addressees = self
             .tally
-            .open(round, lane.1, basis, &self.refusers, oldest)
+            .open(round, lane.1, basis, &self.avoided, oldest, self.tick_count)
             .expect("a round token is used once");
-        for to in addressees {
+        let mut asked = addressees;
+        if !self.probed {
+            let left_out = self.avoided.silent.iter().filter(|id| !asked.contains(id));
+            let left_out: Vec<NodeId> = left_out.copied().collect();
+            self.probed = !left_out.is_empty();
+            asked.extend(left_out);
+        }
+        for to in asked {
             self.outbox.push((
                 to,
                 Message::PreRead {
@@ -433,11 +478,12 @@ impl Reader {
         watermark: Option<Slot>,
         fence: Option<Ballot>,
     ) {
+        self.avoided.silent.remove(&from);
         let fold = self.tally.fold(round, from, watermark, fence);
         if matches!(fold, PreReadFold::Refused | PreReadFold::Superseded)
             && self.basis.as_ref().is_some_and(|b| fence > Some(b.since))
         {
-            self.refusers.insert(from);
+            self.avoided.refused.insert(from);
         }
         match fold {
             PreReadFold::Ignored => {}

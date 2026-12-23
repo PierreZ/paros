@@ -274,7 +274,7 @@ impl Cluster {
             cx.record(ClusterEvent::Planted);
             return;
         }
-        if self.stopped_by_a_refusal(host, &msg) {
+        if self.stopped_by_a_refusal(host, &msg) || self.hides_the_returned(&msg) {
             cx.record(ClusterEvent::Planted);
             return;
         }
@@ -354,8 +354,9 @@ impl Cluster {
     /// The client of the settle rounds, on a walk that reads: the reader of
     /// each live host asks a linearizable read, and asks again when its
     /// read window passed with no answer, until one is answered
-    /// ([`READ_ANSWERED`]). While a node is cut off, the other readers ask
-    /// on after each answer, and `Cluster::tick_cut_off` judges them.
+    /// ([`READ_ANSWERED`]). While a node is cut off, and until a silent one
+    /// serves again, the other readers ask on after each answer, and
+    /// `Cluster::tick_cut_off` judges them.
     pub(super) fn settle_reads(&mut self, cx: &mut Cx<'_, Self>) {
         if !self.flavor.allows(Action::Read) {
             return;
@@ -376,7 +377,7 @@ impl Cluster {
             }
             let asks = match asked.ctx {
                 None => true,
-                Some(_) if answered => cut_off.is_some(),
+                Some(_) if answered => self.reads_go_on(),
                 Some(_) => asked.waited > READ_TTL_TICKS,
             };
             if asks {
@@ -414,6 +415,7 @@ impl Cluster {
         for host in hosts {
             self.readers.get_mut(&host).expect("a reader").tick();
             self.pump_reader(host, cx);
+            self.plant_at_the_reader(host, cx);
         }
     }
 
@@ -440,6 +442,7 @@ impl Cluster {
         for (round, ctxs, basis) in opened {
             let event = self.tracer.read_start(host, round, &ctxs, basis);
             cx.record(event);
+            self.note_round(host, round);
         }
         let replicas = self.replica_ids();
         let from_node = !replicas.contains(&host);

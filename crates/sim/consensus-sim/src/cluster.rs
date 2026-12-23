@@ -69,7 +69,7 @@ use crate::oracle::quorum::Phase2Rule;
 use crate::oracle::reads::Reads;
 use crate::oracle::seats::Seats;
 
-pub use cut_off::READ_PAST_REFUSAL;
+pub use cut_off::{READ_PAST_REFUSAL, READ_PAST_SILENCE, ROW_SERVES};
 pub use flavor::{Flavor, Mutant, SEEDS, Steer};
 pub use readers::READ_ANSWERED;
 pub use removed::REMOVED_LEADER_ENDS;
@@ -160,6 +160,12 @@ pub mod reach {
     /// A read was answered after a cut-off node refused a round
     /// (`cluster/cut_off.rs`).
     pub const CUT_OFF_READ: &str = "cluster: a read was answered past a cut-off node";
+    /// A read waited on the row of a silent node, before its reader knew
+    /// (`cluster/cut_off.rs`).
+    pub const SILENT_ROW_ASKED: &str = "cluster: a read waited on the row of a silent node";
+    /// Every reader asked the row of a node that was silent and came back
+    /// (`cluster/cut_off.rs`).
+    pub const SILENT_ROW_SERVES: &str = "cluster: the row of a node that came back serves again";
     /// A leader that its own reconfiguration removed refused a write, then
     /// ended its leadership (`cluster/removed.rs`).
     pub const REMOVED_LEADER: &str = "cluster: a removed leader refused a write, then resigned";
@@ -548,8 +554,11 @@ pub struct Cluster {
     /// The basis on which a refusal stopped each reader
     /// ([`Mutant::RefusalStopsReads`]).
     stopped_readers: BTreeMap<NodeId, Ballot>,
-    /// The cut of a [`Steer::CutOffNode`] walk.
+    /// The cut of a [`Steer::CutOffNode`] or a [`Steer::SilentNode`] walk.
     cut_off: cut_off::CutOff,
+    /// The hosts whose reader asked the row of a silent node since that node
+    /// came back.
+    back_on_the_row: BTreeSet<NodeId>,
     /// The move of a [`Steer::RemovedLeader`] walk.
     removed_leader: removed::RemovedLeader,
     /// The writes of a [`Steer::LostProxy`] walk.
@@ -573,7 +582,8 @@ pub struct Cluster {
     /// The writers of a multi-writer journal (`cluster/writers.rs`).
     writers: writers::Writers,
     /// The faults stopped (`Model::calm`): no steer drops a message, except the cut
-    /// of [`Steer::CutOffNode`] (`cluster/cut_off.rs`) and the votes of
+    /// of [`Steer::CutOffNode`] and [`Steer::SilentNode`]
+    /// (`cluster/cut_off.rs`) and the votes of
     /// [`Steer::RemovedLeader`] (`cluster/removed.rs`).
     calmed: bool,
     /// The matchmakers whose disk a crash wiped
@@ -1256,6 +1266,7 @@ impl Cluster {
             settle_reads: BTreeMap::new(),
             stopped_readers: BTreeMap::new(),
             cut_off: cut_off::CutOff::default(),
+            back_on_the_row: BTreeSet::new(),
             removed_leader: removed::RemovedLeader::default(),
             steady: steady::Steady::default(),
             slow_proxies: Vec::new(),

@@ -417,6 +417,113 @@ fn addressees(messages: &[(NodeId, Message)], round: u64) -> Vec<NodeId> {
         .collect()
 }
 
+/// Answer each `PreRead` that `reader` sends, except the ones to `down`, and
+/// give the reads that go to the replica, and the acceptors that were asked.
+fn exchange(reader: &mut Reader, down: Option<u64>) -> (Vec<u64>, BTreeSet<u64>) {
+    let (mut served, mut asked) = (Vec::new(), BTreeSet::new());
+    loop {
+        let messages = reader.take_messages();
+        if messages.is_empty() {
+            return (served, asked);
+        }
+        for (to, message) in messages {
+            match message {
+                Message::PreRead { ctx, .. } => {
+                    asked.insert(to.0);
+                    if down != Some(to.0) {
+                        reader.step(ack(to.0, ctx, None, Some(ballot(1))));
+                    }
+                }
+                Message::Read { ctxs, .. } => served.extend(ctxs),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Node 1 of row 0 is down. The first read on its row waits, and each read
+/// after `READ_SILENT_TICKS` is served at once by row 1, also when a new
+/// leadership gives a new basis. Once node 1 answers, its row serves again.
+#[test]
+fn a_silent_acceptor_stops_no_read_of_a_grid_and_serves_once_it_answers() {
+    let mut reader = Reader::new(ME, 1);
+    reader.learn_basis(ReadBasis::new(grid(), ballot(1), None));
+    let _ = reader.read(0, REPLICA, None);
+    let (served, asked) = exchange(&mut reader, Some(1));
+    assert_eq!((served, asked), (vec![], [1, 2, 3].into()));
+    for _ in 1..READ_SILENT_TICKS {
+        reader.tick();
+        assert!(reader.avoided.silent.is_empty(), "a slow answer is normal");
+    }
+    reader.tick();
+    assert_eq!(reader.avoided.silent, [NodeId(1)].into());
+    for read in 1..5 {
+        let _ = reader.read(read, REPLICA, None);
+        assert_eq!(exchange(&mut reader, Some(1)).0, [read]);
+    }
+    reader.learn_basis(ReadBasis::new(grid(), ballot(2), None));
+    for read in 5..9 {
+        let _ = reader.read(read, REPLICA, None);
+        assert_eq!(exchange(&mut reader, Some(1)).0, [read]);
+    }
+
+    // Node 1 is up. It is asked at most once a tick, with the round of row 1.
+    reader.tick();
+    let _ = reader.read(9, REPLICA, None);
+    assert_eq!(
+        exchange(&mut reader, None),
+        (vec![9], [1, 4, 5, 6].into()),
+        "the round of row 1 also asks the silent node"
+    );
+    assert!(reader.avoided.silent.is_empty());
+    let mut asked = BTreeSet::new();
+    for read in 10..12 {
+        let _ = reader.read(read, REPLICA, None);
+        let (served, by) = exchange(&mut reader, None);
+        assert_eq!(served, [read]);
+        asked.extend(by);
+    }
+    assert_eq!(asked, (1..=6).collect(), "both rows serve");
+}
+
+/// A silent node gets one question a tick, however many rounds open.
+#[test]
+fn a_silent_acceptor_is_asked_once_a_tick() {
+    let mut reader = Reader::new(ME, 1);
+    reader.learn_basis(ReadBasis::new(grid(), ballot(2), None));
+    reader.avoided.silent.insert(NodeId(1));
+    for tick in 0..3 {
+        for read in 0..4 {
+            let _ = reader.read(4 * tick + read, REPLICA, None);
+        }
+        let asked = pre_reads(&reader.take_messages());
+        let probes = asked.iter().filter(|(to, _)| *to == NodeId(1)).count();
+        assert_eq!((asked.len(), probes), (4 * 3 + 1, 1));
+        reader.tick();
+    }
+}
+
+/// A silent acceptor that is not in the next basis is forgotten.
+#[test]
+fn a_silent_acceptor_leaves_with_its_configuration() {
+    let mut reader = Reader::new(ME, 1);
+    reader.learn_basis(ReadBasis::new(grid(), ballot(1), None));
+    reader.avoided.silent.insert(NodeId(1));
+    let moved = AcceptorConfig::new((2..=7).map(NodeId).collect(), QuorumSystem::grid(2, 3));
+    let _ = reader.read(0, REPLICA, None);
+    let _ = reader.take_messages();
+    reader.learn_basis(ReadBasis::new(moved, ballot(2), None));
+    assert!(reader.avoided.silent.is_empty());
+    // The old round has no answer: its members outside the basis stay out.
+    for _ in 0..READ_SILENT_TICKS {
+        reader.tick();
+    }
+    assert_eq!(
+        reader.avoided.silent,
+        [NodeId(4), NodeId(5), NodeId(6)].into()
+    );
+}
+
 /// A read on row 1 (nodes 4, 5, 6) that the replica refuses reads again on
 /// row 1, not on the default row of its token (row 0 for token 4).
 #[test]
