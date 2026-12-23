@@ -20,7 +20,9 @@ use moonpool_sim::{
     StorageProvider, TimeProvider, Workload,
 };
 use paros_client::{CallError, Calls, Client, Formed, InitError, Patience, rpc_config};
-use paros_control::cell::{MachineId, Plan, WriteLimits};
+use paros_control::cell::health::TaskHealth;
+use paros_control::cell::{MachineId, Plan, Task, WriteLimits};
+use paros_journal::config::Role;
 use paros_journal_moonpool::JournalRpc;
 use paros_protocol::{ListRequest, ListTenantsRequest, OpenRequest, Status};
 use parosctl::Cli;
@@ -344,7 +346,7 @@ impl Workload for Operator {
             self.init(ctx).await?;
             let plan = join::plan(&calls).await.map_err(failed)?;
             match self.1 {
-                Case::LostDisks => lost_disks(ctx, &self.0, &client, &plan).await,
+                Case::LostDisks => lost_disks(ctx, &self.0, &client, &calls, &plan).await,
                 Case::OtherLimits => other_limits(ctx, &self.0).await,
                 Case::DamagedManifest => damaged_manifest(ctx, &self.0, &calls, &plan).await,
                 Case::CutDeletion => cut_deletion(ctx, &self.0, &plan).await,
@@ -373,10 +375,60 @@ impl Operator {
     }
 }
 
+/// The names of the tasks that `plan` books on `machine`, with a role that
+/// `wanted` takes.
+fn tasks(
+    plan: &Plan,
+    machine: MachineId,
+    wanted: fn(Role) -> bool,
+) -> impl Iterator<Item = String> {
+    let journals = [plan.control(), plan.election()].into_iter();
+    journals.flat_map(move |booking| {
+        let here = booking.tasks();
+        let here = here.filter(move |(role, on)| *on == machine && wanted(*role));
+        here.map(|(role, _)| {
+            let (tenant, journal) = (booking.tenant, booking.journal);
+            let task = Task {
+                tenant,
+                journal,
+                role,
+            };
+            task.name()
+        })
+    })
+}
+
+/// Waits until `machine` reports the id `id`, a copy of the cell, and
+/// `tasks`.
+async fn reports(
+    ctx: &SimContext,
+    calls: &Calls<SimProviders>,
+    machine: SocketAddr,
+    id: MachineId,
+    tasks: BTreeMap<String, TaskHealth>,
+) -> SimulationResult<()> {
+    let end = ctx.time().now() + LONG;
+    loop {
+        let report = calls.report(machine, LONG).await;
+        if report
+            .as_ref()
+            .is_some_and(|one| one.machine == id && one.position.is_some() && one.tasks == tasks)
+        {
+            return Ok(());
+        }
+        assert!(
+            ctx.time().now() < end,
+            "{machine} reports {report:?}, not {tasks:?} of {id:?}"
+        );
+        ctx.time().sleep(POLL).await.map_err(failed)?;
+    }
+}
+
 async fn lost_disks(
     ctx: &SimContext,
     machines: &Machines,
     client: &Client<SimProviders>,
+    calls: &Calls<SimProviders>,
     plan: &Plan,
 ) -> SimulationResult<()> {
     let mut members = plan.control().nodes.members.values();
@@ -387,7 +439,17 @@ async fn lost_disks(
     };
 
     let one = next();
+    let old = plan.machines().iter().find(|(_, at)| **at == one);
+    let old = *old.expect("a machine of the plan").0;
+    let runs = tasks(plan, old, |_| true);
+    let runs = runs.map(|task| (task, TaskHealth::Runs)).collect();
+    reports(ctx, calls, one, old, runs).await?;
+
     machines.start(ctx, one, new_disk).await?;
+    let (new, _) = machines.found(ctx, one).await?;
+    let lost = tasks(plan, old, |role| matches!(role, Role::Node(_)));
+    let lost = lost.map(|task| (task, TaskHealth::Lost)).collect();
+    reports(ctx, calls, one, new, lost).await?;
     let formed = client.init(WriteLimits::DEFAULT).await.map_err(failed)?;
     for (machine, state) in formed {
         assert_eq!(state == Formed::LostItsDisk, machine == one, "{machine}");

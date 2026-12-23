@@ -1,0 +1,56 @@
+---
+// The index of the paper walkthroughs, from the registry of src/papers.ts: one
+// course, its parts in order, and the pages of each part, folded in its
+// chapters. public/paper.js fills the link to the page that the reader opened
+// last, keeps the open chapters, and shows the short path only.
+import Doc from "../../../layouts/Doc.astro";
+import PageTurn from "../../../components/PageTurn.astro";
+import { url } from "../../../nav";
+import { alsoOf, byPart, check, coreOf, HAS_CORE, PARTS, pathOf, sectionsOf, sourcesOf } from "../../../papers";
+check();
+const pages = (n: number) => `${n} ${n === 1 ? "page" : "pages"}`;
+---
+<Doc title="The papers" kicker="Paxos" section="paxos/"
+  description="The papers behind the flavors, as one course: each part tells its paper page by page, with drawings.">
+  <PageTurn slot="head" />
+  <nav class="paper-parts" aria-label="The parts of the course">
+    <ol>
+      {PARTS.map(({ paper, n }) => (
+        <li value={n}><a href={`#${paper.slug}`}>{paper.title}</a> <span>{pages(paper.topics.length)}</span></li>
+      ))}
+    </ol>
+    <p data-paper-continue hidden>Continue: <a></a></p>
+    {HAS_CORE && <p data-paper-short hidden><button class="btn" type="button" aria-pressed="false">★ Short path only</button></p>}
+  </nav>
+  <p class="aside">In a page, the keys ← and →, or a swipe, go to the page before and to the next one.</p>
+  {PARTS.map(({ paper, n }) => {
+    const core = coreOf(paper), chapters = byPart(paper.topics);
+    return (
+      <section class="paper-entry" data-core={core.length || undefined}>
+        <h2 id={paper.slug}>Part {n}: {paper.title}</h2>
+        <dl class="paper-sources">
+          {sourcesOf(paper).map((s) => (<><dt><a href={s.link}>{s.title}</a> ({s.year})</dt><dd>{s.authors}</dd></>))}
+        </dl>
+        {core.length > 0 && (
+          <nav class="paper-short" aria-label={`The short path of part ${n}`}>★ Short path: {pages(core.length)}, from <a href={url(pathOf(paper, core[0]))}>{core[0].title}</a></nav>
+        )}
+        <nav class="paper-topics" aria-label={`The pages of part ${n}, ${paper.title}`}>
+          {chapters.map(({ part, topics }) => {
+            const mine = topics.filter(([t]) => t.core).length;
+            return (
+              <details class="paper-chapter" data-chapter={`${paper.slug}/${topics[0][0].slug}`} open={chapters.length === 1}>
+                <summary><b>{part ?? (chapters.length === 1 ? "The pages" : "More pages")}</b> <span>{pages(topics.length)}{mine > 0 && ` · ★ ${mine}`}</span></summary>
+                <ol>
+                  {topics.map(([t, k]) => (
+                    <li value={k} data-core={t.core ? "" : undefined}><a href={url(pathOf(paper, t))}>{t.title}</a>{t.core && <span class="paper-star"> ★ short path</span>} <span>{[sectionsOf(t), alsoOf(t)].filter(Boolean).join("; ")}</span></li>
+                  ))}
+                </ol>
+              </details>
+            );
+          })}
+        </nav>
+      </section>
+    );
+  })}
+  <script is:inline src={url("paper.js")} />
+</Doc>

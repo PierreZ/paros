@@ -69,7 +69,10 @@ The site states facts about the code, and a false sentence there is a bug
 - **A copy is a finding.** Code, a list or a count typed into a page, where a reader of
   `website/site/src/lib/source.mjs` can take it from the repository, is a finding.
 - **The limits are said.** A page that shows what a part of paros does also says, in its
-  limits box, what it does not do.
+  limits box, what it does not do. A paper page (`/paxos/papers/`) has no limits box: it ends with
+  the "In paros" box (`website/site/AGENTS.md`, "The paper walkthroughs"). Prove each sentence of that
+  box against the code, and each sentence about the paper, the captions of the drawings too, against
+  the PDF of the paper (page and section).
 
 ## When the diff touches a format
 

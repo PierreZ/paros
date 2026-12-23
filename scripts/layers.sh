@@ -10,9 +10,10 @@
 # holds the facade and the client of a cell. Layers 8 and 9 hold the programs:
 # parosctl, then parosd, whose example runs parosctl. Layer 10 holds the crates
 # that only test or show the others (the walks and the site's wasm tool), and
-# layer 11 the walks that run on top of another walk: parosd-sim and
+# layer 11 the walks that run on top of another walk: election-sim and
 # replicated-state-machine-sim use the fault levels and the judges of
-# journal-sim.
+# journal-sim. Layer 12 holds parosd-sim, which judges the election of a cell
+# with the truth of election-sim too.
 #
 # The table is the one of #1409 with today's crates. A crate of the workspace
 # that is not here fails `scripts/check-layers.sh`, and so does a row whose
@@ -37,9 +38,9 @@ LAYER_TABLE='
 10 consensus-sim
 10 journal-sim
 10 paros-wasm
-11 parosd-sim
 11 replicated-state-machine-sim
 11 election-sim
+12 parosd-sim
 '
 
 # The highest pure layer.
