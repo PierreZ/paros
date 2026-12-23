@@ -702,7 +702,7 @@ impl ColocatedNode {
     ///
     /// If an assertion on its own invariants fails: a programmer error.
     #[must_use]
-    pub(crate) fn configs_in_force(&self) -> Option<(Vec<&AcceptorConfig>, &AcceptorConfig)> {
+    pub fn configs_in_force(&self) -> Option<(Vec<&AcceptorConfig>, &AcceptorConfig)> {
         if self.role != NodeRole::Leader {
             return None;
         }

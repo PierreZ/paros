@@ -37,13 +37,14 @@
 //! start can chain [`rpc_config`], one call for each journal: the result
 //! carries every one.
 //!
-//! Two kinds of packet carry data that the core does not page yet: the
+//! One kind of packet carries data that the core does not page yet: the
 //! registry that a handover of the matchmakers hands over
-//! (`ReconfigureOutcome::Stopped`, `ReconfigurePurpose::Bootstrap`), and
-//! the earlier configurations of the leader feedback
-//! (`LeaderFeedback::prior`). Both hold the registrations above the
-//! garbage-collection watermark, so only the garbage collection bounds
-//! them (L21 of `docs/design/known-limits.md`). A packet
+//! (`ReconfigureOutcome::Stopped`, `ReconfigurePurpose::Bootstrap`). It
+//! holds the registrations above the garbage-collection watermark, so only
+//! the garbage collection bounds it (L21 of `docs/design/known-limits.md`).
+//! The leader feedback reports at most `Limits::registry_page` earlier
+//! configurations (`LeaderFeedback::prior`), which the page of
+//! registrations below bounds. A packet
 //! larger than the frame of the runtime is refused with
 //! [`crate::PacketTooLarge`], never sent to be lost.
 
@@ -176,7 +177,8 @@ pub fn body_bytes(config: &JournalConfig) -> usize {
         .saturating_mul(command)
         .saturating_add(tunables.write_bytes);
     // A page of registrations: each with its fixed fields and its
-    // configuration.
+    // configuration. It bounds the prior configurations of a leader
+    // feedback too, at most a page of them.
     let registrations = limits
         .registry_page
         .saturating_mul(ENTRY_FIXED + configuration);

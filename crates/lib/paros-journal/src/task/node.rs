@@ -665,22 +665,21 @@ where
             self.declared = None;
             return;
         }
-        let Some(leading) = self.core.feedback().leading else {
+        // Every prior configuration, not the page of the feedback.
+        let Some((prior, _)) = self.core.configs_in_force() else {
             return;
         };
         let host = |address: &Address| self.network.host(address);
         // Every configuration in force is a set of the shard of the nodes,
         // oldest first ([`crate::shard`]).
-        let mut view: Declared = leading
-            .prior
+        let mut view: Declared = prior
             .iter()
             .map(|config| shard::hosts(&self.book, config.members(), &host))
             .collect();
         // A grid leader with a prior configuration in force: its Phase 1
         // held a seal of each one (`AcceptorConfig::has_phase1_seal`).
         if matches!(self.config.quorum, QuorumSystem::Grid { .. })
-            && leading
-                .prior
+            && prior
                 .iter()
                 .any(|config| config.members() != self.core.acceptors().members())
         {
@@ -761,8 +760,8 @@ where
         // last as the leader, and each prior configuration that its core
         // still holds in force (the view can be missing or older).
         let mut sets = self.declared.take().unwrap_or_default();
-        if let Some(leading) = self.core.feedback().leading {
-            for prior in &leading.prior {
+        if let Some((prior, _)) = self.core.configs_in_force() {
+            for prior in prior {
                 let prior = shard::hosts(&self.book, prior.members(), &host);
                 if !sets.contains(&prior) {
                     sets.push(prior);
@@ -969,9 +968,8 @@ where
         }
         let moving = self
             .core
-            .feedback()
-            .leading
-            .is_some_and(|leading| !leading.prior.is_empty());
+            .configs_in_force()
+            .is_some_and(|(prior, _)| !prior.is_empty());
         let matchmakers = self
             .core
             .matchmaker_set()

@@ -68,8 +68,14 @@ pub struct LeaderFeedback {
     /// repair probe open.
     pub settled: bool,
     /// The configurations other than its own that are still in force: the
-    /// other configurations of `H_b` until the GC floor is effective.
+    /// other configurations of `H_b` until the GC floor is effective,
+    /// oldest first. At most [`crate::contract::limits::Limits::registry_page`]
+    /// of them, the newest, so that no feedback grows with the registry; a
+    /// driver that needs every one reads `ColocatedNode::configs_in_force`.
     pub prior: Vec<AcceptorConfig>,
+    /// The count of older configurations in force that `prior` leaves out.
+    /// Zero whenever `prior` is empty.
+    pub prior_cut: usize,
     /// The floor this leadership made effective at a matchmaker quorum.
     pub gc_effective: Option<Ballot>,
     /// For each member that missed the last `CheckQuorum` window: the
