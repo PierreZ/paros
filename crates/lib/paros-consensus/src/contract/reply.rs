@@ -19,7 +19,13 @@
 //! the replica count. The client sends its request again, and the client
 //! table answers the copy from the first execution
 //! ([`Outcome::Repeat`]), so a request runs once and its client gets the
-//! same answer each time.
+//! same answer each time. **Every** replica of the tier answers a copy, not
+//! only the replier of its slot (frankenpaxos `Replica.executeCommand`), so
+//! one re-send is enough while one replica of the tier applies its slot and
+//! no message is lost. A replica that jumps past the slot
+//! ([`TrimmedTo`](crate::contract::message::Message::TrimmedTo)) answers
+//! nothing for it. The client can get the same answer from several
+//! replicas and keeps the first one.
 
 use crate::journal::state::Outcome;
 use crate::journal::{ClientAddress, ClientId, RequestId};
@@ -47,8 +53,9 @@ pub struct Reply {
     pub outcome: Outcome,
 }
 
-/// The results of one slot, from its answering replica: a [`Reply`] for each
-/// request of a client in the slot's batch, in batch order.
+/// The results of one slot, from one replica: a [`Reply`] for each request of
+/// a client in the slot's batch that the replica answers, in batch order (all
+/// of them from the slot's replier, the copies from any other replica).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ResultBatch {

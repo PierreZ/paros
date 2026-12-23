@@ -296,6 +296,7 @@ node).
 | mark | `paros-journal: a deposed leader's view is dropped` | a deposed leader never replaces the view of the leader that deposed it |
 | mark | `paros-journal: a caller declares the move it books` | a booked target keeps its quorum (`keep_of`) before its leader declares it |
 | mark | `paros-journal: controller: declares the move it orders` | a controller's target keeps its quorum (`keep_of`) before its leader declares it |
+| mark | `paros-journal: controller: drops a late feedback` | a late answer never replaces what its sender said since |
 | mark | `paros-journal: controller: a quorum of the target answers` | a controller calls a move only once all but the failures that its target tolerates answered |
 | mark | `paros-journal: a lost node answers it is lost` | a node whose store is lost answers the controller that it is lost |
 | mark | `paros-journal: a floor ends the shard of a registration` | the protection of a registration ends once a floor passes its ballot |

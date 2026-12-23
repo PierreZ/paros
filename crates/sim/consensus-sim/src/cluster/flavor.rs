@@ -410,6 +410,7 @@ impl Flavor {
                 reach::MULTI_RESENT_ELSEWHERE,
                 reach::MULTI_ANSWERED_AFTER_RESEND,
                 reach::MULTI_COPY_ANSWERED,
+                reach::REPLICA_REPLIED_COPY,
                 reach::MULTI_CUT_OTHER,
                 reach::MULTI_WRONG_MODE,
                 reach::COMPACTED,
@@ -1183,6 +1184,11 @@ pub enum Mutant {
     /// a node: a replier applies a slot and answers none of its clients. Caught by
     /// [`REPLIER`](crate::cluster::REPLIER).
     DropReplies,
+    /// The driver loses the result batches that a replica sends for the
+    /// slots of another replier: only the replier of its slot answers a copy,
+    /// so while a replica is down a client's re-send has no answer one time
+    /// in `replicas`. Caught by [`REPLIER`](crate::cluster::REPLIER).
+    SilentCopies,
     /// The driver drops every order of the journal controllers: the member
     /// that stopped for good stays in the configuration. Caught by
     /// [`HEALED`](crate::oracle::healed::HEALED) at the end of the settle
