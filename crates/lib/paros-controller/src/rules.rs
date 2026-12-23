@@ -276,7 +276,8 @@ fn fresh_nodes(view: &View, policy: &Policy) -> BTreeSet<NodeId> {
 ///   fresh, active member of the matchmaker set in force keeps, if any: the
 ///   controller takes its proposer as stopped (it reports no ballot above
 ///   the leader), and the leader that steps down campaigns above it. A
-///   campaign whose node feedback is late costs at most that one election.
+///   campaign whose node feedback is late, or that is open at a node whose
+///   next campaign leaves it outside, costs at most that one election.
 /// - `Some(Moves::Live)` when one of them is a proxy, a leader, or a node
 ///   whose next campaign names it, which may still campaign soon.
 fn leadership_moves(view: &View, policy: &Policy, leader: &NodeFeedback) -> Option<Moves> {

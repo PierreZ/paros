@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use moonpool_walk::{Cx, Phase, sometimes};
 use paros_consensus::contract::feedback::{MatchmakerFeedback, NodeFeedback, ProxyFeedback};
 use paros_consensus::contract::write::Bound;
-use paros_consensus::membership::{AcceptorConfig, MatchmakerId};
+use paros_consensus::membership::{AcceptorConfig, MatchmakerId, MatchmakerSet};
 use paros_consensus::node::OrderResult;
 use paros_consensus::{Ballot, NodeId};
 use paros_controller::{Decision, Learner, Order, Policy, Spares, View, evaluate};
@@ -165,8 +165,7 @@ impl Cluster {
                 .and_then(|node| node.matchmaker_set().cloned())
             && believed.generation == set.generation
         {
-            let members = believed.members();
-            judge_hand_over(order, members, |id| self.serves(id, members));
+            judge_hand_over(order, believed.members(), |id| self.serves(id, &believed));
         }
         for decision in [fresh, stale] {
             if let Decision::Order(order) = decision {
@@ -453,9 +452,14 @@ impl Cluster {
                 .iter()
                 .filter(|site| site.live.is_some())
                 .map(|site| site.id)
-                .filter(|id| self.keeps_majorities_without(*id))
+                .filter(|id| self.may_hold(*id))
                 .collect();
             if let Some(&matchmaker) = cx.rng().pick(&running) {
+                sometimes!(
+                    self.set_in_force()
+                        .is_some_and(|set| set.generation.0 > 0 && set.contains(matchmaker)),
+                    super::reach::MATCHMAKER_HELD_LATER
+                );
                 self.control.held = Some(matchmaker);
                 let party = super::Party::Matchmaker(matchmaker);
                 moonpool_walk::Model::crash(self, &party, cx);
@@ -508,21 +512,15 @@ impl Cluster {
         })
     }
 
-    /// The members of the matchmaker set that the node `leader` believes in
-    /// force, or none when it does not run or has no matchmakers.
-    fn matchmaker_set_of(&self, leader: NodeId) -> Vec<MatchmakerId> {
-        self.node(leader)
-            .live
-            .as_ref()
-            .and_then(|node| node.matchmaker_set())
-            .map_or_else(Vec::new, |set| set.members().to_vec())
-    }
-
-    /// Whether matchmaker `id` runs and is active in the set of `members`.
-    fn serves(&self, id: MatchmakerId, members: &[MatchmakerId]) -> bool {
+    /// Whether matchmaker `id` runs and is active in `set`. One that is
+    /// active in an earlier generation does not serve `set`, with the same
+    /// members too: a handover can come back to them.
+    fn serves(&self, id: MatchmakerId, set: &MatchmakerSet) -> bool {
         self.matchmaker(id).live.as_ref().is_some_and(|matchmaker| {
             let feedback = matchmaker.feedback();
-            feedback.active && feedback.set.members() == members
+            feedback.active
+                && feedback.set.generation == set.generation
+                && feedback.set.members() == set.members()
         })
     }
 
@@ -566,11 +564,14 @@ impl Cluster {
         // The driver's own count of the matchmaker set in force: the members
         // of the leader's set that do not serve it, and whether a matchmaker
         // runs outside it.
-        let set = self.matchmaker_set_of(*leader);
+        let set = node
+            .matchmaker_set()
+            .expect("a flavor with controllers has matchmakers");
         let unserved: Vec<MatchmakerId> = set
+            .members()
             .iter()
             .copied()
-            .filter(|id| !self.serves(*id, &set))
+            .filter(|id| !self.serves(*id, set))
             .collect();
         let unserved_down: Vec<MatchmakerId> = unserved
             .iter()
@@ -580,7 +581,7 @@ impl Cluster {
         let spare_matchmaker_runs = self
             .matchmaker_ids()
             .into_iter()
-            .any(|id| !set.contains(&id) && self.matchmaker(id).live.is_some());
+            .any(|id| !set.contains(id) && self.matchmaker(id).live.is_some());
         let decision = evaluate(&self.control.fresh, &self.spares(), &POLICY);
         judge(
             &decision,

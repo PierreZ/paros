@@ -241,8 +241,9 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   leads on the configuration below. Or it promised the `Prepare` of a candidate whose
   configuration leaves it outside, and that campaign ended. Its promise is above the leader, so
   it refuses what the leader sends and never learns that configuration. [`specs/tla/stranded/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/stranded/)
-  checks the rule, with the control `outside` that also asks the node to be outside the
-  leader's configuration. When each fresh node and proxy above the leader is stranded, rule 2
+  checks the rule on the belief of the node, with the control `outside` that also asks the node
+  to be outside the leader's configuration. No model checked the rule on the next campaign yet
+  (#1949 (questions for Specular)). When each fresh node and proxy above the leader is stranded, rule 2
   orders `StepDown` of the leader in place of the hold `LeadershipMoves`, but only while an
   election can follow: a matchmaker set is in force and the fresh nodes hold a Phase 1 quorum of
   the configurations that a campaign must cover. Else the leader stays and the journal goes on

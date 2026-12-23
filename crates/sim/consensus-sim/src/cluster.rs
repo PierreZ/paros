@@ -253,6 +253,10 @@ pub mod reach {
     /// A matchmaker that served a later generation lost its disk.
     pub const MATCHMAKER_WIPED_LATER: &str =
         "cluster: a matchmaker of a later generation lost its disk";
+    /// A member of a matchmaker set that a handover chose stops when the
+    /// faults stop, and stays down until a node is replaced.
+    pub const MATCHMAKER_HELD_LATER: &str =
+        "cluster: a member of a later matchmaker set stays down";
     /// An owner started a handover while the other owner ran one.
     pub const OWNERS_AT_ONCE: &str = "cluster: two owners ran a handover at once";
     /// An owner's decree adopted the set of another owner.
