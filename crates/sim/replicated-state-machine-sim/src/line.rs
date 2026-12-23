@@ -10,6 +10,8 @@
 //! write of their turn, as when the journal answers more slowly than the
 //! member waits. With many writers, such a checkpoint write can also land only
 //! after some more reads of the member.
+//! The line also loses one transfer on its way in the turn of some members, and
+//! the first read of the floor after a truncate with no answer.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -44,6 +46,10 @@ const LOSE_TRUNCATE: f64 = 0.7;
 const LOSE_FLOOR: f64 = 0.5;
 const LOSE_LEADER: f64 = 0.4;
 const LOSE_FOLD: f64 = 0.7;
+
+/// The odds that the answer of a copy of a write that landed is lost: only a
+/// read then tells the member, which another writer may have replaced.
+const LOSE_COPY: f64 = 0.6;
 
 /// The longest stop of a member after a write. It ends before that when
 /// another member took the writer, wrote a checkpoint and truncated
@@ -90,6 +96,13 @@ pub struct Line<J> {
     /// Whether the line loses the answer of each [`Late`] call in the turn
     /// of the member.
     late: [bool; 3],
+    /// Whether the line still loses the read of the floor after a truncate
+    /// with no answer in the turn of the member. It loses one: the member
+    /// truncates again and reads the floor then.
+    late_floor: AtomicBool,
+    /// Whether the line still loses a transfer on its way in the turn of the
+    /// member. It loses one: the next copy lands.
+    drops_transfer: AtomicBool,
     /// Whether the last write or truncate got no answer.
     silent: AtomicBool,
     /// Whether a checkpoint write in the turn of the member lands only after
@@ -178,6 +191,8 @@ impl<J: Journal> Line<J> {
             inner,
             me,
             late,
+            late_floor: AtomicBool::new(true),
+            drops_transfer: AtomicBool::new(random.random_bool(0.5)),
             silent: AtomicBool::new(false),
             lands_late: random.random_bool(0.5),
             random,
@@ -270,6 +285,12 @@ impl<J: Journal> Line<J> {
         self.late[call as usize] && self.registry.phase().turn == Some(self.me)
     }
 
+    /// Does the fault `once` strike this call of the turn of the member? It
+    /// strikes one call.
+    fn strikes_once(&self, once: &AtomicBool) -> bool {
+        self.registry.phase().turn == Some(self.me) && once.swap(false, Ordering::Relaxed)
+    }
+
     /// Did the last write or truncate get no answer?
     pub fn is_silent(&self) -> bool {
         self.silent.load(Ordering::Relaxed)
@@ -324,7 +345,9 @@ impl<J: Journal> Journal for Line<J> {
             // covers and its first record.
             self.wait().await;
         }
-        if self.fits(&records) && self.strikes(self.drop) {
+        let drops = self.fits(&records)
+            && (self.strikes(self.drop) || (is_command && self.strikes_once(&self.drops_transfer)));
+        if drops {
             let mut seen = self.seen();
             seen.cut |= own_run;
             seen.dropped = Some((leader, seq));
@@ -365,6 +388,7 @@ impl<J: Journal> Journal for Line<J> {
         // journal is lost.
         let lost = match &answer {
             Err(CallError::TooLarge) => false,
+            Ok(written) if written.duplicate && self.strikes(LOSE_COPY) => true,
             _ if is_command => self.strikes(self.lose) || self.is_late(Late::Transfer),
             _ => self.strikes(LOSE_CHECKPOINT) || self.is_late(Late::Checkpoint),
         };
@@ -404,6 +428,9 @@ impl<J: Journal> Journal for Line<J> {
         } else {
             self.lose_read
         };
+        if floor_unknown && self.strikes_once(&self.late_floor) {
+            return Err(CallError::Unknown);
+        }
         self.or_lost(answer, odds)
     }
 

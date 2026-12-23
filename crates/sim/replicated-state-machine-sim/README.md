@@ -49,6 +49,8 @@ A campaign runs in one of the two writer modes of the journal:
    Some members get no answer to any transfer, some none to any
    truncate, and some none to any write of their checkpoint, as when the journal answers each call
    later than they wait: they learn from a read what landed, and go on.
+   The line also loses one transfer on its way in the turn of some members,
+   and the first read of the floor after a truncate with no answer.
    With many writers, such a write can also land after some more reads. A new member then
    starts from the checkpoint at the floor, and every member must reach the
    end that it read.

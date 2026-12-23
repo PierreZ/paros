@@ -3896,6 +3896,17 @@ fn a_write_with_no_answer_while_the_journal_is_settled_is_red() {
 }
 
 #[test]
+fn a_read_with_no_answer_while_the_journal_is_settled_is_red() {
+    let mut h = settled_with(&Journal::new());
+    let read = Operation::Read {
+        from: Seq(0),
+        max: 1,
+    };
+    let at = h.call(WRITER, read, Answer::Unknown);
+    h.assert_red("answered", at, "got no answer within the call timeout");
+}
+
+#[test]
 fn a_write_with_no_answer_before_the_journal_settled_is_green() {
     // The write is sent after the faults stopped, before a poll finds the
     // journal settled: a change of leader may still cost a timeout.
