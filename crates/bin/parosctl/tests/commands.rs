@@ -117,7 +117,7 @@ fn a_person_types_a_command() {
     ] {
         let line = format!("parosctl --cell 10.0.1.1:4500,10.0.1.2:4500 {line}");
         let machines = vec![socket(1), socket(2)];
-        let listen = "127.0.0.1:0".parse().expect("an address");
+        let listen = None;
         let reach = Reach { machines, listen };
         let cli = Cli {
             reach,
@@ -154,6 +154,10 @@ fn a_bad_line_is_refused() {
         ),
         (
             "--cell 10.0.1.1:4500 create a/b/c",
+            ErrorKind::ValueValidation,
+        ),
+        (
+            "--cell 10.0.1.1:4500 read acme/orders --limit 0",
             ErrorKind::ValueValidation,
         ),
         ("status", ErrorKind::MissingRequiredArgument),

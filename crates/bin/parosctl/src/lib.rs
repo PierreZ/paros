@@ -41,9 +41,8 @@ pub struct Cli {
     /// How to reach the cell.
     #[command(flatten)]
     pub reach: Reach,
-    /// How long the command goes on, in seconds, before it gives up. `read
-    /// --follow` and a `write` of the input go on, and give up when the cell
-    /// does not answer in that time.
+    /// How long the command waits for the cell, in seconds, before it gives
+    /// up.
     #[arg(
         long,
         env = "PAROS_TIMEOUT",
@@ -72,9 +71,10 @@ pub struct Reach {
     )]
     pub machines: Vec<SocketAddr>,
     /// The address where the machines reach this command: a journal sends
-    /// its answers there. Port 0 takes a free port.
-    #[arg(long, value_name = "IP:PORT", default_value = "127.0.0.1:0", value_parser = address)]
-    pub listen: SocketAddr,
+    /// its answers there. The default is the address of this host on the
+    /// network of the first machine, with a free port.
+    #[arg(long, value_name = "IP:PORT", value_parser = address)]
+    pub listen: Option<SocketAddr>,
 }
 
 /// The name of a journal as a person types it: `tenant/journal`.
@@ -178,7 +178,7 @@ pub struct Range {
     #[arg(long, value_name = "POSITION")]
     pub from: Option<u64>,
     /// Print at most this many records.
-    #[arg(long, value_name = "COUNT")]
+    #[arg(long, value_name = "COUNT", value_parser = clap::value_parser!(u64).range(1..))]
     pub limit: Option<u64>,
     /// Print each new record when it comes, until Ctrl-C.
     #[arg(long, short)]
@@ -222,6 +222,8 @@ pub enum CommandError {
     NoJournal(JournalPath),
     /// The write of [`Command::Write`] has no answer.
     MaybeWritten,
+    /// This line of the input is larger than one write.
+    LineTooLarge(u64),
     /// The network of the program failed.
     Network(io::Error),
     /// The output takes no more text, or the input failed.
@@ -281,6 +283,12 @@ impl fmt::Display for CommandError {
             Self::MaybeWritten => f.write_str(
                 "the journal did not say that it took the records: they can be in it, now or later",
             ),
+            Self::LineTooLarge(line) => write!(
+                f,
+                "line {line} of the input is larger than one write ({} bytes): \
+                 it is not written, and no line after it",
+                WriteLimits::DEFAULT.bytes
+            ),
             Self::Network(error) => write!(f, "the network failed: {error}"),
             Self::Terminal(error) => write!(f, "the input or the output failed: {error}"),
         }
@@ -296,6 +304,7 @@ impl std::error::Error for CommandError {
             | Self::JournalExists(_)
             | Self::NoTenant(_)
             | Self::NoJournal(_)
+            | Self::LineTooLarge(_)
             | Self::MaybeWritten => None,
             Self::Network(error) | Self::Terminal(error) => Some(error),
         }
@@ -334,17 +343,6 @@ impl Command {
             | Self::Status { .. }
             | Self::Show { .. }
             | Self::Read { .. } => false,
-        }
-    }
-
-    /// Whether the command goes on until the person ends it: its input, or
-    /// the program.
-    #[must_use]
-    pub fn goes_on(&self) -> bool {
-        match self {
-            Self::Write { records, .. } => records.is_empty(),
-            Self::Read { range, .. } => range.follow,
-            _ => false,
         }
     }
 

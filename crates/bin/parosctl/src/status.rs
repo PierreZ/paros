@@ -616,21 +616,21 @@ fn last_sentences(report: &Report) -> String {
             "a create does not answer."
         });
     }
-    if let Controller::Silent(_) = report.controller {
-        text.push_str(" The controller does not answer: a create can wait.");
-    }
-    if let Some(machines) = &report.machines {
+    let too_few = report.machines.as_ref().and_then(|machines| {
         let of = |state| machines.iter().filter(|line| line.state == state).count();
         let (up, needed) = (of(MachineState::Answers), Shape::CELL.least_machines());
         // A machine whose state is unknown can be up.
-        if up + of(MachineState::Unknown) < needed {
-            let up = count(up, "machine answers", "machines answer");
-            write!(
-                text,
-                " A create waits: {up}, and a new journal needs {needed}."
-            )
-            .expect("a String takes every text");
-        }
+        (up + of(MachineState::Unknown) < needed).then_some((up, needed))
+    });
+    if let Some((up, needed)) = too_few {
+        let up = count(up, "machine answers", "machines answer");
+        write!(
+            text,
+            " A create waits: {up}, and a new journal needs {needed}."
+        )
+        .expect("a String takes every text");
+    } else if let Controller::Silent(_) = report.controller {
+        text.push_str(" The controller does not answer: a create can wait.");
     }
     let silent = |socket: &SocketAddr| format!("{socket} does not answer");
     let attention: Vec<String> = if let Some(machines) = &report.machines {
@@ -652,22 +652,34 @@ fn last_sentences(report: &Report) -> String {
     }
     text.push('\n');
     text.push_str(&list(attention));
-    // While a machine is away, its spares are too, and the lines above say it.
-    let away =
-        |line: &MachineLine| matches!(line.state, MachineState::Silent | MachineState::Unknown);
-    let mut machines = report.machines.iter().flatten();
-    let bare = report.journals.iter().filter(|line| line.spares == Some(0));
-    if let bare @ 1.. = bare.count()
-        && !machines.any(away)
-    {
-        let who = count(bare, "journal has", "journals have");
-        writeln!(
-            text,
-            "{who} no spare left: nothing replaces the next machine that loses its disk."
-        )
-        .expect("a String takes every text");
-    }
+    text.push_str(&no_spare_left(report));
     text
+}
+
+/// The line for the journals that cannot replace one more machine, or nothing.
+fn no_spare_left(report: &Report) -> String {
+    // A spare on a machine that is away comes back with it.
+    let holds_a_spare = |line: &MachineLine| {
+        matches!(line.state, MachineState::Silent | MachineState::Unknown)
+            && line.journals.is_none_or(|(_, spares)| spares > 0)
+    };
+    let mut machines = report.machines.iter().flatten();
+    let bare: Vec<_> = report
+        .journals
+        .iter()
+        .filter(|line| line.spares == Some(0))
+        .collect();
+    if bare.is_empty() || machines.any(holds_a_spare) {
+        return String::new();
+    }
+    let who = count(bare.len(), "journal has", "journals have");
+    let cell = bare.iter().any(|line| line.name.starts_with("(cell)/"));
+    let cell = if cell {
+        " (those of the cell count)"
+    } else {
+        ""
+    };
+    format!("{who} no spare left{cell}: nothing replaces the next machine that loses its disk.\n")
 }
 
 fn machine_row(line: &MachineLine) -> Vec<String> {

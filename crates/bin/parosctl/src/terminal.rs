@@ -17,6 +17,10 @@ pub trait Terminal: Sync {
     /// Tells the person something that is not in the answer (stderr).
     fn note(&self, text: &str);
 
+    /// Says whether the command waits for the person or for new records, and
+    /// not for the cell. No limit of time holds then.
+    fn idle(&self, _idle: bool) {}
+
     /// The next record of the input (stdin), or `None` at its end.
     fn poll_record(&self, context: &mut Context<'_>) -> Poll<Option<io::Result<Vec<u8>>>>;
 }

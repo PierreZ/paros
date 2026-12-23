@@ -2,6 +2,7 @@
 //! ([`parosctl::program::run`]).
 
 use std::io::{self, BufRead as _, IsTerminal as _, Write as _};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::process::ExitCode;
 use std::sync::{Mutex, PoisonError};
 use std::task::{Context, Poll};
@@ -56,8 +57,22 @@ fn lines() -> Receiver<io::Result<Vec<u8>>> {
     input
 }
 
+/// The address of this host on the network of `machine`, with a free port. It
+/// sends nothing: the system only chooses the way to `machine`.
+fn this_host(machine: SocketAddr) -> Option<SocketAddr> {
+    let any = match machine {
+        SocketAddr::V4(_) => SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
+        SocketAddr::V6(_) => SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
+    };
+    let socket = UdpSocket::bind(any).ok()?;
+    socket.connect(machine).ok()?;
+    let mut here = socket.local_addr().ok()?;
+    here.set_port(0);
+    Some(here)
+}
+
 fn main() -> ExitCode {
-    let cli = match Cli::try_parse() {
+    let mut cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error) => {
             let no_cell = error.kind() == ErrorKind::MissingRequiredArgument
@@ -69,6 +84,9 @@ fn main() -> ExitCode {
             return ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(2));
         }
     };
+    if cli.reach.listen.is_none() {
+        cli.reach.listen = cli.reach.machines.first().copied().and_then(this_host);
+    }
     let types = matches!(&cli.command, Command::Write { records, .. } if records.is_empty());
     if types && io::stdin().is_terminal() {
         eprintln!("Each line is a record. Ctrl-D ends.");

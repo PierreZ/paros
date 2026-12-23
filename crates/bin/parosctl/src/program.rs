@@ -4,8 +4,10 @@
 
 use std::fmt;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::pin::pin;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures::future::{Either, select};
@@ -18,7 +20,13 @@ use crate::terminal::Terminal;
 use crate::{Cli, Command, CommandError};
 
 /// How long a person waits before the program says that it still works.
-const SILENCE: Duration = Duration::from_secs(3);
+pub(crate) const SILENCE: Duration = Duration::from_secs(3);
+
+/// How often the program looks at the time of the last progress.
+const TICK: Duration = Duration::from_millis(250);
+
+/// The address of a program that has none: a free port of this host.
+const LOCAL: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 
 /// Why a command failed.
 #[derive(Debug)]
@@ -27,7 +35,7 @@ pub enum Error {
     Listen(SocketAddr),
     /// The network of the program failed.
     Network(io::Error),
-    /// The command did not end in the time of `--timeout`.
+    /// The cell gave nothing in the time of `--timeout`.
     TimedOut {
         /// The time that it had.
         after: Duration,
@@ -49,7 +57,7 @@ impl fmt::Display for Error {
             }
             Self::Network(error) => write!(f, "the network failed: {error}"),
             Self::TimedOut { after, changes } => {
-                write!(f, "the command did not end in {} s", after.as_secs())?;
+                write!(f, "nothing came from the cell in {} s", after.as_secs())?;
                 if *changes {
                     f.write_str(": it can still do what the command asked, or have done it")?;
                 }
@@ -92,13 +100,77 @@ impl Error {
     }
 }
 
+/// A [`Terminal`] that knows when the command last printed, so that the time
+/// of a slow reader of the output is not the time of the cell.
+struct Watched<'a, T, C> {
+    inner: &'a T,
+    time: &'a C,
+    /// The last progress, and whether the command is idle.
+    state: Mutex<(Duration, bool)>,
+}
+
+impl<T: Terminal, C: LocalTimeProvider> Watched<'_, T, C> {
+    fn state(&self) -> MutexGuard<'_, (Duration, bool)> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Ends when the command waited for the cell for the time `after`, with no
+    /// progress. When it `speaks`, it tells the person after [`SILENCE`].
+    async fn limit(&self, after: Duration, speaks: bool) {
+        let mut told = !speaks;
+        loop {
+            let (last, idle) = *self.state();
+            let silent = self.time.now().saturating_sub(last);
+            if idle || silent < SILENCE {
+                told = !speaks;
+            }
+            let left = after.saturating_sub(silent);
+            if !idle {
+                if left.is_zero() {
+                    return;
+                }
+                if silent >= SILENCE && !told {
+                    told = true;
+                    let left = left.as_secs();
+                    self.inner.note(&format!(
+                        "No answer yet. The command waits {left} s more at most.\n"
+                    ));
+                }
+            }
+            let next = if idle { TICK } else { TICK.min(left) };
+            if self.time.sleep(next).await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
+impl<T: Terminal, C: LocalTimeProvider + Sync> Terminal for Watched<'_, T, C> {
+    fn print(&self, text: &str) -> io::Result<()> {
+        let printed = self.inner.print(text);
+        self.state().0 = self.time.now();
+        printed
+    }
+
+    fn note(&self, text: &str) {
+        self.inner.note(text);
+    }
+
+    fn idle(&self, idle: bool) {
+        *self.state() = (self.time.now(), idle);
+    }
+
+    fn poll_record(&self, context: &mut Context<'_>) -> Poll<Option<io::Result<Vec<u8>>>> {
+        self.inner.poll_record(context)
+    }
+}
+
 /// Runs the command of `cli`, and prints its answer on `terminal`.
 ///
 /// The program listens, because a journal sends each answer as a packet to
-/// the address of its client. A command that is not done after
-/// [`Cli::timeout`] ends there, except one that goes on until the person ends
-/// it ([`Command::goes_on`]). One call of the cell gives up before that, so
-/// that its error says what did not answer.
+/// the address of its client. A command ends when the cell gave nothing for
+/// [`Cli::timeout`]. One call of the cell gives up before that, so that its
+/// error says what did not answer.
 ///
 /// # Errors
 ///
@@ -108,7 +180,7 @@ pub async fn run<P: RpcProviders>(
     cli: &Cli,
     terminal: &impl Terminal,
 ) -> Result<(), Error> {
-    let listen = cli.reach.listen;
+    let listen = cli.reach.listen.unwrap_or(LOCAL);
     if listen.ip().is_unspecified() {
         return Err(Error::Listen(listen));
     }
@@ -127,26 +199,25 @@ pub async fn run<P: RpcProviders>(
     };
     let time = providers.time().clone();
     let client = Client::new(providers, rpc, journals, me, machines, patience);
+    let terminal = Watched {
+        inner: terminal,
+        time: &time,
+        state: Mutex::new((time.now(), false)),
+    };
     let ended = async {
-        match select(pin!(cli.command.run(&client, terminal)), pin!(driver.run())).await {
+        match select(
+            pin!(cli.command.run(&client, &terminal)),
+            pin!(driver.run()),
+        )
+        .await
+        {
             Either::Left((printed, _)) => printed.map_err(Error::Command),
             Either::Right((error, _)) => Err(Error::Network(error)),
         }
     };
-    if cli.command.goes_on() {
-        return ended.await;
-    }
-    let limit = async {
-        let left = after.saturating_sub(SILENCE);
-        let _ = time.sleep(after.min(SILENCE)).await;
-        if !left.is_zero() && !matches!(cli.command, Command::Status { .. }) {
-            let left = left.as_secs();
-            terminal.note(&format!(
-                "No answer yet. The command goes on for {left} s at most.\n"
-            ));
-        }
-        let _ = time.sleep(left).await;
-    };
+    // `status` says by itself what does not answer.
+    let speaks = !matches!(cli.command, Command::Status { .. });
+    let limit = terminal.limit(after, speaks);
     match select(pin!(ended), pin!(limit)).await {
         Either::Left((ended, _)) => ended,
         Either::Right(_) if matches!(cli.command, Command::Write { .. }) => {

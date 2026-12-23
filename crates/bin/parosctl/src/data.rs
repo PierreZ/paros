@@ -11,6 +11,7 @@ use moonpool_core::LocalTimeProvider as _;
 use moonpool_rpc::RpcProviders;
 use paros_client::{Client, Journal, JournalError, Seq, Value, WriteLimits};
 
+use crate::program::SILENCE;
 use crate::terminal::Terminal;
 use crate::{CommandError, JournalPath, Range};
 
@@ -52,14 +53,21 @@ pub(crate) async fn write_input<P: RpcProviders>(
     on_journal(client, path, async |journal| {
         // A record that did not fit in the write before.
         let mut held: Option<Vec<u8>> = None;
+        let mut lines = 0;
         loop {
-            let first = match held.take() {
-                Some(first) => first,
-                None => match record().await {
-                    Some(first) => first.map_err(CommandError::Terminal)?,
-                    None => break,
-                },
+            let first = if let Some(first) = held.take() {
+                first
+            } else {
+                terminal.idle(true);
+                let first = record().await;
+                terminal.idle(false);
+                let Some(first) = first else { break };
+                first.map_err(CommandError::Terminal)?
             };
+            lines += 1;
+            if first.len() > bytes {
+                return Err(CommandError::LineTooLarge(lines));
+            }
             let mut size = first.len();
             let mut values = vec![Value::from(first)];
             while values.len() < most
@@ -73,6 +81,7 @@ pub(crate) async fn write_input<P: RpcProviders>(
                 }
                 values.push(Value::from(next));
             }
+            lines += values.len() as u64 - 1;
             if journal.writer().is_none() {
                 journal.take_over().await?;
             }
@@ -129,29 +138,37 @@ pub(crate) async fn read<P: RpcProviders>(
             end = end.min(last(start, limit));
         }
         let mut at = start;
-        let mut answers = true;
+        // A person who follows a journal waits as long as it takes.
+        terminal.idle(range.follow);
+        let mut away = false;
         while at < end {
-            let records = match journal.read(at, end.min(last(at, PAGE))).await {
-                // A person who follows a journal waits until it is back.
-                Err(JournalError::NoAnswer | JournalError::Open(_)) if range.follow => {
-                    if answers {
+            let read = pin!(journal.read(at, end.min(last(at, PAGE))));
+            let read = match select(read, pin!(time.sleep(SILENCE))).await {
+                Either::Left((read, _)) => read,
+                Either::Right((_, read)) => {
+                    if range.follow && !away {
+                        away = true;
                         terminal.note(&format!(
-                            "The journal `{path}' does not answer: the command tries again\n"
+                            "The journal `{path}' does not answer: the command waits for it\n"
                         ));
                     }
-                    answers = false;
-                    continue;
+                    read.await
                 }
-                records => records?,
             };
-            answers = true;
+            let records = match read {
+                Err(JournalError::NoAnswer | JournalError::Open(_)) if range.follow => continue,
+                read => read?,
+            };
+            if away {
+                away = false;
+                terminal.note(&format!("The journal `{path}' answers again\n"));
+            }
             if records.is_empty() {
                 if !range.follow {
                     break;
                 }
-                time.sleep(LOOK)
-                    .await
-                    .map_err(|error| CommandError::Network(std::io::Error::other(error)))?;
+                let paused = time.sleep(LOOK).await;
+                paused.map_err(|error| CommandError::Network(std::io::Error::other(error)))?;
                 continue;
             }
             at = last(at, records.len() as u64);

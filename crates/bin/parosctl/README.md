@@ -76,7 +76,7 @@ and one for each journal. The command ends in 12 seconds at most: what it did
 not read by then prints as `unknown`. With a `--timeout` below 12 seconds, the
 command can end with the error of the timeout and print no fact.
 
-A journal with no spare left, or too few machines for a new journal, gets a
+Journals with no spare left, or too few machines for a new journal, get a
 sentence at the end. `status details` has no line for a disk that was lost when
 another machine has the address.
 
@@ -87,6 +87,7 @@ A command gives up after 30 seconds, or after `--timeout SECONDS`. The error
 says what it knows: no machine answered, or the machines answer and the cell is
 not ready, for example because it has no controller now. A second line says what
 to do. After three seconds with no answer, the command says that it still waits.
+The time that a slow reader of the output takes, such as `less`, does not count.
 
 `init` forms the cell from the machines that `--cell` names, and the operator
 runs it one time. Name every machine. When the command stops in the middle, run
@@ -127,13 +128,15 @@ control character or a byte that is no UTF-8 is `\xNN`, and a backslash is `\\`,
 in the way of `fdbcli`. So a file that goes through `write` and `read` comes back
 the same only when it has none of them.
 
-`write` of the input and `read --follow` have no limit of time for the whole
-command. `--timeout` is then the time that the cell has to answer.
+`write` of the input ends when a write has no answer after `--timeout`: the time
+that the input takes does not count. `read --follow` needs a cell that answers when
+it starts. After that it waits as long as it takes, and says when the journal goes
+away and when it is back.
 
 The program prints the answer on stdout. Every other text goes to stderr:
-`ERROR:` and the reason, with code 1, or a note, such as "has no records". It listens, because a journal sends its answers to the address of the
-client: with machines on other hosts, give `--listen` an address of this host
-that they can call. The default is a free port of `127.0.0.1`.
+`ERROR:` and the reason, with code 1, or a note, such as "has no records". It listens, because a journal sends its answers to the address of the client. It
+takes the address of this host on the network of the first machine, and a free
+port. `--listen` gives another one, for example behind a NAT.
 
 The library holds everything but the process: `program::run` takes the
 providers of moonpool from its caller, so a simulation runs the same program.
@@ -148,9 +151,10 @@ moonpool-sim.
   that do not fit in one write are refused, and the old writer lost its place.
 - `read` ends with "the records below position N are gone" when the writer
   trims the journal while the command runs. Run it again.
+- A line of a file from Windows keeps its `\r`, which `read` prints as `\x0d`.
 - A `write` of the command line takes at most as many records as one write
-  carries (1,024). The input has no such limit, and a record of it ends with a
-  new line.
+  carries (1,024). The input has no limit of records, but one line fits in one
+  write (10 MB).
 - `status` reads the members in force of a journal, and the two journals of the
   cell from the plan. It does not know the spares that replace a lost machine
   (#1912, new spares).

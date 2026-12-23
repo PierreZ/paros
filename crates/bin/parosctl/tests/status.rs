@@ -369,8 +369,16 @@ fn a_machine_that_lost_its_disk_counts_in_no_number() {
     set_health(&mut facts, 7, Health::Answers);
     assert_eq!(line(&report(&facts), "acme/orders").spares, Some(0));
     let text = ending(&facts);
-    let warning = "no spare left: nothing replaces the next machine that loses its disk.\n";
+    let warning = "no spare left (those of the cell count): nothing replaces the next machine that loses its disk.\n";
     assert!(text.ends_with(warning), "{text}");
+    // A dead machine that holds no spare changes nothing of that.
+    facts.asked.insert(socket(5), Asked::Silent);
+    set_health(&mut facts, 7, Health::Silent);
+    let text = ending(&facts);
+    assert!(text.ends_with(warning), "{text}");
+    // One that holds a spare can bring it back.
+    kill(&mut facts, 1);
+    assert!(!ending(&facts).contains("no spare left"));
 }
 
 #[test]

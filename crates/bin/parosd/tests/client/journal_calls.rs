@@ -9,8 +9,10 @@
 //! Every run draws a new seed, and a red run prints it.
 
 use std::collections::BTreeSet;
+use std::io;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::Poll;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -193,9 +195,15 @@ fn write_words(records: &[String]) -> Vec<&str> {
     words.chain(records.iter().map(String::as_str)).collect()
 }
 
-/// Writes `records` with `parosctl write`, and answers what it said.
+/// Writes `records` with `parosctl write`, on the command line or in the
+/// input, and answers what it said.
 async fn type_records(ctx: &SimContext, records: &[String]) -> SimulationResult<Said> {
-    what_it_said(records, parosctl(ctx, &write_words(records)).await?)
+    if ctx.random().random_ratio() < 0.5 {
+        return what_it_said(records, parosctl(ctx, &write_words(records)).await?);
+    }
+    let person = Person::with(records);
+    let ended = types(ctx, &person, &["write", ORDERS]).await?;
+    what_it_said(records, ended.map(|()| person.printed()))
 }
 
 /// Reads what `parosctl write` printed for `records`.
@@ -550,13 +558,40 @@ async fn input_and_follow(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     let limit = u64::from(WriteLimits::DEFAULT.records);
     let count = 2 * limit + 10;
     let mut records: Vec<String> = (0..count).map(|n| format!("line {n}")).collect();
-    let typist = Person::default();
-    let input = records.iter().map(|record| record.clone().into_bytes());
-    *typist.input.lock().expect("no panic") = input.collect();
+    let typist = Person::with(&records);
     assert_eq!(types(ctx, &typist, &["write", ORDERS]).await?, Ok(()));
     let writes = [(0, limit), (limit, limit), (2 * limit, 10)];
     let writes = writes.map(|(at, count)| data::committed(Seq(at), count));
     assert_eq!(typist.printed(), writes.concat());
+
+    // Two records fill one write, the third one waits for the next. A moment
+    // with no record ends a write too. Then the input fails.
+    let large = usize::try_from(WriteLimits::DEFAULT.bytes / 5 * 2).expect("a small limit");
+    let larger = ["a", "b", "c"].map(|letter| letter.repeat(large));
+    let typist = Person::with(&larger);
+    {
+        let mut input = typist.input.lock().expect("no panic");
+        input.push_back(Poll::Pending);
+        input.push_back(Poll::Ready(Ok(b"after".to_vec())));
+        input.push_back(Poll::Pending);
+        input.push_back(Poll::Ready(Err(io::Error::other("the disk of the input"))));
+    }
+    let ended = types(ctx, &typist, &["write", ORDERS]).await?;
+    let error = ended.expect_err("the input failed");
+    assert!(error.contains("the disk of the input"), "{error}");
+    let writes = [(count, 2), (count + 2, 1), (count + 3, 1)];
+    let writes = writes.map(|(at, count)| data::committed(Seq(at), count));
+    assert_eq!(typist.printed(), writes.concat());
+    records.extend(larger);
+    records.push("after".to_owned());
+
+    // One line that no write carries.
+    let typist = Person::with(["small".to_owned(), "x".repeat(large * 3), "lost".to_owned()]);
+    let ended = types(ctx, &typist, &["write", ORDERS]).await?;
+    assert_eq!(ended, Err(CommandError::LineTooLarge(2).to_string()));
+    records.push("small".to_owned());
+    let count = records.len() as u64;
+    assert_eq!(typist.printed(), data::committed(Seq(count - 1), 1));
 
     let reader = Person::default();
     let every = (count + 2).to_string();
@@ -580,7 +615,10 @@ async fn input_and_follow(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     late?;
     assert_eq!(followed?, Ok(()));
     assert_eq!(reader.printed(), records.join("\n") + "\n");
-    let away = format!("The journal `{ORDERS}' does not answer: the command tries again\n");
+    let away = format!(
+        "The journal `{ORDERS}' does not answer: the command waits for it\n\
+         The journal `{ORDERS}' answers again\n"
+    );
     assert_eq!(reader.notes(), away);
     Ok(())
 }
@@ -841,6 +879,16 @@ async fn time_limit(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     assert_eq!(timed(LIMIT, &["tenant", "create", "beta"]).await?, silent);
     assert_eq!(timed(LIMIT, &["read", ORDERS]).await?, silent);
     assert_eq!(timed(LIMIT, &["write", ORDERS, "one"]).await?, silent);
+    // The person knows that the command still waits, and the input has the
+    // same limit.
+    let began = ctx.time().now();
+    let person = Person::with(["one"]);
+    let limit = LIMIT.as_secs().to_string();
+    let words = ["--timeout", &limit, "write", ORDERS];
+    assert!(types(ctx, &person, &words).await?.is_err());
+    assert!(ctx.time().now().saturating_sub(began) <= LIMIT + POLL);
+    let waits = "No answer yet. The command waits ";
+    assert!(person.notes().starts_with(waits), "{}", person.notes());
     // Less than the wait for one answer: the limit of the command ends it.
     let short = Duration::from_secs(1);
     let ended = |changes| {

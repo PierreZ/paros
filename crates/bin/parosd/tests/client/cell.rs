@@ -399,8 +399,9 @@ pub async fn on_journal<T>(
 /// The streams of a person who runs `parosctl`.
 #[derive(Default)]
 pub struct Person {
-    /// The records of the input that the program did not take.
-    pub input: Mutex<VecDeque<Vec<u8>>>,
+    /// The input that the program did not take. [`Poll::Pending`] is a moment
+    /// with no record there.
+    pub input: Mutex<VecDeque<Poll<io::Result<Vec<u8>>>>>,
     /// What the program printed.
     pub printed: Mutex<String>,
     /// What it said beside its answer.
@@ -408,6 +409,16 @@ pub struct Person {
 }
 
 impl Person {
+    /// A person who gives `records` in the input, all at the same time.
+    pub fn with<R: AsRef<[u8]>>(records: impl IntoIterator<Item = R>) -> Self {
+        let records = records.into_iter();
+        let input = records.map(|record| Poll::Ready(Ok(record.as_ref().to_vec())));
+        Self {
+            input: Mutex::new(input.collect()),
+            ..Self::default()
+        }
+    }
+
     /// What the program printed.
     pub fn printed(&self) -> String {
         self.printed.lock().expect("no panic").clone()
@@ -429,8 +440,15 @@ impl Terminal for Person {
         self.notes.lock().expect("no panic").push_str(text);
     }
 
-    fn poll_record(&self, _: &mut Context<'_>) -> Poll<Option<io::Result<Vec<u8>>>> {
-        Poll::Ready(self.input.lock().expect("no panic").pop_front().map(Ok))
+    fn poll_record(&self, context: &mut Context<'_>) -> Poll<Option<io::Result<Vec<u8>>>> {
+        match self.input.lock().expect("no panic").pop_front() {
+            Some(Poll::Pending) => {
+                context.waker().wake_by_ref();
+                Poll::Pending
+            }
+            Some(Poll::Ready(record)) => Poll::Ready(Some(record)),
+            None => Poll::Ready(None),
+        }
     }
 }
 
