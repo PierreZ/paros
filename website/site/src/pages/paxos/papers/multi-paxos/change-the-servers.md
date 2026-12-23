@@ -29,7 +29,7 @@ of the servers.
 This permits any rule that decides who the servers are. But the change waits for alpha instances,
 and the old set must choose it.
 
-[Matchmaker Paxos](../../), a later part, changes the acceptors with the
+[Matchmaker Paxos](../../matchmaker/why-reconfigure/), a later part, changes the acceptors with the
 proposal number, not with the place in the log.
 
 ## In paros

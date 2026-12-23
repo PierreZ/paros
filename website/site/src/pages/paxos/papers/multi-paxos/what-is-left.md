@@ -40,7 +40,7 @@ When an acceptor fails for ever, a new one must take its place before more accep
 way that this course showed until now is [a command in the log](../change-the-servers/). The change
 waits for alpha slots, and a small alpha makes the normal commands slow.
 
-[Matchmaker Paxos](../../), the next part, is about the fixed set.
+[Matchmaker Paxos](../../matchmaker/why-reconfigure/), the next part, is about the fixed set.
 Compartmentalized Paxos, the last part, is about the work of the leader.
 
 ## In paros
