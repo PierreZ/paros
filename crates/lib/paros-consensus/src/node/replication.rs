@@ -127,7 +127,7 @@ impl ColocatedNode {
             } else {
                 self.become_follower(Some(from));
             }
-            self.recover.led_by(ballot.round);
+            self.follow_leadership(ballot);
             // The leader's configuration rides on its beats, so a follower
             // that missed the `Prepare` still learns the latest one.
             self.follow_ballot(ballot, config);

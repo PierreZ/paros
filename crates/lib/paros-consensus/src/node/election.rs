@@ -821,7 +821,7 @@ impl ColocatedNode {
         self.role = NodeRole::Leader;
         self.leader = Some(me);
         self.ballot = outcome.ballot;
-        self.recover.led_by(self.ballot.round);
+        self.follow_leadership(self.ballot);
         // Registration precedes exercise (#120, invariant 5): Phase 2 runs
         // under exactly the configuration this ballot was registered with.
         // The plain path's static configuration stays bound to no ballot.
