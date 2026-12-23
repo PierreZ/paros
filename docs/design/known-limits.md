@@ -31,7 +31,8 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   there for `p * cols` rounds, and nothing is chosen in them; in the next `p * cols` rounds the
   pair rule gives it one slot in `p`, or the column one in `cols`, and the journal advances. Each such round lasts one election
   timeout. Before the skip starts, a new leader gives slots to the lost column for two beats, so a
-  lost member costs the first leader that meets it one new round. A leader whose own round trip is
+  lost member costs the first leader that meets it one new round in the rounds that skip, and up to
+  `p * cols` in the others (D19). A leader whose own round trip is
   longer than its election timeout campaigns again and again, whatever the column: the timeout of a
   deployment must be above it.
 
@@ -302,7 +303,8 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   - Only three rules have a simulation judge tied to their row, all in consensus-sim: the skip of a
     proxy leader (the walk `lost-proxy`, D14), the skip of a column by a leader (the walk
     `lost-member`, with the controls `AnswersForTheLost`, `PairColumn`,
-    `SkipsEveryRound` and `DeafToTheReturnedMember`, D19) and the skip of a row by a reader (the walk
+    `SkipsEveryRound` and `DeafToTheReturnedMember`, and the walk `lost-member-direct`, with the
+    control `PairRuleInTurns`, D19) and the skip of a row by a reader (the walk
     `silent-grid-reads`, with the controls `AnswersNoRound`,
     `ForgetsAtLeadership` and `DeafToTheReturned`, D5).
 

@@ -49,9 +49,10 @@ pub const COLUMN_SERVES: &str = "the column of a member that came back gets slot
 pub const GRID_ADVANCES: &str = "the writes advance past a member that no proxy leader reaches";
 
 /// The judge of a leader with no proxy leader that heard the others answer and the
-/// member that is down not: it opens no round in the column of that member, at any
-/// ballot.
-pub const NO_LOST_COLUMN: &str = "a leader opens no round in a column that it knows is lost";
+/// member that is down not: it gives no write to the column of that member, at any
+/// ballot. A unit test of the core judges the slots that a leader recovers
+/// (`node/tests/columns.rs`).
+pub const NO_LOST_COLUMN: &str = "a leader gives no write to a column that it knows is lost";
 
 /// The beats after which a leader knows that a member is down: it counts the member
 /// from the first one, and each other member answered the second one after it.

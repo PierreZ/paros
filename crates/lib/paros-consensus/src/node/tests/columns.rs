@@ -221,6 +221,27 @@ fn a_leader_remembers_at_its_next_ballot_who_is_late() {
     assert!(!picks(&node, 12).contains(&1));
 }
 
+/// The rounds of the slots that a new leader recovers skip the column that it
+/// already knows is late, as the rounds of its writes do.
+#[test]
+fn a_recovered_slot_skips_a_column_with_a_late_member() {
+    for proxies in [0, 3] {
+        let mut node = leader_of(2, 2, proxies);
+        beats(&mut node, 2, &[1, 2]);
+        let before = node.ballot();
+        node.step_down();
+        node.campaign();
+        let _ = drain(&mut node);
+        let reported = (0..4).map(|slot| (Slot(slot), (before, ucmd(1, slot + 1, 1))));
+        node.step(promise(1, node.ballot()).accepted(reported.collect()));
+        assert!(node.is_leader());
+        assert!(pairs(&node, 4).contains(&1), "the pair rule meets it");
+        for slot in 0..4 {
+            assert_eq!(node.round_column(Slot(slot)), Some(0), "slot {slot}");
+        }
+    }
+}
+
 /// A slot that stalls in every round meets every column with every proxy
 /// leader, also a late column: the one that is not late can be the
 /// one that no proxy leader reaches. In between, as many rounds in a row skip.

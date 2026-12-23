@@ -1348,7 +1348,8 @@ pub enum Mutant {
     /// Each answer to a beat comes with one in the name of the member that is
     /// down or slow, so the leader never knows that it is late and gives slots
     /// to its column. Caught by
-    /// [`STEADY_GRID`](crate::cluster::STEADY_GRID).
+    /// [`STEADY_GRID`](crate::cluster::STEADY_GRID), and with no proxy leader by
+    /// [`NO_LOST_COLUMN`](crate::cluster::NO_LOST_COLUMN).
     AnswersForTheLost,
     /// A proxy leader runs a round in the column of the pair rule, as one that
     /// does not read the column of its delegation. Caught by

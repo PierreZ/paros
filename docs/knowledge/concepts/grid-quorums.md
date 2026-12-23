@@ -163,7 +163,7 @@ stops at its first fault, and an `n × 1` grid is a write-all.
 - The walk `Flavor::lost_member`: a member stays down or slow while a client writes. Its judges are
   `STEADY_GRID`, `GRID_ADVANCES` and `COLUMN_SERVES`, and its controls `AnswersForTheLost`,
   `PairColumn`, `SkipsEveryRound` and `DeafToTheReturnedMember`. `Flavor::lost_member_direct` is the
-  walk with no proxy leader.
+  walk with no proxy leader; it adds the judge `NO_LOST_COLUMN` and the control `PairRuleInTurns`.
 - The trace rule "a ballot wins on half of its grid" (`cluster/trace/rules.rs`).
 - `journal-sim` runs grid journals (2 × 2, 2 × 3, 3 × 2) at every level, under the judges of
   the journal and the marks "a grid journal chooses writes in every column" and "a grid leader

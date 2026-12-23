@@ -296,10 +296,10 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   other column has a member that is only slow; the pair rule moves each slot past it. The cost: a
   member whose answers come two beats late or more gives its column no slot in the rounds that
   skip, also when it is fast enough for a round, and a leader that starts in the other rounds
-  campaigns up to `proxies * cols` times before it skips. Check: the walk `lost-member` of
-  `consensus-sim`, with the controls `AnswersForTheLost` (the leader never knows that the member is
+  campaigns up to `proxies * cols` times before it skips. Check: the walks `lost-member` and
+  `lost-member-direct` (no proxy leader) of `consensus-sim`, with the controls `AnswersForTheLost` (the leader never knows that the member is
   late), `PairColumn` (a proxy leader derives the column), `SkipsEveryRound` (the pair rule never
-  stands), `PairRuleInTurns` (a leader with no proxy leader skips only in turns) and `DeafToTheReturnedMember` (the column of a member that comes back gets no slot). No
+  stands), `PairRuleInTurns` (on `lost-member-direct`: the leader skips only in turns) and `DeafToTheReturnedMember` (the column of a member that comes back gets no slot). No
   Specular run checked it yet (#1949 (questions for Specular)).
 
 ## Matchmaker Paxos

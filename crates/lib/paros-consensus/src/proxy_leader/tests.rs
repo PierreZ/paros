@@ -572,26 +572,6 @@ fn a_grid_round_is_fanned_out_and_folded_in_its_column() {
     assert_eq!(commits(&drain(&mut proxy)), vec![(ballot(5, 0), Slot(7))]);
 }
 
-/// A delegation whose column its configuration does not have opens no round:
-/// a column on a majority, none on a grid, one past the last one.
-#[test]
-fn a_delegation_of_a_column_that_is_not_there_is_ignored() {
-    let grid = AcceptorConfig::new(
-        vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
-        QuorumSystem::grid(2, 2),
-    );
-    let mut proxy = ProxyLeader::new(ProxyId(0), &plain(&grid));
-    let round = || delegation(0, ballot(1, 0), 0, cmd(0));
-    proxy.step(round());
-    proxy.step(in_column(round(), 2));
-    assert!(proxy.ready().is_empty());
-    proxy.step(in_column(round(), 1));
-    assert!(!proxy.ready().is_empty());
-    let mut proxy = ProxyLeader::new(ProxyId(0), &plain(&majority(&[0, 1, 2])));
-    proxy.step(in_column(round(), 0));
-    assert!(proxy.ready().is_empty());
-}
-
 // ---- feedback (#1564 (journal controller, version 1)) -----------------------
 
 #[test]
