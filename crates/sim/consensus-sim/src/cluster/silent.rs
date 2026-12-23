@@ -7,13 +7,15 @@
 //! While the member is silent, a client asks a read at every other reader in
 //! every tick, also while an earlier one waits. Each second read goes to the row
 //! of the silent member until its reader notes the silence, `READ_SILENT_TICKS`
-//! after its first question to that row. A read that starts later goes to another
-//! row, and is answered at once ([`READ_PAST_SILENCE`]).
+//! after it opened a round there that lasts as long. A read that starts later goes
+//! to another row, and is answered at once ([`READ_PAST_SILENCE`]).
 //!
-//! A log that still heals may ask for a new round meanwhile. An acceptor of the
-//! new ballot refuses the rounds on the older basis, and a new basis starts the
-//! rounds of a reader again, so the clocks of a reader start when it holds the
-//! basis of the leader.
+//! A round that ends before shows no silence: it expires with its oldest read, and
+//! the acceptors of a newer ballot refuse it. Nor does a round that started before
+//! the silence, because the reader excuses each round that is not younger than
+//! the last answer of the member. A log that still heals may ask for
+//! such a ballot meanwhile. A read then waits until its reader holds the basis of
+//! the leader. The silence that the reader knows stays known.
 //!
 //! Once the network heals, the readers ask on until the row of the member
 //! answered a round of each one ([`ROW_SERVES`]).
@@ -34,7 +36,7 @@ pub const READ_PAST_SILENCE: &str = "a read does not wait for a node that is sil
 /// The judge of a silent node that came back: its row serves reads again.
 pub const ROW_SERVES: &str = "the row of a node that came back serves reads again";
 
-/// The ticks after which a reader knows the silence, from its first question to
+/// The ticks after which a reader knows the silence, from the start of a round on
 /// the row of the member. A read asked from then on goes past it, also one that
 /// waits in its lane: a tick notes the silence before it sends what the lanes
 /// hold.
@@ -51,15 +53,61 @@ pub(super) struct Silence {
     /// Each read with the host of its reader and the ticks of the silence that
     /// were over when it was asked.
     waiting: Vec<(NodeId, u64, u64)>,
-    /// For each host, the tick of the silence at which its reader first asked
-    /// the row of the member. A reader that notes another member after the
-    /// faults asks that row late.
-    first_asked: BTreeMap<NodeId, u64>,
+    /// What the reader of each host asked the row of the member. A reader that
+    /// notes another member after the faults asks that row late.
+    asked: BTreeMap<NodeId, Asked>,
     /// For each host, the last tick of the silence at which its reader did not
     /// hold the basis of the only leader.
     behind: BTreeMap<NodeId, u64>,
     /// The hosts of those readers.
     served: BTreeSet<NodeId>,
+}
+
+/// The rounds of one reader on the row of the silent member, in the ticks of the
+/// silence.
+#[derive(Clone, Debug, Default)]
+struct Asked {
+    /// The tick at which each round that is open started. `None` for one that the
+    /// last answer of the member may excuse.
+    open: BTreeMap<u64, Option<u64>>,
+    /// The last tick at which a round ended. Its reads were asked before, and
+    /// start again.
+    ended: u64,
+    /// The first tick at which a read goes past the member, once a round lasted
+    /// long enough to show the silence. No later round moves it.
+    known: Option<u64>,
+}
+
+impl Asked {
+    /// The rounds `on_row` are the ones open at tick `now`. A new one started in
+    /// the tick before.
+    fn observe(&mut self, on_row: &BTreeSet<u64>, now: u64) {
+        let before = self.open.len();
+        self.open.retain(|round, _| on_row.contains(round));
+        if self.open.len() < before {
+            self.ended = now;
+        }
+        for round in on_row {
+            self.open.entry(*round).or_insert(now.checked_sub(1));
+        }
+        if self.known.is_none() {
+            self.known = self.shown().filter(|known| now > *known);
+        }
+    }
+
+    /// The tick at which the oldest round that shows the silence shows it.
+    fn shown(&self) -> Option<u64> {
+        let first = self.open.values().flatten().min();
+        first.map(|start| start + KNOWN_TICKS)
+    }
+
+    /// The first tick at which a read must go past the member, if there is one
+    /// yet. Without a round on the row, no read waits for it.
+    fn known(&self) -> Option<u64> {
+        let shown = self.shown().map(|shown| shown.max(self.ended));
+        let idle = self.open.is_empty().then_some(self.ended);
+        self.known.or(shown).or(idle)
+    }
 }
 
 impl Cluster {
@@ -120,6 +168,21 @@ impl Cluster {
             self.linearizable_read(host, host, ctx, cx);
             self.silence.waiting.push((host, ctx, now));
         }
+        if now == 0 {
+            // These rounds are as old as the last answer that arrived.
+            self.observe_the_row(node, now);
+        }
+    }
+
+    /// What each reader asks the row of the silent `node` at tick `now`.
+    fn observe_the_row(&mut self, node: NodeId, now: u64) {
+        for (host, reader) in &self.readers {
+            let open = reader.rounds().pending().iter();
+            let on_row = open.filter(|open| open.config().is_phase1_addressee(node, open.row()));
+            let on_row = on_row.map(paros_consensus::quorum_read::QuorumRead::ctx);
+            let asked = self.silence.asked.entry(*host).or_default();
+            asked.observe(&on_row.collect(), now);
+        }
     }
 
     /// [`READ_PAST_SILENCE`] at tick `now` of the silence.
@@ -134,35 +197,23 @@ impl Cluster {
             if led.is_none() || reader.basis().map(|basis| basis.since) != led {
                 self.silence.behind.insert(*host, now);
             }
-            let mut open = reader.rounds().pending().iter();
-            if open.any(|open| open.config().is_phase1_addressee(node, open.row())) {
-                // The round opened in the last tick, and it stays open.
-                let last = now.saturating_sub(1);
-                self.silence.first_asked.entry(*host).or_insert(last);
-            }
         }
+        self.observe_the_row(node, now);
         let reads = &self.reads;
         self.silence
             .waiting
             .retain(|(_, ctx, _)| !reads.is_answered(*ctx));
-        let Silence {
-            waiting,
-            first_asked,
-            behind,
-            ..
-        } = &self.silence;
-        let current = |host: &NodeId| behind.get(host).copied().unwrap_or(0);
+        let silence = &self.silence;
         let late = |(host, _, asked): &&(NodeId, u64, u64)| {
-            now - (*asked).max(current(host)) > PROMPT_TICKS
+            let behind = silence.behind.get(host).copied().unwrap_or(0);
+            now - (*asked).max(behind) > PROMPT_TICKS
         };
-        // A reader that never asked the row has no read that waits for it.
-        let known = |host: &NodeId| {
-            let first = first_asked.get(host);
-            first.map_or(0, |first| (*first).max(current(host)) + KNOWN_TICKS)
-        };
-        let mut stalled = waiting.iter().filter(late);
+        let known = |host: &NodeId| silence.asked.get(host).map_or(Some(0), Asked::known);
+        let mut stalled = silence.waiting.iter().filter(late);
         sometimes!(stalled.clone().next().is_some(), reach::SILENT_ROW_ASKED);
-        if let Some((host, _, asked)) = stalled.find(|(host, _, asked)| *asked >= known(host)) {
+        if let Some((host, _, asked)) =
+            stalled.find(|(host, _, asked)| known(host).is_some_and(|known| *asked >= known))
+        {
             panic!(
                 "{READ_PAST_SILENCE}: a read of the reader of {}, asked at tick {asked} of the \
                  silence of node {}, waits at tick {now}",
