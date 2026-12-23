@@ -75,9 +75,8 @@ pub struct Config {
     /// random, up to two times this, so that candidates do not write all at
     /// once. Floor: above zero.
     pub poll: Duration,
-    /// The time between two renewals of a session. A candidate that waits
-    /// renews less often, at half of `lease`, while its own reads do not
-    /// reach the end of the journal. Floor: above zero.
+    /// The time between two renewals of the leader. A candidate that waits
+    /// renews less often, at half of `lease`. Floor: above zero.
     pub heartbeat: Duration,
     /// How long a leader leads after the last renewal of its own that
     /// landed. Floor: above `heartbeat` and two times `poll`, the longest
@@ -86,18 +85,18 @@ pub struct Config {
     /// with no answer ends a term. The leader does not renew inside a
     /// checkpoint, so keep it also above the time to write one, `heartbeat`,
     /// two times `poll` and one write. And a candidate must read faster than
-    /// all of them write. On a slow journal, each one that waits writes a
-    /// record in each half of `lease`, and the leader at most one for each
-    /// read and write of its own. So keep that half well above the time of
-    /// the calls that read one record of each candidate, `member.read_max` in
-    /// a call.
+    /// all of them write. Each one that waits writes a record in each half of
+    /// `lease`, and the leader at most one for each read and write of its own.
+    /// So keep that half well above the time of the calls that read one record
+    /// of each candidate, `member.read_max` in a call.
     pub lease: Duration,
     /// How long a session is silent before another candidate ends it.
     /// Floor: above `lease`, by more than the clocks of two machines drift
     /// apart in this time, and above half of `lease` and two times `poll`,
     /// the longest time between two renewals of a candidate that waits. One
-    /// that waits on a slow journal and loses a renewal can lose its place:
-    /// then it joins again.
+    /// that loses a renewal can lose its place, when `timeout` is below
+    /// `lease` and four times `poll` or the journal is slow: then it joins
+    /// again.
     pub timeout: Duration,
     /// The leader writes a checkpoint at this many records after the last
     /// one, and then truncates to it. Floor: 8, more than the records of the
@@ -108,8 +107,8 @@ pub struct Config {
 }
 
 impl Config {
-    /// A read each 500 ms to 1 s, a renewal each second, a lease of 8
-    /// seconds, a timeout of 10 seconds, a checkpoint each 256 records.
+    /// A read each 500 ms to 1 s, a renewal of the leader each second, a lease
+    /// of 8 seconds, a timeout of 10 seconds, a checkpoint each 256 records.
     pub const DEFAULT: Self = Self {
         poll: Duration::from_millis(500),
         heartbeat: Duration::from_secs(1),
@@ -340,18 +339,29 @@ impl<P: LocalProviders, J: Journal> Election<P, J> {
     /// long as another candidate leads, and while the journal does not
     /// answer.
     ///
+    /// A candidate that waited can have little of its lease left when the turn
+    /// comes. With less than half of [`Config::lease`], it first waits until
+    /// a renewal lands that it sent in the round that shows the turn, or
+    /// later.
+    ///
     /// # Errors
     ///
     /// [`Error::Journal`] or [`Error::Shutdown`].
     pub async fn lead(&mut self) -> Result<Term<'_, P, J>, Error> {
         self.leave_the_old_lease();
+        let mut turn_since = None;
         loop {
             // Only a read of this call shows the turn: an older one can be
             // wrong by now.
-            if self.round().await?
+            let start = self.now();
+            let read = self.round().await?;
+            // The round that shows the turn counts: it reads before it renews.
+            turn_since = self.turn().and(turn_since.or(Some(start)));
+            if read
                 && self.state().is_some()
                 && let Some((number, lease)) = self.turn()
                 && lease.held()
+                && (lease.left() >= self.config.lease / 2 || self.renewed_since(turn_since))
             {
                 return Ok(Term {
                     election: self,
@@ -468,7 +478,7 @@ impl<P: LocalProviders, J: Journal> Election<P, J> {
         }
         let landed = self.row().map(|(_, row)| row.number);
         let waits = self.turn().is_none();
-        let heartbeat = clock::heartbeat(&self.config, waits, self.behind);
+        let heartbeat = clock::heartbeat(&self.config, waits);
         let command = match (&mut self.own, landed) {
             (Some(own), Some(landed)) => {
                 if !own.renewals.due(now, heartbeat) {
@@ -544,6 +554,12 @@ impl<P: LocalProviders, J: Journal> Election<P, J> {
     /// turn.
     fn turn(&self) -> Option<(TermNumber, Lease<P::Time>)> {
         self.own.as_ref()?.term.clone()
+    }
+
+    /// Did a renewal land that this candidate sent at `since` or later?
+    fn renewed_since(&self, since: Option<Duration>) -> bool {
+        let landed = self.own.as_ref().and_then(|own| own.renewals.landed());
+        since.is_some_and(|since| landed >= Some(since))
     }
 
     /// Takes what the fold shows. `opened` is the session that a join opened,

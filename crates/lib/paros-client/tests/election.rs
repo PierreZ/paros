@@ -540,7 +540,7 @@ fn a_config_leaves_time_for_the_renewals() {
     // A leader renews once in this time, at worst.
     let heartbeat = valid.lease.saturating_sub(2 * valid.poll);
     assert!(!Config { heartbeat, ..valid }.valid());
-    // So does a candidate that waits while its reads fall behind.
+    // A candidate that waits renews at half of the lease.
     let poll = Duration::from_millis(1_850);
     let heartbeat = Duration::from_millis(100);
     let timeout = valid.lease + Duration::from_millis(100);
@@ -686,9 +686,77 @@ fn a_candidate_that_cannot_read_joins_once() {
     });
 }
 
-/// A candidate that waits, and whose reads do not reach the end, leaves room.
+/// The turn comes to a candidate just before its next renewal.
 #[test]
-fn a_candidate_that_falls_behind_renews_less_often() {
+fn a_candidate_with_little_lease_left_renews_before_it_leads() {
+    run(|journal| {
+        Box::pin(async move {
+            let lease = config().lease;
+            let mut a = journal.election("a");
+            let expire = expire(&a.lead().await.expect("nobody else leads")).1;
+            let mut b = journal.election("b");
+            let time = journal.ctx.time();
+            let led = time.timeout(lease * 3 / 8, b.lead()).await;
+            assert!(led.is_err(), "a leads");
+            journal.command(expire).await;
+            journal.set(Mode::ReadOnly);
+            journal.sleep(lease / 4).await;
+            let led = time.timeout(lease / 8, b.lead()).await;
+            assert!(led.is_err(), "b has the turn, and little of its lease");
+            journal.set(Mode::Well);
+            let term = b.lead().await.expect("the journal answers");
+            assert!(term.lease().left() >= lease / 2);
+        })
+    });
+}
+
+/// Each renewal takes more than half of the lease to land.
+#[test]
+fn a_candidate_on_a_slow_journal_leads_after_one_renewal() {
+    run(|journal| {
+        Box::pin(async move {
+            let lease = config().lease;
+            let mut a = journal.election("a");
+            let expire = expire(&a.lead().await.expect("nobody else leads")).1;
+            let mut b = journal.election("b");
+            let time = journal.ctx.time();
+            let led = time.timeout(lease / 8, b.lead()).await;
+            assert!(led.is_err(), "a leads");
+            journal.command(expire).await;
+            let renewals = || journal.commands(|c| matches!(c, Command::Renew { .. }));
+            let before = renewals();
+            journal.set(Mode::Slow(lease * 5 / 8));
+            let led = time.timeout(2 * lease, b.lead()).await;
+            assert_eq!(renewals() - before, 1);
+            let term = led.expect("one renewal is enough");
+            let left = term.expect("the journal answers").lease().left();
+            assert!(!left.is_zero() && left < lease / 2, "{left:?}");
+        })
+    });
+}
+
+/// Each call has the time for one write, and not for two.
+#[test]
+fn a_candidate_that_repeats_a_short_call_leads_on_a_slow_journal() {
+    run(|journal| {
+        Box::pin(async move {
+            let write = config().lease * 5 / 8;
+            journal.set(Mode::Slow(write));
+            let mut a = journal.election("a");
+            let time = journal.ctx.time();
+            let mut leads = false;
+            for _ in 0..4 {
+                let led = time.timeout(write + 2 * DRIFT, a.lead()).await;
+                leads |= led.is_ok();
+            }
+            assert!(leads, "nobody else is there");
+        })
+    });
+}
+
+/// Only the leader needs a fresh lease.
+#[test]
+fn a_candidate_that_waits_renews_less_often_than_the_leader() {
     run(|journal| {
         Box::pin(async move {
             let mut a = journal.election("a");
@@ -700,7 +768,6 @@ fn a_candidate_that_falls_behind_renews_less_often() {
             assert_eq!(journal.joins(), 2);
             let renewals = || journal.commands(|c| matches!(c, Command::Renew { .. }));
             let before = renewals();
-            journal.set(Mode::Reads(0));
             let led = time.timeout(config().lease, b.lead()).await;
             assert!(led.is_err(), "a leads");
             let renewed = renewals() - before;
