@@ -23,6 +23,7 @@ pub(super) fn beat(from: u64, ballot: Ballot) -> Message {
         fence: None,
         gc_floor: None,
         floor: Slot(0),
+        beat: 1,
     }
 }
 

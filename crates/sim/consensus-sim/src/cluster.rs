@@ -30,6 +30,7 @@ mod old_leader;
 mod readers;
 mod removed;
 mod retire;
+mod seats;
 mod sites;
 pub mod trace;
 mod writers;
@@ -62,9 +63,10 @@ use paros_consensus::{
 };
 
 use crate::cluster::sites::{MatchmakerSite, NodeSite, ProxySite, ReplicaSite};
-use crate::oracle::ledger::Ledger;
+use crate::oracle::ledger::{GC_HELD, Ledger};
 use crate::oracle::quorum::Phase2Rule;
 use crate::oracle::reads::Reads;
+use crate::oracle::seats::Seats;
 
 pub use cut_off::READ_PAST_REFUSAL;
 pub use flavor::{Flavor, Mutant, SEEDS, Steer};
@@ -210,6 +212,17 @@ pub mod reach {
     pub const REPLICA_REPLIED: &str = "cluster: the replica of a slot answered a client";
     /// A replica answered a copy of a request in a slot of another replier.
     pub const REPLICA_REPLIED_COPY: &str = "cluster: a replica answered a copy in another's slot";
+    /// A replica lost its disk.
+    pub const REPLICA_WIPED: &str = "cluster: a replica lost its disk";
+    /// A leader heard less from a replica seated again than its lost store
+    /// reported.
+    pub const SEATED_REPORTS_LESS: &str = "cluster: a replica seated again reported less";
+    /// The answer of a replica seated again was lost on its way to a leader
+    /// that heard its lost store at an earlier ballot.
+    pub const SEATED_UNHEARD: &str = "cluster: a new ballot missed a seated replica's answer";
+    /// A leader asked for GC while a replica that had passed the fence before
+    /// it lost its disk was behind it again.
+    pub const GC_PAST_A_LOSS: &str = "cluster: a leader asked for GC past a lost replica store";
     /// A result batch named an unbatcher after the first: the turn moved.
     pub const LATER_UNBATCHER: &str = "cluster: a result batch went to a later unbatcher";
     /// A disk lost the value of a chosen record.
@@ -496,6 +509,10 @@ pub struct Cluster {
     replicas: Vec<ReplicaSite>,
     matchmakers: Vec<MatchmakerSite>,
     ledger: Ledger,
+    /// The stores of the replica tier ([`crate::oracle::seats`]).
+    seats: Seats,
+    /// What the steer of a [`Steer::SeatedAgain`] walk does now.
+    losses: seats::Losses,
     reads: Reads,
     /// The next read token.
     next_ctx: u64,
@@ -576,7 +593,8 @@ pub struct Cluster {
     /// The deposed leader and the members that hear no later ballot
     /// ([`Steer::OldLeader`]).
     old_side: Option<old_leader::OldSide>,
-    /// Whether the long timeouts of the old-leader steer ended.
+    /// Whether the long timeouts of the old-leader and seated-again steers
+    /// ended.
     settled_clocks: bool,
     /// The matchmaker that a [`Steer::HeldCheck`] walk holds down while a
     /// retirement check runs, and the node that asked the check
@@ -647,6 +665,14 @@ impl Model for Cluster {
         if !self.flavor.allows(action) {
             return;
         }
+        if self.a_loss_is_shielded()
+            && matches!(
+                action,
+                Action::StepDown | Action::Usurp | Action::Reconfigure
+            )
+        {
+            return;
+        }
         match action {
             Action::Tick => self.tick_all(cx),
             Action::Propose if self.flavor.steer == Steer::Compacting => {
@@ -695,6 +721,9 @@ impl Model for Cluster {
             // The network loses what a held-back node would hear.
             return;
         }
+        if self.answers_unheard(&envelope) {
+            return;
+        }
         if self.learns_slowly(&envelope) {
             sometimes!(true, reach::SLOW_LEARNER);
             return;
@@ -708,7 +737,6 @@ impl Model for Cluster {
                 Wire::Paxos(msg @ (Message::PreReadAck { .. } | Message::ReadRefused { .. })),
             ) => self.reader_step(id, msg, cx),
             (Party::Node(id), wire) => {
-                let mutant = self.flavor.mutant;
                 if self.node(id).live.is_none() {
                     return;
                 }
@@ -725,12 +753,8 @@ impl Model for Cluster {
                 }
                 match wire {
                     Wire::Paxos(mut msg) => {
-                        if tamper(mutant, &mut msg, false) {
-                            cx.record(ClusterEvent::Planted);
-                        }
-                        if self.plant_floor(&mut msg) {
-                            cx.record(ClusterEvent::Planted);
-                        }
+                        self.plant_in(&mut msg, cx);
+                        self.hears_a_replica(id, &mut msg, cx);
                         self.judge_jump(id, &msg);
                         if let Message::Nack { from, floor, .. } = &msg {
                             self.tracer.taught(id, *from, *floor);
@@ -801,6 +825,8 @@ impl Model for Cluster {
     /// for the next fsync.
     fn node_weight(&self, party: &Party) -> u32 {
         match *party {
+            // One leader hears the lost store and the new one.
+            _ if self.a_loss_is_shielded() && self.is_up(party) => 0,
             Party::Node(id) if self.node(id).live.is_some() && self.node(id).unsynced() > 0 => 3,
             Party::Matchmaker(id)
                 if self.flavor.steer == Steer::StarvedMember
@@ -841,6 +867,9 @@ impl Model for Cluster {
                 }
                 let event = trace::Tracer::proxy_crash(id);
                 cx.record(event);
+            }
+            Party::Replica(id) if self.may_wipe_replica(id) && cx.rng().chance(1, 3) => {
+                self.wipe_replica(id);
             }
             Party::Replica(id) => {
                 let unsynced = self.replica(id).unsynced();
@@ -1158,10 +1187,9 @@ impl Cluster {
             _ => 0..0,
         };
         let slow_learners = slow.map(|id| (NodeId(id), None)).collect();
-        let proxy_answers = if flavor.steer == Steer::StalledProxyRounds {
-            ProxyAnswers::Lost
-        } else {
-            ProxyAnswers::Delivered
+        let proxy_answers = match flavor.steer {
+            Steer::StalledProxyRounds => ProxyAnswers::Lost,
+            _ => ProxyAnswers::Delivered,
         };
         // A reader's round carries one to four reads.
         let flush_reads = 1 + Self::index(cx.rng().below(4));
@@ -1172,6 +1200,8 @@ impl Cluster {
             replicas: Vec::new(),
             matchmakers: Vec::new(),
             ledger: Ledger::new(rule, flavor.writers),
+            seats: Seats::default(),
+            losses: seats::Losses::default(),
             reads: Reads::default(),
             next_ctx: 1,
             readers: BTreeMap::new(),
@@ -1585,7 +1615,7 @@ impl Cluster {
     fn drain_node(&mut self, id: NodeId, cx: &mut Cx<'_, Self>) {
         let replicas = self.replica_ids();
         for _ in 0..DRAIN_LIMIT {
-            let chaos = cx.phase() == Phase::Chaos;
+            let chaos = cx.phase() == Phase::Chaos && !self.a_loss_is_shielded();
             let crash_before = chaos && cx.rng().chance(1, self.crash_odds);
             let crash_between = chaos && cx.rng().chance(1, CRASH_ODDS);
             let mutant = self.flavor.mutant;
@@ -1616,7 +1646,7 @@ impl Cluster {
             let flight = ready.release();
             self.fold_digest(digest);
             let led = self.led(id, seen.leading.is_some());
-            let planted = (mutant == Some(Mutant::EarlyGc)
+            let planted = ((mutant == Some(Mutant::EarlyGc) || self.a_lost_store_collects(id))
                 && self.early_gc(id, &seen, &mut gc, &mut out))
                 || planted;
             if planted {
@@ -1673,6 +1703,9 @@ impl Cluster {
             }
             let who = format!("node {}", id.0);
             for envelope in &out {
+                if let Wire::Gc(request) = &envelope.msg {
+                    self.gc_sent(id, request);
+                }
                 self.judge_sent(&who, envelope);
             }
             self.send_from(id, out, cx);
@@ -1685,6 +1718,14 @@ impl Cluster {
             if !self.after_batch(id) {
                 return;
             }
+        }
+    }
+
+    /// The planted bugs of the network in a message that reaches a node.
+    fn plant_in(&self, msg: &mut Message, cx: &mut Cx<'_, Self>) {
+        let tampered = tamper(self.flavor.mutant, msg, false);
+        if self.plant_floor(msg) || tampered {
+            cx.record(ClusterEvent::Planted);
         }
     }
 
@@ -1895,6 +1936,16 @@ impl Cluster {
             return;
         };
         let config = node.acceptors();
+        if self.flavor.replica_wipes && config.has_replicas() {
+            // Judged when the request left (`Cluster::gc_sent`).
+            assert!(
+                self.seats.judged_gc_of(node.ballot()),
+                "{GC_HELD}: node {} collected at {:?} with no request of its own",
+                id.0,
+                node.ballot()
+            );
+            return;
+        }
         let learners: Vec<String> = if config.has_replicas() {
             (REPLICA_BASE..)
                 .take(config.replica_count())
@@ -2012,6 +2063,7 @@ impl Cluster {
                 command,
                 ..
             } => self.ledger.proposed(who, *slot, *ballot, command),
+            Message::Heartbeat { .. } => self.beat_sent(msg),
             _ => {}
         }
     }
@@ -2341,7 +2393,10 @@ impl Cluster {
                     WriteOp::TrimmedTo { point, state } => {
                         self.ledger.jumped(&who, *point, state);
                     }
-                    WriteOp::Report(watermark) => self.ledger.reported(&who, *watermark),
+                    WriteOp::Report(watermark) => {
+                        self.ledger.reported(&who, *watermark);
+                        self.seats.reported(id, *watermark);
+                    }
                     _ => {}
                 }
             }
@@ -2350,6 +2405,7 @@ impl Cluster {
                 self.ledger.synced(&who, index);
             }
             for envelope in out {
+                self.replica_sent(id, &envelope);
                 cx.send(envelope);
             }
             for c in &committed {
@@ -2420,6 +2476,7 @@ impl Cluster {
         });
         self.release_held_check(cx.phase() == Phase::Settle);
         self.tick_old_side(cx);
+        self.tick_seats(cx);
         self.step_down_after_compaction(cx);
         for i in 0..self.proxies.len() {
             let id = ProxyId(i as u64);
@@ -2921,9 +2978,9 @@ impl Cluster {
 
     /// Whether the network loses `envelope`, which would teach a chosen
     /// slot to a slow learner ([`Steer::SlowLearners`],
-    /// [`Steer::BehindReplicas`]).
+    /// [`Steer::BehindReplicas`], [`Steer::SeatedAgain`]).
     fn learns_slowly(&self, envelope: &Envelope) -> bool {
-        matches!(envelope.to, Party::Node(id) if self.slow_learners.contains_key(&id))
+        matches!(envelope.to, Party::Node(id) | Party::Replica(id) if self.slow_learners.contains_key(&id))
             && matches!(
                 envelope.msg,
                 Wire::Paxos(

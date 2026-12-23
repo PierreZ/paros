@@ -53,6 +53,7 @@ fn walk(flavor: Flavor) {
     let walk = Walk::<Cluster>::new()
         .seeds(seeds)
         .chaos_steps(flavor.chaos_steps)
+        .deliveries_per_step(flavor.deliveries, 8)
         .model(move |cx| Cluster::build(flavor.clone(), cx));
     campaign(&walk, &expected);
 }

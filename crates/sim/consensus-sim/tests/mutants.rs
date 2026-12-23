@@ -14,6 +14,7 @@ use consensus_sim::oracle::ledger::{
     PERSIST_BEFORE_SEND, PREFIX_SHRINKS, REPLY_RAN,
 };
 use consensus_sim::oracle::reads::READ_SEES_WRITES;
+use consensus_sim::oracle::seats::FLOOR_SEATED;
 use moonpool_walk::Walk;
 
 /// The seeds that every control walks, from seed 1: one bound for all, so
@@ -32,6 +33,7 @@ fn caught(flavor: Flavor, mutant: Mutant, oracle: &str) {
         .seeds(SEEDS)
         .env_prefix(None)
         .chaos_steps(flavor.chaos_steps)
+        .deliveries_per_step(flavor.deliveries, 8)
         .model(move |cx| Cluster::build(flavor.clone(), cx));
     match try_campaign(&walk, &[]) {
         Ok(coverage) => panic!(
@@ -242,6 +244,38 @@ fn an_inflated_nack_floor_is_caught_by_the_floor_oracle() {
 #[test]
 fn a_floor_taken_as_a_report_is_caught_by_the_gc_oracle() {
     caught(Flavor::slow_learners(), Mutant::FloorAsReport, GC_HELD);
+}
+
+#[test]
+fn a_report_to_an_earlier_ballot_is_caught_by_the_seats_oracle() {
+    caught(
+        Flavor::seated_again(),
+        Mutant::EarlierReportCounts,
+        FLOOR_SEATED,
+    );
+}
+
+#[test]
+fn a_gc_that_waits_for_no_replica_is_caught_by_the_gc_oracle() {
+    caught(Flavor::seated_again_moved(), Mutant::EarlyGc, GC_HELD);
+}
+
+#[test]
+fn a_gc_that_counts_a_lost_store_is_caught_by_the_gc_oracle() {
+    caught(
+        Flavor::seated_again_moved(),
+        Mutant::LostStoreCollects,
+        GC_HELD,
+    );
+}
+
+#[test]
+fn a_lost_store_that_still_counts_is_caught_by_the_seats_oracle() {
+    caught(
+        Flavor::seated_again(),
+        Mutant::LostStoreCounts,
+        FLOOR_SEATED,
+    );
 }
 
 #[test]

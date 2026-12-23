@@ -693,6 +693,7 @@ fn a_stalled_pull_asks_the_whole_pool_after_the_fallback() {
         fence: None,
         gc_floor: None,
         floor: Slot(0),
+        beat: 1,
     };
     let pulls = |n: &mut ColocatedNode, commit: Option<Slot>| -> Vec<NodeId> {
         n.step(beat(commit));

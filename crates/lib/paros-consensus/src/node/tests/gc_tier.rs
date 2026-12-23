@@ -140,26 +140,41 @@ fn an_idle_leader_behind_its_replica_tier_collects() {
     );
 }
 
+/// Node 0 leads alone, beside a tier of two replicas.
+fn tier_leader(matchmakers: Vec<MatchmakerId>) -> ColocatedNode {
+    let mut storage = MemStorage::for_node(0, &[0]);
+    storage.config.matchmakers = matchmakers;
+    storage.config.replica_count = 2;
+    let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
+    campaign(&mut n);
+    for reply in matchmake(&mut registries(1), drain_match_requests(&mut n)) {
+        n.on_match_reply(reply);
+    }
+    assert!(n.is_leader());
+    let _ = drain_tier(&mut n);
+    n
+}
+
+/// The answer of the replica `id` (node `10 + id`) to the beat `beat` at
+/// `ballot`.
+fn answers(id: u64, ballot: Ballot, beat: u64, watermark: Slot) -> Message {
+    Message::ChosenWatermark {
+        from: NodeId(10 + id),
+        replica: crate::membership::ReplicaId(id),
+        ballot,
+        beat,
+        watermark,
+    }
+}
+
 /// A leader asks a replica only for what it misses, and only on a matchmaker
 /// deployment: a plain Multi-Paxos leader sends what it always sent.
 #[test]
 fn a_leader_pulls_only_from_a_replica_that_is_ahead() {
     let pulls = |matchmakers: Vec<MatchmakerId>, ahead: u64| {
-        let mut storage = MemStorage::for_node(0, &[0]);
-        storage.config.matchmakers = matchmakers;
-        storage.config.replica_count = 2;
-        let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
-        campaign(&mut n);
-        for reply in matchmake(&mut registries(1), drain_match_requests(&mut n)) {
-            n.on_match_reply(reply);
-        }
-        assert!(n.is_leader());
-        let _ = drain_tier(&mut n);
-        n.step(Message::ChosenWatermark {
-            from: NodeId(10),
-            replica: crate::membership::ReplicaId(0),
-            watermark: Slot(n.first_unchosen().0 + ahead),
-        });
+        let mut n = tier_leader(matchmakers);
+        let watermark = Slot(n.first_unchosen().0 + ahead);
+        n.step(answers(0, n.ballot(), 1, watermark));
         drain_tier(&mut n)
             .iter()
             .any(|(to, m)| to.0 == 10 && matches!(m, Message::CatchUpRequest { .. }))
@@ -177,12 +192,32 @@ fn a_follower_does_not_pull_on_a_report() {
     storage.config.matchmakers = vec![MatchmakerId(0)];
     storage.config.replica_count = 2;
     let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
-    n.step(Message::ChosenWatermark {
-        from: NodeId(10),
-        replica: crate::membership::ReplicaId(0),
-        watermark: Slot(5),
-    });
+    n.step(answers(0, n.ballot(), 1, Slot(5)));
     assert_eq!(drain_tier(&mut n), Vec::new());
+}
+
+/// The leader counts a place of the tier at its answer to the latest beat of
+/// the leadership: an empty store that got the place lowers the floor point,
+/// and an answer to a beat of another ballot counts for nothing. The
+/// configuration has one member, so its floor point is the highest report
+/// (`f = 0`).
+#[test]
+fn a_place_of_the_tier_counts_at_its_latest_answer_to_this_leadership() {
+    let mut n = tier_leader(Vec::new());
+    let led = n.ballot();
+    let mut point_after = |ballot: Ballot, beat: u64, watermark: u64| {
+        n.step(answers(1, ballot, beat, Slot(watermark)));
+        n.floor_point()
+    };
+    assert_eq!(point_after(led, 4, 8), Slot(8));
+    assert_eq!(point_after(led, 6, 0), Slot(0), "an empty store");
+    assert_eq!(point_after(led, 5, 8), Slot(0), "a late answer");
+    assert_eq!(point_after(led, 7, 3), Slot(3));
+    let later = Ballot {
+        round: led.round + 1,
+        ..led
+    };
+    assert_eq!(point_after(later, 8, 9), Slot(3), "another leadership");
 }
 
 /// The floor point stops at the leader's own prefix only on a matchmaker
@@ -190,16 +225,9 @@ fn a_follower_does_not_pull_on_a_report() {
 #[test]
 fn a_plain_leader_takes_the_floor_point_of_its_replicas() {
     let floor = |matchmakers: Vec<MatchmakerId>| {
-        let mut storage = MemStorage::for_node(0, &[0]);
-        storage.config.matchmakers = matchmakers;
-        storage.config.replica_count = 2;
-        let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
+        let mut n = tier_leader(matchmakers);
         for id in 0..2 {
-            n.step(Message::ChosenWatermark {
-                from: NodeId(10 + id),
-                replica: crate::membership::ReplicaId(id),
-                watermark: Slot(5),
-            });
+            n.step(answers(id, n.ballot(), 1, Slot(5)));
         }
         (n.first_unchosen(), n.floor_point())
     };

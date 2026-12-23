@@ -163,6 +163,7 @@ impl ColocatedNode {
             catch_up: CatchUp::default(),
             reported: Slot(0),
             reports: Reports::default(),
+            beats: 0,
             election_timeout: 0,
             needs_election_timeout: true,
             counters: NodeCounters::default(),

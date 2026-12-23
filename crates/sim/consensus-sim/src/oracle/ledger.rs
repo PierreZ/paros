@@ -512,6 +512,13 @@ impl Ledger {
         }
     }
 
+    /// The disk named `disk` is lost, and an empty one takes its place: oracle
+    /// 6 judges the new disk from its start.
+    pub fn wiped(&mut self, disk: &str) {
+        self.chosen_index.remove(disk);
+        self.durable.remove(disk);
+    }
+
     /// Oracle 6 while the disk's node runs: the disk named `disk` now holds
     /// `index` as its chosen index.
     ///
@@ -559,7 +566,10 @@ impl Ledger {
     }
 
     /// Oracle 9: the disk named `disk` drops its votes below `floor`, in a
-    /// deployment built to survive `f` failures.
+    /// deployment built to survive `f` failures. A replica that lost its
+    /// store counts at its highest report here;
+    /// [`FLOOR_SEATED`](super::seats::FLOOR_SEATED) judges the floor point
+    /// against the stores that are left.
     ///
     /// # Panics
     ///
@@ -585,7 +595,10 @@ impl Ledger {
         }
     }
 
-    /// Oracle 10: the GC floor of the leader `who` is effective.
+    /// Oracle 10: the GC floor of the leader `who` is effective. On a walk
+    /// whose replicas lose stores,
+    /// [`Seats::collects`](super::seats::Seats::collects) judges the tier in
+    /// its place.
     /// `learners` names the learners of its configuration, and `fence` is
     /// the last slot that an older configuration can have chosen.
     ///
