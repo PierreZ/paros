@@ -188,11 +188,10 @@ impl Disks {
     /// The store of replica `task` of the replica tier, at `index`.
     /// A replica holds no promise and no vote: when its store is new, wiped
     /// or `lost` (it refused on damage), the program deletes its files and
-    /// formats a new store, and the replica starts empty
-    /// under the same index. The shard of the tier learns of the loss first
+    /// formats a new store, and the replica starts empty under the same
+    /// index. The shard of the tier learns of the loss first
     /// (`paros_journal::shard::lose_replica`). Returns the store, and
-    /// whether it is a new
-    /// store that took the place of a lost one.
+    /// whether it is a new store that took the place of a lost one.
     ///
     /// # Errors
     ///

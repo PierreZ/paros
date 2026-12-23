@@ -262,7 +262,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   (`JournalConfig::replica_config`) and catches up from the nodes of its pool; it holds no
   promise and no vote. The leader may count the lost store until the replica answers a later
   beat (D7). The shard of the tier (`shard::replicas`) keeps all its replicas but `f`. A lost
-  replica is no copy of it, from before its new store exists (`shard::lose_replica`) until it
+  replica that reported is no copy of it, from before its new store exists (`shard::lose_replica`) until it
   durably reports again as much as it ever reported. So the fault engine never takes the stores
   of `f + 1` replicas that stand behind a floor point, also when one of them started again. The
   nodes do not make up for such a loss: a node that missed the `Commit`s of a slot below the
