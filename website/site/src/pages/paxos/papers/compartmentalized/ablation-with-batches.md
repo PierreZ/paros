@@ -41,4 +41,6 @@ find the best counts automatically.
 ## In paros
 
 - paros publishes no measurement of its own.
-- In paros, the counts of the roles are part of the configuration. Nothing adds a role by itself.
+- In paros, the counts of the roles are part of the configuration. Nothing adds a role by itself:
+  [the journal controller](https://github.com/PierreZ/paros/blob/main/docs/design/journal-controller.md)
+  "only keeps the shape", with the counts.

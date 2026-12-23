@@ -18,7 +18,7 @@ const scene: Scene = {
   steps: [
     { say: "The paper adds clients and measures both values, without batches (section 8.1). The MultiPaxos curve goes up at about 20,000 commands per second; all points are read from Figure 28a.",
       do: [{ op: "show", id: "mp" }] },
-    { say: "Compartmentalized MultiPaxos keeps a latency of 1 to 2 ms up to about 150,000 commands per second (section 8.1, read from Figure 28a).",
+    { say: "Compartmentalized MultiPaxos stays below 2 ms up to about 150,000 commands per second (section 8.1, read from Figure 28a).",
       do: [{ op: "show", id: "cm" }, { op: "point", line: "cm", at: 3 }] },
     { say: "The unreplicated system goes to about 250,000 commands per second (section 8.1, Figure 28a). At their peaks, the curves of the paper turn and go up; we leave out the points that go back.",
       do: [{ op: "show", id: "un" }] },

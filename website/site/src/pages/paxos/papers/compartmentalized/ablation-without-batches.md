@@ -26,13 +26,14 @@ The values of the text of section 8.4, in commands per second (`f = 1`, writes o
 | the roles split | about 70,000 | proxy leaders |
 | 7 proxy leaders | about 135,000 | replicas |
 | 3 replicas | no increase | proxy leaders |
+| 9 proxy leaders | about 150,000 (plot) | proxy leaders |
 | 10 proxy leaders | about 150,000 | the leader |
 
 The split deployment has the minimum of each role: 2 proposers, 2 proxy leaders, 3 acceptors and 2
 replicas.
 
 The text and the plot of the paper differ a little. Figure 31a shows about 141,000 with the third
-replica, and about 160,000 at the end.
+replica, about 150,000 with 9 proxy leaders, and about 160,000 at the end.
 
 The third replica gives nothing at first. Each proxy leader sends each command to all the replicas,
 so a new replica gives the proxy leaders more work.

@@ -36,6 +36,7 @@ The deployment of Compartmentalized MultiPaxos in section 8.1:
 | **total** (our sum) | 20 | 15 |
 
 With batches, the text says "three proxy replicas". We read it as three proxy leaders.
+The total is then 15, the number of machines that section 8.7 gives.
 
 The rest of the test:
 
@@ -48,7 +49,8 @@ The rest of the test:
 | Disk | not used: the copies keep the data |
 | Network | never the bottleneck |
 | Each number | average of 3 runs |
-| Thriftiness | on, for both Paxos systems |
+| Spread | the plots show the standard deviation: a shaded region (Figure 28), error bars (Figure 31) |
+| Thriftiness | on, for both Paxos systems: a sender asks only a quorum of acceptors, not all (our gloss) |
 | Batch size | the best one for each number of clients |
 | Results | throughput and median latency |
 

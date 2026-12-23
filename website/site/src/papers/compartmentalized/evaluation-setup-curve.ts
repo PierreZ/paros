@@ -17,7 +17,7 @@ const scene: Scene = {
       do: [{ op: "show", id: "mp" }] },
     { say: "On the left there are few clients. The latency is low: about 0.3 ms in the paper, read from Figure 28a.",
       do: [{ op: "point", line: "mp", at: 0, note: "few clients" }] },
-    { say: "With many clients, the latency grows a lot, but the throughput almost does not (Figure 28a). This is the peak: the text of the paper gives about 25,000 commands per second (section 8.1).",
+    { say: "With many clients, the latency grows a lot, but the throughput almost does not (Figure 28a). This is the peak: about 25,000 commands per second in the text (section 8.1), about 21,000 in the plot.",
       do: [{ op: "point", line: "mp", at: 4, note: "many clients" }] },
   ],
 };

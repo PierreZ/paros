@@ -14,7 +14,7 @@ const scene: Scene = {
     { id: "cm100", label: "Compartmentalized", value: 135000, note: "100 bytes, about, Figure 29" },
     { id: "cm1000", label: "Compartmentalized", value: 60000, note: "1,000 bytes, about, Figure 29" },
     { id: "un", label: "Unreplicated", value: 250000, note: "16 bytes" },
-    { id: "un100", label: "Unreplicated", value: 205000, note: "100 bytes, about, Figure 29" },
+    { id: "un100", label: "Unreplicated", value: 210000, note: "100 bytes, about, Figure 29" },
     { id: "un1000", label: "Unreplicated", value: 80000, note: "1,000 bytes, about, Figure 29" },
   ],
   steps: [
