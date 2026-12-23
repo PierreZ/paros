@@ -599,11 +599,7 @@ impl ColocatedNode {
                 beat,
                 watermark,
             } => {
-                let report = TierReport {
-                    ballot,
-                    beat,
-                    watermark,
-                };
+                let report = TierReport::new(ballot, beat, watermark);
                 self.on_chosen_watermark(from, replica, report);
             }
             Message::PreRead { reply_to, ctx } => self.on_pre_read(reply_to, ctx),

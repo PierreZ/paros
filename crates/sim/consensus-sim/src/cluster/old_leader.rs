@@ -26,9 +26,10 @@ const OLD_SIDE_TICKS: u64 = 150;
 const RETIRE_AFTER: u64 = 12;
 /// The election timeout of the old leader: longer than its side stays cut.
 const PATIENT: u64 = 1_000;
-/// What every election timeout grows by while an old side is cut. With
-/// the short clocks of the walk, the later leaders depose one another before
-/// one makes its GC floor effective.
+/// What every election timeout grows by while an old side is cut, and in the
+/// chaos of a [`Steer::SeatedAgain`] walk. With the short clocks of the walk,
+/// the later leaders depose one another before one makes its GC floor
+/// effective, or hears the reports of its replicas.
 const CALM: u64 = 20;
 /// The members of a configuration that a walk moves onto.
 pub(super) const MOVED_SIZE: usize = 3;

@@ -685,7 +685,6 @@ impl Model for Cluster {
                 Wire::Paxos(msg @ (Message::PreReadAck { .. } | Message::ReadRefused { .. })),
             ) => self.reader_step(id, msg, cx),
             (Party::Node(id), wire) => {
-                let mutant = self.flavor.mutant;
                 if self.node(id).live.is_none() {
                     return;
                 }
@@ -699,16 +698,7 @@ impl Model for Cluster {
                 }
                 match wire {
                     Wire::Paxos(mut msg) => {
-                        if tamper(mutant, &mut msg, false) {
-                            cx.record(ClusterEvent::Planted);
-                        }
-                        if mutant == Some(Mutant::FloorOfALaterBallot)
-                            && let Some(point) = self.floor_of_the_old_side(&msg)
-                            && let Message::Heartbeat { floor, .. } = &mut msg
-                        {
-                            *floor = point.max(*floor);
-                            cx.record(ClusterEvent::Planted);
-                        }
+                        self.plant_in(&mut msg, cx);
                         self.hears_a_replica(id, &mut msg, cx);
                         self.judge_jump(id, &msg);
                         if let Message::Nack { from, floor, .. } = &msg {
@@ -1672,6 +1662,20 @@ impl Cluster {
             if !self.after_batch(id) {
                 return;
             }
+        }
+    }
+
+    /// The planted bugs of the network in a message that reaches a node.
+    fn plant_in(&self, msg: &mut Message, cx: &mut Cx<'_, Self>) {
+        if tamper(self.flavor.mutant, msg, false) {
+            cx.record(ClusterEvent::Planted);
+        }
+        if self.flavor.mutant == Some(Mutant::FloorOfALaterBallot)
+            && let Some(point) = self.floor_of_the_old_side(msg)
+            && let Message::Heartbeat { floor, .. } = msg
+        {
+            *floor = point.max(*floor);
+            cx.record(ClusterEvent::Planted);
         }
     }
 

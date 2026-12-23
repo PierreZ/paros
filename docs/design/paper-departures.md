@@ -98,6 +98,15 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   A leader opens no round and no repair below the floor of its own replica
   (`ColocatedNode::settled_floor`): those slots are chosen, and its replica holds only what they
   folded to. This has no control, because it proposes less and changes no vote.
+  A replica of a tier can lose its disk and be seated again, empty, under its `ReplicaId`. So the
+  leader counts each place of the tier at its answer to the latest beat, also when that report is
+  lower, and only answers to beats of its own ballot (`Heartbeat::beat`, `ChosenWatermark`). A
+  node keeps its highest report: a node that lost its disk comes back under another id. Neither
+  paper nor frankenpaxos covers a replica that comes back empty; frankenpaxos keeps the highest
+  watermark of each replica. Until the leader hears the new store, it may count the lost one: this
+  is the one loss that the rule covers. Check of this part: the walk `seated_again` of
+  consensus-sim, where the oracle `FLOOR_SEATED` turns red when the leader keeps the highest
+  report. No Specular run checked it.
   On a matchmaker deployment the floor point never passes the leader's own chosen prefix
   (`ColocatedNode::floor_point`), and a leader that jumps past its prefix and past its acceptor
   floor stops leading (`end_past_floor`), because a trim point names no ballot. Why: a leader that a later

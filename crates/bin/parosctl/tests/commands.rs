@@ -3,6 +3,7 @@
 //! of parosd.
 
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
@@ -83,7 +84,24 @@ fn a_person_types_a_command() {
         let machines = vec![socket(1), socket(2)];
         let listen = "127.0.0.1:0".parse().expect("an address");
         let reach = Reach { machines, listen };
-        assert_eq!(parse(&line), Ok(Cli { reach, command }), "{line}");
+        let cli = Cli {
+            reach,
+            timeout: Duration::from_secs(30),
+            command,
+        };
+        assert_eq!(parse(&line), Ok(cli), "{line}");
+    }
+}
+
+#[test]
+fn a_person_gives_a_time_limit() {
+    let limit = |text: &str| {
+        let line = format!("parosctl --cell 10.0.1.1:4500 --timeout {text} init");
+        parse(&line).map(|cli| cli.timeout)
+    };
+    assert_eq!(limit("5"), Ok(Duration::from_secs(5)));
+    for bad in ["0", "86401", "1.5", "x"] {
+        assert_eq!(limit(bad), Err(ErrorKind::ValueValidation), "{bad}");
     }
 }
 

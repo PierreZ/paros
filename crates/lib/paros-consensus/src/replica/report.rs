@@ -36,6 +36,18 @@ pub(crate) struct TierReport {
     pub(crate) watermark: Slot,
 }
 
+impl TierReport {
+    /// The report `watermark`, the answer to beat `beat` of the leadership
+    /// at `ballot`.
+    pub(crate) fn new(ballot: Ballot, beat: u64, watermark: Slot) -> Self {
+        Self {
+            ballot,
+            beat,
+            watermark,
+        }
+    }
+}
+
 /// The report that counts for each learner this node heard. Volatile: a
 /// restarted leader hears them again on its next beats, and a point that it
 /// computes from fewer reports is lower, which is safe.
@@ -119,11 +131,7 @@ mod tests {
     }
 
     fn report(round: u64, beat: u64, watermark: u64) -> TierReport {
-        TierReport {
-            ballot: ballot(round),
-            beat,
-            watermark: Slot(watermark),
-        }
+        TierReport::new(ballot(round), beat, Slot(watermark))
     }
 
     #[test]
