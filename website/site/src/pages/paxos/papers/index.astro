@@ -4,7 +4,7 @@
 // titles. public/paper.js fills the link to the page that the reader opened last.
 import Doc from "../../../layouts/Doc.astro";
 import { url } from "../../../nav";
-import { byPart, check, PARTS, pathOf, sectionsOf, sourcesOf } from "../../../papers";
+import { alsoOf, byPart, check, PARTS, pathOf, sectionsOf, sourcesOf } from "../../../papers";
 check();
 ---
 <Doc title="The papers" kicker="Paxos" section="paxos/"
@@ -29,7 +29,7 @@ check();
             {part && <h3>{part}</h3>}
             <ol>
               {topics.map(([t, k]) => (
-                <li value={k}><a href={url(pathOf(paper, t))}>{t.title}</a> <span>{sectionsOf(t)}</span></li>
+                <li value={k}><a href={url(pathOf(paper, t))}>{t.title}</a> <span>{sectionsOf(t)}{alsoOf(t)}</span></li>
               ))}
             </ol>
           </>
