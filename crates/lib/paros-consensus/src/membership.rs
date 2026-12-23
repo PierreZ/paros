@@ -61,6 +61,7 @@ mod quorum_system;
 mod shape_error;
 
 pub use acceptor_config::AcceptorConfig;
+pub(crate) use acceptor_config::Avoided;
 pub use endpoint::Endpoint;
 pub use ids::{MAX_ROLE_COUNT, MatchmakerId, ProxyId, ReaderId, ReplicaId, UnbatcherId};
 pub use matchmaker_set::{MatchmakerGeneration, MatchmakerSet};

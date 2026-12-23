@@ -31,6 +31,7 @@ mod readers;
 mod removed;
 mod retire;
 mod seats;
+mod silent;
 mod sites;
 mod steady;
 pub mod trace;
@@ -73,6 +74,7 @@ pub use cut_off::READ_PAST_REFUSAL;
 pub use flavor::{Flavor, Mutant, SEEDS, Steer};
 pub use readers::READ_ANSWERED;
 pub use removed::REMOVED_LEADER_ENDS;
+pub use silent::{READ_PAST_SILENCE, ROW_SERVES};
 pub use steady::{PROXY_SERVES, STEADY_LEADER, WRITES_ADVANCE};
 pub use trace::{ClusterEvent, Cmd, Rule, Spec, TAUGHT};
 pub use writers::WRITER_ANSWERED;
@@ -160,6 +162,15 @@ pub mod reach {
     /// A read was answered after a cut-off node refused a round
     /// (`cluster/cut_off.rs`).
     pub const CUT_OFF_READ: &str = "cluster: a read was answered past a cut-off node";
+    /// A read waited on the row of a silent node, before its reader knew
+    /// (`cluster/silent.rs`).
+    pub const SILENT_ROW_ASKED: &str = "cluster: a read waited on the row of a silent node";
+    /// Every reader read past a silent node on the basis of a leader that came in
+    /// the silence (`cluster/silent.rs`).
+    pub const SILENT_NEW_LEADER: &str = "cluster: the reads go past a silent node at a new leader";
+    /// The row of a node that was silent and came back served every reader
+    /// (`cluster/silent.rs`).
+    pub const SILENT_ROW_SERVES: &str = "cluster: the row of a node that came back serves again";
     /// A leader that its own reconfiguration removed refused a write, then
     /// ended its leadership (`cluster/removed.rs`).
     pub const REMOVED_LEADER: &str = "cluster: a removed leader refused a write, then resigned";
@@ -548,8 +559,10 @@ pub struct Cluster {
     /// The basis on which a refusal stopped each reader
     /// ([`Mutant::RefusalStopsReads`]).
     stopped_readers: BTreeMap<NodeId, Ballot>,
-    /// The cut of a [`Steer::CutOffNode`] walk.
+    /// The cut of a [`Steer::CutOffNode`] or a [`Steer::SilentNode`] walk.
     cut_off: cut_off::CutOff,
+    /// The reads of a [`Steer::SilentNode`] walk.
+    silence: silent::Silence,
     /// The move of a [`Steer::RemovedLeader`] walk.
     removed_leader: removed::RemovedLeader,
     /// The writes of a [`Steer::LostProxy`] walk.
@@ -573,7 +586,8 @@ pub struct Cluster {
     /// The writers of a multi-writer journal (`cluster/writers.rs`).
     writers: writers::Writers,
     /// The faults stopped (`Model::calm`): no steer drops a message, except the cut
-    /// of [`Steer::CutOffNode`] (`cluster/cut_off.rs`) and the votes of
+    /// of [`Steer::CutOffNode`] (`cluster/cut_off.rs`) or
+    /// [`Steer::SilentNode`] (`cluster/silent.rs`) and the votes of
     /// [`Steer::RemovedLeader`] (`cluster/removed.rs`).
     calmed: bool,
     /// The matchmakers whose disk a crash wiped
@@ -1100,6 +1114,7 @@ impl Model for Cluster {
         // First the writers: a writer that waits sends its request again at
         // each timeout, so the leader holds an open round while it waits.
         self.writers.idle()?;
+        self.silent_row_serves()?;
         self.cut_healed()?;
         self.removed_leader_gone()?;
         self.steady_leader()?;
@@ -1228,11 +1243,7 @@ impl Cluster {
         let pool: Vec<NodeId> = (0..flavor.acceptors + flavor.spares).map(NodeId).collect();
         let config = AcceptorConfig::new(members.clone(), flavor.quorum);
         let rule = Phase2Rule::new(&members, flavor.quorum);
-        let crash_odds = if cx.rng().chance(1, 2) {
-            CRASH_ODDS
-        } else {
-            CRASH_ODDS_DENSE + cx.rng().below(CRASH_ODDS_DENSE_MAX - CRASH_ODDS_DENSE)
-        };
+        let crash_odds = Self::draw_crash_odds(cx);
         let slow = match flavor.steer {
             Steer::SlowLearners => flavor.acceptors..flavor.acceptors + flavor.spares,
             Steer::BehindReplicas => 1..flavor.acceptors,
@@ -1256,6 +1267,7 @@ impl Cluster {
             settle_reads: BTreeMap::new(),
             stopped_readers: BTreeMap::new(),
             cut_off: cut_off::CutOff::default(),
+            silence: silent::Silence::default(),
             removed_leader: removed::RemovedLeader::default(),
             steady: steady::Steady::default(),
             slow_proxies: Vec::new(),
@@ -1325,6 +1337,15 @@ impl Cluster {
             cluster.drain_replica(id, cx);
         }
         cluster
+    }
+
+    /// The odds of a crash in this walk: half of the walks crash more often.
+    fn draw_crash_odds(cx: &mut Cx<'_, Self>) -> u64 {
+        if cx.rng().chance(1, 2) {
+            CRASH_ODDS
+        } else {
+            CRASH_ODDS_DENSE + cx.rng().below(CRASH_ODDS_DENSE_MAX - CRASH_ODDS_DENSE)
+        }
     }
 
     /// The flavor of this cluster.
@@ -2589,6 +2610,7 @@ impl Cluster {
         self.tick_readers(cx);
         if cx.phase() == Phase::Settle {
             self.tick_cut_off(cx);
+            self.tick_silence(cx);
             self.settle_reads(cx);
         }
         self.control(cx);

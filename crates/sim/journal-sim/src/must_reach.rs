@@ -722,6 +722,29 @@ pub const MUST_REACH: &[Must] = &[
         "a client or a batcher learns a member that joined later from a matchmaker",
     ),
     mark(
+        "journal-sim: a lost matchmaker's machine joins under a new id",
+        "the machine of a lost matchmaker joins the journal again as a new matchmaker under a \
+         new id",
+    ),
+    count(
+        "matchmaker joined",
+        "a new matchmaker joins the matchmaker pool of the journal",
+    ),
+    mark(
+        "paros-journal: a controller learns a new matchmaker",
+        "a matchmaker that joined under a new id announces itself, and a controller learns where \
+         it is",
+    ),
+    mark(
+        "paros-journal: a matchmaker tells a task where a matchmaker is",
+        "a task learns where a matchmaker that joined later is from the set that names it",
+    ),
+    mark(
+        "paros-journal: a node admits a matchmaker that joined later",
+        "a node told of a set that names a matchmaker that joined under a new id admits it to \
+         the matchmaker pool of its core",
+    ),
+    mark(
         "journal-sim: the operator names no lost matchmaker",
         "the operator gives up a handover whose target names a lost matchmaker",
     ),

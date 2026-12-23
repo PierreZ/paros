@@ -92,7 +92,9 @@
 //!   never replaces the shard of a later set, and a controller declares no
 //!   set below one that it saw whole.
 //! - its matchmaker pool ([`matchmaker_pool`]): every matchmaker of the
-//!   journal keeps at least as many clean copies as the set that the
+//!   journal (those of the `JournalConfig` and each one that joined under
+//!   a new id, less each one whose store is lost: [`join_matchmaker`],
+//!   [`lose_matchmaker`]) keeps at least as many clean copies as the set that the
 //!   owner chose last, so a lost member of the set always has a spare
 //!   to replace it (#1766 (matchmaker failure: one owner), open point 3: a
 //!   set with a lost member and no spare cannot heal). The owner declares
@@ -212,6 +214,12 @@ pub(crate) struct Ledger {
     /// Each node whose store is lost: it never runs again under its id
     /// ([`lose_node`]).
     lost: BTreeSet<NodeId>,
+    /// Each matchmaker that joined under a new id, at its address
+    /// ([`join_matchmaker`]): it is in no `JournalConfig`.
+    joined_matchmakers: BTreeMap<MatchmakerId, Address>,
+    /// Each matchmaker whose store is lost: it never runs again under its
+    /// id ([`lose_matchmaker`]).
+    lost_matchmakers: BTreeSet<MatchmakerId>,
 }
 
 /// What the shard of the node pool ([`node_pool`]) stands on, in hosts:
@@ -1238,6 +1246,27 @@ pub fn lose_node(config: &JournalConfig, id: NodeId) {
     with_ledger(config.journal, |ledger| ledger.lost.insert(id));
 }
 
+/// Matchmaker `id` of the journal of `config` lost its store: it never runs
+/// again under its id, and its machine may run a new matchmaker of the
+/// journal ([`join_matchmaker`]). The matchmaker pool that a controller
+/// declares from now on counts no copy of it. It does nothing outside a
+/// simulation.
+pub fn lose_matchmaker(config: &JournalConfig, id: MatchmakerId) {
+    with_ledger(config.journal, |ledger| ledger.lost_matchmakers.insert(id));
+}
+
+/// Matchmaker `id` of the journal of `config` joined under a new id, at
+/// `address`: the shards of the matchmakers that name it count a copy on
+/// its host, and the matchmaker pool that a controller declares from now on
+/// counts it. The program calls it before it runs the new matchmaker, as an
+/// operator hands its machine to the journal again (#1869 (pool refills)).
+/// It does nothing outside a simulation.
+pub fn join_matchmaker(config: &JournalConfig, id: MatchmakerId, address: Address) {
+    with_ledger(config.journal, |ledger| {
+        ledger.joined_matchmakers.insert(id, address)
+    });
+}
+
 /// Declares the shard of the registration of `members` by `node`: it must
 /// keep as many copies as [`keep_of`] the journal asks of `members`, among the members whose
 /// store is not lost ([`lose_node`]), or every one of those when fewer are
@@ -1435,14 +1464,21 @@ pub fn matchmaker_pool(journal: JournalId) -> String {
 
 /// Declares the matchmaker pool of the journal of `config`: every
 /// matchmaker of the pool keeps at least `need` clean copies, the size of
-/// the set that the owner chose. `host` names the process of an
-/// address.
+/// the set that the owner chose. The pool is the matchmakers of `config`
+/// and each one that joined under a new id ([`join_matchmaker`]), less the
+/// ones whose store is lost ([`lose_matchmaker`]). `host` names the process
+/// of an address.
 pub(crate) fn declare_matchmaker_pool(
     config: &JournalConfig,
     need: usize,
     host: &impl Fn(&Address) -> String,
 ) {
-    let pool: Vec<MatchmakerId> = config.matchmakers.keys().copied().collect();
+    let joined: Vec<MatchmakerId> = with_ledger(config.journal, |ledger| {
+        ledger.joined_matchmakers.keys().copied().collect()
+    })
+    .unwrap_or_default();
+    let pool: Vec<MatchmakerId> = config.matchmakers.keys().copied().chain(joined).collect();
+    // `matchmaker_hosts` leaves out each matchmaker whose store is lost.
     let hosts = matchmaker_hosts(config, &pool, host);
     shard!(
         matchmaker_pool(config.journal),
@@ -1815,15 +1851,27 @@ pub(crate) fn held(config: &JournalConfig, members: &[NodeId]) -> Vec<NodeId> {
     .unwrap_or_default()
 }
 
-/// The hosts of the matchmakers `members`, in their order.
+/// The hosts of the matchmakers `members`, in their order: a matchmaker of
+/// `config`, or one that joined under a new id ([`join_matchmaker`]). A
+/// matchmaker whose store is lost ([`lose_matchmaker`]) names no host: its
+/// machine can run a matchmaker under a new id, whose store would count as
+/// a copy for a declaration that names the lost one.
 pub(crate) fn matchmaker_hosts(
     config: &JournalConfig,
     members: &[MatchmakerId],
     host: &impl Fn(&Address) -> String,
 ) -> Vec<String> {
+    let (joined, lost) = with_ledger(config.journal, |ledger| {
+        (
+            ledger.joined_matchmakers.clone(),
+            ledger.lost_matchmakers.clone(),
+        )
+    })
+    .unwrap_or_default();
     members
         .iter()
-        .filter_map(|id| config.matchmakers.get(id))
+        .filter(|id| !lost.contains(id))
+        .filter_map(|id| config.matchmakers.get(id).or_else(|| joined.get(id)))
         .map(host)
         .collect()
 }
@@ -2930,6 +2978,46 @@ pub(crate) mod tests {
         let last = names(&["machine-1"]);
         assert_eq!(declare(1026, &book), (Some(Keep::AtLeast(2)), last));
         assert_eq!(Keep::AtLeast(2).needs(1), 1);
+    }
+
+    /// Matchmaker 0 lost its store, and matchmaker 1024 runs on its
+    /// machine. A shard that names matchmaker 0 counts no copy on that
+    /// machine; one that names matchmaker 1024 does; and the pool counts
+    /// matchmaker 1024, not matchmaker 0.
+    #[test]
+    fn a_matchmaker_shard_counts_a_joined_matchmaker_and_no_lost_one() {
+        let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _clear = ClearSink::install(Box::new(Whole(std::rc::Rc::clone(&calls))));
+        let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let config = JournalConfig::new(JournalId(1), nodes, matchmakers);
+        let host = |address: &Address| address.0.clone();
+        let ids =
+            |ids: &[u64]| -> Vec<MatchmakerId> { ids.iter().map(|&id| MatchmakerId(id)).collect() };
+        let every = names(&["mm-0", "mm-1", "mm-2"]);
+        assert_eq!(matchmaker_hosts(&config, &ids(&[0, 1, 2]), &host), every);
+
+        lose_matchmaker(&config, MatchmakerId(0));
+        join_matchmaker(&config, MatchmakerId(1024), Address("mm-0".to_owned()));
+        let left = names(&["mm-1", "mm-2"]);
+        assert_eq!(matchmaker_hosts(&config, &ids(&[0, 1, 2]), &host), left);
+        let joined = names(&["mm-1", "mm-2", "mm-0"]);
+        assert_eq!(
+            matchmaker_hosts(&config, &ids(&[1, 2, 1024]), &host),
+            joined
+        );
+
+        declare_matchmaker_pool(&config, 3, &host);
+        let call = calls.borrow_mut().pop().expect("the call of the pool");
+        let mut pool: Vec<String> = call.sets.expect("its members")[0]
+            .iter()
+            .map(|replica| replica.address().to_owned())
+            .collect();
+        pool.sort();
+        assert_eq!(pool, names(&["mm-0", "mm-1", "mm-2"]));
+        // A joined matchmaker that loses its store leaves the pool too.
+        lose_matchmaker(&config, MatchmakerId(1024));
+        assert_eq!(matchmaker_hosts(&config, &ids(&[1, 2, 1024]), &host), left);
     }
 
     /// Node 2 lost its store. A booking of a target that names it counts no
