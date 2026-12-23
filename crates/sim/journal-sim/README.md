@@ -348,6 +348,8 @@ node).
 | mark | `journal-sim: the operator moves the journal` | the operator moves the journal onto spares |
 | mark | `journal-sim: the operator names no lost node` | the operator gives up a move that would name a lost node |
 | mark | `journal-sim: a wipe is seen during a move` | the fault engine wipes a node while the journal declares a move |
+| mark | `journal-sim: every learner of a slot loses its disk` | each node that learned a slot loses its disk, and the journal keeps the slot from its votes |
+| mark | `journal-sim: the only two learners of a slot lose their disks` | a configuration that outlives two failures keeps a slot that two lost nodes alone learned (#1968 (the floor point uses f = 1)) |
 | mark | `journal-sim: a call is sent again` | a client sends a call again |
 | mark | `journal-sim: a many-writer write waits on its ticket again` | a many-writer write sent again after Unknown under its ticket lands once |
 | mark | `journal-sim: every writer of the quiet tail is answered` | many writers write at once after the faults stop, and each one sees its writes acknowledged |
