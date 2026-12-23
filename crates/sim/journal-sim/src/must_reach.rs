@@ -153,7 +153,7 @@ pub const MUST_REACH: &[Must] = &[
     // Acceptor grids (Compartmentalized Paxos §3.2).
     mark(
         "paros-journal: a grid journal chooses writes in every column",
-        "a node of a journal on an acceptor grid learns writes chosen in each column of the grid",
+        "a leader of a journal on an acceptor grid learns its writes chosen in each column of the grid",
     ),
     mark(
         "paros-journal: a grid leader leads with a prior configuration",
