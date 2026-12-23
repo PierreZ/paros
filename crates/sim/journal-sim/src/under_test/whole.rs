@@ -53,6 +53,9 @@ struct Standing {
     member: Damage,
     /// The store knows of damage since its last pass.
     known: bool,
+    /// The last scrub said that the store knows of damage. A node that rests
+    /// makes no call for a while, so its writes are judged too.
+    waits: bool,
     /// The floors of the acceptor and of the replica.
     floors: (Slot, Slot),
 }
@@ -82,6 +85,7 @@ impl Standing {
         self.keep(&now);
         self.unread = Some(std::mem::replace(&mut self.pass, now));
         self.known = false;
+        self.waits = false;
     }
 
     /// The store knows of damage, over a disk that shows the damage `now`:
@@ -91,6 +95,7 @@ impl Standing {
         self.unread = None;
         self.pass = now;
         self.known = true;
+        self.waits = true;
     }
 
     /// Whether some damage stands.
@@ -177,7 +182,14 @@ impl WholeReports {
                 _ => {}
             }
         }
-        self.settle(&mut standing);
+        if standing.waits {
+            // No scrub read anything since the store said that it knows of
+            // damage: the next pass that counts reads the disk as it is now.
+            let now = self.damage(&standing);
+            standing.damage_known(now);
+        } else {
+            self.settle(&mut standing);
+        }
     }
 
     /// Forgets the damage that ended.
@@ -192,7 +204,10 @@ impl WholeReports {
     pub fn scrubbed(&self, scrubbed: Scrubbed) {
         let mut standing = self.standing();
         match scrubbed {
-            Scrubbed::Part => self.settle(&mut standing),
+            Scrubbed::Part => {
+                standing.waits = false;
+                self.settle(&mut standing);
+            }
             Scrubbed::Pass => {
                 let now = self.damage(&standing);
                 standing.pass_ended(now);

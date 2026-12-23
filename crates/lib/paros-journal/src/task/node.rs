@@ -182,6 +182,9 @@ struct Node<'a, S, N> {
     /// The scrub of a member rests until this time
     /// ([`Tunables::scrub_rest`](crate::config::Tunables::scrub_rest)).
     rests_until: Duration,
+    /// The storage read nothing at the last scrub, although a pass was due
+    /// soon: it waits for a write, and keeps the pace of a member.
+    waits: bool,
     /// For each controller and each node, by its address, the tick of its
     /// last ask for feedback (a controller), or of the last announcement
     /// to it ([`Node::announce`]).
@@ -331,6 +334,7 @@ where
         retiring: BTreeSet::new(),
         passes: Passes::after_load(spare),
         rests_until: Duration::ZERO,
+        waits: false,
         asked: BTreeMap::new(),
         learned: None,
         relayed_to: BTreeMap::new(),
@@ -521,18 +525,20 @@ where
     /// leaves its configuration owes a new pass: rot that strikes it while it
     /// is out stays unread until a pass reads it.
     ///
-    /// After a call that read, a node that owes no pass as a spare rests
-    /// ([`Tunables::scrub_rest`](crate::config::Tunables::scrub_rest)).
+    /// After a call that read, the node rests
+    /// ([`Tunables::scrub_rest`](crate::config::Tunables::scrub_rest)). Only a
+    /// spare that owes a pass does not, unless its store waits for a write.
     async fn scrub(&mut self, clock: &impl Clock) -> Result<(), TaskError> {
         let soon = self.passes.begin(!self.core.is_acceptor());
         let start = clock.now();
-        if !soon && start < self.rests_until {
+        if (!soon || self.waits) && start < self.rests_until {
             probe!(reachable, "paros-journal: a node rests from its scrub");
             return Ok(());
         }
         let scrub = self.storage.scrub(soon).await;
         let scrub = scrub.map_err(TaskError::Storage)?;
         self.passes.end(scrub.found);
+        self.waits = soon && !scrub.read;
         // A call that read nothing says nothing about the disk.
         if scrub.read {
             let tunables = &self.config.tunables;
@@ -2537,11 +2543,13 @@ mod tests {
     /// A node storage that scrubs at each eighth call, or at once for a spare
     /// that owes a pass. Each of its scrubs takes `takes`, and it keeps when
     /// each one began. A call that reads nothing takes `idle`, as when a
-    /// clock jumps during it.
+    /// clock jumps during it. One that `waits` for a write keeps the pace of a
+    /// member.
     struct SlowScrub<'a> {
         image: Option<MemStorage>,
         takes: Duration,
         idle: Duration,
+        waits: bool,
         calls: u32,
         elapsed: &'a SharedTime,
         began: &'a Mutex<Vec<Duration>>,
@@ -2561,6 +2569,7 @@ mod tests {
 
         fn scrub(&mut self, soon: bool) -> impl Future<Output = io::Result<Scrub>> {
             self.calls += 1;
+            let soon = soon && !self.waits;
             if !soon && !self.calls.is_multiple_of(8) {
                 self.elapsed.pass(self.idle);
                 return std::future::ready(Ok(Scrub {
@@ -2574,7 +2583,7 @@ mod tests {
             // owes its pass for the whole test.
             let mut began = self.began.lock().unwrap();
             began.push(start);
-            let found = if !soon && began.len().is_multiple_of(2) {
+            let found = if !self.waits && !soon && began.len().is_multiple_of(2) {
                 Scrubbed::Pass
             } else {
                 Scrubbed::Part
@@ -2585,8 +2594,8 @@ mod tests {
 
     /// The times from the start of a scrub of `node` to the next one, when each
     /// scrub takes `takes` and each call that reads nothing `idle`. Node 1 is a
-    /// spare, node 2 a member.
-    fn between_scrubs(node: u64, takes: Duration, idle: Duration) -> Vec<Duration> {
+    /// spare, node 2 a member. The storage of a spare `waits` for a write or not.
+    fn between_scrubs(node: u64, takes: Duration, idle: Duration, waits: bool) -> Vec<Duration> {
         let config = journal(1).with_members([2, 3].map(NodeId));
         let node = NodeId(node);
         let (elapsed, began) = (SharedTime::default(), Mutex::default());
@@ -2594,6 +2603,7 @@ mod tests {
             image: Some(MemStorage::new(config.node_config(node))),
             takes,
             idle,
+            waits,
             calls: 0,
             elapsed: &elapsed,
             began: &began,
@@ -2618,7 +2628,10 @@ mod tests {
         } = journal(1).tunables;
         let ms = Duration::from_millis;
         let rests = |takes: Duration, idle: Duration, rest: Duration| {
-            for between in between_scrubs(2, takes, idle) {
+            // A spare whose store waits for a write rests as a member does.
+            let member = between_scrubs(2, takes, idle, false);
+            let waits = between_scrubs(1, takes, idle, true);
+            for between in member.into_iter().chain(waits) {
                 let rested = between.saturating_sub(takes);
                 assert!(rested >= rest, "{takes:?}: it rested {rested:?}");
                 // A pass ends in a bounded time, also on the slowest disk: the
@@ -2633,7 +2646,7 @@ mod tests {
         // Only a call that read says how slow the disk is.
         rests(Duration::ZERO, ms(75), Duration::ZERO);
         // A move waits for the pass of a spare.
-        for between in between_scrubs(1, ms(200), Duration::ZERO) {
+        for between in between_scrubs(1, ms(200), Duration::ZERO, false) {
             assert!(between <= ms(200) + 2 * tick, "a spare rested {between:?}");
         }
     }
