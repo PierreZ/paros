@@ -36,14 +36,17 @@ The formula with `α = 100,000`, in thousand commands per second (our arithmetic
 | 0% | 600 | 3,000 | none |
 | 1% | 571 | 2,326 | 10,000 |
 | 2% | 545 | 1,899 | 5,000 |
+| 5% | 480 | 1,224 | 2,000 |
 | 10% | 400 | 769 | 1,000 |
+| 25% | 267 | 364 | 400 |
 | 50% | 171 | 194 | 200 |
 | 100% | 100 | 100 | 100 |
 
-This is not a defect of the protocol. The paper says that every state machine replication protocol
-has it if each replica processes the writes and one replica processes a read.
+This is no defect of the protocol: the paper says that every state machine replication protocol
+has it if each replica processes the writes and one processes a read.
 
 ## In paros
 
 - Each [replica](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/replica.rs) of
-  paros executes the whole log, so our reading is that the law applies to paros too.
+  paros applies every write (a late one can take the state of a peer in place of old entries). Our
+  reading: the law applies to paros too.

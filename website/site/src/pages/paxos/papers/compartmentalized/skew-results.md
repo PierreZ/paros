@@ -34,10 +34,10 @@ CRAQ is slower here even with no skew. The paper gives the reason: the work of a
 
 - With low skew, a CRAQ read is one round trip to one node. So it has a lower latency, with fewer
   machines.
-- More chain nodes give CRAQ more read throughput, but slower writes.
+- More chain nodes give CRAQ more read throughput, but a higher write latency.
 - CRAQ is probably faster for a load with very many reads and low skew, and with fewer machines.
 - Compartmentalized MultiPaxos is probably faster with more writes or more skew. With 95% reads, it
-  is faster at every skew.
+  is faster at every skew. The paper says that this is not true with a higher part of reads.
 
 ## In paros
 

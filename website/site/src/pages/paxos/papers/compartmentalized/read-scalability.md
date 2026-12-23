@@ -32,9 +32,11 @@ This is only to use fewer client machines, and the authors say that it does not 
 throughput. The write-only tests did not need this, because their peaks are much lower.
 
 **Weaker reads** ([sequentially](../sequential-reads/) and [eventually](../eventual-reads/)
-consistent) have about the same throughput as linearizable reads. But they need far fewer acceptors
-(section 8.5). For 6 replicas, no batches, in thousand commands per second, read from Figures 32a and
-34:
+consistent) need far fewer acceptors. The paper says that their throughput is similar to that of
+linearizable reads (section 8.5). But with 90% reads, its plot shows more for eventual reads.
+
+For 6 replicas, no batches, in thousand commands per second, read from Figures 32a
+and 34:
 
 | Reads | Lin. | Seq. | Event. |
 |---|---|---|---|
@@ -43,8 +45,12 @@ consistent) have about the same throughput as linearizable reads. But they need 
 | 90% | 380 | 420 | 477 |
 | 100% | 663 | 687 | 664 |
 
+The 663 is from the plot. The text of the paper says "roughly 650,000" for the same point.
+
 ## In paros
 
 - paros publishes no measurement of its own. Its
   [leaderless read](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/quorum_read.rs)
-  is the linearizable read of the paper.
+  is the read of the paper, with
+  [additions](https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md#compartmentalized-paxos)
+  (D5, D6).

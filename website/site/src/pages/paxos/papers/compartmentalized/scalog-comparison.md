@@ -34,7 +34,14 @@ The paper counts 17 machines for Scalog. Its list has 6 servers, 1 aggregator an
 our count. It does not name the other 5.
 
 The test is the one of [section 8.1](../evaluation-setup/): the paper adds clients, and measures the
-latency and the throughput.
+latency and the throughput. The median latency at each throughput, read from
+Figure 36:
+
+| System | Before the peak | At the peak |
+|---|---|---|
+| Scalog | up to 385,000: 2 to 3 ms | 380,000 to 395,000: 3 to 6.5 ms |
+| Scalog, split replicas | up to 610,000: 2 to 3 ms | about 640,000: 3 to 6 ms |
+| Compartm. MultiPaxos | up to 690,000: less than 2 ms | 750,000 to 790,000: 2 to 5 ms |
 
 ## In paros
 

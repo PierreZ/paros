@@ -7,7 +7,8 @@ description: In CRAQ, any node answers a read, unless its key has a write in pro
 ---
 
 CRAQ is another protocol whose reads scale. But its speed depends on **which** keys the clients use.
-The paper compares it with Compartmentalized MultiPaxos to show this (section 8.6).
+The authors compare their own implementation of CRAQ with Compartmentalized MultiPaxos to show this
+(section 8.6).
 
 <div data-scene="craq"><p class="aside">The animation needs JavaScript.</p></div>
 
@@ -28,10 +29,12 @@ The load of the test (section 8.6):
 
 | Item | Value |
 |---|---|
-| State machine | key-value store, 10,000 keys |
-| With probability p | one fixed key |
-| With probability 1 − p | another key, at random |
+| State machine | key-value store, 10,000 keys: 1 … 10,000 |
+| With probability p | key 0 |
+| With probability 1 − p | a key of 2 … 10,000, at random |
 | Then | 95% a read, 5% a write |
+
+The paper does not agree with itself on the keys: its hot key, key 0, is not in 1 … 10,000.
 
 With p = 0, the load is uniform. With p = 1, it is all on one key. The authors say that this load is
 artificial, but it shows the effect of skew in a simple way.

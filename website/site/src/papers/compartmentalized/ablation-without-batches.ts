@@ -17,7 +17,7 @@ const scene: Scene = {
     { id: "b5", label: "6 proxy leaders", value: 134000, note: "about, read from Figure 31a" },
     { id: "b6", label: "7 proxy leaders", value: 135000 },
     { id: "b7", label: "A third replica", value: 135000, note: "the plot shows about 141,000" },
-    { id: "b8", label: "8 proxy leaders", value: 144000, note: "about, read from Figure 31a" },
+    { id: "b8", label: "8 proxy leaders", value: 144000, note: "about, read from Figure 31a; 9 give 150,000" },
     { id: "b9", label: "10 proxy leaders", value: 150000, note: "the plot shows about 160,000" },
   ],
   steps: [
@@ -37,6 +37,7 @@ const scene: Scene = {
       do: [{ op: "show", id: "b8" }] },
     { say: "With 10 proxy leaders, the text gives about 150,000 and the plot shows a little more (section 8.4). The leader is now the bottleneck.",
       do: [{ op: "show", id: "b9" }] },
+    { say: "This last deployment has 3 replicas. The one of section 8.1 has 4, and also about 150,000 commands per second: the paper does not explain the difference (sections 8.1 and 8.4)." },
   ],
 };
 export default scene;

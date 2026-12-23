@@ -33,7 +33,7 @@ second:
 
 | Value | Compartm. | Unreplicated |
 |---|---|---|
-| 100 bytes | about 135,000 | about 205,000 |
+| 100 bytes | about 135,000 | about 210,000 |
 | 1,000 bytes | about 60,000 | about 80,000 |
 
 ## In paros
