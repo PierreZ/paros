@@ -10,15 +10,16 @@
 //! fault rule ([`past_the_edge`]) changes only what the fault engine
 //! protects.
 
-use std::collections::BTreeMap;
 use std::io;
 use std::time::Duration;
 
 use moonpool_sim::{Keep, SimContext, TimeProvider, shard};
 use paros_consensus::journal::JournalId;
 use paros_consensus::matchmaker::{MatchPurpose, ReconfigurePurpose, ToMatchmaker};
+use paros_consensus::membership::QuorumSystem;
 use paros_journal::config::Address;
 use paros_journal::ports::Network;
+use paros_journal::shard::keep_for;
 use paros_journal::wire::Packet;
 
 /// A planted break of a change of members.
@@ -98,26 +99,39 @@ pub enum Edge {
     /// Each shard needs no copy ([`NO_COPY`]): the fault engine may wipe
     /// every node.
     NoCopy,
-    /// Each shard needs one copy fewer than the journal declared: the fault
-    /// engine may take one store more than the quorum system of the journal
-    /// tolerates (`Keep::AllBut(f + 1)` of a grid).
+    /// Each shard of a configuration (the nodes, a registration, a
+    /// booking) needs one copy fewer than the journal declared: the fault
+    /// engine may take one store of a configuration more than the quorum
+    /// system of the journal tolerates (`Keep::AllBut(f + 1)` of a grid).
+    /// The node pool keeps the rule of the journal, so the break is the
+    /// rule of each configuration alone.
     OneMore,
 }
 
 impl Edge {
-    /// Whether `keep` may be a rule that this break declared over a shard
-    /// of the nodes.
+    /// Whether `keep` is the rule that this break declares in place of
+    /// `journal`, the rule of the journal over sets of at most `members`
+    /// copies.
     #[must_use]
-    pub fn declares(self, keep: Keep) -> bool {
+    pub fn declares(self, journal: Keep, members: usize, keep: Keep) -> bool {
+        self != Edge::Within && keep == self.rule(journal, members)
+    }
+
+    /// Whether this break declares the shard `name` again: every shard of the
+    /// nodes for [`Edge::NoCopy`], the shards of a configuration only for
+    /// [`Edge::OneMore`].
+    fn breaks(self, journal: JournalId, name: &str) -> bool {
         match self {
             Edge::Within => false,
-            Edge::NoCopy => keep == NO_COPY,
-            Edge::OneMore => matches!(keep, Keep::AtLeast(_)),
+            Edge::NoCopy => true,
+            Edge::OneMore => name != paros_journal::shard::node_pool(journal),
         }
     }
 
     /// The rule that this break declares in place of `keep`, the rule of the
-    /// journal over sets of at most `members` copies.
+    /// journal over sets of at most `members` copies. The sets of a grid
+    /// journal all have one size; on a majority journal with sets of two
+    /// sizes, the rule loosens the largest set by one copy.
     fn rule(self, keep: Keep, members: usize) -> Keep {
         match self {
             Edge::Within => keep,
@@ -128,34 +142,35 @@ impl Edge {
 }
 
 /// The planted break of a fault rule past the edge: declares each shard of
-/// the nodes of `journal` that it declared again, with the same members and
-/// the rule of `edge`, so the fault engine may take more stores of a
-/// configuration than the journal can heal. The journal, its machines and
-/// the shards of the matchmakers do not change. Each controller process
-/// runs it until the iteration ends, so the rule still holds after the
-/// quiet tail, when the engine checks each shard.
-pub async fn past_the_edge(ctx: &SimContext, journal: JournalId, edge: Edge) {
+/// the nodes of `journal` that [`Edge::breaks`] names again, with the same
+/// members and the rule of `edge` in place of the rule that the quorum
+/// system `quorum` of the journal gives (`keep_for`), so the fault engine
+/// may take more stores of a configuration than the journal can heal. The
+/// journal, its machines and the shards of the matchmakers do not change.
+/// Each controller process runs it until the iteration ends, so the rule
+/// still holds after the quiet tail, when the engine checks each shard.
+/// The rule follows from `quorum` and the members alone, so two controllers
+/// that run it declare the same rule, and a shard that the journal declares
+/// again gets it again.
+pub async fn past_the_edge(ctx: &SimContext, journal: JournalId, edge: Edge, quorum: QuorumSystem) {
     let prefix = format!("journal {} ", journal.0);
     let matchmakers = paros_journal::shard::matchmaker_family(journal);
-    // The rule that this break last declared over each shard: a shard that
-    // holds another rule was declared again by the journal.
-    let mut declared: BTreeMap<String, Keep> = BTreeMap::new();
     loop {
         for name in ctx.shards().names() {
-            if !name.starts_with(&prefix) || name.starts_with(&matchmakers) {
+            if !name.starts_with(&prefix)
+                || name.starts_with(&matchmakers)
+                || !edge.breaks(journal, &name)
+            {
                 continue;
             }
-            let Some(state) = ctx
-                .shards()
-                .get(&name)
-                .filter(|state| declared.get(&name) != Some(&state.keep))
-            else {
+            let Some(state) = ctx.shards().get(&name) else {
                 continue;
             };
             let members = state.sets.iter().map(Vec::len).max().unwrap_or(0);
-            let keep = edge.rule(state.keep, members);
-            shard!(name.clone(), keep = keep, sets = state.sets);
-            declared.insert(name, keep);
+            let keep = edge.rule(keep_for(quorum, members), members);
+            if state.keep != keep {
+                shard!(name, keep = keep, sets = state.sets);
+            }
         }
         if ctx.time().sleep(PAST_THE_EDGE_POLL).await.is_err() {
             return;

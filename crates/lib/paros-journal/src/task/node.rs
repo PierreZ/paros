@@ -664,7 +664,7 @@ where
     /// Declares to a simulation the move from `from` to `target` that this
     /// node just started ([`crate::shard`]). The registration of `target`
     /// has not left yet: once it reaches a matchmaker quorum, every later
-    /// leader needs a majority of `target` until a GC floor passes it, so the simulation must hold on `target` from now on, while
+    /// leader needs a Phase-1 quorum of `target` until a GC floor passes it, so the simulation must hold on `target` from now on, while
     /// this node is a candidate and declares no view. It forgets what it
     /// declared as the leader, so that it declares again when it leads.
     ///

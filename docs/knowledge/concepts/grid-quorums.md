@@ -156,7 +156,9 @@ stops at its first fault, and an `n × 1` grid is a write-all.
 - `journal-sim` runs grid journals (2 × 2, 2 × 3, 3 × 2) at every level, under the judges of
   the journal and the marks "a grid journal chooses writes in every column" and "a grid leader
   leads with a prior configuration in force"; its control `a_wipe_past_the_edge_turns_red_on_a_grid`
-  lets the fault engine take one store more than the grid tolerates and turns red. The seal of
+  lets the fault engine take one store of each grid configuration more than the grid tolerates
+  (the node pool keeps its rule, and each seed has a spare) and turns red, and its twin without
+  the break, `a_grid_journal_heals_its_wipes`, is green. The seal of
   a row is judged by consensus-sim (`lagging_grid_reads`), not by journal-sim.
 
 **Divergences from the sources:**

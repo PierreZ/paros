@@ -500,7 +500,7 @@ pub const MUST_REACH: &[Must] = &[
     ),
     mark(
         "paros-journal: a moving leader declares its target",
-        "a leader's move keeps its target a majority if the move times out",
+        "a leader's move keeps the quorum of its target (`keep_of`) if the move times out",
     ),
     mark(
         "paros-journal: a node answers a move once it is registered",
