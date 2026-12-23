@@ -80,6 +80,7 @@
 
 pub mod agreement;
 pub mod aimed_rot;
+pub mod column_wipe;
 pub mod disks;
 pub mod full_disk;
 pub mod journals;
@@ -540,9 +541,9 @@ impl ParosJournal {
     }
 
     /// The same journal, run on an acceptor grid in every seed, and never
-    /// as a single journal: a control aims its planted break at grids. A
-    /// seed whose node processes hold no grid with its spares runs a 2 by
-    /// 2 grid with no spare.
+    /// as a single journal: a control aims its planted break at grids. From
+    /// the wipe level on, a nemesis asks for wipes of a whole column of the
+    /// grid ([`column_wipe`]), with a planted break or without.
     #[must_use]
     pub fn on_a_grid(self) -> Self {
         Self {
@@ -1328,6 +1329,16 @@ const NODE_PROCESSES: std::ops::RangeInclusive<usize> = 4..=8;
 /// ([`ParosJournal::on_a_grid`]): the smallest grid, 2 by 2, and a spare.
 const GRID_NODE_PROCESSES: std::ops::RangeInclusive<usize> = 5..=8;
 
+/// The spare nodes of a run on a grid on every seed that plants
+/// [`Edge::OneMore`], at least. The break leaves the rule of the node pool
+/// alone, and the pool refuses the loss of a node that no spare replaces: with
+/// one spare, the fault engine never takes the one store more.
+const SPARES_PAST_THE_EDGE: usize = 2;
+
+/// The node processes of such a run: the smallest grid and
+/// [`SPARES_PAST_THE_EDGE`].
+const GRID_NODE_PROCESSES_PAST_THE_EDGE: std::ops::RangeInclusive<usize> = 6..=8;
+
 /// How many processes a seed gives the matchmakers and the spare
 /// matchmakers: three matchmakers and a spare at least, five and two
 /// spares at most. Each seed has a spare matchmaker (#1766 (matchmaker
@@ -1412,9 +1423,10 @@ impl Tasks for ParosJournal {
             Group {
                 name: "nodes",
                 roles: &[NODE, SPARE],
-                processes: match self.grids {
-                    Grids::Swarm => NODE_PROCESSES,
-                    Grids::Always => GRID_NODE_PROCESSES,
+                processes: match (self.grids, self.edge) {
+                    (Grids::Swarm, _) => NODE_PROCESSES,
+                    (Grids::Always, Edge::OneMore) => GRID_NODE_PROCESSES_PAST_THE_EDGE,
+                    (Grids::Always, _) => GRID_NODE_PROCESSES,
                 },
                 faults: GroupFaults::Dynamic,
                 spread: true,
@@ -1451,14 +1463,18 @@ impl Tasks for ParosJournal {
         // has a spare to move onto: with none, every move it draws names
         // the members in force.
         let node_processes = Topology::processes_in(ctx, "nodes");
-        let least_spares = usize::from(wipes || moves_on(self.level));
+        let least_spares = if self.grids == Grids::Always && self.edge == Edge::OneMore {
+            SPARES_PAST_THE_EDGE
+        } else {
+            usize::from(wipes || moves_on(self.level))
+        };
         let grids: Vec<(usize, usize)> = GRIDS
             .into_iter()
             .filter(|(rows, cols)| rows * cols + least_spares <= node_processes)
             .collect();
         assert!(
             self.grids == Grids::Swarm || !grids.is_empty(),
-            "a run on a grid on every seed has the processes of a 2 by 2 grid and a spare"
+            "a run on a grid on every seed has the processes of a 2 by 2 grid and its spares"
         );
         let grid_odds = match self.grids {
             Grids::Swarm => GRID_ODDS,
@@ -2120,7 +2136,12 @@ impl System for ParosJournal {
 
     fn processes(&self, builder: SimulationBuilder) -> SimulationBuilder {
         let builder = runner::processes(builder, &Arc::new(*self), self.level);
-        nemeses(builder, self.level, &[self.journal])
+        let builder = nemeses(builder, self.level, &[self.journal]);
+        if self.grids == Grids::Always && self.level >= Level::Wipe {
+            let journal = self.journal;
+            return builder.fault_factory(move || Box::new(column_wipe::ColumnWipe { journal }));
+        }
+        builder
     }
 
     async fn connect(&self, ctx: &SimContext) -> SimulationResult<Connection> {
