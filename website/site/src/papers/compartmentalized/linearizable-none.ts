@@ -10,6 +10,7 @@ const scene: TimelineScene = {
     { id: "c2", label: "client c2" },
     { id: "c3", label: "client c3" },
   ],
+  marks: { wrong: "does not fit" },
   spans: [
     { id: "a0", lane: "c1", from: 0, to: 4, label: "w(0)" },
     { id: "r1", lane: "c1", from: 8, to: 12, label: "r() → 1" },
@@ -24,7 +25,7 @@ const scene: TimelineScene = {
     { say: "Client `c3` starts its `w(0)` after that. So the register goes from 1 to 0.",
       do: [{ op: "pin", id: "b0", at: 18, label: "1 becomes 0" }] },
     { say: "The last read starts after this write ended, and no other write is open. It must give 0, but it gave 1.",
-      do: [{ op: "pin", id: "r2", at: 28, label: "must give 0" }] },
+      do: [{ op: "pin", id: "r2", at: 28, label: "must give 0" }, { op: "mark", id: "r2", state: "wrong" }] },
   ],
 };
 export default scene;
