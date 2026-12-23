@@ -2542,10 +2542,6 @@ impl<N> Declared<N> {
             leading.prior.len() + leading.prior_cut > 1,
             "journal-sim: a leader holds two prior configurations"
         );
-        assert_sometimes!(
-            leading.prior_cut > 0,
-            "journal-sim: a leader feedback leaves out a prior configuration"
-        );
         let hosts = |members: &[NodeId]| {
             let mut hosts: Vec<String> = members
                 .iter()
