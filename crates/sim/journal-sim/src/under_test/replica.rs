@@ -12,7 +12,7 @@ use std::io;
 use moonpool_sim::assert_sometimes;
 use paros_consensus::WriteOp;
 use paros_journal::config::Address;
-use paros_journal::ports::{Network, Scrubbed, Storage};
+use paros_journal::ports::{Network, Scrub, Storage};
 use paros_journal::wire::Packet;
 
 /// The network of a runtime, lent to one run of the replica: the next run,
@@ -67,7 +67,7 @@ impl<S: Storage<Write = WriteOp>> Storage for Relearned<S> {
         Ok(())
     }
 
-    async fn scrub(&mut self, soon: bool) -> io::Result<Scrubbed> {
+    async fn scrub(&mut self, soon: bool) -> io::Result<Scrub> {
         self.inner.scrub(soon).await
     }
 }
