@@ -28,7 +28,7 @@ const paper: Paper = {
     { slug: "which-quorums-meet", core: true, part: "The acceptors: grids", title: "Which quorums must share an acceptor?", sections: ["3.2"] },
     { slug: "acceptor-grid", core: true, part: "The acceptors: grids", title: "What are the rows and the columns of the grid for?", sections: ["3.2"] },
     { slug: "grid-trade-off", core: true, part: "The acceptors: grids", title: "What does a wider grid cost?", sections: ["3.2"] },
-    { slug: "more-replicas", core: true, part: "The replicas", title: "How can more replicas help, if each one runs every command?", sections: ["3.3"] },
+    { slug: "more-replicas", core: true, part: "The replicas", title: "How can more replicas help, if each one executes every command?", sections: ["3.3"] },
     { slug: "read-skips-leader", core: true, part: "Reads without the leader", title: "Why can a read skip the leader?", sections: ["3.4"] },
     { slug: "leaderless-read", core: true, part: "Reads without the leader", title: "How does a client read without the leader?", sections: ["3.4"] },
     { slug: "scale-reads", core: true, part: "Reads without the leader", title: "How do you scale reads and writes apart?", sections: ["3.4"] },
