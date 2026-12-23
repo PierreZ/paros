@@ -476,6 +476,129 @@ fn a_new_leader_gives_its_rounds_a_full_timeout() {
     );
 }
 
+/// A follower gives each new leadership a full election timeout before it
+/// asks for the next one: neither the leaderships before nor the campaign,
+/// which the follower promised at its start, count.
+#[test]
+fn a_follower_gives_each_new_leadership_a_full_timeout() {
+    const TIMEOUT: u64 = 6;
+    let mut nodes = cluster::<3>();
+    make_leader(&mut nodes, 0);
+    // Slot 0 is lost on its way to every node; slot 1 is chosen.
+    let _ = nodes[0].propose_entry(entry(1, 1, 10));
+    let _ = drain(&mut nodes[0]);
+    let _ = nodes[0].propose_entry(entry(1, 2, 20));
+    pump(&mut nodes, 0);
+    nodes[2].set_election_timeout(TIMEOUT);
+    // One beat reaches node 2, then node 2 ticks.
+    let beat = |nodes: &mut [ColocatedNode; 3]| {
+        nodes[0].tick();
+        let sent = drain(&mut nodes[0]);
+        deliver_filtered(nodes, sent, |_, m| m.kind().starts_with("Heartbeat"));
+        nodes[2].tick();
+        let _ = drain(&mut nodes[2]);
+    };
+    for _ in 0..3 {
+        for _ in 0..2 {
+            beat(&mut nodes);
+        }
+        let recover = Message::Recover {
+            from: NodeId(1),
+            ballot: nodes[0].ballot(),
+            slot: Slot(0),
+        };
+        nodes[0].step(recover);
+        // Node 2 promises, and node 1 answers only after a while. The new
+        // round wins, and each of its `Accept`s is lost.
+        let campaign = drain(&mut nodes[0]);
+        for (to, message) in campaign.clone() {
+            if to == NodeId(2) {
+                nodes[2].step(message);
+            }
+        }
+        let _ = drain(&mut nodes[2]);
+        for _ in 0..3 {
+            nodes[2].tick();
+            let _ = drain(&mut nodes[2]);
+        }
+        deliver_filtered(&mut nodes, campaign, |to, m| {
+            to != NodeId(2) && m.kind() != "Accept"
+        });
+        assert!(nodes[0].is_leader());
+    }
+    for _ in 0..TIMEOUT {
+        assert_eq!(nodes[2].counters().recovers_sent, 0);
+        beat(&mut nodes);
+    }
+    assert_eq!(nodes[2].counters().recovers_sent, 1, "a full timeout");
+}
+
+/// A follower one tick before its `Recover` hears of a next leadership: by
+/// the `Prepare` of its campaign, by its `Accept` alone, or by a beat of
+/// another node at the same round. It sends no `Recover` in any case.
+#[test]
+fn a_follower_asks_no_new_round_of_a_leadership_it_just_heard_of() {
+    const TIMEOUT: u64 = 6;
+    for news in ["Prepare", "Accept", "Heartbeat"] {
+        let mut nodes = cluster::<3>();
+        make_leader(&mut nodes, 0);
+        // Slot 0 is lost on its way to every node; slot 1 is chosen.
+        let _ = nodes[0].propose_entry(entry(1, 1, 10));
+        let _ = drain(&mut nodes[0]);
+        let _ = nodes[0].propose_entry(entry(1, 2, 20));
+        pump(&mut nodes, 0);
+        nodes[2].set_election_timeout(TIMEOUT);
+        let mut beats = Vec::new();
+        for _ in 1..TIMEOUT {
+            nodes[0].tick();
+            beats = drain(&mut nodes[0]);
+            deliver_filtered(&mut nodes, beats.clone(), |to, _| to == NodeId(2));
+            nodes[2].tick();
+            let _ = drain(&mut nodes[2]);
+        }
+        if news == "Heartbeat" {
+            let (_, mut beat) = beats
+                .into_iter()
+                .find(|(_, m)| m.kind() == "Heartbeat")
+                .expect("a beat");
+            if let Message::Heartbeat { from, ballot, .. } = &mut beat {
+                (*from, ballot.node) = (NodeId(1), NodeId(1));
+            }
+            nodes[2].step(beat);
+        } else {
+            let recover = Message::Recover {
+                from: NodeId(1),
+                ballot: nodes[0].ballot(),
+                slot: Slot(0),
+            };
+            nodes[0].step(recover);
+            let campaign = drain(&mut nodes[0]);
+            for (_, message) in campaign.iter().filter(|(to, _)| *to == NodeId(2)) {
+                nodes[2].step(message.clone());
+            }
+            let _ = drain(&mut nodes[2]);
+            if news == "Accept" {
+                deliver_filtered(&mut nodes, campaign, |to, m| {
+                    to != NodeId(2) && m.kind() != "Accept"
+                });
+                assert!(nodes[0].is_leader());
+                let ballot = nodes[0].ballot();
+                nodes[2].step(Message::Accept {
+                    reply_to: Party::Node(NodeId(0)),
+                    leader: NodeId(0),
+                    ballot,
+                    slot: Slot(0),
+                    command: Command::Noop,
+                    config: None,
+                    chosen: Slot(0),
+                });
+            }
+        }
+        nodes[2].tick();
+        assert_eq!(nodes[2].counters().recovers_sent, 0, "{news}");
+    }
+}
+
 /// A hole below the acceptor floor that a floor point raised: no round can
 /// recover it (the acceptors may have dropped its votes), so the stalled
 /// log pulls it from every peer and replica, and the leader ignores a
@@ -531,6 +654,29 @@ fn a_hole_below_the_acceptor_floor_pulls_from_every_replica() {
         asked.contains(&NodeId(0)) && asked.contains(&NodeId(1)),
         "the stalled log pulls from every peer: {asked:?}"
     );
+    // Leaderships that change at each tick do not stop that pull.
+    nodes[0].tick();
+    let (_, beat) = drain(&mut nodes[0])
+        .into_iter()
+        .find(|(to, m)| *to == NodeId(2) && m.kind() == "Heartbeat")
+        .expect("a beat");
+    let mut asked = std::collections::BTreeSet::new();
+    for round in 1..=4 {
+        let mut beat = beat.clone();
+        if let Message::Heartbeat { ballot, .. } = &mut beat {
+            ballot.round += round;
+        }
+        nodes[2].step(beat);
+        let _ = drain(&mut nodes[2]);
+        nodes[2].tick();
+        asked.extend(
+            drain(&mut nodes[2])
+                .into_iter()
+                .filter(|(_, m)| m.kind() == "CatchUpRequest")
+                .map(|(to, _)| to),
+        );
+    }
+    assert!(asked.contains(&NodeId(1)), "every peer: {asked:?}");
     // The leader ignores a `Recover` below its acceptor floor.
     nodes[0].step(Message::Recover {
         from: NodeId(2),
