@@ -4,7 +4,8 @@
 // `npm test` in `nix develop .#site` (the flake gives the browser).
 import { defineConfig, devices } from "@playwright/test";
 
-const PORT = 4322;
+// SMOKE_PORT: another port, when two checkouts run the test at the same time.
+const PORT = Number(process.env.SMOKE_PORT ?? 4322);
 
 export default defineConfig({
   testDir: "tests",

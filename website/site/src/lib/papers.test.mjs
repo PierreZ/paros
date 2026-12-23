@@ -1,7 +1,8 @@
 // Unit tests of the paper walkthroughs (npm run test-unit).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { apply, checkPapers, checkScene, frames, readPage, start } from "./papers.mjs";
+import { apply, byPart, checkPapers, checkScene, frames, inOrder, readPage, sourcesOf, start } from "./papers.mjs";
+import { CHART, STAGE, TIMELINE } from "../../tests/paper-scenes.mjs";
 
 const scene = (over = {}) => ({
   title: "T", grid: [2, 2],
@@ -28,11 +29,11 @@ test("frames: each step holds the fold of the ops up to it, and the start stays"
       { op: "title", id: "G", title: "h" }, { op: "hide", id: ["b", "G"] }, { op: "mark", id: "G", state: "idle" },
     ] },
   ));
-  assert.deepEqual(f.start, { hidden: { b: true }, lines: {}, marks: {}, slots: {}, titles: {} });
+  assert.deepEqual(f.start, { hidden: { b: true }, lines: {}, marks: {}, slots: {}, titles: {}, lit: {}, meters: {} });
   assert.deepEqual(f.steps[0].state, f.start);
-  assert.deepEqual(f.steps[1].state, { hidden: {}, lines: { a: ["1"] }, marks: { G: "quorum" }, slots: {}, titles: {} });
+  assert.deepEqual(f.steps[1].state, { hidden: {}, lines: { a: ["1"] }, marks: { G: "quorum" }, slots: {}, titles: {}, lit: {}, meters: {} });
   assert.deepEqual(f.steps[1].msgs, [{ from: "p", to: "a", label: "x", lost: false }]);
-  assert.deepEqual(f.steps[2].state, { hidden: { b: true, G: true }, lines: { a: ["2"] }, marks: { G: "idle" }, slots: { a: [{ label: "x", state: "hole" }] }, titles: { G: "h" } });
+  assert.deepEqual(f.steps[2].state, { hidden: { b: true, G: true }, lines: { a: ["2"] }, marks: { G: "idle" }, slots: { a: [{ label: "x", state: "hole" }] }, titles: { G: "h" }, lit: {}, meters: {} });
   assert.equal(f.steps[2].say, "Two.", "a step with no caption keeps the one before");
   assert.deepEqual(f.steps[2].msgs.map((m) => [m.to, m.lost]), [["a", true], ["b", true]]);
 });
@@ -76,7 +77,7 @@ test("checkScene passes a good scene and names the rule that a bad one breaks", 
 });
 
 const page = (scenes = "s", placed = scenes.split(" ")) => `---\nlayout: x\npaper: p\ntopic: t\nscenes: "${scenes}"\n---\n\nText.\n\n${placed.map((s) => `<div data-scene="${s}">x</div>`).join("\n")}\n`;
-const paper = (over = {}) => ({ slug: "p", title: "P", sections: ["1", "2"], topics: [{ slug: "t", title: "T", sections: ["1", "2"] }], ...over });
+const paper = (over = {}) => ({ slug: "p", title: "P", authors: "A", year: 2001, link: "https://x", sections: ["1", "2"], topics: [{ slug: "t", title: "T", sections: ["1", "2"] }], ...over });
 
 test("readPage reads the front matter and the places of the scenes", () => {
   assert.deepEqual(readPage(page("a b")), { paper: "p", topic: "t", scenes: ["a", "b"], placed: ["a", "b"] });
@@ -89,6 +90,10 @@ test("checkPapers: papers, pages, scenes and sections agree", () => {
     [[{ q: paper() }, ok[1], ok[2]], /slug "p"/],
     [[ok[0], {}, ok[2]], /p\/t has no page/],
     [[ok[0], { ...ok[1], "p/u": page() }, ok[2]], /p\/u\.md is a topic of no paper/],
+    [[{ p: paper({ order: 0 }) }, ok[1], ok[2]], /the order 0/],
+    [[{ p: paper({ order: 1 }), q: paper({ slug: "q", order: 1 }) }, ok[1], ok[2]], /p and q both have the order 1/],
+    [[{ p: paper({ link: undefined }) }, ok[1], ok[2]], /needs a title, and authors/],
+    [[{ p: paper({ sources: [] }) }, ok[1], ok[2]], /needs a title, and authors/],
     [[{ p: paper({ sections: ["1", "2", "A"] }) }, ok[1], ok[2]], /covers the section A/],
     [[{ p: paper({ sections: ["1"] }) }, ok[1], ok[2]], /names the section 2/],
     [[{ p: paper({ topics: [paper().topics[0], paper().topics[0]] }) }, ok[1], ok[2]], /two topics/],
@@ -102,4 +107,78 @@ test("checkPapers: papers, pages, scenes and sections agree", () => {
       { "p/t": page(), "p/u": page().replace("topic: t", "topic: u") }, ok[2]], /used twice/],
   ];
   for (const [args, why] of bad) assert.throws(() => checkPapers(...args), why);
+});
+
+test("the scenes of the tests pass the check, and use each op", () => {
+  for (const s of [STAGE, CHART, TIMELINE]) checkScene("t/s", s);
+  const ops = new Set([STAGE, CHART, TIMELINE].flatMap((s) => s.steps.flatMap((x) => (x.do ?? []).map((o) => o.op))));
+  for (const op of ["msg", "slots", "show", "hide", "mark", "lit", "meter", "point", "pin"]) assert.ok(ops.has(op), op);
+});
+
+test("lit and meter: sets at the same time, each with its glyph, and a full bar", () => {
+  const f = frames(STAGE);
+  assert.equal(f.kind, "stage");
+  assert.deepEqual(f.sets, { p1: "◆", p2: "▲" });
+  assert.deepEqual(f.steps[3].state.lit, {
+    p1: { ids: ["a1", "a2"], title: "Phase 1 quorum of C0" }, p2: { ids: ["a2", "a3"], title: "Phase 2 quorum of C0" } });
+  assert.deepEqual(f.steps[3].state.meters.a2, { value: 1, label: "130% asked" });
+  assert.deepEqual(Object.keys(f.steps[4].state.lit), ["p2"]);
+  const again = frames(steps({ do: [{ op: "lit", set: "q", ids: ["p"], title: "Q" }] }, { do: [{ op: "lit", set: "q", ids: ["a"] }] }));
+  assert.equal(again.steps[2].state.lit.q.title, "Q", "a set keeps its title");
+});
+
+test("a chart starts empty, and keeps its markers", () => {
+  const f = frames(CHART);
+  assert.deepEqual(f.start, { hidden: { one: true, two: true, a: true, b: true }, points: {} });
+  assert.deepEqual(f.steps[3].state, { hidden: {}, points: { a: { 2: "the knee" } } });
+  assert.deepEqual(f.steps[4].state, { hidden: { a: true }, points: { a: { 2: "the knee" }, b: { 1: "" } } });
+  assert.deepEqual(f.steps[4].msgs, []);
+});
+
+test("a timeline: a pin at the same time is replaced", () => {
+  const f = frames({ ...TIMELINE, steps: [{ say: "One.", do: [{ op: "pin", id: "w", at: 1, label: "a" }] }, { do: [{ op: "pin", id: "w", at: 1, label: "b" }, { op: "pin", id: "w", at: 2, label: "c" }] }] });
+  assert.deepEqual(f.start, { hidden: { r: true }, marks: {}, pins: {} });
+  assert.deepEqual(f.steps[0].state.pins, { w: [{ at: 1, label: "a" }] });
+  assert.deepEqual(f.steps[1].state.pins, { w: [{ at: 1, label: "b" }, { at: 2, label: "c" }] });
+});
+
+test("checkScene names the rule that a new op, a chart or a timeline breaks", () => {
+  const one = (base, over, ...ops) => ({ ...base, steps: [{ say: "One.", do: [...(base === CHART ? [{ op: "show", id: ["one", "two", "a", "b"] }] : []), ...ops] }], ...over });
+  const bad = [
+    [scene({ kind: "film" }), /no kind "film"/],
+    [steps({ do: [{ op: "lit", set: "", ids: ["a"] }] }), /no name/],
+    [steps({ do: [{ op: "lit", set: "q", ids: [] }] }), /has no actor/],
+    [steps({ do: [{ op: "lit", set: "q", ids: ["G"] }] }), /no actor "G"/],
+    [steps({ do: [{ op: "lit", set: "q", ids: ["b"] }] }), /hidden actor "b"/],
+    [steps({ do: ["1", "2", "3", "4", "5"].map((set) => ({ op: "lit", set, ids: ["a"] })) }), /more than 4 lit sets/],
+    [steps({ do: [{ op: "meter", id: "a", value: -1, label: "x" }] }), /value -1/],
+    [steps({ do: [{ op: "meter", id: "a", value: 1, label: "" }] }), /meter label/],
+    [steps({ do: [{ op: "point", line: "a", at: 0 }] }), /no op "point" in a stage scene/],
+    [one(CHART, { max: 0 }), /the max is 0/],
+    [one(CHART, { max: 50000 }), /the value 70000/],
+    [one(CHART, { bars: [], lines: [] }), /no bar and no line/],
+    [one(CHART, { lines: [{ id: "a", name: "a", points: [[1, 1], [1, 2]] }] }), /x does not grow/],
+    [one(CHART, { steps: [{ say: "One.", do: [{ op: "show", id: "one" }] }] }), /no step shows "two"/],
+    [one(CHART, {}, { op: "point", line: "a", at: 9 }), /no point 9/],
+    [one(CHART, {}, { op: "show", id: "z" }), /no bar or line "z"/],
+    [one(CHART, {}, { op: "msg", from: "a", to: "b", label: "x" }), /no op "msg" in a chart scene/],
+    [one(TIMELINE, { lanes: [] }), /0 lanes/],
+    [one(TIMELINE, { spans: [{ id: "s", lane: "z", from: 0, to: 1, label: "s" }] }), /no lane "z"/],
+    [one(TIMELINE, { spans: [{ id: "s", lane: "c1", from: 2, to: 1, label: "s" }] }), /from 2 to 1/],
+    [one(TIMELINE, {}, { op: "pin", id: "w", at: 41, label: "x" }), /not on the span w/],
+    [one(TIMELINE, {}, { op: "pin", id: "r", at: 55, label: "x" }), /hidden span "r"/],
+    [one(TIMELINE, {}, { op: "mark", id: "w", state: "red" }), /no state "red"/],
+    [one(TIMELINE, {}, { op: "show", id: "c1" }), /no span "c1"/],
+  ];
+  for (const [s, why] of bad) assert.throws(() => checkScene("t/s", s), why);
+});
+
+test("the course: the order of the parts, their numbers, their sources and their groups", () => {
+  const p = (slug, over) => paper({ slug, ...over });
+  const order = (...ps) => inOrder(ps).map((x) => [x.paper.slug, x.n]);
+  assert.deepEqual(order(p("d", { order: 4 }), p("z", { year: 1990 }), p("c", { order: 3 }), p("y", { year: undefined, sources: [{ year: 1980 }] })), [["c", 3], ["d", 4], ["y", 5], ["z", 6]]);
+  assert.deepEqual(order(p("b"), p("a")), [["a", 1], ["b", 2]]);
+  assert.deepEqual(sourcesOf(paper()), [{ title: "P", authors: "A", year: 2001, link: "https://x" }]);
+  assert.deepEqual(byPart([{ slug: "a" }, { slug: "b", part: "X" }, { slug: "c", part: "X" }, { slug: "d", part: "Y" }]).map((g) => [g.part, g.topics.map(([t, n]) => t.slug + n)]),
+    [[undefined, ["a1"]], ["X", ["b2", "c3"]], ["Y", ["d4"]]]);
 });

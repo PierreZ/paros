@@ -14,7 +14,8 @@
 //     bar is missing, or a flavor page whose "Watch this flavor" does not
 //     play its chapter;
 //   - a paper walkthrough (public/paper.js) whose scene does not reach its
-//     last step, or does not fit a phone;
+//     last step, or does not fit a phone, and an op or a kind of scene that
+//     does not draw (tests/paper-scenes.mjs);
 //   - an exercise that the scripted clicks on Deliver and Drop do not
 //     solve, and the Ready and quorum widgets that do not answer.
 // No test is skipped, and a red run is not run again (AGENTS.md).
@@ -22,6 +23,8 @@ import { expect, test } from "@playwright/test";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { frames } from "../src/lib/papers.mjs";
+import { CHART, STAGE, TIMELINE } from "./paper-scenes.mjs";
 
 const DIST = fileURLToPath(new URL("../dist/", import.meta.url));
 
@@ -871,6 +874,47 @@ test("papers: the index links each topic page, once", () => {
   expect([...TOPICS].sort()).toEqual(PAGES.filter((p) => p.startsWith(PAPERS) && p !== PAPERS));
 });
 
+// Plays a scene to its last step, then looks at each step on the way back.
+async function playScene(scene) {
+  await expect(scene).toContainText("A drawing of the paper, not a run of paros");
+  const counter = scene.locator(".panel-head .meta");
+  // Nothing plays before the reader presses Play.
+  await expect(counter).toHaveText(/^0 \/ \d+$/);
+  const last = Number((await counter.textContent()).split("/")[1]);
+  const play = scene.locator(".paper-play");
+  await play.click();
+  await expect(counter).toHaveText(`${last} / ${last}`, { timeout: 60_000 });
+  await expect(play).toHaveText("Play");
+  // Each step, complete: the text is 11 px or more, and nothing leaves
+  // the drawing or its box.
+  const back = scene.getByRole("button", { name: "Back" });
+  for (let k = last; ; k--) {
+    await expect(counter).toHaveText(`${k} / ${last}`);
+    const bad = await scene.evaluate((panel) => {
+      const stage = panel.querySelector(".paper-stage"), box = stage.getBoundingClientRect(), out = [];
+      if (box.height > 660) out.push(`the stage is ${box.height} px high`);
+      for (const e of stage.querySelectorAll(".paper-actor, .paper-actor *, .paper-group-title, .paper-msg-label, .paper-text")) {
+        const r = e.getBoundingClientRect(), what = `${e.className} "${e.textContent}"`;
+        if (r.left < box.left || r.right > box.right || r.top < box.top || r.bottom > box.bottom) out.push(`${what} leaves the stage`);
+        if (parseFloat(getComputedStyle(e).fontSize) < 11) out.push(`${what} is too small`);
+        if (e.scrollWidth > e.clientWidth + 1 && e.clientWidth) out.push(`${what} does not fit its box`);
+      }
+      // No label of a message hides the title of a group.
+      const seen = (sel) => [...stage.querySelectorAll(sel)].filter((e) => getComputedStyle(e).visibility !== "hidden").map((e) => [e.textContent, e.getBoundingClientRect()]);
+      for (const [label, a] of seen(".paper-msg-label")) for (const [title, b] of seen(".paper-group-title")) {
+        if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) out.push(`the label "${label}" is on the title "${title}"`);
+      }
+      // A code span of the caption is on one line.
+      for (const c of panel.querySelectorAll(".paper-says code")) if (c.getBoundingClientRect().height > 30) out.push(`the code "${c.textContent}" breaks`);
+      return out;
+    });
+    expect(bad, `step ${k}`).toEqual([]);
+    if (k === 1) break;
+    await back.click();
+  }
+  await expect(back).toBeDisabled();
+}
+
 for (const path of TOPICS) {
   test(`papers: /${path} plays every scene to its last step, and fits a phone`, async ({ browser }) => {
     const context = await browser.newContext({ reducedMotion: "no-preference", baseURL: test.info().project.use.baseURL, viewport: { width: 390, height: 844 } });
@@ -881,38 +925,7 @@ for (const path of TOPICS) {
     const scenes = page.locator(".paper-scene");
     await expect(scenes).toHaveCount(await page.locator("[data-scene]").count());
     expect(await scenes.count()).toBeGreaterThan(0);
-    for (const scene of await scenes.all()) {
-      await expect(scene).toContainText("A drawing of the paper, not a run of paros");
-      const counter = scene.locator(".panel-head .meta");
-      // Nothing plays before the reader presses Play.
-      await expect(counter).toHaveText(/^0 \/ \d+$/);
-      const last = Number((await counter.textContent()).split("/")[1]);
-      const play = scene.locator(".paper-play");
-      await play.click();
-      await expect(counter).toHaveText(`${last} / ${last}`, { timeout: 60_000 });
-      await expect(play).toHaveText("Play");
-      // Each step, complete: the text is 11 px or more, and nothing leaves
-      // the drawing or its box.
-      const back = scene.getByRole("button", { name: "Back" });
-      for (let k = last; ; k--) {
-        await expect(counter).toHaveText(`${k} / ${last}`);
-        const bad = await scene.evaluate((panel) => {
-          const stage = panel.querySelector(".paper-stage"), box = stage.getBoundingClientRect(), out = [];
-          if (box.height > 660) out.push(`the stage is ${box.height} px high`);
-          for (const e of stage.querySelectorAll(".paper-actor, .paper-actor *, .paper-group-title, .paper-msg-label")) {
-            const r = e.getBoundingClientRect(), what = `${e.className} "${e.textContent}"`;
-            if (r.left < box.left || r.right > box.right || r.top < box.top || r.bottom > box.bottom) out.push(`${what} leaves the stage`);
-            if (parseFloat(getComputedStyle(e).fontSize) < 11) out.push(`${what} is too small`);
-            if (e.scrollWidth > e.clientWidth + 1 && e.clientWidth) out.push(`${what} does not fit its box`);
-          }
-          return out;
-        });
-        expect(bad, `step ${k}`).toEqual([]);
-        if (k === 1) break;
-        await back.click();
-      }
-      await expect(back).toBeDisabled();
-    }
+    for (const scene of await scenes.all()) await playScene(scene);
     w.check();
     await context.close();
   });
@@ -975,5 +988,159 @@ test("papers: with reduced motion there is no Play, and each step appears comple
       heads: steps[k].msgs.length, lost: steps[k].msgs.filter((m) => m.lost).length });
   }
   await expect(next).toBeDisabled();
+  w.check();
+});
+
+// The scenes of tests/paper-scenes.mjs in the page of the first topic, in the
+// place of its own: they use each op and each kind of scene.
+async function withScenes(page, scenes) {
+  const path = TOPICS[0];
+  const data = JSON.parse(/id="paper-scenes">([\s\S]*?)<\/script>/.exec(html(path))[1]);
+  data.scenes = Object.fromEntries(Object.entries(scenes).map(([id, s]) => [id, frames(s)]));
+  const mounts = Object.keys(scenes).map((id) => `<div data-scene="${id}"></div>`).join("\n");
+  const body = html(path).replace(/<div data-scene="[^"]*">[\s\S]*?<\/div>/g, "").replace(/(<script[^>]*id="paper-scenes">)[\s\S]*?<\/script>/,
+    (_, open) => `${mounts}${open}${JSON.stringify(data).replace(/</g, "\\u003c")}</script>`);
+  await page.route((url) => url.pathname.endsWith(path), (route) => route.fulfill({ contentType: "text/html", body }));
+  return path;
+}
+const inMotion = (test, width) => ({ reducedMotion: "no-preference", baseURL: test.info().project.use.baseURL, viewport: { width, height: 844 } });
+
+for (const width of [390, 1280]) {
+  test(`papers: each op and each kind of scene, at ${width} px`, async ({ browser }) => {
+    const context = await browser.newContext(inMotion(test, width));
+    const page = await context.newPage();
+    const w = watch(page);
+    const path = await withScenes(page, { stage: STAGE, chart: CHART, timeline: TIMELINE });
+    await page.goto(`${path}?speed=40`);
+    await page.evaluate(() => document.fonts.ready);
+    const [stage, chart, timeline] = await page.locator(".paper-scene").all();
+    for (const scene of [stage, chart, timeline]) await playScene(scene);
+    const step = (scene, k) => scene.getByRole("button", { name: `Step ${k}`, exact: true }).click();
+
+    // No wire crosses a box, and no arrow head at rest is on a title.
+    for (const k of [1, 2, 5]) {
+      await step(stage, k);
+      expect(await stage.evaluate((panel) => {
+        const at = (e) => e.getBoundingClientRect(), box = at(panel.querySelector(".paper-stage")), out = [];
+        for (const wire of panel.querySelectorAll(".paper-wire")) for (let t = 0; t <= wire.getTotalLength(); t += 3) {
+          const p = wire.getPointAtLength(t), x = p.x + box.left, y = p.y + box.top;
+          for (const a of panel.querySelectorAll(".paper-actor")) { const r = at(a); if (x > r.left && x < r.right && y > r.top && y < r.bottom) out.push(a.dataset.actor); }
+        }
+        for (const m of panel.querySelectorAll(".paper-msg")) for (const t of panel.querySelectorAll(".paper-group-title")) {
+          const a = at(m), b = at(t);
+          if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) out.push(t.textContent);
+        }
+        return out;
+      }), `step ${k}`).toEqual([]);
+    }
+    // One label for the messages with one text.
+    await step(stage, 2);
+    await expect(stage.locator(".paper-msg-label")).toHaveText(["Phase1B(1)", "C1"]);
+    await step(stage, 5);
+    await expect(stage.locator(".paper-msg-label")).toHaveText(["Phase2B(1)"]);
+    // Two lit sets: the legend names both, and the actor in both has both glyphs.
+    await step(stage, 4);
+    await expect(stage.locator(".paper-lit")).toContainText("◆ Phase 1 quorum of C0▲ Phase 2 quorum of C0∩ in more than one: a2");
+    await expect(stage.locator('[data-actor="a2"]')).toHaveClass(/\blit both\b/);
+    await expect(stage.locator('[data-actor="a2"]')).toContainText("!∩◆▲130% asked");
+    await expect(stage.locator('[data-actor="a1"]')).toContainText("◆40% busy");
+    expect(await stage.locator(".paper-meter span").evaluateAll((all) => all.map((e) => e.style.width))).toEqual(["40%", "100%", "40%"]);
+
+    // The bars and the lines come one by one, each with its number.
+    await step(chart, 1);
+    await expect(chart.locator('[data-bar="two"]')).toBeHidden();
+    await expect(chart.locator('[data-bar="one"]')).toContainText("25,000 commands/s");
+    await step(chart, 4);
+    await expect(chart.locator(".paper-point")).toHaveText(["81,000 the knee", "90,000", "55,000"]);
+    await chart.locator("summary").click();
+    await expect(chart.locator(".paper-data tr")).toHaveCount(3 + 5);
+
+    await step(timeline, 2);
+    await expect(timeline.locator('[data-span="r"]')).toBeVisible();
+    await expect(timeline.locator(".paper-pin-label:visible")).toHaveText(["log index 3"]);
+    await step(timeline, 4);
+    await expect(timeline.locator('[data-span="w2"]')).toBeHidden();
+    await expect(timeline.locator(".paper-span-label").first()).toHaveText("write x = 1 ✓");
+    // No text of a chart or of a timeline is on another.
+    for (const [scene, last] of [[chart, 5], [timeline, 4]]) for (let k = 1; k <= last; k++) {
+      await step(scene, k);
+      expect(await scene.evaluate((panel) => {
+        const all = [...panel.querySelectorAll(".paper-text")].filter((e) => e.textContent && getComputedStyle(e).visibility !== "hidden"), out = [];
+        all.forEach((e, i) => all.slice(i + 1).forEach((o) => {
+          const a = e.getBoundingClientRect(), b = o.getBoundingClientRect();
+          if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) out.push(`${e.textContent} / ${o.textContent}`);
+        }));
+        return out;
+      }), `step ${k}`).toEqual([]);
+    }
+    w.check();
+    await context.close();
+  });
+}
+
+test("papers: one of two scenes plays at a time, a hidden page stops it, and the step marks jump", async ({ browser }) => {
+  const context = await browser.newContext(inMotion(test, 390));
+  const page = await context.newPage();
+  const w = watch(page);
+  await page.goto(`${await withScenes(page, { one: STAGE, two: TIMELINE })}?speed=4`);
+  const [one, two] = await page.locator(".paper-scene").all();
+  const count = (scene) => scene.locator(".panel-head .meta");
+  const play = (scene) => scene.locator(".paper-play");
+  await play(one).click();
+  await expect(play(one)).toHaveText("Pause");
+  await play(two).click();
+  await expect(play(two)).toHaveText("Pause");
+  await expect(play(one)).toHaveText("Play");
+  await expect(count(two)).toHaveText(/^2 \//, { timeout: 20_000 });
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(play(two)).toHaveText("Play");
+  const stopped = [await count(one).textContent(), await count(two).textContent()];
+  await page.waitForTimeout(2000);
+  expect([await count(one).textContent(), await count(two).textContent()]).toEqual(stopped);
+
+  // The marks: a click, then the keys. They are one stop of the Tab key.
+  const mark = (k) => one.getByRole("button", { name: `Step ${k}`, exact: true });
+  await mark(4).click();
+  await expect(count(one)).toHaveText("4 / 5");
+  await expect(mark(4)).toHaveAttribute("aria-current", "step");
+  await page.keyboard.press("ArrowLeft");
+  await expect(count(one)).toHaveText("3 / 5");
+  await expect(mark(3)).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(count(one)).toHaveText("5 / 5");
+  await page.keyboard.press("Home");
+  await expect(count(one)).toHaveText("1 / 5");
+  await expect(mark(1)).toBeFocused();
+  await expect(one.locator('.paper-step[tabindex="0"]')).toHaveCount(1);
+  w.check();
+  await context.close();
+});
+
+test("papers: the index continues at the page that the reader opened last", async ({ page }) => {
+  const w = watch(page);
+  await page.goto(PAPERS);
+  const resume = page.locator("[data-paper-continue]");
+  await expect(resume).toBeHidden();
+  const path = TOPICS.at(-1);
+  await page.goto(path);
+  const title = await page.locator("h1").textContent();
+  await page.goto(PAPERS);
+  await expect(resume).toHaveText(`Continue: ${title}`);
+  await expect(resume.locator("a")).toHaveAttribute("href", new RegExp(`${path}$`));
+  w.check();
+});
+
+test("papers: the pager goes through every part, with the index at both ends", async ({ page }) => {
+  const w = watch(page);
+  await page.goto(TOPICS[0]);
+  const link = (k) => page.locator(".pager a").nth(k);
+  await expect(link(0)).toHaveAttribute("href", `/paros/${PAPERS}`);
+  for (const next of [...TOPICS.slice(1), PAPERS]) {
+    await expect(link(1)).toHaveAttribute("href", `/paros/${next}`);
+    if (next !== PAPERS) await page.goto(next);
+  }
   w.check();
 });
