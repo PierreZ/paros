@@ -98,6 +98,7 @@ impl Description {
         .with_members(booking.nodes.members.keys().copied())
         .with_matchmaker_members(booking.matchmakers.members.keys().copied())
         .with_controllers(controllers.map(|(id, on)| (*id, at(Role::Controller(*id), *on))))
+        .with_proxy_leaders(places(IndexRole::ProxyLeader))
         .with_batchers(places(IndexRole::Batcher), places(IndexRole::Unbatcher));
         config.tunables = self.limits.tunables();
         config

@@ -203,6 +203,7 @@ node).
 | mark | `paros-journal: a node gives a batch back` | a node that does not lead gives a batch back to its sender, with a hint |
 | mark | `paros-journal: a node persists the packets that wait at once` | a node steps the packets that wait behind its input, and persists them once (group commit) |
 | mark | `paros-journal: a replica persists the packets that wait at once` | a replica steps the packets that wait behind its input, and persists them once (group commit) |
+| mark | `paros-journal: a lost replica holds again what it reported` | a replica whose store was lost is a whole copy of the tier again (`shard::replicas`) |
 | mark | `paros-journal: a proxy leader runs the Phase 2 of a slot` | a proxy leader sends the `Accept`s of a slot that a leader delegated, or its `Commit` (§3.1) |
 | mark | `paros-journal: a batcher sends a batch` | a batcher sends a lane to the node it believes leads (§4.1) |
 | mark | `paros-journal: a batcher moves to the hinted leader` | a batcher follows the hint of a node that does not lead |

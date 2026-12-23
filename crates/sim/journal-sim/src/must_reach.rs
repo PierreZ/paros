@@ -205,6 +205,10 @@ pub const MUST_REACH: &[Must] = &[
         "a replica steps the packets that wait behind its input, and persists them once (group commit)",
     ),
     mark(
+        "paros-journal: a lost replica holds again what it reported",
+        "a replica whose store was lost is a whole copy of the tier again (`shard::replicas`)",
+    ),
+    mark(
         "paros-journal: a proxy leader runs the Phase 2 of a slot",
         "a proxy leader sends the `Accept`s of a slot that a leader delegated, or its `Commit` (§3.1)",
     ),

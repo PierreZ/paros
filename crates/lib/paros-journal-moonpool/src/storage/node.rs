@@ -10,7 +10,7 @@ use paros_consensus::contract::{AcceptorWrite, RetireMark, StoredConfig};
 use paros_consensus::journal::Command;
 use paros_consensus::journal::state::JournalState;
 use paros_consensus::{Ballot, Config, HardState, NodeId, Slot, Storage as CoreStorage, WriteOp};
-use paros_journal::ports::{Scrub, Scrubbed, Storage};
+use paros_journal::ports::{ReplicaImage, Scrub, Scrubbed, Storage};
 use serde::{Deserialize, Serialize};
 
 use super::files;
@@ -374,6 +374,12 @@ impl NodeImage {
         let promise = &mut self.meta.hard.max_promised_ballot;
         self.vote_ahead = highest > *promise;
         *promise = highest.max(*promise).max(self.sealed.promise);
+    }
+}
+
+impl ReplicaImage for NodeImage {
+    fn base_damaged(&self) -> bool {
+        self.sealed_damaged()
     }
 }
 

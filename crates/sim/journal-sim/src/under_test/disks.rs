@@ -188,9 +188,10 @@ impl Disks {
     /// The store of replica `task` of the replica tier, at `index`.
     /// A replica holds no promise and no vote: when its store is new, wiped
     /// or `lost` (it refused on damage), the program deletes its files and
-    /// formats a new store with `config`, and the replica starts empty
-    /// under the same index. Returns the store, and whether it is a new
-    /// store that took the place of a lost one.
+    /// formats a new store, and the replica starts empty under the same
+    /// index. The shard of the tier learns of the loss first
+    /// (`paros_journal::shard::lose_replica`). Returns the store, and
+    /// whether it is a new store that took the place of a lost one.
     ///
     /// # Errors
     ///
@@ -204,7 +205,7 @@ impl Disks {
         ctx: &SimContext,
         task: TaskId,
         index: usize,
-        config: Config,
+        journal: &paros_journal::config::JournalConfig,
         lost: bool,
     ) -> io::Result<(NodeDisk, bool)> {
         let id = journal_id(
@@ -218,7 +219,9 @@ impl Disks {
             // A crash before the new store is whole formats it again at
             // the next boot.
             self.lock().remove(&task);
+            paros_journal::shard::lose_replica(journal, index);
             self.clear_node(ctx, task).await?;
+            let config = journal.replica_config(index);
             NodeStore::format(provider(ctx), &dir, id, store_config(), config).await?;
             let wipes = wipes(ctx, ctx.my_ip());
             self.lock().insert(task, Disk::Formatted { wipes });

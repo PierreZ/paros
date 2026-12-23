@@ -38,6 +38,7 @@ the machines of the journal.
 ```sh
 cell kill 2                              # Machine 2 (127.0.0.1:4502) is dead
 parosctl status                          # 127.0.0.1:4502 does not answer
+parosctl show acme/orders                # 4502 does not answer, and its roles
 parosctl write acme/orders "one machine is dead"
 parosctl read acme/orders
 cell start 2
@@ -125,7 +126,7 @@ starts it again. `parosctl init` forms the cell one time. The README of `parosd`
   ([#1898](https://github.com/PierreZ/paros/issues/1898),
   [#1912](https://github.com/PierreZ/paros/issues/1912)). Do not delete the
   directory of a second machine.
-- The journal has no proxy leaders, grids and separate replicas yet
+- The journal has no grids and separate replicas yet
   ([#1987](https://github.com/PierreZ/paros/issues/1987)).
 
 ## Limits
