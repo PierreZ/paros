@@ -74,7 +74,9 @@ leadership (the `on_heartbeat` comment).
   everything below chosen, takes the state if its own fold is behind. The walk and the next
   catch-up continue from `point`. **The promise does not move** (#180): a trim point says nothing about a ballot.
   For the same reason a leader or candidate of a matchmaker deployment that jumps past its chosen
-  prefix and past its acceptor floor becomes a follower (`end_past_floor`, `node/learn.rs`).
+  prefix and past its acceptor floor becomes a follower (`end_past_floor`, `node/learn.rs`), and
+  campaigns again at once (`on_trimmed_to`, `node/catch_up.rs`): no higher ballot ended its work, so
+  its followers still wait for its beats, and their timeouts can be long after lost campaigns.
 - **A stalled pull.** If the pulls at one chosen index outlast one election timeout (at least
   `PULL_FALLBACK_BEATS` = 3 beats), the follower broadcasts the request to the whole pool, and any
   holder serves it (#641, commit `c1df74f`).

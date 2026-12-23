@@ -179,7 +179,7 @@ Depth: module docs of `matchmaking.rs`, `node/matchmaking.rs`, `node/reconfigure
 - **A trim-point jump** (`Message::TrimmedTo`) recovers a below-floor node: it carries a floor
   and the journal state, no bytes and **no ballot**; the promise never moves. On a matchmaker
   deployment, a leader or candidate that jumps past its chosen prefix and past its acceptor floor
-  becomes a follower (`end_past_floor`).
+  becomes a follower (`end_past_floor`) and campaigns again at once, as a timeout would.
 - **One ballot, one leader**: only the node that a ballot names leads at it, so a leader moves
   only by an election.
 - **Election gap fill**: a new leader re-proposes every reported slot *and* fills every

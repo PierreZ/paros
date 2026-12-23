@@ -163,19 +163,21 @@ impl ColocatedNode {
     /// floor point covers the slots already. The next campaign of this node
     /// registers above every ballot that chose one of them. On plain
     /// Multi-Paxos no configuration retires, so a leader jumps and leads on.
-    pub(super) fn end_past_floor(&mut self, point: Slot) {
+    /// Returns whether the work of this node ended.
+    pub(super) fn end_past_floor(&mut self, point: Slot) -> bool {
         let active = self.role != NodeRole::Follower || self.matchmaking.is_some();
-        if active
+        let ends = active
             && self.config.has_matchmakers()
             && point > self.first_unchosen()
-            && point > self.acceptor.first_slot()
-        {
+            && point > self.acceptor.first_slot();
+        if ends {
             probe!(
                 reachable,
                 "catch-up: a jump past the acceptor floor closes a campaign"
             );
             self.become_follower(None);
         }
+        ends
     }
 
     /// Close the round this node holds open at `slot`, which is known chosen,

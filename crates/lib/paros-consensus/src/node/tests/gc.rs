@@ -835,10 +835,12 @@ fn the_floor_point_of_a_deposed_leader_stops_at_its_own_prefix() {
 
 /// A trim point names no ballot. A leader that jumps past its prefix and past
 /// the acceptor floor may skip slots of a later ballot, so it stops leading,
-/// and no floor point of it covers them.
+/// and no floor point of it covers them. It campaigns again at once, at a
+/// higher round: no other node leads.
 #[test]
 fn a_leader_that_jumps_past_the_acceptor_floor_stops_leading() {
     let (mut nodes, first) = an_old_leader_beats_on();
+    let led = nodes[0].ballot();
     let _ = nodes[0].catch_up_request(first);
     nodes[0].step(Message::TrimmedTo {
         from: NodeId(1),
@@ -846,6 +848,12 @@ fn a_leader_that_jumps_past_the_acceptor_floor_stops_leading() {
         state: crate::journal::JournalState::default(),
     });
     assert!(nodes[0].first_unchosen() > first, "the jump is taken");
+    assert!(!nodes[0].is_leader(), "the jump ends the leadership");
+    assert!(
+        nodes[0].ballot().round > led.round && nodes[0].ballot().node == led.node,
+        "the node campaigns again at once, above its old round"
+    );
+    assert_eq!(nodes[0].election_elapsed(), 0);
     beat_at_the_later_members(&mut nodes);
     for later in [7, 8] {
         let acceptor = nodes[later].acceptor();
@@ -882,9 +890,9 @@ fn a_leader_that_jumps_to_its_own_prefix_leads_on() {
     pump(&mut nodes, 0);
     let own = nodes[0].first_unchosen();
     assert!(own > nodes[0].acceptor().first_slot());
-    nodes[0].end_past_floor(own);
+    assert!(!nodes[0].end_past_floor(own));
     assert!(nodes[0].is_leader());
-    nodes[0].end_past_floor(Slot(own.0 + 1));
+    assert!(nodes[0].end_past_floor(Slot(own.0 + 1)));
     assert!(!nodes[0].is_leader(), "one slot more ends the leadership");
 }
 

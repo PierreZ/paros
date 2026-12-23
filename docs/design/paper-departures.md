@@ -107,7 +107,8 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   folded to. This has no control, because it proposes less and changes no vote.
   On a matchmaker deployment the floor point never passes the leader's own chosen prefix
   (`ColocatedNode::floor_point`), and a leader that jumps past its prefix and past its acceptor
-  floor stops leading (`end_past_floor`), because a trim point names no ballot. Why: a leader that a later
+  floor stops leading (`end_past_floor`), because a trim point names no ballot, and campaigns again
+  at once, as a timeout would (liveness only). Why: a leader that a later
   ballot deposed may not know it, and its members learn slots of the later ballot from the
   `Commit`s. A floor point there makes the later configuration drop its votes for learners that
   retire, and GC (M9) covers only the slots below the fence. The own prefix of a leader is chosen

@@ -110,6 +110,14 @@ impl ColocatedNode {
     /// a ballot (`Agreement` with the control `trim_promise` of
     /// `301b57d:specs/tla/truncation/`). A node that jumps keeps the promise it made, and a
     /// candidate campaigning here still collects promises by Phase 1.
+    ///
+    /// A jump past the acceptor floor ends the campaign or the leadership of
+    /// this node (`end_past_floor`), and the node campaigns again at once, as
+    /// if its election clock had run out. No higher ballot ended its work, so
+    /// no other node leads, and the followers still believe in this node: they
+    /// wait their whole timeout before they campaign. With the timeouts that
+    /// grow after lost campaigns, that wait can last longer than the leader
+    /// takes to win again.
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, point = point.0)))]
     pub(super) fn on_trimmed_to(&mut self, from: NodeId, point: Slot, state: JournalState) {
         // Wire hygiene: a jump drops every record below `point`, so only a
@@ -128,7 +136,7 @@ impl ColocatedNode {
             self.send(from, request);
             return;
         }
-        self.end_past_floor(point);
+        let ended = self.end_past_floor(point);
         let promised = self.acceptor.promised();
         let old_floor = self.learned.floor();
         let old_chosen_index = self.replica.chosen_index();
@@ -195,5 +203,8 @@ impl ColocatedNode {
         // this node would freeze there — catch-up loops (`mark_chosen`
         // returns early for a slot already in `chosen`).
         self.advance_chosen_index();
+        if ended {
+            self.campaign_now(Ballot::zero());
+        }
     }
 }
