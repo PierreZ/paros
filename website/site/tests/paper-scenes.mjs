@@ -60,6 +60,80 @@ export const STAGE = {
   ],
 };
 
+// The ops and fields of version 2.2, in scenes of their own.
+export const STAGE2 = {
+  title: "Two kinds of path, and long slots",
+  grid: [2, 4],
+  marks: { chosen: "fits", down: "does not fit" },
+  paths: ["the command", "the id only"],
+  actors: [
+    { id: "d", kind: "disseminator", label: "d1", at: [0, 0] },
+    { id: "s", kind: "stabilizer", label: "s1", at: [1, 0] },
+    ...["x1", "x2"].map((id, c) => ({ id, kind: "acceptor", label: id, at: [c, 1] })),
+    { id: "r", kind: "replica", label: "r1", at: [0, 2] },
+    { id: "q", kind: "replica", label: "r2", at: [1, 2] },
+    { id: "z", kind: "log", label: "the log", at: [0, 3] },
+  ],
+  groups: [{ id: "X", title: "acceptors", members: ["x1", "x2"] }],
+  steps: [
+    { say: "The command goes one way and its id another.",
+      do: [
+        { op: "msg", from: "d", to: "x1", label: "x" },
+        { op: "msg", from: "d", to: "s", label: "id 7", dashed: true },
+        { op: "mark", id: "x1", state: "chosen" }, { op: "mark", id: "x2", state: "down" },
+        { op: "meter", id: "d", value: 0.9, label: "90% busy" },
+        { op: "slots", id: "r", cells: [{ label: "4-1002: no-op", state: "chosen" }, { label: "1003: x", state: "pending" }] },
+        { op: "slots", id: "q", cells: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"].map((label) => ({ label, state: "executed" })) },
+      ] },
+    { say: "The bar goes.", do: [{ op: "meter", id: "d", value: null }, { op: "slots", id: "z", cells: [{ label: "aVeryLongWordThatIsWiderThanItsBox/ofThePhone" }] }] },
+  ],
+};
+
+export const CHART2 = {
+  kind: "chart",
+  title: "A limit, and latency against throughput",
+  unit: "ms",
+  max: 10,
+  bars: [{ id: "bar", label: "read from the figure", value: 4, about: true }],
+  lines: [
+    { id: "l1", name: "one", free: true, points: [[1, 1], [40, 2], [55, 4], [50, 9]] },
+    ...[2, 3, 4, 5].map((n) => ({ id: `l${n}`, name: `line ${n}`, points: [[1, n], [60, n + 1]] })),
+  ],
+  rules: [{ id: "cap", label: "the limit", value: 8 }],
+  x: "thousand commands/s",
+  y: "latency",
+  steps: [
+    { say: "The bar has a value from a figure.", do: [{ op: "show", id: "bar" }] },
+    { say: "The latency grows and the throughput falls.", do: [{ op: "show", id: "l1" }, { op: "point", line: "l1", at: 2, note: "the peak" }] },
+    { say: "The limit.", do: [{ op: "show", id: "cap" }] },
+    { say: "Five lines.", do: [{ op: "show", id: ["l2", "l3", "l4", "l5"] }, { op: "hide", id: "cap" }] },
+  ],
+};
+
+export const TIMELINE2 = {
+  kind: "timeline",
+  title: "What comes first",
+  lanes: [{ id: "a", label: "leader 1" }, { id: "b", label: "leader 2" }, { id: "c", label: "client", hidden: true }],
+  marks: { chosen: "in the order" },
+  spans: [
+    { id: "w1", lane: "a", from: 0, to: 10, label: "write 1" },
+    { id: "w2", lane: "a", from: 10, to: 20, label: "write 2" },
+    { id: "w3", lane: "a", from: 20, to: 30, label: "write 3" },
+    { id: "o", lane: "b", from: 25, to: null, label: "leads round 1" },
+    { id: "n", lane: "b", from: 60, open: true, label: "leads round 2", hidden: true },
+    { id: "r", lane: "c", from: 70, to: 90, label: "read" },
+  ],
+  steps: [
+    { say: "The round has no end yet.", do: [{ op: "pin", id: "o", at: 40, label: "index 3" }] },
+    { say: "It ends, and the next one starts there.",
+      do: [{ op: "close", id: "o", to: 60 }, { op: "show", id: "n" }, { op: "unpin", id: "o", at: 40 }, { op: "mark", id: "w1", state: "chosen" },
+        { op: "link", from: "o", to: "n", label: "o before n" }] },
+    { say: "The client reads after the third write.",
+      do: [{ op: "show", id: "c" }, { op: "link", from: "w3", to: "r", label: "w3 before r" }, { op: "link", from: "w1", to: "w2" }] },
+    { say: "One link goes.", do: [{ op: "unlink", from: "w3", to: "r" }] },
+  ],
+};
+
 export const CHART = {
   kind: "chart",
   title: "Bars and lines",

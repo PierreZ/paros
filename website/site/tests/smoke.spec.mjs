@@ -24,7 +24,8 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { frames } from "../src/lib/papers.mjs";
-import { CHART, STAGE, TIMELINE } from "./paper-scenes.mjs";
+import { measure, prose } from "../src/lib/words.mjs";
+import { CHART, CHART2, STAGE, STAGE2, TIMELINE, TIMELINE2 } from "./paper-scenes.mjs";
 
 const DIST = fileURLToPath(new URL("../dist/", import.meta.url));
 
@@ -867,7 +868,7 @@ test("every exercise with a guide plays Show me how to its end and is not solved
 // The paper walkthroughs (src/papers.ts, public/paper.js). The index gives the
 // pages, so a new topic is in these tests with no change here.
 const PAPERS = "paxos/papers/";
-const TOPICS = [...html(PAPERS).matchAll(/href="\/paros\/(paxos\/papers\/[\w-]+\/[\w-]+\/)"/g)].map((m) => m[1]);
+const TOPICS = [...html(PAPERS).matchAll(/<li[^>]*><a href="\/paros\/(paxos\/papers\/[\w-]+\/[\w-]+\/)"/g)].map((m) => m[1]);
 
 test("papers: the index links each topic page, once", () => {
   expect(TOPICS.length).toBeGreaterThan(0);
@@ -1003,6 +1004,15 @@ async function withScenes(page, scenes) {
   await page.route((url) => url.pathname.endsWith(path), (route) => route.fulfill({ contentType: "text/html", body }));
   return path;
 }
+// The texts of a chart or of a timeline that are on each other.
+const textsMeet = (scene) => scene.evaluate((panel) => {
+  const all = [...panel.querySelectorAll(".paper-text")].filter((e) => e.textContent && getComputedStyle(e).visibility !== "hidden"), out = [];
+  all.forEach((e, i) => all.slice(i + 1).forEach((o) => {
+    const a = e.getBoundingClientRect(), b = o.getBoundingClientRect();
+    if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) out.push(`${e.textContent} / ${o.textContent}`);
+  }));
+  return out;
+});
 const inMotion = (test, width) => ({ reducedMotion: "no-preference", baseURL: test.info().project.use.baseURL, viewport: { width, height: 844 } });
 
 for (const width of [390, 1280]) {
@@ -1077,14 +1087,83 @@ for (const width of [390, 1280]) {
     // No text of a chart or of a timeline is on another.
     for (const [scene, last] of [[chart, 5], [timeline, 4]]) for (let k = 1; k <= last; k++) {
       await step(scene, k);
-      expect(await scene.evaluate((panel) => {
-        const all = [...panel.querySelectorAll(".paper-text")].filter((e) => e.textContent && getComputedStyle(e).visibility !== "hidden"), out = [];
-        all.forEach((e, i) => all.slice(i + 1).forEach((o) => {
-          const a = e.getBoundingClientRect(), b = o.getBoundingClientRect();
-          if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) out.push(`${e.textContent} / ${o.textContent}`);
-        }));
-        return out;
-      }), `step ${k}`).toEqual([]);
+      expect(await textsMeet(scene), `step ${k}`).toEqual([]);
+    }
+    w.check();
+    await context.close();
+  });
+}
+
+for (const width of [390, 1280]) {
+  test(`papers: the ops of version 2.2, at ${width} px`, async ({ browser }) => {
+    const context = await browser.newContext(inMotion(test, width));
+    const page = await context.newPage();
+    const w = watch(page);
+    await page.goto(`${await withScenes(page, { stage: STAGE2, chart: CHART2, timeline: TIMELINE2 })}?speed=40`);
+    await page.evaluate(() => document.fonts.ready);
+    const [stage, chart, timeline] = await page.locator(".paper-scene").all();
+    for (const scene of [stage, chart, timeline]) await playScene(scene);
+    const step = (scene, k) => scene.getByRole("button", { name: `Step ${k}`, exact: true }).click();
+
+    await step(stage, 1);
+    await expect(stage.locator(".paper-wire.dashed").first()).toHaveCount(1);
+    const key = stage.locator(".paper-key").last();
+    await expect(key).toContainText("DI disseminator");
+    await expect(key).toContainText("✓ fits");
+    await expect(key).toContainText("✕ does not fit");
+    await expect(key).toContainText("the command");
+    await expect(key).toContainText("the id only");
+    await expect(stage.locator('[data-actor="d"] .paper-meter')).toHaveCount(1);
+    // A word of a slot stays whole, and twelve slots stand in columns.
+    expect(await stage.locator('[data-actor="r"] .paper-word').evaluateAll((all) => all.map((e) => [e.textContent, e.offsetHeight < 20]))).toEqual(
+      [["4-1002:", true], ["no-op", true], ["1003:", true], ["x", true]]);
+    if (width === 390) expect(await stage.locator('[data-actor="q"] .paper-slot').evaluateAll((all) => new Set(all.map((e) => e.offsetWidth)).size)).toBeLessThanOrEqual(2);
+    await step(stage, 2);
+    await expect(stage.locator('[data-actor="d"] .paper-meter')).toHaveCount(0);
+
+    await expect(chart.locator('[data-bar="bar"]')).toContainText("≈ 4 ms");
+    await step(chart, 2);
+    await expect(chart.locator(".paper-limit")).toHaveCount(0);
+    await step(chart, 3);
+    await expect(chart.locator(".paper-limit")).toHaveCount(1);
+    await expect(chart.locator(".paper-limit-label")).toHaveText("the limit 8");
+    // The free line goes back: its last point is on the left of the one before.
+    const curve = await chart.locator(".paper-plot .paper-curve.c0").getAttribute("d");
+    const xs = curve.slice(1).split(" L").map((p) => Number(p.split(" ")[0]));
+    expect(xs.length).toBe(4);
+    expect(xs[3]).toBeLessThan(xs[2]);
+    await step(chart, 4);
+    await expect(chart.locator(".paper-plot .paper-curve")).toHaveCount(5);
+    await expect(chart.locator(".paper-limit")).toHaveCount(0);
+
+    // Spans that touch share a row.
+    const top = (id) => timeline.locator(`[data-span="${id}"]`).evaluate((e) => e.offsetTop);
+    expect(await top("w2")).toBe(await top("w1"));
+    expect(await top("w3")).toBe(await top("w1"));
+    expect(await top("n")).toBe(await top("o"));
+    await step(timeline, 1);
+    const o = timeline.locator('[data-span="o"]');
+    await expect(o).toHaveClass(/\bopen\b/);
+    await expect(o.locator(".paper-ragged")).toBeVisible();
+    await expect(timeline.locator(".paper-pin-label:visible")).toHaveText(["index 3"]);
+    await expect(timeline.getByText("client", { exact: true })).toBeHidden();
+    await expect(timeline.locator('[data-span="r"]')).toBeHidden();
+    const wide = await o.evaluate((e) => e.offsetWidth);
+    await step(timeline, 2);
+    await expect(o).not.toHaveClass(/\bopen\b/);
+    expect(await o.evaluate((e) => e.offsetWidth)).toBeLessThan(wide);
+    await expect(timeline.locator(".paper-pin-label:visible")).toHaveCount(0);
+    await expect(timeline.locator('[data-link="o n"]')).toBeVisible();
+    await expect(timeline.locator(".paper-key").last()).toContainText("✓ in the order");
+    await step(timeline, 3);
+    await expect(timeline.locator('[data-span="r"]')).toBeVisible();
+    await expect(timeline.locator('[data-link="w3 r"]')).toBeVisible();
+    await step(timeline, 4);
+    await expect(timeline.locator('[data-link="w3 r"]')).toBeHidden();
+    // No text of the chart or of the timeline is on another.
+    for (const scene of [chart, timeline]) for (let k = 1; k <= 4; k++) {
+      await step(scene, k);
+      expect(await textsMeet(scene), `step ${k}`).toEqual([]);
     }
     w.check();
     await context.close();
@@ -1143,7 +1222,147 @@ test("papers: the index continues at the page that the reader opened last", asyn
   await page.goto(PAPERS);
   await expect(resume).toHaveText(`Continue: ${title}`);
   await expect(resume.locator("a")).toHaveAttribute("href", new RegExp(`${path}$`));
+  // Its chapter is open.
+  await expect(page.locator(`.paper-topics a[href$="${path}"]`)).toBeVisible();
   w.check();
+});
+
+// The short path. Few parts can have one, so the index of this test gets a part
+// of its own; the test after it walks the real core pages.
+test("papers: the index folds its chapters, and shows the short path only", async ({ page }) => {
+  const w = watch(page);
+  const chapter = (id, topics) => `<details class="paper-chapter" data-chapter="${id}"><summary><b>${id}</b></summary><ol>${topics.map(([t, core]) =>
+    `<li${core ? " data-core" : ""}><a href="#${t}">${t}</a></li>`).join("")}</ol></details>`;
+  const part = (core, ...all) => `<section class="paper-entry"${core ? " data-core" : ""}><nav class="paper-topics">${all.join("")}</nav></section>`;
+  const body = html(PAPERS).replace(/<p data-paper-short[\s\S]*?<\/p>/, "").replace(/<section class="paper-entry"[\s\S]*<\/section>/, "")
+    .replace(/(<p data-paper-continue[\s\S]*?<\/p>)/, `$1<p data-paper-short hidden><button class="btn" type="button" aria-pressed="false">★ Short path only</button></p>`)
+    .replace(/(<\/nav>)(?=\s*<p class="aside">)/, `$1${part(true, chapter("one", [["a", true], ["b", false]]), chapter("two", [["c", false]]))}${part(false, chapter("three", [["d", false]]))}`);
+  expect(body).toContain('data-chapter="three"');
+  await page.route((url) => url.pathname.endsWith(PAPERS), (route) => route.fulfill({ contentType: "text/html", body }));
+  await page.goto(PAPERS);
+  const seen = () => page.locator(".paper-topics a:visible").allTextContents();
+  const button = page.getByRole("button", { name: "Short path only" });
+  expect(await seen()).toEqual([]);
+  await page.locator('[data-chapter="two"] summary').click();
+  expect(await seen()).toEqual(["c"]);
+  await button.click();
+  await expect(button).toHaveAttribute("aria-pressed", "true");
+  // A part with no core page keeps all its pages.
+  expect(await seen()).toEqual(["a"]);
+  await expect(page.locator('[data-chapter="two"]')).toBeHidden();
+  await expect(page.locator('[data-chapter="three"] summary')).toBeVisible();
+  // Both choices stay on the next visit.
+  await page.reload();
+  expect(await seen()).toEqual(["a"]);
+  await button.click();
+  expect(await seen()).toEqual(["c"]);
+  w.check();
+});
+
+test("papers: the index works without storage", async ({ page }) => {
+  const w = watch(page);
+  await page.addInitScript(() => Object.defineProperty(window, "localStorage", { get() { throw new Error("blocked"); } }));
+  await page.goto(PAPERS);
+  const chapter = page.locator(".paper-chapter").first(), open = await chapter.evaluate((e) => e.open);
+  await chapter.locator("summary").click();
+  expect(await chapter.evaluate((e) => e.open)).toBe(!open);
+  w.check();
+});
+
+test("papers: each core page links the next one of the course, and the other pages of its part are optional", () => {
+  const list = html(PAPERS), core = [...list.matchAll(/<li[^>]*data-core[^>]*><a href="\/paros\/([^"]+)"/g)].map((m) => m[1]);
+  const link = (p) => /<nav class="paper-core"[\s\S]*?<a href="\/paros\/([^"]+)"/.exec(html(p))?.[1];
+  core.forEach((p, k) => expect(link(p), p).toBe(core[k + 1] ?? PAPERS));
+  const parts = new Set(core.map((p) => p.split("/")[2]));
+  for (const p of TOPICS) {
+    if (!core.includes(p)) expect(link(p), p).toBeUndefined();
+    expect(html(p).includes("<span>optional reading</span>"), p).toBe(!core.includes(p) && parts.has(p.split("/")[2]));
+  }
+});
+
+// The place, the short path and the bars of a page are data of the descriptor.
+test("papers: the word count of a page is the one of its title, its description and its text", () => {
+  for (const p of TOPICS) {
+    const h = html(p), own = [/<h1>[\s\S]*?<\/h1>/, /<p class="lede">[\s\S]*?<\/p>/, /<article class="prose">[\s\S]*<\/article>/].map((re) => re.exec(h)[0]).join("");
+    const text = own.replace(/<nav class="paper-(?:core|foot)[\s\S]*?<\/nav>/g, "");
+    expect(measure(prose(h)).words, p).toBe(measure(prose(`<main>${text}</main>`)).words);
+  }
+});
+
+test("papers: the arrow keys change the page outside a player, and the step inside it", async ({ page }) => {
+  const w = watch(page);
+  const at = (p) => expect(page).toHaveURL(new RegExp(`/paros/${p}$`));
+  await page.goto(TOPICS[0]);
+  const scene = page.locator(".paper-scene").last(), counter = scene.locator(".panel-head .meta");
+  const next = await page.locator('.pager a[rel="next"]').getAttribute("href");
+  await scene.getByRole("button", { name: "Step 2", exact: true }).click();
+  await page.keyboard.press("ArrowRight");
+  await expect(counter).toHaveText(/^3 \//);
+  // At the last step the key does nothing, and a link offers the next page.
+  await page.keyboard.press("End");
+  const onward = scene.getByRole("link", { name: "Next page" });
+  await expect(onward).toHaveAttribute("href", next);
+  await expect(onward).toBeVisible();
+  await page.keyboard.press("ArrowRight");
+  await page.waitForTimeout(300);
+  await at(TOPICS[0]);
+  await page.keyboard.press("ArrowLeft");
+  await expect(onward).toBeHidden();
+  // Outside the player.
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.press("Control+ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await expect(page).toHaveURL(new RegExp(`${next}$`));
+  await page.goto(TOPICS[0]);
+  await page.keyboard.press("ArrowLeft");
+  await at(PAPERS);
+  w.check();
+});
+
+test("papers: on a phone, the bar at the bottom and a swipe change the page", async ({ browser }) => {
+  const context = await browser.newContext({ ...inMotion(test, 390), hasTouch: true, isMobile: true });
+  const page = await context.newPage();
+  const w = watch(page);
+  const path = TOPICS[0];
+  await page.goto(path);
+  await page.evaluate(() => document.fonts.ready);
+  const next = await page.locator('.pager a[rel="next"]').getAttribute("href");
+  const bar = page.locator(".paper-foot"), box = await bar.boundingBox();
+  expect(Math.round(box.y + box.height)).toBe(844);
+  expect(box.height).toBeLessThan(60);
+  for (const a of await bar.locator("a").all()) expect((await a.boundingBox()).height).toBeGreaterThanOrEqual(40);
+  // The end of the page is over the bar.
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  const foot = await page.locator(".footer").boundingBox();
+  expect(foot.y + foot.height).toBeLessThanOrEqual(box.y + 1);
+  await page.evaluate(() => window.scrollTo(0, 0));
+
+  const cdp = await context.newCDPSession(page);
+  async function swipe(on, dx, dy = 0) {
+    await on.scrollIntoViewIfNeeded();
+    const r = await on.boundingBox(), x = dx < 0 ? 300 : 90, y = r.y + Math.min(r.height / 2, 60);
+    const send = (type, ...points) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points });
+    await send("touchStart", { x, y });
+    for (let k = 1; k <= 4; k++) await send("touchMove", { x: x + dx * k / 4, y: y + dy * k / 4 });
+    await send("touchEnd");
+    await page.waitForTimeout(300);
+  }
+  const here = new RegExp(`/paros/${path}$`);
+  await swipe(page.locator(".paper-stage").first(), -180);
+  await expect(page).toHaveURL(here);
+  await swipe(page.locator("h1"), -60, 150);
+  await expect(page).toHaveURL(here);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await swipe(page.locator("h1"), -180);
+  await expect(page).toHaveURL(new RegExp(`${next}$`));
+  await page.goto(path);
+  await swipe(page.locator("h1"), 180);
+  await expect(page).toHaveURL(new RegExp(`/paros/${PAPERS}$`));
+  await page.goto(path);
+  await bar.getByRole("link", { name: /^Next page/ }).tap();
+  await expect(page).toHaveURL(new RegExp(`${next}$`));
+  w.check();
+  await context.close();
 });
 
 test("papers: the pager goes through every part, with the index at both ends", async ({ page }) => {

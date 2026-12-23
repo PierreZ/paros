@@ -10,6 +10,8 @@ export const KINDS = {
   "proxy-leader": "PL", batcher: "BA", unbatcher: "UB", reader: "RD", reconfigurer: "RC", learner: "LN",
   // One box that is proposer, acceptor and learner.
   server: "SV",
+  // S-Paxos: who spreads the commands, and who keeps the ids that are stable.
+  disseminator: "DI", stabilizer: "ST",
   // A neutral box, with no tag.
   log: "",
 };
@@ -30,10 +32,16 @@ export const MAX_SAY_SENTENCES = 2;
 /** A label of a message, a span or a meter stays on one line. */
 export const MAX_LABEL = 40;
 export const MAX_BARS = 10;
-export const MAX_LINES = 4;
+export const MAX_LINES = 5;
+export const MAX_RULES = 3;
 export const MAX_LANES = 6;
 
 const list = (x) => (Array.isArray(x) ? x : [x]);
+
+/** Whether a span has no end until a `close`. */
+export const isOpen = (span) => !!span.open || span.to == null;
+/** The name of a link of a timeline in the drawing. No id of a span has a space in it. */
+const linkId = (o) => `${o.from} ${o.to}`;
 
 /** The kind of a scene: "stage" (the default), "chart" or "timeline". */
 export const kindOf = (scene) => scene.kind ?? "stage";
@@ -52,25 +60,32 @@ const FOLDS = {
       else if (o.op === "mark") s.marks[o.id] = o.state;
       else if (o.op === "slots") s.slots[o.id] = o.cells;
       else if (o.op === "title") s.titles[o.id] = o.title;
-      else if (o.op === "meter") s.meters[o.id] = { value: Math.min(1, o.value), label: o.label };
+      else if (o.op === "meter") {
+        if (o.value === null) delete s.meters[o.id];
+        else s.meters[o.id] = { value: Math.min(1, o.value), label: o.label };
+      }
       else if (o.op === "lit") {
         if (o.ids) s.lit[o.set] = { ids: o.ids, title: o.title ?? s.lit[o.set]?.title ?? o.set };
         else delete s.lit[o.set];
       }
     },
   },
-  // Every bar and line is hidden until its `show`.
+  // Every bar, line and rule is hidden until its `show`.
   chart: {
-    start: (scene) => ({ hidden: hiddenOf([...(scene.bars ?? []), ...(scene.lines ?? [])].map((x) => ({ id: x.id, hidden: true }))), points: {} }),
+    start: (scene) => ({ hidden: hiddenOf([...(scene.bars ?? []), ...(scene.lines ?? []), ...(scene.rules ?? [])].map((x) => ({ id: x.id, hidden: true }))), points: {} }),
     op(s, o) {
       if (o.op === "point") s.points[o.line] = { ...s.points[o.line], [o.at]: o.note ?? "" };
     },
   },
   timeline: {
-    start: (scene) => ({ hidden: hiddenOf(scene.spans), marks: {}, pins: {} }),
+    start: (scene) => ({ hidden: hiddenOf([...scene.lanes, ...scene.spans]), marks: {}, pins: {}, links: {}, ends: {} }),
     op(s, o) {
       if (o.op === "mark") s.marks[o.id] = o.state;
       else if (o.op === "pin") s.pins[o.id] = [...(s.pins[o.id] ?? []).filter((p) => p.at !== o.at), { at: o.at, label: o.label }];
+      else if (o.op === "unpin") s.pins[o.id] = (s.pins[o.id] ?? []).filter((p) => p.at !== o.at);
+      else if (o.op === "link") s.links[linkId(o)] = { from: o.from, to: o.to, label: o.label ?? "" };
+      else if (o.op === "unlink") delete s.links[linkId(o)];
+      else if (o.op === "close") s.ends[o.id] = o.to;
     },
   },
 };
@@ -102,7 +117,7 @@ export function frames(scene) {
     say = step.say ?? say;
     state = apply(state, step.do, kind);
     const msgs = (step.do ?? []).filter((o) => o.op === "msg")
-      .flatMap((o) => list(o.to).map((to) => ({ from: o.from, to, label: o.label, lost: !!o.lost })));
+      .flatMap((o) => list(o.to).map((to) => ({ from: o.from, to, label: o.label, lost: !!o.lost, ...(o.dashed && { dashed: true }) })));
     return { say, msgs, state };
   });
   const out = { ...scene, kind, start: start(scene), steps };
@@ -151,6 +166,13 @@ function ids(fail) {
     seen.add(id);
   };
 }
+/** The names that a scene gives to its marks. */
+function checkMarks(scene, fail) {
+  for (const [state, name] of Object.entries(scene.marks ?? {})) {
+    if (!STATES[state]) fail(`marks: no state "${state}" with a glyph`);
+    if (badLabel(name)) fail(tooLong("name of the mark", name));
+  }
+}
 const number = (x) => typeof x === "number" && Number.isFinite(x);
 const badLabel = (x) => !x || x.length > MAX_LABEL;
 const tooLong = (what, label) => `the ${what} "${label}" is empty or longer than ${MAX_LABEL} characters`;
@@ -166,6 +188,8 @@ const CHECKS = {
     }
     const actors = new Set(), groups = new Set(), places = new Map(), sets = new Set();
     const unique = ids(fail);
+    checkMarks(scene, fail);
+    if (scene.paths !== undefined && (scene.paths.length !== 2 || scene.paths.some(badLabel))) fail("`paths` is not two short names");
     if (!scene.actors?.length) fail("no actor");
     for (const a of scene.actors) {
       unique(a.id);
@@ -209,6 +233,7 @@ const CHECKS = {
         known(o.id, groups);
       } else if (o.op === "meter") {
         known(o.id, actors);
+        if (o.value === null) return true;
         if (!number(o.value) || o.value < 0) wrong(`the meter of ${o.id} has the value ${o.value}, not a number of 0 or more`);
         if (badLabel(o.label)) wrong(tooLong("meter label", o.label));
       } else if (o.op === "lit") {
@@ -227,12 +252,14 @@ const CHECKS = {
   },
 
   chart(scene, fail) {
-    const bars = scene.bars ?? [], lines = scene.lines ?? [], unique = ids(fail);
+    const bars = scene.bars ?? [], lines = scene.lines ?? [], rules = scene.rules ?? [], unique = ids(fail);
     if (!number(scene.max) || scene.max <= 0) fail(`the max is ${scene.max}, not a number above 0`);
     if (typeof scene.unit !== "string") fail("a chart has a unit (a text)");
     if (!bars.length && !lines.length) fail("no bar and no line");
     if (bars.length > MAX_BARS) fail(`${bars.length} bars (at most ${MAX_BARS})`);
     if (lines.length > MAX_LINES) fail(`${lines.length} lines (at most ${MAX_LINES})`);
+    if (rules.length > MAX_RULES) fail(`${rules.length} rules (at most ${MAX_RULES})`);
+    if (rules.length && !lines.length) fail("a rule needs the axes of the lines");
     const value = (id, v) => { if (!number(v) || v < 0 || v > scene.max) fail(`${id}: the value ${v} is not a number from 0 to the max ${scene.max}`); };
     for (const b of bars) {
       unique(b.id);
@@ -244,15 +271,21 @@ const CHECKS = {
       if (badLabel(l.name)) fail(tooLong("line name", l.name));
       if (!(l.points?.length >= 2)) fail(`the line ${l.id} has less than two points`);
       l.points.forEach(([x, y], k) => {
-        if (!number(x) || (k && x <= l.points[k - 1][0])) fail(`the line ${l.id}: x does not grow at point ${k}`);
+        if (!number(x) || (k && !l.free && x <= l.points[k - 1][0])) fail(`the line ${l.id}: x does not grow at point ${k}`);
         value(l.id, y);
       });
     }
+    for (const r of rules) {
+      unique(r.id);
+      if (badLabel(r.label)) fail(tooLong("rule label", r.label));
+      value(r.id, r.value);
+    }
+    const all = [...bars, ...lines, ...rules];
     const shown = new Set((scene.steps ?? []).flatMap((s) => (s.do ?? []).filter((o) => o.op === "show").flatMap((o) => list(o.id))));
-    for (const x of [...bars, ...lines]) if (!shown.has(x.id)) fail(`no step shows "${x.id}" (a bar or a line is hidden until a step shows it)`);
+    for (const x of all) if (!shown.has(x.id)) fail(`no step shows "${x.id}" (a bar, a line or a rule is hidden until a step shows it)`);
     return (o, wrong, state, after) => {
       if (o.op === "show" || o.op === "hide") {
-        for (const id of list(o.id)) if (![...bars, ...lines].some((x) => x.id === id)) wrong(`no bar or line "${id}"`);
+        for (const id of list(o.id)) if (!all.some((x) => x.id === id)) wrong(`no bar or line "${id}"`);
       } else if (o.op === "point") {
         const l = lines.find((x) => x.id === o.line);
         if (!l) wrong(`no line "${o.line}"`);
@@ -266,6 +299,7 @@ const CHECKS = {
 
   timeline(scene, fail) {
     const unique = ids(fail), lanes = new Set(), spans = new Map();
+    checkMarks(scene, fail);
     if (!scene.lanes?.length || scene.lanes.length > MAX_LANES) fail(`${scene.lanes?.length ?? 0} lanes, not 1 to ${MAX_LANES}`);
     for (const l of scene.lanes) { unique(l.id); lanes.add(l.id); if (badLabel(l.label)) fail(tooLong("lane label", l.label)); }
     if (!scene.spans?.length) fail("no span");
@@ -273,19 +307,43 @@ const CHECKS = {
       unique(s.id);
       spans.set(s.id, s);
       if (!lanes.has(s.lane)) fail(`span ${s.id}: no lane "${s.lane}"`);
-      if (!number(s.from) || !number(s.to) || s.from > s.to) fail(`span ${s.id}: from ${s.from} to ${s.to} is not a time`);
+      if (/\s/.test(s.id)) fail(`the id "${s.id}" of a span has a space`);
+      // An open span has no end; a `to` beside `open: true` is not drawn.
+      if (!number(s.from) || (!isOpen(s) && (!number(s.to) || s.from > s.to))) fail(`span ${s.id}: from ${s.from} to ${s.to} is not a time`);
       if (badLabel(s.label)) fail(tooLong("span label", s.label));
     }
     for (const t of scene.ticks ?? []) if (!number(t.at) || badLabel(t.label)) fail(`the tick "${t.label}" at ${t.at} has no time or no short label`);
     return (o, wrong, state, after) => {
-      if (!["show", "hide", "mark", "pin"].includes(o.op)) return false;
-      for (const id of list(o.id)) if (!spans.has(id)) wrong(`no span "${id}"`);
+      const off = (id) => after.hidden[id] || after.hidden[spans.get(id).lane];
+      if (o.op === "link" || o.op === "unlink") {
+        for (const id of [o.from, o.to]) if (!spans.has(id)) wrong(`no span "${id}"`);
+        if (o.op === "unlink") {
+          if (!state.links[linkId(o)]) wrong(`no link from ${o.from} to ${o.to} to remove`);
+          return true;
+        }
+        if (o.from === o.to) wrong(`a link from ${o.from} to itself`);
+        for (const id of [o.from, o.to]) if (off(id)) wrong(`a link of the hidden span "${id}"`);
+        if (isOpen(spans.get(o.from)) && after.ends[o.from] === undefined) wrong(`a link from the open span "${o.from}", which has no end (close it first)`);
+        if (o.label !== undefined && badLabel(o.label)) wrong(tooLong("link label", o.label));
+        return true;
+      }
+      if (!["show", "hide", "mark", "pin", "unpin", "close"].includes(o.op)) return false;
+      const lane = o.op === "show" || o.op === "hide";
+      for (const id of list(o.id)) if (!spans.has(id) && !(lane && lanes.has(id))) wrong(`no span${lane ? " or lane" : ""} "${id}"`);
       if (o.op === "mark") checkState(o, wrong);
       if (o.op === "pin") {
-        const s = spans.get(o.id);
-        if (!number(o.at) || o.at < s.from || o.at > s.to) wrong(`the pin at ${o.at} is not on the span ${o.id} (${s.from} to ${s.to})`);
-        if (after.hidden[o.id]) wrong(`a pin on the hidden span "${o.id}"`);
+        const s = spans.get(o.id), end = after.ends[o.id] ?? (isOpen(s) ? Infinity : s.to);
+        if (!number(o.at) || o.at < s.from || o.at > end) wrong(`the pin at ${o.at} is not on the span ${o.id} (${s.from} to ${end})`);
+        if (off(o.id)) wrong(`a pin on the hidden span "${o.id}"`);
         if (badLabel(o.label)) wrong(tooLong("pin label", o.label));
+      }
+      if (o.op === "unpin" && !state.pins[o.id]?.some((p) => p.at === o.at)) wrong(`no pin at ${o.at} on the span ${o.id} to remove`);
+      if (o.op === "close") {
+        const s = spans.get(o.id);
+        if (!isOpen(s)) wrong(`the span ${o.id} is not open`);
+        if (!number(o.to) || o.to < s.from) wrong(`the span ${o.id} cannot end at ${o.to}`);
+        const pin = after.pins[o.id]?.find((p) => p.at > o.to);
+        if (pin) wrong(`the span ${o.id} ends at ${o.to}, before its pin at ${pin.at}`);
       }
       return true;
     };
@@ -296,6 +354,9 @@ function checkState(o, wrong) {
 }
 
 // ---- the course: the parts in order ----
+
+/** The count of parts of the course. A branch can hold fewer of them. */
+export const COURSE = 4;
 
 /** The papers that a part reads: its `sources`, or its own top-level fields. */
 export const sourcesOf = (p) => p.sources ?? [{ title: p.title, authors: p.authors, year: p.year, link: p.link }];
@@ -320,6 +381,21 @@ export function byPart(topics) {
     out.at(-1).topics.push([t, k + 1]);
   });
   return out;
+}
+
+/** The chapter of topic `k` (from 0): { part, topics: [[topic, n]], n }, with `n`
+ * its place in the chapter, from 1. A topic with no `part` has none (undefined). */
+export function chapterOf(topics, k) {
+  const c = topics[k].part && byPart(topics).find((g) => g.topics.some(([, n]) => n === k + 1));
+  return c ? { ...c, n: c.topics.findIndex(([, n]) => n === k + 1) + 1 } : undefined;
+}
+
+/** The short path: the core topics of all parts (`inOrder`), in the order of the course. */
+export const corePath = (parts) => parts.flatMap(({ paper, n }) => paper.topics.filter((t) => t.core).map((topic) => ({ paper, topic, n })));
+/** The core topic after `topic` in the course, or undefined. */
+export function nextCore(parts, topic) {
+  const path = corePath(parts), k = path.findIndex((x) => x.topic === topic);
+  return k < 0 ? undefined : path[k + 1];
 }
 
 /**
@@ -362,7 +438,7 @@ export function checkPapers(papers, pages, scenes) {
       if (topics.has(key)) fail(`two topics are named ${key}`);
       topics.add(key);
       if (!Object.hasOwn(pages, key)) fail(`the topic ${key} has no page src/pages/paxos/papers/${key}.md`);
-      if (!t.sections.length) fail(`the topic ${key} names no section`);
+      if (!t.sections.length && !t.also?.length) fail(`the topic ${key} names no section, of its paper or in \`also\``);
       for (const s of t.sections) {
         if (!p.sections.includes(s)) fail(`the topic ${key} names the section ${s}, which is not in the list of ${file}`);
         covered.add(s);
