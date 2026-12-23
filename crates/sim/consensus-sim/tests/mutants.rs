@@ -7,8 +7,8 @@ use consensus_sim::cluster::{Cluster, Flavor, Mutant, REPLIER, WRITER_ANSWERED};
 use consensus_sim::oracle::healed::{HEALED, NO_FALSE_SILENCE};
 use consensus_sim::oracle::journal::{JOURNAL_FOLD, ONCE_IN_JOURNAL};
 use consensus_sim::oracle::ledger::{
-    COMMIT_BACKED, FLOOR_HELD, LEARNED_CHOSEN, ONE_PROPOSAL, ONE_VALUE, PERSIST_BEFORE_SEND,
-    PREFIX_SHRINKS, REPLY_RAN,
+    COMMIT_BACKED, FLOOR_HELD, GC_HELD, LEARNED_CHOSEN, ONE_PROPOSAL, ONE_VALUE,
+    PERSIST_BEFORE_SEND, PREFIX_SHRINKS, REPLY_RAN,
 };
 use consensus_sim::oracle::reads::READ_SEES_WRITES;
 use moonpool_walk::Walk;
@@ -28,6 +28,7 @@ fn caught(flavor: Flavor, mutant: Mutant, oracle: &str) {
     let walk = Walk::<Cluster>::new()
         .seeds(SEEDS)
         .env_prefix(None)
+        .chaos_steps(flavor.chaos_steps)
         .model(move |cx| Cluster::build(flavor.clone(), cx));
     match try_campaign(&walk, &[]) {
         Ok(coverage) => panic!(
@@ -148,6 +149,15 @@ fn no_recover_is_caught_by_the_liveness_judge() {
 }
 
 #[test]
+fn a_leader_that_does_not_pull_is_caught_by_the_liveness_judge() {
+    caught(
+        Flavor::behind_replicas(),
+        Mutant::NoPull,
+        "the model did not converge",
+    );
+}
+
+#[test]
 fn a_resend_under_a_new_id_is_caught_by_once_in_journal() {
     caught(Flavor::many_writers(), Mutant::ResendNewId, ONCE_IN_JOURNAL);
 }
@@ -189,6 +199,25 @@ fn a_floor_that_one_learner_holds_is_caught_by_the_floor_oracle() {
 #[test]
 fn an_inflated_nack_floor_is_caught_by_the_floor_oracle() {
     caught(Flavor::multi_paxos(), Mutant::InflateNackFloor, FLOOR_HELD);
+}
+
+#[test]
+fn a_floor_taken_as_a_report_is_caught_by_the_gc_oracle() {
+    caught(Flavor::slow_learners(), Mutant::FloorAsReport, GC_HELD);
+}
+
+#[test]
+fn a_floor_past_the_prefix_of_an_old_leader_is_caught_by_the_floor_oracle() {
+    caught(
+        Flavor::old_leader(),
+        Mutant::FloorOfALaterBallot,
+        FLOOR_HELD,
+    );
+}
+
+#[test]
+fn a_floor_point_of_two_among_five_is_caught_by_the_floor_oracle() {
+    caught(Flavor::compaction(), Mutant::FloorOfTwo, FLOOR_HELD);
 }
 
 #[test]

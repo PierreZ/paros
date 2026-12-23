@@ -74,14 +74,8 @@ impl Cluster {
         let Some(&host) = cx.rng().pick(&hosts) else {
             return;
         };
-        let mut targets: Vec<NodeId> = self.pool.clone();
-        targets.extend(self.replica_ids());
-        let target = if cx.rng().chance(1, 4) {
-            *cx.rng().pick(&targets).expect("a cluster has nodes")
-        } else {
-            host
-        };
         let basis = self.host_basis(host);
+        let target = self.read_target(host, basis.as_ref(), cx);
         let ctx = self.next_ctx;
         self.next_ctx += 1;
         if self.flavor.mutant == Some(Mutant::LocalRead) {
@@ -162,6 +156,37 @@ impl Cluster {
                         .is_some_and(|n| n.acceptor().promised() <= basis.since)
                 })
         })
+    }
+
+    /// The host that serves a read of the reader at `host`: the host
+    /// itself, or, for a quarter of the reads, any node or replica. A
+    /// lagging-reader walk sends half of these to a host on a newer basis
+    /// than `basis`, which refuses a read on the older one and teaches the
+    /// reader its basis.
+    fn read_target(
+        &self,
+        host: NodeId,
+        basis: Option<&ReadBasis<NodeId>>,
+        cx: &mut Cx<'_, Self>,
+    ) -> NodeId {
+        if !cx.rng().chance(1, 4) {
+            return host;
+        }
+        let mut targets: Vec<NodeId> = self.pool.clone();
+        targets.extend(self.replica_ids());
+        let since = basis.map(|b| b.since);
+        let newer: Vec<NodeId> =
+            if self.flavor.steer == Steer::LaggingReader && cx.rng().chance(1, 2) {
+                targets
+                    .iter()
+                    .copied()
+                    .filter(|t| self.host_basis(*t).map(|b| b.since) > since)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+        let from = if newer.is_empty() { &targets } else { &newer };
+        *cx.rng().pick(from).expect("a cluster has nodes")
     }
 
     /// The read basis of the live host `host`, a node or a replica.

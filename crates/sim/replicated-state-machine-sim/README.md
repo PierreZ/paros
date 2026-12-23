@@ -60,8 +60,8 @@ Each judge is a pure function of one event stream, and uses no paros crate.
 | contract | no call ends in a way that its contract excludes | a truncate goes one record into the checkpoint run; a member whose truncate is refused forgets a write that waits |
 | converge | after the faults stop, each member does its turn, and every member and a new one reach the end | a member gets no answer to its reads |
 
-The judges of votes and of the client table of `journal-sim` run on the
-journal below too.
+The judges of votes, of the stores and of the client table of `journal-sim`
+run on the journal below too.
 
 A campaign also fails when no seed did one of the moves of `unreached`
 (`src/lib.rs`): a judge that reads no such move proves nothing about it.

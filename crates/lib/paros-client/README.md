@@ -61,7 +61,7 @@ moonpool-sim: `cargo run -p paros-client --example election`.
 - A term is not a lock: a leader that was stopped can go on for a moment after
   another one took over. What it changes outside of the journal of the
   election needs a fence, such as `SetLeader` of a journal with one writer.
-- The client gives up after `Patience::rounds` rounds. A `create` may then
+- The client gives up after `Patience::total`. A `create` may then
   have an effect: `create_as` with the same request id goes on.
 - A call of a `Journal` with no answer opens the journal again one time, with
   the machines that the cell knows then, and is tried for as long again.

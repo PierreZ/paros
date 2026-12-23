@@ -6,13 +6,15 @@ use std::fmt;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::pin;
+use std::time::Duration;
 
 use futures::future::{Either, select};
+use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::{RpcConfig, RpcDriver, RpcProviders};
 use paros_client::{Client, Patience, WriteLimits, rpc_config};
 use paros_journal_moonpool::JournalRpc;
 
-use crate::{Cli, CommandError};
+use crate::{Cli, Command, CommandError};
 
 /// Why a command printed nothing.
 #[derive(Debug)]
@@ -21,6 +23,13 @@ pub enum Error {
     Listen(SocketAddr),
     /// The network of the program failed.
     Network(io::Error),
+    /// The command did not end in the time of `--timeout`.
+    TimedOut {
+        /// The time that it had.
+        after: Duration,
+        /// The command changes the cell: the change can be there.
+        changes: bool,
+    },
     /// The command failed.
     Command(CommandError),
 }
@@ -35,6 +44,13 @@ impl fmt::Display for Error {
                 )
             }
             Self::Network(error) => write!(f, "the network failed: {error}"),
+            Self::TimedOut { after, changes } => {
+                write!(f, "the command did not end in {} s", after.as_secs())?;
+                if *changes {
+                    f.write_str(": it can still do what the command asked, or have done it")?;
+                }
+                Ok(())
+            }
             Self::Command(error) => error.fmt(f),
         }
     }
@@ -43,7 +59,7 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Listen(_) => None,
+            Self::Listen(_) | Self::TimedOut { .. } => None,
             Self::Network(error) => Some(error),
             Self::Command(error) => Some(error),
         }
@@ -53,7 +69,9 @@ impl std::error::Error for Error {
 /// Runs the command of `cli`, and answers the text to print.
 ///
 /// The program listens, because a journal sends each answer as a packet to
-/// the address of its client.
+/// the address of its client. A command that is not done after
+/// [`Cli::timeout`] ends there. One call of the cell gives up before that,
+/// so that its error says what did not answer.
 ///
 /// # Errors
 ///
@@ -71,9 +89,27 @@ pub async fn run<P: RpcProviders>(providers: P, cli: &Cli) -> Result<String, Err
     let journals = JournalRpc::register(&rpc, &config)
         .map_err(|error| Error::Network(io::Error::other(error)))?;
     let machines = cli.reach.machines.clone();
-    let client = Client::new(providers, rpc, journals, me, machines, Patience::DEFAULT);
-    match select(pin!(cli.command.run(&client)), pin!(driver.run())).await {
-        Either::Left((printed, _)) => printed.map_err(Error::Command),
-        Either::Right((error, _)) => Err(Error::Network(error)),
+    let after = cli.timeout;
+    let patience = Patience {
+        total: after.mul_f64(0.75),
+        ..Patience::DEFAULT
+    };
+    let time = providers.time().clone();
+    let client = Client::new(providers, rpc, journals, me, machines, patience);
+    let ended = async {
+        match select(pin!(cli.command.run(&client)), pin!(driver.run())).await {
+            Either::Left((printed, _)) => printed.map_err(Error::Command),
+            Either::Right((error, _)) => Err(Error::Network(error)),
+        }
+    };
+    match select(pin!(ended), pin!(time.sleep(after))).await {
+        Either::Left((ended, _)) => ended,
+        Either::Right(_) if matches!(cli.command, Command::Write { .. }) => {
+            Err(Error::Command(CommandError::MaybeWritten))
+        }
+        Either::Right(_) => Err(Error::TimedOut {
+            after,
+            changes: cli.command.changes(),
+        }),
     }
 }

@@ -56,6 +56,11 @@ test them.
   machine, reads the control journal itself, finds its old id at its own
   address, and answers that the nodes of that id are lost. The journals
   replace them with no controller.
+- **A booking carries its shape.** The shape is the quorum system of the
+  journal and the count of each role. Every new journal has the shape
+  `Shape::CELL`: three nodes on a majority, three matchmakers, up to two spares
+  of each, and three controllers. A later default never changes a journal
+  that exists.
 - **A journal heals itself.** Each journal has its own controllers and up to
   two spare nodes and two spare matchmakers. The cell controller does not
   take part.
@@ -100,6 +105,30 @@ test them.
    spare when no other one is left. With fewer than three that answer, `create`
    says "not ready".
 
+## The placement of a journal
+
+`paros-control` places any shape by the same rules
+(`crates/lib/paros-control/src/cell/placement.rs`):
+
+- Two nodes of one journal are never on one machine, spares included. So the
+  loss of one machine takes one acceptor at most, also after a heal.
+- The same holds for each other role. Tasks of different roles share machines.
+- Every task is on a machine of the team of the journal.
+- The matchmakers are on the first three members. The spare matchmakers are on
+  the other machines of the team, the spares of the team last.
+- The controllers, the batchers and the unbatchers hold no data. Role by role,
+  each goes to the machine of the team that answers and has the fewest tasks.
+- A shape survives the loss of one machine, or the cell refuses it.
+
+A batcher and an unbatcher have an index in place of an id. When its machine
+loses its disk, the new machine at that address runs the same index, at the
+same address. So the configuration of the journal does not change.
+
+No journal has a batcher, an unbatcher or an acceptor grid yet: #1987 (the
+Compartmentalized roles in a cell) changes `Shape::CELL`. The configuration of a
+journal carries no grid before #1868 (the Compartmentalized roles in the
+journal).
+
 ## Copysets
 
 A journal is lost when two of its three members lose their disks. With a free
@@ -121,7 +150,7 @@ et al., USENIX ATC 2013).
 - A new team starts from the machine that is in the fewest teams, then takes
   the pair that overlaps the least with the other teams. FoundationDB tries
   random teams and keeps the best one. `paros-control` has no random value, so it
-  looks at every pair.
+  looks at every pair. For a grid of four it looks at every group of three.
 - When the cell has its teams, a new journal takes the team with the least
   load. A machine that is in fewer than two teams gets a new team first.
 - A team is a set of addresses: the replacement of a lost machine is in the
@@ -233,4 +262,4 @@ library in its own machine, and the journal of the election is the only server.
 - A tenant is a name space, not a wall: there is no access token, so any
   client reads every tenant. There is no quota either.
 - The cell deletes and moves no journal and no tenant.
-- The format of the bytes is version 0.
+- The format of the bytes is version 1. It is not frozen.

@@ -25,6 +25,7 @@ mod control;
 mod faults;
 mod flavor;
 mod handover;
+mod old_leader;
 mod readers;
 mod retire;
 mod sites;
@@ -206,6 +207,14 @@ pub mod reach {
     /// A second controller asked the retirement check of a node that a
     /// reconfiguration of the first names.
     pub const SECOND_CONTROLLER: &str = "cluster: a second controller checked a named node";
+    /// What a spare or a node that joined would learn was lost ([`super::Steer::SlowLearners`]).
+    pub const SLOW_LEARNER: &str = "cluster: a node that joined lost what it would learn";
+    /// A deposed leader beat on while the later configuration, whose GC
+    /// floor was effective, chose slots ([`super::Steer::OldLeader`]).
+    pub const OLD_SIDE: &str = "cluster: an old leader beats on after a later GC floor";
+    /// A leader misses more than one slot that its replicas hold, once the
+    /// faults stopped ([`super::Steer::BehindReplicas`]).
+    pub const BEHIND_REPLICAS: &str = "cluster: a leader is behind its replicas in the calm";
     /// A member with a vote above its chosen prefix rebooted as the
     /// operator moved the journal.
     pub const VOTER_REBOOTED: &str = "cluster: a member with an open vote rebooted in a move";
@@ -307,6 +316,10 @@ enum ProxyAnswers {
 
 /// A party drains at most this many batches in a row.
 const DRAIN_LIMIT: usize = 64;
+/// The ticks for which a node that joined learns nothing
+/// ([`Steer::SlowLearners`]): enough for a GC floor, a check by every
+/// matchmaker and a retirement.
+const SLOW_LEARN_TICKS: u64 = 60;
 /// The first replica's id; replicas are never acceptors.
 const REPLICA_BASE: u64 = 100;
 /// The client that writes the journal.
@@ -504,6 +517,15 @@ pub struct Cluster {
     /// reconfiguration: it hears nothing until the operator retires a node,
     /// then campaigns at once with what it stores (`Cluster::held_back_campaigns`).
     held_back: Option<NodeId>,
+    /// The nodes for which the network loses what they would learn
+    /// ([`Steer::SlowLearners`]): each spare, with no end while no
+    /// reconfiguration names it, and then with the ticks that are left.
+    slow_learners: BTreeMap<NodeId, Option<u64>>,
+    /// The deposed leader and the members that hear no later ballot
+    /// ([`Steer::OldLeader`]).
+    old_side: Option<old_leader::OldSide>,
+    /// Whether the long timeouts of the old-leader steer ended.
+    settled_clocks: bool,
     /// The matchmaker that a [`Steer::HeldCheck`] walk holds down while a
     /// retirement check runs, and the node that asked the check
     /// (`Cluster::release_held_check`).
@@ -578,7 +600,12 @@ impl Model for Cluster {
             Action::Propose if self.flavor.steer == Steer::Compacting => {
                 self.write_and_truncate(cx);
             }
-            Action::Propose if self.flavor.steer == Steer::Retiring && cx.rng().chance(1, 2) => {
+            Action::Propose
+                if matches!(
+                    self.flavor.steer,
+                    Steer::Retiring | Steer::SlowLearners | Steer::OldLeader
+                ) && cx.rng().chance(1, 2) =>
+            {
                 self.operate(cx);
             }
             Action::Propose
@@ -586,6 +613,10 @@ impl Model for Cluster {
             {
                 self.reconfigure(cx);
             }
+            // The clients are silent, so the acceptor floor covers the log
+            // before node 0 stops.
+            Action::Propose
+                if self.flavor.steer == Steer::BehindReplicas && cx.phase() == Phase::Quiet => {}
             Action::Propose if self.flavor.writers == WriterMode::Multi => self.write_many(cx),
             Action::Propose => self.propose(cx),
             Action::Claim => self.claim(cx),
@@ -612,6 +643,10 @@ impl Model for Cluster {
             // The network loses what a held-back node would hear.
             return;
         }
+        if self.learns_slowly(&envelope) {
+            sometimes!(true, reach::SLOW_LEARNER);
+            return;
+        }
         match (envelope.to, envelope.msg) {
             (Party::Owner(index), Wire::ReconfigureReply(reply)) => {
                 self.owner_reply(index, reply, cx);
@@ -629,13 +664,16 @@ impl Model for Cluster {
                     self.discover(id, reply, cx);
                 }
                 if let Wire::Paxos(msg) = &wire
-                    && self.deafens(id, msg)
+                    && (self.cut_from(id, msg) || self.deafens(id, msg))
                 {
                     return;
                 }
                 match wire {
                     Wire::Paxos(mut msg) => {
                         if tamper(mutant, &mut msg, false) {
+                            cx.record(ClusterEvent::Planted);
+                        }
+                        if self.plant_floor(&mut msg) {
                             cx.record(ClusterEvent::Planted);
                         }
                         self.judge_jump(id, &msg);
@@ -653,7 +691,11 @@ impl Model for Cluster {
                         let node = self.node_mut(id).live.as_mut().expect("a live node");
                         // A frozen set is the owners' to finish: the node
                         // only stops counting its acks.
+                        let open = node.gc_effective().is_none();
                         let _ = node.step_matchmaker(ack);
+                        if open && node.gc_effective().is_some() {
+                            self.judge_collected(id);
+                        }
                     }
                     Wire::Match(_)
                     | Wire::Gc(_)
@@ -951,6 +993,12 @@ impl Model for Cluster {
                     .collect::<Vec<_>>()
             ));
         }
+        if self.flavor.matchmakers > 0 && node.gc_effective().is_none() {
+            return Err(format!(
+                "leader {} did not collect the configurations below its ballot",
+                leader.0
+            ));
+        }
         for site in &self.proxies {
             if site
                 .live
@@ -1057,6 +1105,12 @@ impl Cluster {
         } else {
             CRASH_ODDS_DENSE + cx.rng().below(CRASH_ODDS_DENSE_MAX - CRASH_ODDS_DENSE)
         };
+        let slow = match flavor.steer {
+            Steer::SlowLearners => flavor.acceptors..flavor.acceptors + flavor.spares,
+            Steer::BehindReplicas => 1..flavor.acceptors,
+            _ => 0..0,
+        };
+        let slow_learners = slow.map(|id| (NodeId(id), None)).collect();
         let proxy_answers = if flavor.steer == Steer::StalledProxyRounds {
             ProxyAnswers::Lost
         } else {
@@ -1094,6 +1148,9 @@ impl Cluster {
             removed: BTreeSet::new(),
             checking: None,
             held_back: None,
+            slow_learners,
+            old_side: None,
+            settled_clocks: false,
             held_for_check: None,
             starved_member: None,
             admitted: BTreeMap::new(),
@@ -1766,10 +1823,57 @@ impl Cluster {
         }
     }
 
+    /// The GC floor of the leader `id` became effective: the members of its
+    /// old configurations may go for good.
+    fn judge_collected(&self, id: NodeId) {
+        let node = self.node(id).live.as_ref().expect("a leader is up");
+        // With no fence, no older configuration can have chosen a slot.
+        let Some(fence) = node.gc_fence() else {
+            return;
+        };
+        let config = node.acceptors();
+        let learners: Vec<String> = if config.has_replicas() {
+            (REPLICA_BASE..)
+                .take(config.replica_count())
+                .map(|id| format!("replica {id}"))
+                .collect()
+        } else {
+            let members = config.members().iter();
+            members.map(|id| format!("node {}", id.0)).collect()
+        };
+        let f = self.flavor.failures_of(config.members().len());
+        self.ledger
+            .collected(&format!("node {}", id.0), &learners, fence, f);
+    }
+
+    /// The bugs that raise the floor of a beat. Returns whether one did.
+    fn plant_floor(&self, msg: &mut Message) -> bool {
+        let point = match self.flavor.mutant {
+            Some(Mutant::FloorOfALaterBallot) => self.floor_of_the_old_side(msg),
+            Some(Mutant::FloorOfTwo) => self.second_report(),
+            _ => None,
+        };
+        let (Some(point), Message::Heartbeat { floor, .. }) = (point, msg) else {
+            return false;
+        };
+        *floor = point.max(*floor);
+        true
+    }
+
+    /// The second highest report of the members ([`Mutant::FloorOfTwo`]).
+    fn second_report(&self) -> Option<Slot> {
+        let members = self.config.members().iter();
+        let mut held: Vec<Slot> = members
+            .filter_map(|id| self.ledger.report_of(&format!("node {}", id.0)))
+            .collect();
+        held.sort_unstable();
+        held.len().checked_sub(2).map(|i| held[i])
+    }
+
     /// Persist `writes` on node `id`'s disk and feed the ledger.
     fn persist_node(&mut self, id: NodeId, writes: &[WriteOp]) {
         let name = format!("node {}", id.0);
-        let f = self.config.failures();
+        let f = self.flavor.failures_of(self.config.members().len());
         // The batch is atomic, so a report counts for a floor beside it.
         for op in writes {
             if let WriteOp::Report(watermark) = op {
@@ -2196,12 +2300,35 @@ impl Cluster {
 
     // ---- the clock and the clients ------------------------------------
 
+    /// Mark a leader that misses more than one slot of every replica.
+    fn sees_a_leader_behind(&self) {
+        let held = self.replicas.iter().filter_map(|site| site.live.as_ref());
+        let held = held.map(|r| r.replica().first_unchosen()).min();
+        let behind = self.leaders().into_iter().any(|id| {
+            let node = self.node(id).live.as_ref().expect("a leader is up");
+            held.is_some_and(|held| node.replica().first_unchosen().0 + 1 < held.0)
+        });
+        sometimes!(behind, reach::BEHIND_REPLICAS);
+    }
+
     fn tick_all(&mut self, cx: &mut Cx<'_, Self>) {
         if cx.phase() == Phase::Settle {
             self.admit_all();
             self.held_back = None;
+            self.slow_learners.clear();
+            if self.flavor.steer == Steer::BehindReplicas {
+                if self.control.dead.is_none() {
+                    self.stop_node(NodeId(0), cx);
+                }
+                self.sees_a_leader_behind();
+            }
         }
+        self.slow_learners.retain(|_, left| {
+            *left = left.map(|ticks| ticks.saturating_sub(1));
+            *left != Some(0)
+        });
         self.release_held_check(cx.phase() == Phase::Settle);
+        self.tick_old_side(cx);
         self.step_down_after_compaction(cx);
         for i in 0..self.proxies.len() {
             let id = ProxyId(i as u64);
@@ -2211,6 +2338,7 @@ impl Cluster {
         }
         let no_recover = self.flavor.mutant == Some(Mutant::NoRecover);
         let matchmaking = self.flavor.matchmakers > 0;
+        let timeout = TIMEOUT_MIN + self.old_side_patience();
         for id in self.pool.clone() {
             if self.skips_tick(id, cx) {
                 continue;
@@ -2229,7 +2357,7 @@ impl Cluster {
                 reach::RECOVER_ROUND
             );
             if node.needs_election_timeout() {
-                node.set_election_timeout(TIMEOUT_MIN + cx.rng().below(TIMEOUT_SPREAD));
+                node.set_election_timeout(timeout + cx.rng().below(TIMEOUT_SPREAD));
             }
             if matchmaking {
                 node.resend_matchmaking();
@@ -2281,8 +2409,12 @@ impl Cluster {
         deaf
     }
 
-    /// The leader a leader move acts on.
+    /// The leader a leader move acts on: only the later leader while an old
+    /// side is cut ([`Steer::OldLeader`]), or else any leader.
     fn pick_leader(&self, cx: &mut Cx<'_, Self>) -> Option<NodeId> {
+        if self.cuts_an_old_side() {
+            return self.later_leader();
+        }
         cx.rng().pick(&self.leaders()).copied()
     }
 
@@ -2518,6 +2650,40 @@ impl Cluster {
         self.drain_node(id, cx);
     }
 
+    /// The nodes that a steered reconfiguration of `leader` leaves out first,
+    /// out of `members`. A lagging-reader walk moves away from the members
+    /// whose pools lag: a quorum of the new configuration then chooses without
+    /// them, while they still read on the old one. A slow-learners walk moves
+    /// onto the leader and the nodes that hold the least of the log. An
+    /// old-leader walk leaves the whole old side out.
+    fn leaves_first(&self, leader: NodeId, members: &[NodeId]) -> Vec<NodeId> {
+        match self.flavor.steer {
+            Steer::LaggingReader if !self.unwarned_members().is_empty() => self.unwarned_members(),
+            Steer::LaggingReader => self
+                .node(leader)
+                .live
+                .as_ref()
+                .expect("a leader is up")
+                .acceptors()
+                .members()
+                .iter()
+                .copied()
+                .filter(|id| self.lags(*id))
+                .collect(),
+            Steer::SlowLearners => members
+                .iter()
+                .copied()
+                .filter(|id| *id != leader && !self.slow_learners.contains_key(id))
+                .collect(),
+            Steer::OldLeader => members
+                .iter()
+                .copied()
+                .filter(|id| self.on_the_old_side(*id))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// A leader moves the journal to a configuration drawn from the
     /// pool: a round change at a new ballot (Matchmaker Paxos §4).
     fn reconfigure(&mut self, cx: &mut Cx<'_, Self>) {
@@ -2527,7 +2693,11 @@ impl Cluster {
         if self.flavor.steer == Steer::Reconfiguring && cx.rng().chance(1, 2) {
             self.reboot_a_voter(leader, cx);
         }
-        let size = Self::index(self.flavor.acceptors);
+        let size = if self.cuts_an_old_side() {
+            old_leader::MOVED_SIZE
+        } else {
+            Self::index(self.flavor.acceptors)
+        };
         // The leader draws from the pool it knows.
         let node = self.node(leader).live.as_ref().expect("a leader is up");
         // A lagging-reader walk moves onto a late node once, and stays: the
@@ -2573,24 +2743,14 @@ impl Cluster {
             .pick(&late)
             .copied()
             .filter(|_| self.flavor.steer == Steer::LaggingReader || cx.rng().chance(1, 2));
-        // A lagging-reader walk moves away from the members whose pools lag:
-        // a quorum of the new configuration then chooses without them, while
-        // they still read on the old one.
-        let unwarned = self.unwarned_members();
-        let lagging: Vec<NodeId> = if !unwarned.is_empty() {
-            unwarned
-        } else if self.flavor.steer == Steer::LaggingReader {
-            node.acceptors()
-                .members()
-                .iter()
-                .copied()
-                .filter(|id| self.lags(*id))
-                .collect()
+        let leaves_first = self.leaves_first(leader, &members);
+        let onto = if self.flavor.steer == Steer::OldLeader {
+            Some(leader)
         } else {
-            Vec::new()
+            onto
         };
         while members.len() > size {
-            if let Some(i) = members.iter().position(|m| lagging.contains(m)) {
+            if let Some(i) = members.iter().position(|m| leaves_first.contains(m)) {
                 members.remove(i);
                 continue;
             }
@@ -2599,10 +2759,13 @@ impl Cluster {
                 members.remove(out);
             }
         }
-        let config = AcceptorConfig::new(members, self.flavor.quorum).with_counts(
+        let mut config = AcceptorConfig::new(members, self.flavor.quorum).with_counts(
             Self::index(self.flavor.proxies),
             Self::index(self.flavor.replicas),
         );
+        if let Some(f) = self.flavor.failures {
+            config = config.with_failures(f);
+        }
         let node = self.node_mut(leader).live.as_mut().expect("a leader is up");
         let result = node.reconfigure(&config);
         sometimes!(
@@ -2614,8 +2777,30 @@ impl Cluster {
                 .extend(named.into_iter().filter(|id| !config.contains(*id)));
             self.asked.push((ballot, config.members().to_vec()));
             self.hold_back(leader, cx);
+            for (_, left) in self
+                .slow_learners
+                .iter_mut()
+                .filter(|(id, _)| config.contains(**id))
+            {
+                left.get_or_insert(SLOW_LEARN_TICKS);
+            }
         }
         self.drain_node(leader, cx);
+    }
+
+    /// Whether the network loses `envelope`, which would teach a chosen
+    /// slot to a slow learner ([`Steer::SlowLearners`],
+    /// [`Steer::BehindReplicas`]).
+    fn learns_slowly(&self, envelope: &Envelope) -> bool {
+        matches!(envelope.to, Party::Node(id) if self.slow_learners.contains_key(&id))
+            && matches!(
+                envelope.msg,
+                Wire::Paxos(
+                    Message::Commit { .. }
+                        | Message::CatchUpResponse { .. }
+                        | Message::TrimmedTo { .. }
+                )
+            )
     }
 
     /// [`Steer::Retiring`]: at half the operator's reconfigurations before
@@ -2891,6 +3076,17 @@ fn tamper(mutant: Option<Mutant>, msg: &mut Message, to_replica: bool) -> bool {
             *floor = Slot(floor.0 + 1);
             true
         }
+        (
+            Some(Mutant::FloorAsReport),
+            Message::HeartbeatAck {
+                floor: Some(floor),
+                chosen_watermark,
+                ..
+            },
+        ) if *floor > *chosen_watermark => {
+            *chosen_watermark = *floor;
+            true
+        }
         _ => false,
     }
 }
@@ -2984,21 +3180,35 @@ fn plant(mutant: Option<Mutant>, batch: &mut Vec<(Audience, Message)>) -> bool {
 struct Known {
     /// The ballot of the node's belief.
     belief: Ballot,
+    leads: bool,
 }
 
 impl Known {
     fn of(node: &paros_consensus::ColocatedNode) -> Self {
         Self {
             belief: node.acceptors_since(),
+            leads: node.is_leader(),
         }
     }
 }
 
 /// The bug a node's driver plants on a batch from what the node knows:
-/// [`Mutant::BeliefFence`] from its belief.
+/// [`Mutant::BeliefFence`] from its belief, [`Mutant::NoPull`] when it leads.
 /// Returns whether the bug changed the batch.
-fn plant_driver(mutant: Option<Mutant>, known: &Known, batch: &mut [(Audience, Message)]) -> bool {
-    mutant == Some(Mutant::BeliefFence) && belief_fences(known.belief, batch)
+fn plant_driver(
+    mutant: Option<Mutant>,
+    known: &Known,
+    batch: &mut Vec<(Audience, Message)>,
+) -> bool {
+    match mutant {
+        Some(Mutant::BeliefFence) => belief_fences(known.belief, batch),
+        Some(Mutant::NoPull) if known.leads => {
+            let before = batch.len();
+            batch.retain(|(_, m)| !matches!(m, Message::CatchUpRequest { .. }));
+            batch.len() < before
+        }
+        _ => false,
+    }
 }
 
 /// The envelopes of a node's requests to the matchmakers.
