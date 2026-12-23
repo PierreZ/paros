@@ -397,9 +397,8 @@ fn disks_failed(report: &Report) {
     }
 }
 
-/// The seeds of the planted stale accept: about one seed in three takes a
-/// stale accept at the reboot level (31 of 100 seeds when measured), so 60
-/// seeds miss it about one run in five billion.
+/// The seeds of the planted stale accept: most seeds take a stale accept at
+/// the reboot level (55 of 60 seeds when measured).
 const STALE_SEEDS: usize = 60;
 
 /// The planted break of a stale accept: a node holds back one accept in two
@@ -668,6 +667,55 @@ fn a_member_that_never_learns_the_log_turns_red() {
             red.cause
         );
     }
+}
+
+/// The seeds of the control of the aimed loss and of its green twin, and the
+/// seeds of one batch. 18 of 80 seeds named a lost block when measured, so 60
+/// seeds miss it about one run in four million. In 80 seeds of the twin, 38
+/// strikes took the only two learners of a slot.
+const LEARNER_SEEDS: usize = 60;
+const LEARNER_BATCH: usize = 20;
+
+/// The planted break of a floor point that asks for two learners, whatever
+/// the size of the configuration (#1968 (the floor point uses f = 1)). The
+/// aimed loss lets two members of five alone learn new slots, then wipes
+/// both. The members that stay have dropped their votes, so the slots are on
+/// no node: acknowledged blocks are missing, or the next leader never ends
+/// its recovery. Its twin without the break,
+/// [`a_slot_outlives_its_two_learners`], is green.
+#[test]
+fn a_floor_point_of_two_learners_turns_red() {
+    let red = red_until(
+        ParosJournal::planted(Break::TwoLearners).of_five(),
+        Level::Wipe,
+        (LEARNER_SEEDS, LEARNER_BATCH),
+        "is missing from",
+    );
+    assert!(
+        red.iter().any(|red| red.cause.contains("is missing from")),
+        "no seed lost an acknowledged block of its two learners: {red:?}"
+    );
+    for red in &red {
+        assert!(
+            red.cause.contains("did not settle") || red.cause.contains("is missing from"),
+            "red for another reason, seed {}: {}",
+            red.seed,
+            red.cause
+        );
+    }
+}
+
+/// As many seeds of a journal of five members as its control
+/// [`a_floor_point_of_two_learners_turns_red`], without the break: the
+/// strike wipes the only two learners of a slot, and every seed is green.
+#[test]
+fn a_slot_outlives_its_two_learners() {
+    let report = Campaign::new(ParosJournal::default().of_five(), Level::Wipe)
+        .seeds(LEARNER_SEEDS)
+        .run();
+    assert!(report.red.is_empty(), "{:?}", report.red);
+    let mark = "journal-sim: the only two learners of a slot lose their disks";
+    assert!(report.reached(mark), "no seed reached {mark:?}");
 }
 
 /// The seeds of each planted break of a writer rule. Every seed has many
