@@ -1,17 +1,17 @@
 use std::path::PathBuf;
 
 use moonpool_core::TokioStorageProvider;
-use moonpool_journal::{Batch, Journal, JournalConfig};
+use moonpool_journal::{Batch, COPY_FLIP, Journal, JournalConfig};
 use paros_consensus::contract::{AcceptorWrite, MemStorage, RetireMark};
 use paros_consensus::journal::state::JournalState;
 use paros_consensus::journal::{
     Command, Entry, JournalId as ParosJournal, LeaderUuid, Op, Request, Seq,
 };
 use paros_consensus::{Ballot, Config, NodeId, Slot, Storage as CoreStorage, Value, WriteOp};
-use paros_journal::ports::Storage;
+use paros_journal::ports::{Scrubbed, Storage};
 
 use super::{NodeImage, NodeRecord, NodeStore, ballot_id, id_ballot, learned_key};
-use crate::storage::{StoreKind, journal_id};
+use crate::storage::{MERGE_BUDGET, SCRUB_BUDGET, SCRUB_EVERY, StoreKind, journal_id};
 
 mod sealed;
 
@@ -501,7 +501,24 @@ fn a_busy_store_merges_its_old_files() {
 /// damage stop no task, and a learn makes the record whole.
 #[test]
 fn a_merge_reports_the_damage_that_it_finds_first() {
-    let dir = Dir::new("node-merge-damage");
+    merge_finds_damage("node-merge-damage");
+}
+
+/// A merge that a copy changed in memory refuses reports the damage too: it
+/// marked the entry, so no later scrub or merge would.
+#[test]
+fn a_refused_merge_reports_the_damage_that_it_found() {
+    // One bit of one copy of each merge changes before its commit.
+    moonpool_buggify::set_random_source(|| 0.0);
+    moonpool_buggify::buggify_init(0.0);
+    moonpool_buggify::set_activation(COPY_FLIP, true);
+    merge_finds_damage("node-refused-merge-damage");
+    moonpool_buggify::buggify_reset();
+    moonpool_buggify::clear_random_source();
+}
+
+fn merge_finds_damage(name: &str) {
+    let dir = Dir::new(name);
     run(async {
         let mut store = formatted(&dir, JournalConfig::small()).await;
         store.load().await.expect("load");
@@ -589,7 +606,7 @@ fn the_beats_repair_a_store_that_takes_no_write() {
         bytes[at] = damaged;
         std::fs::write(&meta, &bytes).expect("write back");
         let gap = || std::fs::read(&meta).expect("the metainfo file")[at];
-        for _ in 1..crate::storage::SCRUB_EVERY {
+        for _ in 1..SCRUB_EVERY {
             store.scrub(false).await.expect("a beat");
         }
         assert_eq!(gap(), damaged, "no scrub before its beat");
@@ -625,8 +642,9 @@ fn the_scrubs_of_an_idle_store_write_nothing() {
         }
         for soon in [true, false] {
             let mut passes = 0;
-            for _ in 0..2 * crate::storage::SCRUB_EVERY {
-                passes += u32::from(store.scrub(soon).await.expect("a beat"));
+            for _ in 0..2 * SCRUB_EVERY {
+                let scrubbed = store.scrub(soon).await.expect("a beat");
+                passes += u32::from(scrubbed == Scrubbed::Pass);
             }
             assert!(passes >= 2, "each pace ends a pass over the whole store");
         }
@@ -647,19 +665,22 @@ fn a_scrub_reports_a_pass_over_the_whole_store() {
         store.load().await.expect("load");
         let promise = WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot(1, 2)));
         store.persist(&[promise]).await.expect("persist");
-        for _ in 1..crate::storage::SCRUB_EVERY {
-            assert!(
-                !store.scrub(false).await.expect("a beat"),
+        for _ in 1..SCRUB_EVERY {
+            assert_eq!(
+                store.scrub(false).await.expect("a beat"),
+                Scrubbed::Part,
                 "no scrub before its beat"
             );
         }
-        assert!(
+        assert_eq!(
             store.scrub(false).await.expect("a beat"),
+            Scrubbed::Pass,
             "the scrub of the beat reads all of a small store"
         );
         // The store of a spare that still owes a pass scrubs at every beat.
-        assert!(
+        assert_eq!(
             store.scrub(true).await.expect("a beat"),
+            Scrubbed::Pass,
             "a spare scrubs at once"
         );
     });
@@ -699,7 +720,7 @@ fn a_scrub_does_not_report_again_the_damage_that_the_load_handed_over() {
         let image = store.load().await.expect("load").expect("a mark");
         assert_eq!(image.faulty_entries(), vec![(Slot(0), ballot(1, 2))]);
         assert_eq!(image.learned_faulty(), vec![Slot(0)]);
-        for _ in 0..4 * crate::storage::SCRUB_EVERY {
+        for _ in 0..4 * SCRUB_EVERY {
             store
                 .scrub(false)
                 .await
@@ -708,7 +729,7 @@ fn a_scrub_does_not_report_again_the_damage_that_the_load_handed_over() {
         // New damage is news.
         damage(&dir, b"later-rotten-vote");
         let mut found = None;
-        for _ in 0..4 * crate::storage::SCRUB_EVERY {
+        for _ in 0..4 * SCRUB_EVERY {
             if let Err(error) = store.scrub(false).await {
                 found = Some(error);
                 break;
@@ -716,6 +737,218 @@ fn a_scrub_does_not_report_again_the_damage_that_the_load_handed_over() {
         }
         let error = found.expect("a scrub reports the new damage");
         assert!(error.to_string().contains("positions [1]"), "{error}");
+    });
+}
+
+/// A scrub reports a pass over a whole store only once each record that the
+/// load handed over as damaged is written again: a vote, a learned record
+/// and the sealed state. The scrub itself reports known damage no more, and
+/// a move counts on that report (departure M12).
+#[test]
+fn a_store_with_known_damage_is_not_whole_before_its_repair() {
+    let dir = Dir::new("node-known-damage-not-whole");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        store.load().await.expect("load");
+        let sealed = || JournalState {
+            term: 77_777_777,
+            ..JournalState::default()
+        };
+        let truncate = || WriteOp::Truncate {
+            first: Slot(2),
+            sealed: sealed(),
+        };
+        let vote = |bytes: &'static [u8]| accept(2, ballot(1, 2), write(2, bytes));
+        let learned = |bytes: &'static [u8]| learn(2, ballot(1, 2), write(2, bytes));
+        let first = vec![
+            WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot(1, 2))),
+            vote(b"rotten-vote-bytes"),
+            learned(b"rotten-learned-bytes"),
+            WriteOp::SetChosenIndex(Slot(2)),
+            truncate(),
+        ];
+        store.persist(&first).await.expect("persist");
+        let last = vec![accept(3, ballot(1, 2), write(3, b"the last batch"))];
+        store.persist(&last).await.expect("persist");
+        assert_eq!(store.scrub(true).await.expect("a scrub"), Scrubbed::Pass);
+        drop(store);
+        damage(&dir, b"rotten-vote-bytes");
+        damage(&dir, b"rotten-learned-bytes");
+        damage(
+            &dir,
+            &postcard::to_allocvec(&(Slot(0), Slot(2), &sealed())).expect("encode"),
+        );
+        let mut store = NodeStore::new(
+            TokioStorageProvider::new(),
+            dir.path(),
+            ID,
+            JournalConfig::small(),
+        );
+        let image = store.load().await.expect("load").expect("a mark");
+        assert_eq!(image.faulty_entries(), vec![(Slot(2), ballot(1, 2))]);
+        assert_eq!(image.learned_faulty(), vec![Slot(2)]);
+        assert!(image.sealed_damaged());
+        for repair in [vote(b"whole again"), learned(b"whole again"), truncate()] {
+            for _ in 0..4 {
+                let scrubbed = store.scrub(true).await.expect("known damage");
+                assert_eq!(scrubbed, Scrubbed::Damage, "before {repair:?}");
+            }
+            store.persist(&[repair]).await.expect("persist");
+        }
+        let mut whole = false;
+        for _ in 0..4 {
+            whole |= store.scrub(true).await.expect("a scrub") == Scrubbed::Pass;
+        }
+        assert!(whole, "each damaged record is written again");
+    });
+}
+
+/// A spare can hold a damaged vote that nothing writes again while its journal
+/// is idle. It asks for the end of a pass at every beat, and no pass counts:
+/// the store then reads its disk at the pace of a member, and at full pace
+/// again once the record is written.
+#[test]
+fn a_store_that_waits_for_a_write_scrubs_at_the_pace_of_a_member() {
+    let dir = Dir::new("node-known-damage-pace");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        store.load().await.expect("load");
+        let vote = |slot, bytes: &'static [u8]| accept(slot, ballot(1, 2), write(slot, bytes));
+        for (slot, bytes) in [
+            (0, &b"rotten-first"[..]),
+            (1, b"rotten-later"),
+            (2, b"the last batch"),
+        ] {
+            store.persist(&[vote(slot, bytes)]).await.expect("persist");
+        }
+        drop(store);
+        damage(&dir, b"rotten-first");
+        let mut store = NodeStore::new(
+            TokioStorageProvider::new(),
+            dir.path(),
+            ID,
+            JournalConfig::small(),
+        );
+        store.load().await.expect("load").expect("a mark");
+        assert_eq!(store.scrub(true).await.expect("beat 1"), Scrubbed::Damage);
+        // Every call that reads the disk finds this one: a pass over so small
+        // a store is one call.
+        damage(&dir, b"rotten-later");
+        for beat in 2..SCRUB_EVERY {
+            let scrubbed = store.scrub(true).await.expect("the beat reads no disk");
+            assert_eq!(scrubbed, Scrubbed::Damage, "beat {beat}");
+        }
+        store.persist(&[vote(0, b"whole")]).await.expect("persist");
+        // The beats of a member read at each multiple of `SCRUB_EVERY`: the
+        // store read at beat 1 only.
+        store.beats = 1;
+        store
+            .scrub(true)
+            .await
+            .expect_err("full pace after the repair");
+    });
+}
+
+/// Damage in the padding after the last entry of a batch has no repair but a
+/// merge: a scrub reports a whole store only once the merge is done.
+#[test]
+fn a_store_with_damage_for_a_merge_is_not_whole_before_the_merge() {
+    let dir = Dir::new("node-stale-damage-not-whole");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::default()).await;
+        store.load().await.expect("load");
+        let marker = b"the-entry-before-the-padding";
+        let batch = vec![accept(0, ballot(1, 2), write(0, marker))];
+        store.persist(&batch).await.expect("persist");
+        // More live bytes than one merge call copies.
+        let big = vec![7_u8; 20_000];
+        for slot in 1..=2 * MERGE_BUDGET / 20_000 {
+            let batch = vec![accept(slot, ballot(1, 2), write(slot, &big))];
+            store.persist(&batch).await.expect("persist");
+        }
+        drop(store);
+        // The first batch ends in the block of the first marker.
+        let padding = std::fs::read_dir(&dir.0)
+            .expect("a store dir")
+            .find_map(|file| {
+                let path = file.expect("an entry").path();
+                let bytes = std::fs::read(&path).expect("a file");
+                let at = bytes.windows(marker.len()).position(|w| w == marker)?;
+                Some((path, bytes, at.next_multiple_of(4096) - 1))
+            });
+        let (path, mut bytes, at) = padding.expect("a file holds the marker");
+        assert_eq!(bytes[at], 0, "the padding of the block");
+        bytes[at] ^= 0xff;
+        std::fs::write(&path, bytes).expect("write back");
+        let mut store = NodeStore::new(
+            TokioStorageProvider::new(),
+            dir.path(),
+            ID,
+            JournalConfig::default(),
+        );
+        let image = store.load().await.expect("load").expect("a mark");
+        assert!(image.faulty_entries().is_empty(), "each entry is whole");
+        let mut scrubs = 0;
+        let mut known = false;
+        loop {
+            match store.scrub(true).await.expect("a scrub") {
+                Scrubbed::Pass => break,
+                Scrubbed::Damage => known = true,
+                Scrubbed::Part => {}
+            }
+            scrubs += 1;
+            assert!(scrubs < 100, "the merge ends");
+        }
+        assert!(known, "the store says that it waits for a merge");
+        // The last read of the damaged pair was before the whole report.
+        let bytes = std::fs::read(&path).unwrap_or_default();
+        assert!(
+            bytes.get(at).is_none_or(|byte| *byte == 0),
+            "whole over damaged padding, after {scrubs} scrubs"
+        );
+    });
+}
+
+/// A scrub skips the hints and the paddings of a batch while an entry of it is
+/// damaged. A repair in the middle of a pass does not make that pass count:
+/// once a pass ended, no later one finds damage that was there before.
+#[test]
+fn a_pass_with_a_repair_in_the_middle_does_not_count() {
+    let dir = Dir::new("node-repair-mid-pass");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::default()).await;
+        store.load().await.expect("load");
+        let repair = accept(1, ballot(1, 2), write(1, b"rotten-beside-a-vote"));
+        let batch = [accept(0, ballot(1, 2), write(0, b"a vote")), repair.clone()];
+        store.persist(&batch).await.expect("persist");
+        // A pass over these takes more than one call.
+        let big = vec![7_u8; 20_000];
+        for slot in 2..2 + 2 * SCRUB_BUDGET * SCRUB_EVERY / 20_000 {
+            let batch = [accept(slot, ballot(1, 2), write(slot, &big))];
+            store.persist(&batch).await.expect("persist");
+        }
+        drop(store);
+        damage(&dir, b"rotten-beside-a-vote");
+        let mut store = NodeStore::new(
+            TokioStorageProvider::new(),
+            dir.path(),
+            ID,
+            JournalConfig::default(),
+        );
+        let image = store.load().await.expect("load").expect("a mark");
+        assert_eq!(image.faulty_entries().len(), 1);
+        let first = store.scrub(true).await.expect("a scrub");
+        assert_eq!(first, Scrubbed::Damage, "the vote is not repaired yet");
+        store.persist(&[repair]).await.expect("persist");
+        let mut passes = 0;
+        for _ in 0..100 {
+            match store.scrub(true).await.expect("a scrub") {
+                Scrubbed::Pass => passes += 1,
+                Scrubbed::Damage => assert_eq!(passes, 0, "a pass missed the damage"),
+                Scrubbed::Part => {}
+            }
+        }
+        assert!(passes > 0, "the store is whole in the end");
     });
 }
 
@@ -753,7 +986,7 @@ fn learned_keys_below_a_durable_floor_are_cleared_before_a_scrub() {
         assert_eq!(image.learned_first(), Slot(1));
         // The key below the floor rots while the idle store runs.
         damage(&dir, b"rotten-below-the-floor");
-        for _ in 0..crate::storage::SCRUB_EVERY {
+        for _ in 0..SCRUB_EVERY {
             store
                 .scrub(false)
                 .await

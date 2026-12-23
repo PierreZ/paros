@@ -3,6 +3,7 @@
 //! set, which a journal controller owns ([`handover`]).
 
 mod handover;
+mod passes;
 mod patience;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,10 +25,10 @@ use crate::shard;
 use crate::task::counted::Counted;
 use crate::task::reads::{Reads, Taken, page};
 use crate::task::{TAKE_AT_ONCE, TaskError, announce_to, next_beat_after, send_results};
-
 use crate::wire::{
     ChangeRefusal, ClientAnswer, ClientCall, Feedback, Members, Packet, PageAsk, RetireWait,
 };
+use passes::Passes;
 
 /// What a leader declared ([`Node::declare`]): the hosts of each
 /// configuration in force, oldest first, and last the configuration it
@@ -121,6 +122,18 @@ fn move_state(ballot: Ballot, leads: bool, moving: Ballot) -> MoveState {
     }
 }
 
+/// Where a node stands to the configuration of its next campaign, for the
+/// range of its election timeout ([`Node::election_range`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Place {
+    /// In it, leader or not.
+    Member,
+    /// Outside it, and it does not lead.
+    Spare,
+    /// Outside it, and it leads: a move took it out, or it won an election.
+    LeaderOutside,
+}
+
 /// The node, and the calls that wait on it.
 struct Node<'a, S, N> {
     id: NodeId,
@@ -160,14 +173,9 @@ struct Node<'a, S, N> {
     /// holds on one of them: the controller orders no more `Retire` once
     /// the matchmakers checked the node, so the node decides.
     retiring: BTreeSet<Ballot>,
-    /// The passes of the scrub over the whole store that must still end
-    /// ([`Storage::scrub`]) before the node reports its store whole: one
-    /// after the load, whose first pass starts at the open; two after the
-    /// node left or joined its configuration, since the pass under way then
-    /// began before.
-    passes: u8,
-    /// The node was out of its configuration at its last scrub.
-    spare: bool,
+    /// The passes of the scrub that must still end before the node reports
+    /// its store whole.
+    passes: Passes,
     /// For each controller and each node, by its address, the tick of its
     /// last ask for feedback (a controller), or of the last announcement
     /// to it ([`Node::announce`]).
@@ -185,10 +193,9 @@ struct Node<'a, S, N> {
     /// Whether a leader lasted since the last draw of a timeout, after this
     /// node waited longer than the first range.
     lasts: bool,
-    /// Whether this node was outside the configuration of its next
-    /// campaign when it last drew a timeout ([`Node::outside`]); `None`
-    /// before the first draw.
-    drawn_outside: Option<bool>,
+    /// The place of this node when it last drew a timeout; `None` before
+    /// the first draw.
+    drawn: Option<Place>,
     /// Whether the node drained a batch since it last opened a page
     /// ([`Node::drain_and_open_page`]): the core may have one more.
     drained: bool,
@@ -310,14 +317,13 @@ where
         declared: None,
         grid_columns: BTreeSet::new(),
         retiring: BTreeSet::new(),
-        passes: 1,
-        spare,
+        passes: Passes::after_load(spare),
         asked: BTreeMap::new(),
         learned: None,
         relayed_to: BTreeMap::new(),
         patience,
         lasts: false,
-        drawn_outside: None,
+        drawn: None,
         drained: false,
     };
     // The configurations that the node stores name the nodes that joined
@@ -497,47 +503,43 @@ where
         Ok(Flow::Go)
     }
 
-    /// Scrubs a part of the store at a beat ([`Storage::scrub`]), and
-    /// remembers when a pass over the whole store ended. A node that leaves
-    /// its configuration needs a new pass: rot that strikes it while it is
-    /// out stays unread until a pass reads it.
+    /// Scrubs a part of the store at a beat ([`Storage::scrub`]), and counts
+    /// the passes over the whole store that the node still owes. A node that
+    /// leaves its configuration owes a new pass: rot that strikes it while it
+    /// is out stays unread until a pass reads it.
     async fn scrub(&mut self) -> Result<(), TaskError> {
-        let spare = !self.core.is_acceptor();
-        if spare != self.spare {
-            self.spare = spare;
-            self.passes = 2;
-        }
-        // A move waits only for the pass that a spare still owes.
-        let soon = spare && self.passes > 0;
-        if self.storage.scrub(soon).await.map_err(TaskError::Storage)? {
-            self.passes = self.passes.saturating_sub(1);
-        }
+        let soon = self.passes.begin(!self.core.is_acceptor());
+        let scrubbed = self.storage.scrub(soon).await;
+        self.passes.end(scrubbed.map_err(TaskError::Storage)?);
         Ok(())
     }
 
     /// The store of this node is whole: a scrub read all of it since the
-    /// load with no damage found, and the node holds again every record
-    /// that the load handed over as faulty (an accepted record, and a
-    /// chosen record under its chosen prefix). A controller offers only a
-    /// node with a whole store as a spare, so a move never makes a node a
-    /// member while damage that it never read sits in its store.
+    /// load, and the store knows of no damage since that pass began
+    /// ([`crate::ports::Scrubbed`]). The core agrees: it holds no faulty
+    /// accepted record and no hole under its chosen prefix, which a storage
+    /// that checks nothing cannot know. A controller offers only a node
+    /// with a whole store as a spare, so a move never makes a node a member
+    /// while damage that it never read sits in its store.
     fn whole(&self) -> bool {
-        // A node that left or joined since its last scrub starts a new
-        // pass at its next beat: until then its count is a member's.
-        self.passes == 0
-            && self.spare != self.core.is_acceptor()
+        self.passes.done(!self.core.is_acceptor())
             && self.core.acceptor().faulty().is_empty()
             && self.core.replica().fold_hole().is_none()
     }
 
-    /// Is this node outside the configuration of its next campaign? The
+    /// Where this node stands to the configuration of its next campaign. The
     /// core asks the same to double its election window: the configuration
     /// it stores, else the one it believes.
-    fn outside(&self) -> bool {
-        self.core.stored_config().map_or_else(
-            || !self.core.is_acceptor(),
-            |stored| !stored.config.contains(self.id),
-        )
+    fn place(&self) -> Place {
+        let member = self.core.stored_config().map_or_else(
+            || self.core.is_acceptor(),
+            |stored| stored.config.contains(self.id),
+        );
+        match (member, self.core.is_leader()) {
+            (true, _) => Place::Member,
+            (false, false) => Place::Spare,
+            (false, true) => Place::LeaderOutside,
+        }
     }
 
     /// The range of the election timeout to draw now, in ticks: when the
@@ -545,6 +547,15 @@ where
     /// longer than the first range ([`Patience`]), or when this node went
     /// into or out of the configuration of its next campaign since its last
     /// draw (a spare that a move makes a member gives up the widest range).
+    ///
+    /// The widest range of a node outside the configuration leaves the
+    /// campaign to the members. A leader does not wait for a campaign: its
+    /// timeout is how long it waits for a stalled slot, for an open move and
+    /// for a quorum of beats. So a leader outside its configuration waits
+    /// the range of a member, and the node draws again when it wins or
+    /// resigns: with the widest range, one lost message of its last slot
+    /// would keep the journal without a leader that takes a write for as
+    /// long as that range.
     fn election_range(&mut self) -> Option<(u64, u64)> {
         let ballot = self.core.ballot();
         if ballot.node == self.id {
@@ -554,17 +565,23 @@ where
             self.lasts |= self.patience.led(ballot, self.core.ticks());
         }
         let lasts = std::mem::take(&mut self.lasts);
-        let outside = self.outside();
-        let moved = self.drawn_outside.is_some_and(|drawn| drawn != outside);
-        if moved {
+        let place = self.place();
+        let moved = self.drawn.is_some_and(|drawn| drawn != place);
+        if moved && place == Place::LeaderOutside {
+            probe!(
+                reachable,
+                "paros-journal: a leader outside waits like a member"
+            );
+        }
+        if moved && (self.drawn == Some(Place::Member) || place == Place::Member) {
             probe!(
                 reachable,
                 "paros-journal: a node draws a timeout as it joins or leaves"
             );
         }
         (lasts || moved || self.core.needs_election_timeout()).then(|| {
-            self.drawn_outside = Some(outside);
-            self.patience.range(outside)
+            self.drawn = Some(place);
+            self.patience.range(place == Place::Spare)
         })
     }
 
@@ -1809,6 +1826,7 @@ fn mark_change_refused(refusal: ChangeRefusal) {
 
 #[cfg(test)]
 mod tests {
+    use crate::ports::Scrubbed;
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::future::Future;
@@ -1822,7 +1840,10 @@ mod tests {
     use paros_consensus::Value;
     use paros_consensus::contract::{AcceptorWrite, MemStorage, Party};
     use paros_consensus::journal::{ClientAddress, Entry, JournalId, LeaderUuid, Seq};
-    use paros_consensus::matchmaker::{FromMatchmaker, MatchOutcome, MatchRefusal, MatchReply};
+    use paros_consensus::matchmaker::{
+        FromMatchmaker, MatchOutcome, MatchRefusal, MatchReply, Registration, RegistrationKind,
+        ToMatchmaker,
+    };
     use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 
     use super::*;
@@ -1842,8 +1863,8 @@ mod tests {
         fn persist(&mut self, _writes: &[WriteOp]) -> impl Future<Output = io::Result<()>> {
             std::future::ready(Err(io::Error::other("this test boots only")))
         }
-        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<bool>> {
-            std::future::ready(Ok(true))
+        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<Scrubbed>> {
+            std::future::ready(Ok(Scrubbed::Pass))
         }
     }
 
@@ -2049,7 +2070,7 @@ mod tests {
             std::future::pending()
         }
 
-        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<bool>> {
+        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<Scrubbed>> {
             std::future::pending()
         }
     }
@@ -2105,8 +2126,8 @@ mod tests {
             std::future::ready(Ok(()))
         }
 
-        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<bool>> {
-            std::future::ready(Ok(true))
+        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<Scrubbed>> {
+            std::future::ready(Ok(Scrubbed::Pass))
         }
     }
 
@@ -2231,8 +2252,14 @@ mod tests {
             .collect()
     }
 
-    /// A `Prepare` of node 2 at `round`: node 1 promises it, a write.
+    /// A `Prepare` of node 2 at `round`, on nodes 1, 2 and 3: node 1
+    /// promises it, a write.
     fn prepare(round: u64) -> Packet {
+        prepare_on(&[1, 2, 3], round)
+    }
+
+    /// A `Prepare` of node 2 at `round`, on `members`.
+    fn prepare_on(members: &[u64], round: u64) -> Packet {
         Packet::Peer {
             from: NodeId(2),
             message: Message::Prepare {
@@ -2244,7 +2271,7 @@ mod tests {
                 },
                 from_slot: Slot(1),
                 config: Some(
-                    AcceptorConfig::try_new(nodes(&[1, 2, 3]), QuorumSystem::Majority)
+                    AcceptorConfig::try_new(nodes(members), QuorumSystem::Majority)
                         .expect("a configuration"),
                 ),
             },
@@ -2275,13 +2302,15 @@ mod tests {
     }
 
     /// A node storage that ends its first pass at the third scrub, then one at
-    /// each scrub, and keeps what each one was asked.
-    struct Scrubbed<'a> {
+    /// each scrub, and keeps what each one was asked. The scrub `damage`,
+    /// counted from 1, finds damage.
+    struct Passes<'a> {
         image: Option<MemStorage>,
         soon: &'a Mutex<Vec<bool>>,
+        damage: Option<usize>,
     }
 
-    impl Storage for Scrubbed<'_> {
+    impl Storage for Passes<'_> {
         type Image = Option<MemStorage>;
         type Write = WriteOp;
 
@@ -2293,10 +2322,14 @@ mod tests {
             std::future::ready(Ok(()))
         }
 
-        fn scrub(&mut self, soon: bool) -> impl Future<Output = io::Result<bool>> {
+        fn scrub(&mut self, soon: bool) -> impl Future<Output = io::Result<Scrubbed>> {
             let mut asked = self.soon.lock().unwrap();
             asked.push(soon);
-            std::future::ready(Ok(asked.len() >= 3))
+            std::future::ready(Ok(match asked.len() {
+                scrub if Some(scrub) == self.damage => Scrubbed::Damage,
+                0..3 => Scrubbed::Part,
+                _ => Scrubbed::Pass,
+            }))
         }
     }
 
@@ -2329,9 +2362,10 @@ mod tests {
         for (node, first) in [(1, true), (2, false)] {
             let node = NodeId(node);
             let soon = Mutex::default();
-            let storage = Scrubbed {
+            let storage = Passes {
                 image: Some(MemStorage::new(config.node_config(node))),
                 soon: &soon,
+                damage: None,
             };
             let run = run_node(&config, node, storage, Unused, NextPoll, Unused);
             let mut run = pin!(run);
@@ -2342,6 +2376,229 @@ mod tests {
             let soon = soon.lock().unwrap();
             assert_eq!(soon[..3], [first; 3], "node {node:?} until its pass ended");
             assert_eq!(soon[3..6], [false; 3], "node {node:?} after its pass");
+        }
+    }
+
+    /// The matchmakers of [`journal`], and nodes 2 and 3, which lead no more.
+    /// They answer node 1 at once: node 2 led at [`LED`] and node 3 voted for
+    /// slot 1 there. Each `Accept` of node 1 is lost.
+    #[derive(Default)]
+    struct LostAccepts {
+        inbox: Mutex<VecDeque<Packet>>,
+        /// The ballot of each `Heartbeat` to node 2, in order.
+        beats: Mutex<Vec<Ballot>>,
+    }
+
+    impl LostAccepts {
+        /// What the matchmaker or the node at `to` answers to `packet`.
+        fn answer(&self, to: &Address, packet: Packet) -> Option<Packet> {
+            let id = to.0.rsplit('-').next()?.parse().ok()?;
+            let message = match packet {
+                Packet::ToMatchmaker {
+                    request: ToMatchmaker::Match(request),
+                    ..
+                } => {
+                    let led = Registration {
+                        config: request.config,
+                        kind: RegistrationKind::Belief,
+                    };
+                    return Some(Packet::FromMatchmaker(FromMatchmaker::Match(MatchReply {
+                        matchmaker: MatchmakerId(id),
+                        to: request.from,
+                        ballot: request.ballot,
+                        generation: request.generation,
+                        outcome: MatchOutcome::Registered {
+                            from_ballot: request.from_ballot.unwrap_or_default(),
+                            history: BTreeMap::from([(LED, led)]),
+                            next_from_ballot: None,
+                            gc_watermark: Ballot::default(),
+                        },
+                    })));
+                }
+                Packet::Peer { message, .. } => message,
+                _ => return None,
+            };
+            let from = NodeId(id);
+            let message = match message {
+                Message::Prepare {
+                    ballot, from_slot, ..
+                } => Message::Promise {
+                    from,
+                    ballot,
+                    from_slot,
+                    accepted: (from == NodeId(3))
+                        .then_some((Slot(1), (LED, Command::Noop)))
+                        .into_iter()
+                        .collect(),
+                    faulty: BTreeMap::new(),
+                    next_from_slot: None,
+                    won: (from == LED.node).then_some(LED),
+                },
+                Message::Heartbeat { ballot, .. } => {
+                    if from == NodeId(2) {
+                        self.beats.lock().unwrap().push(ballot);
+                    }
+                    Message::HeartbeatAck {
+                        from,
+                        ballot,
+                        floor: None,
+                        watermark: None,
+                        chosen_watermark: Slot(0),
+                    }
+                }
+                _ => return None,
+            };
+            Some(Packet::Peer { from, message })
+        }
+    }
+
+    impl Network for &LostAccepts {
+        fn send(&self, to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
+            let answer = self.answer(to, packet);
+            self.inbox.lock().unwrap().extend(answer);
+            std::future::ready(Ok(()))
+        }
+
+        async fn receive(&self) -> io::Result<Packet> {
+            let next = self.inbox.lock().unwrap().pop_front();
+            match next {
+                Some(packet) => Ok(packet),
+                None => std::future::pending().await,
+            }
+        }
+
+        fn host(&self, address: &Address) -> String {
+            address.0.clone()
+        }
+    }
+
+    /// A spare wins an election, and the messages of its open slot are lost.
+    /// It resigns after the timeout of a member, not after the widest one,
+    /// and it then leaves the next campaign to the members. A hole that it
+    /// knew before it won does not make it resign sooner: its own rounds get
+    /// the full timeout.
+    #[test]
+    fn a_leader_outside_its_configuration_waits_no_longer_than_a_member() {
+        const POLLS: u64 = 1000;
+        let config = journal(1).with_members([2, 3].map(NodeId));
+        let (first, widest) = (
+            config.tunables.election_ticks.0,
+            config.tunables.election_ticks.0 << config.tunables.election_doublings,
+        );
+        // Node 1 campaigns after two of its widest timeouts, and the polls
+        // that are left are fewer than two more.
+        assert!(2 * widest < POLLS && POLLS < 4 * widest, "one campaign");
+        for hole in [false, true] {
+            let network = LostAccepts {
+                inbox: Mutex::new(VecDeque::from([prepare_on(&[2, 3], LED.round)])),
+                ..LostAccepts::default()
+            };
+            let storage = Sink {
+                image: Some(MemStorage::new(config.node_config(NodeId(1)))),
+                persists: &Cell::new(0),
+            };
+            let run = run_node(&config, NodeId(1), storage, &network, NextPoll, Unused);
+            let mut run = pin!(run);
+            let mut cx = Context::from_waker(Waker::noop());
+            for poll in 0..POLLS {
+                // Node 1 counts its stall from the first decision, and its wait
+                // for a leader from the last one, so it wins between two ends
+                // of the stall count.
+                if hole && [100, 200].contains(&poll) {
+                    network.inbox.lock().unwrap().push_back(decided(poll));
+                }
+                assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
+            }
+            let beats = network.beats.lock().unwrap();
+            assert!(!beats.is_empty(), "node 1 led (hole: {hole})");
+            assert!(
+                beats.iter().all(|ballot| *ballot == beats[0]),
+                "node 1 left the next campaign to the members (hole: {hole}): {beats:?}"
+            );
+            assert_eq!(
+                u64::try_from(beats.len()),
+                Ok(first),
+                "node 1 led for the timeout of a member (hole: {hole})"
+            );
+        }
+    }
+
+    /// A network that asks the node for its feedback before its first scrub
+    /// and after each one, and keeps what each answer says of the store,
+    /// with the scrubs done before it.
+    struct Asks<'a> {
+        scrubs: &'a Mutex<Vec<bool>>,
+        asked: Cell<usize>,
+        whole: Mutex<Vec<(usize, bool)>>,
+    }
+
+    impl Network for &Asks<'_> {
+        fn send(&self, _to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
+            if let Packet::Feedback {
+                feedback: Feedback::Node { whole, .. },
+                ..
+            } = packet
+            {
+                let scrubs = self.scrubs.lock().unwrap().len();
+                self.whole.lock().unwrap().push((scrubs, whole));
+            }
+            std::future::ready(Ok(()))
+        }
+
+        async fn receive(&self) -> io::Result<Packet> {
+            if self.asked.get() > self.scrubs.lock().unwrap().len() {
+                return std::future::pending().await;
+            }
+            self.asked.set(self.asked.get() + 1);
+            Ok(Packet::AskFeedback {
+                reply_to: Address::from("controller"),
+                ask: 0,
+            })
+        }
+
+        fn host(&self, address: &Address) -> String {
+            address.0.clone()
+        }
+    }
+
+    /// A node reports its store whole only once a scrub ended a pass over all
+    /// of it since the load, and no more once the store knows of damage: a
+    /// move counts on that report (departure M12).
+    #[test]
+    fn a_node_reports_a_whole_store_once_a_pass_ended() {
+        let config = journal(1).with_members([2, 3].map(NodeId));
+        for (node, damage) in [(1, None), (2, None), (1, Some(5)), (2, Some(5))] {
+            let node = NodeId(node);
+            let scrubs = Mutex::default();
+            let storage = Passes {
+                image: Some(MemStorage::new(config.node_config(node))),
+                soon: &scrubs,
+                damage,
+            };
+            let network = Asks {
+                scrubs: &scrubs,
+                asked: Cell::new(0),
+                whole: Mutex::default(),
+            };
+            let run = run_node(&config, node, storage, &network, NextPoll, Unused);
+            let mut run = pin!(run);
+            let mut cx = Context::from_waker(Waker::noop());
+            while scrubs.lock().unwrap().len() < 6 {
+                assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
+            }
+            // The storage ends its first pass at the third scrub.
+            let whole = network.whole.lock().unwrap();
+            for (scrubs, whole) in whole.iter() {
+                let known = Some(*scrubs) == damage;
+                assert_eq!(
+                    *whole,
+                    *scrubs >= 3 && !known,
+                    "node {node:?} after {scrubs} scrubs, damage at {damage:?}"
+                );
+            }
+            for whole_or_not in [false, true] {
+                assert!(whole.iter().any(|(_, whole)| *whole == whole_or_not));
+            }
         }
     }
 

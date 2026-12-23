@@ -28,13 +28,15 @@ pub(crate) struct CatchUp {
 }
 
 /// The pages of the client table of one trim point that a learner holds:
-/// the point, the state with the rows so far, and the first client of the
-/// page it waits for.
+/// the point, the state with the rows so far, the first client of the page
+/// it waits for, and the pages of lower points that came since the last
+/// page of this point.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Pages {
     point: Slot,
     state: JournalState,
     next: ClientId,
+    lower: u32,
 }
 
 /// What a page of a trim point does ([`CatchUp::take_page`]).
@@ -45,10 +47,12 @@ pub(crate) enum Page {
     /// The learner waits for the page from this client.
     More(ClientId),
     /// A later page of a point that the learner holds no first page of
-    /// (a higher point, or a point it dropped): it asks for the first page.
+    /// (a higher point, or a point it dropped), or one more page of a lower
+    /// point when no peer serves the held one: the learner holds nothing
+    /// now, and asks for the first page.
     Restart,
-    /// A duplicate, a page of a lower point, or a page no correct peer
-    /// sends: the learner keeps what it holds and sends nothing. Its next
+    /// A duplicate, a page of a lower point while a peer may still serve the
+    /// held one, or a page no correct peer sends: the learner keeps what it holds and sends nothing. Its next
     /// pull asks for the page it waits for.
     Ignore,
 }
@@ -111,7 +115,11 @@ impl CatchUp {
     /// ignores it and sends nothing ([`Page::Ignore`]). A higher point
     /// replaces a lower one (a floor only moves up): its first page starts
     /// the gathering again, and a later page of it asks for its first page
-    /// ([`Page::Restart`]). A page that breaks its own range, or carries
+    /// ([`Page::Restart`]). A lower point is ignored while a peer serves the
+    /// held one. The only peer at the held point can be lost for good, so
+    /// after `patience` pages of lower points with none of the held
+    /// point the learner drops what it holds and takes the point that its
+    /// peers serve ([`Page::Restart`]). A page that breaks its own range, or carries
     /// other scalars than the held pages, comes from no correct peer and is
     /// ignored.
     pub(crate) fn take_page(
@@ -120,6 +128,7 @@ impl CatchUp {
         state: JournalState,
         start: Option<ClientId>,
         next: Option<ClientId>,
+        patience: u32,
     ) -> Page {
         let in_range = state.clients.keys().all(|client| {
             start.is_none_or(|start| *client >= start) && next.is_none_or(|next| *client < next)
@@ -129,11 +138,24 @@ impl CatchUp {
             return Page::Ignore;
         }
         let held = self.table.as_ref().map(|pages| (pages.point, pages.next));
+        if let Some(pages) = self.table.as_mut() {
+            if point < pages.point {
+                pages.lower += 1;
+                if pages.lower < patience {
+                    return Page::Ignore;
+                }
+                probe!(
+                    reachable,
+                    "catch-up: a learner gives up a trim point that no peer serves"
+                );
+                self.table = None;
+                return Page::Restart;
+            }
+            pages.lower = 0;
+        }
         let gathered = match (held, start) {
-            // A page of a lower point than the held one, a first page of
-            // the held point again, or a page of the held point that does
-            // not follow the held ones: a duplicate.
-            (Some((at, _)), _) if point < at => return Page::Ignore,
+            // A first page of the held point again, or a page of the held
+            // point that does not follow the held ones: a duplicate.
             (Some((at, _)), None) if point == at => return Page::Ignore,
             (Some((at, cursor)), Some(start)) if point == at && start != cursor => {
                 return Page::Ignore;
@@ -163,6 +185,7 @@ impl CatchUp {
                 point,
                 state: gathered,
                 next,
+                lower: 0,
             }));
             Page::More(next)
         } else {

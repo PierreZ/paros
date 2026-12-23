@@ -10,12 +10,13 @@ use paros_consensus::contract::{AcceptorWrite, RetireMark, StoredConfig};
 use paros_consensus::journal::Command;
 use paros_consensus::journal::state::JournalState;
 use paros_consensus::{Ballot, Config, HardState, NodeId, Slot, Storage as CoreStorage, WriteOp};
-use paros_journal::ports::Storage;
+use paros_journal::ports::{Scrubbed, Storage};
 use serde::{Deserialize, Serialize};
 
 use super::files;
 use super::files::{
-    clear, commit_failed, device_failed, merge, open_failed, read_failed, refused, scrub,
+    clear, commit_failed, damaged_keys, device_failed, merge, open_failed, read_failed, refused,
+    scrub,
 };
 use super::{SCRUB_BUDGET, SCRUB_EVERY};
 
@@ -453,6 +454,12 @@ pub struct NodeStore<P: LocalStorageProvider> {
     /// raised the replica's floor above it is durable: a load reads the
     /// learned log from that floor and never sees the keys left below it.
     cleared: Slot,
+    /// No call of the pass of the scrub under way ended with damage that it
+    /// knew of ([`Scrubbed::Pass`]).
+    clean: bool,
+    /// The last call of the scrub left a damaged record that waits for its
+    /// write ([`damaged_keys`]).
+    waits: bool,
     /// The beats since the store was created ([`Storage::scrub`]).
     beats: u64,
 }
@@ -471,6 +478,8 @@ impl<P: LocalStorageProvider> NodeStore<P> {
             config,
             open: None,
             cleared: Slot(0),
+            clean: true,
+            waits: false,
             beats: 0,
         }
     }
@@ -572,6 +581,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         image.raise_promise();
         self.open = Some((journal, image.meta.clone()));
         self.cleared = Slot(0);
+        self.clean = true;
         Ok(Some(image))
     }
 
@@ -664,10 +674,21 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         }
     }
 
-    async fn scrub(&mut self, soon: bool) -> io::Result<bool> {
+    async fn scrub(&mut self, soon: bool) -> io::Result<Scrubbed> {
         self.beats += 1;
+        // No pass counts while a damaged record waits for its write, and the
+        // journal can be idle for ever: the store then keeps the pace of a
+        // member, and says at each beat that it is not whole.
+        let open = self.open.as_ref();
+        let waits =
+            self.waits && open.is_some_and(|(journal, _)| !damaged_keys(journal).is_empty());
+        let soon = soon && !waits;
         if !soon && !self.beats.is_multiple_of(SCRUB_EVERY) {
-            return Ok(false);
+            return Ok(if waits {
+                Scrubbed::Damage
+            } else {
+                Scrubbed::Part
+            });
         }
         let budget = if soon {
             SCRUB_BUDGET * SCRUB_EVERY
@@ -675,7 +696,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             SCRUB_BUDGET
         };
         let Some((journal, meta)) = &mut self.open else {
-            return Ok(false);
+            return Ok(Scrubbed::Part);
         };
         // The keys below the durable floors are dead before the scrub reads
         // the journal: a load never reads them, so their damage is none of
@@ -705,7 +726,25 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             Err(failed) => Err(failed),
         };
         let scrubbed = match scrubbed {
-            Ok(pass_done) => merge(journal).await.map(|()| pass_done),
+            // A pass reports no damaged key twice, and it skips the hints
+            // and the paddings of a batch with a damaged entry: so a pass
+            // counts only when no call of it left damage behind, a key that
+            // waits for its write, or a pair that waits for a merge. The
+            // hints that a scrub leaves as they are belong to such damage,
+            // or to a last batch that no metainfo names. This store writes
+            // no such batch, so that count is only a guard.
+            Ok(found) => merge(journal).await.map(|()| {
+                self.waits = !damaged_keys(journal).is_empty();
+                let known =
+                    self.waits || journal.holds_stale_damage() || found.hints_unrepaired > 0;
+                let clean = self.clean && !known;
+                self.clean = clean || found.pass_done;
+                match (known, clean && found.pass_done) {
+                    (true, _) => Scrubbed::Damage,
+                    (false, true) => Scrubbed::Pass,
+                    (false, false) => Scrubbed::Part,
+                }
+            }),
             Err(failed) => Err(failed),
         };
         if scrubbed.is_err() {

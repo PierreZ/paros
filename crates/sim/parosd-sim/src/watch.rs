@@ -9,12 +9,13 @@ use journal_sim::under_test::agreement::Agreement;
 use journal_sim::under_test::recorded::{
     RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage,
 };
+use journal_sim::under_test::whole::WholeReports;
 use moonpool_sim::SimContext;
 use paros_consensus::WriteOp;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry, RegistryStorage};
 use paros_control::cell::{MachineId, Task};
 use paros_journal::config::{Address, Role};
-use paros_journal::ports::{Network, Storage};
+use paros_journal::ports::{Network, Scrubbed, Storage};
 use paros_journal::wire::Packet;
 use paros_journal_moonpool::storage::{self, NodeImage};
 use parosd::{Found, Watch};
@@ -27,14 +28,17 @@ pub struct Watched {
     record: Record,
     /// The tasks that this start began from a store.
     stores: Stores,
+    /// The judge of the reports of a whole store of each node, which its
+    /// store and its network share.
+    whole: Mutex<BTreeMap<Task, WholeReports>>,
 }
 
 /// The stores that a start of a machine opened, by their task: `false`
 /// once the store is lost.
 type Stores = Arc<Mutex<BTreeMap<Task, bool>>>;
 
-fn lock(stores: &Stores) -> MutexGuard<'_, BTreeMap<Task, bool>> {
-    stores.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock<T>(by_task: &Mutex<BTreeMap<Task, T>>) -> MutexGuard<'_, BTreeMap<Task, T>> {
+    by_task.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Watched {
@@ -46,6 +50,7 @@ impl Watched {
             ctx: ctx.clone(),
             record: record.clone(),
             stores: Stores::default(),
+            whole: Mutex::default(),
         }
     }
 
@@ -94,8 +99,11 @@ impl Watch for Watched {
     {
         let recorder = self.record.recorder(task, &self.ctx);
         let agreement = Agreement::node(&self.ctx, &recorder);
+        let whole = WholeReports::new(&self.ctx, &recorder);
+        lock(&self.whole).insert(task, whole.clone());
         let store = RecordedStorage {
             inner: store,
+            whole,
             recorder,
             agreement,
             sealed_damaged: false,
@@ -139,7 +147,13 @@ impl Watch for Watched {
         let recorder = self.record.recorder(task, &self.ctx);
         let retired = recorder.clone();
         let retiring = Arc::new(move || retired.retired());
-        Seen::Runs(Box::new(RecordedNetwork::new(network, recorder, retiring)))
+        let network = RecordedNetwork::new(network, recorder, retiring);
+        Seen::Runs(Box::new(if matches!(task.role, Role::Node(_)) {
+            let whole = lock(&self.whole).get(&task).cloned();
+            network.judging(whole.expect("a machine opens the store of a node before its network"))
+        } else {
+            network
+        }))
     }
 }
 
@@ -228,7 +242,7 @@ impl<S: Storage> Storage for Losing<S> {
         self.judge(persisted)
     }
 
-    async fn scrub(&mut self, spare: bool) -> io::Result<bool> {
+    async fn scrub(&mut self, spare: bool) -> io::Result<Scrubbed> {
         let scrubbed = self.inner.scrub(spare).await;
         self.judge(scrubbed)
     }
@@ -264,7 +278,7 @@ where
         Ok(())
     }
 
-    async fn scrub(&mut self, spare: bool) -> io::Result<bool> {
+    async fn scrub(&mut self, spare: bool) -> io::Result<Scrubbed> {
         self.inner.scrub(spare).await
     }
 }
