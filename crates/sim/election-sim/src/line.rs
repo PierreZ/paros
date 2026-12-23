@@ -327,6 +327,7 @@ impl<J: Journal> Journal for Line<J> {
     async fn read(&self, from: Seq, max: usize) -> Result<Page, CallError> {
         self.pass().await?;
         if self.holds(&self.blind) {
+            self.registry.record(Event::Count("read of a blind member"));
             let known = self.last_read().map(|(_, view)| view);
             if let (Some(Break::BlindAndSure), Some(view)) = (self.planted, known) {
                 return Ok(Page {

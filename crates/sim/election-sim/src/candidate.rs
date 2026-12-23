@@ -51,6 +51,7 @@ const CHUNK_HEADER: usize = 14;
 const NEMESIS: u8 = 12;
 const CUT: u8 = 13;
 const GONE: u8 = 14;
+const BLIND: u8 = 15;
 
 /// The time between two looks of a leader at its lease.
 const LOOK: Duration = Duration::from_millis(100);
@@ -86,6 +87,8 @@ pub struct Pace {
     nemesis: f64,
     /// The odds that a leader is cut from the journal.
     cut: f64,
+    /// The odds that a leader is blind for a while.
+    blind: f64,
     /// The member that stops for good, and when, in milliseconds.
     gone: Option<(MemberId, u64)>,
 }
@@ -139,6 +142,7 @@ impl Pace {
             },
             nemesis: 0.05 + odds(NEMESIS, 0.3),
             cut: 0.2 + odds(CUT, 0.6),
+            blind: 0.2 + odds(BLIND, 0.6),
             gone: swarm_op_enabled(GONE).then(|| {
                 (
                     random.random_range(0..3usize),
@@ -435,6 +439,9 @@ impl<'a> Program<'a> {
             return Next::Again;
         }
         self.hold(&mut term, turn, leases).await;
+        if self.is_sure() {
+            return Next::Again;
+        }
         if self.draws(0.6) {
             let known = self.registry.end();
             let resigned = term.resign().await;
@@ -491,6 +498,12 @@ impl<'a> Program<'a> {
             .await;
     }
 
+    /// Does the planted break [`Break::BlindAndSure`] hold? Its leaders are
+    /// blind for long and keep their session, so that a late renewal shows.
+    fn is_sure(&self) -> bool {
+        self.planted == Some(Break::BlindAndSure)
+    }
+
     /// Leads until the term is lost, or until the leader has enough.
     async fn hold(
         &self,
@@ -502,18 +515,17 @@ impl<'a> Program<'a> {
         // The lease that is too long shows only when its leader is cut for
         // longer than the timeout, and does not leave.
         let long = self.me == 0 && self.planted == Some(Break::LongLease);
-        let up_to = |most: Duration| if long { most } else { self.below(most) };
+        let sure = self.is_sure();
+        let up_to = |most: Duration| if long || sure { most } else { self.below(most) };
         let cut = async {
-            if self.draws(if long { 1.0 } else { self.pace.cut }) {
+            if !sure && self.draws(if long { 1.0 } else { self.pace.cut }) {
                 self.sleep(self.below(timeout / 2)).await;
-                let time = up_to(4 * timeout);
-                if !long && self.draws(0.5) {
-                    self.line.blind(time);
-                    self.count("leader blind");
-                } else {
-                    self.line.cut(time);
-                    self.count("leader cut");
-                }
+                self.line.cut(up_to(4 * timeout));
+                self.count("leader cut");
+            }
+            if !long && self.draws(if sure { 1.0 } else { self.pace.blind }) {
+                self.sleep(self.below(timeout / 2)).await;
+                self.line.blind(up_to(4 * timeout));
             }
             std::future::pending::<()>().await;
         };

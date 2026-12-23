@@ -54,7 +54,7 @@ const MOVES: [&str; 30] = [
     "record of an ended session",
     // The line and the nemesis.
     "leader cut",
-    "leader blind",
+    "read of a blind member",
     "leader ended while cut",
     "answer lost",
     "late write landed",

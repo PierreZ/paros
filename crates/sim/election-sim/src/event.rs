@@ -139,7 +139,8 @@ pub enum Event {
         at: u64,
         /// The member.
         member: MemberId,
-        /// When a read of the member last got an answer.
+        /// When a read of the member last got an answer: a read of its
+        /// candidate or of its observer, to the end of the journal or not.
         read: Option<u64>,
     },
     /// The digest of the state of a member at a position.
