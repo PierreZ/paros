@@ -682,8 +682,65 @@ fn a_nacked_decree_reopens_above_the_refusing_promise() {
     assert_eq!(*pool[3].set(), set(1, &[0, 1, 3]));
 }
 
-/// Claim 6 of the handover model, at the decree: a preempted decree is
-/// dead until the driver's next re-send reopens it, so a *second*
+/// The last vote of the quorum comes after a refusal: the run publishes the
+/// chosen set, and no re-send opens the decree again.
+#[test]
+fn a_vote_after_a_refusal_ends_the_decree() {
+    let mut pool = pool(4, &[0, 1, 2]);
+    let mut r = MatchmakerReconfigurer::new(NodeId(7), 7);
+    r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 3]))
+        .expect("start");
+    exchange(&mut r, &mut pool, &[]);
+    exchange(&mut r, &mut pool, &[]);
+    let steps = exchange(&mut r, &mut pool, &[]);
+    assert!(
+        steps
+            .iter()
+            .any(|s| matches!(s, ReconfigurerStep::Proposing { .. })),
+        "{steps:?}"
+    );
+    let ReconfigurerPhase::Deciding { decree, .. } = r.phase() else {
+        panic!("the decree runs Phase 2");
+    };
+    let at = decree.ballot();
+    let generation = MatchmakerGeneration(0);
+    let mut reply = |m: u64, outcome: ReconfigureOutcome| {
+        r.on_reply(ReconfigureReply {
+            matchmaker: MatchmakerId(m),
+            outcome,
+        })
+    };
+    let vote = ReconfigureOutcome::Accepted {
+        generation,
+        ballot: at,
+    };
+    let refusal = ReconfigureOutcome::Nacked {
+        generation,
+        ballot: at,
+        promised: ballot(at.round + 5, 9),
+    };
+    assert_eq!(
+        reply(0, vote.clone()),
+        ReconfigurerStep::Accepted { remaining: 1 }
+    );
+    assert!(matches!(
+        reply(2, refusal),
+        ReconfigurerStep::Preempted { .. }
+    ));
+    assert!(matches!(reply(1, vote), ReconfigurerStep::Chosen { .. }));
+    for _ in 0..4 {
+        r.resend();
+        assert!(
+            !matches!(r.phase(), ReconfigurerPhase::Deciding { .. }),
+            "a chosen decree never opens again"
+        );
+        exchange(&mut r, &mut pool, &[]);
+    }
+    assert!(!r.is_busy(), "every member serves the chosen set");
+}
+
+/// Claim 6 of the handover model, at the decree: a preempted decree asks
+/// nothing until the driver's next re-send reopens it, so a *second*
 /// refusal — the same Nack duplicated, or another member's — moves
 /// nothing, is `Ignored`, and never resets the stall clock. Answering
 /// `Preempted` again did (the model caught it on its first seed, and in

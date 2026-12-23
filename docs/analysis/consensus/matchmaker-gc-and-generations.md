@@ -305,7 +305,8 @@ leader, because every campaign is *matchmaking first*. Three rules, all found by
   re-send cadence preempt each other forever (the sweep drove one seed's decree past round 800
   with no successor). The reconfigurer's contract leaves the pacing to the driver, which waits a
   jittered draw of ticks after a `Preempted` step — the same symmetry break the election
-  timeout's jitter provides.
+  timeout's jitter provides. The range of the draw doubles with each lost round, up to a cap,
+  because a round on a slow network takes longer than the first range.
 
 ### Failure-driven replacement
 
