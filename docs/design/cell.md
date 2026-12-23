@@ -29,8 +29,9 @@ test them.
   cell books this journal, and the journal of the election, on the first
   machines.
 - **One controller at a time.** The writer of the control journal is the
-  controller. It answers `create_tenant`, `create` and `register`. How a
-  machine becomes the controller comes with #1909 (the election).
+  controller. It answers `create_tenant`, `create` and `register`. The
+  election says which machine it is ("The election" below). The program that
+  joins it comes with #1898 (the cell controller).
 - **Tenants.** Each journal belongs to one tenant, and its name is unique in
   that tenant. A tenant and a journal have a name, a string, and an id, a
   `u64`. The two journals of the cell belong to the **cell tenant**, which has
@@ -194,9 +195,42 @@ covers the first three of this list, and `machine_reads_an_old_state`,
 | `open_while_the_journal_heals` | The client reads and writes from the configuration that `open` gave |
 | `client_knows_one_dead_machine` | The client reaches the cell through another machine |
 
+## The election
+
+The module `election` of `paros-client` elects one leader. Each candidate is a
+library in its own machine, and the journal of the election is the only server.
+
+- **Sessions.** A candidate opens a session with a `Join`, and the position of
+  that record is the name of the session. It renews its session, and each
+  renewal has a number. The oldest open session has the turn.
+- **Terms.** The number of a term is the position of the record that gave the
+  turn to its session. So a term has one holder, and terms only grow.
+- **The end of a session.** The candidate resigns, or another candidate saw no
+  record of the session for `Config::timeout` and writes an `Expire`. The
+  `Expire` names the last record that its writer saw, so it does nothing to a
+  session that wrote after it. No clock is compared between two machines.
+- **The lease.** A leader leads for `Config::lease` after it sent the last
+  renewal that landed, by its own clock. The lease is shorter than the timeout,
+  so a leader that is cut stops before the others replace it, while the two
+  clocks run at about the same speed.
+- **The term is no lock.** What the controller changes needs a fence: the
+  winner takes the control journal with `SetLeader`, and the control journal
+  then refuses the writer before it.
+- **A write with no answer** goes again only as a new command. A command of a
+  session that ended does nothing, and neither does an old renewal.
+  A join carries no session. One that lands after its candidate left opens a
+  session that nobody renews, and it can hold the turn for one timeout.
+- **The length of the journal.** Every candidate writes, and only the leader
+  writes a checkpoint and truncates. The records that the others write before
+  it or inside it stay in the journal.
+
+`crates/sim/election-sim` judges these rules under the faults of
+`journal-sim`. No Specular run checked them:
+#1949 (questions for Specular) holds the question.
+
 ## Limits
 
-- No code elects a controller, and no code checks the health of a machine.
+- No machine joins the election, and no code checks the health of a machine.
   The rules exist, pure, in `paros-control`: when the controller may write
   (`cell/reign.rs`) and which machines answer (`cell/health.rs`). The loop
   that runs them comes in `parosd` with #1898 (the cell controller).
@@ -207,7 +241,6 @@ covers the first three of this list, and `machine_reads_an_old_state`,
   `cell init` ended, it ends with an error that says so, never with "ready".
   The journals can still run, if they moved to their spares in time. Else the
   operator empties the machines and starts again.
-- No code uses the journal of the election yet: #1909 (the election) does.
 - A journal heals only on the spares that it got at its birth, two at most. The
   rule that gives it new ones exists, pure (`Cell::missing` in
   `paros-control`). The controller that writes them comes with #1912 (new

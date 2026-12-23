@@ -39,6 +39,7 @@ LAYER_TABLE='
 10 paros-wasm
 11 parosd-sim
 11 replicated-state-machine-sim
+11 election-sim
 '
 
 # The highest pure layer.
