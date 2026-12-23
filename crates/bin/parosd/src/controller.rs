@@ -30,6 +30,7 @@ mod create;
 use std::collections::BTreeSet;
 use std::io;
 use std::pin::pin;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use futures::FutureExt;
@@ -38,7 +39,7 @@ use futures::future::{self, Either};
 use moonpool_buggify::hint;
 use moonpool_core::{LocalTimeProvider, RandomProvider, TimeError};
 use moonpool_rpc::{AccessClass, RpcHandle, RpcProviders};
-use paros_client::election::{Error as ElectionError, Leader};
+use paros_client::election::{Error as ElectionError, Leader, Lost};
 use paros_client::{Calls, Election, Lease, forming};
 use paros_consensus::journal::{JournalId, LeaderUuid, WriterMode};
 use paros_control::cell::{Answer, Cell, Reign, Step, Turn};
@@ -182,6 +183,11 @@ impl<P: RpcProviders, W: Watch, J: Journal> Candidate<'_, P, W, J> {
     }
 
     /// Waits for the turn, and uses it until it ends.
+    ///
+    /// A lease that ran out does not end the reign: on a slow network a
+    /// renewal lands late, and the session is still open. The reign does
+    /// nothing until the election gives the same term again. Then nobody else
+    /// had the turn, and the controller goes on.
     async fn term<T: Journal>(
         &mut self,
         election: &mut Election<P, T>,
@@ -189,27 +195,34 @@ impl<P: RpcProviders, W: Watch, J: Journal> Candidate<'_, P, W, J> {
         let ended = |error: ElectionError| election_ended(&error);
         let won = Box::pin(busy(&mut self.server, election.lead())).await?;
         let mut term = won.map_err(ended)?;
-        let resigned = {
-            let reigning = Reigning::new(self, term.lease());
-            let reign = pin!(reigning.run());
-            // The reign is first: a call that it may make goes before the
-            // renewal of the same moment.
-            match future::select(reign, pin!(term.lost())).await {
-                Either::Left((resigned, _)) => {
-                    resigned?;
-                    true
+        let number = term.number();
+        let lease = Mutex::new(term.lease());
+        {
+            let mut reign = pin!(Reigning::new(self, &lease).run());
+            loop {
+                // The reign is first: a call that it may make goes before the
+                // renewal of the same moment.
+                match future::select(reign.as_mut(), pin!(term.lost())).await {
+                    Either::Left((resigned, _)) => break resigned?,
+                    Either::Right((lost, _)) => match lost.map_err(ended)? {
+                        Lost::Ended => return Ok(()),
+                        Lost::Silent => {}
+                    },
                 }
-                Either::Right((lost, _)) => {
-                    lost.map_err(ended)?;
-                    false
+                match future::select(reign.as_mut(), pin!(election.lead())).await {
+                    Either::Left((resigned, _)) => break resigned?,
+                    Either::Right((won, _)) => term = won.map_err(ended)?,
                 }
+                if term.number() != number {
+                    // The turn moved, and came back. The next call of
+                    // `Election::lead` gives this term to a new reign.
+                    return Ok(());
+                }
+                *lease.lock().unwrap_or_else(PoisonError::into_inner) = term.lease();
             }
-        };
-        if resigned {
-            let gave_up = Box::pin(busy(&mut self.server, term.resign())).await?;
-            gave_up.map_err(ended)?;
         }
-        Ok(())
+        let gave_up = Box::pin(busy(&mut self.server, election.resign())).await?;
+        gave_up.map_err(ended)
     }
 }
 
@@ -217,7 +230,9 @@ impl<P: RpcProviders, W: Watch, J: Journal> Candidate<'_, P, W, J> {
 struct Reigning<'a, P: RpcProviders, W, J> {
     on: &'a Machinery<'a, P, W>,
     server: &'a mut CellControllerServer,
-    lease: Lease<P::Time>,
+    /// The lease of the term, a new one each time that the election gives the
+    /// same term again.
+    lease: &'a Mutex<Lease<P::Time>>,
     rules: Reign,
     /// The controller's own copy of the cell, new for each reign.
     member: Member<&'a J, Cell>,
@@ -229,7 +244,7 @@ struct Reigning<'a, P: RpcProviders, W, J> {
 }
 
 impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
-    fn new(candidate: &'a mut Candidate<'_, P, W, J>, lease: Lease<P::Time>) -> Self {
+    fn new(candidate: &'a mut Candidate<'_, P, W, J>, lease: &'a Mutex<Lease<P::Time>>) -> Self {
         let on = candidate.on;
         let formed = candidate.formed.clone();
         Self {
@@ -300,9 +315,12 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
 
     /// What the controller may do now.
     fn step(&mut self) -> Step {
-        let turn = Turn {
-            held: self.lease.held(),
-            sent: self.lease.sent(),
+        let turn = {
+            let lease = self.lease.lock().unwrap_or_else(PoisonError::into_inner);
+            Turn {
+                held: lease.held(),
+                sent: lease.sent(),
+            }
         };
         let drawn = LeaderUuid(self.on.providers.random().random());
         let step = self.rules.next(self.now(), turn, drawn);
