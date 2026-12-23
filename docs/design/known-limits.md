@@ -67,8 +67,9 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   `Limits::registry_page` earlier configurations. One list is not paged: the retired nodes of
   a registry, in each page of a handover and in `MatchmakerFeedback::retired`. It holds one id
   for each node that ever retired, and a machine that comes back under a new id adds one.
-  `frame_bytes` counts at most `RETIRED_PER_POOL` (2) ids for each node and matchmaker of the
-  pool; a journal that retires more meets `PacketTooLarge`, and journal-sim fails the seed.
+  The core never forgets one. `frame_bytes` keeps room for `RETIRED_PER_POOL` ids (2, a chosen
+  count) for each node and matchmaker of the pool. Past that count such a packet is not sure to
+  fit; a packet that does not fit meets `PacketTooLarge`, and journal-sim fails the seed.
   Also, a journal that restarts with lower write limits can hold a write above them; nothing
   checks it.
 - **L25. A node takes each operator call once only while it remembers it** (#1731 (a repeated

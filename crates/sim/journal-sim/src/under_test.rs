@@ -202,7 +202,8 @@ const CONTROLLER_POLICY: Policy = Policy {
 const PAGES: &str = "journal-sim core pages";
 
 /// The pages of the core of this seed, drawn on the first call: half of
-/// the seeds run the default pages (each at its ceiling), the others draw
+/// the seeds run the default pages (each at its ceiling, but the registry
+/// page), the others draw
 /// small pages of the recovery, the promises, the apply walk and the client
 /// table of a trim point, one to eight entries, so that each walks its
 /// continuation: a recovery over many batches, a `Promise` over many

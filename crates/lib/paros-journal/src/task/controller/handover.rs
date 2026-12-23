@@ -949,7 +949,9 @@ fn page_of(outcome: &ReconfigureOutcome) -> Option<Page> {
     }
 }
 
-/// Marks a page of a handover that the reconfigurer took: the simulation
+/// Marks a page of a handover in a reply that the reconfigurer did not
+/// ignore (a stop page of a run that changed its target counts too): the
+/// simulation
 /// must page both halves of a handover, and see a target start a
 /// bootstrap again.
 fn mark_page(page: Option<Page>) {

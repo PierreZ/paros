@@ -218,6 +218,9 @@ struct Node<'a, S, N> {
     /// The place of this node when it last drew a timeout; `None` before
     /// the first draw.
     drawn: Option<Place>,
+    /// The ballot at which a simulation last drew whether this node holds
+    /// its garbage collection, and the draw; `None` before the first.
+    gc_hold: Option<(Ballot, bool)>,
     /// Whether the node drained a batch since it last opened a page
     /// ([`Node::drain_and_open_page`]): the core may have one more.
     drained: bool,
@@ -353,6 +356,7 @@ where
         patience,
         lasts: false,
         drawn: None,
+        gc_hold: None,
         drained: false,
     };
     // The configurations that the node stores name the nodes that joined
@@ -1098,6 +1102,25 @@ where
         ClientAnswer::SteppedDown
     }
 
+    /// Whether this node holds its garbage collection now. A simulation
+    /// draws it once for each ballot of the node, and only while the faults
+    /// run: the registrations of the campaigns stay above the watermark for
+    /// one leadership, so that a handover of the matchmakers hands over a
+    /// registry of many pages. A late collection is inside the contract
+    /// (it is liveness only), and the core asks again at each `resend_gc`.
+    fn holds_gc(&mut self) -> bool {
+        let ballot = self.core.ballot();
+        let held = match self.gc_hold {
+            Some((drawn, held)) if drawn == ballot => held,
+            _ => {
+                let held = buggify_fault_with_prob!(0.3);
+                self.gc_hold = Some((ballot, held));
+                held
+            }
+        };
+        held && !moonpool_buggify::buggify_is_recovering()
+    }
+
     /// The beat: one tick of the core, with the re-sends around it (the
     /// contract of a driver in paros-consensus), and the end of the calls
     /// that waited too long.
@@ -1629,12 +1652,7 @@ where
             }
             let me = self.book.get(self.id).cloned();
             for (to, request) in to_matchmakers {
-                // A simulation sometimes holds the garbage collection of a
-                // seed until its faults stop: the registrations of each
-                // campaign stay above the watermark, so that a handover of
-                // the matchmakers hands over a registry of many pages. The
-                // core asks again at each `resend_gc`.
-                if matches!(request, ToMatchmaker::Gc(_)) && buggify_fault_with_prob!(1.0) {
+                if matches!(request, ToMatchmaker::Gc(_)) && self.holds_gc() {
                     continue;
                 }
                 if let (Some(address), Some(me)) = (self.book.matchmaker(to), &me) {

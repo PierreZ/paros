@@ -399,11 +399,10 @@ pub struct RpcNetwork<P: RpcProviders> {
 
 /// The error of [`Network::send`] for a packet larger than one frame of
 /// the runtime: the packet does not leave. [`frame_bytes`] bounds every
-/// packet (writes, reads, the pages of the core and of a handover), so only
-/// a packet past one of its counts gets it: a journal that retired more
-/// nodes than the bound counts (L21 of `docs/design/known-limits.md`), or a
-/// runtime that runs with a smaller frame. A simulation treats it as a
-/// finding.
+/// packet (writes, reads, the pages of the core and of a handover) within
+/// its counts, so only a packet past them can get it: the retired set of a
+/// journal that retired more nodes than the bound keeps room for (L21 of
+/// `docs/design/known-limits.md`). A simulation treats it as a finding.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PacketTooLarge {
     /// The bytes of the frame of the packet.
