@@ -735,10 +735,9 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             // counts only when no call of it left damage behind, a key that
             // waits for its write, or a pair that waits for a merge. The
             // hints that a scrub leaves as they are belong to such damage,
-            // or to a last batch that no metainfo names. This store writes
-            // no such batch, so that count is only a guard. A full disk can
-            // refuse to write a file header again: the file has one good
-            // copy until a later pass writes the other one.
+            // so that count is only a guard. A full disk can refuse to write
+            // a file header again: the file has one good copy until a later
+            // pass writes the other one.
             Ok(found) => merge(journal).await.map(|()| {
                 self.waits = !damaged_keys(journal).is_empty();
                 let known = self.waits
