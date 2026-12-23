@@ -38,8 +38,8 @@
 //!    keeps its promises and votes), and a registration or a belief below
 //!    the ballot of the leader does not count (#1718 (a spare stays a
 //!    spare)). Each spare reports a whole store: a scrub read all of it
-//!    and the node repaired each record that its store handed over as
-//!    faulty (departure M12), so a move may name it. The fault
+//!    and the store knows of no damage (departure M12), so a move may name
+//!    it. The fault
 //!    engine keeps such a spare until the heal ends (the node pool of `paros_journal::shard`), so a
 //!    wiped member at the end is a heal that did not end, whether a spare
 //!    is left or not.
@@ -424,7 +424,7 @@ impl Settle {
         let damaged = self.not_whole(members);
         if !damaged.is_empty() {
             why.push(format!(
-                "spares {damaged:?} do not report a whole store: a scrub did not read all of it, or a record it handed over as faulty is not repaired"
+                "spares {damaged:?} do not report a whole store: a scrub did not read all of it, or damage that it knows of is not repaired"
             ));
         }
     }

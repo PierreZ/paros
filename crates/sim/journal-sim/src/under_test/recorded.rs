@@ -18,7 +18,8 @@
 //!   matchmaker ([`Report`]), when it changed.
 //!
 //! Each storage wrapper also judges its store against moonpool's fault
-//! engine ([`Agreement`]).
+//! engine ([`Agreement`]), and the two wrappers of a node judge together
+//! each report of a whole store ([`WholeReports`]).
 //!
 //! The judge of votes reads the promises and the votes: a promise or a vote
 //! that leaves before it is durable turns the run red. The judge of the
@@ -39,13 +40,14 @@ use paros_consensus::matchmaker::{
 use paros_consensus::membership::MatchmakerId;
 use paros_consensus::{Message, NodeId, Slot, Storage as _, WriteOp};
 use paros_journal::config::Address;
-use paros_journal::ports::{Network, Scrubbed, Storage};
+use paros_journal::ports::{Network, Scrub, Storage};
 use paros_journal::wire::{ClientAnswer, ClientCall, Feedback, Packet};
 use paros_journal_moonpool::PacketTooLarge;
 use paros_journal_moonpool::storage::{NodeImage, NodeRecord};
 
 use super::agreement::Agreement;
 use super::translate;
+use super::whole::WholeReports;
 use crate::event::{AcceptorId, Ballot, LeadReport, MatchmakerRef, MatchmakerReport, NodeReport};
 use crate::runner::Recorder;
 
@@ -139,7 +141,7 @@ where
         Ok(())
     }
 
-    async fn scrub(&mut self, soon: bool) -> io::Result<Scrubbed> {
+    async fn scrub(&mut self, soon: bool) -> io::Result<Scrub> {
         let scrubbed = self.inner.scrub(soon).await;
         self.agreement.judge(scrubbed)
     }
@@ -166,6 +168,9 @@ pub struct RecordedStorage<S> {
     pub recorder: Recorder,
     /// The judge of the store against the fault engine.
     pub agreement: Agreement,
+    /// The judge of the reports of a whole store, which the network of the
+    /// node shares ([`RecordedNetwork::judging`]).
+    pub whole: WholeReports,
     /// The node booted with a damaged sealed state and did not write it
     /// again yet.
     pub sealed_damaged: bool,
@@ -215,6 +220,8 @@ where
             image.vote_ahead(),
             "journal-sim: a node boots with a vote above its stored promise"
         );
+        self.whole
+            .opened((image.first_slot(), image.learned_first()));
         self.sealed_damaged = image.sealed_damaged();
         self.recorder
             .booted(read.promise, votes, damaged, read.damaged_learned);
@@ -226,6 +233,7 @@ where
             .persists(writes.iter().filter_map(translate::node_write).collect());
         self.inner.persist(writes).await?;
         self.recorder.persisted();
+        self.whole.persisted(writes);
         for write in writes {
             match write {
                 WriteOp::Acceptor(AcceptorWrite::SetPromise(promise)) => {
@@ -262,9 +270,11 @@ where
         Ok(())
     }
 
-    async fn scrub(&mut self, soon: bool) -> io::Result<Scrubbed> {
+    async fn scrub(&mut self, soon: bool) -> io::Result<Scrub> {
         let scrubbed = self.inner.scrub(soon).await;
-        self.agreement.judge(scrubbed)
+        let scrubbed = self.agreement.judge(scrubbed)?;
+        self.whole.scrubbed(scrubbed.found);
+        Ok(scrubbed)
     }
 }
 
@@ -282,6 +292,9 @@ pub struct RecordedNetwork<N> {
     /// after the faults stop, so that the last report of a task that runs
     /// is its state now.
     pub last: std::sync::Mutex<Option<(Report, bool)>>,
+    /// The judge of the reports of a whole store, for a node whose storage
+    /// is recorded too.
+    pub whole: Option<WholeReports>,
 }
 
 impl<N> RecordedNetwork<N> {
@@ -293,6 +306,16 @@ impl<N> RecordedNetwork<N> {
             recorder,
             retiring,
             last: std::sync::Mutex::new(None),
+            whole: None,
+        }
+    }
+
+    /// The same network, whose reports of a whole store `whole` judges.
+    #[must_use]
+    pub fn judging(self, whole: WholeReports) -> Self {
+        Self {
+            whole: Some(whole),
+            ..self
         }
     }
 
@@ -411,6 +434,9 @@ impl<N: Network> Network for RecordedNetwork<N> {
                 feedback: Feedback::Node { node, whole },
                 ..
             } => {
+                if let Some(judge) = &self.whole {
+                    judge.reports(*whole, !node.acceptors.contains(node.id));
+                }
                 self.report(Report::Node(node_report(node, *whole)));
             }
             Packet::Reply(reply) => self.replies(std::slice::from_ref(reply)),

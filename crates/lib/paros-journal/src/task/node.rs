@@ -4,6 +4,7 @@
 
 mod counted;
 mod handover;
+mod passes;
 mod patience;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,15 +23,15 @@ use paros_consensus::{Ballot, ColocatedNode, Message, NodeId, Slot, WriteOp};
 
 use self::patience::Patience;
 use crate::config::{Address, AddressBook, JournalConfig, Replication, Role};
-use crate::ports::{Clock, Network, Random, Scrubbed, Storage};
+use crate::ports::{Clock, Network, Random, Storage};
 use crate::race::{First, first};
 use crate::shard;
 use crate::task::{TaskError, announce_to, next_beat_after, send_reply};
-use counted::Counted;
-
 use crate::wire::{
     ChangeRefusal, ClientAnswer, ClientCall, Feedback, Members, Packet, PageAsk, RetireWait,
 };
+use counted::Counted;
+use passes::Passes;
 
 /// What a leader declared ([`Node::declare`]): the hosts of each
 /// configuration in force, oldest first, and last the configuration it
@@ -175,14 +176,9 @@ struct Node<'a, S, N> {
     /// holds on one of them: the controller orders no more `Retire` once
     /// the matchmakers checked the node, so the node decides.
     retiring: BTreeSet<Ballot>,
-    /// The passes of the scrub over the whole store that must still end
-    /// ([`Storage::scrub`]) before the node reports its store whole: one
-    /// after the load, whose first pass starts at the open; two after the
-    /// node left or joined its configuration, since the pass under way then
-    /// began before.
-    passes: u8,
-    /// The node was out of its configuration at its last scrub.
-    spare: bool,
+    /// The passes of the scrub that must still end before the node reports
+    /// its store whole.
+    passes: Passes,
     /// The scrub of a member rests until this time
     /// ([`Tunables::scrub_rest`](crate::config::Tunables::scrub_rest)).
     rests_until: Duration,
@@ -333,8 +329,7 @@ where
         declared: None,
         grid_columns: BTreeSet::new(),
         retiring: BTreeSet::new(),
-        passes: 1,
-        spare,
+        passes: Passes::after_load(spare),
         rests_until: Duration::ZERO,
         asked: BTreeMap::new(),
         learned: None,
@@ -521,33 +516,25 @@ where
         Ok(Flow::Go)
     }
 
-    /// Scrubs a part of the store at a beat ([`Storage::scrub`]), and
-    /// remembers when a pass over the whole store ended. A node that leaves
-    /// its configuration needs a new pass: rot that strikes it while it is
-    /// out stays unread until a pass reads it.
+    /// Scrubs a part of the store at a beat ([`Storage::scrub`]), and counts
+    /// the passes over the whole store that the node still owes. A node that
+    /// leaves its configuration owes a new pass: rot that strikes it while it
+    /// is out stays unread until a pass reads it.
     ///
-    /// After a call that read, a member rests
+    /// After a call that read, a node that owes no pass as a spare rests
     /// ([`Tunables::scrub_rest`](crate::config::Tunables::scrub_rest)).
     async fn scrub(&mut self, clock: &impl Clock) -> Result<(), TaskError> {
-        let spare = !self.core.is_acceptor();
-        if spare != self.spare {
-            self.spare = spare;
-            self.passes = 2;
-        }
-        // A move waits only for the pass that a spare still owes.
-        let soon = spare && self.passes > 0;
+        let soon = self.passes.begin(!self.core.is_acceptor());
         let start = clock.now();
         if !soon && start < self.rests_until {
             probe!(reachable, "paros-journal: a node rests from its scrub");
             return Ok(());
         }
-        let scrubbed = self.storage.scrub(soon).await;
-        let scrubbed = scrubbed.map_err(TaskError::Storage)?;
-        if scrubbed == Scrubbed::Pass {
-            self.passes = self.passes.saturating_sub(1);
-        }
+        let scrub = self.storage.scrub(soon).await;
+        let scrub = scrub.map_err(TaskError::Storage)?;
+        self.passes.end(scrub.found);
         // A call that read nothing says nothing about the disk.
-        if scrubbed != Scrubbed::Nothing {
+        if scrub.read {
             let tunables = &self.config.tunables;
             let end = clock.now();
             let took = end.saturating_sub(start);
@@ -558,16 +545,14 @@ where
     }
 
     /// The store of this node is whole: a scrub read all of it since the
-    /// load with no damage found, and the node holds again every record
-    /// that the load handed over as faulty (an accepted record, and a
-    /// chosen record under its chosen prefix). A controller offers only a
-    /// node with a whole store as a spare, so a move never makes a node a
-    /// member while damage that it never read sits in its store.
+    /// load, and the store knows of no damage since that pass began
+    /// ([`crate::ports::Scrubbed`]). The core agrees: it holds no faulty
+    /// accepted record and no hole under its chosen prefix, which a storage
+    /// that checks nothing cannot know. A controller offers only a node
+    /// with a whole store as a spare, so a move never makes a node a member
+    /// while damage that it never read sits in its store.
     fn whole(&self) -> bool {
-        // A node that left or joined since its last scrub starts a new
-        // pass at its next beat: until then its count is a member's.
-        self.passes == 0
-            && self.spare != self.core.is_acceptor()
+        self.passes.done(!self.core.is_acceptor())
             && self.core.acceptor().faulty().is_empty()
             && self.core.replica().fold_hole().is_none()
     }
@@ -1904,6 +1889,7 @@ fn mark_change_refused(refusal: ChangeRefusal) {
 
 #[cfg(test)]
 mod tests {
+    use crate::ports::{Scrub, Scrubbed};
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::future::Future;
@@ -1936,8 +1922,8 @@ mod tests {
         fn persist(&mut self, _writes: &[WriteOp]) -> impl Future<Output = io::Result<()>> {
             std::future::ready(Err(io::Error::other("this test boots only")))
         }
-        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<Scrubbed>> {
-            std::future::ready(Ok(Scrubbed::Pass))
+        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<Scrub>> {
+            std::future::ready(Ok(Scrub::UNCHECKED))
         }
     }
 
@@ -2143,7 +2129,7 @@ mod tests {
             std::future::pending()
         }
 
-        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<Scrubbed>> {
+        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<Scrub>> {
             std::future::pending()
         }
     }
@@ -2199,8 +2185,8 @@ mod tests {
             std::future::ready(Ok(()))
         }
 
-        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<Scrubbed>> {
-            std::future::ready(Ok(Scrubbed::Pass))
+        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<Scrub>> {
+            std::future::ready(Ok(Scrub::UNCHECKED))
         }
     }
 
@@ -2369,13 +2355,15 @@ mod tests {
     }
 
     /// A node storage that ends its first pass at the third scrub, then one at
-    /// each scrub, and keeps what each one was asked.
-    struct SoonAsked<'a> {
+    /// each scrub, and keeps what each one was asked. The scrub `damage`,
+    /// counted from 1, finds damage.
+    struct Passes<'a> {
         image: Option<MemStorage>,
         soon: &'a Mutex<Vec<bool>>,
+        damage: Option<usize>,
     }
 
-    impl Storage for SoonAsked<'_> {
+    impl Storage for Passes<'_> {
         type Image = Option<MemStorage>;
         type Write = WriteOp;
 
@@ -2387,14 +2375,15 @@ mod tests {
             std::future::ready(Ok(()))
         }
 
-        fn scrub(&mut self, soon: bool) -> impl Future<Output = io::Result<Scrubbed>> {
+        fn scrub(&mut self, soon: bool) -> impl Future<Output = io::Result<Scrub>> {
             let mut asked = self.soon.lock().unwrap();
             asked.push(soon);
-            std::future::ready(Ok(if asked.len() >= 3 {
-                Scrubbed::Pass
-            } else {
-                Scrubbed::Part
-            }))
+            let found = match asked.len() {
+                scrub if Some(scrub) == self.damage => Scrubbed::Damage,
+                0..3 => Scrubbed::Part,
+                _ => Scrubbed::Pass,
+            };
+            std::future::ready(Ok(Scrub { read: true, found }))
         }
     }
 
@@ -2427,9 +2416,10 @@ mod tests {
         for (node, first) in [(1, true), (2, false)] {
             let node = NodeId(node);
             let soon = Mutex::default();
-            let storage = SoonAsked {
+            let storage = Passes {
                 image: Some(MemStorage::new(config.node_config(node))),
                 soon: &soon,
+                damage: None,
             };
             let run = run_node(&config, node, storage, Unused, NextPoll, Unused);
             let mut run = pin!(run);
@@ -2440,6 +2430,85 @@ mod tests {
             let soon = soon.lock().unwrap();
             assert_eq!(soon[..3], [first; 3], "node {node:?} until its pass ended");
             assert_eq!(soon[3..6], [false; 3], "node {node:?} after its pass");
+        }
+    }
+
+    /// A network that asks the node for its feedback before its first scrub
+    /// and after each one, and keeps what each answer says of the store,
+    /// with the scrubs done before it.
+    struct Asks<'a> {
+        scrubs: &'a Mutex<Vec<bool>>,
+        asked: Cell<usize>,
+        whole: Mutex<Vec<(usize, bool)>>,
+    }
+
+    impl Network for &Asks<'_> {
+        fn send(&self, _to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
+            if let Packet::Feedback {
+                feedback: Feedback::Node { whole, .. },
+                ..
+            } = packet
+            {
+                let scrubs = self.scrubs.lock().unwrap().len();
+                self.whole.lock().unwrap().push((scrubs, whole));
+            }
+            std::future::ready(Ok(()))
+        }
+
+        async fn receive(&self) -> io::Result<Packet> {
+            if self.asked.get() > self.scrubs.lock().unwrap().len() {
+                return std::future::pending().await;
+            }
+            self.asked.set(self.asked.get() + 1);
+            Ok(Packet::AskFeedback {
+                reply_to: Address::from("controller"),
+                ask: 0,
+            })
+        }
+
+        fn host(&self, address: &Address) -> String {
+            address.0.clone()
+        }
+    }
+
+    /// A node reports its store whole only once a scrub ended a pass over all
+    /// of it since the load, and no more once the store knows of damage: a
+    /// move counts on that report (departure M12).
+    #[test]
+    fn a_node_reports_a_whole_store_once_a_pass_ended() {
+        let config = journal(1).with_members([2, 3].map(NodeId));
+        for (node, damage) in [(1, None), (2, None), (1, Some(5)), (2, Some(5))] {
+            let node = NodeId(node);
+            let scrubs = Mutex::default();
+            let storage = Passes {
+                image: Some(MemStorage::new(config.node_config(node))),
+                soon: &scrubs,
+                damage,
+            };
+            let network = Asks {
+                scrubs: &scrubs,
+                asked: Cell::new(0),
+                whole: Mutex::default(),
+            };
+            let run = run_node(&config, node, storage, &network, NextPoll, Unused);
+            let mut run = pin!(run);
+            let mut cx = Context::from_waker(Waker::noop());
+            while scrubs.lock().unwrap().len() < 6 {
+                assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
+            }
+            // The storage ends its first pass at the third scrub.
+            let whole = network.whole.lock().unwrap();
+            for (scrubs, whole) in whole.iter() {
+                let known = Some(*scrubs) == damage;
+                assert_eq!(
+                    *whole,
+                    *scrubs >= 3 && !known,
+                    "node {node:?} after {scrubs} scrubs, damage at {damage:?}"
+                );
+            }
+            for whole_or_not in [false, true] {
+                assert!(whole.iter().any(|(_, whole)| *whole == whole_or_not));
+            }
         }
     }
 
@@ -2490,11 +2559,14 @@ mod tests {
             std::future::ready(Ok(()))
         }
 
-        fn scrub(&mut self, soon: bool) -> impl Future<Output = io::Result<Scrubbed>> {
+        fn scrub(&mut self, soon: bool) -> impl Future<Output = io::Result<Scrub>> {
             self.calls += 1;
             if !soon && !self.calls.is_multiple_of(8) {
                 self.elapsed.pass(self.idle);
-                return std::future::ready(Ok(Scrubbed::Nothing));
+                return std::future::ready(Ok(Scrub {
+                    read: false,
+                    found: Scrubbed::Part,
+                }));
             }
             let start = self.elapsed.now();
             self.elapsed.pass(self.takes);
@@ -2502,8 +2574,12 @@ mod tests {
             // owes its pass for the whole test.
             let mut began = self.began.lock().unwrap();
             began.push(start);
-            let ends = !soon && began.len().is_multiple_of(2);
-            std::future::ready(Ok(if ends { Scrubbed::Pass } else { Scrubbed::Part }))
+            let found = if !soon && began.len().is_multiple_of(2) {
+                Scrubbed::Pass
+            } else {
+                Scrubbed::Part
+            };
+            std::future::ready(Ok(Scrub { read: true, found }))
         }
     }
 

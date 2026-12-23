@@ -21,16 +21,38 @@ use std::time::Duration;
 use crate::config::Address;
 use crate::wire::Packet;
 
-/// What a call of [`Storage::scrub`] read.
+/// What a call of [`Storage::scrub`] did, and what it knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Scrub {
+    /// The call read a part of the storage. A storage does not read at every
+    /// call.
+    pub read: bool,
+    /// What it knows of the whole storage.
+    pub found: Scrubbed,
+}
+
+impl Scrub {
+    /// The answer of a storage that checks nothing.
+    pub const UNCHECKED: Self = Self {
+        read: false,
+        found: Scrubbed::Pass,
+    };
+}
+
+/// What a call of [`Storage::scrub`] knows of the whole storage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scrubbed {
-    /// Nothing: the storage does not check at every call.
-    Nothing,
-    /// A part of what the storage holds.
+    /// The call ended no pass, and it knows of no damage.
     Part,
-    /// The last part: the call ended a pass over everything that the storage
-    /// holds, with no damage found since the last [`Storage::load`].
+    /// The call ended a pass over everything that the storage holds, and
+    /// the storage knew of no damage at any call of that pass.
     Pass,
+    /// The storage knows of damage that waits for a repair: a record that
+    /// nobody wrote again yet and that no floor passed, or something that
+    /// the storage repairs itself at a later call. The storage is not
+    /// whole, whatever an earlier pass said, and the pass under way does not
+    /// count: a check skips what the damage hides.
+    Damage,
 }
 
 /// The durable state of one task.
@@ -102,7 +124,8 @@ pub trait Storage {
     /// found and repaired with no write to drive it, also in a quiet
     /// journal. After a call that read, a node that owes no pass (see `soon`)
     /// does not call it for a while ([`Tunables::scrub_rest`]), so a slow
-    /// disk keeps time for the journal. A storage that checks nothing returns at once. The method
+    /// disk keeps time for the journal. A storage that checks nothing returns
+    /// at once. The method
     /// has no default on purpose: a wrapper around a storage must forward
     /// it, or the scrub of the storage it wraps never runs.
     ///
@@ -113,19 +136,21 @@ pub trait Storage {
     /// once a pass read its whole store. It serves no traffic, so the storage
     /// may check more at each call. Once that pass ended the node asks
     /// `soon` no more, so an idle spare does not read its disk at that pace
-    /// for ever.
+    /// for ever. While a record that the storage knows to be damaged waits
+    /// for its write, no pass can count: the storage may then check at its
+    /// usual pace, whatever `soon` says.
     ///
-    /// Returns what the call read ([`Scrubbed`]): a node reports that its store is whole once a
-    /// pass ended and it repaired what the load handed over as faulty
-    /// ([`crate::wire::Feedback::Node`]), and a controller offers only such
-    /// a node as a spare. A storage that checks nothing returns
-    /// [`Scrubbed::Pass`].
+    /// The answer says what the call knows of the whole storage
+    /// ([`Scrub`]). A node reports that its store is whole
+    /// ([`crate::wire::Feedback::Node`]) from it, and a controller offers
+    /// only such a node as a spare. A storage that checks nothing returns
+    /// [`Scrub::UNCHECKED`].
     ///
     /// # Errors
     ///
     /// The kinds of the errors are those of [`Storage::load`]. The task
     /// stops, as after a failed [`Storage::persist`].
-    async fn scrub(&mut self, soon: bool) -> io::Result<Scrubbed>;
+    async fn scrub(&mut self, soon: bool) -> io::Result<Scrub>;
 }
 
 /// The network of one task or one handle: packets to an address, and the

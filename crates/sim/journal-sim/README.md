@@ -36,6 +36,11 @@ rule.
   scalars when a crash came before the store returned. A record that is
   gone is red, unless the boot reports it damaged; the fault engine must
   then see that damage (`src/under_test/agreement.rs`).
+- **whole**: a node reports its store whole only after a scrub read, or the
+  node wrote again, each record that the simulated disk surely reads wrong
+  (departure M12): a record under a misdirected, torn or lost write is not
+  among them. It judges inside the process of the node, at each report
+  (`src/under_test/whole.rs`).
 - **writers**: on a journal with many writers, each write lands once and
   whole, at the position that its answer names, and after every write that
   was acknowledged before it was sent; a refused write never shows; no
