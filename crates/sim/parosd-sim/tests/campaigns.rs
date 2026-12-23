@@ -40,15 +40,23 @@ const ALWAYS: [&str; 15] = [
 ];
 
 /// Runs green rounds at `level` until each of [`ALWAYS`] and of `wanted`
-/// happened.
+/// happened. One more seed of each round has its faults in waves: with faults
+/// that never pause, a controller seldom serves, so few journals are created
+/// before the quiet tail.
 fn holds(level: Level, wanted: &[&'static str]) {
     let mut seen = BTreeMap::new();
     for _ in 0..ROUNDS {
-        let report = Campaign::new(level, ROUND).run();
-        println!("{}", report.text());
-        assert!(report.is_green(), "{}", report.text());
-        for (what, count) in report.counts {
-            *seen.entry(what).or_insert(0) += count;
+        let rounds = [
+            Campaign::new(level, ROUND),
+            Campaign::new(level, 1).in_waves(),
+        ];
+        for round in rounds {
+            let report = round.run();
+            println!("{}", report.text());
+            assert!(report.is_green(), "{}", report.text());
+            for (what, count) in report.counts {
+                *seen.entry(what).or_insert(0) += count;
+            }
         }
         if ALWAYS.iter().chain(wanted).all(|w| seen.contains_key(w)) {
             return;
