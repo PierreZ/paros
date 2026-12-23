@@ -65,7 +65,8 @@ const ODD: u8 = 11;
 /// The key of the pace of a seed in its state.
 const PACE: &str = "replicated-state-machine-sim pace";
 
-/// How the members of a seed run, drawn once per seed.
+/// How the members of a seed run, drawn once per seed. Only the size of the
+/// chunks is drawn once per member ([`Pace::of_member`]).
 #[derive(Clone, Copy, Debug)]
 pub struct Pace {
     tunables: Tunables,

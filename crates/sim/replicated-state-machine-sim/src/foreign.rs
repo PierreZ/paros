@@ -22,6 +22,9 @@ const KINDS: u8 = 11;
 /// this offset. The state of a member can be shorter or longer.
 const GAP: u64 = 4_000;
 
+/// Such a chunk is for one of this many positions before the end.
+const NEAR: u64 = 12;
+
 /// The `Begin`s of runs from `at` on, one more than a fold keeps open: each
 /// open run below `at` is dropped.
 fn crowd(at: Seq) -> Vec<Record> {
@@ -37,15 +40,9 @@ fn crowd(at: Seq) -> Vec<Record> {
 /// is at most 40 bytes.
 fn records(random: &impl RandomProvider, at: Seq) -> Vec<Value> {
     let begin = Record::Begin { covers_up_to: at };
-    // Half of the chunks stand after a gap, or past the end of the state.
-    let offset = if random.random_bool(0.5) {
-        0
-    } else {
-        random.random_range(1..GAP)
-    };
     let chunk = Record::Chunk {
         covers_up_to: at,
-        offset,
+        offset: 0,
         bytes: NO_STATE.to_vec(),
     };
     let end = |length, checksum| Record::End {
@@ -77,8 +74,13 @@ fn records(random: &impl RandomProvider, at: Seq) -> Vec<Value> {
         7 => crowd(at),
         // A run that lands below the position it covers.
         8 => record::run(Seq(at.0 + 100), NO_STATE, 8),
-        // One chunk, which a member's run for this position can hold.
-        9 => vec![chunk],
+        // A chunk after a gap or past the end, for one of the last positions: a
+        // member can have an open run there.
+        9 => vec![Record::Chunk {
+            covers_up_to: Seq(at.0.saturating_sub(random.random_range(0..NEAR))),
+            offset: random.random_range(1..GAP),
+            bytes: NO_STATE.to_vec(),
+        }],
         // A run with another checksum.
         _ => vec![begin, chunk, end(NO_STATE.len() as u64, 0)],
     };
