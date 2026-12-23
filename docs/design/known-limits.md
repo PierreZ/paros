@@ -187,7 +187,12 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   the view of its leader names no next or older configuration. Six gaps stay:
   - The shard of a registration ends once a floor above its ballot is effective, or once every
     matchmaker of the latest set reported a floor above its bound and none keeps its
-    configuration; a node then opens no new one. An order, or a stale campaign (a node outside
+    configuration; a node then opens no new one. An order and the campaigns of one
+    configuration end apart, and the shard ends with the last of them. A registration that the
+    ledger knows only from the report of a matchmaker also ends once every member of a later
+    set reported and none keeps it; a campaign that got an answer of the old set before it
+    stopped can still hear one there, loses its Phase 1 and asks the new set the next time. An
+    order, or a stale campaign (a node outside
     the configuration in force) while one matchmaker has not taken the floor, keeps its shard
     until then: that matchmaker would register a late copy of the request (#1853 (stale
     registration and booking shards)).
