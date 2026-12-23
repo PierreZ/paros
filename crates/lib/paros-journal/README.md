@@ -31,7 +31,8 @@ handle, so a client of parosd can take the place of the handle later.
 `docs/design/journal-calls.md` says what each call
 promises, each refusal, and what "no answer" means for the caller. The
 limits of this version are in "The journal library" of
-`docs/design/known-limits.md`: majorities only, a
+`docs/design/known-limits.md`: grids judged only in simulation, with one
+silent member replaced at a time, a
 lost matchmaker store that is not healed under its id, one journal for each
 set of tasks, formats of version 0, and the simulation only (L29), with the
 bounds of L21, L25 and L27.
