@@ -108,6 +108,11 @@ fn a_replier_that_answers_no_client_is_caught_by_the_replier_oracle() {
 }
 
 #[test]
+fn a_copy_that_only_its_replier_answers_is_caught_by_the_replier_oracle() {
+    caught(Flavor::many_writers(), Mutant::SilentCopies, REPLIER);
+}
+
+#[test]
 fn a_leader_that_answers_no_client_is_caught_by_the_replier_oracle() {
     caught(Flavor::multi_paxos(), Mutant::DropReplies, REPLIER);
 }
