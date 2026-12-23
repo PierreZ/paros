@@ -71,6 +71,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::Poll;
 use std::time::Duration;
 
 use paros_consensus::contract::limits::READ_TTL_TICKS;
@@ -165,8 +166,8 @@ struct Inner<N, C> {
     next_id: AtomicU64,
     waiting: Mutex<BTreeMap<u64, Mailbox<ClientAnswer>>>,
     /// The node that the next call asks first: the node that applied the
-    /// last call, the node that a hint named, or the node after one that
-    /// did not answer.
+    /// last call or served the last read, the node that a hint named, or the
+    /// node after one that did not answer.
     first: Mutex<Option<NodeId>>,
     /// The latest fence that this handle and its clones read in force: they
     /// book no call fenced above it ([`shard::Bookings`]).
@@ -391,11 +392,11 @@ impl<N: Network, C: Clock> Handle<N, C> {
     /// write's worth of records ([`Page::records`]).
     ///
     /// The read starts at the node that the calls of the handle ask first.
-    /// A node that gives no page within one read window costs a third of
-    /// the default call timeout, so the read asks each member of the newest
-    /// configuration that the handle knows before any other node. One member
-    /// that serves is enough, whatever number of spares and lost nodes the
-    /// journal has.
+    /// While no page comes, it asks one more node each
+    /// [`Tunables::resend`](crate::config::Tunables::resend), and takes the
+    /// first page of any node that it asked. It asks the members that it
+    /// heard of before the spares and the lost nodes of the journal. So a
+    /// silent node costs one re-send period, not the call.
     ///
     /// # Errors
     ///
@@ -405,119 +406,81 @@ impl<N: Network, C: Clock> Handle<N, C> {
         let inner = &self.inner;
         let tunables = inner.config.tunables;
         let deadline = inner.clock.now() + tunables.call_timeout;
-        let nodes = inner.nodes();
-        let mut target = inner.first().unwrap_or(nodes[0]);
-        // A node holds a read for one read window, so a read that waits
-        // longer moves on to the next node.
+        // A node holds a read for one read window: past it, the node gives
+        // no page to that try.
         let window = tunables.tick * u32::try_from(READ_TTL_TICKS).unwrap_or(u32::MAX);
-        // The nodes that this call asked and that gave no page.
-        let mut asked = BTreeSet::new();
-        // The node that the handle asks first, as the last silent try of
-        // this call left it.
-        let mut left_first = None;
+        let every = tunables.resend.min(window);
+        let mut start = ReadStart::new(inner);
+        let mut target = start.at;
+        let mut asked = Asks::on(inner.basis().map(|(since, _)| since));
+        let mut tries: Vec<Try<'_, N, C>> = Vec::new();
+        let mut next_try = inner.clock.now();
+        // Whether the last try got no answer, not a refusal.
+        let mut silent = false;
         loop {
-            let left = deadline.saturating_sub(inner.clock.now());
-            if left.is_zero() {
+            let now = inner.clock.now();
+            if now >= deadline {
                 return Err(CallError::Unknown);
             }
-            if !inner.knows(target) {
-                // A hint that names no node of the journal: forget it, and
-                // read at the first node.
-                *inner.first_mut() = None;
-                target = nodes[0];
-            }
-            // Each try is a new read under a new token: a late answer to
-            // an earlier try finds no call, and is dropped.
-            let id = inner.next_id.fetch_add(1, Ordering::Relaxed);
-            // The reader drops its expired reads on its ticks: a handle
-            // whose reads end inside one tick ticks it here.
-            inner.tick_reader();
-            // The mailbox and the page wait before the read opens: the
-            // receiver may send its `Read` and take its answer at once.
-            let mailbox = Mailbox::new();
-            let mut pending = Pending::new(inner, id, Some(target), mailbox.clone());
-            let _asked = Asked::new(inner, PageAsk { ctx: id, from, max });
-            if inner.reader().0.read(id, target, None) == ReadOpen::TokenInUse {
-                // A read of a call that wrapped the ids round still holds
-                // this token: try the next one, at the same node.
-                pending.answered();
-                continue;
-            }
-            inner.pump_reader().await;
-            let until = inner.clock.now() + window.min(left);
-            let answer = loop {
-                let wait = until.saturating_sub(inner.clock.now());
-                if wait.is_zero() {
-                    break None;
+            tries.retain(|open| now < open.until);
+            if now >= next_try {
+                if asked.any() {
+                    if silent {
+                        // The node may be down, or its read waits on a
+                        // leader, or its members are lost.
+                        probe!(
+                            reachable,
+                            "paros-journal: a client reads again at the next node"
+                        );
+                        ask_matchmakers(&inner.network, inner.matchmakers(), &inner.me).await;
+                    }
+                    target = inner.next_reader(target, &mut asked);
                 }
-                match first(mailbox.take(), inner.clock.sleep(tunables.tick.min(wait))).await {
-                    First::Left(answer) => break Some(answer),
-                    // The matchmakers answered since the last silent node:
-                    // they name members that this call did not ask, and the
-                    // target is none of them.
-                    First::Right(()) if !asked.is_empty() && inner.left_behind(target, &asked) => {
-                        break None;
-                    }
-                    First::Right(()) => {
-                        inner.tick_reader();
-                        inner.pump_reader().await;
-                    }
+                asked.ask(target);
+                tries.push(Try::open(inner, target, from, max, now + window));
+                inner.pump_reader().await;
+                next_try = now + every;
+                silent = true;
+            }
+            let wait = tunables
+                .tick
+                .min(next_try.saturating_sub(now))
+                .min(deadline.saturating_sub(now));
+            let (node, answer) = match first(any_answer(&tries), inner.clock.sleep(wait)).await {
+                First::Left((at, answer)) => (tries.swap_remove(at).target, answer),
+                First::Right(()) => {
+                    inner.tick_reader();
+                    inner.pump_reader().await;
+                    continue;
                 }
             };
-            let Some(answer) = answer else {
-                // No page: the node may be down, or its read waits on a
-                // leader. The guard moves the next call past it.
-                probe!(
-                    reachable,
-                    "paros-journal: a client reads again at the next node"
-                );
-                drop(pending);
-                left_first = inner.first();
-                ask_matchmakers(&inner.network, inner.matchmakers(), &inner.me).await;
-                target = inner.next_reader(target, &mut asked);
-                continue;
-            };
-            pending.answered();
-            if left_first.is_some()
-                && inner.first() == left_first
-                && !matches!(answer, ClientAnswer::NotServed | ClientAnswer::Busy)
-            {
-                // This node serves, and the node after the silent one may
-                // be lost too: the next call asks this one, unless another
-                // call moved the handle since then.
-                inner.move_first(target);
-            }
             match answer {
                 ClientAnswer::Records {
                     from,
                     records,
                     view,
                 } => {
+                    start.served = Some(node);
                     return Ok(Page {
                         from,
                         records,
                         view,
                     });
                 }
-                ClientAnswer::Truncated(view) => return Err(CallError::Truncated(view)),
+                ClientAnswer::Truncated(view) => {
+                    start.served = Some(node);
+                    return Err(CallError::Truncated(view));
+                }
                 ClientAnswer::NotServed | ClientAnswer::Busy => {
                     // The node does not hold the records, or holds as many
-                    // reads as it keeps: read at the next node, and the
-                    // next call starts past this one too.
-                    let next = inner.next_reader(target, &mut asked);
-                    {
-                        let mut first = inner.first_mut();
-                        if first.is_none_or(|node| node == target) {
-                            *first = Some(next);
-                        }
+                    // reads as it keeps: read at the next node. Every node
+                    // may answer at once: each hop waits one tick, so the
+                    // deadline comes.
+                    let hop = inner.clock.now() + pause(inner, tunables.tick, deadline);
+                    if hop < next_try {
+                        next_try = hop;
+                        silent = false;
                     }
-                    target = next;
-                    // Every node may answer at once: each hop waits one
-                    // tick, so the deadline comes.
-                    inner
-                        .clock
-                        .sleep(pause(inner, tunables.tick, deadline))
-                        .await;
                 }
                 answer => return Err(CallError::Unexpected(answer)),
             }
@@ -1434,6 +1397,132 @@ impl<N, C> Drop for Asked<'_, N, C> {
     }
 }
 
+/// One try of a read: an open read at one node, under its own token. A late
+/// answer to a try that ended finds no call, and is dropped.
+struct Try<'a, N, C> {
+    target: NodeId,
+    /// When the node drops the read.
+    until: Duration,
+    mailbox: Mailbox<ClientAnswer>,
+    _pending: Pending<'a, N, C>,
+    _asked: Asked<'a, N, C>,
+}
+
+impl<'a, N: Network, C: Clock> Try<'a, N, C> {
+    /// Opens a read at `target` in the reader of the handle.
+    fn open(
+        inner: &'a Inner<N, C>,
+        target: NodeId,
+        from: Seq,
+        max: usize,
+        until: Duration,
+    ) -> Self {
+        // The reader drops its expired reads on its ticks: a handle whose
+        // reads end inside one tick ticks it here.
+        inner.tick_reader();
+        loop {
+            let id = inner.next_id.fetch_add(1, Ordering::Relaxed);
+            // The mailbox and the page wait before the read opens: the
+            // receiver may send its `Read` and take its answer at once.
+            let mailbox = Mailbox::new();
+            let opened = Self {
+                target,
+                until,
+                _pending: Pending::new(inner, id, None, mailbox.clone()),
+                _asked: Asked::new(inner, PageAsk { ctx: id, from, max }),
+                mailbox,
+            };
+            // A read of a call that wrapped the ids round may still hold
+            // this token: then the next one.
+            if inner.reader().0.read(id, target, None) != ReadOpen::TokenInUse {
+                return opened;
+            }
+        }
+    }
+}
+
+/// Waits for the first answer to one of `tries`, and names the try.
+async fn any_answer<N, C>(tries: &[Try<'_, N, C>]) -> (usize, ClientAnswer) {
+    std::future::poll_fn(|cx| {
+        for (at, open) in tries.iter().enumerate() {
+            if let Poll::Ready(answer) = open.mailbox.poll_take(cx) {
+                return Poll::Ready((at, answer));
+            }
+        }
+        Poll::Pending
+    })
+    .await
+}
+
+/// Where a read starts, and where the next call starts after it: at the node
+/// that served, or, when none did, one node further. So every node gets its
+/// turn, also when all the members that the handle heard of are lost.
+/// Another call that moved the handle since the start keeps what it heard.
+struct ReadStart<'a, N, C> {
+    inner: &'a Inner<N, C>,
+    /// The first node of the handle when the read started.
+    heard: Option<NodeId>,
+    /// The node that the read asks first.
+    at: NodeId,
+    served: Option<NodeId>,
+}
+
+impl<'a, N, C> ReadStart<'a, N, C> {
+    fn new(inner: &'a Inner<N, C>) -> Self {
+        // A hint may name no node of the journal: then the first node.
+        let heard = inner.first();
+        let at = heard
+            .filter(|node| inner.knows(*node))
+            .unwrap_or_else(|| inner.nodes()[0]);
+        Self {
+            inner,
+            heard,
+            at,
+            served: None,
+        }
+    }
+}
+
+impl<N, C> Drop for ReadStart<'_, N, C> {
+    fn drop(&mut self) {
+        let next = self
+            .served
+            .unwrap_or_else(|| after(&self.inner.nodes(), self.at));
+        let mut first = self.inner.first_mut();
+        if *first == self.heard {
+            *first = Some(next);
+        }
+    }
+}
+
+/// The nodes that one read asked since the reader of the handle reads on its
+/// basis.
+struct Asks {
+    nodes: BTreeSet<NodeId>,
+    basis: Option<Ballot>,
+    /// How many nodes the read asked in all.
+    count: usize,
+}
+
+impl Asks {
+    fn on(basis: Option<Ballot>) -> Self {
+        Self {
+            nodes: BTreeSet::new(),
+            basis,
+            count: 0,
+        }
+    }
+
+    fn any(&self) -> bool {
+        self.count > 0
+    }
+
+    fn ask(&mut self, node: NodeId) {
+        self.nodes.insert(node);
+        self.count += 1;
+    }
+}
+
 /// Where a copy of a request goes, when the journal has no batcher.
 #[derive(Clone, Copy, Debug)]
 enum To {
@@ -1670,22 +1759,46 @@ impl<N, C> Inner<N, C> {
         self.book().nodes().keys().copied().collect()
     }
 
-    /// The node that a read asks after `target`, which gave it no page:
-    /// the next member of [`Inner::members_heard`], in id order after
-    /// `target`, that is not in `asked`, or else the next other node. After
-    /// every node, the round starts again.
+    /// The ballot and the members of the configuration that the reader reads
+    /// on.
+    fn basis(&self) -> Option<(Ballot, Vec<NodeId>)> {
+        let reader = self.reader();
+        let basis = reader.0.basis()?;
+        Some((basis.since, basis.config().members().to_vec()))
+    }
+
+    /// The node that a read asks after `target`: in turn a member of the
+    /// configuration that a matchmaker named, and a member of the one that
+    /// the reader reads on, then any other node, each in id order after
+    /// `target`, and only a node that is not in `asked`. After every node,
+    /// the round starts again.
     ///
-    /// The members may be an old configuration whose nodes are all lost. So
-    /// this orders the tries of one call only: each silent call still moves
-    /// the node that the handle asks first, only past nodes that it asked,
-    /// and every node gets its turn over a few calls.
-    fn next_reader(&self, target: NodeId, asked: &mut BTreeSet<NodeId>) -> NodeId {
-        asked.insert(target);
+    /// Neither configuration is enough alone: the members of the one that
+    /// the reader reads on may all be lost, and the one that a matchmaker
+    /// named may never have won. A handle that heard of neither takes the
+    /// first configuration.
+    ///
+    /// A read asked on an old basis waits for answers of old members, so a
+    /// healthy node gives it no page. Once the reader learns a new basis,
+    /// the read may ask each node again.
+    fn next_reader(&self, target: NodeId, asked: &mut Asks) -> NodeId {
+        let (basis, read_on) = self.basis().unzip();
+        if basis != asked.basis {
+            asked.basis = basis;
+            asked.nodes.clear();
+        }
         let nodes = self.nodes();
-        let members = self.members_heard();
-        if nodes.iter().all(|node| asked.contains(node)) {
-            asked.clear();
-            asked.insert(target);
+        if nodes.iter().all(|node| asked.nodes.contains(node)) {
+            asked.nodes.clear();
+            asked.nodes.insert(target);
+        }
+        let named = self.named().as_ref().map(|(_, members)| members.clone());
+        let mut lists = match (named, read_on) {
+            (None, None) => [self.config.members.clone(), Vec::new()],
+            (named, read_on) => [named.unwrap_or_default(), read_on.unwrap_or_default()],
+        };
+        if asked.count.is_multiple_of(2) {
+            lists.reverse();
         }
         let start = nodes.partition_point(|node| *node <= target);
         let (before, behind) = nodes.split_at(start);
@@ -1694,41 +1807,13 @@ impl<N, C> Inner<N, C> {
                 .iter()
                 .chain(before)
                 .copied()
-                .filter(|node| !asked.contains(node))
+                .filter(|node| !asked.nodes.contains(node))
         };
-        fresh()
-            .find(|node| members.contains(node))
+        lists
+            .iter()
+            .find_map(|members| fresh().find(|node| members.contains(node)))
             .or_else(|| fresh().next())
             .unwrap_or(target)
-    }
-
-    /// Whether `target` is no member that the handle heard of, while a
-    /// member that it can reach is not in `asked`.
-    fn left_behind(&self, target: NodeId, asked: &BTreeSet<NodeId>) -> bool {
-        let members = self.members_heard();
-        !members.contains(&target)
-            && members
-                .iter()
-                .any(|node| !asked.contains(node) && self.knows(*node))
-    }
-
-    /// The members of the newest configuration that the handle heard of: the
-    /// one that its reader reads on, or the one that a matchmaker named at a
-    /// higher ballot, or else the first configuration. It proves nothing on
-    /// the configuration in force: it only orders the nodes that a read
-    /// asks.
-    fn members_heard(&self) -> Vec<NodeId> {
-        let read_on = self
-            .reader()
-            .0
-            .basis()
-            .map(|basis| (basis.since, basis.config().members().to_vec()));
-        let named = self.named().clone();
-        [read_on, named]
-            .into_iter()
-            .flatten()
-            .max_by_key(|(ballot, _)| *ballot)
-            .map_or_else(|| self.config.members.clone(), |(_, members)| members)
     }
 
     /// Keeps the configuration that `feedback` of a matchmaker names, if it
@@ -1860,7 +1945,7 @@ fn inside<K: Ord, V>(ids: &[K], pool: &std::collections::BTreeMap<K, V>) -> bool
 mod tests {
     use std::future::Future;
     use std::pin::pin;
-    use std::task::{Context, Poll, Waker};
+    use std::task::{Context, Waker};
 
     use paros_consensus::Slot;
     use paros_consensus::contract::message::ReadAt;
@@ -2998,14 +3083,16 @@ mod tests {
         close(&handle);
     }
 
-    /// A read with no page within one read window reads again at the next
-    /// node, under a new token, until the call timeout.
+    /// A read with no page asks one more node each re-send period, under a
+    /// new token, until the call timeout.
     #[test]
-    fn a_read_with_no_page_moves_on_each_read_window() {
+    fn a_read_with_no_page_asks_one_more_node_each_resend_period() {
         let handle = path(0, Box::new(|_, _| None));
         let answer = poll_once(handle.read(Seq(0), 1));
         assert_eq!(answer, Poll::Ready(Err(CallError::Unknown)));
-        assert_eq!(visited(&handle), ["node-1", "node-2", "node-3"]);
+        assert_eq!(visited(&handle)[..2], ["node-1", "node-2"]);
+        let asked: BTreeSet<String> = visited(&handle).into_iter().collect();
+        assert_eq!(asked.len(), 3, "{asked:?}");
         let tokens: BTreeSet<u64> = handle
             .inner
             .network
@@ -3020,109 +3107,296 @@ mod tests {
             .collect();
         assert!(tokens.is_empty(), "no basis came: no read left the handle");
         assert!(handle.inner.pages().is_empty(), "no page is left");
-        // The next read starts past the last silent node.
-        assert_eq!(handle.inner.first(), Some(NodeId(1)));
+        // The next read starts one node further.
+        assert_eq!(handle.inner.first(), Some(NodeId(2)));
         close(&handle);
     }
 
-    /// A handle of nodes 1 to 5 whose reader reads on a basis of `members`,
-    /// and that asks node `first` first. Each node of `silent` is lost: it
-    /// answers nothing.
-    fn reads_beside(
-        members: &'static [u64],
-        first: u64,
-        silent: &'static [u64],
-    ) -> Handle<Path, Ticking> {
-        let nodes = [1, 2, 3, 4, 5].map(|n| (NodeId(n), Address(format!("node-{n}"))));
-        let matchmakers = [(MatchmakerId(0), Address::from("matchmaker-0"))];
-        let network = Path {
-            sent: Mutex::new(Vec::new()),
-            respond: Box::new(|to, packet| {
-                if is_matchmaker(to) || silent.contains(&node_of(to).0) {
-                    return None;
-                }
-                let Packet::Read { message, pages, .. } = packet else {
-                    return None;
-                };
-                match message {
-                    Message::PreRead { ctx, .. } => Some(Packet::Peer {
-                        from: node_of(to),
-                        message: Message::PreReadAck {
-                            from: node_of(to),
-                            ctx: *ctx,
-                            watermark: Some(Slot(3)),
-                            config_since: None,
-                        },
-                    }),
-                    Message::Read { ctxs, .. } => Some(Packet::Answer {
+    /// A journal of nodes 1 to 9, and what a handle of it knows.
+    #[derive(Clone, Copy)]
+    struct Scene {
+        /// The members of the basis of the reader of the handle.
+        basis: &'static [u64],
+        /// The members of the configuration in force.
+        in_force: &'static [u64],
+        /// The members that the matchmaker names, if it names any.
+        named: &'static [u64],
+        /// The nodes that answer. Every other one is lost or a spare.
+        live: &'static [u64],
+    }
+
+    fn round(round: u64) -> Ballot {
+        Ballot {
+            round,
+            ..Ballot::zero()
+        }
+    }
+
+    fn configuration(members: &[u64]) -> AcceptorConfig {
+        let members = members.iter().copied().map(NodeId).collect();
+        AcceptorConfig::new(members, QuorumSystem::Majority)
+    }
+
+    /// The feedback of a matchmaker that keeps these two registrations.
+    fn feedback_of(
+        reconfigured: Option<(Ballot, AcceptorConfig)>,
+        registered: Option<(Ballot, AcceptorConfig)>,
+    ) -> Packet {
+        let mut packet = feedback_naming_node_9();
+        if let Packet::Feedback {
+            feedback: Feedback::Matchmaker(feedback),
+            ..
+        } = &mut packet
+        {
+            feedback.reconfigured = reconfigured;
+            feedback.registered = registered;
+        }
+        packet
+    }
+
+    impl Scene {
+        fn answer(self, to: &Address, packet: &Packet) -> Option<Packet> {
+            if let Packet::AskFeedback { .. } = packet {
+                let named = (!self.named.is_empty()).then(|| configuration(self.named));
+                return Some(feedback_of(named.map(|named| (round(9), named)), None));
+            }
+            let Packet::Read { message, pages, .. } = packet else {
+                return None;
+            };
+            let from = node_of(to);
+            if !self.live.contains(&from.0) {
+                return None;
+            }
+            let message = match message {
+                Message::PreRead { ctx, .. } => Message::PreReadAck {
+                    from,
+                    ctx: *ctx,
+                    watermark: Some(Slot(3)),
+                    config_since: None,
+                },
+                Message::Read {
+                    ctxs,
+                    at: ReadAt::Basis,
+                    ..
+                } => Message::ReadRefused {
+                    from,
+                    ctxs: ctxs.clone(),
+                    config: configuration(self.in_force),
+                    since: round(5),
+                    fence: None,
+                },
+                Message::Read { ctxs, .. } => {
+                    return Some(Packet::Answer {
                         id: ctxs[0],
                         answer: ClientAnswer::Records {
                             from: pages[0].from,
                             records: Vec::new(),
                             view: PLAYED,
                         },
-                    }),
-                    _ => None,
+                    });
                 }
-            }),
-            noise: std::sync::atomic::AtomicBool::new(false),
-            handle: Mutex::new(None),
-        };
-        let (handle, _receiver) = Handle::new(
-            JournalConfig::new(JournalId(7), nodes, matchmakers),
-            Address::from("client"),
-            network,
-            Ticking::default(),
-            &Zero,
-        );
-        *handle.inner.network.handle.lock().unwrap() = Some(Arc::clone(&handle.inner));
-        let members = members.iter().copied().map(NodeId).collect();
-        handle.inner.reader().0.learn_basis(ReadBasis::new(
-            AcceptorConfig::new(members, QuorumSystem::Majority),
-            Ballot::zero(),
-            None,
-        ));
-        handle.inner.move_first(NodeId(first));
-        handle
-    }
+                _ => return None,
+            };
+            Some(Packet::Peer { from, message })
+        }
 
-    /// The journal healed on node 1 alone, and nodes 2 to 5 are lost for
-    /// good. A read that starts at a lost node asks the member next, not the
-    /// other lost nodes, and the next call starts at the node that answered.
-    #[test]
-    fn a_read_asks_a_member_after_a_silent_node() {
-        for first in [2, 3, 4, 5] {
-            let handle = reads_beside(&[1], first, &[2, 3, 4, 5]);
-            let answer = poll_once(handle.read(Seq(3), 1));
-            assert!(matches!(answer, Poll::Ready(Ok(_))), "{first}: {answer:?}");
-            assert_eq!(handle.inner.first(), Some(NodeId(1)));
-            close(&handle);
+        /// A handle that asks node `first` first.
+        fn handle(self, first: u64) -> Handle<Path, Ticking> {
+            let nodes = (1..=9).map(|n| (NodeId(n), Address(format!("node-{n}"))));
+            let matchmakers = [(MatchmakerId(0), Address::from("matchmaker-0"))];
+            let network = Path {
+                sent: Mutex::new(Vec::new()),
+                respond: Box::new(move |to, packet| self.answer(to, packet)),
+                noise: std::sync::atomic::AtomicBool::new(false),
+                handle: Mutex::new(None),
+            };
+            let (handle, _receiver) = Handle::new(
+                JournalConfig::new(JournalId(7), nodes, matchmakers),
+                Address::from("client"),
+                network,
+                Ticking::default(),
+                &Zero,
+            );
+            *handle.inner.network.handle.lock().unwrap() = Some(Arc::clone(&handle.inner));
+            let basis = ReadBasis::new(configuration(self.basis), round(1), None);
+            handle.inner.reader().0.learn_basis(basis);
+            handle.inner.move_first(NodeId(first));
+            handle
+        }
+
+        /// From each node that the handle may ask first, one read gets its
+        /// page within `limit` (re-send periods, and a tick for the page), and the next call starts at a node that
+        /// serves.
+        fn one_read_is_enough(self, limit: Duration) {
+            for first in 1..=9 {
+                let handle = self.handle(first);
+                let answer = poll_once(handle.read(Seq(3), 1));
+                assert!(matches!(answer, Poll::Ready(Ok(_))), "{first}: {answer:?}");
+                let took = *handle.inner.clock.now.lock().unwrap();
+                assert!(took <= limit, "{first}: {took:?}");
+                let next = handle.inner.first().expect("a node served");
+                assert!(self.live.contains(&next.0), "{first}: {next:?}");
+                close(&handle);
+            }
         }
     }
 
-    /// A read whose member is silent asks the other members, and no spare
+    /// The journal healed on node 1 alone, and every other node is lost for
+    /// good: a read asks the member before the other lost nodes.
+    #[test]
+    fn a_read_asks_a_member_before_the_lost_nodes() {
+        Scene {
+            basis: &[1],
+            in_force: &[1],
+            named: &[],
+            live: &[1],
+        }
+        .one_read_is_enough(Duration::from_millis(550));
+    }
+
+    /// One member is silent: a read asks the other members, and no spare
     /// before them.
     #[test]
-    fn a_read_asks_every_member_before_a_spare() {
-        let handle = reads_beside(&[1, 2, 3], 3, &[3, 4, 5]);
-        let answer = poll_once(handle.read(Seq(3), 1));
-        assert!(matches!(answer, Poll::Ready(Ok(_))), "{answer:?}");
-        assert_eq!(handle.inner.first(), Some(NodeId(1)));
+    fn a_read_asks_the_members_before_a_spare() {
+        Scene {
+            basis: &[1, 2, 3],
+            in_force: &[1, 2, 3],
+            named: &[],
+            live: &[1, 2],
+        }
+        .one_read_is_enough(Duration::from_millis(1050));
+    }
+
+    /// A matchmaker names a configuration that never won, whose members are
+    /// all silent: they do not hide the members in force.
+    #[test]
+    fn a_configuration_that_never_won_does_not_hide_the_members() {
+        Scene {
+            basis: &[1, 2, 3],
+            in_force: &[1, 2, 3],
+            named: &[4, 5, 6, 7],
+            live: &[2, 3],
+        }
+        .one_read_is_enough(Duration::from_millis(2050));
+    }
+
+    /// Every member of the basis is lost, and the journal lives on two nodes
+    /// that a matchmaker names. A node that the read asked on the old basis
+    /// gets a new try once the reader learns the new one.
+    #[test]
+    fn a_read_on_a_lost_basis_ends_in_its_call() {
+        Scene {
+            basis: &[1, 2, 3],
+            in_force: &[4, 5],
+            named: &[4, 5],
+            live: &[4, 5],
+        }
+        .one_read_is_enough(Duration::from_millis(2500));
+    }
+
+    /// The same where the journal healed on one member of the old basis.
+    #[test]
+    fn a_read_on_a_basis_with_one_live_member_ends_in_its_call() {
+        Scene {
+            basis: &[1, 2, 3],
+            in_force: &[1],
+            named: &[1],
+            live: &[1],
+        }
+        .one_read_is_enough(Duration::from_millis(2500));
+    }
+
+    /// The answer of the first node counts after the read asked another one.
+    #[test]
+    fn a_read_takes_a_late_page_of_its_first_node() {
+        let handle = path(0, Box::new(|_, _| None));
+        let page = ClientAnswer::Records {
+            from: Seq(0),
+            records: Vec::new(),
+            view: PLAYED,
+        };
+        let inner = &handle.inner;
+        let tries: Vec<_> = [1, 2]
+            .map(|node| Try::open(inner, NodeId(node), Seq(0), 1, Duration::MAX))
+            .into();
+        let first = *inner.waiting().keys().next().expect("two tries wait");
+        inner.deliver(Packet::Answer {
+            id: first,
+            answer: page.clone(),
+        });
+        assert_eq!(poll_once(any_answer(&tries)), Poll::Ready((0, page)));
+        drop(tries);
+        assert!(inner.waiting().is_empty(), "no mailbox is left");
         close(&handle);
     }
 
     /// The members that the handle knows may all be lost, and the journal
-    /// may live on another node: each silent call moves the handle on, only
-    /// past nodes that it asked, so a few calls ask every node.
+    /// may live on another node: the silent calls together ask every node.
     #[test]
     fn silent_reads_ask_every_node_over_a_few_calls() {
-        let handle = reads_beside(&[1, 2, 3], 1, &[1, 2, 3, 4, 5]);
-        for _ in 0..3 {
+        let handle = Scene {
+            basis: &[1, 2, 3],
+            in_force: &[],
+            named: &[],
+            live: &[],
+        }
+        .handle(1);
+        for start in 1..=9 {
+            assert_eq!(handle.inner.first(), Some(NodeId(start)));
             let answer = poll_once(handle.read(Seq(3), 1));
             assert_eq!(answer, Poll::Ready(Err(CallError::Unknown)));
         }
-        let asked: BTreeSet<String> = visited(&handle).into_iter().collect();
-        assert_eq!(asked.len(), 5, "{asked:?}");
+        assert_eq!(handle.inner.first(), Some(NodeId(1)));
+        close(&handle);
+    }
+
+    /// A read that asked every node asks each one again.
+    #[test]
+    fn a_read_goes_round_the_nodes() {
+        let handle = path(0, Box::new(|_, _| None));
+        let mut asked = Asks::on(None);
+        let mut node = NodeId(1);
+        let order = [(); 5].map(|()| {
+            asked.ask(node);
+            node = handle.inner.next_reader(node, &mut asked);
+            node.0
+        });
+        assert_eq!(order, [2, 3, 1, 2, 3]);
+        close(&handle);
+    }
+
+    /// Another call heard of the leader while a read ran: the read does not
+    /// move the handle away from it.
+    #[test]
+    fn a_read_keeps_the_node_that_another_call_heard_of() {
+        let handle = path(0, Box::new(|_, _| None));
+        for served in [None, Some(NodeId(1))] {
+            handle.inner.move_first(NodeId(1));
+            let mut start = ReadStart::new(&handle.inner);
+            handle.inner.move_first(NodeId(3));
+            start.served = served;
+            drop(start);
+            assert_eq!(handle.inner.first(), Some(NodeId(3)));
+        }
+        close(&handle);
+    }
+
+    /// The handle keeps the newest configuration that a matchmaker named. A
+    /// late campaign can register an old one above the reconfiguration that
+    /// replaced it, so a registration counts only with no reconfiguration.
+    #[test]
+    fn the_handle_keeps_the_newest_reconfiguration() {
+        let handle = path(0, Box::new(|_, _| None));
+        let config = |ballot, member| Some((round(ballot), configuration(&[member])));
+        let hear = |reconfigured, registered| {
+            handle.inner.deliver(feedback_of(reconfigured, registered));
+            let named = handle.inner.named().clone();
+            named.map(|(_, members)| members)
+        };
+        assert_eq!(hear(None, None), None);
+        assert_eq!(hear(None, config(1, 1)), Some(vec![NodeId(1)]));
+        assert_eq!(hear(config(3, 3), config(4, 1)), Some(vec![NodeId(3)]));
+        assert_eq!(hear(config(2, 2), None), Some(vec![NodeId(3)]));
         close(&handle);
     }
 
@@ -3196,8 +3470,8 @@ mod tests {
         let handle = moved();
         let answer = poll_once(handle.read(Seq(0), 1));
         assert!(matches!(answer, Poll::Ready(Ok(_))), "{answer:?}");
-        // The try at node 1 stays open in the reader, which may still send
-        // for it: the order counts only up to the member.
+        // The try at node 1 stays open, and the reader still sends for it:
+        // the order counts only up to the member.
         assert_eq!(visited(&handle)[..2], ["node-1", "node-9"]);
         assert_eq!(handle.inner.first(), Some(NodeId(9)));
         close(&handle);

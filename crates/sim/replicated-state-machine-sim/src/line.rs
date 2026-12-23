@@ -428,7 +428,7 @@ impl<J: Journal> Journal for Line<J> {
         } else {
             self.lose_read
         };
-        if floor_unknown && self.strikes_once(&self.late_floor) {
+        if floor_unknown && answer.is_ok() && self.strikes_once(&self.late_floor) {
             return Err(CallError::Unknown);
         }
         self.or_lost(answer, odds)

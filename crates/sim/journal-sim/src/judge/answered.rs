@@ -8,8 +8,9 @@
 //! leadership, nothing stops a write: a handle sends it to a batcher drawn
 //! at random (to the leader it believes when the journal has no batcher),
 //! a batcher that does not know the leader asks every node, and the leader
-//! answers. A read asks the members of the configuration before any other
-//! node, and each member serves. A send of a write or of a read in that time (its
+//! answers. A read with no page asks one more node each re-send period, the
+//! members that its handle heard of first, until a node that serves gives
+//! the page. A send of a write or of a read in that time (its
 //! first send, or a send again of a call that ended `Unknown` before) that
 //! ends [`Answer::Unknown`] (no answer within the call timeout of its
 //! handle) is red: the journal was steady and still did not answer.
