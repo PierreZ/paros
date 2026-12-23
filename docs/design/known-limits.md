@@ -280,5 +280,6 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   the configuration that they store can campaign: such a node waits two timeouts. A lost
   `Prepare` or two campaigns at once can cost one more timeout. A campaign that takes longer than
   the longest range can still be restarted by the campaigns of other members (a `Prepare` of a
-  node outside the configuration does not restart a member's clock). The first range comes back once a
-  leader lasts.
+  node outside the configuration does not restart a member's clock). A leader whose log stalls waits
+  longer too before each new round, until a round chooses something. The first range comes back once a
+  leader lasts: it leads for the high end of the first range, and its own log does not stall.

@@ -39,6 +39,8 @@ pub(super) struct RecoverClock {
     /// lead. A move of a leader keeps the round.
     led: Option<u64>,
     ticks: u64,
+    /// The ticks of the whole stall: an act does not end it.
+    stalled: u64,
 }
 
 impl RecoverClock {
@@ -51,8 +53,10 @@ impl RecoverClock {
                 at: Some(at),
                 led,
                 ticks: 0,
+                stalled: 0,
             };
         }
+        self.stalled = self.stalled.saturating_add(1);
         self.ticks = self.ticks.saturating_add(1);
         self.ticks
     }
@@ -75,6 +79,14 @@ impl ColocatedNode {
     fn log_stalls(&self) -> bool {
         self.replica.chosen_gap().is_some()
             || (self.role == NodeRole::Leader && !self.proposer.rounds().by_slot().is_empty())
+    }
+
+    /// How many ticks the first unchosen slot of this node has stalled, zero
+    /// while the log moves or holds nothing open. A driver that asks whether
+    /// a leader works reads it: a leader whose log stalls does not.
+    #[must_use]
+    pub fn log_stalled_for(&self) -> u64 {
+        self.recover.stalled
     }
 
     /// Per-tick recover clock. A node without an election clock never
@@ -207,6 +219,11 @@ impl ColocatedNode {
         }
         probe!(reachable, "recover: a stalled log opens a new round");
         let previous = self.ballot;
+        // The driver draws the next timeout, as after each campaign: a
+        // driver that waits longer after each lost campaign does so here
+        // too. With the old timeout, a round that needs a little more time
+        // than that would start over for ever.
+        self.needs_election_timeout = true;
         self.open_campaign(RegistrationKind::Belief, self.belief.config().clone());
         // A configuration whose own promise is a Phase-1 quorum (one
         // acceptor) wins the campaign in the same call: the node leads

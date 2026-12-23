@@ -247,13 +247,17 @@ fn a_lost_accept_heals_by_a_new_round_not_a_re_send() {
     );
 
     // One election timeout with the round open, and the leader opens a
-    // new round that decides it.
+    // new round that decides it. It asks for a new timeout, as after a
+    // campaign that it lost.
+    assert_eq!(nodes[0].log_stalled_for(), 5);
     nodes[0].set_election_timeout(2);
+    assert!(!nodes[0].needs_election_timeout());
     for _ in 0..2 {
         nodes[0].tick();
         pump(&mut nodes, 0);
     }
     assert_eq!(nodes[0].counters().recover_rounds, 1);
+    assert!(nodes[0].needs_election_timeout());
     assert!(nodes[0].is_leader(), "the new round won");
     nodes[0].advance_recovery();
     pump(&mut nodes, 0);

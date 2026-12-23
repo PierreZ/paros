@@ -460,7 +460,8 @@ where
                 if let Some((from, ballot)) = beat
                     && (self.core.leader() == Some(from) || ballot < self.core.ballot())
                 {
-                    self.lasts |= self.patience.led(ballot, self.core.ticks());
+                    let now = self.core.ticks();
+                    self.lasts |= self.patience.led(ballot, now, now);
                 }
                 // A node learns the configuration in force from messages
                 // that carry no configuration too (a spare from the beats
@@ -609,7 +610,12 @@ where
             self.patience.campaigned(ballot);
         }
         if self.core.is_leader() {
-            self.lasts |= self.patience.led(ballot, self.core.ticks());
+            // Its own beats prove nothing while its log stalls.
+            let now = self.core.ticks();
+            let proved = now.saturating_sub(self.core.log_stalled_for());
+            self.lasts |= self.patience.led(ballot, now, proved);
+            self.patience
+                .chose(ballot, self.core.hard_state().chosen_index);
         }
         let lasts = std::mem::take(&mut self.lasts);
         let place = self.place();
@@ -2621,6 +2627,43 @@ mod tests {
                 "node 1 led for the timeout of a member (hole: {hole})"
             );
         }
+    }
+
+    /// A member leads, and the messages of its open slot are lost, round
+    /// after round. Each of its rounds lasts longer than the ones before, up
+    /// to the widest range, so that a slow round ends at last.
+    #[test]
+    fn a_leader_whose_log_stalls_gives_each_round_more_time() {
+        const POLLS: u64 = 4000;
+        let config = journal(1).with_members([1, 3].map(NodeId));
+        let first = usize::try_from(config.tunables.election_ticks.0).expect("a few ticks");
+        let network = LostAccepts {
+            inbox: Mutex::new(VecDeque::from([prepare_on(&[1, 3], LED.round)])),
+            ..LostAccepts::default()
+        };
+        let storage = Sink {
+            image: Some(MemStorage::new(config.node_config(NodeId(1)))),
+            persists: &Cell::new(0),
+        };
+        let run = run_node(&config, NodeId(1), storage, &network, NextPoll, Unused);
+        let mut run = pin!(run);
+        let mut cx = Context::from_waker(Waker::noop());
+        for _ in 0..POLLS {
+            assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
+        }
+        let beats = network.beats.lock().unwrap();
+        let mut rounds: Vec<usize> = beats
+            .chunk_by(|a, b| a.round == b.round)
+            .map(<[Ballot]>::len)
+            .collect();
+        // The run ends in the middle of the last round.
+        rounds.pop();
+        assert!(rounds.len() >= 4, "node 1 opened new rounds: {rounds:?}");
+        assert!(rounds.is_sorted(), "no round is shorter: {rounds:?}");
+        assert!(
+            rounds.last() >= Some(&(8 * first)),
+            "a late round gets more time: {rounds:?}"
+        );
     }
 
     /// A network that asks the node for its feedback before its first scrub
