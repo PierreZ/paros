@@ -63,8 +63,8 @@ test them.
 - **A booking carries its shape.** The shape is the quorum system of the
   journal and the count of each role. Every new journal has the shape
   `Shape::CELL`: three nodes on a majority, three matchmakers, up to two spares
-  of each, and three controllers. A later default never changes a journal
-  that exists.
+  of each, and three controllers, proxy leaders, batchers and unbatchers. A later
+  default never changes a journal that exists.
 - **A journal heals itself.** Each journal has its own controllers and up to
   two spare nodes and two spare matchmakers. The cell controller does not
   take part.
@@ -124,16 +124,19 @@ test them.
 - Every task is on a machine of the team of the journal.
 - The matchmakers are on the first three members. The spare matchmakers are on
   the other machines of the team, the spares of the team last.
-- The controllers, the batchers and the unbatchers hold no data. Role by role,
-  each goes to the machine of the team that answers and has the fewest tasks.
+- The controllers, the proxy leaders, the batchers and the unbatchers hold no
+  data. Role by role, each goes to the machine of the team that answers and has
+  the fewest tasks.
 - A shape survives the loss of one machine, or the cell refuses it.
 
-A batcher and an unbatcher have an index in place of an id. When its machine
-loses its disk, the new machine at that address runs the same index, at the
-same address. So the configuration of the journal does not change.
+A proxy leader, a batcher and an unbatcher have an index in place of an id.
+Nothing runs a lost one yet: a new machine at the address gets its index with
+#1912 (new spares), and the configuration of the journal does not change then.
+One of each role is enough to work, so three of each live through the loss of two
+machines, as the two spares of the nodes do.
 
-No journal has a batcher, an unbatcher or an acceptor grid yet: #1987 (the
-Compartmentalized roles in a cell) changes `Shape::CELL`. The configuration of a
+No journal has an acceptor grid yet: #1987 (the Compartmentalized roles in a
+cell) changes `Shape::CELL`. The configuration of a
 journal carries no grid before #1868 (the Compartmentalized roles in the
 journal).
 
@@ -268,8 +271,17 @@ library in its own machine, and the journal of the election is the only server.
   rule that gives it new ones exists, pure (`Cell::missing` in
   `paros-control`). The controller that writes them comes with #1912 (new
   spares), inside the MVP.
+- The fault tolerance of `parosctl status` counts only the nodes and the
+  matchmakers of a journal, until #1987 adds the other roles. After the loss of
+  two machines, a journal can have one proxy leader left, and `status` does not
+  say that its machine must not stop.
+- A client draws a batcher at random for each copy of a write, and the leader
+  takes the unbatchers in turn. Neither one skips a lost one: only the proxy
+  leaders have that rule. With one of three gone in each role, about four copies
+  in nine get an answer, and the client sends a new copy until one does.
 - A machine that is gone and never comes back gets no replacement: its journals
-  heal on the spares that are left.
+  heal on the spares that are left, and the leader skips its proxy leader (D14 of
+  [`paper-departures.md`](paper-departures.md)).
 - A booking grows by two or three ids each time that one of its machines loses
   its disk, with no bound.
 - A journal that healed on a spare stays there when the replacement comes. So

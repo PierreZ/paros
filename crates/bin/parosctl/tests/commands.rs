@@ -187,11 +187,14 @@ fn show_prints_the_machines() {
   Matchmakers            - {three}
   Spare matchmakers      - none
   Controllers            - {three}
+  Proxy leaders          - {three}
+  Batchers               - {three}
+  Unbatchers             - {three}
 
 By machine:
-  10.0.1.1:4500          - node, matchmaker, controller
-  10.0.1.2:4500          - node, matchmaker, controller
-  10.0.1.3:4500          - node, matchmaker, controller
+  10.0.1.1:4500          - node, matchmaker, controller, proxy leader, batcher, unbatcher
+  10.0.1.2:4500          - node, matchmaker, controller, proxy leader, batcher, unbatcher
+  10.0.1.3:4500          - node, matchmaker, controller, proxy leader, batcher, unbatcher
 
 The cell booked these machines when it created the journal.
 "

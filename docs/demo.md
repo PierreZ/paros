@@ -133,7 +133,7 @@ start from nothing.
   ([#1898](https://github.com/PierreZ/paros/issues/1898),
   [#1912](https://github.com/PierreZ/paros/issues/1912)). Do not delete the
   directory of a second machine.
-- The journal has no proxy leaders, grids and separate replicas yet
+- The journal has no grids and separate replicas yet
   ([#1987](https://github.com/PierreZ/paros/issues/1987)).
 
 ## Limits

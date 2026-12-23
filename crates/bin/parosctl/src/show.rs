@@ -105,6 +105,7 @@ fn rows(journal: &Description) -> Vec<Row> {
         let places = booking.places.iter().filter(|(seat, _)| seat.role == role);
         let mut machines = places.flat_map(|(_, on)| on);
         rows.push(match role {
+            IndexRole::ProxyLeader => row("Proxy leaders", "proxy leader", &mut machines),
             IndexRole::Batcher => row("Batchers", "batcher", &mut machines),
             IndexRole::Unbatcher => row("Unbatchers", "unbatcher", &mut machines),
         });

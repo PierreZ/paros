@@ -10,7 +10,8 @@ use moonpool_rpc::RpcProviders;
 use paros_control::cell::{Description, Task};
 use paros_journal::config::Role;
 use paros_journal::task::{
-    Policy, TaskError, run_controller, run_lost_node, run_matchmaker, run_node,
+    Policy, TaskError, run_batcher, run_controller, run_lost_node, run_matchmaker, run_node,
+    run_proxy_leader, run_unbatcher,
 };
 use paros_journal_moonpool::storage::{self, JournalConfig, StoreKind, journal_id};
 use paros_journal_moonpool::{
@@ -112,9 +113,14 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
                 let run = run_controller(&config, id, network()?, clock, random, policy);
                 Ok(Box::pin(run).await?)
             }
-            Role::Batcher(_) | Role::Unbatcher(_) | Role::ProxyLeader(_) => {
-                unreachable!("a cell books no stateless task")
+            // These three keep nothing on disk: they end only with the process.
+            Role::Batcher(index) => {
+                Ok(Box::pin(run_batcher(&config, index, network()?, clock)).await?)
             }
+            Role::ProxyLeader(index) => {
+                Ok(Box::pin(run_proxy_leader(&config, index, network()?)).await?)
+            }
+            Role::Unbatcher(index) => Ok(run_unbatcher(&config, index, network()?).await?),
             Role::Replica(_) => unreachable!("a cell books no replica"),
         }
     }
