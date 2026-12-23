@@ -264,6 +264,7 @@ node).
 | mark | `paros-journal: a node answers stepped down` | a leader steps down on the order of rule 2 (#1711) |
 | mark | `paros-journal: a node at its call bound refuses a call` | a node that remembers `held_calls` calls answers a new one busy (L27) |
 | mark | `paros-journal: a node at its read bound refuses a read` | a node that holds `held_calls` reads or readers answers a new read busy (L27) |
+| mark | `paros-journal: a node rests from its scrub` | a member leaves its disk to the journal after a scrub (`Tunables::scrub_rest`) |
 
 ### Each step of a matchmaker handover (MMP §5)
 

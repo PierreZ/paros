@@ -9,7 +9,7 @@ use paros_consensus::Ballot;
 use paros_consensus::matchmaker::{
     MatchmakerHardState, MatchmakerWriteOp, MemRegistry, Registration,
 };
-use paros_journal::ports::{Scrubbed, Storage};
+use paros_journal::ports::{Scrub, Storage};
 
 use super::files;
 use super::files::{
@@ -289,8 +289,8 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
     /// damaged entry back, so the damage loses the whole store, and the next
     /// load refuses on it (a merge that meets a damaged entry stops the
     /// task, see `files::merge`). Each call so ends a pass.
-    fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<Scrubbed>> {
-        std::future::ready(Ok(Scrubbed::Pass))
+    fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<Scrub>> {
+        std::future::ready(Ok(Scrub::UNCHECKED))
     }
 }
 

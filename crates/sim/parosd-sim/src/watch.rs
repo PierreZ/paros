@@ -15,7 +15,7 @@ use paros_consensus::WriteOp;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry, RegistryStorage};
 use paros_control::cell::{MachineId, Task};
 use paros_journal::config::{Address, Role};
-use paros_journal::ports::{Network, Scrubbed, Storage};
+use paros_journal::ports::{Network, Scrub, Storage};
 use paros_journal::wire::Packet;
 use paros_journal_moonpool::storage::{self, NodeImage};
 use parosd::{Found, Watch};
@@ -242,7 +242,7 @@ impl<S: Storage> Storage for Losing<S> {
         self.judge(persisted)
     }
 
-    async fn scrub(&mut self, spare: bool) -> io::Result<Scrubbed> {
+    async fn scrub(&mut self, spare: bool) -> io::Result<Scrub> {
         let scrubbed = self.inner.scrub(spare).await;
         self.judge(scrubbed)
     }
@@ -278,7 +278,7 @@ where
         Ok(())
     }
 
-    async fn scrub(&mut self, spare: bool) -> io::Result<Scrubbed> {
+    async fn scrub(&mut self, spare: bool) -> io::Result<Scrub> {
         self.inner.scrub(spare).await
     }
 }

@@ -8,7 +8,7 @@ use paros_consensus::journal::{
     Command, Entry, JournalId as ParosJournal, LeaderUuid, Op, Request, Seq,
 };
 use paros_consensus::{Ballot, Config, NodeId, Slot, Storage as CoreStorage, Value, WriteOp};
-use paros_journal::ports::{Scrubbed, Storage};
+use paros_journal::ports::{Scrub, Scrubbed, Storage};
 
 use super::{NodeImage, NodeRecord, NodeStore, ballot_id, id_ballot, learned_key};
 use crate::storage::{MERGE_BUDGET, SCRUB_BUDGET, SCRUB_EVERY, StoreKind, journal_id};
@@ -643,7 +643,7 @@ fn the_scrubs_of_an_idle_store_write_nothing() {
         for soon in [true, false] {
             let mut passes = 0;
             for _ in 0..2 * SCRUB_EVERY {
-                let scrubbed = store.scrub(soon).await.expect("a beat");
+                let scrubbed = store.scrub(soon).await.expect("a beat").found;
                 passes += u32::from(scrubbed == Scrubbed::Pass);
             }
             assert!(passes >= 2, "each pace ends a pass over the whole store");
@@ -665,22 +665,29 @@ fn a_scrub_reports_a_pass_over_the_whole_store() {
         store.load().await.expect("load");
         let promise = WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot(1, 2)));
         store.persist(&[promise]).await.expect("persist");
+        let read_all = Scrub {
+            read: true,
+            found: Scrubbed::Pass,
+        };
         for _ in 1..SCRUB_EVERY {
             assert_eq!(
                 store.scrub(false).await.expect("a beat"),
-                Scrubbed::Part,
+                Scrub {
+                    read: false,
+                    found: Scrubbed::Part
+                },
                 "no scrub before its beat"
             );
         }
         assert_eq!(
             store.scrub(false).await.expect("a beat"),
-            Scrubbed::Pass,
+            read_all,
             "the scrub of the beat reads all of a small store"
         );
         // The store of a spare that still owes a pass scrubs at every beat.
         assert_eq!(
             store.scrub(true).await.expect("a beat"),
-            Scrubbed::Pass,
+            read_all,
             "a spare scrubs at once"
         );
     });
@@ -770,7 +777,10 @@ fn a_store_with_known_damage_is_not_whole_before_its_repair() {
         store.persist(&first).await.expect("persist");
         let last = vec![accept(3, ballot(1, 2), write(3, b"the last batch"))];
         store.persist(&last).await.expect("persist");
-        assert_eq!(store.scrub(true).await.expect("a scrub"), Scrubbed::Pass);
+        assert_eq!(
+            store.scrub(true).await.expect("a scrub").found,
+            Scrubbed::Pass
+        );
         drop(store);
         damage(&dir, b"rotten-vote-bytes");
         damage(&dir, b"rotten-learned-bytes");
@@ -790,14 +800,14 @@ fn a_store_with_known_damage_is_not_whole_before_its_repair() {
         assert!(image.sealed_damaged());
         for repair in [vote(b"whole again"), learned(b"whole again"), truncate()] {
             for _ in 0..4 {
-                let scrubbed = store.scrub(true).await.expect("known damage");
+                let scrubbed = store.scrub(true).await.expect("known damage").found;
                 assert_eq!(scrubbed, Scrubbed::Damage, "before {repair:?}");
             }
             store.persist(&[repair]).await.expect("persist");
         }
         let mut whole = false;
         for _ in 0..4 {
-            whole |= store.scrub(true).await.expect("a scrub") == Scrubbed::Pass;
+            whole |= store.scrub(true).await.expect("a scrub").found == Scrubbed::Pass;
         }
         assert!(whole, "each damaged record is written again");
     });
@@ -830,18 +840,25 @@ fn a_store_that_waits_for_a_write_scrubs_at_the_pace_of_a_member() {
             JournalConfig::small(),
         );
         store.load().await.expect("load").expect("a mark");
-        assert_eq!(store.scrub(true).await.expect("beat 1"), Scrubbed::Damage);
+        assert_eq!(
+            store.scrub(true).await.expect("beat 1").found,
+            Scrubbed::Damage
+        );
         // Every call that reads the disk finds this one: a pass over so small
         // a store is one call.
         damage(&dir, b"rotten-later");
         for beat in 2..SCRUB_EVERY {
-            let scrubbed = store.scrub(true).await.expect("the beat reads no disk");
+            let scrubbed = store
+                .scrub(true)
+                .await
+                .expect("the beat reads no disk")
+                .found;
             assert_eq!(scrubbed, Scrubbed::Damage, "beat {beat}");
         }
         store.persist(&[vote(0, b"whole")]).await.expect("persist");
         // The beats of a member read at each multiple of `SCRUB_EVERY`: the
         // store read at beat 1 only.
-        store.beats = 1;
+        store.scrubs = 1;
         store
             .scrub(true)
             .await
@@ -891,7 +908,7 @@ fn a_store_with_damage_for_a_merge_is_not_whole_before_the_merge() {
         let mut scrubs = 0;
         let mut known = false;
         loop {
-            match store.scrub(true).await.expect("a scrub") {
+            match store.scrub(true).await.expect("a scrub").found {
                 Scrubbed::Pass => break,
                 Scrubbed::Damage => known = true,
                 Scrubbed::Part => {}
@@ -937,12 +954,12 @@ fn a_pass_with_a_repair_in_the_middle_does_not_count() {
         );
         let image = store.load().await.expect("load").expect("a mark");
         assert_eq!(image.faulty_entries().len(), 1);
-        let first = store.scrub(true).await.expect("a scrub");
+        let first = store.scrub(true).await.expect("a scrub").found;
         assert_eq!(first, Scrubbed::Damage, "the vote is not repaired yet");
         store.persist(&[repair]).await.expect("persist");
         let mut passes = 0;
         for _ in 0..100 {
-            match store.scrub(true).await.expect("a scrub") {
+            match store.scrub(true).await.expect("a scrub").found {
                 Scrubbed::Pass => passes += 1,
                 Scrubbed::Damage => assert_eq!(passes, 0, "a pass missed the damage"),
                 Scrubbed::Part => {}
