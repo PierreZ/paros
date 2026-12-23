@@ -165,6 +165,15 @@ pub const MUST_REACH: &[Must] = &[
          draws a new election timeout",
     ),
     mark(
+        "paros-journal: a leader outside waits like a member",
+        "a leader outside its configuration waits for a stalled slot as long as a member, and \
+         not for the widest election timeout of a spare",
+    ),
+    mark(
+        "recover: a leader outside its configuration resigns on a stalled log",
+        "a leader outside its configuration whose slot stays open for a timeout resigns",
+    ),
+    mark(
         "paros-journal: a node announces itself to the controllers",
         "a node tells each controller that did not ask it for feedback for two controller beats \
          where it is",

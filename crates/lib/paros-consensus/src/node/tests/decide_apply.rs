@@ -416,6 +416,44 @@ fn a_hole_sends_recover_and_the_leader_judges_it() {
     assert_eq!(nodes[0].counters().recover_rounds, 1);
 }
 
+/// The ticks that a node counted at a hole before it won do not count
+/// against its own rounds: they get a full election timeout, from the first
+/// tick of the leadership.
+#[test]
+fn a_new_leader_gives_its_rounds_a_full_timeout() {
+    const TIMEOUT: u64 = 6;
+    let mut nodes = cluster::<3>();
+    make_leader(&mut nodes, 0);
+    // Slot 0 is lost on its way to every node; slot 1 is chosen.
+    let _ = nodes[0].propose_entry(entry(1, 1, 10));
+    let _ = drain(&mut nodes[0]);
+    let _ = nodes[0].propose_entry(entry(1, 2, 20));
+    pump(&mut nodes, 0);
+    assert_eq!(chosen_at(&nodes[2], 0), None);
+    nodes[2].set_election_timeout(TIMEOUT);
+    for _ in 1..TIMEOUT {
+        nodes[2].tick();
+        let _ = drain(&mut nodes[2]);
+    }
+    // Node 2 wins, and each `Accept` of its rounds is lost.
+    nodes[2].campaign();
+    let campaign = drain(&mut nodes[2]);
+    deliver_filtered(&mut nodes, campaign, |_, m| m.kind() != "Accept");
+    assert!(nodes[2].is_leader());
+    let mut led = 0;
+    while nodes[2].counters().recover_rounds == 0 {
+        nodes[2].tick();
+        led += 1;
+        assert!(led <= TIMEOUT, "the stalled round opens a new round");
+        let sent = drain(&mut nodes[2]);
+        deliver_filtered(&mut nodes, sent, |_, m| m.kind().starts_with("Heartbeat"));
+    }
+    assert_eq!(
+        led, TIMEOUT,
+        "the round of the new leader gets a full timeout"
+    );
+}
+
 /// A hole below the acceptor floor that a floor point raised: no round can
 /// recover it (the acceptors may have dropped its votes), so the stalled
 /// log pulls it from every peer and replica, and the leader ignores a
