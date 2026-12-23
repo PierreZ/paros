@@ -1577,6 +1577,7 @@ mod tests {
         leader.leading = Some(paros_consensus::contract::feedback::LeaderFeedback {
             settled: true,
             prior: Vec::new(),
+            prior_cut: 0,
             gc_effective: None,
             missed: Vec::new(),
         });
@@ -2045,6 +2046,7 @@ mod tests {
             leader.leading = Some(LeaderFeedback {
                 settled: true,
                 prior: Vec::new(),
+                prior_cut: 0,
                 gc_effective: Some(Ballot::zero()),
                 missed: vec![(NodeId(3), 9)],
             });
@@ -2191,6 +2193,7 @@ mod tests {
         leader.leading = Some(LeaderFeedback {
             settled: true,
             prior: Vec::new(),
+            prior_cut: 0,
             gc_effective: None,
             missed: Vec::new(),
         });
@@ -2218,6 +2221,7 @@ mod tests {
         leader.leading = Some(LeaderFeedback {
             settled: true,
             prior: Vec::new(),
+            prior_cut: 0,
             gc_effective: None,
             missed: Vec::new(),
         });
