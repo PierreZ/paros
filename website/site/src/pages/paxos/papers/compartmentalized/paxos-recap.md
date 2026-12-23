@@ -20,8 +20,8 @@ number of clients, at least `f + 1` proposers and `2f + 1` acceptors.
 
 **A value is chosen when a majority of the acceptors votes for it.**
 
-- **Phase 1 reads old votes.** The proposer sends `Phase1a` to at least a majority. Each acceptor
-  answers with `Phase1b`, and the proposer learns the values that may already be chosen.
+- **[Phase 1](../../paxos/two-phases/) reads old votes.** The proposer sends `Phase1a` to at least a majority. Each acceptor
+  answers with `Phase1b`, and the proposer learns the values that [may already be chosen](../../paxos/old-value-wins/).
 - **Phase 2 writes new votes.** With a majority of `Phase1b` answers, the proposer sends
   `Phase2a⟨x⟩`. Each acceptor ignores the message, or votes for `x` and answers `Phase2b⟨x⟩`.
 

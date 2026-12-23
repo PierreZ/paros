@@ -69,7 +69,9 @@ sequenceDiagram
     P->>R: Commit(b, 7, w) (the leader is a learner too)
 ```
 
-The leader now handles two messages per command, not `3f + 4` ([SRSM §3.1]).
+The leader of the paper now handles two messages per command, not `3f + 4` ([SRSM §3.1]). The
+leader of paros handles three as proposer and learner, and its node also votes (D17 of
+[`paper-departures.md`](../../design/paper-departures.md)).
 
 ## 5. Recovery flow
 
@@ -191,9 +193,10 @@ quorum chose (controls `code_belief` in `proxy-leader/` and `proxy_belief` in [`
 - The departures from SRSM are in [`paper-departures.md`](../../design/paper-departures.md):
   the proxy of a round follows the slot and the round, and the driver may name another (D1), a
   proxy forgets rounds (D3), a delegation carries its configuration (D4), some rounds run
-  on the leader (D10), and the leader skips a proxy that is behind (D14).
+  on the leader (D10), the leader skips a proxy that is behind (D14), and a proxy tells every
+  node, the leader included (D17).
 - frankenpaxos's proxy sends to a thrifty `f + 1` subset. paros's proxy addresses the whole
-  column or membership.
+  column or membership (D16).
 - On plain Multi-Paxos the proxy count is zero, and the wire carries exactly the plain
   deployment's messages.
 

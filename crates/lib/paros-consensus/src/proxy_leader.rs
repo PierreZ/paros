@@ -4,8 +4,11 @@
 //! A Multi-Paxos leader has two jobs — *sequencing* commands into slots and
 //! *broadcasting* each slot's `Accept`, folding the `Accepted`s and emitting
 //! the `Commit` — and only the first is serial. Compartmentalization 1 peels
-//! the second off onto proxy leaders, so the leader handles two messages per
-//! command instead of `3f + 4`. A proxy **contributes nothing to the
+//! the second off onto proxy leaders, so the leader of the paper handles two
+//! messages per command instead of `3f + 4`. The leader of paros handles
+//! three as proposer and learner: the proxy's `Commit` reaches it too. Its
+//! node also votes when the round addresses it (D17 of
+//! `docs/design/paper-departures.md`). A proxy **contributes nothing to the
 //! decision**: it votes on nothing, orders nothing, adopts no round
 //! (frankenpaxos §3(b)), so which proxy runs a round cannot break
 //! agreement — a chosen value is still exactly what a Phase-2 quorum
