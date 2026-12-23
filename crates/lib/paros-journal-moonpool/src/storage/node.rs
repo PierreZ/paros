@@ -540,20 +540,25 @@ pub struct NodeStore<P: LocalStorageProvider> {
     /// The metainfo on the disk is not what the last load concluded: it is
     /// older than the entries (a crash lost the metainfo of a batch), or the
     /// sealed state is damaged. The next
-    /// [`Storage::persist`] or [`Storage::scrub`] that writes first makes the
+    /// [`Storage::persist`] or [`Storage::scrub`] first makes the
     /// conclusion durable, alone. Without this, a crash that keeps the next
     /// batch and loses its metainfo pairs the new entries with scalars that the
     /// node did not run on: a chosen index above slots that only the damaged
     /// state held, or a lost floor below learned records that are cleared.
     restates: bool,
-    /// No call of the pass of the scrub under way ended with damage that it
-    /// knew of ([`Scrubbed::Pass`]).
+    scrubbing: Scrubbing,
+}
+
+/// Where the scrub of a [`NodeStore`] is.
+struct Scrubbing {
+    /// No call of the pass under way ended with damage that it knew of
+    /// ([`Scrubbed::Pass`]).
     clean: bool,
-    /// The last call of the scrub left a damaged record that waits for its
-    /// write ([`damaged_keys`]).
+    /// The last call left a damaged record that waits for its write
+    /// ([`damaged_keys`]).
     waits: bool,
-    /// The calls of the scrub since the store was created ([`Storage::scrub`]).
-    scrubs: u64,
+    /// The calls since the store was created ([`Storage::scrub`]).
+    calls: u64,
 }
 
 impl<P: LocalStorageProvider> NodeStore<P> {
@@ -573,9 +578,11 @@ impl<P: LocalStorageProvider> NodeStore<P> {
             lost: None,
             interim: false,
             restates: false,
-            clean: true,
-            waits: false,
-            scrubs: 0,
+            scrubbing: Scrubbing {
+                clean: true,
+                waits: false,
+                calls: 0,
+            },
         }
     }
 
@@ -692,7 +699,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         self.cleared = Slot(0);
         self.lost = image.sealed.lost;
         self.interim = image.sealed.interim;
-        self.clean = true;
+        self.scrubbing.clean = true;
         Ok(Some(image))
     }
 
@@ -805,15 +812,15 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
     }
 
     async fn scrub(&mut self, soon: bool) -> io::Result<Scrub> {
-        self.scrubs += 1;
+        self.scrubbing.calls += 1;
         // No pass counts while a damaged record waits for its write, and the
         // journal can be idle for ever: the store then keeps the pace of a
         // member, and says at each beat that it is not whole.
         let open = self.open.as_ref();
-        let waits =
-            self.waits && open.is_some_and(|(journal, _)| !damaged_keys(journal).is_empty());
+        let waits = self.scrubbing.waits
+            && open.is_some_and(|(journal, _)| !damaged_keys(journal).is_empty());
         let soon = soon && !waits;
-        if !soon && !self.scrubs.is_multiple_of(SCRUB_EVERY) {
+        if !soon && !self.scrubbing.calls.is_multiple_of(SCRUB_EVERY) {
             let found = if waits {
                 Scrubbed::Damage
             } else {
@@ -880,13 +887,13 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             // a file header again: the file has one good copy until a later
             // pass writes the other one.
             Ok(found) => merge(journal).await.map(|()| {
-                self.waits = !damaged_keys(journal).is_empty();
-                let known = self.waits
+                self.scrubbing.waits = !damaged_keys(journal).is_empty();
+                let known = self.scrubbing.waits
                     || journal.holds_stale_damage()
                     || found.hints_unrepaired > 0
                     || found.headers_unrepaired > 0;
-                let clean = self.clean && !known;
-                self.clean = clean || found.pass_done;
+                let clean = self.scrubbing.clean && !known;
+                self.scrubbing.clean = clean || found.pass_done;
                 let found = match (known, clean && found.pass_done) {
                     (true, _) => Scrubbed::Damage,
                     (false, true) => Scrubbed::Pass,

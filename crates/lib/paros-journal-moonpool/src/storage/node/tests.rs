@@ -859,7 +859,7 @@ fn a_store_that_waits_for_a_write_scrubs_at_the_pace_of_a_member() {
         store.persist(&[vote(0, b"whole")]).await.expect("persist");
         // The beats of a member read at each multiple of `SCRUB_EVERY`: the
         // store read at beat 1 only.
-        store.scrubs = 1;
+        store.scrubbing.calls = 1;
         store
             .scrub(true)
             .await
