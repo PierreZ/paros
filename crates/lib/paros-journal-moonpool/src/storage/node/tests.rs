@@ -13,6 +13,7 @@ use paros_journal::ports::{Scrub, Scrubbed, Storage};
 use super::{NodeImage, NodeRecord, NodeStore, ballot_id, id_ballot, learned_key};
 use crate::storage::{MERGE_BUDGET, SCRUB_BUDGET, SCRUB_EVERY, StoreKind, journal_id};
 
+mod full_disk;
 mod sealed;
 
 /// A directory of its own for each test, removed at the end.
