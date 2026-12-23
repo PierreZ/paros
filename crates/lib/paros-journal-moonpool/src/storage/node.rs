@@ -256,9 +256,10 @@ async fn load_sealed<P: LocalStorageProvider>(
         });
     };
     let lost = match &read {
-        // The metainfo keeps the lost floor while the entry is damaged. When
-        // it is older than the entry, the node reported no watermark above
-        // it: a batch, also one of only a report, first restates the metainfo.
+        // The metainfo keeps the lost floor while the entry is damaged. It can
+        // be older than the entry: then the learned log still holds every slot
+        // from that floor on that the node reported, since no clear lands
+        // before the metainfo with its floor (`restate`).
         Err(ReadError::Damaged { .. }) => Some(meta.learned_first),
         _ => None,
     };
@@ -538,11 +539,12 @@ pub struct NodeStore<P: LocalStorageProvider> {
     interim: bool,
     /// The metainfo on the disk is not what the last load concluded: it is
     /// older than the entries (a crash lost the metainfo of a batch), or the
-    /// sealed state is damaged. [`Storage::persist`] first makes the
+    /// sealed state is damaged. The next
+    /// [`Storage::persist`] or [`Storage::scrub`] that writes first makes the
     /// conclusion durable, alone. Without this, a crash that keeps the next
     /// batch and loses its metainfo pairs the new entries with scalars that the
     /// node did not run on: a chosen index above slots that only the damaged
-    /// state held, or a lost floor below a watermark that the node reported.
+    /// state held, or a lost floor below learned records that are cleared.
     restates: bool,
     /// No call of the pass of the scrub under way ended with damage that it
     /// knew of ([`Scrubbed::Pass`]).
@@ -599,6 +601,19 @@ impl<P: LocalStorageProvider> NodeStore<P> {
             .map_err(|e| open_failed("the store of a node cannot be formatted", e))?;
         Ok(())
     }
+}
+
+/// Commits the scalars that a load concluded, alone
+/// ([`NodeStore::restates`]).
+async fn restate<P: LocalStorageProvider>(
+    journal: &mut Journal<P>,
+    meta: &NodeMeta,
+    lost: Option<Slot>,
+) -> io::Result<()> {
+    let mut batch = Batch::new();
+    batch.set_meta(encode_meta(meta, lost)?);
+    let committed = journal.commit(batch).await;
+    committed.map_err(|failed| commit_failed("a node did not restate its scalars", failed))
 }
 
 impl<P: LocalStorageProvider> Storage for NodeStore<P> {
@@ -686,11 +701,9 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             return Err(refused("a node store", "it persists before a load"));
         };
         if self.restates {
-            let mut batch = Batch::new();
-            batch.set_meta(encode_meta(meta, self.lost)?);
-            if let Err(failed) = journal.commit(batch).await {
+            if let Err(failed) = restate(journal, meta, self.lost).await {
                 self.open = None;
-                return Err(commit_failed("a node did not restate its scalars", failed));
+                return Err(failed);
             }
             self.restates = false;
         }
@@ -826,7 +839,12 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         // The interim state too, once a load took the entry at `SEALED`.
         let left = self.interim && self.lost.is_none();
         let mut cleared = Ok(());
-        if floor > self.cleared || meta.first.0 > *journal.floor() || left {
+        if self.restates {
+            cleared = restate(journal, meta, self.lost).await;
+            self.restates = cleared.is_err();
+        }
+        let drops = floor > self.cleared || meta.first.0 > *journal.floor() || left;
+        if cleared.is_ok() && drops {
             let mut batch = Batch::new();
             batch.truncate_prefix(meta.first.0);
             batch.clear(
@@ -845,7 +863,6 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             if cleared.is_ok() {
                 self.cleared = floor;
                 self.interim &= !left;
-                self.restates = false;
             }
         }
         // A merge removes the damage that the scrub cannot repair.

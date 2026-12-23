@@ -37,8 +37,8 @@
 //!   floor is at least the one in the entry. Its id holds the promise of its
 //!   batch, because the votes below its floor are no longer read.
 //! - **A node restates its scalars.** When a load concludes other scalars
-//!   than the metainfo holds, the first call of `persist` commits them
-//!   alone, before the batch. So a crash never pairs a later entry with
+//!   than the metainfo holds, the next `persist` or scrub commits them
+//!   alone, before its batch. So a crash never pairs a later entry with
 //!   scalars that the node did not run on.
 //! - The scalars of a matchmaker are an entry, not the metainfo, so they
 //!   stay whole with the registrations of their batch: an `InstallRegistry`

@@ -120,10 +120,17 @@ async fn floor_on(disk: &SimStorageProvider) -> Slot {
 }
 
 /// A load that finds a sealed state newer than the metainfo restates the
-/// scalars, and they are durable before the batch that builds on them: the
-/// full disk refuses that batch, and the scalars are there.
+/// scalars, and they are durable before the batch that builds on them, of a
+/// persist or of a scrub: the full disk refuses that batch, and the scalars
+/// are there.
 #[test]
 fn the_scalars_are_restated_before_the_batch() {
+    for scrubs in [false, true] {
+        restated_on_a_full_disk(scrubs);
+    }
+}
+
+fn restated_on_a_full_disk(scrubs: bool) {
     run(async {
         let mut sim = SimWorld::new_with_seed(1);
         sim.set_storage_config(StorageConfiguration::fast_local());
@@ -150,9 +157,14 @@ fn the_scalars_are_restated_before_the_batch() {
         let mut store = NodeStore::new(disk.clone(), DIR, ID, small());
         let image = on(&mut sim, store.load()).await;
         image.expect("load on the full disk").expect("a mark");
-        let vote = [accept(20, ballot(1, 1), write(20, &vec![0; 1 << 20]))];
-        let refused = on(&mut sim, store.persist(&vote)).await;
-        refused.expect_err("no room for the vote");
+        if scrubs {
+            let refused = on(&mut sim, store.scrub(true)).await;
+            refused.expect_err("no room for the clear");
+        } else {
+            let vote = [accept(20, ballot(1, 1), write(20, &vec![0; 1 << 20]))];
+            let refused = on(&mut sim, store.persist(&vote)).await;
+            refused.expect_err("no room for the vote");
+        }
         drop(store);
         assert_eq!(on(&mut sim, floor_on(&disk)).await, Slot(9));
     });
