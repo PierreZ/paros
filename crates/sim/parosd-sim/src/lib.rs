@@ -2,9 +2,9 @@
 //!
 //! Five machines run [`parosd::run`] on the simulated network and disks,
 //! under the fault levels of journal-sim. A program runs `cell init`, stops
-//! it in the middle and runs it again, then creates journals and writes to
-//! every journal while the machines crash, lose power together and lose
-//! their disks.
+//! it in the middle and runs it again. Then it asks the controller of the
+//! cell for journals and writes to them, while the machines crash, lose power
+//! together and lose their disks.
 //!
 //! - [`record`]: what a run did, in memory outside the machines, and the
 //!   judges that read it while the run goes on.
@@ -12,19 +12,25 @@
 //! - [`machine`]: the process of one machine.
 //! - [`program`]: the program that forms the cell and writes to it, and the
 //!   quiet tail.
-//! - `controller`: the writer of the control journal.
-//! - [`ledger`]: what the program wrote to a journal, and its judge.
+//! - `creator`: the part of the program that asks the controller, and the
+//!   judge of its answers.
+//! - [`reigns`]: what the machines did with the two journals of the cell, and
+//!   the judge of the controller.
+//! - [`line`]: stands between a machine and these two journals.
+//! - [`ledger`]: what somebody wrote to a journal, and its judge.
 //! - [`planted`]: the breaks that a judge must turn red.
 //! - [`rot`]: ruins one store, where the fault engine allows it.
 //! - [`campaign`]: many seeds at one level.
 
 pub mod campaign;
-mod controller;
+mod creator;
 pub mod ledger;
+pub mod line;
 pub mod machine;
 pub mod planted;
 pub mod program;
 pub mod record;
+pub mod reigns;
 pub mod rot;
 pub mod watch;
 
