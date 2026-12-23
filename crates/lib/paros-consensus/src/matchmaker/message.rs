@@ -13,9 +13,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{
-    JournalRegistry, MatchmakerPhase, PendingBootstrap, Registration, RegistrationKind, RegistryPage,
-};
+use super::{MatchmakerPhase, PendingBootstrap, Registration, RegistrationKind, RegistryPage};
 pub use crate::contract::write::Bound;
 use crate::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use crate::types::{Ballot, NodeId};

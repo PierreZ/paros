@@ -420,7 +420,7 @@ fn other_message(message: &Message) -> Content {
 
 fn reconfigure(request: &ReconfigureRequest) -> Content {
     match &request.purpose {
-        ReconfigurePurpose::Stop { generation } => Content {
+        ReconfigurePurpose::Stop { generation, .. } => Content {
             fields: vec![field("generation", generation.0.to_string())],
             voice: format!(
                 "Stop serving generation {}, and give me what you hold.",
@@ -728,6 +728,7 @@ mod tests {
             from,
             purpose: ReconfigurePurpose::Stop {
                 generation: MatchmakerGeneration(3),
+                from_ballot: None,
             },
         });
         assert_eq!(stop.fields, vec![field("generation", "3")]);
@@ -818,7 +819,7 @@ mod tests {
         };
         let stopped = answer(ReconfigureOutcome::Stopped {
             generation,
-            registry: JournalRegistry::default(),
+            page: JournalRegistry::default().page(None, 1),
             successor: None,
             decree_promised: ballot(0, 0),
         });

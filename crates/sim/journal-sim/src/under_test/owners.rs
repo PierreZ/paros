@@ -105,7 +105,7 @@ impl Owners {
             return;
         };
         let (generation, step) = match &request.purpose {
-            ReconfigurePurpose::Stop { generation } => (generation.0, Step::Stop),
+            ReconfigurePurpose::Stop { generation, .. } => (generation.0, Step::Stop),
             ReconfigurePurpose::Bootstrap { bootstrap } => {
                 let Some(generation) = bootstrap.set.generation.0.checked_sub(1) else {
                     return;

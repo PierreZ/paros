@@ -68,10 +68,11 @@ use std::fmt::Write as _;
 use super::support::{Mailbox, Rng, env_or};
 use crate::contract::limits::Limits;
 use crate::matchmaker::{
-    Bound, MatchOutcome, MatchRefusal, MatchReply, MatchRequest, Matchmaker, MatchmakerConfig,
-    MatchmakerHardState, MatchmakerPhase, MatchmakerReconfigurer, MatchmakerWriteOp, MemRegistry,
-    ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply, ReconfigureRequest,
-    ReconfigurerPhase, ReconfigurerStep, Reconstruction, Registration, RegistrationKind,
+    Bound, JournalRegistry, MatchOutcome, MatchRefusal, MatchReply, MatchRequest, Matchmaker,
+    MatchmakerConfig, MatchmakerHardState, MatchmakerPhase, MatchmakerReconfigurer,
+    MatchmakerWriteOp, MemRegistry, ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply,
+    ReconfigureRequest, ReconfigurerPhase, ReconfigurerStep, Reconstruction, Registration,
+    RegistrationKind,
 };
 use crate::matchmaking::{MatchFold, Matchmaking, RegisteredPage};
 use crate::membership::{AcceptorConfig, Endpoint, QuorumSystem};
@@ -186,6 +187,9 @@ enum PhaseShape {
         generation: MatchmakerGeneration,
         target: Vec<MatchmakerId>,
         acks: Vec<MatchmakerId>,
+        /// Each frozen registry still in pages, with where its next page
+        /// starts (M15).
+        partial: Vec<(MatchmakerId, Option<Ballot>)>,
         activated: Vec<MatchmakerId>,
         quorum: usize,
         decree_floor: Ballot,
@@ -217,12 +221,14 @@ impl PhaseShape {
                 old,
                 target,
                 acks,
+                partial,
                 activated,
                 decree_floor,
             } => Self::Stopping {
                 generation: old.generation,
                 target: target.members().to_vec(),
                 acks: acks.keys().copied().collect(),
+                partial: partial.iter().map(|(m, walk)| (*m, walk.next())).collect(),
                 activated: activated.iter().copied().collect(),
                 quorum: old.members().len() / 2 + 1,
                 decree_floor: *decree_floor,
@@ -351,6 +357,15 @@ struct Reach {
     /// A member that had already activated a successor was told `Chosen`
     /// again and answered `Learned` again.
     chosen_resent_to_activated: u64,
+    /// A reconfigurer took a page of a stop answer that was not the last
+    /// (M15): the frozen registry came in more than one page.
+    stop_paged: u64,
+    /// A frozen registry that a reconfigurer counted was checked against
+    /// the disk of its member (claim 11).
+    frozen_checked: u64,
+    /// A forged stop page that claimed to be the last was delivered, and
+    /// the reconfigurer did not count its member.
+    forged_refused: u64,
 }
 
 impl Reach {
@@ -388,6 +403,9 @@ impl Reach {
                 "chosen_resent_to_activated",
                 self.chosen_resent_to_activated,
             ),
+            ("stop_paged", self.stop_paged),
+            ("frozen_checked", self.frozen_checked),
+            ("forged_refused", self.forged_refused),
         ];
         for (name, count) in counters {
             assert!(
@@ -549,18 +567,17 @@ struct World {
     /// The target of the next finish, when a test fixes it; else a finish
     /// draws one.
     finish_target: Option<Vec<MatchmakerId>>,
+    /// Whether the reply being delivered is a forged stop page that claims
+    /// to be the last one (M15): the fold must not count its member.
+    forged_last: bool,
 }
 
 impl World {
     fn new(seed: u64) -> Self {
         let bootstrap: Vec<MatchmakerId> = (0..BOOTSTRAP).map(MatchmakerId).collect();
-        // The page size of every matchmaker (#338): on half the seeds one
-        // or two, so a registration answer spans several pages.
-        let page = if seed.is_multiple_of(2) {
-            1 + usize::try_from(seed / 2 % 2).unwrap_or(0)
-        } else {
-            crate::contract::limits::REGISTRY_PAGE
-        };
+        // The page size of every matchmaker (#338, #1873): one to three,
+        // so a registration answer and a stop answer span several pages.
+        let page = 1 + usize::try_from(seed % 3).expect("a page size fits usize");
         let sites = (0..POOL)
             .map(|i| {
                 let config = MatchmakerConfig {
@@ -601,6 +618,7 @@ impl World {
             started: BTreeSet::new(),
             next_run: NODES + 1,
             finish_target: None,
+            forged_last: false,
         }
     }
 
@@ -952,7 +970,7 @@ impl World {
             Envelope::ReconfigureReply { reply, .. } => match &reply.outcome {
                 ReconfigureOutcome::Stopped {
                     generation,
-                    registry,
+                    page,
                     decree_promised,
                     ..
                 } => {
@@ -963,7 +981,7 @@ impl World {
                         set.generation
                     );
                     assert!(
-                        registry.gc_watermark == disk.gc_watermark()
+                        page.gc_watermark == disk.gc_watermark()
                             && *decree_promised == disk.decree.promised,
                         "a Stopped reply reports the durable scalars"
                     );
@@ -1002,6 +1020,7 @@ impl World {
     }
 
     fn reconfigure_reply(&mut self, to: NodeId, reply: &ReconfigureReply) {
+        let counted_before = Self::counted_freezes(&self.node(to).reconfigurer);
         let shape_before = PhaseShape::of(&self.node(to).reconfigurer);
         let elapsed_before = self.node(to).reconfigurer.stalled_for();
         let step = self.node(to).reconfigurer.on_reply(reply.clone());
@@ -1038,6 +1057,22 @@ impl World {
         // Claim 7: the f + 1-th freeze ack closes the freeze (MMP §5), and
         // the close proposes the run's own target or the chosen successor
         // (`check_close`); an ack short of the quorum leaves it open.
+        if self.forged_last {
+            let counted_after = Self::counted_freezes(&self.node(to).reconfigurer);
+            assert!(
+                !matches!(step, ReconfigurerStep::Closed { .. })
+                    && (counted_before.contains(&reply.matchmaker)
+                        || !counted_after.contains(&reply.matchmaker)),
+                "a forged last page never counts its member: node{} folded {reply:?} into {step:?}",
+                to.0
+            );
+            self.reach.forged_refused += 1;
+        }
+        if matches!(step, ReconfigurerStep::Stopped { .. })
+            && matches!(&reply.outcome, ReconfigureOutcome::Stopped { page, .. } if page.next_from_ballot.is_some())
+        {
+            self.reach.stop_paged += 1;
+        }
         if matches!(step, ReconfigurerStep::Stopped { .. }) {
             assert!(
                 matches!(shape_after, PhaseShape::Stopping { .. }),
@@ -1583,6 +1618,7 @@ impl World {
         let Some(envelope) = self.network.take(&mut self.rng) else {
             return;
         };
+        let mut envelope = envelope;
         if self.chaos {
             if self.rng.chance(1, 8) {
                 return; // dropped
@@ -1590,8 +1626,34 @@ impl World {
             if self.rng.chance(1, 8) {
                 self.send(envelope.clone()); // duplicated
             }
+            if self.rng.chance(1, 20) {
+                self.forge(&mut envelope);
+            }
         }
         self.deliver(envelope);
+        self.forged_last = false;
+    }
+
+    /// Forges a stop page that is not the last (M15): either it claims to
+    /// be the last, or it loses one registration of its range. A walk that
+    /// takes either never counts its member: the digest of the whole
+    /// registry refuses it (claims 11 and the `forged_refused` count).
+    fn forge(&mut self, envelope: &mut Envelope) {
+        let Envelope::ReconfigureReply { reply, .. } = envelope else {
+            return;
+        };
+        let ReconfigureOutcome::Stopped { page, .. } = &mut reply.outcome else {
+            return;
+        };
+        if page.next_from_ballot.is_none() {
+            return;
+        }
+        if self.rng.chance(1, 2) {
+            page.next_from_ballot = None;
+            self.forged_last = true;
+        } else if let Some(first) = page.history.keys().next().copied() {
+            page.history.remove(&first);
+        }
     }
 
     /// The recovery tail: no faults, every matchmaker up, nodes keep meeting
@@ -1905,6 +1967,7 @@ impl World {
         for i in 0..POOL {
             self.check_disk(MatchmakerId(i));
         }
+        self.check_frozen_acks();
         // A half-completed handover: two matchmakers serving two different
         // generations at once. Everything the discovery rules exist for
         // (the `Generation` refusal, the republication, the successor a
@@ -1918,6 +1981,56 @@ impl World {
         if generations.len() > 1 {
             self.reach.concurrent_generations += 1;
         }
+    }
+}
+
+impl World {
+    /// The members whose freeze `reconfigurer` counts, while it freezes.
+    fn counted_freezes(reconfigurer: &MatchmakerReconfigurer) -> BTreeSet<MatchmakerId> {
+        match reconfigurer.phase() {
+            ReconfigurerPhase::Stopping { acks, .. } => acks.keys().copied().collect(),
+            _ => BTreeSet::new(),
+        }
+    }
+
+    /// Claim 11: a frozen registry that a reconfigurer counts for its stop
+    /// quorum is the frozen registry on the disk of its member, whatever
+    /// pages it came in (M15). A member whose disk left that frozen
+    /// generation has nothing left to compare with.
+    fn check_frozen_acks(&mut self) {
+        let mut checked = 0;
+        for node in &self.nodes {
+            let ReconfigurerPhase::Stopping { old, acks, .. } = node.reconfigurer.phase() else {
+                continue;
+            };
+            for (m, counted) in acks {
+                let site = &self.sites[usize::try_from(m.0).expect("index")];
+                if site.disk_phase() != MatchmakerPhase::Stopped
+                    || site.disk_set().generation != old.generation
+                {
+                    continue;
+                }
+                let hard_state = site.disk.hard_state();
+                let floor = hard_state.gc_watermark();
+                let frozen = JournalRegistry {
+                    gc_watermark: floor,
+                    history: site
+                        .disk
+                        .registrations()
+                        .range(floor..)
+                        .map(|(b, r)| (*b, r.clone()))
+                        .collect(),
+                    retired: hard_state.journal.retired.clone(),
+                };
+                assert!(
+                    *counted == frozen,
+                    "a counted frozen registry is the one on the disk of mm{}: {counted:?} against {frozen:?}",
+                    m.0
+                );
+                checked += 1;
+            }
+        }
+        self.reach.frozen_checked += checked;
     }
 }
 
@@ -1979,6 +2092,9 @@ fn handover_holds_under_seeded_chaos_and_converges() {
         total.completeness_across_handover += reach.completeness_across_handover;
         total.reply_ignored += reach.reply_ignored;
         total.chosen_resent_to_activated += reach.chosen_resent_to_activated;
+        total.stop_paged += reach.stop_paged;
+        total.frozen_checked += reach.frozen_checked;
+        total.forged_refused += reach.forged_refused;
     }
     eprintln!("handover model: {seeds} seeds x {chaos_steps} chaos steps: {total:?}");
     total.assert_all();
@@ -2373,6 +2489,7 @@ fn every_quorum_registration_survives_every_stop_quorum() {
                                 from: reconfigurer_node,
                                 purpose: ReconfigurePurpose::Stop {
                                     generation: MatchmakerGeneration(0),
+                                    from_ballot: None,
                                 },
                             };
                             world.deliver(Envelope::Reconfigure {

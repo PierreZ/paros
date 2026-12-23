@@ -291,12 +291,12 @@ impl World {
 
     fn narrate_handover_reply(&mut self, id: MatchmakerId, reply: &ReconfigureReply) {
         let text = match &reply.outcome {
-            ReconfigureOutcome::Stopped { registry, .. } => format!(
-                "{} freezes, durably, and hands over its {}. It registers nothing for this \
-                 generation ever again. It stays alive: it still votes in the decree, and it \
-                 still points a late candidate at the successor.",
+            ReconfigureOutcome::Stopped { page, .. } => format!(
+                "{} freezes, durably, and hands over {} of its registry. It registers nothing \
+                 for this generation ever again. It stays alive: it still votes in the decree, \
+                 and it still points a late candidate at the successor.",
                 which(id),
-                many(registry.history.len(), "registration")
+                many(page.history.len(), "registration")
             ),
             ReconfigureOutcome::Bootstrapped { set, .. } => format!(
                 "{} holds the proposed generation {} on its disk, marked pending. It does not \

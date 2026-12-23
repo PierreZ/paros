@@ -87,6 +87,10 @@ impl JournalRegistry {
     /// node. It reads every field that `PartialEq` reads, so two equal
     /// registries digest the same; a registry rebuilt from pages is checked
     /// against the digest each page carries ([`RegistryPage`]).
+    ///
+    /// # Panics
+    ///
+    /// If a count does not fit in `u64`: it always does.
     #[must_use]
     pub fn digest(&self) -> u64 {
         let ballot = |hash: u64, b: Ballot| {
@@ -241,7 +245,14 @@ impl PagedRegistry {
         });
         walk.registry.history.extend(page.history);
         match page.next_from_ballot {
-            Some(next) if walk.registry.history.keys().next_back().is_none_or(|last| next > *last) => {
+            Some(next)
+                if walk
+                    .registry
+                    .history
+                    .keys()
+                    .next_back()
+                    .is_none_or(|last| next > *last) =>
+            {
                 walk.next = Some(next);
                 (PageTaken::More(next), Some(walk))
             }

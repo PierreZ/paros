@@ -37,7 +37,10 @@ And the matchmakers of `g` must not keep registering after the successor took th
 
 1. **Stop.** The reconfigurer sends `Stop { g }` to every member of `M_g`. A `Stop` names no
    target: each owner brings its own. A stopped matchmaker freezes durably: it never registers
-   again, and answers its registry, its watermark and its decree promise.
+   again, and answers its registry, its watermark and its decree promise. The registry comes in
+   pages: a `Stop` names a cursor (`from_ballot`), each `Stopped` carries one page and the digest
+   of the whole registry, and the reconfigurer asks the next page at once. A member counts for the
+   quorum only once its last page rebuilt a registry with that digest (paper departure M16).
 2. **Bootstrap.** At the `Stopped` that completes a quorum of `M_g` (f + 1 answers, [MMP §5]
    `StopB`), it reconstructs: `w` = the maximum watermark, `H` = the union of the histories
    at or above `w`. It sends `Bootstrap { g + 1, target, w, H }` to every member of the target.
@@ -65,7 +68,7 @@ sequenceDiagram
     participant Old as M_g (a quorum)
     participant New as M_g+1 (a majority first)
     R->>Old: Stop
-    Old->>R: Stopped(registry, w, decree promise)
+    Old->>R: Stopped(page of the registry, digest, w, decree promise)
     Note over R: w = max; H = union above w
     R->>New: Bootstrap(g+1, target, w, H)
     New->>R: ack (pending bootstrap durable)

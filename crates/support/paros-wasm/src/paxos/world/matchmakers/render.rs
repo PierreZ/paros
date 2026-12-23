@@ -143,15 +143,13 @@ fn reconfigure_request_summary(request: &ReconfigureRequest) -> (&'static str, S
 fn reconfigure_reply_summary(answer: &ReconfigureReply) -> (&'static str, String) {
     match &answer.outcome {
         ReconfigureOutcome::Stopped {
-            generation,
-            registry,
-            ..
+            generation, page, ..
         } => (
             "Stopped",
             format!(
                 "Frozen for generation {}, handing over {}",
                 generation.0,
-                many(registry.history.len(), "registration")
+                many(page.history.len(), "registration")
             ),
         ),
         ReconfigureOutcome::Bootstrapped { set, .. } => (

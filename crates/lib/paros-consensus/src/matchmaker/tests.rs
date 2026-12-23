@@ -647,7 +647,10 @@ fn a_stop_freezes_durably_and_is_idempotent() {
     drain(&mut mm);
     mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        purpose: ReconfigurePurpose::Stop { generation: G0 },
+        purpose: ReconfigurePurpose::Stop {
+            generation: G0,
+            from_ballot: None,
+        },
     });
     let (writes, replies) = drain_reconfigure(&mut mm);
     assert!(
@@ -655,7 +658,7 @@ fn a_stop_freezes_durably_and_is_idempotent() {
     );
     let ReconfigureOutcome::Stopped {
         generation,
-        registry,
+        page,
         successor,
         ..
     } = &replies[0]
@@ -663,12 +666,19 @@ fn a_stop_freezes_durably_and_is_idempotent() {
         panic!("expected Stopped, got {:?}", replies[0]);
     };
     assert_eq!(*generation, G0);
-    assert_eq!(registry.history.len(), 1);
+    assert_eq!(page.history.len(), 1);
+    assert!(
+        page.next_from_ballot.is_none(),
+        "one registration fits one page"
+    );
     assert!(successor.is_none());
     // Idempotent: no second write.
     mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(6),
-        purpose: ReconfigurePurpose::Stop { generation: G0 },
+        purpose: ReconfigurePurpose::Stop {
+            generation: G0,
+            from_ballot: None,
+        },
     });
     let (writes, replies) = drain_reconfigure(&mut mm);
     assert!(writes.is_empty(), "a re-sent stop writes nothing");
@@ -691,6 +701,7 @@ fn a_stop_freezes_durably_and_is_idempotent() {
         from: NodeId(5),
         purpose: ReconfigurePurpose::Stop {
             generation: MatchmakerGeneration(4),
+            from_ballot: None,
         },
     });
     let (_, replies) = drain_reconfigure(&mut mm);
@@ -769,7 +780,10 @@ fn a_chosen_successor_activates_its_pending_bootstrap() {
     );
     mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        purpose: ReconfigurePurpose::Stop { generation: G0 },
+        purpose: ReconfigurePurpose::Stop {
+            generation: G0,
+            from_ballot: None,
+        },
     });
     drain_reconfigure(&mut mm);
     let successor = set(1, &[0, 3, 4]);
@@ -954,7 +968,10 @@ fn a_gc_ack_from_a_stopped_generation_names_the_successor() {
     let mut mm = fresh(0);
     mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        purpose: ReconfigurePurpose::Stop { generation: G0 },
+        purpose: ReconfigurePurpose::Stop {
+            generation: G0,
+            from_ballot: None,
+        },
     });
     drain_reconfigure(&mut mm);
     let successor = set(1, &[0, 3, 4]);
@@ -973,7 +990,10 @@ fn a_gc_ack_from_a_frozen_generation_says_it_is_stopped() {
     let mut mm = fresh(0);
     mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        purpose: ReconfigurePurpose::Stop { generation: G0 },
+        purpose: ReconfigurePurpose::Stop {
+            generation: G0,
+            from_ballot: None,
+        },
     });
     drain_reconfigure(&mut mm);
     let ack = answer_gc(&mut mm, &gc_request(G0, ballot(5, 1)));
@@ -999,7 +1019,10 @@ fn a_gc_ack_names_the_set_in_force_only_to_a_request_behind_it() {
     let mut stopped = fresh(0);
     stopped.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        purpose: ReconfigurePurpose::Stop { generation: G0 },
+        purpose: ReconfigurePurpose::Stop {
+            generation: G0,
+            from_ballot: None,
+        },
     });
     drain_reconfigure(&mut stopped);
     assert_eq!(
@@ -1557,7 +1580,10 @@ fn a_bootstrap_member_whose_store_lost_its_contents_serves_nothing() {
     );
     mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(6),
-        purpose: ReconfigurePurpose::Stop { generation: G0 },
+        purpose: ReconfigurePurpose::Stop {
+            generation: G0,
+            from_ballot: None,
+        },
     });
     let (writes, replies) = drain_reconfigure(&mut mm);
     assert!(writes.is_empty(), "a wiped member does not freeze");
@@ -1722,7 +1748,10 @@ fn a_decree_vote_for_another_generation_is_refused_and_records_nothing() {
     let mut mm = fresh(0);
     mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        purpose: ReconfigurePurpose::Stop { generation: G0 },
+        purpose: ReconfigurePurpose::Stop {
+            generation: G0,
+            from_ballot: None,
+        },
     });
     drain_reconfigure(&mut mm);
     for generation in [0, 2] {

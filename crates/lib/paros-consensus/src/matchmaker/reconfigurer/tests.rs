@@ -1,6 +1,7 @@
 use super::*;
 use crate::contract::limits::Limits;
 use crate::matchmaker::MatchmakerPhase;
+use crate::matchmaker::RegistryPage;
 use crate::matchmaker::{MatchRequest, Matchmaker, MatchmakerConfig, MemRegistry, Registration};
 use crate::membership::{AcceptorConfig, MatchmakerGeneration, QuorumSystem};
 
@@ -252,7 +253,7 @@ fn a_duplicate_ack_is_ignored_and_never_resets_the_stall_clock() {
         matchmaker: MatchmakerId(0),
         outcome: ReconfigureOutcome::Stopped {
             generation: MatchmakerGeneration(0),
-            registry: JournalRegistry::default(),
+            page: JournalRegistry::default().page(None, 64),
             successor: None,
             decree_promised: Ballot::zero(),
         },
@@ -1273,7 +1274,7 @@ fn a_frozen_report_below_its_watermark_is_ignored() {
         matchmaker: MatchmakerId(0),
         outcome: ReconfigureOutcome::Stopped {
             generation: MatchmakerGeneration(0),
-            registry,
+            page: registry.page(None, 64),
             successor: None,
             decree_promised: Ballot::zero(),
         },
@@ -1641,4 +1642,199 @@ fn a_handover_whose_endpoints_do_not_match_its_target_does_not_start() {
         .into_iter()
         .collect();
     assert_eq!(r.start_naming(&current, ids(&[0, 1, 3]), named), Ok(()));
+}
+
+/// A registry with registrations at rounds `1..=n`: `n` pages of one.
+fn registrations(n: u64) -> JournalRegistry {
+    let mut registry = one_registration(1);
+    for round in 2..=n {
+        registry.history.extend(one_registration(round).history);
+    }
+    registry
+}
+
+/// The stop answer of matchmaker `m` for generation 0, with `page`.
+fn stopped(m: u64, page: RegistryPage) -> ReconfigureReply {
+    ReconfigureReply {
+        matchmaker: MatchmakerId(m),
+        outcome: ReconfigureOutcome::Stopped {
+            generation: MatchmakerGeneration(0),
+            page,
+            successor: None,
+            decree_promised: Ballot::zero(),
+        },
+    }
+}
+
+/// The cursor of the last `Stop` that `r` queues for `m`.
+///
+/// # Panics
+///
+/// If `r` queues no `Stop` for `m`.
+fn stop_cursor(r: &mut MatchmakerReconfigurer, m: u64) -> Option<Ballot> {
+    let ready = r.ready();
+    let cursors: Vec<Option<Ballot>> = ready
+        .requests()
+        .iter()
+        .filter_map(|(to, request)| match (to.0 == m, &request.purpose) {
+            (true, ReconfigurePurpose::Stop { from_ballot, .. }) => Some(*from_ballot),
+            _ => None,
+        })
+        .collect();
+    ready.advance();
+    *cursors.last().expect("a Stop is queued")
+}
+
+/// M15: a page that is not the one at the cursor changes nothing, and a
+/// page at the cursor asks the next one at once.
+#[test]
+fn a_stop_page_out_of_turn_changes_nothing() {
+    let mut r = MatchmakerReconfigurer::new(NodeId(7), 7);
+    r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 3]))
+        .expect("start");
+    r.ready().advance();
+    let registry = registrations(3);
+    let second = registry.page(Some(ballot(2, 1)), 1);
+    assert!(matches!(
+        r.on_reply(stopped(0, second.clone())),
+        ReconfigurerStep::Ignored
+    ));
+    let first = registry.page(None, 1);
+    assert!(matches!(
+        r.on_reply(stopped(0, first.clone())),
+        ReconfigurerStep::Stopped { remaining: 2 }
+    ));
+    assert_eq!(stop_cursor(&mut r, 0), Some(ballot(2, 1)));
+    // The first page again, or the third one early: nothing.
+    assert!(matches!(
+        r.on_reply(stopped(0, first)),
+        ReconfigurerStep::Ignored
+    ));
+    let third = registry.page(Some(ballot(3, 1)), 1);
+    assert!(matches!(
+        r.on_reply(stopped(0, third)),
+        ReconfigurerStep::Ignored
+    ));
+    assert!(matches!(
+        r.on_reply(stopped(0, second)),
+        ReconfigurerStep::Stopped { remaining: 2 }
+    ));
+    assert_eq!(stop_cursor(&mut r, 0), Some(ballot(3, 1)));
+}
+
+/// M15: a member counts for the stop quorum only once its last page is
+/// taken, and the reconstruction holds every page.
+#[test]
+fn a_member_counts_for_the_stop_quorum_only_after_its_last_page() {
+    let mut r = MatchmakerReconfigurer::new(NodeId(7), 7);
+    r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 3]))
+        .expect("start");
+    r.ready().advance();
+    let registry = registrations(2);
+    // Member 1 counts whole; member 0 sends its first page only.
+    assert!(matches!(
+        r.on_reply(stopped(1, registry.page(None, 64))),
+        ReconfigurerStep::Stopped { remaining: 1 }
+    ));
+    assert!(matches!(
+        r.on_reply(stopped(0, registry.page(None, 1))),
+        ReconfigurerStep::Stopped { remaining: 1 }
+    ));
+    let ReconfigurerPhase::Stopping { acks, partial, .. } = r.phase() else {
+        panic!("a member with a partial registry leaves the freeze open");
+    };
+    assert_eq!(acks.len(), 1);
+    assert!(partial.contains_key(&MatchmakerId(0)));
+    let ReconfigurerStep::Closed { reconstruction } =
+        r.on_reply(stopped(0, registry.page(Some(ballot(2, 1)), 1)))
+    else {
+        panic!("the last page closes the freeze");
+    };
+    assert_eq!(reconstruction.bootstrap.registry.history, registry.history);
+}
+
+/// M15: a walk whose pages rebuild a registry that does not match its
+/// digest is dropped, and the next re-send asks from the start.
+#[test]
+fn a_stop_walk_with_another_digest_starts_again() {
+    let mut r = MatchmakerReconfigurer::new(NodeId(7), 7);
+    r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 3]))
+        .expect("start");
+    r.ready().advance();
+    let registry = registrations(2);
+    let mut first = registry.page(None, 1);
+    // A damaged page: same cursor and digest, another registration.
+    let registration = registry.history[&ballot(1, 1)].clone();
+    first.history = BTreeMap::from([(ballot(1, 2), registration)]);
+    first.next_from_ballot = Some(ballot(2, 1));
+    assert!(matches!(
+        r.on_reply(stopped(0, first)),
+        ReconfigurerStep::Stopped { .. }
+    ));
+    r.ready().advance();
+    // The last page makes the walk whole, but its digest does not match.
+    assert!(matches!(
+        r.on_reply(stopped(0, registry.page(Some(ballot(2, 1)), 1))),
+        ReconfigurerStep::Stopped { remaining: 2 }
+    ));
+    let ReconfigurerPhase::Stopping { acks, partial, .. } = r.phase() else {
+        panic!("a broken walk leaves the freeze open");
+    };
+    assert!(acks.is_empty() && partial.is_empty());
+    r.resend();
+    assert_eq!(stop_cursor(&mut r, 0), None, "asked from the start");
+}
+
+/// M15, rule D: each page taken restarts the stall clock, so a registry of
+/// ten pages freezes under a stall bound of two ticks.
+#[test]
+fn a_long_stop_walk_restarts_the_stall_clock_at_each_page() {
+    let mut r = MatchmakerReconfigurer::new(NodeId(7), 7);
+    r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 3]))
+        .expect("start");
+    r.ready().advance();
+    let registry = registrations(10);
+    r.on_reply(stopped(1, registry.page(None, 64)));
+    let mut from = None;
+    loop {
+        r.tick();
+        r.tick();
+        assert!(
+            r.stalled_for() <= 2,
+            "the owner would abandon past two ticks"
+        );
+        let page = registry.page(from, 1);
+        let next = page.next_from_ballot;
+        let step = r.on_reply(stopped(0, page));
+        assert_eq!(r.stalled_for(), 0, "a page taken is progress");
+        r.ready().advance();
+        if next.is_none() {
+            assert!(matches!(step, ReconfigurerStep::Closed { .. }));
+            break;
+        }
+        from = next;
+    }
+}
+
+/// M15: two walks of one frozen member give its frozen registry, whatever
+/// the page size, and the pages fold into it.
+#[test]
+fn a_walk_of_frozen_pages_gives_the_frozen_registry() {
+    let registry = registrations(5);
+    for max in 1..=6 {
+        let mut held: Option<PagedRegistry> = None;
+        let mut from = None;
+        let whole = loop {
+            let (taken, walk) = PagedRegistry::take(held.as_ref(), registry.page(from, max));
+            match taken {
+                PageTaken::More(next) => {
+                    held = walk;
+                    from = Some(next);
+                }
+                PageTaken::Whole(whole) => break whole,
+                other => panic!("a correct walk never gives {other:?}"),
+            }
+        };
+        assert_eq!(whole, registry, "page size {max}");
+    }
 }

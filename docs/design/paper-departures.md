@@ -511,3 +511,22 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   `a_late_nack_of_a_spare_does_not_depose_the_leader`, and the journal simulation, whose settle
   judge turns red without the keep-alive.
   No Specular run checked it.
+- **M16. A stop answer comes in pages.** MMP §5: each matchmaker of the old set stops and replies
+  `StopB⟨L_i, w_i⟩` in one message, and the proposer folds `f + 1` of them. paros: a `Stop` names a
+  cursor (`ReconfigurePurpose::Stop { from_ballot }`), and the matchmaker answers one page of its
+  frozen registry (`ReconfigureOutcome::Stopped { page }`, `JournalRegistry::page`). Each page
+  carries the digest of the whole registry (`JournalRegistry::digest`), its watermark and its
+  retired nodes. The reconfigurer takes a page only at the cursor it holds and only when the digest,
+  the watermark and the retired nodes are those of the first page (`PagedRegistry::take`). It asks
+  the next page at once, and a member counts for the stop quorum only once its last page is taken
+  and the rebuilt registry matches the digest. A page taken restarts the stall clock. A walk that
+  does not match its digest starts again. The values and the fold are those of the paper: a frozen
+  registry never changes, so the pages of one member rebuild its `L_i`, and the stop quorum folds
+  whole registries. Why: a registry grows with each campaign above the GC watermark, and one
+  answer would pass the frame of the network (L21, #1873 (page the handover registry)). Check: the
+  handover model (`models/handover.rs`) pages each seed (one to three registrations a page),
+  forges pages (a page that claims to be the last, a page that lost a registration), and checks
+  that a counted registry is the one on the disk of its member (claim 11); the unit tests of
+  `matchmaker/reconfigurer/tests.rs` whose names hold `stop_page`, `stop_walk` or
+  `frozen_pages`. Without the cursor check or the digest check, the tests and the model fail. No
+  Specular run checked it (Specular is postponed): the question is on #1949.
