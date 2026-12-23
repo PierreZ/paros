@@ -105,6 +105,9 @@ const LOSES_ITS_ANSWER: &str = "parosd: the answer of the cell controller is los
 /// The time between two looks of the quiet tail.
 const POLL: Duration = Duration::from_millis(500);
 
+/// The count of a window of faults that struck a controller at work.
+pub const STRIKES: &str = "window of faults opens on a controller that serves";
+
 /// The program.
 pub struct Program {
     pub(crate) tally: Tally,
@@ -709,8 +712,7 @@ impl Runtime {
         let Some(life) = reigns.serving().filter(|_| in_chaos()) else {
             return Ok(());
         };
-        self.record
-            .count("window of faults opens on a controller that serves");
+        self.record.count(STRIKES);
         while in_chaos() {
             if !reigns.has_turn(life) {
                 if !reigns.resigned(life) {

@@ -5,7 +5,8 @@
 //! - `cell canary <level> <seeds>`: each seed two times, to see that a seed
 //!   replays. `cell canary-waves <level> <seeds>` does it in waves.
 //! - `cell waves <level> <seeds>`: seeds whose faults come in waves, so that
-//!   they strike a controller that serves.
+//!   they strike a controller that serves. It fails also when no window of
+//!   faults opened on such a controller.
 //! - `cell replay <level> <seed>`: one seed that a report named, and
 //!   `cell replay-waves <level> <seed>` when the report says `waves`.
 //! - `cell <break> <level> <seeds>`: machines that break a rule. A red seed is
@@ -18,6 +19,7 @@ use std::process::ExitCode;
 use journal_sim::level::Level;
 use parosd_sim::campaign::Campaign;
 use parosd_sim::planted::Break;
+use parosd_sim::program::STRIKES;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -36,7 +38,12 @@ fn main() -> ExitCode {
     };
     let report = campaign.run();
     print!("{}", report.text());
-    if report.is_green() {
+    let has_struck = report.counts.contains_key(STRIKES);
+    let needs_strike = args[0] == "waves";
+    if needs_strike && !has_struck {
+        println!("no run has: {STRIKES}");
+    }
+    if report.is_green() && (has_struck || !needs_strike) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

@@ -58,8 +58,8 @@ fn holds(level: Level, wanted: &[&'static str]) {
 }
 
 /// Runs green rounds at `level` with the faults in waves, until a wave took the
-/// turn from a controller that served when it began, and the cell answered a
-/// creation during that wave.
+/// turn from a controller that served when it began, and a cell, maybe of
+/// another seed, answered a creation in a later wave.
 fn holds_in_waves(level: Level) {
     let wanted = [
         "faults take the turn from a controller that served",
