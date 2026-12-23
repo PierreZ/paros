@@ -7,7 +7,7 @@
 //! the second off onto proxy leaders, so the leader of the paper handles two
 //! messages per command instead of `3f + 4`. The leader of paros handles
 //! three as proposer and learner: the proxy's `Commit` reaches it too. Its
-//! node also votes when the round addresses it (D16 of
+//! node also votes when the round addresses it (D17 of
 //! `docs/design/paper-departures.md`). A proxy **contributes nothing to the
 //! decision**: it votes on nothing, orders nothing, adopts no round
 //! (frankenpaxos §3(b)), so which proxy runs a round cannot break

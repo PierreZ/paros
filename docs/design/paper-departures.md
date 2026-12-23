@@ -275,7 +275,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   from the nodes (liveness, not the open case above). The example `replicas` of paros-journal
   runs a tier with no fault.
 
-- **D15. Under a majority, Phase 2 asks every acceptor.** SRSM §3.1: the leader must "send at
+- **D16. Under a majority, Phase 2 asks every acceptor.** SRSM §3.1: the leader must "send at
   least f + 1 Phase2a messages to the acceptors", and its `3f + 4` messages for each command
   count `f + 1` of them; frankenpaxos draws a thrifty quorum of `f + 1`. paros: under
   `QuorumSystem::Majority` the `Accept` of a round goes to every member of the configuration,
@@ -288,12 +288,12 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   addressees one silent acceptor stalls the slot until a new round. The entry records a rule
   that is older than this page. No control: whom a round asks changes no safety rule, a decision
   is still a Phase-2 quorum of votes at one ballot.
-- **D16. A proxy leader tells every node, the leader included.** SRSM §3.1: the proxy leader
+- **D17. A proxy leader tells every node, the leader included.** SRSM §3.1: the proxy leader
   "notifies the replicas", and the leader handles two messages for each command. paros: the
   `Commit` of a proxy leader goes to `Audience::Learners`, which is every node of the pool: the
   members, the spares and the removed nodes (`proxy_leader.rs`, `contract/message.rs`). A
-  driver with a replica tier sends it to the replicas too (`ReplicaNode::step` takes it; the
-  journal runs no tier). The leader counts no vote of a round that it delegated, so this
+  driver with a replica tier sends it to the replicas too: `ReplicaNode::step` takes it, and
+  paros-journal does so (`task/proxy_leader.rs`, `task/node.rs`; D15). The leader counts no vote of a round that it delegated, so this
   `Commit` is how it learns the decision, as any learner does (`node/phase2.rs`,
   `node/learn.rs`). So the leader handles three messages for each command as proposer and
   learner, not two: the command, the delegated `Accept` and the `Commit`. Its node has other
@@ -302,7 +302,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   (`answer_clients`, `node/learn.rs`). Why: every node of the pool is a learner, "so every
   replica keeps the chosen log" (`Audience::Learners`). The entry records a rule that is older
   than this page. No control: a `Commit` carries a value that a Phase-2 quorum already holds.
-- **D17. A read result does not go through an unbatcher.** SRSM §4.2: "Read unbatching is
+- **D18. A read result does not go through an unbatcher.** SRSM §4.2: "Read unbatching is
   identical to write unbatching. After executing a batch of reads, a replica forms the
   corresponding batch of results and sends it to a randomly selected unbatcher." paros: a
   replica holds a `Read` until it executed the index of the read, then surfaces it as a

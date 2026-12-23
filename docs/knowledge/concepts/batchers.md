@@ -154,7 +154,7 @@ control `table_none`, a replica without the table runs a write two times) and th
   copy that a client sent again to every node, where frankenpaxos asks the leaders who leads: D9 of
   [`paper-departures.md`](../../design/paper-departures.md).
 - [SRSM §4.2] sends the results of a batch of reads to an unbatcher. In paros the driver of the
-  replica answers each read: D17 of [`paper-departures.md`](../../design/paper-departures.md).
+  replica answers each read: D18 of [`paper-departures.md`](../../design/paper-departures.md).
 
 ## 10. Pitfalls
 

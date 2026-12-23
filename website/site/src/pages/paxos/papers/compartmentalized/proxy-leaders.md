@@ -46,5 +46,5 @@ This is compartmentalization 1:
 - Departure [D1](https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md#compartmentalized-paxos): paros does not select at random. The log entry and the round give the proxy leader, but the leader can skip one (D14; `proxy_of`
   in [`acceptor_config.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/membership/acceptor_config.rs)).
 - Departure [D10](https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md#compartmentalized-paxos): some rounds run on the leader.
-- D16: the leader also learns each decision from the proxy leader, one message more than in the paper
+- D17: the leader also learns each decision from the proxy leader, one message more than in the paper
   ([`phase2.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/node/phase2.rs)).
