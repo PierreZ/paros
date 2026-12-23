@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! WhereIs         fixed endpoint, on every machine   -> three references
-//! Catalog         on every machine                   open, list, list_tenants, plan
+//! Catalog         on every machine                   open, list, list_tenants, plan, report
 //! Formation       on every machine                   identify, form
 //! CellController  on the machine of the controller   create, create_tenant, register, health
 //! ```
@@ -15,10 +15,9 @@
 //! - A machine registers [`Catalog`] and [`Formation`] once in the life of
 //!   its process. A call through a reference of an earlier life is refused
 //!   as stale.
-//! - A machine registers [`CellController`] when it asks to become the
-//!   controller, and answers `NotReady` until it is. It drops the service
-//!   when another one takes its place. A call never reaches a
-//!   machine that knows that it stopped being the controller.
+//! - A machine registers [`CellController`] once in the life of its process
+//!   too, when it has a plan. It answers `NotReady` while it is not the
+//!   controller.
 //!
 //! A caller that gets such a refusal asks [`WhereIs`] again. moonpool-rpc
 //! delivers a call at most once and never repeats it. Each call here is
@@ -343,6 +342,37 @@ pub struct HealthReply {
     pub machines: Vec<MachineHealth>,
 }
 
+/// Asks a machine what it does now.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct ReportRequest {}
+
+/// One task of a [`ReportReply`].
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct TaskReport {
+    /// The name of the task, as its address in its journal ends.
+    #[prost(string, tag = "1")]
+    pub name: String,
+    /// Whether the store of the task is gone. A machine that lost its disk
+    /// answers so for the nodes of its earlier life.
+    #[prost(bool, tag = "2")]
+    pub lost: bool,
+}
+
+/// The answer to [`ReportRequest`].
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct ReportReply {
+    /// The id of the machine. A machine that lost its disk has a new one.
+    #[prost(uint64, tag = "1")]
+    pub machine: u64,
+    /// The next position of the control journal that the machine reads, once
+    /// it read the journal to its end.
+    #[prost(uint64, optional, tag = "2")]
+    pub position: Option<u64>,
+    /// The tasks of the machine, in the order of their names.
+    #[prost(message, repeated, tag = "3")]
+    pub tasks: Vec<TaskReport>,
+}
+
 /// What every machine answers from its own copy of the cell.
 #[moonpool_rpc::service(id = 0x7063_0001, version = 1)]
 pub trait Catalog {
@@ -359,6 +389,10 @@ pub trait Catalog {
     /// answers, with no controller.
     #[method(id = 4, schema = 1)]
     async fn plan(&self, request: PlanRequest) -> PlanReply;
+    /// What the machine does now. The controller asks every machine again
+    /// and again. Unlike `identify`, it changes nothing on the machine.
+    #[method(id = 5, schema = 1)]
+    async fn report(&self, request: ReportRequest) -> ReportReply;
 }
 
 /// What every machine answers to `cell init`, which forms a cell.

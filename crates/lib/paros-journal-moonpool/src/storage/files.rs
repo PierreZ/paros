@@ -7,8 +7,8 @@ use std::io;
 
 use moonpool_core::LocalStorageProvider;
 use moonpool_journal::{
-    CommitError, Journal, JournalConfig, JournalId, OpenError, ReadError, Recovery, ScrubError,
-    State,
+    CommitError, Journal, JournalConfig, JournalId, OpenError, ReadError, Recovery, Scrub,
+    ScrubError, State,
 };
 use paros_consensus::journal::JournalId as ParosJournal;
 
@@ -25,6 +25,10 @@ pub enum StoreKind {
     /// the owner of the matchmaker set, with no disk (#1766 (matchmaker
     /// failure: one owner), rule 4).
     Matchmaker = 3,
+    /// The store of a replica of the replica tier, by its index: a
+    /// [`NodeStore`](super::node::NodeStore) that holds the learned log
+    /// and no vote.
+    Replica = 4,
 }
 
 /// The id of the moonpool journal of store `kind` of task `task` of
@@ -195,14 +199,16 @@ pub fn is_gone(error: &io::Error) -> bool {
 /// The name of the shard of the simulation whose records the store of
 /// `id` holds (`moonpool_buggify::shard`, `record!`): the store of a node
 /// holds its node's copy of each slot of the shard of the nodes, a record
-/// for each position. The store of a matchmaker names no shard: its
-/// records count for every shard that it claims ([`families_of`]). The id
-/// is the one [`journal_id`] gives. An id that names no node store names
-/// no shard.
+/// for each position, and the store of a replica its copy of each slot of
+/// the shard of the replica tier. The store of a matchmaker names no shard:
+/// its records count for every shard that it claims ([`families_of`]). The
+/// id is the one [`journal_id`] gives. An id that names no node store and no
+/// replica store names no shard.
 pub(super) fn shard_of(id: JournalId) -> Option<String> {
     let journal = ParosJournal(u64::try_from(id.0 >> 64).ok()?);
     match u8::try_from((id.0 >> 56) & 0xff).ok()? {
         k if k == StoreKind::Node as u8 => Some(paros_journal::shard::nodes(journal)),
+        k if k == StoreKind::Replica as u8 => Some(paros_journal::shard::replicas(journal)),
         _ => None,
     }
 }
@@ -217,9 +223,12 @@ pub(super) fn shard_of(id: JournalId) -> Option<String> {
 /// created and each time it opens. So a wiped matchmaker holds no copy
 /// until its store is created again, which never happens under its id
 /// (#1766 (matchmaker failure: one owner), rule 1): a declaration that
-/// names it again does not count it as a copy. A damage that the store
-/// cannot read around (an entry, or both copies of the metainfo or of a file
-/// header) costs every copy. The store of a node is a copy of every shard
+/// names it again does not count it as a copy. Its machine can run a
+/// matchmaker under a new id (#1869 (pool refills)), whose store moonpool
+/// would count for a declaration that names the lost one: so a declaration
+/// names no lost matchmaker (`paros_journal::shard::lose_matchmaker`). A
+/// damage that the store cannot read around (an entry, or both copies of
+/// the metainfo or of a file header) costs every copy. The store of a node is a copy of every shard
 /// of the nodes of its journal that holds no record
 /// ([`paros_journal::shard::node_families`]: the registrations, the
 /// bookings and the node pool): a
@@ -293,12 +302,13 @@ pub async fn clear<P: LocalStorageProvider>(provider: &P, dir: &str) -> io::Resu
 /// Merges the oldest file pairs of `journal` when it holds more than
 /// [`MERGE_ABOVE`] of them, or damage that only a merge removes (a damaged
 /// entry that no key points at any more,
-/// [`Journal::holds_stale_damage`]). A copy that changed in memory refuses the merge
-/// with nothing written; the next commit tries again.
+/// [`Journal::holds_stale_damage`]). A copy that changed in memory refuses the
+/// merge with nothing written; the next commit tries again.
 ///
 /// A merge reads every live entry that it copies, so it finds rot as a
 /// scrub does, and it marks the entry corrupt: no later scrub reports it.
-/// It reports the damage as a scrub does (see [`scrub`]).
+/// So it reports the damage here, as a scrub does (see [`scrub`]), also when
+/// a copy that changed refuses the merge.
 ///
 /// # Errors
 ///
@@ -314,38 +324,37 @@ pub(super) async fn merge<P: LocalStorageProvider>(journal: &mut Journal<P>) -> 
     if journal.pairs().len() <= MERGE_ABOVE && !journal.holds_stale_damage() {
         return Ok(());
     }
-    let known: BTreeSet<u64> = journal
-        .keys()
-        .filter(|(_, state)| matches!(state, State::Corrupt { .. }))
-        .map(|(key, _)| *key)
-        .collect();
+    let known = damaged_keys(journal);
     match journal.merge(MERGE_BUDGET).await {
-        Ok(merge) => {
-            let positions: Vec<u64> = merge
-                .damaged
-                .iter()
-                .map(|(position, _)| *position)
-                .filter(|position| !known.contains(position))
-                .collect();
-            if positions.is_empty() {
-                Ok(())
-            } else {
-                Err(failed(
-                    "a merge found damaged records",
-                    format!("positions {positions:?}"),
-                ))
-            }
-        }
-        Err(CommitError::CopyChanged { .. }) => Ok(()),
-        Err(failed) => Err(commit_failed("a merge failed", failed)),
+        Ok(_) | Err(CommitError::CopyChanged { .. }) => {}
+        Err(failed) => return Err(commit_failed("a merge failed", failed)),
     }
+    // A refused merge reports nothing, and it marked what it found.
+    let found = damaged_keys(journal);
+    let positions: Vec<&u64> = found.difference(&known).collect();
+    if positions.is_empty() {
+        Ok(())
+    } else {
+        Err(failed(
+            "a merge found damaged records",
+            format!("positions {positions:?}"),
+        ))
+    }
+}
+
+/// The keys of `journal` whose entry is known to be damaged: an open, a
+/// scrub or a merge found it, and no batch wrote or dropped the key since.
+pub(super) fn damaged_keys<P: LocalStorageProvider>(journal: &Journal<P>) -> BTreeSet<u64> {
+    let keys = journal.keys();
+    keys.filter(|(_, state)| matches!(state, State::Corrupt { .. }))
+        .map(|(key, _)| *key)
+        .collect()
 }
 
 /// Checks about `budget` bytes of `journal` against the device,
 /// and repairs what moonpool can repair alone: a metainfo copy, a file
 /// header, a hint record from its entry. A running store so sees rot
-/// before a second fault makes the next open refuse. Returns `true` when
-/// the call ended a pass over every batch of the journal.
+/// before a second fault makes the next open refuse.
 ///
 /// # Errors
 ///
@@ -362,9 +371,9 @@ pub(super) async fn merge<P: LocalStorageProvider>(journal: &mut Journal<P>) -> 
 pub(super) async fn scrub<P: LocalStorageProvider>(
     journal: &mut Journal<P>,
     budget: u64,
-) -> io::Result<bool> {
+) -> io::Result<Scrub> {
     match journal.scrub(budget).await {
-        Ok(scrub) if scrub.damaged.is_empty() => Ok(scrub.pass_done),
+        Ok(scrub) if scrub.damaged.is_empty() => Ok(scrub),
         Ok(scrub) => {
             let positions: Vec<u64> = scrub
                 .damaged
@@ -471,12 +480,16 @@ mod tests {
     }
 
     #[test]
-    fn a_node_store_names_its_shard() {
+    fn a_node_or_replica_store_names_its_shard() {
         let journal = ParosJournal(7);
         let nodes = paros_journal::shard::nodes(journal);
         assert_eq!(
             shard_of(journal_id(journal, StoreKind::Node, 3)),
             Some(nodes)
+        );
+        assert_eq!(
+            shard_of(journal_id(journal, StoreKind::Replica, 1)),
+            Some(paros_journal::shard::replicas(journal))
         );
         assert_eq!(
             shard_of(journal_id(journal, StoreKind::Matchmaker, 3)),

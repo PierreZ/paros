@@ -6,6 +6,25 @@ use super::quorum_system::counted;
 use super::{Endpoint, MAX_ROLE_COUNT, ProxyId, QuorumSystem, ShapeError};
 use crate::types::{NodeId, Slot, fnv1a};
 
+/// The acceptors that a read which names no row goes past
+/// ([`AcceptorConfig::read_row`]).
+#[derive(Clone, Debug)]
+pub(crate) struct Avoided<Id> {
+    /// Refused on the basis of the reader: they count in no round on it.
+    pub(crate) refused: BTreeSet<Id>,
+    /// Gave no answer lately, and can still answer.
+    pub(crate) silent: BTreeSet<Id>,
+}
+
+impl<Id> Default for Avoided<Id> {
+    fn default() -> Self {
+        Self {
+            refused: BTreeSet::new(),
+            silent: BTreeSet::new(),
+        }
+    }
+}
+
 /// An acceptor configuration as registered with a matchmaker: a membership
 /// plus the quorum system in force over it — [`crate::Config`] minus the
 /// per-node `id`. The core never interprets it beyond storing and reporting it;
@@ -384,12 +403,14 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     }
 
     /// The row a quorum read with token `ctx` goes to when its reader names
-    /// `chosen` ([`QuorumSystem::read_row`]) and the acceptors of `refused`
-    /// answer no read on the reader's basis. A named row stands, and so does
+    /// `chosen` ([`QuorumSystem::read_row`]) and it goes past the acceptors of
+    /// `avoided`. A named row stands, and so does
     /// the default row while its other members hold a Phase-1 quorum. Else
     /// `ctx` picks one of the rows where they do, so that the reads of a
     /// stopped row spread over the others; the default row when there is
-    /// none.
+    /// none. A silent acceptor can still answer, and one that refused cannot
+    /// count: a row with a silent one is taken only when every row that the
+    /// refusals leave has one.
     ///
     /// # Panics
     ///
@@ -400,33 +421,35 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
         &self,
         ctx: u64,
         chosen: Option<usize>,
-        refused: &BTreeSet<Id>,
+        avoided: &Avoided<Id>,
     ) -> Option<usize> {
         let first = self.quorum_system.read_row(ctx, chosen);
         let QuorumSystem::Grid { rows, .. } = self.quorum_system else {
             return first;
         };
-        if first == chosen || refused.is_empty() {
+        let Avoided { refused, silent } = avoided;
+        if first == chosen || (refused.is_empty() && silent.is_empty()) {
             return first;
         }
-        let answers: BTreeSet<Id> = self
-            .members
-            .iter()
-            .copied()
-            .filter(|id| !refused.contains(id))
-            .collect();
-        let whole = |row: &Option<usize>| self.has_phase1_quorum_in(&answers, *row);
-        if whole(&first) {
-            return first;
+        let none = BTreeSet::new();
+        for silent in [silent, &none] {
+            let members = self.members.iter().copied();
+            let answers: BTreeSet<Id> = members
+                .filter(|id| !refused.contains(id) && !silent.contains(id))
+                .collect();
+            let whole = |row: &Option<usize>| self.has_phase1_quorum_in(&answers, *row);
+            if whole(&first) {
+                return first;
+            }
+            let open: Vec<Option<usize>> = (0..rows).map(Some).filter(whole).collect();
+            if !open.is_empty() {
+                // The tokens of one stopped row are equal modulo `rows`: the
+                // quotient tells them apart.
+                let pick = usize::try_from(ctx / rows as u64 % open.len() as u64);
+                return open[pick.expect("a row index fits")];
+            }
         }
-        let open: Vec<Option<usize>> = (0..rows).map(Some).filter(whole).collect();
-        if open.is_empty() {
-            return first;
-        }
-        // The tokens of one stopped row are equal modulo `rows`: the
-        // quotient tells them apart.
-        let pick = usize::try_from(ctx / rows as u64 % open.len() as u64);
-        open[pick.expect("a row index fits")]
+        first
     }
 
     /// Whether `node` is an acceptor a Phase-1 message in `row` is addressed
@@ -526,8 +549,9 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     /// every proxy with every column: a slot that a down proxy or a down
     /// acceptor holds reaches a live pair at a later round (`Recover`,
     /// `node/recover.rs`). Every party that sees the ballot (the leader, a
-    /// proxy, a reader of a trace) derives the same pair without carrying
-    /// it. The sum `slot + round` wraps at `u64::MAX`; a log and a round
+    /// proxy, a reader of a trace) derives the same column without carrying
+    /// it. The proxy is the leader's own pick, which can leave this rule for
+    /// `p * cols` rounds at a time (`node/proxies.rs`). The sum `slot + round` wraps at `u64::MAX`; a log and a round
     /// counter that both come near `2^63` are out of reach, so the walk
     /// through the pairs holds for every reachable slot and round.
     /// `301b57d:specs/tla/grid-recover/` checks the rule, and its controls that
@@ -556,10 +580,18 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
         column
     }
 
-    /// The proxy the `Phase2a` of `slot` at a ballot of round `round` is
-    /// delegated to under this configuration: `(slot + round) % p`, `None`
+    /// The pairs of a proxy and a column, `p * cols`: a slot meets each of
+    /// them once in that many rounds ([`AcceptorConfig::column_of`]).
+    pub(crate) fn pairs(&self) -> u64 {
+        let pairs = self.proxy_count().max(1) * self.quorum_system.columns();
+        u64::try_from(pairs).expect("a count fits a u64")
+    }
+
+    /// The proxy the pair rule gives the `Phase2a` of `slot` at a ballot of
+    /// round `round` under this configuration: `(slot + round) % p`, `None`
     /// on a deployment without proxies ([`AcceptorConfig::column_of`] has
-    /// the rule).
+    /// the rule). In half of the rounds the leader hands the slot to another
+    /// one when that one is behind (`node/proxies.rs`).
     #[must_use]
     pub fn proxy_of(&self, slot: Slot, round: u64) -> Option<ProxyId> {
         ProxyId::of(slot, round, self.proxy_count())

@@ -4,8 +4,9 @@
 
 use consensus_sim::campaign::try_campaign;
 use consensus_sim::cluster::{
-    Cluster, Flavor, Mutant, PROXY_FORGETS, READ_ANSWERED, READ_PAST_REFUSAL, REMOVED_LEADER_ENDS,
-    REPLIER, WRITER_ANSWERED,
+    Cluster, Flavor, Mutant, PROXY_FORGETS, PROXY_SERVES, READ_ANSWERED, READ_PAST_REFUSAL,
+    READ_PAST_SILENCE, REMOVED_LEADER_ENDS, REPLIER, ROW_SERVES, STEADY_LEADER, WRITER_ANSWERED,
+    WRITES_ADVANCE,
 };
 use consensus_sim::oracle::healed::{HEALED, NO_FALSE_SILENCE};
 use consensus_sim::oracle::journal::{JOURNAL_FOLD, ONCE_IN_JOURNAL};
@@ -166,12 +167,59 @@ fn a_reader_that_one_refusal_stops_is_caught_by_the_judge_of_the_cut() {
 }
 
 #[test]
+fn a_reader_that_forgets_a_silent_node_is_caught_by_the_judge_of_the_silence() {
+    caught(
+        Flavor::silent_grid_reads(),
+        Mutant::AnswersNoRound,
+        READ_PAST_SILENCE,
+    );
+}
+
+#[test]
+fn a_reader_that_forgets_a_silent_node_at_a_new_leader_is_caught_by_the_same_judge() {
+    caught(
+        Flavor::silent_grid_reads(),
+        Mutant::ForgetsAtLeadership,
+        READ_PAST_SILENCE,
+    );
+}
+
+#[test]
+fn a_reader_that_never_takes_a_row_back_is_caught_by_the_judge_of_its_return() {
+    caught(
+        Flavor::silent_grid_reads(),
+        Mutant::DeafToTheReturned,
+        ROW_SERVES,
+    );
+}
+
+#[test]
 fn a_removed_leader_that_never_drains_is_caught_by_the_judge_of_the_move() {
     caught(
         Flavor::removed_leader(),
         Mutant::UndrainedLeader,
         REMOVED_LEADER_ENDS,
     );
+}
+
+#[test]
+fn a_leader_that_hears_no_proxy_is_caught_by_the_judge_of_the_steady_leader() {
+    caught(Flavor::lost_proxy(), Mutant::DeafToProxies, STEADY_LEADER);
+}
+
+#[test]
+fn an_answer_that_hides_a_slow_proxy_is_caught_by_the_judge_of_the_steady_leader() {
+    caught(Flavor::lost_proxy(), Mutant::PromptBeats, STEADY_LEADER);
+}
+
+#[test]
+fn a_proxy_that_takes_every_slot_and_serves_none_is_caught_by_the_judge_of_the_writes() {
+    caught(Flavor::lost_proxy(), Mutant::FirstTakesAll, WRITES_ADVANCE);
+}
+
+#[test]
+fn a_leader_that_never_takes_a_proxy_back_is_caught_by_the_judge_of_its_return() {
+    caught(Flavor::lost_proxy(), Mutant::DeafToReturned, PROXY_SERVES);
 }
 
 #[test]

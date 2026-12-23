@@ -174,6 +174,15 @@ pub const MUST_REACH: &[Must] = &[
          draws a new election timeout",
     ),
     mark(
+        "paros-journal: a leader outside waits like a member",
+        "a leader outside its configuration waits for a stalled slot as long as a member, and \
+         not for the widest election timeout of a spare",
+    ),
+    mark(
+        "recover: a leader outside its configuration resigns on a stalled log",
+        "a leader outside its configuration whose slot stays open for a timeout resigns",
+    ),
+    mark(
         "paros-journal: a node announces itself to the controllers",
         "a node tells each controller that did not ask it for feedback for two controller beats \
          where it is",
@@ -190,6 +199,10 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "paros-journal: a node persists the packets that wait at once",
         "a node steps the packets that wait behind its input, and persists them once (group commit)",
+    ),
+    mark(
+        "paros-journal: a replica persists the packets that wait at once",
+        "a replica steps the packets that wait behind its input, and persists them once (group commit)",
     ),
     mark(
         "paros-journal: a proxy leader runs the Phase 2 of a slot",
@@ -244,6 +257,19 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "journal: a client's last request is answered from the table",
         "a copy of a request that ran is answered from the client table, and runs no second time",
+    ),
+    // The replica tier (#1868 (roles in the journal), step 3).
+    mark(
+        "reply: the replica of a slot answers its clients",
+        "the replica `slot % replicas` answers the clients of the slot (Compartmentalized Paxos §3.3)",
+    ),
+    mark(
+        "reply: a replica answers a copy in a slot of another one",
+        "every replica answers a copy of a request that ran, also in a slot that another replica answers (#1990 (every replica answers a copy))",
+    ),
+    mark(
+        "journal-sim: a replica with a lost store learned again",
+        "a replica whose store a wipe or damage took starts empty under its index and learns the log from the nodes",
     ),
     mark(
         "batcher: a held batch goes to a new leader",
@@ -370,6 +396,10 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "paros-journal: a node at its read bound refuses a read",
         "a node that holds `held_calls` reads or readers answers a new read busy (L27)",
+    ),
+    mark(
+        "paros-journal: a node rests from its scrub",
+        "a member leaves its disk to the journal after a scrub (`Tunables::scrub_rest`)",
     ),
     // Each step of a matchmaker handover (MMP §5).
     mark(
@@ -707,6 +737,29 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "paros-journal: a matchmaker tells a task where a member is",
         "a client or a batcher learns a member that joined later from a matchmaker",
+    ),
+    mark(
+        "journal-sim: a lost matchmaker's machine joins under a new id",
+        "the machine of a lost matchmaker joins the journal again as a new matchmaker under a \
+         new id",
+    ),
+    count(
+        "matchmaker joined",
+        "a new matchmaker joins the matchmaker pool of the journal",
+    ),
+    mark(
+        "paros-journal: a controller learns a new matchmaker",
+        "a matchmaker that joined under a new id announces itself, and a controller learns where \
+         it is",
+    ),
+    mark(
+        "paros-journal: a matchmaker tells a task where a matchmaker is",
+        "a task learns where a matchmaker that joined later is from the set that names it",
+    ),
+    mark(
+        "paros-journal: a node admits a matchmaker that joined later",
+        "a node told of a set that names a matchmaker that joined under a new id admits it to \
+         the matchmaker pool of its core",
     ),
     mark(
         "journal-sim: the operator names no lost matchmaker",

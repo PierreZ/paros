@@ -177,7 +177,10 @@ pub enum Steer {
     /// each stalled slot by a new round, and the proxies hold the pending
     /// rounds of old ballots until a later ballot or a watermark forgets
     /// them. A proxy round otherwise ends within a few beats by its
-    /// `Commit`, so a watermark seldom meets a pending round.
+    /// `Commit`, so a watermark seldom meets a pending round. The network
+    /// also loses each `Commit` and catch-up page to a node that does not
+    /// lead, and a quarter of the client writes are campaigns of another node
+    /// instead, so a new leader starts below the watermark of its proxies.
     StalledProxyRounds,
     /// Steered toward a handover of the set in force to itself
     /// (`301b57d:specs/tla/handover-heal/`, the control `noself`): at each handover
@@ -213,12 +216,21 @@ pub enum Steer {
     /// is cut off from every party but the readers, and every other reader
     /// still gets its answers. Then the cut heals.
     CutOffNode,
+    /// Steered toward a member that is silent for a time, as one that is down
+    /// (`cluster/silent.rs`): in the settle rounds the network loses every
+    /// message to it and from it, and every other reader still gets its answers
+    /// without delay. Then the cut heals, and the row of the member serves reads
+    /// again.
+    SilentNode,
     /// Steered toward a leader that its own reconfiguration removes under a
     /// steady load (`cluster/removed.rs`): in the settle rounds the leader
     /// moves the journal to a configuration without itself, and a client
     /// writes at it before every tick until it leads no more. In most walks
     /// the network loses the votes for its last rounds.
     RemovedLeader,
+    /// Steered toward a proxy leader that stays down or slow after the
+    /// faults, while a client keeps writing (`cluster/steady.rs`).
+    LostProxy,
 }
 
 /// The seeds of a flavor's walk in `tests/flavors.rs`: a seed takes a few
@@ -239,6 +251,7 @@ macro_rules! for_each_flavor {
             multi_paxos,
             grid,
             proxies,
+            lost_proxy,
             compartments,
             many_writers,
             seated_again,
@@ -259,6 +272,7 @@ macro_rules! for_each_flavor {
             lagging_reads,
             cut_off_reads,
             cut_off_grid_reads,
+            silent_grid_reads,
             removed_leader,
             lagging_grid_reads,
             handover,
@@ -365,6 +379,27 @@ impl Flavor {
                 reach::PROXY_IGNORED,
                 reach::PROXY_FORGOTTEN,
                 reach::LOST_UNSYNCED,
+            ],
+            ..Self::multi_paxos()
+        }
+    }
+
+    /// Three proxy leaders over a majority of three, and one of them stays
+    /// down, slow or cut from the acceptors after the faults while a client
+    /// keeps writing
+    /// ([`Steer::LostProxy`]).
+    #[must_use]
+    pub fn lost_proxy() -> Self {
+        Self {
+            name: "lost-proxy",
+            proxies: 3,
+            steer: Steer::LostProxy,
+            reach: &[
+                reach::PROXY_COMMIT,
+                reach::PROXY_SERVES_AGAIN,
+                reach::PROXY_TOO_SLOW,
+                reach::PROXY_CUT,
+                reach::PROXY_FIRST,
             ],
             ..Self::multi_paxos()
         }
@@ -843,6 +878,23 @@ impl Flavor {
         }
     }
 
+    /// Leaderless reads on a full grid of two rows while a member is silent,
+    /// and once it is back ([`Steer::SilentNode`]).
+    #[must_use]
+    pub fn silent_grid_reads() -> Self {
+        Self {
+            name: "silent-grid-reads",
+            steer: Steer::SilentNode,
+            reach: &[
+                reach::NODE_READ,
+                reach::SILENT_ROW_ASKED,
+                reach::SILENT_NEW_LEADER,
+                reach::SILENT_ROW_SERVES,
+            ],
+            ..Self::cut_off_grid_reads()
+        }
+    }
+
     /// A leader moves the journal to a configuration without itself while a
     /// client keeps writing ([`Steer::RemovedLeader`]).
     #[must_use]
@@ -1106,7 +1158,8 @@ impl Flavor {
     /// The same flavor with every page at its floor: a `Promise`, a
     /// recovery, an apply walk, a registry answer and the client table of
     /// a trim point each carry one item before a continuation (`paros_consensus::contract::limits`).
-    /// The paging branches of the core run only when a page is full.
+    /// The paging branches of the core run only when a page is full. A
+    /// learner gives up a trim point after two pages of a lower one.
     #[must_use]
     pub fn paged(self) -> Self {
         Self {
@@ -1116,6 +1169,7 @@ impl Flavor {
                 apply_page: 1,
                 registry_page: 1,
                 table_page: 1,
+                table_patience: 2,
                 ..Limits::DEFAULT
             },
             ..self
@@ -1210,11 +1264,41 @@ pub enum Mutant {
     /// stops until it learns a newer basis. Caught by
     /// [`READ_PAST_REFUSAL`](crate::cluster::READ_PAST_REFUSAL).
     RefusalStopsReads,
+    /// A silent node answers only the rounds that do not count its answer, so
+    /// each reader takes it for one that answers and sends reads to its row
+    /// again. Caught by
+    /// [`READ_PAST_SILENCE`](crate::cluster::READ_PAST_SILENCE).
+    AnswersNoRound,
+    /// Each reader forgets the silent node once, when it holds the basis of a
+    /// leader that came in the silence. Caught by
+    /// [`READ_PAST_SILENCE`](crate::cluster::READ_PAST_SILENCE).
+    ForgetsAtLeadership,
+    /// The driver drops each `PreReadAck` of a node that was silent and came
+    /// back, as a reader that never takes its row again. Caught by
+    /// [`ROW_SERVES`](crate::cluster::ROW_SERVES).
+    DeafToTheReturned,
     /// The driver gives a leader that its own reconfiguration removed no
     /// election clock, and the network loses every vote for its rounds, so
     /// they never decide and it never resigns. Caught by
     /// [`REMOVED_LEADER_ENDS`](crate::cluster::REMOVED_LEADER_ENDS).
     UndrainedLeader,
+    /// The network loses every answer of a proxy leader to a beat, so the
+    /// leader knows none that is behind and the pair rule stands alone.
+    /// Caught by [`STEADY_LEADER`](crate::cluster::STEADY_LEADER).
+    DeafToProxies,
+    /// The network loses every answer to a beat of a proxy leader that came
+    /// back, as a leader that never takes back one that was silent. Caught
+    /// by [`PROXY_SERVES`](crate::cluster::PROXY_SERVES).
+    DeafToReturned,
+    /// The beats to the slow proxy leader are not slow, so its answers do not
+    /// show how long a round through it takes. Caught by
+    /// [`STEADY_LEADER`](crate::cluster::STEADY_LEADER).
+    PromptBeats,
+    /// The network loses each `Phase2a` for a proxy leader that is behind the one
+    /// that is cut from the acceptors, as a leader that skips in every round
+    /// and hands that slot to the cut one. Caught by
+    /// [`WRITES_ADVANCE`](crate::cluster::WRITES_ADVANCE).
+    FirstTakesAll,
     /// The driver hides from a proxy leader each floor that does not move its
     /// watermark, as a proxy that forgets rounds only when the watermark
     /// moves. Caught by

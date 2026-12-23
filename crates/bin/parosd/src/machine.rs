@@ -23,11 +23,16 @@
 //! at once. The same holds for the journals that it finds booked on that id
 //! in the control journal.
 //!
+//! **The controller.** Every machine that has the plan is a candidate for the
+//! controller of the cell ([`crate::controller`]). The machine tells its
+//! callers where the controller is, as its candidate read it in the journal
+//! of the election.
+//!
 //! **Nothing stops a task.** A read of the control journal that fails changes
 //! nothing: the machine keeps the state that it has, and reads again
 //! (`src/follow.rs`).
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fmt;
 use std::io;
@@ -36,23 +41,27 @@ use std::pin::pin;
 use std::time::Duration;
 
 use futures::FutureExt;
-use futures::channel::mpsc::{UnboundedSender, unbounded};
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::future::Fuse;
 use futures::stream::{FuturesUnordered, StreamExt};
 use moonpool_core::{LocalStorageProvider, LocalTimeProvider, RandomProvider};
-use moonpool_rpc::{
-    AccessClass, IncomingRequest, RpcConfig, RpcDriver, RpcError, RpcHandle, RpcProviders,
-};
+use moonpool_rpc::{AccessClass, IncomingRequest, RpcConfig, RpcDriver, RpcError, RpcProviders};
+use paros_client::election::{self, Leader};
 use paros_client::{CallError, Calls, Patience, forming, rpc_config};
+use paros_control::cell::health::TaskHealth;
+use paros_control::cell::reign::Rules;
 use paros_control::cell::{Cell, Description, Plan, Start, Task, WriteLimits, lost, work};
 use paros_journal::task::{Policy, TaskError};
 use paros_journal_moonpool::storage::{self, JournalConfig};
 use paros_journal_moonpool::{Bounded, JournalRpc};
 use paros_protocol::{
-    CatalogServer, FormReply, FormRequest, FormationRequest, FormationServer, IdentifyReply,
-    Status, WHERE_IS, WhereIs,
+    CatalogRequest, CatalogServer, CellControllerRef, FormReply, FormRequest, FormationRequest,
+    FormationServer, IdentifyReply, Status, WHERE_IS, WhereIs,
 };
 
+use prost::Message;
+
+use crate::controller::{Machinery, run_cell_controller};
 use crate::disk::Disk;
 use crate::follow::follow;
 use crate::tasks::{Job, Runner};
@@ -90,6 +99,14 @@ pub struct Settings {
     /// not there. A request waits for two reads at most, so two times this
     /// stays below the longest wait of a client ([`Patience::call`]).
     pub slow_read: Duration,
+    /// The times and the sizes of the election of the controller. Every
+    /// machine of the cell uses the same ones.
+    pub election: election::Config,
+    /// The times of a reign of the controller.
+    pub reign: Rules,
+    /// How long a machine has to answer the controller. Floor: above two round
+    /// trips to a machine.
+    pub health: Duration,
 }
 
 impl Settings {
@@ -113,6 +130,9 @@ impl Settings {
             scrub: Duration::from_secs(10),
             follow: Duration::from_millis(500),
             slow_read: Patience::DEFAULT.call / 3,
+            election: election::Config::DEFAULT,
+            reign: Rules::DEFAULT,
+            health: Duration::from_secs(1),
         }
     }
 }
@@ -192,6 +212,7 @@ async fn life<P: RpcProviders, W: Watch>(
     let at = settings.socket.to_string();
     let (driver, rpc) = RpcDriver::listen(providers.clone(), &at, config.clone()).await?;
     let journals = JournalRpc::register(&rpc, &config)?;
+    let (tell_lost, lost_tasks) = unbounded();
     let runner = Runner {
         providers: providers.clone(),
         journals: journals.clone(),
@@ -200,6 +221,7 @@ async fn life<P: RpcProviders, W: Watch>(
         store: settings.store.clone(),
         policy: settings.policy,
         watch,
+        lost: tell_lost,
     };
     let (jobs, started) = unbounded();
     let calls = Calls::new(
@@ -213,11 +235,19 @@ async fn life<P: RpcProviders, W: Watch>(
         settings,
         cell: None,
         jobs,
-        running: BTreeSet::new(),
+        running: BTreeMap::new(),
         ticket: None,
     };
     let (driver, tasks) = (pin!(driver.run().fuse()), pin!(runner.run(started).fuse()));
-    let served = pin!(machine.serve(&rpc, &calls, &providers, &journals).fuse());
+    let on = Machinery {
+        providers: &providers,
+        rpc: &rpc,
+        journals: &journals,
+        calls: &calls,
+        settings,
+        watch,
+    };
+    let served = pin!(machine.serve(&on, lost_tasks).fuse());
     let (mut driver, mut tasks, mut served) = (driver, tasks, served);
     futures::select_biased! {
         error = driver => Err(MachineError::Failed(error)),
@@ -234,24 +264,23 @@ struct Machine<'a, S: LocalStorageProvider> {
     cell: Option<Cell>,
     jobs: UnboundedSender<Job>,
     /// The tasks that run, and the lost nodes that this machine answers for.
-    running: BTreeSet<Task>,
+    running: BTreeMap<Task, TaskHealth>,
     /// The ticket of the last answer to `identify`.
     ticket: Option<u64>,
 }
 
 impl<S: LocalStorageProvider> Machine<'_, S> {
-    async fn serve<P: RpcProviders>(
+    async fn serve<P: RpcProviders, W: Watch>(
         mut self,
-        rpc: &RpcHandle<P>,
-        calls: &Calls<P>,
-        providers: &P,
-        journals: &JournalRpc<P>,
+        on: &Machinery<'_, P, W>,
+        mut lost_tasks: UnboundedReceiver<Task>,
     ) -> Result<Infallible, MachineError> {
+        let (providers, rpc, calls) = (on.providers, on.rpc, on.calls);
         self.start().await?;
         let public = AccessClass::Public;
         let mut catalog = CatalogServer::register(rpc, public)?;
         let mut formation = FormationServer::register(rpc, public)?;
-        let here = answer::where_is(&catalog.interface_ref(), &formation.interface_ref(), None);
+        let mut here = answer::where_is(&catalog.interface_ref(), &formation.interface_ref(), None);
         let (_, mut asked) = rpc.register_well_known::<WhereIs>(WHERE_IS, public)?;
         let gone = || MachineError::Failed(io::Error::other("the network stopped"));
         let mut learning = FuturesUnordered::new();
@@ -262,19 +291,16 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         let (ask, requests) = unbounded();
         let mut to_reader = Some(requests);
         let mut following = Fuse::terminated();
+        let mut controlling = Fuse::terminated();
+        let (lead, mut leaders) = unbounded();
         loop {
             if let Some(plan) = self.disk.manifest().plan()
                 && let Some(requests) = to_reader.take()
             {
-                let follow = follow(
-                    providers,
-                    journals,
-                    Cell::formed(plan),
-                    self.settings,
-                    tell.clone(),
-                    requests,
-                );
+                let cell = Cell::formed(plan);
+                let follow = follow(on, cell.clone(), tell.clone(), requests);
                 following = Box::pin(follow).fuse();
+                controlling = Box::pin(run_cell_controller(on, cell, lead.clone())).fuse();
             }
             if self.disk.manifest().plan().is_none() && learning.is_empty() {
                 learning.push(learn(calls, self.ticket));
@@ -305,12 +331,18 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                 },
                 request = catalog.next().fuse() => {
                     let request = request.ok_or_else(gone)?;
-                    match self.cell.as_ref() {
+                    match (self.cell.as_ref(), request) {
+                        (cell, CatalogRequest::Report(IncomingRequest { reply, .. })) => {
+                            let machine = self.disk.manifest().machine();
+                            let _ = reply.send(&answer::report(machine, cell, &self.running));
+                        }
                         // The reader runs as long as the machine.
-                        Some(cell) if !answer::is_enough(cell, &request) => {
+                        (Some(cell), request) if !answer::is_enough(cell, &request) => {
                             let _ = ask.unbounded_send(request);
                         }
-                        cell => answer::catalog(cell, self.disk.manifest().plan(), request),
+                        (cell, request) => {
+                            answer::catalog(cell, self.disk.manifest().plan(), request);
+                        }
                     }
                 }
                 (ticket, plan) = learning.select_next_some() => {
@@ -322,7 +354,14 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                     self.cell = Some(cell);
                     self.start().await?;
                 }
+                leader = leaders.select_next_some() => {
+                    here.controller = leader.as_ref().and_then(controller);
+                }
+                task = lost_tasks.select_next_some() => {
+                    self.running.insert(task, TaskHealth::Lost);
+                }
                 error = following => return Err(error),
+                error = controlling => return Err(error),
                 _ = checked => {
                     self.disk.scrub().await?;
                     checked.set(providers.time().sleep(scrub).fuse());
@@ -393,7 +432,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             forming::took(plan, manifest.socket());
         }
         for (task, work) in work(self.disk.manifest(), self.cell.as_ref()) {
-            if self.running.contains(&task) {
+            if self.running.contains_key(&task) {
                 continue;
             }
             if work.start == Start::First {
@@ -406,7 +445,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             forming::formatted(journal, manifest.socket());
         }
         for (task, journal) in lost(self.disk.manifest(), self.cell.as_ref()) {
-            if !self.running.contains(&task) {
+            if !self.running.contains_key(&task) {
                 self.run(task, journal, true);
             }
         }
@@ -414,7 +453,12 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
     }
 
     fn run(&mut self, task: Task, journal: Description, lost: bool) {
-        self.running.insert(task);
+        let health = if lost {
+            TaskHealth::Lost
+        } else {
+            TaskHealth::Runs
+        };
+        self.running.insert(task, health);
         // The tasks end only with the machine.
         let _ = self.jobs.unbounded_send(Job {
             task,
@@ -422,6 +466,11 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             lost,
         });
     }
+}
+
+/// Where `leader` of the election serves the calls of the controller.
+fn controller(leader: &Leader) -> Option<CellControllerRef> {
+    CellControllerRef::decode(leader.data.as_slice()).ok()
 }
 
 /// Asks the other machines for the plan. Answers `ticket` with it.

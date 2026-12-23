@@ -1,0 +1,59 @@
+---
+// A topic page of a paper walkthrough (src/papers.ts): the page of Doc.astro,
+// with its place in the course, the scenes of the page for public/paper.js, and
+// a pager through the topics of every part. The index is before the first page
+// of the course and after the last one. The place, the short path and the bar of
+// a phone are data of the descriptor, each in a <nav>, so the word budget of the
+// page counts its own text only (src/lib/words.mjs).
+import Doc from "./Doc.astro";
+import PageTurn from "../components/PageTurn.astro";
+import { url } from "../nav";
+import { alsoOf, check, INDEX, pagerOf, pathOf, sectionsOf, sourcesOf, topicPage } from "../papers";
+
+interface Props { frontmatter: { paper: string; topic: string; scenes: string; description: string } }
+const { frontmatter: fm } = Astro.props;
+check();
+const { paper, topic, n, of, part, parts, chapter, optional, core, data } = topicPage(fm.paper, fm.topic);
+// One paper: its address. More: the list of them on the index.
+const sources = sourcesOf(paper);
+const link = sources.length === 1 ? sources[0].link : `${url(INDEX)}#${paper.slug}`;
+const pager = pagerOf(paper);
+const at = pager.findIndex((p) => p.path === pathOf(paper, topic));
+---
+<Doc title={topic.title} description={fm.description} section="paxos/" siblings={pager}>
+  <PageTurn slot="head" />
+  <nav slot="kicker" class="kicker label" aria-label="The part"><a href={`${url(INDEX)}#${paper.slug}`}>Paper · {paper.title}</a></nav>
+  <nav slot="meta" class="paper-place" aria-label="The place of the page">
+    <div class="meta label">
+      <span class="tnum">
+        Part {part} of {parts}
+        {chapter && <>{" · "}<span class="wide">chapter </span>{chapter.part}{" · "}<span class="wide">page </span>{chapter.n} of {chapter.topics.length}</>}
+        {" · "}page {n} of {of}
+      </span>
+      {topic.sections.length > 0 && <a href={link}>Paper: {sectionsOf(topic)}</a>}
+      {topic.also && <span>{alsoOf(topic)}</span>}
+      {topic.core && <span>★ short path</span>}
+      {optional && <span>optional reading</span>}
+    </div>
+    {chapter && chapter.topics.length > 1 && (
+      <ol class="paper-ticks" aria-label={`The pages of the chapter ${chapter.part}`}>
+        {chapter.topics.map(([t]) => (
+          <li><a href={url(pathOf(paper, t))} title={t.title} aria-label={t.title} aria-current={t === topic ? "page" : undefined} /></li>
+        ))}
+      </ol>
+    )}
+  </nav>
+  <slot />
+  {topic.core && (
+    <nav class="paper-core" aria-label="The short path">
+      {core ? <>★ Next on the short path: <a href={url(core.path)}>{core.title}</a></> : <>★ The short path ends here: <a href={url(INDEX)}>The papers</a></>}
+    </nav>
+  )}
+  <nav class="paper-foot label" aria-label="Previous and next page">
+    <a rel="prev" href={url(pager[at - 1].path)} aria-label={`Previous page: ${pager[at - 1].title}`}>← Previous</a>
+    <span class="tnum">{n} / {of}</span>
+    <a rel="next" href={url(pager[at + 1].path)} aria-label={`Next page: ${pager[at + 1].title}`}>Next →</a>
+  </nav>
+  <script is:inline type="application/json" id="paper-scenes" set:html={JSON.stringify(data).replace(/</g, "\\u003c")} />
+  <script is:inline src={url("paper.js")} />
+</Doc>

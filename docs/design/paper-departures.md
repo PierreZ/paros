@@ -30,11 +30,12 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   proxy `k % proxies` and column `(k / proxies) % cols` (`AcceptorConfig::column_of`,
   `proxy_of`). A driver may name another proxy, no proxy (`Delegation`, D10) or another column
   (`ColocatedNode::propose_in`). Why: the core has no random source, and each new round moves a
-  stalled slot to the next pair, so the slot meets every pair. Check: [`specs/tla/grid-recover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/grid-recover/)
+  stalled slot to the next pair, so the slot meets every pair, in the rounds in which the leader
+  skips no proxy leader (D14). Check: [`specs/tla/grid-recover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/grid-recover/)
   (`live`, `live_three`, `live_wide` pass; the controls `live_counter`, a counter that moves one
   step for each `Phase2a`, `live_lockstep` and `live_fixed` fail). Decided in #1787
-  (Compartmentalized C1). The rule does not avoid a pair it knows is dead: `known-limits.md`
-  L32.
+  (Compartmentalized C1). The leader skips a proxy leader that is behind (D14). It
+  does not avoid a column it knows is dead: `known-limits.md` L32.
 - **D2. Below the leader's chosen watermark, a replica learns from a peer.** Paper-silent. As in
   frankenpaxos, a new round proposes nothing below the leader's chosen watermark. paros adds two
   rules: the leader ignores a `Recover` below that watermark (frankenpaxos does not read the
@@ -72,7 +73,11 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   is not counted. The round ends once the rest of its row holds no quorum, and its reads try again
   on the newest basis that the reader has. The reader keeps the acceptors that refused on its
   basis, and a read that names no row goes to a row that they do not stop
-  while there is one (`AcceptorConfig::read_row`): an acceptor can promise a campaign that never wins. The read index
+  while there is one (`AcceptorConfig::read_row`): an acceptor can promise a campaign that never wins.
+  In the same way it goes past an acceptor that left a round with no answer for
+  `READ_SILENT_TICKS`, until that one answers any question. SRSM §3.4 lets a reader ask any
+  row, so this changes no safety rule: the judges are `READ_PAST_SILENCE` and `ROW_SERVES` of
+  consensus-sim (`cluster/silent.rs`), and no Specular model checks it. The read index
   is the maximum watermark raised to the basis's fence. Two rows of a full-column grid never meet, so a Phase 1 of ballot b takes one promise in each row of
   each older configuration of `H_b` (the seal, #1209 (seal each row of a full grid),
   `AcceptorConfig::has_phase1_seal`). Why: a read on an old configuration can miss a write of a
@@ -228,6 +233,47 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   pass; the controls `grid_majority`, `plus_one`, `tally_none`, `two_current`, `damage_drop`,
   `repair_peer` and `drop_first` fail), [`specs/tla/ctrl-grid-majority/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/ctrl-grid-majority/) (`majority`) and
   [`specs/tla/ctrl-grid-restart/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/ctrl-grid-restart/) (`grid4_restart`).
+- **D14. A leader skips a proxy leader that is behind.** SRSM §3.1 sends each `Phase2a` to "a
+  randomly selected proxy leader" and says nothing of one that is down; frankenpaxos counts them
+  round robin and skips none. paros: a proxy leader answers each beat of the leader
+  (`ProxyHeartbeatAck`) with the number of the beat, and a leader hands no round to one while
+  another one answered a newer beat. The slots of the one it skips go round the others, and it gets
+  them again once it answers the newest beat too. With none ahead of the others, the pair rule (D1)
+  stands (`node/proxies.rs`). Why: with one proxy leader of `p` down or slow, one slot in `p`
+  waits for a new round, so the leader campaigns again for as long as the clients write. The
+  rounds alternate: for `proxies * cols` rounds the leader skips, and for as many it does not, so
+  that a stalled slot still meets every pair. Without that, a proxy leader that answers first and
+  reaches no acceptor takes every slot of every round. No timeout
+  is part of the rule: a round ends too late when it outlasts the shortest patience of any
+  learner, which the leader does not know. The cost: in the rounds that skip, a proxy
+  leader whose answers always come a beat after the first ones gets no slot, also when it is fast
+  enough for a round, so the nearest ones carry the load alone. A smaller difference has the same
+  effect in the part of a beat before the others answer. A leader that starts in the
+  other rounds campaigns up to `proxies * cols` times before it skips. A proxy leader contributes nothing to a
+  decision, so the choice changes no safety rule. Check: the walk `lost-proxy` of `consensus-sim`,
+  with the controls `DeafToProxies` (the leader hears no answer), `PromptBeats` (an answer hides
+  that the proxy leader is slow), `DeafToReturned` (a proxy leader that comes back gets no
+  slot) and `FirstTakesAll` (the leader skips in every round). No Specular run checked it yet (#1949 (questions for Specular)).
+- **D15. The replica tier of a journal is a fixed list, a lost replica starts again empty under
+  its index, and the nodes still learn.** SRSM §3.3 has a fixed set of replicas and no disk
+  fault; frankenpaxos never replaces a replica. paros-journal: `JournalConfig::replicas` is fixed
+  for the life of a journal, and every configuration names that many replicas (L35 of
+  `known-limits.md`). A replica whose store is lost is formatted again under the same index
+  (`JournalConfig::replica_config`) and catches up from the nodes of its pool; it holds no
+  promise and no vote. The shard of the tier (`shard::replicas`) keeps all its replicas but
+  `f`, so the fault engine never takes the stores of `f + 1` of them. Open: the leader keeps the
+  highest report of each replica (`node/watermark.rs`), so the old watermark of a lost replica
+  counts in the floor point until the replica reports past it again, or a leader with no
+  reports takes over. No judge sees this case today: every node keeps its learned log, so a
+  slot that only lost replicas held is still on the nodes. #1949 holds the question for
+  Specular. Each node keeps its
+  learned log beside the tier (the module doc of `replica_node.rs` says why a node stays a
+  learner). Why: a replica is named by its index (`ReplicaId::replier_of`, the rows of a read),
+  so the tier keeps its indexes. Check: journal-sim runs a tier of two or three replicas on most
+  seeds, on machines of their own that take every fault of the level, and its judges hold; the
+  mark `journal-sim: a replica with a lost store learned again` shows a lost replica that learns
+  from the nodes (liveness, not the open case above). The example `replicas` of paros-journal
+  runs a tier with no fault.
 
 ## Matchmaker Paxos
 
@@ -425,31 +471,38 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   owner that orders only through a leader. A removal of this rule needs a simulation
   judge with a red control first. The liveness check of `owner-config/` with per-node stored
   configurations, beats and `Released` refusals is a question for a later Specular run (#1949).
-- **M12. A node is a spare only once a scrub read its whole store.** Neither paper says anything
-  on it: both take stable storage that keeps what it wrote. MMP reuses a node that left (M3).
-  paros: a node reports in its feedback that its store is whole (`Feedback::Node::whole`) once a
-  scrub read all of it, with no damage found, in a pass that began after the store opened and
-  after the node last left its configuration (`Storage::scrub`), and it holds again each record that the store handed over as faulty (no
-  faulty accepted record, no hole under its chosen prefix). The journal controller offers only
-  such a node as a spare (`spare_nodes` in `task/controller.rs`), and the operator of journal-sim
-  names only such a node in a move. Why: rot can strike the store of a node while it is out of
-  every configuration, and nothing reads that store until a move names it again. The move then
-  counts the damaged record as a copy: in journal-sim (top 12407184622061182353) a move onto
-  such a spare left a learned record with 1 clean copy of 3. A member's scrub finds rot while
-  its peers still hold the record; a spare's scrub must end before a move counts on it. Check:
-  no model (the models take stable storage). journal-sim is the control: settle rule 5 asks every
-  spare to report a whole store, and the fault engine's shard rule fails on that seed without the
-  rule. A spare that still owes this pass scrubs at every beat with a larger budget (`SCRUB_EVERY` in
-  `paros-journal-moonpool`), since it serves no traffic: at the pace of a member, a pass over a
-  busy store took longer than the quiet tail of journal-sim. After the pass it
-  scrubs at the pace of a member: an idle spare does not read its disk at every beat for ever.
-  So rot that strikes a spare after its pass is found as late as rot that strikes a member. Limit: a spare can hold a faulty
-  vote of a slot past the end of the log (a late vote of a deposed leader that no quorum took).
-  Only an accept at the slot or an acceptor floor past it drops that vote. A spare gets no
-  accept, and the floor (a leader's floor point, carried on its beats) moves only when the journal
-  chooses more slots. So such a spare stays not whole while the journal is idle, and a client
-  write heals it. The quiet tail of journal-sim writes while a spare is not whole
-  (`Settle::spares_not_whole`).
+- **M12. A node is a spare only once a scrub read its whole store.** Neither paper says anything on
+  it: both take stable storage that keeps what it wrote. MMP reuses a node that left (M3). paros: a
+  node reports in its feedback that its store is whole (`Feedback::Node::whole`) once a scrub read
+  all of it, with no damage found, in a pass that began after the store opened and after the node
+  last left its configuration (`Storage::scrub`), and each entry that the store knows to be damaged
+  is written again: a vote, a learned record, also one above the chosen prefix, and the sealed
+  state. Damage that only a merge of the files removes also keeps the store from being whole until
+  the merge is done. A store that learns of damage after that pass takes its report back: a new
+  pass with no known damage in any of its steps must end first (`Scrubbed::Damage`). The journal
+  controller offers only such a node as a spare (`spare_nodes` in
+  `task/controller.rs`), and the operator of journal-sim names only such a node in a move. Why: rot
+  can strike the store of a node while it is out of every configuration, and nothing reads that
+  store until a move names it again. The move then counts the damaged record as a copy, and a
+  learned record can be left with 1 clean copy of 3. A member's scrub finds rot while its peers
+  still hold the record; a spare's scrub must end before a move counts on it. Check: no model (the
+  models take stable storage). journal-sim compares each report of a whole store with the records
+  that the simulated disk surely reads wrong (`under_test/whole.rs`), and a scrub that reads
+  nothing turns it red (`a_node_whose_scrub_reads_nothing_turns_red`). Settle rule 5 asks every
+  spare to report a whole store. A spare that still owes this pass scrubs at every beat with a
+  larger budget (`SCRUB_EVERY` in `paros-journal-moonpool`), since it serves no traffic: at the
+  pace of a member, a pass over a busy store took longer than the quiet tail of journal-sim. After
+  the pass it scrubs at the pace of a member: an idle spare does not read its disk at every beat
+  for ever. A spare that waits for the write of a damaged record keeps that pace too, since no pass
+  can count before it. So rot that strikes a spare after its pass is found as late as rot that strikes a
+  member. At the pace of a member the node also rests after each scrub, 15 times as long as the
+  scrub took and 10 s at most, so that a slow disk keeps time for the journal
+  (`Tunables::scrub_rest`). Limit: a spare can hold a faulty vote of a slot past the end of the log (a late vote of a
+  deposed leader that no quorum took). Only an accept at the slot or an acceptor floor past it
+  drops that vote. A spare gets no accept, and the floor (a leader's floor point, carried on its
+  beats) moves only when the journal chooses more slots. So such a spare stays not whole while the
+  journal is idle, and a client write heals it. The quiet tail of journal-sim writes while a spare
+  is not whole (`Settle::spares_not_whole`).
 - **M13. A candidate passes a GC floor on.** MMP §3.4: the leader of ballot `b` sends
   `GarbageA⟨b⟩` to the matchmakers, and waits for f + 1 `GarbageB⟨b⟩`. Neither the paper nor
   frankenpaxos says what a matchmaker does that missed the message when that leader is gone.

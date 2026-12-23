@@ -126,8 +126,8 @@ const f = (n: number) => FLAVORS[n - 1];
   error, in one run of the lesson's hand model (<a href={`${REPO}/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla`}><code>specs/tla/</code></a>, commit <code>301b57d</code>) on {TLC_RUN.date} (or on the day that the lesson names).</p>
   <p class="aside">Your progress stays in this browser only.
   <button type="button" class="linkish" data-course-forget hidden>Forget my progress</button></p>
-  <p>Then the <a href={url("paxos/concepts/")}>concepts</a>: one short entry for each idea that
-  paros uses.</p>
+  <p>Then the <a href={url("paxos/concepts/")}>concepts</a>, one entry for each idea, and the{" "}
+  <a href={url("paxos/papers/")}>papers</a>, told with drawings.</p>
 
   <h2 id="order">The flavors</h2>
   <ol class="index-list flavor-order" data-from="website/site/src/flavors.ts">
@@ -174,7 +174,7 @@ const f = (n: number) => FLAVORS[n - 1];
       p.hidden = false;
     }
     var f = document.querySelector("[data-course-forget]");
-    if (any || last) {
+    if (any || last || c.papers()) {
       f.hidden = false;
       f.addEventListener("click", function () { c.forget(); location.reload(); });
     }

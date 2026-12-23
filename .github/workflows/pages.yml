@@ -45,10 +45,13 @@ permissions:
   pages: write
   id-token: write
 
-# A pull request builds in its own group, so it never cancels a deploy of main.
+# A pull request builds in its own group, so it never cancels a deploy of main,
+# and a new push to it cancels its older run. A run on main always finishes:
+# a newer merge waits behind it, and GitHub keeps only the newest run that
+# waits. So the site deploys also when merges come faster than one build.
 concurrency:
   group: pages-${{ github.event_name == 'pull_request' && github.ref || 'deploy' }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:

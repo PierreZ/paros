@@ -79,7 +79,8 @@ impl ColocatedNode {
         // The beat also reaches each proxy of the configuration: a proxy
         // forgets its rounds below the chosen watermark, and a round whose
         // slot another round chose gets no later delegation that would
-        // carry the watermark to it.
+        // carry the watermark to it. Its answer shows that it runs
+        // (`node/proxies.rs`).
         for proxy in 0..self.belief.config().proxy_count() {
             let proxy = ProxyId(u64::try_from(proxy).expect("a proxy count fits a u64"));
             self.pending_messages
@@ -126,6 +127,7 @@ impl ColocatedNode {
             } else {
                 self.become_follower(Some(from));
             }
+            self.follow_leadership(ballot);
             // The leader's configuration rides on its beats, so a follower
             // that missed the `Prepare` still learns the latest one.
             self.follow_ballot(ballot, config);

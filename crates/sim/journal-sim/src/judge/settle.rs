@@ -38,8 +38,8 @@
 //!    keeps its promises and votes), and a registration or a belief below
 //!    the ballot of the leader does not count (#1718 (a spare stays a
 //!    spare)). Each spare reports a whole store: a scrub read all of it
-//!    and the node repaired each record that its store handed over as
-//!    faulty (departure M12), so a move may name it. The fault
+//!    and the store knows of no damage (departure M12), so a move may name
+//!    it. The fault
 //!    engine keeps such a spare until the heal ends (the node pool of `paros_journal::shard`), so a
 //!    wiped member at the end is a heal that did not end, whether a spare
 //!    is left or not.
@@ -53,8 +53,9 @@
 //!    (item M3 of `paros_controller::rules`), so a member that stays frozen
 //!    with no known successor is a publication that did not end (L26,
 //!    closed). Each member of the set in force is in the pool of
-//!    matchmakers that the topology drew ([`Event::MatchmakerPool`]), not
-//!    only in the system's own reports.
+//!    matchmakers that the topology drew ([`Event::MatchmakerPool`]), or
+//!    joined it since under a new id ([`Event::MatchmakerJoined`], #1869
+//!    (pool refills)), not only in the system's own reports.
 //! 7. Each node that a matchmaker holds retired, or that the operator
 //!    asked to retire ([`Event::Decommissioned`]), and that is not a member
 //!    and not wiped is retired: the matchmaker refuses each registration
@@ -75,10 +76,24 @@
 //!    down a call can draw it at each copy until its timeout; a reply that
 //!    an unbatcher that is down should carry is lost the same way. The
 //!    leader hands the Phase 2 of each slot to one proxy leader, by slot
-//!    and round: a slot of a proxy that is down stalls until a new round
-//!    moves it to the next proxy. So a
+//!    and round, past one that is behind the others: a slot that it handed to a proxy that
+//!    stops waits for a new round. So a
 //!    journal whose write path did not come back after the faults stopped
 //!    did not converge.
+//!
+//! 9. Each member of the configuration in force that is not wiped learned
+//!    the log: its store holds a chosen index at or above the highest one
+//!    that a store held when the last write of the quiet tail was
+//!    acknowledged ([`NodeWrite::ChosenIndex`]). A chosen index covers every
+//!    slot up to it, so such a member learned each of them or the state that
+//!    its trimmed part folded to. The rule reads the index only: a learned
+//!    record that is damaged later is the matter of the judge of the stores
+//!    and of the scrub. An index that a crash lost before it was durable
+//!    counts for nothing, because one node alone can be a write quorum: it
+//!    then calls a slot chosen in the batch that holds its own vote, and
+//!    the crash loses both. A catch-up that stalls for ever leaves one copy
+//!    fewer than the configuration says, and the next fault then costs more
+//!    than it should.
 //!
 //! **Steady.** Settled at one moment is not a stable state: a journal that
 //! keeps electing new leaders is settled whenever two polls land in calm
@@ -117,7 +132,9 @@ pub const SILENT_WINDOWS: u64 = 2;
 /// settled at least twice.
 pub const STEADY_WINDOWS: u64 = 2 * SILENT_WINDOWS;
 
-use crate::event::{AcceptorId, Event, MatchmakerRef, MatchmakerReport, NodeReport, Stamped};
+use crate::event::{
+    AcceptorId, Event, MatchmakerRef, MatchmakerReport, NodeReport, Stamped, store::NodeWrite,
+};
 use crate::operation::{Answer, Operation};
 
 /// The judge of the quiet tail.
@@ -152,7 +169,8 @@ pub struct Settle {
     /// of the next one does not hide the next one.
     serving: BTreeMap<crate::topology::TaskId, u64>,
     /// The pool of matchmakers of the topology
-    /// ([`Event::MatchmakerPool`]), if the stream holds it.
+    /// ([`Event::MatchmakerPool`]), if the stream holds it, and each
+    /// matchmaker that joined since ([`Event::MatchmakerJoined`]).
     matchmaker_pool: Option<BTreeSet<MatchmakerRef>>,
     /// The window of beats, in milliseconds ([`Event::Pace`]).
     window_ms: Option<u64>,
@@ -161,6 +179,15 @@ pub struct Settle {
     /// The leadership that the journal settled in, and the time of the
     /// first poll that found it settled in it, while it stays so.
     steady: Option<(Lead, u64)>,
+    /// The chosen index that the store of each node holds.
+    chosen: BTreeMap<AcceptorId, u64>,
+    /// The chosen index in the batch that each node hands to its store.
+    choosing: BTreeMap<AcceptorId, u64>,
+    /// The highest chosen index that the store of a node ever held.
+    highest: Option<u64>,
+    /// [`Self::highest`] when the last write first sent after the faults
+    /// stopped was acknowledged: each member must reach it.
+    learn_to: Option<u64>,
 }
 
 /// A settled leadership: the leader, its ballot, and the configuration
@@ -301,7 +328,7 @@ impl Settle {
         !self.retired.is_empty()
     }
 
-    /// Why the journal is not settled now, empty when it is (rules 1 to 8
+    /// Why the journal is not settled now, empty when it is (rules 1 to 9
     /// of the module). The quiet tail waits until it is empty.
     #[must_use]
     pub fn unsettled(&self) -> Vec<String> {
@@ -318,6 +345,7 @@ impl Settle {
         };
         self.judge_heal(&members, &mut why);
         self.judge_whole(&members, &mut why);
+        self.judge_learned(&members, &mut why);
         self.judge_matchmakers(&mut why);
         let down: Vec<u16> = self
             .write_path
@@ -424,7 +452,7 @@ impl Settle {
         let damaged = self.not_whole(members);
         if !damaged.is_empty() {
             why.push(format!(
-                "spares {damaged:?} do not report a whole store: a scrub did not read all of it, or a record it handed over as faulty is not repaired"
+                "spares {damaged:?} do not report a whole store: a scrub did not read all of it, or damage that it knows of is not repaired"
             ));
         }
     }
@@ -451,6 +479,41 @@ impl Settle {
                     .is_some_and(|(_, report)| !report.whole)
             })
             .collect()
+    }
+
+    /// Rule 9: each member that is not wiped learned the log.
+    fn judge_learned(&self, members: &[AcceptorId], why: &mut Vec<String>) {
+        let Some(learn_to) = self.learn_to else {
+            return;
+        };
+        let behind: Vec<(u64, Option<u64>)> = members
+            .iter()
+            .filter(|member| !self.wiped.contains(member))
+            .map(|member| (member.0, self.chosen.get(member).copied()))
+            .filter(|(_, chosen)| chosen.is_none_or(|chosen| chosen < learn_to))
+            .collect();
+        if !behind.is_empty() {
+            why.push(format!(
+                "members {behind:?} (node, chosen index) did not learn the log up to slot \
+                 {learn_to}, chosen when the last write was acknowledged"
+            ));
+        }
+    }
+
+    /// Reads the chosen index of `acceptor` in a batch that it hands to its
+    /// store. A replica that takes the trimmed state of a peer holds what
+    /// every slot below its new floor chose.
+    fn chooses(&mut self, acceptor: AcceptorId, writes: &[NodeWrite]) {
+        let chosen = writes.iter().filter_map(|write| match write {
+            NodeWrite::ChosenIndex(slot) => Some(*slot),
+            NodeWrite::Trim {
+                floor, jump: true, ..
+            } => floor.checked_sub(1),
+            _ => None,
+        });
+        if let Some(chosen) = chosen.max() {
+            self.choosing.insert(acceptor, chosen);
+        }
     }
 
     /// Rule 5: no wiped member.
@@ -507,7 +570,7 @@ impl Settle {
             if !outside.is_empty() {
                 why.push(format!(
                     "the matchmaker set in force (generation {}) names matchmakers {outside:?} \
-                     outside the pool of the topology",
+                     outside the pool of the topology and the matchmakers that joined since",
                     set.generation
                 ));
             }
@@ -635,6 +698,11 @@ impl Judge for Settle {
                         .collect(),
                 );
             }
+            Event::MatchmakerJoined { matchmaker } => {
+                if let Some(pool) = &mut self.matchmaker_pool {
+                    pool.insert(*matchmaker);
+                }
+            }
             Event::Wiped { acceptor } | Event::Damaged { acceptor } => {
                 self.wiped.insert(*acceptor);
             }
@@ -646,6 +714,22 @@ impl Judge for Settle {
             }
             Event::VoteSent { acceptor, .. } => {
                 self.used.insert(*acceptor);
+            }
+            Event::Persists { acceptor, writes } => self.chooses(*acceptor, writes),
+            Event::Persisted { acceptor } => {
+                if let Some(chosen) = self.choosing.remove(acceptor) {
+                    let held = self.chosen.entry(*acceptor).or_default();
+                    *held = chosen.max(*held);
+                    self.highest = self.highest.max(Some(chosen));
+                }
+            }
+            Event::StoreRead { acceptor, image } => {
+                self.choosing.remove(acceptor);
+                self.highest = self.highest.max(image.chosen);
+                match image.chosen {
+                    Some(chosen) => self.chosen.insert(*acceptor, chosen),
+                    None => self.chosen.remove(acceptor),
+                };
             }
             Event::WritePath(tasks) => self.write_path.extend(tasks.iter().copied()),
             Event::Serves { task } => {
@@ -666,6 +750,7 @@ impl Judge for Settle {
                     && self.fresh(sent)
                 {
                     self.written = true;
+                    self.learn_to = self.highest;
                 }
             }
             _ => {}

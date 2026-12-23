@@ -753,8 +753,8 @@ impl ColocatedNode {
             // the same one that fills an election's undescribed slot — spends
             // a `Command::Noop` on it.
             let command = decision.command.unwrap_or(Command::Noop);
-            // The repair's round is an ordinary Phase-2 round: the proxy of
-            // the pair rule runs it on a proxy deployment.
+            // The repair's round is an ordinary Phase-2 round: the proxy
+            // that the leader picks runs it on a proxy deployment.
             self.start_accept_round(slot, command, Delegation::Auto);
         }
     }
@@ -821,6 +821,7 @@ impl ColocatedNode {
         self.role = NodeRole::Leader;
         self.leader = Some(me);
         self.ballot = outcome.ballot;
+        self.follow_leadership(self.ballot);
         // Registration precedes exercise (#120, invariant 5): Phase 2 runs
         // under exactly the configuration this ballot was registered with.
         // The plain path's static configuration stays bound to no ballot.
@@ -1131,7 +1132,7 @@ impl ColocatedNode {
             return;
         }
         // An election's recovery — the P2c re-proposals and the gap fills —
-        // runs ordinary Phase-2 rounds: the proxy of the pair rule runs each
+        // runs ordinary Phase-2 rounds: the proxy that the leader picks runs each
         // one on a proxy deployment (Compartmentalized Paxos §3.1: every
         // Phase 2 goes through a proxy).
         let mut processed = 0_usize;

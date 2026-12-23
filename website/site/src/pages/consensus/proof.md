@@ -28,10 +28,10 @@ Each flavor of `for_each_flavor!` has its row, or the build fails.
 |---|---|---|
 | Single decree | `decree` | the decree walk (`src/decree.rs`) |
 | Multi-Paxos on a majority and a grid | `multi_paxos` | `multi_paxos`, `compaction`, `grid` |
-| Proxy leaders | `proxy_leader` | `proxies`, `compartments` |
+| Proxy leaders | `proxy_leader` | `proxies`, `compartments`; `lost_proxy` (a proxy leader that is down, slow or cut off while a client writes, oracles only) |
 | Batchers | `batcher` | the batcher walk (`src/batcher.rs`) |
 | Replicas and the read replica | `compartments` | `compartments_compacting`; `seated_again`, `seated_again_moved` (a replica that loses its disk and comes back empty; oracles only) |
-| Leaderless reads | `reads` | `lagging_reads`; `cut_off_reads`, `cut_off_grid_reads` (a member that refuses every read), `lagging_grid_reads` (a reader on a grid row that missed a move, judged by the seal of each row): all three oracles only |
+| Leaderless reads | `reads` | `lagging_reads`; `cut_off_reads`, `cut_off_grid_reads` (a member that refuses every read), `silent_grid_reads` (a member that gives no answer, then comes back), `lagging_grid_reads` (a reader on a grid row that missed a move, judged by the seal of each row): all of these oracles only |
 | Matchmaker Paxos | `matchmaker`, `matchmaker_grid` | `matchmakers`, `reconfiguring`; `reconfigured_compartments` (oracles and the early GC control only); `removed_leader` (a leader that its own move removes, oracles only) |
 | Retirement | `retire` | `retiring`; `retirement`, `slow_learners`, `old_leader`, `behind_replicas` (oracles only) |
 | Matchmaker set handover | `handover` | `handover`; `owner_heal` (a starved member healed by a handover of the set to itself); `later_wipe` (a lost disk at a later generation); `retiring_handover` (retirements across handovers, oracles only) |

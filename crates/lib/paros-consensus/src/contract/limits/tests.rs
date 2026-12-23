@@ -24,6 +24,7 @@ fn a_page_of_one_is_valid() {
         registry_page: 1,
         page_bytes: 1,
         table_page: 1,
+        table_patience: 1,
     }
     .assert_valid();
 }

@@ -1,13 +1,15 @@
 //! The answers of a machine. The calls themselves run in the example
 //! `cell_sim`.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
 use moonpool_rpc::{AccessClass, Endpoint, EndpointToken, Incarnation};
 use paros_consensus::journal::{JournalId, Seq};
+use paros_control::cell::health::TaskHealth;
 use paros_control::cell::{
     Cell, CellIds, Created, Creation, Description, Done, JournalName, MachineId, Plan, Refusal,
-    RequestId, TenantId, TenantName, WriteLimits,
+    RequestId, Task, TenantId, TenantName, WriteLimits,
 };
 use paros_protocol::{
     CatalogRef, CellControllerRef, CreateRequest, FormationRef, ListRequest, ListTenantsRequest,
@@ -257,6 +259,35 @@ fn a_machine_serves_the_plan_that_it_holds() {
     assert_eq!(Plan::from_bytes(&served.plan), Some(plan));
     let none = answer::plan(None);
     assert_eq!((none.status(), none.plan.len()), (Status::NotReady, 0));
+}
+
+#[test]
+fn a_report_names_each_task_and_the_position_of_the_cell() {
+    let mut cell = Cell::formed(&plan(WriteLimits::DEFAULT));
+    let control = cell.control().clone();
+    let task = |role| Task {
+        tenant: control.tenant,
+        journal: control.journal,
+        role,
+    };
+    let mut roles = control.tasks().map(|(role, _)| role);
+    let (one, other) = (roles.next(), roles.next());
+    let one = task(one.expect("a task"));
+    let other = task(other.expect("two tasks"));
+    let tasks = BTreeMap::from([(one, TaskHealth::Runs), (other, TaskHealth::Lost)]);
+
+    let report = answer::report(MachineId(7), None, &tasks);
+    assert_eq!((report.machine, report.position), (7, None));
+    let mut told = vec![(one.name(), false), (other.name(), true)];
+    told.sort();
+    let named = report.tasks.into_iter().map(|task| (task.name, task.lost));
+    assert_eq!(named.collect::<Vec<_>>(), told);
+
+    let read = cell.position();
+    found(&mut cell, "acme", 2);
+    let report = answer::report(MachineId(7), Some(&cell), &tasks);
+    assert_eq!(report.position, Some(cell.position().0));
+    assert_ne!(cell.position(), read);
 }
 
 #[test]

@@ -21,7 +21,7 @@ const ROUND: usize = 6;
 const ROUNDS: usize = 10;
 
 /// What every level must do.
-const ALWAYS: [&str; 9] = [
+const ALWAYS: [&str; 15] = [
     "cell formed",
     "journal created",
     "task of a created journal",
@@ -31,6 +31,12 @@ const ALWAYS: [&str; 9] = [
     "election write",
     "whole read",
     "two inits at the same time",
+    "truncate",
+    "late call of an old controller",
+    "holder of the turn refused by a late call",
+    "controller gave its turn up",
+    "create during a takeover",
+    "create sent again after a lost answer",
 ];
 
 /// Runs green rounds at `level` until each of [`ALWAYS`] and of `wanted`
@@ -69,12 +75,25 @@ fn turns_red(level: Level, planted: Break, rules: &[&str]) {
 
 #[test]
 fn a_cell_holds_on_a_calm_network() {
-    holds(Level::Calm, &["init stopped in the middle"]);
+    holds(
+        Level::Calm,
+        &[
+            "init stopped in the middle",
+            "reign goes on in the same term",
+            "takeover that outlives its lease",
+        ],
+    );
 }
 
 #[test]
 fn a_cell_comes_back_when_every_machine_restarts() {
-    holds(Level::Reboot, &["whole cell restarted"]);
+    holds(
+        Level::Reboot,
+        &[
+            "whole cell restarted",
+            "controller stopped before its answer",
+        ],
+    );
 }
 
 #[test]
@@ -84,7 +103,13 @@ fn a_cell_holds_under_message_faults() {
 
 #[test]
 fn a_cell_holds_under_partitions() {
-    holds(Level::Cuts, &["init stopped in the middle"]);
+    holds(
+        Level::Cuts,
+        &[
+            "init stopped in the middle",
+            "takeover that outlives its lease",
+        ],
+    );
 }
 
 #[test]
@@ -155,4 +180,29 @@ fn a_machine_that_loses_a_matchmaker_store_with_no_fault_turns_red() {
 #[test]
 fn a_machine_that_stops_reading_the_control_journal_turns_red() {
     turns_red(Level::Calm, Break::StopsReading, &["liveness:"]);
+}
+
+#[test]
+fn a_machine_that_takes_the_control_journal_with_no_turn_turns_red() {
+    // The turn, and the last step of the machine.
+    turns_red(
+        Level::Calm,
+        Break::LeadsWithoutTerm,
+        &["and the turn is", "its last step is"],
+    );
+}
+
+#[test]
+fn a_takeover_that_goes_on_after_the_lease_turns_red() {
+    turns_red(Level::Calm, Break::LeadsLate, &["ran out"]);
+}
+
+#[test]
+fn a_controller_that_stops_on_a_refusal_turns_red() {
+    turns_red(Level::Calm, Break::StopsOnRefusal, &["liveness:"]);
+}
+
+#[test]
+fn a_creation_under_a_new_request_id_turns_red() {
+    turns_red(Level::Calm, Break::NewIdOnRepeat, &["create:"]);
 }

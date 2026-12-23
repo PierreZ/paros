@@ -5,21 +5,26 @@
 //! - [`answer`]: the answer to each call of `paros_protocol`, a pure
 //!   function of the cell.
 //! - [`join`]: the two calls that bring a machine in the cell.
+//! - [`controller`]: the controller of the cell, which one elected machine
+//!   runs.
 //! - `follow`: the reader of the control journal.
 //! - [`watch`]: what a program sees of the disk and of the tasks of its
 //!   machine.
 //!
 //! The machine runs the two journals of the cell and every journal that the
-//! control journal books on it. No machine is the controller yet.
+//! control journal books on it. One machine is also the controller.
 
 pub mod answer;
+pub mod controller;
 mod disk;
 pub mod flags;
 mod follow;
 pub mod join;
+mod journal;
 pub mod machine;
 mod tasks;
 pub mod watch;
 
+pub use controller::{Machinery, run_cell_controller};
 pub use machine::{MachineError, Settings, run};
 pub use watch::{Found, Reports, Watch};

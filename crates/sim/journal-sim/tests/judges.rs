@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 
+use journal_sim::event::store::NodeWrite;
 use journal_sim::event::{
     AcceptorId, Ballot, CallId, ClientId, DamagedRecord, Event, JournalRef, LeadReport,
     MatchmakerRef, MatchmakerReport, NodeReport, Registry, Stamped, VoteRecord,
@@ -2009,6 +2010,35 @@ fn a_handover_outside_the_pool_that_starts_is_red() {
 }
 
 #[test]
+fn a_handover_to_a_matchmaker_that_joined_is_judged_in_the_pool() {
+    // Matchmaker 9 is outside the pool of the first `Members` answer, and
+    // joins it later: a handover that names it may be refused as stale.
+    let handover = |joined: u64| {
+        let (mut h, _) = start();
+        h.push(Event::Change {
+            change: Change::Members,
+            answer: members(),
+        });
+        h.push(Event::MatchmakerJoined {
+            matchmaker: MatchmakerRef(joined),
+        });
+        let at = h.push(Event::Change {
+            change: Change::HandOver {
+                generation: 0,
+                matchmakers: vec![TaskId(4), TaskId(9)],
+            },
+            answer: ChangeAnswer::Refused("stale"),
+        });
+        (h, at)
+    };
+    let (h, _) = handover(9);
+    assert_eq!(h.verdict("inputs"), Verdict::Green);
+    // Another matchmaker joined: 9 is still outside the pool.
+    let (h, at) = handover(10);
+    h.assert_red("inputs", at, "outside the matchmaker pool");
+}
+
+#[test]
 fn a_move_with_no_member_that_starts_is_red() {
     let (h, at) = change_answered(
         Change::Reconfigure {
@@ -2726,6 +2756,26 @@ fn a_matchmaker_set_outside_the_pool_of_the_topology_is_red() {
 }
 
 #[test]
+fn a_matchmaker_set_with_a_matchmaker_that_joined_is_green() {
+    // The topology drew matchmakers 10 and 11; matchmaker 12 joined later.
+    quiet(&Journal::new(), &Journal::new(), |h| {
+        h.push(Event::MatchmakerPool(vec![TaskId(10), TaskId(11)]));
+        h.push(Event::MatchmakerJoined {
+            matchmaker: MatchmakerRef(12),
+        });
+    })
+    .assert_green();
+    // Matchmaker 13 joined, not 12: the set still names 12 from nowhere.
+    let h = quiet(&Journal::new(), &Journal::new(), |h| {
+        h.push(Event::MatchmakerPool(vec![TaskId(10), TaskId(11)]));
+        h.push(Event::MatchmakerJoined {
+            matchmaker: MatchmakerRef(13),
+        });
+    });
+    h.assert_unsettled("names matchmakers [12] outside the pool of the topology");
+}
+
+#[test]
 fn a_journal_that_does_not_stay_settled_is_red() {
     // The leader takes a new ballot between each two polls: every poll
     // finds the journal settled, and it never stays so.
@@ -2865,6 +2915,103 @@ fn a_spare_that_does_not_report_a_whole_store_is_unsettled() {
     h.assert_unsettled("spares [5] do not report a whole store");
     let whole = Journal::new().node(5, follows(&[1, 2, 3]));
     let h = quiet(&before, &whole, |_| {});
+    assert_eq!(h.verdict("settle"), Verdict::Green);
+}
+
+/// The stores of `nodes` make the chosen index `slot` durable.
+fn chooses(h: &mut History, nodes: &[u64], slot: u64) {
+    for acceptor in nodes.iter().copied().map(AcceptorId) {
+        h.push(Event::Persists {
+            acceptor,
+            writes: vec![NodeWrite::ChosenIndex(slot)],
+        });
+        h.push(Event::Persisted { acceptor });
+    }
+}
+
+/// The quiet tail of [`Journal::new`] whose last write is chosen at slot 7:
+/// `before` comes before that write, and `after` after it.
+fn last_write_chosen(
+    before: impl FnOnce(&mut History),
+    after: impl FnOnce(&mut History),
+) -> History {
+    let mut h = quiet(&Journal::new(), &Journal::new(), |h| {
+        chooses(h, &[1, 2, 3], 6);
+        before(h);
+        chooses(h, &[1], 7);
+    });
+    after(&mut h);
+    h.push(Event::Poll);
+    h
+}
+
+#[test]
+fn a_member_that_does_not_learn_the_log_is_unsettled() {
+    let rule = "members [(3, Some(6))] (node, chosen index) did not learn the log up to slot 7";
+    last_write_chosen(|_| {}, |h| chooses(h, &[2], 7)).assert_unsettled(rule);
+    // A batch that is not durable yet teaches nothing.
+    last_write_chosen(
+        |_| {},
+        |h| {
+            chooses(h, &[2], 7);
+            h.push(Event::Persists {
+                acceptor: AcceptorId(3),
+                writes: vec![NodeWrite::ChosenIndex(7)],
+            });
+        },
+    )
+    .assert_unsettled(rule);
+    // A node that boots without its chosen index must learn it again.
+    last_write_chosen(
+        |_| {},
+        |h| {
+            chooses(h, &[2, 3], 7);
+            h.push(Event::StoreRead {
+                acceptor: AcceptorId(3),
+                image: Box::default(),
+            });
+        },
+    )
+    .assert_unsettled("members [(3, None)]");
+}
+
+#[test]
+fn a_member_that_learns_the_log_settles() {
+    let h = last_write_chosen(|_| {}, |h| chooses(h, &[2, 3], 7));
+    assert_eq!(h.verdict("settle"), Verdict::Green);
+    // Node 3 takes the trimmed state of a peer, up to slot 7.
+    let h = last_write_chosen(
+        |_| {},
+        |h| {
+            chooses(h, &[2], 7);
+            let acceptor = AcceptorId(3);
+            let writes = vec![NodeWrite::Trim {
+                floor: 8,
+                state: Some(1),
+                jump: true,
+            }];
+            h.push(Event::Persists { acceptor, writes });
+            h.push(Event::Persisted { acceptor });
+        },
+    );
+    assert_eq!(h.verdict("settle"), Verdict::Green);
+    // Node 1 hands its store a chosen index and stops before it is durable:
+    // the crash loses the vote and the index, so no member owes that slot.
+    let h = last_write_chosen(
+        |h| {
+            let acceptor = AcceptorId(1);
+            let writes = vec![NodeWrite::ChosenIndex(62)];
+            h.push(Event::Persists { acceptor, writes });
+            h.push(Event::StoreRead {
+                acceptor,
+                image: Box::default(),
+            });
+        },
+        |h| chooses(h, &[2, 3], 7),
+    );
+    assert_eq!(h.verdict("settle"), Verdict::Green);
+    // Node 5 is no member: its place in the log does not count.
+    let h = last_write_chosen(|h| chooses(h, &[5], 2), |h| chooses(h, &[2, 3], 7));
     assert_eq!(h.verdict("settle"), Verdict::Green);
 }
 
@@ -3797,12 +3944,27 @@ fn a_write_with_no_answer_while_the_journal_is_settled_is_red() {
     h.assert_red("answered", at, "got no answer within the call timeout");
 }
 
+fn first_read() -> Operation {
+    Operation::Read {
+        from: Seq(0),
+        max: 1,
+    }
+}
+
 #[test]
-fn a_write_with_no_answer_before_the_journal_settled_is_green() {
-    // The write is sent after the faults stopped, before a poll finds the
+fn a_read_with_no_answer_while_the_journal_is_settled_is_red() {
+    let mut h = settled_with(&Journal::new());
+    let at = h.call(WRITER, first_read(), Answer::Unknown);
+    h.assert_red("answered", at, "got no answer within the call timeout");
+}
+
+#[test]
+fn a_call_with_no_answer_before_the_journal_settled_is_green() {
+    // The calls are sent after the faults stopped, before a poll finds the
     // journal settled: a change of leader may still cost a timeout.
     let h = quiet(&Journal::new(), &Journal::new(), |h| {
         h.call(WRITER, fifth_write(), Answer::Unknown);
+        h.call(WRITER, first_read(), Answer::Unknown);
     });
     assert_eq!(h.verdict("answered"), Verdict::Green);
 }

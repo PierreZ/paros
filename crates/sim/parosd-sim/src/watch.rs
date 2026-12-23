@@ -5,20 +5,27 @@ use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use election_sim::event::Life;
+use journal_sim::level::Level;
 use journal_sim::under_test::agreement::Agreement;
 use journal_sim::under_test::recorded::{
     RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage,
 };
+use journal_sim::under_test::whole::WholeReports;
 use moonpool_sim::SimContext;
 use paros_consensus::WriteOp;
+use paros_consensus::journal::WriterMode;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry, RegistryStorage};
-use paros_control::cell::{MachineId, Task};
+use paros_control::cell::{Description, MachineId, Step, Task};
 use paros_journal::config::{Address, Role};
-use paros_journal::ports::{Network, Storage};
+use paros_journal::ports::{Network, Scrub, Storage};
 use paros_journal::wire::Packet;
 use paros_journal_moonpool::storage::{self, NodeImage};
+use paros_replicated_state_machine::journal::Journal;
 use parosd::{Found, Watch};
 
+use crate::line::Line;
+use crate::planted::Break;
 use crate::record::Record;
 
 /// What the harness sees of one start of a machine.
@@ -27,25 +34,36 @@ pub struct Watched {
     record: Record,
     /// The tasks that this start began from a store.
     stores: Stores,
+    /// The number of this start.
+    life: Life,
+    level: Level,
+    planted: Option<Break>,
+    /// The judge of the reports of a whole store of each node, which its
+    /// store and its network share.
+    whole: Mutex<BTreeMap<Task, WholeReports>>,
 }
 
 /// The stores that a start of a machine opened, by their task: `false`
 /// once the store is lost.
 type Stores = Arc<Mutex<BTreeMap<Task, bool>>>;
 
-fn lock(stores: &Stores) -> MutexGuard<'_, BTreeMap<Task, bool>> {
-    stores.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock<T>(by_task: &Mutex<BTreeMap<Task, T>>) -> MutexGuard<'_, BTreeMap<Task, T>> {
+    by_task.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Watched {
     /// The machine of `ctx` starts.
     #[must_use]
-    pub fn new(ctx: &SimContext, record: &Record) -> Self {
+    pub fn new(ctx: &SimContext, record: &Record, level: Level, planted: Option<Break>) -> Self {
         record.starts(ctx);
         Self {
             ctx: ctx.clone(),
             record: record.clone(),
             stores: Stores::default(),
+            life: record.reigns().new_life(),
+            level,
+            planted,
+            whole: Mutex::default(),
         }
     }
 
@@ -65,6 +83,9 @@ impl Watched {
 impl Drop for Watched {
     fn drop(&mut self) {
         self.record.stops(self.ctx.my_ip());
+        if self.record.reigns().stopped(self.life) {
+            self.record.count("controller stopped before its answer");
+        }
     }
 }
 
@@ -82,6 +103,8 @@ impl Watch for Watched {
 
     type Network<N: Network> = Seen<N>;
 
+    type Journal<J: Journal> = Line<J>;
+
     fn opened(&self, machine: MachineId, found: Found) {
         let what = format_args!("is {:x}, found {found:?}", machine.0);
         self.record.note(&self.ctx, what);
@@ -94,8 +117,11 @@ impl Watch for Watched {
     {
         let recorder = self.record.recorder(task, &self.ctx);
         let agreement = Agreement::node(&self.ctx, &recorder);
+        let whole = WholeReports::new(&self.ctx, &recorder);
+        lock(&self.whole).insert(task, whole.clone());
         let store = RecordedStorage {
             inner: store,
+            whole,
             recorder,
             agreement,
             sealed_damaged: false,
@@ -118,6 +144,31 @@ impl Watch for Watched {
         self.losing(task, store, |_| false)
     }
 
+    fn journal<J: Journal>(&self, journal: &Description, handle: J) -> Line<J> {
+        Line {
+            inner: handle,
+            ctx: self.ctx.clone(),
+            record: self.record.clone(),
+            ledger: self.record.ledger(journal.booking().journal),
+            life: self.life,
+            is_control: journal.config().writer_mode == WriterMode::Single,
+            has_reboots: self.level >= Level::Reboot,
+            planted: self.planted,
+        }
+    }
+
+    fn step(&self, step: Step) {
+        if step == Step::Resign {
+            self.record.count("controller gave its turn up");
+        }
+        if self.record.reigns().goes_on(self.life, step) {
+            self.record.count("reign goes on in the same term");
+        }
+        if let Err(why) = self.record.reigns().step(self.life, step) {
+            self.record.red(why);
+        }
+    }
+
     fn network<N: Network>(&self, task: Task, network: N) -> Seen<N> {
         self.record.runs(task, &self.ctx);
         let store = lock(&self.stores).get(&task).copied();
@@ -129,7 +180,7 @@ impl Watch for Watched {
                 self.record.lose_with_disk(task, &self.ctx);
             }
             self.record
-                .count(if self.record.booked().contains(&task.journal) {
+                .count(if self.record.created(task.journal).is_some() {
                     "lost node of a created journal answers"
                 } else {
                     "lost node answers"
@@ -139,7 +190,13 @@ impl Watch for Watched {
         let recorder = self.record.recorder(task, &self.ctx);
         let retired = recorder.clone();
         let retiring = Arc::new(move || retired.retired());
-        Seen::Runs(Box::new(RecordedNetwork::new(network, recorder, retiring)))
+        let network = RecordedNetwork::new(network, recorder, retiring);
+        Seen::Runs(Box::new(if matches!(task.role, Role::Node(_)) {
+            let whole = lock(&self.whole).get(&task).cloned();
+            network.judging(whole.expect("a machine opens the store of a node before its network"))
+        } else {
+            network
+        }))
     }
 }
 
@@ -228,7 +285,7 @@ impl<S: Storage> Storage for Losing<S> {
         self.judge(persisted)
     }
 
-    async fn scrub(&mut self, spare: bool) -> io::Result<bool> {
+    async fn scrub(&mut self, spare: bool) -> io::Result<Scrub> {
         let scrubbed = self.inner.scrub(spare).await;
         self.judge(scrubbed)
     }
@@ -264,7 +321,7 @@ where
         Ok(())
     }
 
-    async fn scrub(&mut self, spare: bool) -> io::Result<bool> {
+    async fn scrub(&mut self, spare: bool) -> io::Result<Scrub> {
         self.inner.scrub(spare).await
     }
 }

@@ -57,9 +57,9 @@ And the matchmakers of `g` must not keep registering after the successor took th
    its members and, when the owner named them, the **endpoint** of each member
    (`MatchmakerReconfigurer::start_naming`). A member stores the endpoints with the set it
    activates or freezes, so a task that learns a set learns where its members are: a node
-   reaches a matchmaker through the endpoints of the set it believes in force, the first step
-   toward a matchmaker that joins under a new id (#1869 (pool refills)). The core never decides
-   on an endpoint.
+   reaches a matchmaker through the endpoints of the set it believes in force, so a
+   matchmaker can join under a new id (#1869 (pool refills)). The core never decides on an
+   endpoint.
 4. **Publish.** It sends `Chosen { g, successor }` to `M_g ∪ successor`, until a quorum of `M_g`
    learned it and every member of the successor serves it. A successor member activates its pending bootstrap; an old member records the link
    and stays frozen.
