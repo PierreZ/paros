@@ -226,13 +226,15 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
 
 - **A stranded node (decided by Pierre on 2026-12-12, #1711 (a retire stuck after a matchmaker
   handover)).** A node that a reconfiguration removed can open a campaign before it hears of
-  the removal, at a ballot above the leader's, and abandon it. It then believes a configuration
-  that leaves it outside. It campaigns again only after two election timeouts with no leader
+  the removal, at a ballot above the leader's, and abandon it. The configuration of its next
+  campaign then leaves it outside: it heard the new one, or a matchmaker refused its campaign and
+  named the one in use. It campaigns again only after two election timeouts with no leader
   (#1777 (campaign with the stored configuration)), and a leader stands. Its ballot and its `last_member_ballot`
   stay above the leader, so it may retire only at a GC floor above that ballot, and only a
   leadership at a higher round makes one effective. The members follow the leader, so none
   opens that round. Rule 2 of `paros-controller` names such a node **stranded**: it reports a
-  ballot above the leader's, does not lead, and its own belief leaves it outside. The leader's
+  ballot above the leader's, does not lead, and its next campaign leaves it outside (`NodeFeedback::next_member`). Its
+  belief may still name it, since a refused campaign changes only what the node stores. The leader's
   configuration may still name it (2026-12-12, #1711, found by a journal-sim seed of
   PR #1741 (steer the rare entries)). Its belief can be a reconfiguration that no matchmaker
   quorum takes, because it names a node that the matchmakers hold retired, while the leader

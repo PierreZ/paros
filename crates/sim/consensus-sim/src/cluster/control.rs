@@ -453,7 +453,7 @@ impl Cluster {
                 .iter()
                 .filter(|site| site.live.is_some())
                 .map(|site| site.id)
-                .filter(|id| self.may_hold(*id))
+                .filter(|id| self.keeps_majorities_without(*id))
                 .collect();
             if let Some(&matchmaker) = cx.rng().pick(&running) {
                 self.control.held = Some(matchmaker);

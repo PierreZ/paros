@@ -67,6 +67,7 @@ fn follower(id: u64, config: &AcceptorConfig) -> NodeFeedback {
         ballot: LEADS,
         acceptors: config.clone(),
         since: SINCE,
+        next_member: config.contains(NodeId(id)),
         pool: ids(&[1, 2, 3, 4, 5, 6, 7]),
         retire_mark: RetireMark::default(),
         retirement_unchecked: None,
@@ -410,18 +411,49 @@ fn rule_2_passes_a_registration_of_the_leaders_own_move() {
 }
 
 #[test]
-fn rule_2_holds_when_a_node_above_may_still_campaign() {
+fn rule_2_takes_a_node_with_an_old_belief_and_a_refused_campaign_as_stranded() {
     let config = majority(&[1, 2, 3]);
-    // A removed node that has not heard of its removal: its belief names
-    // it, so it may campaign again.
+    // Node 5 still believes the configuration that named it. A matchmaker
+    // refused its campaign and named the configuration in use, so its next
+    // campaign leaves it outside.
     let mut view = view_of(&config, &[], &[1, 2, 3]);
     view.observe_node(NodeFeedback {
         acceptors: majority(&[1, 2, 5]),
         ..stranded(5, &config, ballot(6, 5))
     });
+    assert_eq!(
+        decide(&view),
+        Decision::Order(Order::StepDown {
+            leader: NodeId(1),
+            ballot: LEADS,
+            above: None,
+        })
+    );
+}
+
+#[test]
+fn rule_2_holds_when_a_node_above_may_still_campaign() {
+    let config = majority(&[1, 2, 3]);
+    // A removed node that has not heard of its removal: its next campaign
+    // names it, so it may campaign soon.
+    let mut view = view_of(&config, &[], &[1, 2, 3]);
+    view.observe_node(NodeFeedback {
+        acceptors: majority(&[1, 2, 5]),
+        next_member: true,
+        ..stranded(5, &config, ballot(6, 5))
+    });
     assert_eq!(decide(&view), Decision::Hold(HoldReason::LeadershipMoves));
 
-    // A member above the leader whose belief names it, beside a stranded
+    // A node that believes a configuration without it, and stores an order
+    // of the owner that names it: it campaigns with the order.
+    let mut view = view_of(&config, &[], &[1, 2, 3]);
+    view.observe_node(NodeFeedback {
+        next_member: true,
+        ..stranded(5, &config, ballot(6, 5))
+    });
+    assert_eq!(decide(&view), Decision::Hold(HoldReason::LeadershipMoves));
+
+    // A member above the leader whose next campaign names it, beside a stranded
     // node: it may still campaign.
     let mut view = view_of(&config, &[], &[1, 2, 3]);
     view.observe_node(stranded(5, &config, ballot(6, 5)));
@@ -2463,12 +2495,13 @@ fn item_m2_holds_for_a_member_whose_store_is_lost() {
 fn rule_2_orders_the_leader_down_when_a_member_is_stranded_above_it() {
     // A member of `C` whose belief is a reconfiguration that leaves it
     // outside and that no matchmaker quorum takes: it promised above the
-    // leader, so it never learns `C`, and it never campaigns.
+    // leader, so it never learns `C`, and its next campaign leaves it out.
     let config = majority(&[1, 2, 3]);
     let mut view = view_of(&config, &[], &[1, 2, 3]);
     view.observe_node(NodeFeedback {
         ballot: ballot(6, 3),
         acceptors: majority(&[4, 5]),
+        next_member: false,
         ..follower(3, &config)
     });
     assert_eq!(

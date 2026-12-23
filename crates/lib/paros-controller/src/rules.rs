@@ -27,11 +27,15 @@
 //! | M3 | `S` is the set of the latest generation (above 0) that a fresh, active member of `S` reports, or that a fresh member of the set before `S` reports as its recorded successor ([`MatchmakerFeedback::successor`]), and a fresh matchmaker or node missed it: a member of `S` that reports an older set, or `S` and inactive and not stopped, or a member of the set before `S` that froze and knows no successor, or a node that believes an older set (with no leader, no node counts; a lost store never counts); and rules 3 to 14 give no order, or rule 1 holds, or rule 6 orders a [`Order::Retire`] and the turn is of a member of `S` (the check needs every member of `S`) | Order: [`Order::Publish`] of `S` to a matchmaker that missed it, each in turn (the first at or after the matchmaker of the view at position [`View::known_for`] `S` modulo their count; the lowest when `S` is not the latest generation reported), else to the lowest node that missed it |
 //!
 //! A node is **stranded** above `L` when it reports a ballot above the
-//! ballot of `L`, does not lead, and its own belief leaves it outside.
+//! ballot of `L`, does not lead, and the configuration of its next
+//! campaign leaves it outside ([`NodeFeedback::next_member`]).
 //! Such a node opened a campaign before it heard of a reconfiguration
 //! that leaves it outside, and abandoned it, or it promised the `Prepare`
-//! of a candidate whose configuration leaves it outside. It never
-//! campaigns again, since its belief leaves it outside. `C` may still name
+//! of a candidate whose configuration leaves it outside, or a matchmaker
+//! refused its campaign and named the configuration in use, which leaves
+//! it outside. A node outside that configuration waits for the members to
+//! campaign first (the driver of the journal gives it the widest range of
+//! timeouts), so the controller does not wait for its campaign. `C` may still name
 //! it: its belief can be a reconfiguration that no matchmaker quorum takes
 //! (it names a node that the matchmakers hold retired), while `L` leads on
 //! the configuration below. Its promise is above `L`, so it refuses what
@@ -274,7 +278,7 @@ fn fresh_nodes(view: &View, policy: &Policy) -> BTreeSet<NodeId> {
 ///   the leader), and the leader that steps down campaigns above it. A
 ///   campaign whose node feedback is late costs at most that one election.
 /// - `Some(Moves::Live)` when one of them is a proxy, a leader, or a node
-///   whose own belief names it, which may still campaign.
+///   whose next campaign names it, which may still campaign soon.
 fn leadership_moves(view: &View, policy: &Policy, leader: &NodeFeedback) -> Option<Moves> {
     assert!(
         leader.leading.is_some(),
@@ -320,8 +324,7 @@ fn leadership_moves(view: &View, policy: &Policy, leader: &NodeFeedback) -> Opti
                     .all(|(_, config)| config.has_phase1_quorum(&fresh))
             })
     };
-    let stranded =
-        |node: &NodeFeedback| node.leading.is_none() && !node.acceptors.contains(node.id);
+    let stranded = |node: &NodeFeedback| node.leading.is_none() && !node.next_member;
     if proxy_above || !nodes_above.iter().all(|node| stranded(node)) {
         return Some(Moves::Live);
     }

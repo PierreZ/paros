@@ -706,22 +706,25 @@ impl Cluster {
 
     /// Whether a crash of matchmaker `id` may wipe its disk: the flavor
     /// wipes, the faults are on, a spare is left for each wiped matchmaker,
-    /// and every set that a store or an owner holds keeps a majority of
-    /// members that hold its state on a disk that was never wiped (each set
-    /// a store serves or froze, each proposed set it holds a bootstrap of,
-    /// each successor it learned, each set an owner runs from or toward).
-    /// A set whose state only a minority holds can never be stopped again
-    /// nor activate the rest of its members: a wipe there is a fault beyond
-    /// the contract of the set (the first write closes at a majority, so a
-    /// chosen set may have only a majority of holders until a handover
-    /// brings the rest).
+    /// and no set loses its majority ([`Self::keeps_majorities_without`]).
     pub(super) fn may_wipe(&self, id: MatchmakerId) -> bool {
-        if !self.flavor.matchmaker_wipes || self.calmed {
-            return false;
-        }
-        if self.wiped.len() as u64 >= self.flavor.matchmaker_spares {
-            return false;
-        }
+        self.flavor.matchmaker_wipes
+            && !self.calmed
+            && (self.wiped.len() as u64) < self.flavor.matchmaker_spares
+            && self.keeps_majorities_without(id)
+    }
+
+    /// Whether every set that a store or an owner holds keeps, without
+    /// matchmaker `id`, a majority of members that hold its state on a disk
+    /// that was never wiped (each set a store serves or froze, each proposed
+    /// set it holds a bootstrap of, each successor it learned, each set an
+    /// owner runs from or toward). A set whose state only a minority holds
+    /// can never be stopped again nor activate the rest of its members: to
+    /// wipe `id`, or to hold it down until a member is replaced, is then a
+    /// fault beyond the contract of the set (the first write closes at a
+    /// majority, so a chosen set may have only a majority of holders until a
+    /// handover brings the rest).
+    pub(super) fn keeps_majorities_without(&self, id: MatchmakerId) -> bool {
         self.held_sets()
             .iter()
             .filter(|set| set.contains(id))
@@ -736,25 +739,8 @@ impl Cluster {
             })
     }
 
-    /// Whether the walk may hold matchmaker `id` down after the faults stop:
-    /// without it, each set that a store or an owner holds keeps a majority
-    /// of members whose disk was never wiped. Else no majority of a set
-    /// answers, and no leader comes back for ever.
-    pub(super) fn may_hold(&self, id: MatchmakerId) -> bool {
-        self.held_sets()
-            .iter()
-            .filter(|set| set.contains(id))
-            .all(|set| {
-                let others = set
-                    .members()
-                    .iter()
-                    .filter(|m| **m != id && !self.wiped.contains(m))
-                    .count();
-                2 * others > set.members().len()
-            })
-    }
-
-    /// Every set that a store or an owner holds: see [`Self::may_wipe`].
+    /// Every set that a store or an owner holds: see
+    /// [`Self::keeps_majorities_without`].
     fn held_sets(&self) -> Vec<MatchmakerSet> {
         let mut sets: Vec<MatchmakerSet> = Vec::new();
         for site in &self.matchmakers {
