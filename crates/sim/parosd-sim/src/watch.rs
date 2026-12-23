@@ -109,6 +109,11 @@ impl Watch for Watched {
         let what = format_args!("is {:x}, found {found:?}", machine.0);
         self.record.note(&self.ctx, what);
         self.record.finds(&self.ctx, machine, found);
+        if matches!(found, Found::New { .. }) {
+            // The machine is a new one at this address, so every task of the
+            // machine before it is lost.
+            self.record.lose_all(&self.ctx);
+        }
     }
 
     fn node<S>(&self, task: Task, store: S) -> Self::Node<S>
@@ -178,9 +183,7 @@ impl Watch for Watched {
         let store = lock(&self.stores).get(&task).copied();
         if matches!(task.role, Role::Node(_)) && store != Some(true) {
             if store.is_none() {
-                // The machine is a new one at this address, so every task
-                // of the machine before it is lost.
-                self.record.lose_all(&self.ctx);
+                // The task of a machine that was at this address before.
                 self.record.lose_with_disk(task, &self.ctx);
             }
             self.record
