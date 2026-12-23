@@ -227,8 +227,8 @@ The pages are short and read like slides (`src/layouts/Paper.astro`, `public/pap
 
 Rules:
 
-- **Each page ends with the "In paros" box**, `<aside class="callout" data-tag="In paros">`. It says in
-  one or two sentences what paros does with the idea of the page, first where paros departs from the
+- **Each page ends with the "In paros" box**, `<aside class="callout" data-tag="In paros">`, or with a
+  section `## In paros`. It says in one or two sentences what paros does with the idea of the page, first where paros departs from the
   paper, and links the code or the design note. Each sentence is proved against the code. The build
   fails on a page without the box. A paper page explains the paper, not a part of paros, so it has no
   "What it does not do" box.

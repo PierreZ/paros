@@ -147,6 +147,7 @@ test("readPage reads the front matter and the places of the scenes", () => {
 test("checkPapers: papers, pages, scenes and sections agree", () => {
   const ok = [{ p: paper() }, { "p/t": page() }, { "p/s": scene() }];
   checkPapers(...ok);
+  checkPapers(ok[0], { "p/t": page().replace(/<aside[^]*<\/aside>/, "## In paros\n\nThe same.") }, ok[2]);
   const bad = [
     [[{ q: paper() }, ok[1], ok[2]], /slug "p"/],
     [[{ p: undefined }, ok[1], ok[2]], /p\.ts has no `export default`/],
@@ -159,6 +160,7 @@ test("checkPapers: papers, pages, scenes and sections agree", () => {
     [[{ p: paper({ topics: [{ ...paper().topics[0], title: "" }] }) }, ok[1], ok[2]], /the topic p\/t has no title/],
     [[{ p: paper({ topics: [{ ...paper().topics[0], also: [{ source: "Q", section: ["1"] }] }] }) }, ok[1], ok[2]], /`also` of the topic p\/t: no field "section"/],
     [[ok[0], { "p/t": page().replace("In paros", "The claim") }, ok[2]], /p\/t\.md has no box "In paros"/],
+    [[ok[0], { "p/t": page().replace("In paros", "The claim") + "\nSee ## In paros here.\n" }, ok[2]], /p\/t\.md has no box "In paros"/],
     [[ok[0], {}, ok[2]], /p\/t has no page/],
     [[ok[0], { ...ok[1], "p/u": page() }, ok[2]], /p\/u\.md is a topic of no paper/],
     [[{ p: paper({ order: 0 }) }, ok[1], ok[2]], /the order 0/],

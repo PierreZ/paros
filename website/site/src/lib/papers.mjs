@@ -483,8 +483,10 @@ export function readPage(source) {
   };
 }
 
-/** The box that says what paros does with the idea of the page: each page has it. */
+/** The box that says what paros does with the idea of the page: each page has it,
+ * as this box or as a section "## In paros". */
 export const IN_PAROS = '<aside class="callout" data-tag="In paros">';
+const inParos = (source) => source.includes(IN_PAROS) || /^## In paros\s*$/m.test(source);
 
 /**
  * Throws when the papers, the pages and the scenes do not agree. `papers` is
@@ -542,7 +544,7 @@ export function checkPapers(papers, pages, scenes) {
     if ([...page.scenes].sort().join(" ") !== [...page.placed].sort().join(" ")) {
       fail(`${key}.md names the scenes "${page.scenes.join(" ")}" but places "${page.placed.join(" ")}"`);
     }
-    if (!source.includes(IN_PAROS)) fail(`${key}.md has no box "In paros" (${IN_PAROS})`);
+    if (!inParos(source)) fail(`${key}.md has no box "In paros" (${IN_PAROS}, or a section "## In paros")`);
     for (const s of page.scenes) {
       const id = `${page.paper}/${s}`;
       if (!Object.hasOwn(scenes, id)) fail(`${key}.md names the scene ${s}, but src/papers/${id}.ts does not exist`);
