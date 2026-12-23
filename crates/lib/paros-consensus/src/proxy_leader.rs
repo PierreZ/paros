@@ -66,12 +66,16 @@
 //!   configuration (`0..proxy_count`): a proxy that a configuration with
 //!   fewer proxies left out hears no beat, and keeps its rounds until it
 //!   restarts (it decides nothing, so they cost only memory).
+//! - **Out: an answer to each beat** ([`Message::ProxyHeartbeatAck`]), so
+//!   that the leader hands its slots to a proxy that runs
+//!   (`node/proxies.rs`). A beat below the highest ballot gets none.
 //! - **No re-send.** A round whose `Accept` or `Accepted`s are lost does not
 //!   end here. The leader's log stalls, the leader or a follower node
 //!   whose log stalls asks to recover the slot (`node/recover.rs`), and the
 //!   leader runs a new round at a higher
-//!   ballot, which the pair rule ([`AcceptorConfig::proxy_of`]) sends to
-//!   another proxy and another column.
+//!   ballot. The pair rule ([`AcceptorConfig::proxy_of`]) moves it to
+//!   another proxy and another column, within twice as many rounds as there
+//!   are pairs when the leader skips a proxy (`node/proxies.rs`).
 //! - **Bounded memory: the watermark.** Every slot below the leader's
 //!   chosen watermark is chosen, so no round below it is needed again; a
 //!   delegation's `chosen` or a beat's commit index lets the proxy forget
@@ -108,10 +112,11 @@
 //! Its role in a deployment (it has none: it is neither an acceptor nor a
 //! replica, and lives in its own identity namespace, [`ProxyId`]), the
 //! leader's tally, the log, the clock, the node pool. Which proxy a round
-//! goes to is the leader's pure function ([`AcceptorConfig::proxy_of`]) or
-//! the driver's override; a proxy never chooses.
+//! goes to is the leader's choice ([`AcceptorConfig::proxy_of`], past a
+//! proxy that is behind) or the driver's override; a proxy never chooses.
 //!
-//! Checked by the `proxy-leaders` walk of `consensus-sim`: real
+//! Checked by the `lost-proxy` walk of `consensus-sim`, for a proxy that is
+//! down, slow or cut off under steady writes, and by its `proxy-leaders` walk: real
 //! [`ColocatedNode`](crate::ColocatedNode)s and real `ProxyLeader`s over a
 //! lossy, reordering, duplicating network, proxies crashed and rebooted
 //! empty, with the safety oracles of the walk and the trace check of each
@@ -268,7 +273,13 @@ impl ProxyLeader {
             // A leader beats only once its ballot won Phase 1, and its beat
             // carries its chosen prefix: every slot up to `commit` is
             // chosen, so no round there is needed again.
-            Message::Heartbeat { ballot, commit, .. } => {
+            Message::Heartbeat {
+                from,
+                ballot,
+                commit,
+                beat,
+                ..
+            } => {
                 if ballot < self.highest {
                     // A deposed leader's prefix is chosen, but the leader of
                     // the highest ballot may not know it: a watermark it did
@@ -283,6 +294,14 @@ impl ProxyLeader {
                     if let Some(commit) = commit {
                         self.forget_below(Slot(commit.0.saturating_add(1)));
                     }
+                    self.pending_messages.push((
+                        Audience::Node(from),
+                        Message::ProxyHeartbeatAck {
+                            from: self.id,
+                            ballot,
+                            beat,
+                        },
+                    ));
                 }
             }
             _ => {}

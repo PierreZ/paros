@@ -107,7 +107,7 @@ Three hand TLA+ models are named in no module doc:
 Unit tests of a node share the harness of `node/tests.rs` and the message builders of
 `node/tests/messages.rs`; a test file adds a helper only for its own concern. The model checker
 of the handover is `models/handover.rs`. The proxy leader has no Rust model: the
-`proxy-leaders` walk of `consensus-sim` judges it.
+`proxy-leaders` and `lost-proxy` walks of `consensus-sim` judge it.
 
 ## Public surface
 
