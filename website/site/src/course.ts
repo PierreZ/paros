@@ -51,7 +51,7 @@ export interface Tlc {
 
 /** The day of the TLC runs of the lessons (a lesson may name its own day),
  * and the TLC that ran them. */
-export const TLC_RUN = { date: "2026-11-19", tool: "TLC 2.19" };
+export const TLC_RUN = { date: "2026-12-21", tool: "TLC 2.19" };
 
 export const LESSONS: Lesson[] = [
   {
@@ -79,7 +79,7 @@ export const LESSONS: Lesson[] = [
     page: "multi-paxos",
     runs: ["base", "leader-crash", "gap", "lost-commit", "lagging", "seam-before-sync", "seam-after-sync", "stale-nack", "stale-promise", "recovery-crash", "break-the-rule"],
     labs: ["gap"],
-    tlc: { model: "multi-paxos", config: "majority", states: 362774, checks: "no two commands are chosen at one slot, with three acceptors, two slots and two ballots" },
+    tlc: { model: "multi-paxos", config: "majority", states: 470248, checks: "no two commands are chosen at one slot, with three acceptors, two slots and two ballots" },
   },
   {
     id: "reads",
@@ -88,7 +88,7 @@ export const LESSONS: Lesson[] = [
     page: "multi-paxos",
     runs: ["read", "read-waits", "truncate", "trimmed"],
     labs: ["read"],
-    tlc: { model: "reads", config: "reads_plain", states: 663441, checks: "a read sees every write that was acknowledged before it, with four acceptors and two ballots" },
+    tlc: { model: "reads", config: "reads_plain", states: 777990, checks: "a read sees every write that was acknowledged before it, with four acceptors and two ballots" },
   },
   {
     id: "grids",
@@ -97,7 +97,7 @@ export const LESSONS: Lesson[] = [
     page: "quorums",
     runs: ["base", "election", "column-down", "stuck-column", "two-shapes"],
     labs: ["grid-column"],
-    tlc: { model: "grid-recover", config: "live", states: 2570, checks: "every replica learns every slot on a 2 x 2 grid with one acceptor and one proxy leader down and one lost message, once each new round gives a slot the next proxy leader and the next column", date: "2026-12-15" },
+    tlc: { model: "grid-recover", config: "live", states: 2570, checks: "every replica learns every slot on a 2 x 2 grid with one acceptor and one proxy leader down and one lost message, once each new round gives a slot the next pair of proxy leader and column" },
   },
   {
     id: "compartments",
@@ -106,7 +106,7 @@ export const LESSONS: Lesson[] = [
     page: "compartmentalized",
     runs: ["colocated", "base", "batcher", "read", "proxy-crash", "lost-vote", "proxy-nack", "break-the-rule"],
     labs: ["proxy-down", "lost-votes", "replica-waits"],
-    tlc: { model: "compartments", config: "batch", states: 14154, checks: "each write of a batch gets one range of the log, in order, with a leader change and a batcher that stops" },
+    tlc: { model: "compartments", config: "batch", states: 25698, checks: "each write of a batch gets one range of the log, in order, with a leader change and a batcher that stops" },
   },
   {
     id: "matchmakers",

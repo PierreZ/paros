@@ -103,7 +103,7 @@ applied, so every replica applies the same sequence ([PMMC §2] R1–R3 ⇒ same
 - One stable leader per cell ([PMS §2.4], [PML §4.2] "master"). paros elects it with a
   randomized election timeout and keeps it with beats (`HEARTBEAT_TICKS` = 1).
 - A pipelined leader can leave holes; the next leader fills them (election card), and the
-  current one re-sends open rounds (pipelining card).
+  current one opens a new round when the log stalls (pipelining card).
 - A request to a non-leader gets a hint, not a forward: the client retries at the leader.
 
 ## 8. Costs

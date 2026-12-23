@@ -14,7 +14,7 @@
 //!
 //! It is a **driver**. `paros-consensus` is not modified, not forked, not
 //! feature-gated and not perturbed: the engine calls its public API and
-//! nothing else, exactly as `crates/lib/paros/src/driver` does with a real network
+//! nothing else, exactly as the driver of `paros-journal` does with a real network
 //! underneath instead of a script. There is no toy acceptor anywhere.
 //!
 //! It draws no randomness and reads no clock, so a run is the same run every

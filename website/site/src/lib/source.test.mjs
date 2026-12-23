@@ -95,3 +95,14 @@ test("simFlavors reads the list of for_each_flavor!", async () => {
   assert.throws(() => simFlavors("nothing"), /no for_each_flavor/);
   assert.throws(() => simFlavors("macro_rules! for_each_flavor { ($m:ident) => { $m! { A } } }"), /cannot read: A/);
 });
+
+test("plantedBugs splits the mutants that a walk catches from the others", async () => {
+  const { plantedBugs } = await import("./source.mjs");
+  const real = plantedBugs();
+  assert.ok(real.caught.has("ForgetVotes") && real.all.has("EarlyGc"));
+  const one = plantedBugs(["pub enum Mutant {\n    /// A doc.\n    A,\n    B(u64),\n}"], "x(Mutant::A); y(Other::B)");
+  assert.deepEqual([...one.all], ["A", "B"]);
+  assert.deepEqual([...one.caught], ["A"]);
+  assert.throws(() => plantedBugs(["nothing"], "Mutant::A"), /no mutant enum/);
+  assert.throws(() => plantedBugs(["pub enum Mutant {\n    A,\n}"], ""), /plants no mutant/);
+});
