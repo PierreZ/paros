@@ -1106,7 +1106,8 @@ impl Flavor {
     /// The same flavor with every page at its floor: a `Promise`, a
     /// recovery, an apply walk, a registry answer and the client table of
     /// a trim point each carry one item before a continuation (`paros_consensus::contract::limits`).
-    /// The paging branches of the core run only when a page is full.
+    /// The paging branches of the core run only when a page is full. A
+    /// learner gives up a trim point after two pages of a lower one.
     #[must_use]
     pub fn paged(self) -> Self {
         Self {
@@ -1116,6 +1117,7 @@ impl Flavor {
                 apply_page: 1,
                 registry_page: 1,
                 table_page: 1,
+                table_patience: 2,
                 ..Limits::DEFAULT
             },
             ..self
