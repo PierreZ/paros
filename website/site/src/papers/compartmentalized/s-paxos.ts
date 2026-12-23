@@ -1,5 +1,5 @@
 // Figure 25 of the paper (f = 1). The player has no kind for a server that has
-// five roles: the leader is a leader, and the others are proposers.
+// five roles: the leader is a leader, and the others are neutral boxes.
 import type { Scene } from "../../papers";
 
 const scene: Scene = {
@@ -7,8 +7,8 @@ const scene: Scene = {
   grid: [3, 3],
   actors: [
     { id: "s1", kind: "leader", label: "s1", at: [1, 0] },
-    { id: "s2", kind: "proposer", label: "s2", at: [0, 1] },
-    { id: "s3", kind: "proposer", label: "s3", at: [2, 1] },
+    { id: "s2", kind: "log", label: "s2", at: [0, 1] },
+    { id: "s3", kind: "log", label: "s3", at: [2, 1] },
     { id: "c2", kind: "client", label: "c2", at: [1, 2] },
   ],
   groups: [{ id: "servers", title: "2f + 1 servers", members: ["s1", "s2", "s3"] }],
@@ -29,7 +29,7 @@ const scene: Scene = {
         { op: "set", id: "s1", lines: ["id → x"] },
         { op: "set", id: "s2", lines: ["id → x"] },
       ] },
-    { say: "They broadcast an acknowledgement to all servers. It has the id only.",
+    { say: "Servers `s1` and `s2` broadcast an acknowledgement to all servers. It has the id only.",
       do: [
         { op: "msg", from: "s1", to: ["s2", "s3"], label: "ack(id)" },
         { op: "msg", from: "s2", to: ["s1", "s3"], label: "ack(id)" },

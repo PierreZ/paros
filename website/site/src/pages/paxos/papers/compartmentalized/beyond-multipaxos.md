@@ -21,7 +21,7 @@ protocols that already try to help the leader:
 - [**Mencius**](../mencius-log/) gives the log to more than one leader.
 - [**S-Paxos**](../s-paxos/) takes the commands out of the messages of the leader.
 
-Each one removes one bottleneck and keeps others. The next pages explain each protocol, then split
+Each one removes some bottlenecks, not all. The next pages explain each protocol, then split
 it.
 
 The authors also say that they work on Raft and on EPaxos.

@@ -10,12 +10,12 @@ const holes = (): Cell[] => log(9).map((c, i) => (LOG[i] ? c : { label: `${i}:·
 
 const scene: Scene = {
   title: "Three leaders share one log",
-  grid: [3, 2],
+  grid: [3, 3], // Row 1 is empty: it leaves room for the labels.
   actors: [
     { id: "l1", kind: "leader", label: "l1", at: [0, 0] },
     { id: "l2", kind: "leader", label: "l2", at: [1, 0] },
     { id: "l3", kind: "leader", label: "l3", at: [2, 0] },
-    { id: "r", kind: "replica", label: "r1", at: [1, 1] },
+    { id: "r", kind: "replica", label: "r1", at: [1, 2] },
   ],
   steps: [
     { say: "One log, three leaders. The leaders own the log entries in turn.",

@@ -24,7 +24,7 @@ job to a set of at least `f + 1` **unbatchers**:
 
 This decreases the load on the replica: it sends one message for a batch, not `n`.
 
-Like batchers, unbatchers do not work together. So you can add more of them until they are not a
+Like batchers, unbatchers work independently. So you can add more of them until they are not a
 bottleneck.
 
 This is compartmentalization 6, the last one of the paper:
@@ -34,7 +34,7 @@ This is compartmentalization 6, the last one of the paper:
 | the replicas | batch processing and batch replying | the number of unbatchers |
 
 Now only the batchers and the unbatchers handle one message for each command, and you can add
-more of both.
+more of both (our reading).
 
 ## In paros
 

@@ -1,5 +1,7 @@
 // Figure 23 of the paper (f = 1). Before the split, a frame shows the three
 // roles of one server. The next free entries (99, 100, 11) are our example.
+// The meters: a server handles 3f + 5 messages for a command that it leads
+// (section 6.2), and a decoupled proposer 3f + 4, as in section 3.1.
 import type { Scene } from "../../papers";
 
 const scene: Scene = {
@@ -26,8 +28,15 @@ const scene: Scene = {
     { id: "R", title: "f + 1 replicas", members: ["r1", "r2"], hidden: true },
   ],
   steps: [
-    // v2: hot (s1, s2, s3), v2: meter (3f + 5)
-    { say: "One Mencius server has three roles. It handles about `3f + 5` messages for each command that it leads: 8 when `f` is 1." },
+    { say: "One Mencius server has three roles. It handles about `3f + 5` messages for each command that it leads: 8 when `f` is 1.",
+      do: [
+        { op: "mark", id: "s1", state: "hot" },
+        { op: "mark", id: "s2", state: "hot" },
+        { op: "mark", id: "s3", state: "hot" },
+        { op: "meter", id: "p1", value: 1, label: "8 msgs" },
+        { op: "meter", id: "p2", value: 1, label: "8 msgs" },
+        { op: "meter", id: "p3", value: 1, label: "8 msgs" },
+      ] },
     { say: "Decouple: each role gets its own machines. Every proposer is a leader.",
       do: [
         { op: "hide", id: ["s1", "s2", "s3", "r3"] },
@@ -35,6 +44,9 @@ const scene: Scene = {
         { op: "mark", id: "A", state: "new" },
         { op: "mark", id: "P", state: "new" },
         { op: "mark", id: "R", state: "new" },
+        { op: "meter", id: "p1", value: 0, label: "x: 0 msgs" },
+        { op: "meter", id: "p2", value: 0, label: "x: 0 msgs" },
+        { op: "meter", id: "p3", value: 0, label: "x: 0 msgs" },
       ] },
     { say: "The client sends `x` to any proposer.",
       do: [
@@ -42,11 +54,13 @@ const scene: Scene = {
         { op: "mark", id: "P", state: "idle" },
         { op: "mark", id: "R", state: "idle" },
         { op: "msg", from: "c1", to: "p2", label: "x" },
+        { op: "meter", id: "p2", value: 1 / 8, label: "x: 1 msg" },
       ] },
     { say: "Proposer `p2` gives `x` one of its log entries and sends Phase 2a to two acceptors.",
       do: [
         { op: "msg", from: "p2", to: ["a1", "a3"], label: "Phase2a⟨i, x⟩" },
         { op: "set", id: "p2", lines: ["i: x"] },
+        { op: "meter", id: "p2", value: 3 / 8, label: "x: 3 msgs" },
       ] },
     { say: "The two acceptors vote, so `x` is chosen.",
       do: [
@@ -55,12 +69,14 @@ const scene: Scene = {
         { op: "mark", id: "a1", state: "voted" },
         { op: "mark", id: "a3", state: "voted" },
         { op: "mark", id: "p2", state: "chosen" },
+        { op: "meter", id: "p2", value: 5 / 8, label: "x: 5 msgs" },
       ] },
-    { say: "Proposer `p2` tells the replicas. They execute `x` in log order.",
+    { say: "Proposer `p2` tells the replicas, and they execute `x` in log order. It handled 7 messages for `x`, as a MultiPaxos leader does.",
       do: [
         { op: "msg", from: "p2", to: ["r1", "r2"], label: "chosen⟨i, x⟩" },
         { op: "set", id: "r1", lines: ["did x"] },
         { op: "set", id: "r2", lines: ["did x"] },
+        { op: "meter", id: "p2", value: 7 / 8, label: "x: 7 msgs" },
       ] },
     { say: "One replica answers the client.",
       do: [{ op: "msg", from: "r1", to: "c1", label: "result of x" }] },
@@ -78,7 +94,6 @@ const scene: Scene = {
       ] },
     { say: "Proposer `p3` sees that it is behind. It chooses noops in its empty log entries.",
       do: [{ op: "set", id: "p3", lines: ["behind:", "noops"] }] },
-    // v2: hot (P, A and R)
     { say: "Three problems stay: a proposer has two jobs, there is one group of acceptors that cannot scale, and there are too few replicas.",
       do: [
         { op: "set", id: "p1", lines: ["order,", "ask a1–a3"] },
@@ -87,6 +102,9 @@ const scene: Scene = {
         { op: "title", id: "A", title: "one group of acceptors" },
         { op: "title", id: "P", title: "two jobs" },
         { op: "title", id: "R", title: "few replicas" },
+        { op: "mark", id: "A", state: "hot" },
+        { op: "mark", id: "P", state: "hot" },
+        { op: "mark", id: "R", state: "hot" },
       ] },
   ],
 };

@@ -17,8 +17,8 @@ The decoupled deployment has these sets, for `f` faults:
 
 | Role | In the drawing | How many |
 |---|---|---|
-| disseminators | `d1`, `d2` (tag BA) | at least `f + 1` |
-| stabilizers | `s1` to `s3` (tag AC) | `2f + 1` |
+| disseminators | `d1`, `d2` | at least `f + 1` |
+| stabilizers | `s1` to `s3` | `2f + 1` |
 | proposers | `p1`, `p2` | at least `f + 1` |
 | acceptors | `a1` to `a3` | `2f + 1` |
 | replicas | `r1`, `r2` | `f + 1` |

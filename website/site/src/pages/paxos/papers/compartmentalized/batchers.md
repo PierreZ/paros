@@ -26,7 +26,7 @@ The rest of the protocol does not change.
 For a batch of `n` commands, the leader received `n` messages. Now it receives one. This decreases
 the load on the leader, or it removes the leader as a bottleneck.
 
-Batchers do not work together, so you can add more of them until they are not a bottleneck.
+Batchers work independently, so you can add more of them until they are not a bottleneck.
 
 This is compartmentalization 5:
 
