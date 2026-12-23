@@ -73,8 +73,8 @@ pub struct Config {
     /// How many **replicas** the bootstrap configuration names (#144,
     /// Compartmentalized Paxos §3.3), each a [`crate::ReplicaNode`] that
     /// learns the chosen log, executes it, serves reads and answers the
-    /// clients of one slot in `replica_count` ([`crate::contract::reply`]),
-    /// but never votes. **Zero is the plain deployment**,
+    /// clients of one slot in `replica_count`, and each copy of a request
+    /// ([`crate::contract::reply`]), but never votes. **Zero is the plain deployment**,
     /// the `None` arm like a zero `proxy_count`. As `proxy_count`: the count
     /// in force is the configuration's
     /// ([`AcceptorConfig::replica_count`]), and the format marker does not

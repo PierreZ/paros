@@ -196,6 +196,17 @@ pub enum Steer {
     /// order any node of the pool: it campaigns with the order, or reboots on
     /// it first.
     OrderedRestart,
+    /// Steered toward a node that promised a campaign that never wins
+    /// (`cluster/cut_off.rs`): in the settle rounds a member campaigns and
+    /// is cut off from every party but the readers, and every other reader
+    /// still gets its answers. Then the cut heals.
+    CutOffNode,
+    /// Steered toward a leader that its own reconfiguration removes under a
+    /// steady load (`cluster/removed.rs`): in the settle rounds the leader
+    /// moves the journal to a configuration without itself, and a client
+    /// writes at it before every tick until it leads no more. In most walks
+    /// the network loses the votes for its last rounds.
+    RemovedLeader,
 }
 
 /// The seeds of a flavor's walk in `tests/flavors.rs`: a seed takes a few
@@ -232,6 +243,9 @@ macro_rules! for_each_flavor {
             old_leader,
             behind_replicas,
             lagging_reads,
+            cut_off_reads,
+            cut_off_grid_reads,
+            removed_leader,
             lagging_grid_reads,
             handover,
             later_wipe,
@@ -396,6 +410,7 @@ impl Flavor {
                 reach::MULTI_RESENT_ELSEWHERE,
                 reach::MULTI_ANSWERED_AFTER_RESEND,
                 reach::MULTI_COPY_ANSWERED,
+                reach::REPLICA_REPLIED_COPY,
                 reach::MULTI_CUT_OTHER,
                 reach::MULTI_WRONG_MODE,
                 reach::COMPACTED,
@@ -722,6 +737,49 @@ impl Flavor {
         }
     }
 
+    /// Leaderless reads while a member that promised a campaign that never
+    /// wins refuses each of them ([`Steer::CutOffNode`]), under a majority.
+    #[must_use]
+    pub fn cut_off_reads() -> Self {
+        Self {
+            name: "cut-off-reads",
+            spares: 0,
+            steer: Steer::CutOffNode,
+            options: &[Action::Read],
+            reach: &[reach::NODE_READ, reach::CUT_OFF_READ],
+            ..Self::matchmakers()
+        }
+    }
+
+    /// The reads of [`Flavor::cut_off_reads`] on a full grid of two rows:
+    /// the cut-off member stops its row, and the reads go to the other.
+    #[must_use]
+    pub fn cut_off_grid_reads() -> Self {
+        Self {
+            name: "cut-off-grid-reads",
+            acceptors: 4,
+            quorum: QuorumSystem::grid(2, 2),
+            ..Self::cut_off_reads()
+        }
+    }
+
+    /// A leader moves the journal to a configuration without itself while a
+    /// client keeps writing ([`Steer::RemovedLeader`]).
+    #[must_use]
+    pub fn removed_leader() -> Self {
+        Self {
+            name: "removed-leader",
+            steer: Steer::RemovedLeader,
+            reach: &[
+                reach::RECONFIGURED,
+                reach::REMOVED_LEADER,
+                reach::STARVED_LEADER,
+            ],
+            seeds: 120,
+            ..Self::matchmakers()
+        }
+    }
+
     /// The lagging reader of [`Flavor::lagging_reads`] on a `2 × 2` grid:
     /// before the settle rounds the last row of the boot configuration
     /// loses most `Prepare`s (`Cluster::unwarned_members`), a move leaves
@@ -1007,6 +1065,24 @@ pub enum Mutant {
     /// serves a sequential read at once, below the index it names. Caught
     /// by [`READ_SEES_WRITES`](crate::oracle::reads::READ_SEES_WRITES).
     SequentialNoIndex,
+    /// The network loses every `PreReadAck`, so no linearizable read ends.
+    /// Caught by [`READ_ANSWERED`](crate::cluster::READ_ANSWERED).
+    LosePreReadAcks,
+    /// The driver drops every later `PreReadAck` of a basis once an answer
+    /// above that basis reached its reader, as a reader that one refusal
+    /// stops until it learns a newer basis. Caught by
+    /// [`READ_PAST_REFUSAL`](crate::cluster::READ_PAST_REFUSAL).
+    RefusalStopsReads,
+    /// The driver gives a leader that its own reconfiguration removed no
+    /// election clock, and the network loses every vote for its rounds, so
+    /// they never decide and it never resigns. Caught by
+    /// [`REMOVED_LEADER_ENDS`](crate::cluster::REMOVED_LEADER_ENDS).
+    UndrainedLeader,
+    /// The driver hides from a proxy leader each floor that does not move its
+    /// watermark, as a proxy that forgets rounds only when the watermark
+    /// moves. Caught by
+    /// [`PROXY_FORGETS`](crate::cluster::PROXY_FORGETS).
+    ProxyKeepsRound,
     /// The driver drops the votes from every `Promise` it sends. The
     /// oracle [`ONE_VALUE`](crate::oracle::ledger::ONE_VALUE) catches it
     /// only when a second value is chosen; a model checked against the trace refuses the
@@ -1108,6 +1184,11 @@ pub enum Mutant {
     /// a node: a replier applies a slot and answers none of its clients. Caught by
     /// [`REPLIER`](crate::cluster::REPLIER).
     DropReplies,
+    /// The driver loses the result batches that a replica sends for the
+    /// slots of another replier: only the replier of its slot answers a copy,
+    /// so while a replica is down a client's re-send has no answer one time
+    /// in `replicas`. Caught by [`REPLIER`](crate::cluster::REPLIER).
+    SilentCopies,
     /// The driver drops every order of the journal controllers: the member
     /// that stopped for good stays in the configuration. Caught by
     /// [`HEALED`](crate::oracle::healed::HEALED) at the end of the settle

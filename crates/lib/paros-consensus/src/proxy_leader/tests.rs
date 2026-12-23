@@ -276,10 +276,38 @@ fn a_watermark_at_the_same_ballot_forgets_its_rounds_below_it() {
     );
 }
 
-/// The invariants catch a proxy whose watermark moved at a ballot it
-/// never heard.
+/// A later leader opens its own round below the watermark of an earlier one,
+/// since it does not know the slot chosen yet. Its beat then names the slot:
+/// the watermark does not move, and the round is forgotten all the same.
 #[test]
-#[should_panic(expected = "the watermark moved at a ballot the proxy heard")]
+fn a_later_leader_that_reaches_the_watermark_forgets_its_rounds_below_it() {
+    let mut proxy = ProxyLeader::new(ProxyId(0), &plain(&majority(&[0, 1, 2])));
+    proxy.step(beat(0, ballot(1, 0), Some(Slot(4))));
+    assert_eq!(proxy.watermark(), Slot(5));
+    let _ = drain(&mut proxy);
+
+    proxy.step(delegation(0, ballot(2, 1), 4, cmd(4)));
+    assert_eq!(proxy.pending_rounds(), vec![(Slot(4), ballot(2, 1))]);
+    proxy.step(beat(1, ballot(2, 1), Some(Slot(3))));
+    assert_eq!(
+        proxy.pending_rounds(),
+        vec![(Slot(4), ballot(2, 1))],
+        "the later leader does not know slot 4 chosen yet"
+    );
+    proxy.step(beat(1, ballot(2, 1), Some(Slot(4))));
+    assert_eq!(proxy.pending_rounds(), vec![]);
+    let _ = drain(&mut proxy);
+
+    // A late copy of the delegation opens nothing.
+    proxy.step(delegation(0, ballot(2, 1), 4, cmd(4)));
+    assert_eq!(proxy.pending_rounds(), vec![]);
+    assert_eq!(drain(&mut proxy), vec![]);
+}
+
+/// The invariants catch a proxy whose watermark was taught at a ballot
+/// it never heard.
+#[test]
+#[should_panic(expected = "the watermark was taught at a ballot the proxy heard")]
 fn the_invariants_catch_a_watermark_above_the_highest_ballot() {
     let mut proxy = ProxyLeader::new(ProxyId(0), &plain(&majority(&[0, 1, 2])));
     proxy.step(delegation(0, ballot(1, 0), 1, cmd(1)));

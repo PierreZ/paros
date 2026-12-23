@@ -9,7 +9,7 @@
 //! deciding — is `node/phase2.rs`.
 
 use super::{Ballot, ColocatedNode, Command, NodeRole, Party, Slot};
-use crate::replica::ChosenLog;
+use crate::replica::{Answers, ChosenLog};
 
 impl ColocatedNode {
     /// Learner: a command was chosen elsewhere — by another leader's tally,
@@ -231,7 +231,10 @@ impl ColocatedNode {
         let unbatchers = self.config.unbatcher_count;
         let before = self.pending_results.len();
         for committed in &self.replica.committed()[walked..] {
-            if let Some(batch) = self.unbatcher_turn.batch(committed, unbatchers) {
+            if let Some(batch) = self
+                .unbatcher_turn
+                .batch(committed, Answers::Every, unbatchers)
+            {
                 self.pending_results.push(batch);
             }
         }

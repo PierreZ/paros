@@ -1,8 +1,10 @@
 //! The full disk: a nemesis of the torn-write levels that fills the disk of
 //! one process that holds data for a while, then gives the room back.
 //!
-//! A full disk refuses every write that needs new space with `ENOSPC`, and
-//! none of its bytes land. The store goes on while the batch still fits:
+//! A full disk refuses a write that needs new space with `ENOSPC`. When a
+//! part of the write fits, that part may land first: the write comes back
+//! short, and `ENOSPC` answers the rest. The store goes on while the batch
+//! still fits:
 //! it writes without growing its file ahead, or uses the space that it
 //! keeps in reserve. A batch that does not fit fails, and paros answers
 //! with a crash of its own: the task stops, and its process crashes and

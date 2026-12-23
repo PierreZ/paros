@@ -1137,7 +1137,7 @@ pub fn controller_restarts_on(level: Level) -> bool {
 ///
 /// Each round, it reads the configuration in force from the leader. Then,
 /// when no move is under way, it moves the journal onto a new majority of
-/// 3 or 5 nodes drawn from the pool; or, when no handover runs, it hands the
+/// 3 or 5 nodes drawn from the pool (`System::move_sizes`); or, when no handover runs, it hands the
 /// matchmaker set over to 3 or 5 matchmakers drawn from the matchmaker
 /// pool. It follows the rules of an operator of Matchmaker Paxos:
 ///
@@ -1495,7 +1495,7 @@ impl Operator<'_> {
                 } else {
                     return false;
                 };
-                let members = self.draw(&free, &[3, 5]);
+                let members = self.draw(&free, &self.system.move_sizes(self.ctx));
                 self.refused_move(since, members).await;
             }
             ChangeEdge::Unchanged => {
@@ -1531,7 +1531,7 @@ impl Operator<'_> {
             ChangeEdge::WhileMoving => {
                 // A move, then at once a second one from the same read: the
                 // first one runs, as the operator knows from its answer.
-                let members = self.draw(&joinable, &[3, 5]);
+                let members = self.draw(&joinable, &self.system.move_sizes(self.ctx));
                 if !read.moving
                     && !matches!(
                         self.start_move(read.since, members).await,
@@ -1540,7 +1540,7 @@ impl Operator<'_> {
                 {
                     return false;
                 }
-                let members = self.draw(&joinable, &[3, 5]);
+                let members = self.draw(&joinable, &self.system.move_sizes(self.ctx));
                 return self.start_move(read.since, members).await.is_some();
             }
             ChangeEdge::RetireMember => {
@@ -1750,7 +1750,7 @@ impl Operator<'_> {
     /// yet, so the vote alone does not say it.
     async fn move_to_new(&mut self, since: ConfigTag, members: &[TaskId], pool: &[TaskId]) {
         let free = self.joinable(pool, members);
-        let chosen = self.draw(&free, &[3, 5]);
+        let chosen = self.draw(&free, &self.system.move_sizes(self.ctx));
         if chosen.is_empty() || chosen == members {
             return;
         }

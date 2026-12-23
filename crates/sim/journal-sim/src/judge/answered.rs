@@ -2,7 +2,8 @@
 //! answered within one call timeout.
 //!
 //! After the faults stop, the journal settles in one leader
-//! ([`Settle`]), and each batcher and unbatcher runs (settle rule 8). From
+//! ([`Settle`]), and each batcher, unbatcher and proxy leader runs
+//! (settle rule 8). From
 //! the first poll that finds it settled, and while it stays settled in that
 //! leadership, nothing stops a write: a handle sends it to a batcher drawn
 //! at random (to the leader it believes when the journal has no batcher),

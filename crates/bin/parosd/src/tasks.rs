@@ -107,7 +107,9 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
                 let run = run_controller(&config, id, network()?, clock, random, policy);
                 Ok(Box::pin(run).await?)
             }
-            Role::Batcher(_) | Role::Unbatcher(_) => unreachable!("a cell books no batcher"),
+            Role::Batcher(_) | Role::Unbatcher(_) | Role::ProxyLeader(_) => {
+                unreachable!("a cell books no stateless task")
+            }
         }
     }
 
