@@ -80,7 +80,7 @@ const CONSENSUS: Claim[] = [
     claim: "A leaderless read sees every write that was acknowledged before it started.",
     models: [{ dir: "reads", inv: ["ReadSeesAcked"] }, { dir: "node", inv: ["ReadSeesAcked"] }],
     trace: ["node/ReadsTrace.tla"],
-    walk: "compartments, lagging_reads · READ_SEES_WRITES",
+    walk: "compartments, lagging_reads, lagging_grid_reads · READ_SEES_WRITES",
     controls: ["fence_belief_lag", "ack_no_ballot"],
     mutants: ["LocalRead", "BeliefFence", "HideWatermark"],
     state: "checked",

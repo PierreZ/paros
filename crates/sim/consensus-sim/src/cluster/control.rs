@@ -435,11 +435,7 @@ impl Cluster {
             return;
         };
         assert!(!self.retired.contains(&id), "a member is not retired");
-        self.control.dead = Some(id);
-        if self.node(id).live.is_some() {
-            self.crash_node(id, cx);
-            cx.crashed(&super::Party::Node(id));
-        }
+        self.stop_node(id, cx);
         // Half the seeds: a matchmaker that runs stops too, so that each
         // retirement check waits for it.
         if cx.rng().chance(1, 2) {
@@ -455,6 +451,15 @@ impl Cluster {
                 moonpool_walk::Model::crash(self, &party, cx);
                 cx.crashed(&party);
             }
+        }
+    }
+
+    /// Node `id` stops and never comes back.
+    pub(super) fn stop_node(&mut self, id: NodeId, cx: &mut Cx<'_, Self>) {
+        self.control.dead = Some(id);
+        if self.node(id).live.is_some() {
+            self.crash_node(id, cx);
+            cx.crashed(&super::Party::Node(id));
         }
     }
 

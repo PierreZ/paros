@@ -32,7 +32,7 @@
 //!
 //! The judges and the operations use no paros crate: they share no code
 //! with what they judge. The judges are tested on hand-written histories
-//! (`tests/judges.rs`).
+//! (`tests/judges.rs`, `tests/stores.rs`).
 
 pub mod campaign;
 pub mod edges;

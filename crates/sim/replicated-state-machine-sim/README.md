@@ -39,7 +39,9 @@ A campaign runs in one of the two writer modes of the journal:
 2. **Faults off, moves on** (15 s). The faults of the journal stop. The
    members go on, so every level reaches the moves that need many calls.
 3. **Quiet tail.** The journal settles. Each member in turn takes the writer
-   (with one writer), applies one transfer, writes a checkpoint and truncates. A new member then
+   (with one writer), applies one transfer, writes a checkpoint and truncates.
+   Some members get no answer to the first write of a step: they learn later
+   that it landed, and go on. A new member then
    starts from the checkpoint at the floor, and every member must reach the
    end that it read.
 
@@ -54,11 +56,11 @@ Each judge is a pure function of one event stream, and uses no paros crate.
 | agreement | every member holds the same state at the same position | a member reads some commands as garbage; a member loses the commands inside a checkpoint (many writers) |
 | once | the final history holds each answered transfer once, at its place and with its outcome, and no refused or unknown one | a write with no answer goes again at the end; a checkpoint forgets the last transfer; the ledger does not know a transfer by its id (many writers) |
 | fresh | a read to the end, or a won writer, holds every transfer answered before the call | a read says that the journal ends too early |
-| contract | no call ends in a way that its contract excludes | a truncate goes one record into the checkpoint run |
+| contract | no call ends in a way that its contract excludes | a truncate goes one record into the checkpoint run; a member whose truncate is refused forgets a write that waits |
 | converge | after the faults stop, each member does its turn, and every member and a new one reach the end | a member gets no answer to its reads |
 
-The judges of votes and of the client table of `journal-sim` run on the
-journal below too.
+The judges of votes, of the stores and of the client table of `journal-sim`
+run on the journal below too.
 
 A campaign also fails when no seed did one of the moves of `unreached`
 (`src/lib.rs`): a judge that reads no such move proves nothing about it.

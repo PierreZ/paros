@@ -65,7 +65,7 @@ moonpool-sim: `cargo run -p paros-client --example election`.
   come second each time. Then the journal of the election grows, and the
   leader loses its lease again and again: #1988 (the checkpoint of the leader
   never counts).
-- The client gives up after `Patience::rounds` rounds. A `create` may then
+- The client gives up after `Patience::total`. A `create` may then
   have an effect: `create_as` with the same request id goes on.
 - A call of a `Journal` with no answer opens the journal again one time, with
   the machines that the cell knows then, and is tried for as long again.

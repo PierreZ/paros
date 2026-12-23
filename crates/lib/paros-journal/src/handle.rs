@@ -47,8 +47,8 @@
 //! [`CallError::Unknown`], and the handle never sends it again.
 //!
 //! Every node that a handle knows may be lost for good while the journal
-//! lives on new ones. So a handle that gets no answer in time (a read
-//! window, a resend, a call) asks the matchmakers, whose feedback names the
+//! lives on new ones. So a handle that gets no answer within a read window or a
+//! re-send period asks the matchmakers, whose feedback names the
 //! newest configurations they keep with the address of each member, and
 //! goes on at the nodes it learned.
 //!
@@ -1016,13 +1016,27 @@ impl<N: Network, C: Clock> Handle<N, C> {
                 call: call.clone(),
             };
             let _ = inner.network.send(&address, packet).await;
-            let answer = first(mailbox.take(), inner.clock.sleep(left)).await;
+            // The node may be lost, and each node that the handle knows with
+            // it: the handle asks the matchmakers after each re-send period
+            // with no answer, so it learns the live nodes also when the
+            // caller drops the call before the deadline.
+            let mut left = left;
+            let answer = loop {
+                if left.is_zero() {
+                    break None;
+                }
+                let wait = left.min(tunables.resend);
+                left -= wait;
+                match first(mailbox.take(), inner.clock.sleep(wait)).await {
+                    First::Left(answer) => break Some(answer),
+                    First::Right(()) => {
+                        ask_matchmakers(&inner.network, inner.matchmakers(), &inner.me).await;
+                    }
+                }
+            };
             // A call that left and got no answer may be applied: never send
             // it again.
-            let First::Left(answer) = answer else {
-                // The node may be lost, and each node that the handle
-                // knows with it: the next call may need another one.
-                ask_matchmakers(&inner.network, inner.matchmakers(), &inner.me).await;
+            let Some(answer) = answer else {
                 return Err(CallError::Unknown);
             };
             // The node answered: the guard leaves the node that the next
@@ -2385,6 +2399,29 @@ mod tests {
         drop(two);
         assert!(!handle.inner.silent.load(Ordering::Relaxed));
         drop(speaking);
+        close(&handle);
+    }
+
+    #[test]
+    fn an_operator_call_asks_the_matchmakers_before_its_deadline() {
+        // Every node that the handle knows is lost. A caller with a shorter
+        // time limit drops the call before the deadline, so the handle asks
+        // where the live nodes are after each re-send period.
+        let handle = path(1, Box::new(|_, _| None));
+        let answer = poll_once(handle.members());
+        assert_eq!(answer, Poll::Ready(Err(CallError::Unknown)));
+        let sent = std::mem::take(&mut *handle.inner.network.sent.lock().unwrap());
+        let (asks, calls): (Vec<_>, Vec<_>) = sent.iter().partition(|(to, _)| is_matchmaker(to));
+        assert_eq!(calls.len(), 1, "the call itself goes once");
+        let crate::config::Tunables {
+            call_timeout,
+            resend,
+            ..
+        } = crate::config::Tunables::DEFAULT;
+        assert_eq!(
+            asks.len() as u128,
+            call_timeout.as_millis() / resend.as_millis()
+        );
         close(&handle);
     }
 
