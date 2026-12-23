@@ -17,7 +17,8 @@ reaches a later process at the same address.
 `identify` and `form` are the calls of `cell init`. A machine takes one plan in
 its life, under the ticket of its last `identify` answer.
 
-`plan` gives a new machine the plan of the cell. It needs no controller.
+`plan` gives a new machine the plan of the cell, and the newest descriptions of
+the two journals of the cell. It needs no controller.
 
 The answer of `create_tenant` and `create` carries the position of the record.
 `open`, `list` and `list_tenants` can name a position: a machine that did not

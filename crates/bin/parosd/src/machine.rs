@@ -68,7 +68,7 @@ use prost::Message;
 use crate::controller::{Machinery, run_cell_controller};
 use crate::disk::Disk;
 use crate::follow::follow;
-use crate::join::JoinError;
+use crate::join::{JoinError, Known};
 use crate::tasks::{Job, Runner};
 use crate::watch::Watch;
 use crate::{answer, join};
@@ -203,7 +203,7 @@ pub async fn run<P: RpcProviders, W: Watch>(
     settings: &Settings,
     watch: &W,
 ) -> MachineError {
-    match life(providers, settings, watch).await {
+    match Box::pin(life(providers, settings, watch)).await {
         Ok(never) => match never {},
         Err(error) => error,
     }
@@ -307,13 +307,21 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         let mut controlling = Fuse::terminated();
         let (lead, mut leaders) = unbounded();
         loop {
-            if let Some(plan) = self.disk.manifest().plan()
+            let manifest = self.disk.manifest();
+            if let (Some(plan), Some(journals)) = (manifest.plan(), manifest.cell_journals())
                 && let Some(requests) = to_reader.take()
             {
                 let cell = Cell::formed(plan);
-                let follow = follow(on, cell.clone(), tell.clone(), requests);
+                let follow = follow(
+                    on,
+                    cell.clone(),
+                    journals[0].clone(),
+                    tell.clone(),
+                    requests,
+                );
                 following = Box::pin(follow).fuse();
-                controlling = Box::pin(run_cell_controller(on, cell, lead.clone())).fuse();
+                let control = run_cell_controller(on, cell, journals, lead.clone());
+                controlling = Box::pin(control).fuse();
             }
             if self.disk.manifest().plan().is_none() && learning.is_empty() {
                 learning.push(learn(calls, self.ticket));
@@ -329,14 +337,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                 }
                 request = formation.next().fuse() => match request.ok_or_else(gone)? {
                     FormationRequest::Identify(IncomingRequest { reply, .. }) => {
-                        let ticket = providers.random().random();
-                        self.ticket = Some(ticket);
-                        let manifest = self.disk.manifest();
-                        let _ = reply.send(&IdentifyReply {
-                            machine: manifest.machine().0,
-                            ticket,
-                            plan: manifest.plan().map(Plan::to_bytes),
-                        });
+                        let _ = reply.send(&self.identify(providers.random().random()));
                     }
                     FormationRequest::Form(IncomingRequest { request, reply }) => {
                         let status = self.form(&request).await?.into();
@@ -357,13 +358,13 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                             let _ = ask.unbounded_send(request);
                         }
                         (cell, request) => {
-                            answer::catalog(cell, self.disk.manifest().plan(), request);
+                            answer::catalog(cell, Some(self.disk.manifest()), request);
                         }
                     }
                 }
-                (ticket, plan) = learning.select_next_some() => {
-                    if let Ok(plan) = plan {
-                        self.join(ticket, plan).await?;
+                (ticket, known) = learning.select_next_some() => {
+                    if let Ok(known) = known {
+                        self.join(ticket, known).await?;
                     }
                 }
                 done = registering.select_next_some() => match done {
@@ -386,6 +387,17 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                     checked.set(providers.time().sleep(scrub).fuse());
                 }
             }
+        }
+    }
+
+    /// Who the machine is. Its answer carries `ticket`, a new one.
+    fn identify(&mut self, ticket: u64) -> IdentifyReply {
+        self.ticket = Some(ticket);
+        let manifest = self.disk.manifest();
+        IdentifyReply {
+            machine: manifest.machine().0,
+            ticket,
+            plan: manifest.plan().map(Plan::to_bytes),
         }
     }
 
@@ -418,10 +430,17 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
     /// `cell init` may have asked this machine since, and found no plan. It
     /// can then give another plan to the cell, so the machine asks again. A
     /// plan that names this machine comes from `cell init` alone.
-    async fn join(&mut self, ticket: Option<u64>, plan: Plan) -> Result<(), MachineError> {
+    ///
+    /// The newest descriptions of the journals of the cell go on the disk
+    /// first: with the plan alone, a machine never asks again.
+    async fn join(&mut self, ticket: Option<u64>, known: Known) -> Result<(), MachineError> {
+        let Known { plan, journals } = known;
         let held = self.disk.manifest().plan().is_some();
         if !held && ticket == self.ticket && !self.is_named(&plan) {
             self.fits(&plan)?;
+            for journal in journals {
+                self.disk.grew(journal).await?;
+            }
             self.disk.take(plan).await?;
             self.start().await?;
         }
@@ -431,6 +450,9 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
     /// The control journal says `cell`. A machine that was replaced starts
     /// nothing more.
     async fn take(&mut self, cell: Cell) -> Result<(), MachineError> {
+        for journal in self.disk.manifest().news(&cell) {
+            self.disk.grew(journal).await?;
+        }
         self.cell = Some(cell);
         self.is_new()?;
         self.start().await
@@ -536,10 +558,11 @@ fn controller(leader: &Leader) -> Option<CellControllerRef> {
     CellControllerRef::decode(leader.data.as_slice()).ok()
 }
 
-/// Asks the other machines for the plan. Answers `ticket` with it.
+/// Asks the other machines for what they know of the cell. Answers `ticket`
+/// with it.
 async fn learn<P: RpcProviders>(
     calls: &Calls<P>,
     ticket: Option<u64>,
-) -> (Option<u64>, Result<Plan, CallError>) {
-    (ticket, join::plan(calls).await)
+) -> (Option<u64>, Result<Known, CallError>) {
+    (ticket, join::known(calls).await)
 }

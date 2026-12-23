@@ -8,8 +8,8 @@ use moonpool_rpc::{AccessClass, Endpoint, EndpointToken, Incarnation};
 use paros_consensus::journal::{JournalId, Seq};
 use paros_control::cell::health::TaskHealth;
 use paros_control::cell::{
-    Cell, CellIds, Created, Creation, Description, Done, JournalName, MachineId, Plan, Refusal,
-    RequestId, Task, TenantId, TenantName, WriteLimits,
+    Cell, CellIds, Created, Creation, Description, Done, JournalName, MachineId, Manifest, Plan,
+    Refusal, RequestId, Task, TenantId, TenantName, WriteLimits,
 };
 use paros_protocol::{
     CatalogRef, CellControllerRef, CreateRequest, FormationRef, ListRequest, ListTenantsRequest,
@@ -254,8 +254,15 @@ fn a_machine_behind_the_client_is_not_ready() {
 #[test]
 fn a_machine_serves_the_plan_that_it_holds() {
     let plan = plan(WriteLimits::DEFAULT);
-    let served = answer::plan(Some(&plan));
+    let mut manifest = Manifest::new(MachineId(1), socket(1));
+    assert_eq!(answer::plan(Some(&manifest)).status(), Status::NotReady);
+    manifest.take(plan.clone()).expect("no plan before");
+    let served = answer::plan(Some(&manifest));
     assert_eq!(served.status(), Status::Done);
+    let cell = Cell::formed(&plan);
+    let [control, election] = [cell.control(), cell.election()].map(|one| cell.describe(one));
+    assert_eq!(Description::from_bytes(&served.control), Some(control));
+    assert_eq!(Description::from_bytes(&served.election), Some(election));
     assert_eq!(Plan::from_bytes(&served.plan), Some(plan));
     let none = answer::plan(None);
     assert_eq!((none.status(), none.plan.len()), (Status::NotReady, 0));

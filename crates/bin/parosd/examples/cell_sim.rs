@@ -33,7 +33,8 @@ use moonpool_sim::{
 use paros_client::{Calls, Client, ClientError, Patience, rpc_config};
 use paros_consensus::journal::{JournalId, Seq};
 use paros_control::cell::{
-    Cell, CellIds, Command, Creation, Done, MachineId, Plan, Refusal, TenantId, WriteLimits,
+    Cell, CellIds, Command, Creation, Done, MachineId, Manifest, Plan, Refusal, TenantId,
+    WriteLimits,
 };
 use paros_journal_moonpool::JournalRpc;
 use paros_protocol::{
@@ -119,7 +120,11 @@ impl Catalog for Machine {
     }
 
     fn plan(&self, _: PlanRequest) -> impl Future<Output = PlanReply> {
-        future::ready(answer::plan(Some(&plan())))
+        {
+            let mut manifest = Manifest::new(MachineId(1), socket(1));
+            manifest.take(plan()).expect("no plan before");
+            future::ready(answer::plan(Some(&manifest)))
+        }
     }
 
     async fn list_tenants(&self, request: ListTenantsRequest) -> ListReply {

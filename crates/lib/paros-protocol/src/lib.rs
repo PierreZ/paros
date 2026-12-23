@@ -254,6 +254,14 @@ pub struct PlanReply {
     /// a new machine finds the control journal.
     #[prost(bytes = "vec", tag = "2")]
     pub plan: Vec<u8>,
+    /// With `Done`: the bytes of the newest `paros_control::cell::Description`
+    /// of the control journal that the machine holds. The tasks of the plan can
+    /// all be lost by now.
+    #[prost(bytes = "vec", tag = "3")]
+    pub control: Vec<u8>,
+    /// With `Done`: the same for the journal of the election.
+    #[prost(bytes = "vec", tag = "4")]
+    pub election: Vec<u8>,
 }
 
 /// Asks a machine who it is, before `cell init` gives it a plan.

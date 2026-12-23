@@ -54,8 +54,8 @@ pub fn rpc_config(limits: WriteLimits, base: RpcConfig) -> RpcConfig {
     // The largest journal of a cell. The size of a frame depends on the
     // number of its tasks, never on their addresses.
     let any = SocketAddr::from(([0, 0, 0, 0], 0));
-    let nodes = 1..=Shape::CELL.most_machines() as u64;
-    let matchmakers = 1..=(Shape::MATCHMAKERS + Shape::SPARES) as u64;
+    let nodes = 1..=Shape::CELL.most_nodes() as u64;
+    let matchmakers = 1..=Shape::MOST_MATCHMAKERS as u64;
     let mut largest = JournalConfig::new(
         JournalId(1),
         nodes.map(|n| (NodeId(n), address(any, "node"))),

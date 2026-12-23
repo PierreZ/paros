@@ -47,7 +47,7 @@ use moonpool_rpc::{AccessClass, RpcHandle, RpcProviders};
 use paros_client::election::{Error as ElectionError, Leader, Lost};
 use paros_client::{Calls, Election, forming};
 use paros_consensus::journal::{JournalId, LeaderUuid, WriterMode};
-use paros_control::cell::{Answer, Cell, Reign, Step};
+use paros_control::cell::{Answer, Cell, Description, Reign, Step};
 use paros_journal_moonpool::JournalRpc;
 use paros_protocol::{
     CellControllerRequest, CellControllerServer, CreateReply, HealthReply, RegisterReply,
@@ -80,7 +80,8 @@ pub struct Machinery<'a, P: RpcProviders, W> {
 
 /// Runs the candidate of this machine, and the controller while it has the
 /// turn, until the machine must stop. `formed` is the cell of the plan, which
-/// read nothing yet. `leaders` gets each change of the leader: its data are
+/// read nothing yet. `journals` are the newest descriptions of the control
+/// journal and of the journal of the election that this machine has. `leaders` gets each change of the leader: its data are
 /// the bytes of a `CellControllerRef`.
 ///
 /// A lost term, a refusal and a call with no answer are no error: the
@@ -92,20 +93,21 @@ pub struct Machinery<'a, P: RpcProviders, W> {
 pub async fn run_cell_controller<P: RpcProviders, W: Watch>(
     on: &Machinery<'_, P, W>,
     formed: Cell,
+    journals: [Description; 2],
     leaders: UnboundedSender<Option<Leader>>,
 ) -> MachineError {
     assert!(
         on.settings.checkpoint_every > 0,
         "a checkpoint comes after a record"
     );
-    let opened = |journal| journal::open(on, &formed.describe(journal), "controller");
+    let [control, election] = &journals;
+    let opened = |journal| journal::open(on, journal, "controller");
     let server = CellControllerServer::register(on.rpc, AccessClass::Public);
-    let (server, control, election) =
-        match (server, opened(formed.control()), opened(formed.election())) {
-            (Ok(server), Ok(control), Ok(election)) => (server, control, election),
-            (Err(error), ..) => return error.into(),
-            (_, Err(error), _) | (.., Err(error)) => return MachineError::Failed(error),
-        };
+    let (server, control, election) = match (server, opened(control), opened(election)) {
+        (Ok(server), Ok(control), Ok(election)) => (server, control, election),
+        (Err(error), ..) => return error.into(),
+        (_, Err(error), _) | (.., Err(error)) => return MachineError::Failed(error),
+    };
     let candidate = Candidate {
         on,
         server,
