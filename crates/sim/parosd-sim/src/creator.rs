@@ -14,6 +14,7 @@
 //! Each tenant has at most one journal, always with the same name: so two
 //! tenants use one name for two journals.
 
+use std::collections::BTreeSet;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -125,19 +126,26 @@ impl Creator {
     }
 
     /// Creates tenants and journals until `end`, and gives `created` each
-    /// journal of the cell.
+    /// journal of the cell, one time: a journal has one writer. The cell can
+    /// hold a journal before the program gets the answer of its creation.
     pub(crate) async fn work(
         &self,
         mut created: impl FnMut(Created),
         end: Duration,
     ) -> SimulationResult<()> {
-        journals(&self.cell()).for_each(&mut created);
+        let mut given = BTreeSet::new();
+        let mut give = |journal: Created| {
+            if given.insert(journal.entry.booking.journal.0) {
+                created(journal);
+            }
+        };
+        journals(&self.cell()).for_each(&mut give);
         while !self.over(end) {
             let few = journals(&self.cell()).count() < JOURNALS;
             if few && self.ctx.random().random_bool(0.6) {
                 let some = self.ctx.time().now() + JOURNAL_FOR;
                 if let Some(journal) = self.create_journal(some.min(end)).await? {
-                    created(journal);
+                    give(journal);
                 }
             } else if !self.create_tenant(end).await? {
                 return Ok(());
