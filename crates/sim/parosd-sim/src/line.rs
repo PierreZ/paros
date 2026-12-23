@@ -232,7 +232,15 @@ impl<J: Journal> Journal for Line<J> {
         if self.is_cut().await {
             return Err(CallError::Unknown);
         }
-        let page = self.inner.read(from, max).await?;
+        let page = self.inner.read(from, max).await;
+        if self.is_control && matches!(page, Err(CallError::Truncated(_))) {
+            self.record.count("read starts at a checkpoint");
+            if !self.record.gone(self.ctx.my_ip()).is_empty() {
+                self.record
+                    .count("machine with a new id starts at a checkpoint");
+            }
+        }
+        let page = page?;
         let reigns = self.record.reigns();
         if !self.is_control {
             self.judge(reigns.election(page.from, &page.records));
@@ -288,7 +296,11 @@ impl<J: Journal> Journal for Line<J> {
     ) -> Result<JournalView, CallError> {
         self.ledger.truncates(up_to.0);
         let view = self.inner.truncate(leader, up_to, seen).await?;
-        self.record.count("truncate");
+        self.record.count(if self.is_control {
+            "control journal truncated"
+        } else {
+            "truncate"
+        });
         Ok(view)
     }
 }

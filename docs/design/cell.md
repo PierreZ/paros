@@ -35,6 +35,9 @@ test them.
   only then serves (the rules are in `cell/reign.rs` of `paros-control`). When
   it loses its turn, it stops at once. The fence of the control journal keeps
   the cell safe also when it does not.
+- **The control journal stays short.** The controller writes a checkpoint of the
+  state after each 256 records (`Settings::checkpoint_every`), then truncates
+  the journal to it. A machine that starts reads from the last checkpoint.
 - **Tenants.** Each journal belongs to one tenant, and its name is unique in
   that tenant. A tenant and a journal have a name, a string, and an id, a
   `u64`. The two journals of the cell belong to the **cell tenant**, which has
@@ -216,9 +219,11 @@ library in its own machine, and the journal of the election is the only server.
 ## Limits
 
 - The controller asks the machines for their health only when it creates a
-  journal, and it does not answer `health` yet. The next parts of
-  #1898 (the cell controller) do that. It also writes no checkpoint of the
-  control journal yet.
+  journal, and it does not answer `health` yet. The next part of
+  #1898 (the cell controller) does that.
+- A new controller does not know how many records the last checkpoint has. When
+  a very large cell has more than `Settings::checkpoint_every`, each new
+  controller writes one checkpoint more.
 - After the controller dies, `create` says "not ready" until the election ends
   the silent session and the next controller read the control journal: about 12
   seconds with the default times. A client asks for longer than that.

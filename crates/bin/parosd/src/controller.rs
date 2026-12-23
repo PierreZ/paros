@@ -25,6 +25,7 @@
 //!
 //! [`Term::lost`]: paros_client::Term::lost
 
+mod compact;
 mod create;
 mod register;
 
@@ -227,6 +228,8 @@ struct Reigning<'a, P: RpcProviders, W, J> {
     /// The new journal of that request, declared to a simulation, while the
     /// state does not show its booking.
     declared: Option<Declared>,
+    /// How many records the last checkpoint of this reign has.
+    run: u64,
 }
 
 impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
@@ -246,6 +249,7 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
             ),
             asked: None,
             declared: None,
+            run: 0,
         }
     }
 
@@ -353,13 +357,16 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
         }
     }
 
-    /// Does one thing for the cell: the request that waits, or the next one.
+    /// Does one thing for the cell: the request that waits, a call that makes
+    /// the control journal shorter, or the next request.
     async fn serve(&mut self) -> Result<(), MachineError> {
         if let Some(asked) = self.asked.take() {
             return self.carry_out(asked).await;
         }
-        // The other rules of the serve step get their arm here: the rounds of
-        // the health check, and the checkpoint of the control journal.
+        if self.compact().await? {
+            return Ok(());
+        }
+        // The rounds of the health check get their arm here.
         let request = self.server.next().await.ok_or_else(gone)?;
         let asked = match request {
             CellControllerRequest::Create(asked) => Asked::journal(asked),

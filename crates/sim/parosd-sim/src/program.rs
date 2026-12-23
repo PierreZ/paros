@@ -72,6 +72,9 @@ const DIES_BEFORE_ITS_ANSWER: &str =
 /// The point of parosd where the answer of a creation is lost.
 const LOSES_ITS_ANSWER: &str = "parosd: the answer of the cell controller is lost";
 
+/// More records than a checkpoint of the cell of a run has.
+const CHECKPOINT: u64 = 16;
+
 /// The time between two looks of the quiet tail.
 const POLL: Duration = Duration::from_millis(500);
 
@@ -647,6 +650,7 @@ impl Runtime {
             self.refuses_old_ids(end).await?;
             self.has_journal(&creator, end).await?;
             self.one_stays(&creator, end).await?;
+            self.gets_shorter(&control, &creator, end).await?;
             // The state of the harness then holds every record.
             let (journal, receiver) = self.open(&control)?;
             let read = self.read_whole(&journal, control.journal, end);
@@ -711,6 +715,41 @@ impl Runtime {
                 return Err(failed("liveness: no controller stays"));
             }
         }
+    }
+
+    /// The control journal gets shorter while the controller creates: it is
+    /// truncated, and it holds fewer than two times the records between two
+    /// checkpoints, with a checkpoint of a small cell.
+    async fn gets_shorter(
+        &self,
+        control: &JournalConfig,
+        creator: &Creator,
+        end: Duration,
+    ) -> SimulationResult<()> {
+        let every = self.record.pace(&self.ctx).checkpoint_every;
+        let (journal, receiver) = self.open(control)?;
+        let shorter = async {
+            for _ in 0..=every {
+                if !creator.create_tenant(end).await? {
+                    return Err(failed("liveness: no controller creates a tenant"));
+                }
+            }
+            loop {
+                let view = view(&journal).await?;
+                if let Some(view) = &view
+                    && view.first_seq > Seq(0)
+                    && view.next_seq.0 - view.first_seq.0 < 2 * every + CHECKPOINT
+                {
+                    return Ok(());
+                }
+                if self.over(end) {
+                    let why = format!("liveness: the control journal stays long: {view:?}");
+                    return Err(failed(why));
+                }
+                self.ctx.time().sleep(POLL).await.map_err(failed)?;
+            }
+        };
+        receiving(shorter, receiver).await
     }
 
     /// Every machine registered the id that it has.

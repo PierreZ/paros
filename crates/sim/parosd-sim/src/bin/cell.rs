@@ -8,7 +8,8 @@
 //! - `cell <break> <level> <seeds>`: machines that break a rule. A red seed is
 //!   expected. The breaks: `format-again`, `older-manifest`, `loses-manifest`,
 //!   `stops-reading`, `leads-without-term`, `stops-on-refusal`,
-//!   `new-id-on-repeat`, `registers-unasked`.
+//!   `new-id-on-repeat`, `registers-unasked`,
+//!   `never-truncates`.
 
 use std::process::ExitCode;
 
@@ -25,7 +26,7 @@ fn main() -> ExitCode {
     let Some(campaign) = campaign else {
         eprintln!(
             "usage: cell run|canary|format-again|older-manifest|loses-manifest|stops-reading\
-             |leads-without-term|stops-on-refusal|new-id-on-repeat|registers-unasked \
+             |leads-without-term|stops-on-refusal|new-id-on-repeat|registers-unasked|never-truncates \
              <level> <seeds> \
              | cell replay <level> <seed>"
         );
@@ -59,6 +60,7 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "stops-on-refusal" => Break::StopsOnRefusal,
                 "new-id-on-repeat" => Break::NewIdOnRepeat,
                 "registers-unasked" => Break::RegistersUnasked,
+                "never-truncates" => Break::NeverTruncates,
                 _ => return None,
             };
             Some(Campaign::new(level, seeds).plant(planted))

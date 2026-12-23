@@ -109,6 +109,10 @@ pub struct Settings {
     pub election: election::Config,
     /// The times of a reign of the controller.
     pub reign: Rules,
+    /// The controller writes a checkpoint of the cell at this many records
+    /// after the last one, and then truncates the control journal to it.
+    /// Floor: above zero.
+    pub checkpoint_every: u64,
     /// How long a machine has to answer the controller. Floor: above two round
     /// trips to a machine.
     pub health: Duration,
@@ -137,6 +141,7 @@ impl Settings {
             slow_read: Patience::DEFAULT.call / 3,
             election: election::Config::DEFAULT,
             reign: Rules::DEFAULT,
+            checkpoint_every: 256,
             health: Duration::from_secs(1),
         }
     }

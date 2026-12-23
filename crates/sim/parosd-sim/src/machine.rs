@@ -49,6 +49,8 @@ pub struct Machine {
 pub(crate) struct Pace {
     pub(crate) election: Config,
     reign: Rules,
+    /// See `Settings::checkpoint_every`.
+    pub(crate) checkpoint_every: u64,
 }
 
 impl Pace {
@@ -78,6 +80,7 @@ impl Pace {
                 takeover: call + millis(1_000..9_000),
                 ..Rules::DEFAULT
             },
+            checkpoint_every: random.random_range(1..16),
         }
     }
 }
@@ -87,7 +90,11 @@ fn settings(ctx: &SimContext, record: &Record, planted: Option<Break>) -> Settin
     let Pace {
         election,
         mut reign,
+        mut checkpoint_every,
     } = record.pace(ctx);
+    if planted == Some(Break::NeverTruncates) {
+        checkpoint_every = u64::MAX;
+    }
     if planted == Some(Break::StopsOnRefusal) {
         reign = Rules {
             takeover: NEVER,
@@ -104,6 +111,7 @@ fn settings(ctx: &SimContext, record: &Record, planted: Option<Break>) -> Settin
         scrub: Duration::from_secs(2),
         election,
         reign,
+        checkpoint_every,
         follow: match planted {
             Some(Break::StopsReading) => NEVER,
             _ => Settings::new(socket(me), DIR, Vec::new()).follow,
