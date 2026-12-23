@@ -3895,12 +3895,27 @@ fn a_write_with_no_answer_while_the_journal_is_settled_is_red() {
     h.assert_red("answered", at, "got no answer within the call timeout");
 }
 
+fn first_read() -> Operation {
+    Operation::Read {
+        from: Seq(0),
+        max: 1,
+    }
+}
+
 #[test]
-fn a_write_with_no_answer_before_the_journal_settled_is_green() {
-    // The write is sent after the faults stopped, before a poll finds the
+fn a_read_with_no_answer_while_the_journal_is_settled_is_red() {
+    let mut h = settled_with(&Journal::new());
+    let at = h.call(WRITER, first_read(), Answer::Unknown);
+    h.assert_red("answered", at, "got no answer within the call timeout");
+}
+
+#[test]
+fn a_call_with_no_answer_before_the_journal_settled_is_green() {
+    // The calls are sent after the faults stopped, before a poll finds the
     // journal settled: a change of leader may still cost a timeout.
     let h = quiet(&Journal::new(), &Journal::new(), |h| {
         h.call(WRITER, fifth_write(), Answer::Unknown);
+        h.call(WRITER, first_read(), Answer::Unknown);
     });
     assert_eq!(h.verdict("answered"), Verdict::Green);
 }
