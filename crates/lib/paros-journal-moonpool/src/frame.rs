@@ -398,6 +398,7 @@ mod tests {
                 command: command(tunables, write.clone()),
                 config: Some(whole.clone()),
                 chosen: Slot(u64::MAX),
+                column: None,
             }),
             Packet::Submit {
                 request: batch(tunables, write.clone()).swap_remove(0),

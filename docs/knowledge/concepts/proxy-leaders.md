@@ -42,11 +42,12 @@ predicate, `AcceptorConfig::has_phase2_quorum_in`: there is no second Phase-2 ke
    leader (`Delegation::Colocated`).
 2. It sends the proxy one `Accept` whose `reply_to` names the proxy and whose `leader` names
    itself. On a matchmaker deployment the delegation also carries `C_b`, because a proxy takes
-   part in no Phase 1. Every delegation also carries the leader's chosen watermark
+   part in no Phase 1. On a grid it carries the column that the leader picked
+   (`Message::Accept::column`), because only the leader hears which acceptors answer. Every delegation also carries the leader's chosen watermark
    (`Message::Accept::chosen`): the proxy forgets each round below it. The leader also sends
    its beat (`Heartbeat`) to each proxy: its commit index forgets the rounds at or below it.
 3. The proxy opens the round and fans the same `Accept` out to the slot's addressees
-   (`phase2_addressees`, one column on a grid), `reply_to` still naming itself.
+   (`phase2_addressees`, the column of the delegation on a grid), `reply_to` still naming itself.
 4. Each acceptor answers `Accepted` to the proxy. The proxy folds only an addressee's answer, at
    the round's ballot and command.
 5. A Phase-2 quorum decides the round: the proxy emits `Commit { from: Party::Proxy(me), .. }` to

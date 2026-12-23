@@ -142,7 +142,8 @@ pub struct ProxyCounters {
     pub delegated: u64,
     /// Delegations of a round this proxy holds pending: a duplicate.
     pub duplicates: u64,
-    /// Delegations ignored: a round this proxy holds done, a ballot below
+    /// Delegations ignored: a round this proxy holds done, a column that the
+    /// configuration does not have (none on a grid), a ballot below
     /// its highest, a round the watermark may have forgotten, a
     /// configuration the deployment does not carry, a misrouted reply
     /// party; and beats below its highest ballot.
@@ -263,7 +264,10 @@ impl ProxyLeader {
                 command,
                 config,
                 chosen,
-            } => self.on_delegated(reply_to, leader, ballot, slot, command, config, chosen),
+                column,
+            } => self.on_delegated(
+                reply_to, leader, ballot, slot, command, config, chosen, column,
+            ),
             Message::Accepted {
                 from,
                 ballot,
@@ -335,6 +339,7 @@ impl ProxyLeader {
         command: Command,
         config: Option<AcceptorConfig>,
         chosen: Slot,
+        column: Option<usize>,
     ) {
         // Wire hygiene: a delegation names the proxy it is for; one that
         // names another party reached this process by mistake and is not
@@ -354,6 +359,11 @@ impl ProxyLeader {
                 return;
             }
         };
+        // The round runs on one column of a grid, and on none of a majority.
+        if !config.has_column(column) {
+            self.counters.ignored += 1;
+            return;
+        }
         if ballot < self.highest {
             // A later ballot won Phase 1: its leader recovers whatever this
             // round could still choose, so the round is not needed.
@@ -409,6 +419,10 @@ impl ProxyLeader {
                 *round.command() == command,
                 "a delegation of a pending round carries the round's command"
             );
+            assert!(
+                round.column() == column,
+                "a delegation of a pending round carries the round's column"
+            );
             probe!(
                 reachable,
                 "proxy: a duplicate delegation of a pending round is ignored"
@@ -416,7 +430,6 @@ impl ProxyLeader {
             self.counters.duplicates += 1;
             return;
         }
-        let column = config.column_of(slot, ballot.round);
         // The proxy casts no vote: it is not an acceptor.
         rounds
             .pending
@@ -437,6 +450,7 @@ impl ProxyLeader {
                 command,
                 config: None,
                 chosen: Slot(0),
+                column: None,
             },
         ));
         assert!(

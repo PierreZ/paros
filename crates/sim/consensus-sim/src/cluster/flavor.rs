@@ -231,6 +231,9 @@ pub enum Steer {
     /// Steered toward a proxy leader that stays down or slow after the
     /// faults, while a client keeps writing (`cluster/steady.rs`).
     LostProxy,
+    /// Steered toward a member of a grid that stays down or slow after the
+    /// faults, while a client keeps writing (`cluster/lost_member.rs`).
+    LostMember,
 }
 
 /// The seeds of a flavor's walk in `tests/flavors.rs`: a seed takes a few
@@ -252,6 +255,8 @@ macro_rules! for_each_flavor {
             grid,
             proxies,
             lost_proxy,
+            lost_member,
+            lost_member_direct,
             compartments,
             many_writers,
             seated_again,
@@ -340,7 +345,8 @@ impl Flavor {
     /// The grid of Compartmentalized Paxos with every Phase 2 colocated: two
     /// rows, three columns, a whole column decides. A column with a node
     /// down holds its rounds until the leader opens a new round, which moves
-    /// each slot to the next column (`node/recover.rs`).
+    /// each slot to another column (`node/recover.rs`), and the leader skips
+    /// that column (`node/columns.rs`).
     #[must_use]
     pub fn grid() -> Self {
         Self {
@@ -402,6 +408,46 @@ impl Flavor {
                 reach::PROXY_FIRST,
             ],
             ..Self::multi_paxos()
+        }
+    }
+
+    /// A `2 × 2` grid with three proxy leaders, and one member stays down,
+    /// slow or cut from the proxy leaders after the faults while a client keeps writing
+    /// ([`Steer::LostMember`]).
+    #[must_use]
+    pub fn lost_member() -> Self {
+        Self {
+            name: "lost-member",
+            acceptors: 4,
+            quorum: QuorumSystem::grid(2, 2),
+            proxies: 3,
+            steer: Steer::LostMember,
+            reach: &[
+                reach::PROXY_COMMIT,
+                reach::MEMBER_DOWN,
+                reach::MEMBER_DOWN_AND_SLOW,
+                reach::MEMBER_TOO_SLOW,
+                reach::MEMBER_CUT,
+                reach::COLUMN_SERVES_AGAIN,
+            ],
+            ..Self::multi_paxos()
+        }
+    }
+
+    /// [`Self::lost_member`] with no proxy leader: the leader reaches the
+    /// acceptors itself, and skips in every round.
+    #[must_use]
+    pub fn lost_member_direct() -> Self {
+        Self {
+            name: "lost-member-direct",
+            proxies: 0,
+            reach: &[
+                reach::MEMBER_DOWN,
+                reach::MEMBER_DOWN_AND_SLOW,
+                reach::MEMBER_TOO_SLOW,
+                reach::COLUMN_SERVES_AGAIN,
+            ],
+            ..Self::lost_member()
         }
     }
 
@@ -1299,6 +1345,28 @@ pub enum Mutant {
     /// and hands that slot to the cut one. Caught by
     /// [`WRITES_ADVANCE`](crate::cluster::WRITES_ADVANCE).
     FirstTakesAll,
+    /// Each answer to a beat comes with one in the name of the member that is
+    /// down or slow, so the leader never knows that it is late and gives slots
+    /// to its column. Caught by
+    /// [`STEADY_GRID`](crate::cluster::STEADY_GRID).
+    AnswersForTheLost,
+    /// A proxy leader runs a round in the column of the pair rule, as one that
+    /// does not read the column of its delegation. Caught by
+    /// [`STEADY_GRID`](crate::cluster::STEADY_GRID).
+    PairColumn,
+    /// The network loses each `Phase2a` for the column of the slow member, as a
+    /// leader that skips in every round and gives that slot to the column of the
+    /// member that no proxy leader reaches. Caught by
+    /// [`GRID_ADVANCES`](crate::cluster::GRID_ADVANCES).
+    SkipsEveryRound,
+    /// With no proxy leader, a write goes to the column of the pair rule in every
+    /// second run of rounds, as a leader that skips only in turns. Caught by
+    /// [`NO_LOST_COLUMN`](crate::cluster::NO_LOST_COLUMN).
+    PairRuleInTurns,
+    /// The network loses every answer to a beat of a member that came back, as
+    /// a leader that never takes back a column that it skipped. Caught by
+    /// [`COLUMN_SERVES`](crate::cluster::COLUMN_SERVES).
+    DeafToTheReturnedMember,
     /// The driver hides from a proxy leader each floor that does not move its
     /// watermark, as a proxy that forgets rounds only when the watermark
     /// moves. Caught by

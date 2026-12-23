@@ -14,7 +14,6 @@
 use std::collections::BTreeSet;
 
 use paros_consensus::Slot;
-use paros_consensus::membership::QuorumSystem;
 
 use super::{Layout, REPLICAS, Run, Who, lanes, parties, says, waiting};
 use crate::paxos::lab::WireMessage;
@@ -149,7 +148,7 @@ impl Desk {
                     wired.to.number(),
                     0,
                     &wired.message,
-                    QuorumSystem::Majority,
+                    None,
                 );
                 WireMessage {
                     id: wired.id,
@@ -292,7 +291,7 @@ impl Desk {
                 wired.to.number(),
                 0,
                 &wired.message,
-                QuorumSystem::Majority,
+                None,
             );
             self.lost.push((view.kind, wired.to.lane(), view.slot));
         }

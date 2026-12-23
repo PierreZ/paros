@@ -116,6 +116,7 @@ fn a_delegated_round_is_handed_to_the_proxy_and_closed_by_its_commit() {
                 command: ucmd(1, 1, 1),
                 config: None,
                 chosen: Slot(0),
+                column: None
             }
         )],
         "a delegation is the one Accept, to the proxy, and nothing else"
@@ -279,6 +280,7 @@ fn an_acceptors_nack_of_a_delegated_round_deposes_the_leader() {
         command: ucmd(1, 1, 1),
         config: None,
         chosen: Slot(0),
+        column: None,
     });
     let out = raw(&mut nodes[2]);
     let nacks: Vec<&(Audience, Message)> = out
