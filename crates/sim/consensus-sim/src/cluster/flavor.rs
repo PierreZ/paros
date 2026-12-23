@@ -1304,12 +1304,12 @@ pub enum Mutant {
     /// `301b57d:specs/tla/generations/HandoverTrace.tla`).
     ShrinkBootstrap,
     /// The network raises each report of a replica that was seated again to
-    /// the report of the store it lost, as if a leader kept the highest
+    /// the highest report of a store it lost, as if a leader kept the highest
     /// report of each replica. Caught by
     /// [`FLOOR_SEATED`](crate::oracle::seats::FLOOR_SEATED).
     LostStoreCounts,
-    /// A leader that wins again counts the report that a lost store sent to
-    /// its earlier ballot. Caught by
+    /// A leader that wins again counts the highest report of a lost store,
+    /// which did not answer its new ballot. Caught by
     /// [`FLOOR_SEATED`](crate::oracle::seats::FLOOR_SEATED).
     EarlierReportCounts,
     /// The driver asks the matchmakers for GC once `f + 1` replicas passed the

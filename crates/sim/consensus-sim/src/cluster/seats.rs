@@ -65,6 +65,8 @@ struct NextLoss {
 #[derive(Clone, Copy, Debug)]
 struct Unheard {
     replica: NodeId,
+    /// The leader that heard the lost store.
+    leader: NodeId,
     /// The ballot that heard the lost store.
     ballot: Ballot,
     ticks: u64,
@@ -165,6 +167,7 @@ impl Cluster {
         node.campaign();
         self.losses.unheard = Some(Unheard {
             replica,
+            leader,
             ballot,
             ticks: EMPTY_TICKS,
         });
@@ -196,8 +199,8 @@ impl Cluster {
     }
 
     /// One tick of the lost answers. The planted
-    /// [`Mutant::EarlierReportCounts`] gives the leader the last report of
-    /// the lost store as an answer to its own beat.
+    /// [`Mutant::EarlierReportCounts`] gives the leader the highest report
+    /// of a lost store as an answer to its own beat.
     fn tick_unheard(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(unheard) = self.losses.unheard.as_mut() else {
             return;
@@ -244,7 +247,7 @@ impl Cluster {
             node.is_some_and(|node| node.is_leader() && node.ballot() == *ballot)
         };
         sometimes!(
-            matches!(envelope.to, Party::Node(id) if leads(id)),
+            matches!(envelope.to, Party::Node(id) if id == unheard.leader && leads(id)),
             reach::SEATED_UNHEARD
         );
         true
@@ -291,7 +294,7 @@ impl Cluster {
 
     /// The report `msg` of a replica reaches node `id`: the judge follows
     /// what a leader heard, and the planted [`Mutant::LostStoreCounts`]
-    /// raises it to the report of the store that the replica lost.
+    /// raises a report of the new store to the highest one of a lost store.
     pub(super) fn hears_a_replica(&mut self, id: NodeId, msg: &mut Message, cx: &mut Cx<'_, Self>) {
         let Message::ChosenWatermark {
             from,
@@ -312,6 +315,9 @@ impl Cluster {
             return;
         }
         self.seats.heard(*from, *ballot, *beat, *watermark);
+        if self.seats.may_be_lost(*from, *ballot, *beat) {
+            return;
+        }
         let Some(lost) = self.seats.lost_report_of(*from).filter(|l| *l > *watermark) else {
             return;
         };

@@ -83,6 +83,14 @@ impl Seats {
         beats.report = beats.report.max(watermark);
     }
 
+    /// Whether the answer of `replica` to `beat` of the leadership at
+    /// `ballot` can come from a store that it lost.
+    #[must_use]
+    pub fn may_be_lost(&self, replica: NodeId, ballot: Ballot, beat: u64) -> bool {
+        let beats = self.beats.get(&(replica, ballot));
+        beats.is_some_and(|beats| beats.lost.iter().any(|store| beat <= store.last))
+    }
+
     /// The highest report of `replica` that reached the leader at `ballot`.
     #[must_use]
     pub fn heard_report_of(&self, replica: NodeId, ballot: Ballot) -> Slot {
@@ -240,6 +248,8 @@ mod tests {
         let mut seats = one_lost();
         seats.answered(TIER[0], ballot(1), 5, Slot(0));
         assert!(!red(seats.clone(), ballot(1)), "the answer is on its way");
+        assert!(seats.may_be_lost(TIER[0], ballot(1), 4));
+        assert!(!seats.may_be_lost(TIER[0], ballot(1), 5));
         seats.heard(TIER[0], ballot(1), 5, Slot(0));
         assert!(red(seats.clone(), ballot(1)));
         seats.reported(TIER[0], Slot(9));
