@@ -229,6 +229,22 @@ fn a_leader_that_believes_for_too_long_turns_learns_red() {
 }
 
 #[test]
+fn a_renewal_of_a_member_that_cannot_read_turns_reads_red() {
+    // The lease takes 1,000 ms.
+    let renews = |read| {
+        before_the_tail(Event::Renews {
+            at: 2_600,
+            member: 0,
+            read,
+        })
+    };
+    let good = judged(&renews(Some(1_600)), &records());
+    assert_eq!(good, Vec::<String>::new());
+    red(&renews(Some(1_300)), &records(), "reads", "member 0 renews");
+    red(&renews(None), &records(), "reads", "member 0 renews");
+}
+
+#[test]
 fn a_candidate_that_resigned_with_an_open_session_turns_truth_red() {
     // The join of life 2 is at 2, and its session never ends.
     let resigned = |known| {

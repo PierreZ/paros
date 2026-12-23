@@ -23,6 +23,9 @@ pub enum Break {
     /// The times of member 0 are a quarter of those of the others. It ends
     /// sessions that are alive: the judge `patient` turns red.
     Hasty,
+    /// The reads of a member that is blind say that the journal holds nothing
+    /// new, so it goes on with its renewals. The judge `reads` turns red.
+    BlindAndSure,
     /// The last record of a checkpoint lands as garbage, so none is whole.
     /// The judge `short` turns red.
     NoEnd,

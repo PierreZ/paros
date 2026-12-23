@@ -138,6 +138,11 @@ fn a_member_with_a_short_timeout_turns_patient_red() {
 }
 
 #[test]
+fn a_blind_member_that_renews_turns_reads_red() {
+    red_with(Break::BlindAndSure, "reads");
+}
+
+#[test]
 fn a_checkpoint_that_never_ends_turns_short_red() {
     red_with(Break::NoEnd, "short");
 }

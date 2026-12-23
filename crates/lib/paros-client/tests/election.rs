@@ -33,6 +33,9 @@ enum Mode {
     Well,
     /// A write lands at once, and its answer takes this long.
     Slow(Duration),
+    /// A write lands at once, and its caller learns after this long that it
+    /// has no answer.
+    SlowAndLost(Duration),
     /// No write lands, and reads answer.
     ReadOnly,
     /// No call ever ends.
@@ -155,8 +158,13 @@ impl Journal for TestJournal {
             inner.written.extend(records.iter().cloned());
             now(inner.journal.write(leader, seq, records))
         };
-        if let Mode::Slow(time) = mode {
-            self.sleep(time).await;
+        match mode {
+            Mode::Slow(time) => self.sleep(time).await,
+            Mode::SlowAndLost(time) => {
+                self.sleep(time).await;
+                return Err(CallError::Unknown);
+            }
+            _ => {}
         }
         answer
     }
@@ -540,7 +548,7 @@ fn a_config_leaves_time_for_the_renewals() {
     // A leader renews once in this time, at worst.
     let heartbeat = valid.lease.saturating_sub(2 * valid.poll);
     assert!(!Config { heartbeat, ..valid }.valid());
-    // So does a candidate that waits while its reads fall behind.
+    // A candidate that waits renews at half of the lease.
     let poll = Duration::from_millis(1_850);
     let heartbeat = Duration::from_millis(100);
     let timeout = valid.lease + Duration::from_millis(100);
@@ -686,9 +694,116 @@ fn a_candidate_that_cannot_read_joins_once() {
     });
 }
 
-/// A candidate that waits, and whose reads do not reach the end, leaves room.
+/// Its writes land, and would keep the turn that it cannot use.
 #[test]
-fn a_candidate_that_falls_behind_renews_less_often() {
+fn a_candidate_that_cannot_read_stops_its_renewals() {
+    run(|journal| {
+        Box::pin(async move {
+            let lease = config().lease;
+            let mut a = journal.election("a");
+            a.lead().await.expect("nobody else leads");
+            let time = journal.ctx.time();
+            let renewals = || journal.commands(|c| matches!(c, Command::Renew { .. }));
+            let before = renewals();
+            journal.set(Mode::Reads(0));
+            let led = time.timeout(lease + config().poll, a.lead()).await;
+            assert!(led.is_err(), "nothing shows the turn");
+            let stopped = renewals();
+            assert!(stopped > before, "one read that fails is no reason to stop");
+            let led = time.timeout(2 * lease, a.lead()).await;
+            assert!(led.is_err(), "nothing shows the turn");
+            assert_eq!(renewals(), stopped);
+            journal.set(Mode::Well);
+            a.lead().await.expect("the journal answers");
+        })
+    });
+}
+
+/// The turn comes to a candidate just before its next renewal.
+#[test]
+fn a_candidate_with_little_lease_left_renews_before_it_leads() {
+    run(|journal| {
+        Box::pin(async move {
+            let lease = config().lease;
+            let mut a = journal.election("a");
+            let expire = expire(&a.lead().await.expect("nobody else leads")).1;
+            let mut b = journal.election("b");
+            let time = journal.ctx.time();
+            let led = time.timeout(lease * 3 / 8, b.lead()).await;
+            assert!(led.is_err(), "a leads");
+            journal.command(expire).await;
+            journal.set(Mode::ReadOnly);
+            journal.sleep(lease / 4).await;
+            let led = time.timeout(lease / 8, b.lead()).await;
+            assert!(led.is_err(), "b has the turn, and little of its lease");
+            journal.set(Mode::Well);
+            let term = b.lead().await.expect("the journal answers");
+            assert!(term.lease().left() >= lease / 2);
+        })
+    });
+}
+
+/// The turn comes to a candidate on a journal in `mode`. It leads after
+/// `most` renewals, with less than half of its lease left.
+async fn leads_on_a_slow_journal(journal: TestJournal, mode: Mode, most: usize) {
+    let lease = config().lease;
+    let mut a = journal.election("a");
+    let expire = expire(&a.lead().await.expect("nobody else leads")).1;
+    let mut b = journal.election("b");
+    let time = journal.ctx.time();
+    let led = time.timeout(lease / 8, b.lead()).await;
+    assert!(led.is_err(), "a leads");
+    journal.command(expire).await;
+    let renewals = || journal.commands(|c| matches!(c, Command::Renew { .. }));
+    let before = renewals();
+    journal.set(mode);
+    let led = time.timeout(2 * lease, b.lead()).await;
+    let term = led.expect("a slow journal is no reason to wait for ever");
+    assert_eq!(renewals() - before, most);
+    let left = term.expect("the journal answers").lease().left();
+    assert!(!left.is_zero() && left < lease / 2, "{left:?}");
+}
+
+#[test]
+fn a_candidate_on_a_slow_journal_leads_after_one_renewal() {
+    run(|journal| {
+        let slow = Mode::Slow(config().lease * 5 / 8);
+        Box::pin(leads_on_a_slow_journal(journal, slow, 1))
+    });
+}
+
+/// Only the read of the next round shows that the renewal landed, and that
+/// round sends another one.
+#[test]
+fn a_renewal_that_a_later_round_shows_is_enough_to_lead() {
+    run(|journal| {
+        let slow = Mode::SlowAndLost(config().lease * 7 / 16);
+        Box::pin(leads_on_a_slow_journal(journal, slow, 2))
+    });
+}
+
+/// Each call has the time for one write, and not for two.
+#[test]
+fn a_candidate_that_repeats_a_short_call_leads_on_a_slow_journal() {
+    run(|journal| {
+        Box::pin(async move {
+            let write = config().lease * 5 / 8;
+            journal.set(Mode::Slow(write));
+            let mut a = journal.election("a");
+            let time = journal.ctx.time();
+            let mut leads = false;
+            for _ in 0..4 {
+                let led = time.timeout(write + 2 * DRIFT, a.lead()).await;
+                leads |= led.is_ok();
+            }
+            assert!(leads, "nobody else is there");
+        })
+    });
+}
+
+/// Only the leader needs a fresh lease.
+#[test]
+fn a_candidate_that_waits_renews_less_often_than_the_leader() {
     run(|journal| {
         Box::pin(async move {
             let mut a = journal.election("a");
@@ -700,7 +815,6 @@ fn a_candidate_that_falls_behind_renews_less_often() {
             assert_eq!(journal.joins(), 2);
             let renewals = || journal.commands(|c| matches!(c, Command::Renew { .. }));
             let before = renewals();
-            journal.set(Mode::Reads(0));
             let led = time.timeout(config().lease, b.lead()).await;
             assert!(led.is_err(), "a leads");
             let renewed = renewals() - before;

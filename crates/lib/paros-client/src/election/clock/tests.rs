@@ -87,10 +87,14 @@ fn renewals_with_no_answer_do_not_pile_up() {
 }
 
 #[test]
-fn a_candidate_that_waits_leaves_room_while_it_is_behind() {
+fn a_candidate_that_waits_renews_less_often_than_the_leader() {
     let config = Config::DEFAULT;
-    assert_eq!(heartbeat(&config, true, true), config.lease / 2);
-    for (waits, behind) in [(true, false), (false, true), (false, false)] {
-        assert_eq!(heartbeat(&config, waits, behind), config.heartbeat);
-    }
+    assert_eq!(heartbeat(&config, true), config.lease / 2);
+    assert_eq!(heartbeat(&config, false), config.heartbeat);
+    // It never renews more often than the leader.
+    let heartbeat_above = Config {
+        heartbeat: config.lease * 3 / 4,
+        ..config
+    };
+    assert_eq!(heartbeat(&heartbeat_above, true), heartbeat_above.heartbeat);
 }
