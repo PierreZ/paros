@@ -31,7 +31,7 @@ const paper: Paper = {
     { slug: "more-replicas", part: "The replicas", title: "How can more replicas help, if each one runs every command?", sections: ["3.3"] },
     { slug: "read-skips-leader", part: "Reads without the leader", title: "Why can a read skip the leader?", sections: ["3.4"] },
     { slug: "leaderless-read", part: "Reads without the leader", title: "How does a client read without the leader?", sections: ["3.4"] },
-    { slug: "scale-reads", part: "Reads without the leader", title: "Do more reads slow the writes?", sections: ["3.4"] },
+    { slug: "scale-reads", part: "Reads without the leader", title: "Do more rows slow the writes?", sections: ["3.4"] },
     { slug: "linearizable", part: "Why the reads are linearizable", title: "What does linearizable mean?", sections: ["3.5"] },
     { slug: "histories", part: "Why the reads are linearizable", title: "How do you write an execution as a history?", sections: ["3.5"] },
     { slug: "linearizable-history", part: "Why the reads are linearizable", title: "When is a history linearizable?", sections: ["3.5"] },
