@@ -156,7 +156,7 @@ pub const MUST_REACH: &[Must] = &[
         "a node of a journal on an acceptor grid learns writes chosen in each column of the grid",
     ),
     mark(
-        "paros-journal: a grid leader leads with a prior configuration in force",
+        "paros-journal: a grid leader leads with a prior configuration",
         "a leader of a grid journal leads while a configuration before its own is in force: its Phase 1 sealed a row of it",
     ),
     // The request path (Compartmentalized Paxos §3.3, §4.1, §4.2).
@@ -620,7 +620,7 @@ pub const MUST_REACH: &[Must] = &[
         "rule 10: no spare, no order",
     ),
     mark(
-        "paros-journal: controller: hold, the new configuration loses a column",
+        "paros-journal: controller: hold, the target loses a column",
         "rule 13: a grid configuration with the spare has a column with no fresh Phase-2 quorum, no order",
     ),
     mark(
