@@ -8,14 +8,19 @@ import { measure } from "./words.mjs";
 export const KINDS = {
   client: "CL", proposer: "PR", leader: "LD", acceptor: "AC", matchmaker: "MM", replica: "RE",
   "proxy-leader": "PL", batcher: "BA", unbatcher: "UB", reader: "RD", reconfigurer: "RC", learner: "LN",
+  // One box that is proposer, acceptor and learner.
+  server: "SV",
   // A neutral box, with no tag.
   log: "",
 };
-/** The states of a mark: its glyph, so that a colour is never the only mark. */
-export const STATES = { idle: "", chosen: "✓", voted: "●", down: "✕", retired: "–", new: "+", quorum: "■", hot: "!" };
+/** The states of a mark: its glyph, so that a colour is never the only mark.
+ * `down` is a dead process and `wrong` a rule that is broken: both are red. */
+export const STATES = { idle: "", chosen: "✓", voted: "●", down: "✕", retired: "–", new: "+", quorum: "■", hot: "!", wrong: "✗" };
 /** The glyphs of the lit sets of a scene, in the order of their first `lit`. */
 export const SET_GLYPHS = ["◆", "▲", "▼", "◇"];
-export const CELL_STATES = ["chosen", "pending", "empty", "hole"];
+export const CELL_STATES = ["chosen", "pending", "empty", "hole", "executed"];
+/** The glyph after the text of a cell: `executed` has the green of `chosen`. */
+export const CELL_GLYPHS = { executed: "»" };
 
 /** The limits of a scene: what stays legible on a phone. */
 export const MAX_COLS = 6;
@@ -361,6 +366,10 @@ export function checkPapers(papers, pages, scenes) {
       for (const s of t.sections) {
         if (!p.sections.includes(s)) fail(`the topic ${key} names the section ${s}, which is not in the list of ${file}`);
         covered.add(s);
+      }
+      // The sections of other papers: shown, and in no list to cover.
+      for (const a of t.also ?? []) {
+        if (!a.source || !a.sections?.length || a.sections.some((s) => !s)) fail(`the topic ${key} has an \`also\` with no source or no section`);
       }
     }
     const open = p.sections.filter((s) => !covered.has(s));

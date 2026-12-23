@@ -10,7 +10,7 @@
 //   src/pages/paxos/papers/<paper>/<topic>.md  one page, with its prose
 // Each .ts file has one `export default`. `check()` fails the build when they
 // do not agree (src/lib/papers.mjs, with its tests).
-import { byPart, checkPapers, frames, inOrder, KINDS, readPage, sourcesOf, STATES } from "./lib/papers.mjs";
+import { byPart, CELL_GLYPHS, checkPapers, frames, inOrder, KINDS, readPage, sourcesOf, STATES } from "./lib/papers.mjs";
 
 /** A part of the course: the walkthrough of one paper, or of several. */
 export interface Paper {
@@ -40,9 +40,16 @@ export interface Topic {
   title: string;
   /** The labels of `Paper.sections` that the page tells. */
   sections: string[];
+  /** Sections of other papers that the page uses. The page and the index show
+   * them after `sections`; the check of the coverage does not read them. */
+  also?: Also[];
   /** A group title of the index, for the consecutive topics that have it. */
   part?: string;
 }
+
+/** `source`: the short name of a paper ("Flexible Paxos"). `sections`: its own
+ * section numbers, with no prefix. */
+export interface Also { source: string; sections: string[] }
 
 /** What each kind of scene has. */
 interface AnyScene<O> { title: string; steps: Step<O>[] }
@@ -67,12 +74,14 @@ export interface StageScene extends AnyScene<Op> {
 }
 /** A mark. Each one has a glyph too: a colour is never the only mark. `hot` is
  * the bottleneck of a system: ink, a thick border and "!" (it is no failure, so
- * it is not red). */
-export type State = "idle" | "chosen" | "voted" | "down" | "retired" | "new" | "quorum" | "hot";
+ * it is not red). Two are red: `down` ✕ is a dead process, and `wrong` ✗ is a
+ * rule that the run breaks (two values chosen, a wrong answer). */
+export type State = "idle" | "chosen" | "voted" | "down" | "retired" | "new" | "quorum" | "hot" | "wrong";
 /** What an actor is: the short tag of its box, and a CSS class. A `log` is a
- * neutral box with no tag: a timeline, a name service, a note of an operator. */
+ * neutral box with no tag: a timeline, a name service, a note of an operator. A
+ * `server` is one box that is proposer, acceptor and learner. */
 export type Kind = "client" | "proposer" | "leader" | "acceptor" | "matchmaker" | "replica"
-  | "proxy-leader" | "batcher" | "unbatcher" | "reader" | "reconfigurer" | "learner" | "log";
+  | "proxy-leader" | "batcher" | "unbatcher" | "reader" | "reconfigurer" | "learner" | "log" | "server";
 export interface Actor {
   id: string;
   kind: Kind;
@@ -86,7 +95,9 @@ export interface Actor {
 /** A titled box around actors: a configuration, or a row or a column of an
  * acceptor grid. The title of a group of one column is under the box. */
 export interface Group { id: string; title: string; members: string[]; hidden?: boolean }
-export interface Cell { label: string; state?: "chosen" | "pending" | "empty" | "hole" }
+/** `executed`: the replica executed the command of this slot. It has the green of
+ * `chosen`, and "»" after its text. */
+export interface Cell { label: string; state?: "chosen" | "pending" | "empty" | "hole" | "executed" }
 export type Op =
   /** A message to one receiver or to more: the copies fly together, with one
    * label. A lost one stops half-way with ✕. A message between rows that are
@@ -172,8 +183,11 @@ export { byPart, sourcesOf };
 
 export const INDEX = "paxos/papers/";
 export const pathOf = (paper: Paper, topic: Topic) => `${INDEX}${paper.slug}/${topic.slug}/`;
+const labels = (sections: string[]) => `section${sections.length > 1 ? "s" : ""}\u00a0${sections.join(", ")}`;
 /** "section 3.1", "sections 3.1, 3.2"; the word stays with the first label. */
-export const sectionsOf = (topic: Topic) => `section${topic.sections.length > 1 ? "s" : ""}\u00a0${topic.sections.join(", ")}`;
+export const sectionsOf = (topic: Topic) => labels(topic.sections);
+/** "; Flexible Paxos section 3" for each paper of `also`, or "". */
+export const alsoOf = (topic: Topic) => (topic.also ?? []).map((a) => `; ${a.source} ${labels(a.sections)}`).join("");
 
 /** Fails the build when the descriptors, the pages and the scenes do not agree. */
 export function check(): void { checkPapers(papers, pages, scenes); }
@@ -196,6 +210,6 @@ export function topicPage(paper: string, topic: string) {
   return {
     paper: p, topic: p.topics[n], n: n + 1, of: p.topics.length,
     part: PARTS.find((x) => x.paper === p)!.n, parts: PARTS.at(-1)!.n,
-    data: { kinds: KINDS, states: STATES, scenes: Object.fromEntries(ids.map((id) => [id, frames(scenes[`${paper}/${id}`])])) },
+    data: { kinds: KINDS, states: STATES, cells: CELL_GLYPHS, scenes: Object.fromEntries(ids.map((id) => [id, frames(scenes[`${paper}/${id}`])])) },
   };
 }

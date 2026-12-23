@@ -156,10 +156,11 @@
       g.column = all.length > 1 && all.every(function (a) { return a.at[0] === all[0].at[0]; });
       if (g.column) under[Math.max.apply(null, rows)] = true; else over[Math.min.apply(null, rows)] = true;
     });
-    // Room for an arrow head between a title and the boxes.
+    // Room for an arrow head between a title and the boxes, and for the wires
+    // between a title and the row above it.
     scene.actors.forEach(function (a) {
-      if (over[a.at[1]]) boxes[a.id].style.marginTop = "10px";
-      if (under[a.at[1]]) boxes[a.id].style.marginBottom = "10px";
+      if (over[a.at[1]]) boxes[a.id].style.marginTop = "16px";
+      if (under[a.at[1]]) boxes[a.id].style.marginBottom = "16px";
     });
 
     // The key: the lit sets of the step, then the kinds and the marks of the scene.
@@ -169,6 +170,12 @@
       if (data.kinds[k] && scene.actors.some(function (a) { return a.kind === k; })) entry(data.kinds[k], "paper-tag", k.replace("-", " "));
     });
     markKey(scene, entry);
+    Object.keys(data.cells).forEach(function (s) {
+      var used = scene.steps.some(function (step) {
+        return Object.keys(step.state.slots).some(function (id) { return step.state.slots[id].some(function (c) { return c.state === s; }); });
+      });
+      if (used) entry(data.cells[s], "paper-mark " + s, s);
+    });
     if (scene.steps.some(function (step) { return step.msgs.some(function (m) { return m.lost; }); })) entry("✕", "paper-mark lost", "lost message");
 
     var last = scene.steps.length - 1, width = 0, flights = [];
@@ -183,13 +190,18 @@
       var name = el("div", "paper-name");
       if (data.kinds[a.kind]) name.appendChild(el("span", "paper-tag", data.kinds[a.kind]));
       name.appendChild(el("span", "paper-label", a.label));
-      if (data.states[mark]) name.appendChild(el("span", "paper-mark " + mark, data.states[mark]));
-      if (lit.length) name.appendChild(el("span", "paper-mark", (lit.length > 1 ? "∩" : "") + lit.map(function (s) { return scene.sets[s]; }).join("")));
+      var signs = el("span", "paper-signs");
+      if (data.states[mark]) signs.appendChild(el("span", "paper-mark " + mark, data.states[mark]));
+      if (lit.length) signs.appendChild(el("span", "paper-mark", (lit.length > 1 ? "∩" : "") + lit.map(function (s) { return scene.sets[s]; }).join("")));
+      if (signs.firstChild) name.appendChild(signs);
       b.appendChild(name);
+      // A mark with no room next to its label sits on the corner of the box.
+      var label = signs.previousSibling;
+      if (label && label.offsetHeight && signs.offsetTop >= label.offsetTop + label.offsetHeight) name.classList.add("corner");
       (st.lines[a.id] || []).forEach(function (line) { b.appendChild(el("div", "paper-line", line)); });
       if (st.slots[a.id]) {
         var row = el("div", "paper-slots");
-        st.slots[a.id].forEach(function (c) { row.appendChild(el("span", "paper-slot " + (c.state || ""), c.label || "\u00a0")); });
+        st.slots[a.id].forEach(function (c) { row.appendChild(el("span", "paper-slot " + (c.state || ""), (c.label || "\u00a0") + (data.cells[c.state] || ""))); });
         b.appendChild(row);
       }
       if (st.meters[a.id]) {
@@ -291,8 +303,8 @@
         return "M" + a.x + " " + y0 + " Q" + (a.x + b.x) / 2 + " " + (right ? Math.min(y0, y2) - 34 : Math.max(y0, y2) + 34) + " " + b.x + " " + y2;
       }
       var down = rb > ra, dir = down ? 1 : -1;
-      function above(row, t) { return t - (over[row] ? 28 : 9); }
-      function below(row, b) { return b + (under[row] ? 28 : 9); }
+      function above(row, t) { return t - (over[row] ? 33 : 9); }
+      function below(row, b) { return b + (under[row] ? 33 : 9); }
       var column = (width - 20 - gap * (cols - 1)) / cols;
       // Each row on the way that has a box: the lanes, and the shortest way
       // through them so far.
@@ -378,8 +390,9 @@
       });
       var taken = visible.map(function (r) { return { r: r, w: 3 }; }).concat(titles.map(function (r) { return { r: r, w: 20 }; }));
       flights.forEach(function (f) {
-        var p = point(f, f.end);
-        taken.push(f.m.lost ? { r: around(p, 8), w: 10 } : { r: around(p, 7), w: 6 });
+        // The head is behind the point where the wire ends.
+        var p = point(f, f.end), q = point(f, Math.max(0, 1 - 6 / f.len));
+        taken.push(f.m.lost ? { r: around(p, 8), w: 10 } : { r: around(q, 7), w: 14 });
       });
       bunches.forEach(function (bunch) {
         var tag = labels.appendChild(el("span", "paper-msg-label", bunch[0].m.label)), spots = [];

@@ -711,6 +711,7 @@ button.story-answer:hover, button.story-answer:focus-visible { border-color: var
 .paper-actor.quorum, .paper-actor.new { border-color: var(--fg); }
 .paper-actor.down { border-color: var(--fail); border-style: dashed; color: var(--muted); }
 .paper-actor.down .paper-label { text-decoration: line-through; }
+.paper-actor.wrong { border-color: var(--fail); background: var(--fail-tint); }
 .paper-actor.retired { border-style: dotted; color: var(--muted); }
 /* The bottleneck, and the quorums of a proof: ink, with a glyph. */
 .paper-actor.hot { border: 2px solid var(--fg); padding: 2px; }
@@ -719,13 +720,14 @@ button.story-answer:hover, button.story-answer:focus-visible { border-color: var
 .paper-meter { height: 7px; margin: 3px 2px 1px; border: 1px solid var(--rule-strong); }
 .paper-meter span { display: block; height: 100%; background: var(--fg); }
 .paper-mark { font-weight: 600; color: var(--fg); }
-.paper-mark.voted, .paper-mark.chosen { color: var(--pass); }
-.paper-mark.down { color: var(--fail); }
+.paper-mark.voted, .paper-mark.chosen, .paper-mark.executed { color: var(--pass); }
+.paper-mark.down, .paper-mark.wrong { color: var(--fail); }
+.paper-name.corner .paper-signs { position: absolute; right: 3px; top: -11px; padding: 0 2px; background: var(--bg); line-height: 14px; }
 .paper-mark.lost { color: var(--fault); }
 .paper-mark.retired { color: var(--muted); }
 .paper-slots { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px; margin: 2px 0 1px; }
 .paper-slot { min-width: 15px; padding: 0 2px; border: 1px solid var(--rule-strong); line-height: 14px; }
-.paper-slot.chosen { border-color: var(--pass); background: var(--pass-tint); }
+.paper-slot.chosen, .paper-slot.executed { border-color: var(--pass); background: var(--pass-tint); }
 .paper-slot.pending { border-style: dashed; }
 .paper-slot.empty { border-color: var(--rule); color: var(--muted); }
 .paper-slot.hole { border-style: dotted; color: var(--muted); }
@@ -735,6 +737,7 @@ button.story-answer:hover, button.story-answer:focus-visible { border-color: var
 .paper-group.new { border-style: solid; border-color: var(--fg); }
 .paper-group.hot { border: 3px solid var(--fg); }
 .paper-group.down { border-color: var(--fail); }
+.paper-group.wrong { border: 2px solid var(--fail); }
 .paper-group.retired { border-style: dotted; }
 .paper-group-title {
   position: absolute; left: 6px; top: -8px; padding: 0 4px; background: var(--bg); color: var(--fg);
@@ -789,6 +792,7 @@ button.story-answer:hover, button.story-answer:focus-visible { border-color: var
 .paper-span.voted, .paper-span.chosen { border-color: var(--pass); background: var(--pass-tint); }
 .paper-span.quorum, .paper-span.new { border-color: var(--fg); }
 .paper-span.hot { border: 2px solid var(--fg); }
+.paper-span.wrong { border-color: var(--fail); background: var(--fail-tint); }
 .paper-span.down { border: 1px dashed var(--fail); }
 .paper-span.retired { border-style: dotted; }
 .paper-span-label { text-align: center; }

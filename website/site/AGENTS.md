@@ -188,7 +188,8 @@ topic changes no shared list, no layout and no test. An author adds only:
 
 - `src/papers/<paper>.ts`: the descriptor (`Paper`): **every** section of the paper (a free label,
   unique in the part, as "PMS 2.2"), and the topics in order with the sections that each one tells.
-  `part` of a topic is its group title on the index.
+  `part` of a topic is its group title on the index. `also` of a topic names sections of other papers
+  that the page uses (`[{ source: "Flexible Paxos", sections: ["3"] }]`): shown, not in the coverage.
 - `src/papers/<paper>/<scene>.ts`: one drawing (`Scene`). The types in `src/papers.ts` are the
   contract of the format.
 - `src/pages/paxos/papers/<paper>/<topic>.md`: the page. Its front matter has `layout`, `paper`,
@@ -222,6 +223,11 @@ Rules:
 - **Two quorums that meet are two `lit` sets**: the actors in both get a double outline, "∩" and
   the glyph of each set. `quorum` marks one group only.
 - **`hot` is the bottleneck.** It is ink with "!", not red: red is a failure.
+- **Two marks are red.** `down` ✕ is a dead process, and `wrong` ✗ is a rule that the run breaks (two
+  values chosen, a wrong answer). A run that only waits is not `wrong`.
+- **A slot is `chosen`, then `executed`.** A replica that executed the slot shows it with "»".
+- **A `server`** (SV) is one box that is proposer, acceptor and learner. A `log` has no tag: a name
+  service, a master, an operator, a garbage collector, a row of rounds.
 - **Every value has its number in print.** A chart also has a table of every value. Name the
   section or the figure of the paper on the page.
 - **No protocol logic in `public/paper.js`.** The drawing of each step is made at build time

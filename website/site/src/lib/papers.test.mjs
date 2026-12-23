@@ -1,7 +1,7 @@
 // Unit tests of the paper walkthroughs (npm run test-unit).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { apply, byPart, checkPapers, checkScene, frames, inOrder, readPage, sourcesOf, start } from "./papers.mjs";
+import { apply, byPart, CELL_GLYPHS, checkPapers, checkScene, frames, inOrder, KINDS, readPage, sourcesOf, start, STATES } from "./papers.mjs";
 import { CHART, STAGE, TIMELINE } from "../../tests/paper-scenes.mjs";
 
 const scene = (over = {}) => ({
@@ -97,6 +97,10 @@ test("checkPapers: papers, pages, scenes and sections agree", () => {
     [[{ p: paper({ sections: ["1", "2", "A"] }) }, ok[1], ok[2]], /covers the section A/],
     [[{ p: paper({ sections: ["1"] }) }, ok[1], ok[2]], /names the section 2/],
     [[{ p: paper({ topics: [paper().topics[0], paper().topics[0]] }) }, ok[1], ok[2]], /two topics/],
+    [[{ p: paper({ topics: [{ ...paper().topics[0], also: [{ source: "", sections: ["1"] }] }] }) }, ok[1], ok[2]], /`also` with no source/],
+    [[{ p: paper({ topics: [{ ...paper().topics[0], also: [{ source: "Q", sections: [] }] }] }) }, ok[1], ok[2]], /`also` with no source/],
+    // The sections of another paper cover nothing of this one.
+    [[{ p: paper({ topics: [{ ...paper().topics[0], sections: ["1"], also: [{ source: "Q", sections: ["2"] }] }] }) }, ok[1], ok[2]], /covers the section 2/],
     [[ok[0], { "p/t": page().replace("topic: t", "topic: u") }, ok[2]], /front matter/],
     [[ok[0], { "p/t": page("s", []) }, ok[2]], /places ""/],
     [[ok[0], { "p/t": page("s z") }, ok[2]], /p\/z\.ts does not exist/],
@@ -113,6 +117,20 @@ test("the scenes of the tests pass the check, and use each op", () => {
   for (const s of [STAGE, CHART, TIMELINE]) checkScene("t/s", s);
   const ops = new Set([STAGE, CHART, TIMELINE].flatMap((s) => s.steps.flatMap((x) => (x.do ?? []).map((o) => o.op))));
   for (const op of ["msg", "slots", "show", "hide", "mark", "lit", "meter", "point", "pin"]) assert.ok(ops.has(op), op);
+});
+
+test("the red marks, the server and the executed slot", () => {
+  assert.ok(STATES.wrong && STATES.down && STATES.wrong !== STATES.down, "two red marks, two glyphs");
+  assert.equal(new Set(Object.values(STATES)).size, Object.keys(STATES).length, "each state has its glyph");
+  assert.ok(CELL_GLYPHS.executed);
+  assert.equal(KINDS.server, "SV");
+  const f = frames(STAGE);
+  assert.equal(f.steps[4].state.marks.s, "wrong");
+  assert.equal(f.steps[4].state.marks.C0, "wrong");
+  assert.equal(f.steps[0].state.slots.l[2].state, "executed");
+  assert.equal(frames(TIMELINE).steps[3].state.marks.r, "wrong");
+  // A topic with sections of another paper passes.
+  checkPapers({ p: paper({ topics: [{ ...paper().topics[0], also: [{ source: "Flexible Paxos", sections: ["3", "4.1"] }] }] }) }, { "p/t": page() }, { "p/s": scene() });
 });
 
 test("lit and meter: sets at the same time, each with its glyph, and a full bar", () => {

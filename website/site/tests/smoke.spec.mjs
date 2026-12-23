@@ -1030,6 +1030,11 @@ for (const width of [390, 1280]) {
           const a = at(m), b = at(t);
           if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) out.push(t.textContent);
         }
+        // No label hides an arrow head.
+        for (const m of panel.querySelectorAll(".paper-msg path")) for (const t of panel.querySelectorAll(".paper-msg-label")) {
+          const a = at(m), b = at(t);
+          if (a.left < b.right - 2 && b.left < a.right - 2 && a.top < b.bottom - 2 && b.top < a.bottom - 2) out.push(`label ${t.textContent}`);
+        }
         return out;
       }), `step ${k}`).toEqual([]);
     }
@@ -1038,6 +1043,14 @@ for (const width of [390, 1280]) {
     await expect(stage.locator(".paper-msg-label")).toHaveText(["Phase1B(1)", "C1"]);
     await step(stage, 5);
     await expect(stage.locator(".paper-msg-label")).toHaveText(["Phase2B(1)"]);
+    // The two red marks and the executed slot have their glyphs, and the mark of
+    // a long label is on the corner of its box.
+    await expect(stage.locator('[data-actor="s"]')).toHaveClass(/\bwrong\b/);
+    await expect(stage.locator('[data-actor="s"] .paper-mark')).toHaveText("✗");
+    await expect(stage.locator('[data-group="C0"]')).toContainText("configuration C0 ✗");
+    await expect(stage.locator('[data-actor="l"] .paper-slot.executed')).toHaveText("w»");
+    await expect(stage.locator(".paper-key").last()).toContainText("» executed");
+    if (width === 390) await expect(stage.locator('[data-actor="s"] .paper-name')).toHaveClass(/\bcorner\b/);
     // Two lit sets: the legend names both, and the actor in both has both glyphs.
     await step(stage, 4);
     await expect(stage.locator(".paper-lit")).toContainText("◆ Phase 1 quorum of C0▲ Phase 2 quorum of C0∩ in more than one: a2");

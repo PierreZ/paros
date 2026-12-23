@@ -5,7 +5,7 @@
 // of the course and after the last one.
 import Doc from "./Doc.astro";
 import { url } from "../nav";
-import { check, INDEX, pagerOf, sectionsOf, sourcesOf, topicPage } from "../papers";
+import { alsoOf, check, INDEX, pagerOf, sectionsOf, sourcesOf, topicPage } from "../papers";
 
 interface Props { frontmatter: { paper: string; topic: string; scenes: string; description: string } }
 const { frontmatter: fm } = Astro.props;
@@ -19,6 +19,7 @@ const link = sources.length === 1 ? sources[0].link : `${url(INDEX)}#${paper.slu
   <p slot="meta" class="meta label">
     <span class="tnum">Part {part} of {parts} · page {n} of {of}</span>
     <a href={link}>Paper: {sectionsOf(topic)}</a>
+    {topic.also && <span>{alsoOf(topic).slice(2)}</span>}
   </p>
   <slot />
   <script is:inline type="application/json" id="paper-scenes" set:html={JSON.stringify(data).replace(/</g, "\\u003c")} />

@@ -8,6 +8,7 @@ export const STAGE = {
   title: "Two quorums that meet",
   grid: [3, 5],
   actors: [
+    { id: "s", kind: "server", label: "a server with a long name", at: [0, 0] },
     { id: "p", kind: "proposer", label: "p1", at: [1, 0] },
     { id: "ns", kind: "log", label: "name service", at: [2, 0] },
     { id: "m1", kind: "matchmaker", label: "m1", at: [0, 1] },
@@ -26,7 +27,8 @@ export const STAGE = {
     { say: "A message to `C1` crosses the rows of the matchmakers and of `C0`.",
       do: [
         { op: "msg", from: "p", to: ["b1", "b2", "b3"], label: "Phase2A(1, x)" },
-        { op: "slots", id: "l", cells: [{ label: "x", state: "chosen" }, { label: "", state: "hole" }] },
+        { op: "slots", id: "l", cells: [{ label: "x", state: "chosen" }, { label: "", state: "hole" }, { label: "w", state: "executed" }] },
+        { op: "mark", id: "s", state: "voted" },
         { op: "show", id: "r" },
       ] },
     { say: "The answers go back up, one is lost, and `p1` writes to the name service.",
@@ -49,6 +51,8 @@ export const STAGE = {
     { say: "Every acceptor of `C1` tells both learners.",
       do: [
         { op: "lit", set: "p1", ids: null },
+        { op: "mark", id: "s", state: "wrong" },
+        { op: "mark", id: "C0", state: "wrong" },
         { op: "msg", from: "b1", to: ["l", "r"], label: "Phase2B(1)" },
         { op: "msg", from: "b2", to: ["l", "r"], label: "Phase2B(1)" },
         { op: "msg", from: "b3", to: ["l", "r"], label: "Phase2B(1)" },
@@ -95,6 +99,6 @@ export const TIMELINE = {
     { say: "A read starts after the first write ends.", do: [{ op: "show", id: "r" }, { op: "pin", id: "w", at: 20, label: "log index 3" }] },
     { say: "The read has its point too.",
       do: [{ op: "pin", id: "r", at: 55, label: "log index 4" }, { op: "pin", id: "r", at: 60, label: "read point" }, { op: "mark", id: "w", state: "chosen" }] },
-    { say: "The second write is not in the proof.", do: [{ op: "hide", id: "w2" }] },
+    { say: "The second write is not in the proof.", do: [{ op: "hide", id: "w2" }, { op: "mark", id: "r", state: "wrong" }] },
   ],
 };
