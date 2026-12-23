@@ -21,7 +21,12 @@ round vote for it. So the proposer looks at the values `V` of the highest round 
 
 - **No vote:** no value can be chosen in a lower round. The proposer sends `any`.
 - **One value:** no other value can have all the votes. The proposer sends this value.
-- **Two values or more:** no value can have all the votes. The proposer sends `any` again.
+- **Two values or more:** no value can have all the votes of that round. The proposer sends `any`
+  again.
+
+[The proof](../proof-fast-paxos/) covers the rounds below that one. The acceptors of Fast Paxos and
+the matchmakers do not change. Other configurations can work too, if they satisfy the quorum rule
+of Fast Paxos.
 
 With `f+1` acceptors, one failure stops Phase 2. Our reading: matchmakers make this practical,
 because a new round can use new acceptors.
@@ -39,5 +44,3 @@ paros does not have Fast Paxos. Its
 or an acceptor grid.
 
 </aside>
-
-<nav class="see-also aside" aria-label="Related pages">See also: <a href="../proof-fast-paxos/">Why is Fast Paxos safe with f+1 acceptors?</a></nav>

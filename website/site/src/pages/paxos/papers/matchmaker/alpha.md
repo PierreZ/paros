@@ -14,8 +14,8 @@ What does this distance cost?
 **A small `α` slows the normal case, and a large `α` slows the reconfiguration; matchmakers have
 no such parameter.** This is the third advantage in the paper.
 
-- **`α` too small:** the leader can have only `α` open slots. So writes wait all the time, not only
-  during a change.
+- **`α` too small:** the leader can have only `α` open slots. So a write waits when they are all
+  open, also when no change is in progress.
 - **`α` too large:** the new acceptors start late. After a failure, the system runs longer with a
   damaged set.
 - **A large `α` and no-ops:** the change is quick, but the leader cannot process writes while it
@@ -23,7 +23,8 @@ no such parameter.** This is the third advantage in the paper.
 
 The fourth advantage is about quorums. After a leader failure, the horizontal method needs a
 Phase 1 quorum **and** a Phase 2 quorum of the old acceptors, and matchmakers need only the first.
-Some systems read from Phase 1 quorums, so their Phase 2 quorums are very large.
+Some systems read from Phase 1 quorums, so their Phase 2 quorums are very large, and
+the horizontal method must contact many more machines.
 
 The paper also names the good side of the other method:
 

@@ -14,7 +14,7 @@ const scene: Scene = {
     { id: "r4", kind: "replica", label: "r4", at: [1, 2], hidden: true },
   ],
   steps: [
-    { say: "`f = 1`, so each chosen command must stay on `f+1 = 2` replicas. The command `c` is on `r1` and `r2` only.",
+    { say: "Our example has `f = 1`, so each chosen command must stay on `f+1 = 2` replicas. The command `c` is on `r1` and `r2` only.",
       do: [
         { op: "set", id: "r1", lines: ["a b c"] },
         { op: "set", id: "r2", lines: ["a b c"] },

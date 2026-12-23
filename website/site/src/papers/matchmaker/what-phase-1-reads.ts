@@ -10,17 +10,18 @@ const scene: Scene = {
     { id: "p1", kind: "leader", label: "p1", at: [0, 1] },
     { id: "p2", kind: "leader", label: "p2", at: [2, 1], hidden: true },
     { id: "a", kind: "acceptor", label: "Cold", at: [0, 2] },
+    { id: "m", kind: "matchmaker", label: "all three", at: [1, 2] },
     { id: "b", kind: "acceptor", label: "Cnew", at: [2, 2] },
   ],
   steps: [
-    { say: "The slots up to 998 are chosen. Slots 999 and 1000 are in progress on `Cold`.",
+    { say: "Our example: the slots up to 998 are chosen. Slots 999 and 1000 are in progress on `Cold`.",
       do: [
         { op: "slots", id: "p1", cells: [{ label: "0-998", state: "chosen" }, { label: "999:v", state: "pending" }, { label: "1000:w", state: "pending" }, { label: "1001", state: "empty" }] },
         { op: "set", id: "r", lines: ["have 0-998"] },
         { op: "set", id: "a", lines: ["voted in", "0-1000"] },
       ] },
     { say: "The leader `p1` reconfigures, and its matchmaking is complete. The chosen slots cost nothing: the replicas have them.",
-      do: [{ op: "mark", id: "r", state: "chosen" }] },
+      do: [{ op: "mark", id: "r", state: "chosen" }, { op: "set", id: "m", lines: ["i: Cold", "i+1: Cnew"] }] },
     { say: "The unused slots cost nothing. The leader knows that slot 1001 is empty, so a new write `x` goes to `Cnew` at once.",
       do: [
         { op: "msg", from: "p1", to: "b", label: "Phase2A(1001: x)" },
@@ -41,9 +42,20 @@ const scene: Scene = {
         { op: "msg", from: "b", to: "p1", label: "Phase2B: 999, 1000" },
         { op: "slots", id: "p1", cells: [{ label: "0-998", state: "chosen" }, { label: "999:v", state: "chosen" }, { label: "1000:w", state: "chosen" }, { label: "1001:x", state: "pending" }] },
       ] },
-    { do: [
+    { say: "The replicas store the two slots, and the leader informs `Cnew` of this (not drawn). The next page gives the exact conditions of the garbage collection.",
+      do: [
         { op: "msg", from: "p1", to: "r", label: "999, 1000 chosen" },
         { op: "set", id: "r", lines: ["have 0-1000"] },
+      ] },
+    { say: "Now the leader can garbage collect `Cold`.",
+      do: [
+        { op: "msg", from: "p1", to: "m", label: "GarbageA(i+1)" },
+        { op: "set", id: "m", lines: ["i+1: Cnew"] },
+      ] },
+    { say: "At least `f+1` matchmakers confirm. So no later Phase 1 asks `Cold`.",
+      do: [
+        { op: "msg", from: "m", to: "p1", label: "GarbageB(i+1)" },
+        { op: "mark", id: "a", state: "retired" },
       ] },
     { say: "Now compare it with a change of leader. `p1` fails, and `p2` is the new leader.",
       do: [
@@ -56,7 +68,14 @@ const scene: Scene = {
         { op: "msg", from: "r", to: "p2", label: "chosen up to 1000" },
         { op: "slots", id: "p2", cells: [{ label: "0-1000", state: "chosen" }, { label: "1001: ?", state: "hole" }] },
       ] },
-    { say: "So after its matchmaking, `p2` must run Phase 1 before any new write. This is the pause of a new leader.",
+    { say: "`p2` starts a higher round `j` with its matchmaking. It uses the configuration `Cnew` again.",
+      do: [
+        { op: "msg", from: "p2", to: "m", label: "MatchA(j, Cnew)" },
+        { op: "set", id: "m", lines: ["i+1: Cnew", "j: Cnew"] },
+      ] },
+    { say: "The matchmakers return only one old configuration, `Cnew` of round `i+1`, because `Cold` is collected.",
+      do: [{ op: "msg", from: "m", to: "p2", label: "MatchB: Cnew" }] },
+    { say: "`p2` must run Phase 1 on every configuration that they returned, before any new write. This is the pause of a new leader.",
       do: [{ op: "msg", from: "p2", to: "b", label: "Phase1A" }] },
     { say: "The answer is short again: one slot.",
       do: [

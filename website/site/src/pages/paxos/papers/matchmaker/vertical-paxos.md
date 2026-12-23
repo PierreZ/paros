@@ -14,9 +14,9 @@ Matchmaker Paxos add?
 **Matchmakers replace the external master and the oracle of Vertical Paxos with a small registry
 that needs no replicated log.** The paper lists four improvements:
 
-1. **The old machines can stop.** Vertical Paxos can collect a configuration in cases like
-   Scenarios 1 and 2, but it has no [Scenario 3](../gc-value-stored/). So in a log,
-   the old machines could never stop.
+1. **The old machines can stop.** Vertical Paxos decides one value, not a log. It can collect a
+   configuration in cases like Scenarios 1 and 2, but it has no
+   [Scenario 3](../gc-value-stored/), so in a log the old machines could never stop.
 2. **No heavy master.** Vertical Paxos does not say how to build its master efficiently. A
    master on Multi-Paxos would be slow and complex, and it would need its own reconfiguration.
 3. **No pause.** Vertical Paxos must run Phase 1 for each reconfiguration, so writes in a log

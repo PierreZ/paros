@@ -12,7 +12,7 @@ const scene: Scene = {
     { id: "q", kind: "acceptor", label: "N'", at: [2, 2] },
   ],
   steps: [
-    { say: "With `α = 2`, the leader may have at most two open slots.",
+    { say: "Our example starts with `α = 2`: the leader may have at most two open slots.",
       do: [
         { op: "set", id: "p", lines: ["α = 2"] },
         { op: "slots", id: "p", cells: [{ label: "0:a", state: "pending" }, { label: "1:b", state: "pending" }, { label: "2", state: "empty" }, { label: "3", state: "empty" }] },
@@ -53,7 +53,7 @@ const scene: Scene = {
         { op: "msg", from: "p", to: "n", label: "Phase2A(4-1002: no-op)" },
         { op: "slots", id: "p", cells: [{ label: "0-2", state: "chosen" }, { label: "3:N'", state: "chosen" }, { label: "4-1002: no-op", state: "pending" }, { label: "1003", state: "empty" }] },
       ] },
-    { say: "But a write that arrives now must wait for the no-ops: one round trip, or more code to avoid it.",
+    { say: "The paper says that the leader cannot process a write while it runs Phase 2 for the no-ops. So `d` waits one round trip, or the protocol needs more code.",
       do: [
         { op: "msg", from: "c", to: "p", label: "d" },
         { op: "set", id: "p", lines: ["α = 1000", "d waits"] },

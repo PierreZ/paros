@@ -14,6 +14,8 @@ The new acceptors work, and the writes run. When exactly can the old machines sh
 matchmakers answered `GarbageB(i)`.** One round uses one configuration for the whole log. So one
 slot without a scenario keeps all the old machines necessary.
 
+A machine that is also in the new configuration `Ci` continues, of course (our reading).
+
 Each region of the log has its own scenario:
 
 | Region | Why no old acceptor is necessary | What the leader waits for |

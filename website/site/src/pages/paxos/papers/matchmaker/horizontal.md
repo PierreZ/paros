@@ -26,8 +26,11 @@ The paper gives four advantages of matchmakers over this method. The first two a
 2. **No log is necessary.** EPaxos orders its commands in a graph, and CASPaxos keeps one value.
    Even Raft, which has a log, cannot use this method safely.
 
-These protocols all have rounds, so they can use matchmakers or borrow the idea. The paper names BPaxos and CASPaxos as simple cases. It does not say that this is easy for
-every protocol.
+These protocols all have rounds, so they can use matchmakers or borrow the idea. The paper names
+BPaxos and CASPaxos as simple cases. It does not say that this is easy for every protocol.
+
+The authors think that these protocols are rare in industry *because* they have no
+reconfiguration.
 
 The [next page](../alpha/) has the other two advantages.
 

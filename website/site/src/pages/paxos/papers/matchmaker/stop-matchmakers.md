@@ -11,8 +11,9 @@ But a failed matchmaker must be replaced before too many fail. How does the set 
 
 <div data-scene="stop-matchmakers"><p class="aside">The animation needs JavaScript.</p></div>
 
-They are idle while the leader is stable. So their change must be safe, but it does not have to be
-fast. The paper takes the simplest method: stop the old set, copy its state, start a new set.
+The matchmakers are idle while the leader is stable, so their change must be safe, but it does not
+have to be fast. A proposer or any other node can start it, at any time between two changes of
+round. The paper takes the simplest method: stop the old set, copy its state, start a new set.
 
 **The new matchmakers start with the merged state of `f+1` stopped matchmakers: the union of
 their logs, without the rounds below the largest watermark.**
