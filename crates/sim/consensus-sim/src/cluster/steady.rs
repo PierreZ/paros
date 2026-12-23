@@ -13,7 +13,7 @@
 //! In half of the other walks the proxy leader is well again once the leadership
 //! lasted. The leader must then hand slots to it ([`PROXY_SERVES`]).
 
-use moonpool_walk::{Cx, sometimes};
+use moonpool_walk::{Cx, Phase, sometimes};
 use paros_consensus::membership::ProxyId;
 use paros_consensus::{Ballot, Message, NodeId, ProxyLeader, Slot};
 
@@ -79,8 +79,9 @@ pub(super) enum Steady {
         ticks: u64,
     },
     /// The proxy leader of the walk reaches no acceptor, and the writes go on
-    /// until the leader knows every slot below `until` as chosen.
-    Advances { until: Slot },
+    /// until the leader knows every slot below `until` as chosen. The first
+    /// settle round sets it.
+    Advances { until: Option<Slot> },
     /// The leadership lasted, and `proxy` is well again: the writes go on
     /// until it ran more rounds than the `ran` it had.
     Returned { proxy: ProxyId, ran: u64 },
@@ -97,14 +98,7 @@ impl Cluster {
             self.cut_proxy = Some(id);
             let others = (0..self.flavor.proxies).map(ProxyId).filter(|o| *o != id);
             self.slow_proxies = others.map(|other| SlowProxy::new(other, 1)).collect();
-            let known = self
-                .pool
-                .iter()
-                .filter_map(|id| self.node(*id).live.as_ref());
-            let known = known.map(|node| node.replica().first_unchosen().0).max();
-            self.steady = Steady::Advances {
-                until: Slot(known.unwrap_or(0) + ADVANCE),
-            };
+            self.steady = Steady::Advances { until: None };
             return;
         }
         if cx.rng().chance(1, 2) {
@@ -137,7 +131,14 @@ impl Cluster {
             _ => None,
         };
         self.steady = match (self.steady, leading) {
-            (Steady::Advances { until }, leading) => {
+            (Steady::Advances { until: None }, _) => {
+                let nodes = self.nodes.iter().filter_map(|site| site.live.as_ref());
+                let known = nodes.map(|node| node.replica().first_unchosen().0).max();
+                Steady::Advances {
+                    until: Some(Slot(known.unwrap_or(0) + ADVANCE)),
+                }
+            }
+            (Steady::Advances { until: Some(until) }, leading) => {
                 let advanced = leading.is_some_and(|(leader, _)| {
                     let node = self.node(leader).live.as_ref().expect("a leader runs");
                     node.replica().first_unchosen() >= until
@@ -236,15 +237,18 @@ impl Cluster {
         let Message::Accept { slot, ballot, .. } = msg else {
             return false;
         };
+        let newest = |id: &ProxyId| self.proxy_beats.get(id).copied().unwrap_or_default();
         if id == cut {
+            // Before the settle rounds, the walk itself names the proxy leader
+            // of some slots.
             let pair = ProxyId::of(*slot, ballot.round, self.proxies.len());
-            sometimes!(pair != Some(cut), reach::PROXY_FIRST);
+            let first = pair.is_some_and(|pair| newest(&cut) > newest(&pair));
+            sometimes!(cx.phase() == Phase::Settle && first, reach::PROXY_FIRST);
             return true;
         }
         // The planted bug: a leader that skips in every round hands this slot
         // to the cut proxy leader while that one is ahead of `id`. It lasts as
         // long as the writes, so that their judge is the one that sees it.
-        let newest = |id: &ProxyId| self.proxy_beats.get(id).copied().unwrap_or_default();
         let planted = self.flavor.mutant == Some(Mutant::FirstTakesAll)
             && matches!(self.steady, Steady::Advances { .. })
             && newest(&cut) > newest(&id);
