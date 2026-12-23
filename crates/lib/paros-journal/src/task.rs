@@ -85,8 +85,9 @@ pub enum TaskError {
     /// The storage of the task holds no identity mark: it was wiped, or
     /// never formatted. A node does not run under this id again: it forgot
     /// what it promised and voted, and the program gives the machine a new
-    /// id. A replica holds no promise and no vote: the program formats its
-    /// store again under the same index
+    /// id. A replica holds no promise and no vote: the program says that the
+    /// store is lost ([`lose_replica`](crate::shard::lose_replica)), then
+    /// formats it again under the same index
     /// ([`JournalConfig::replica_config`](crate::config::JournalConfig::replica_config)).
     Blank(NodeId),
     /// The storage of node `id` of journal `journal` holds the identity

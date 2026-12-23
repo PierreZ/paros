@@ -9,11 +9,12 @@
 //! A replica whose store is lost starts again empty under the same index:
 //! the program formats a new store with
 //! [`JournalConfig::replica_config`], and the replica catches up from the
-//! nodes of its pool. It holds no promise and no vote. The leader keeps the
-//! highest report of each replica, so its old watermark still counts in the
-//! floor point after the loss, until the replica reports past it again (D15
-//! of `docs/design/paper-departures.md`, open). The shard of the tier
-//! ([`crate::shard::replicas`]) keeps all the replicas but `f`.
+//! nodes of its pool. It holds no promise and no vote. The program says
+//! that the store is lost before it formats the new one
+//! ([`crate::shard::lose_replica`]), and the shard of the tier
+//! ([`crate::shard::replicas`]) counts the replica as a copy only once it
+//! holds again all that it reported: the acceptors dropped their votes on
+//! those reports (D15 of `docs/design/paper-departures.md`).
 
 use moonpool_buggify::hint;
 use paros_consensus::membership::{ReaderId, ReplicaId};
@@ -39,6 +40,11 @@ use crate::wire::{ClientAnswer, Packet};
 ///
 /// The storage or the network failed, the storage is blank or holds another
 /// task, or the journal has no replica `index`.
+///
+/// # Panics
+///
+/// In a simulation, when the program formatted a new store for a replica
+/// that reported and did not call [`crate::shard::lose_replica`].
 pub async fn run_replica<S, I, N, C>(
     config: &JournalConfig,
     index: usize,
@@ -84,8 +90,15 @@ where
         replica_count: config.replicas.len(),
     };
     let core = ReplicaNode::new(rank, &counted, config.core_limits());
+    // A new store holds no record, not even a damaged one, and no floor.
+    let empty = image.learned_last().is_none() && image.learned_first() == paros_consensus::Slot(0);
     drop(image);
+    assert!(
+        !crate::shard::replica_lost_unsaid(config, index, empty),
+        "a program says that the store of a replica is lost before it formats a new one"
+    );
     let mut replica = Replica {
+        index,
         config,
         book: AddressBook::new(config),
         core,
@@ -100,6 +113,8 @@ where
 
 /// A replica and what it holds for the readers.
 struct Replica<'a, S, N> {
+    /// Its index in the tier.
+    index: usize,
     config: &'a JournalConfig,
     /// Where each node and each replica is.
     book: AddressBook,
@@ -250,6 +265,22 @@ where
         }
     }
 
+    /// The batch `writes` is durable: the shard of the tier learns the
+    /// report that it holds ([`crate::shard::replicas`]), before the report
+    /// leaves.
+    fn reported(&self, writes: &[WriteOp]) {
+        for write in writes {
+            if let WriteOp::Report(watermark) = write
+                && crate::shard::replica_reported(self.config, self.index, *watermark)
+            {
+                probe!(
+                    reachable,
+                    "paros-journal: a lost replica holds again what it reported"
+                );
+            }
+        }
+    }
+
     /// Drains one batch of the core: persist, then send, answer the clients
     /// of its slots and the reads that it served. Returns whether the batch
     /// held anything: then the next page of an apply walk may open.
@@ -274,6 +305,7 @@ where
                 .persist(&writes)
                 .await
                 .map_err(TaskError::Storage)?;
+            self.reported(&writes);
             hint!("paros-journal: a replica batch is durable, not sent").await;
         }
         // 2. Send.
@@ -392,6 +424,7 @@ mod tests {
             config.core_limits(),
         );
         let mut replica = Replica {
+            index: 0,
             config: &config,
             book: AddressBook::new(&config),
             core,
