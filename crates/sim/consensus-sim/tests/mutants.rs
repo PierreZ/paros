@@ -216,6 +216,11 @@ fn a_floor_past_the_prefix_of_an_old_leader_is_caught_by_the_floor_oracle() {
 }
 
 #[test]
+fn a_floor_point_of_two_among_five_is_caught_by_the_floor_oracle() {
+    caught(Flavor::compaction(), Mutant::FloorOfTwo, FLOOR_HELD);
+}
+
+#[test]
 fn a_torn_fanout_is_caught_by_one_proposal_per_ballot() {
     caught(Flavor::multi_paxos(), Mutant::TornFanout, ONE_PROPOSAL);
 }

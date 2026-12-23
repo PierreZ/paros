@@ -113,7 +113,7 @@ impl Cluster {
             .filter_map(|id| self.ledger.report_of(&format!("node {}", id.0)))
             .collect();
         held.sort_unstable();
-        let nth = self.config.failures() + 1;
+        let nth = self.flavor.failures_of(self.config.members().len()) + 1;
         held.len().checked_sub(nth).map(|i| held[i])
     }
 
@@ -208,6 +208,12 @@ impl Cluster {
         let node = self.node(leader).live.as_ref().expect("a leader is up");
         let ballot = node.ballot();
         let config = node.acceptors().clone();
+        if Some(config.failures()) != self.flavor.failures {
+            // The nodes boot with the `f` of their size: the operator names
+            // the lower one first.
+            self.reconfigure(cx);
+            return;
+        }
         let mut rest: Vec<NodeId> = config
             .members()
             .iter()

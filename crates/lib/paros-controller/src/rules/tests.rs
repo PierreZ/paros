@@ -2332,9 +2332,10 @@ fn rule_2_orders_the_leader_down_when_a_member_is_stranded_above_it() {
 /// "Two configurations that differ only in `f` are two configurations").
 #[test]
 fn rule_12_keeps_the_failures_of_the_configuration() {
-    // Five acceptors on a majority, built to survive two failures.
-    let config = majority(&[1, 2, 3, 4, 5]).with_failures(2);
-    assert_eq!(config.failures(), 2);
+    // Five acceptors on a majority, built to survive one failure: the
+    // default f of this size is two.
+    let config = majority(&[1, 2, 3, 4, 5]).with_failures(1);
+    assert_ne!(config.failures(), majority(&[1, 2, 3, 4, 6]).failures());
     // Node 5 is silent; node 6 is a fresh spare.
     let mut view = view_of(&config, &[(5, 2)], &[1, 2, 3, 4]);
     view.observe_node(follower(6, &config));

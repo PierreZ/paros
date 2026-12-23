@@ -66,6 +66,9 @@ pub struct Flavor {
     /// [`Limits::DEFAULT`] runs each page at its ceiling;
     /// [`paged`](Flavor::paged) makes every page as small as it can be.
     pub limits: Limits,
+    /// The `f` that the operator names in each configuration, or `None` for
+    /// what the quorum system tolerates at that size.
+    pub failures: Option<usize>,
     /// The bug planted in the driver, for a control run.
     pub mutant: Option<Mutant>,
     /// Two journal controllers run at each tick, and a member of the
@@ -240,6 +243,14 @@ macro_rules! for_each_flavor {
 }
 
 impl Flavor {
+    /// The `f` of a configuration of `members` nodes in this walk: what the
+    /// operator names, or what the size tolerates. The oracles count holders
+    /// with it, and do not ask the core.
+    pub(super) fn failures_of(&self, members: usize) -> usize {
+        self.failures
+            .unwrap_or_else(|| self.quorum.tolerated_failures(members))
+    }
+
     /// Every flavor of the cluster ([`for_each_flavor`]).
     #[must_use]
     pub fn all() -> Vec<Self> {
@@ -271,6 +282,7 @@ impl Flavor {
             matchmaker_wipes: false,
             writers: WriterMode::Single,
             limits: Limits::DEFAULT,
+            failures: None,
             mutant: None,
             controllers: false,
             reach: &[reach::LOST_UNSYNCED],
@@ -633,7 +645,8 @@ impl Flavor {
 
     /// Retirement while a deposed leader beats on ([`Steer::OldLeader`]).
     /// Seven members, so that `f + 1` of them can answer the old leader while
-    /// a quorum of the others elects a later one. There is no spare: more
+    /// a quorum of the others elects a later one: the operator names `f = 1`
+    /// for them, below what seven members tolerate. There is no spare: more
     /// nodes send more messages, and the network of the walk then loses the
     /// answers that a retirement waits for.
     #[must_use]
@@ -641,6 +654,7 @@ impl Flavor {
         Self {
             name: "old-leader",
             acceptors: 7,
+            failures: Some(1),
             spares: 0,
             late: 0,
             steer: Steer::OldLeader,
@@ -1002,6 +1016,10 @@ pub enum Mutant {
     /// `Recover`, so no new round heals a round whose messages were lost.
     /// Caught by the liveness judge ([`Cluster::converged`](super::Cluster)).
     NoRecover,
+    /// The network raises the floor of each beat to the second highest
+    /// report of a member, whatever `f` is: a floor point for `f = 1`. Caught
+    /// by [`FLOOR_HELD`](crate::oracle::ledger::FLOOR_HELD) with five members.
+    FloorOfTwo,
     /// The driver drops every catch-up request of a leader, so a leader
     /// that is behind its replica tier stays there. Caught by the liveness
     /// judge.
