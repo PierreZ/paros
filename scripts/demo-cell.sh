@@ -14,7 +14,7 @@
 #
 # Each wait looks again until it sees the text, and fails after LIMIT
 # seconds. DEMO_MEASURE=1 also prints the CPU time of one idle parosd,
-# and what it writes to its disk.
+# and what it writes to its disk. DEMO_LOGS=DIR keeps the log of each parosd.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -25,6 +25,12 @@ journals=$programs/examples/cell_journals
 for program in "$parosd" "$parosctl" "$journals"; do
   [ -x "$program" ] || { echo "demo-cell: no program $program: build it first" >&2; exit 1; }
 done
+
+logs=
+if [ -n "${DEMO_LOGS:-}" ]; then
+  mkdir -p "$DEMO_LOGS"
+  logs=$(realpath "$DEMO_LOGS")
+fi
 
 MACHINES="1 2 3 4 5"
 LIMIT=120
@@ -66,6 +72,7 @@ finish() {
   local code=$?
   trap - EXIT
   stop_all
+  [ -z "$logs" ] || cp ./*.log "$logs" || true
   if [ "$code" -ne 0 ]; then
     local log
     for log in *.log; do
@@ -209,6 +216,74 @@ if [ "${DEMO_MEASURE:-}" = 1 ]; then
   done
 fi
 
+# cell_says TEXT ARGS..: `parosctl ARGS' prints a line that matches TEXT.
+cell_says() {
+  local text=$1 command
+  shift
+  printf -v command '%q ' "$parosctl" "$@"
+  wait_until "$command" "$text" "$LIMIT"
+}
+
+# write RECORD: adds one record to the journal of the demo.
+written=()
+write() {
+  # Not in a loop: a write with no answer can still land, and then a second
+  # one writes the record two times.
+  timeout "$LIMIT" "$parosctl" --timeout "$LIMIT" write acme/orders "$1" | tee write.out
+  grep -q "^Committed (position ${#written[@]})$" write.out || fail "the write of \`$1' failed"
+  written+=("$1")
+}
+
+# The journal holds each record that was written, one time, in order.
+read_all() {
+  local held
+  held=$(timeout "$LIMIT" "$parosctl" --timeout "$LIMIT" read acme/orders) || fail "a read failed"
+  [ "$held" = "$(printf '%s\n' "${written[@]}")" ] || fail "the journal holds: $held"
+  echo "the journal holds its ${#written[@]} records"
+}
+
+# The number of the machine that `status' names as the controller.
+controller() {
+  local at n
+  cell_says "^  Controller  *- 127" status
+  at=$("$parosctl" status | sed -n 's/^  Controller  *- //p')
+  for n in $MACHINES; do [ "$(socket_of "$n")" != "$at" ] || echo "$n"; done
+}
+
+echo "== a tenant, a journal, a record"
+began=$(now)
+"$parosctl" --timeout "$LIMIT" tenant create acme
+"$parosctl" --timeout "$LIMIT" create acme/orders
+write hello
+read_all
+echo "the first record is back $(since "$began") after the creation of the tenant"
+cell_says "^  1. acme$" tenant list
+cell_says "^  1. acme/orders$" list acme
+"$parosctl" show acme/orders
+cell_says "^The cell is available\.$" status
+"$parosctl" status
+
+echo "== one machine dies: the journal goes on"
+leads=$(controller)
+other=$((leads % 5 + 1))
+stop KILL "$other"
+cell_says "$(socket_of "$other") does not answer" status
+write "one machine is dead"
+read_all
+start "$other"
+cell_says "^The cell is available\.$" status
+
+echo "== the controller dies: another machine takes its place"
+stop KILL "$leads"
+began=$(now)
+"$parosctl" --timeout "$LIMIT" create acme/bills
+echo "create works again $(since "$began") after the controller died"
+[ "$(controller)" != "$leads" ] || fail "status still names the dead controller"
+write "the controller is dead"
+read_all
+start "$leads"
+cell_says "^The cell is available\.$" status
+
 for round in 1 2 3; do
   echo "== kill -9 of all five, and a start at once ($round of 3)"
   # shellcheck disable=SC2086
@@ -218,9 +293,17 @@ for round in 1 2 3; do
   wait_until "$(printf '%q init' "$parosctl")" "The cell is ready" "$LIMIT"
   journals_work
   echo "all five are back after $(since "$began")"
+  read_all
+  write "restart $round"
 done
 back=$(timeout "$LIMIT" "$parosctl" init) || fail "the last init failed"
 [ "$back" = "$first" ] || fail "the cell came back as: $back"
+
+echo "== the cell that came back has a controller"
+began=$(now)
+"$parosctl" --timeout "$LIMIT" tenant create later
+echo "create works $(since "$began") after the last start"
+cell_says "^The cell is available\.$" status
 
 echo "== a parosd whose port is taken starts again until it is free"
 stop TERM 5
@@ -252,6 +335,7 @@ start 1
 wait_until "cat 1.log" "the manifest is damaged.* that it deletes: [1-9]" "$LIMIT"
 wait_until "$(printf '%q init' "$parosctl")" "$(socket_of 1) .*lost its disk" "$LIMIT"
 journals_work
+read_all
 
 echo "== SIGTERM ends each parosd with code 0"
 # shellcheck disable=SC2086

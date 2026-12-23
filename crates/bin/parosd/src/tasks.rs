@@ -18,6 +18,7 @@ use paros_journal_moonpool::{
 };
 
 use crate::disk::store_dir;
+use crate::events::Ended;
 use crate::machine::MachineError;
 use crate::watch::Watch;
 
@@ -38,8 +39,8 @@ pub(crate) struct Runner<'a, P: RpcProviders, S, W> {
     pub(crate) store: JournalConfig,
     pub(crate) policy: Policy,
     pub(crate) watch: &'a W,
-    /// Gets each task whose store turned out to be lost.
-    pub(crate) lost: UnboundedSender<Task>,
+    /// Gets each task that ended, and why.
+    pub(crate) ended: UnboundedSender<(Task, Ended)>,
 }
 
 impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
@@ -59,8 +60,8 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
         }
     }
 
-    /// Runs one task. It returns when the task has nothing more to do: a
-    /// node that retired, or a matchmaker whose store is lost.
+    /// Runs one task. It returns when the task has nothing more to do: its
+    /// journal replaced it, or it is a matchmaker whose store is lost.
     async fn one(&self, job: Job) -> Result<(), MachineError> {
         let Job {
             task,
@@ -87,10 +88,12 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
                     let node = run_node(&config, id, kept, network()?, clock, random);
                     let ended = Box::pin(node).await;
                     if !self.is_lost(task, &dir, &ended).await? {
-                        return Ok(ended?);
+                        ended?;
+                        self.tell(task, Ended::Retired);
+                        return Ok(());
                     }
                 }
-                Ok(run_lost_node(&config, id, network()?).await?)
+                run_lost_node(&config, id, network()?).await?;
             }
             Role::Matchmaker(id) => {
                 let of = journal_id(task.journal, StoreKind::Matchmaker, id.0);
@@ -102,17 +105,24 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
                 if self.is_lost(task, &dir, &ended).await? {
                     return Ok(());
                 }
-                Ok(ended?)
+                ended?;
             }
             Role::Controller(id) => {
                 let policy = self.policy;
                 let run = run_controller(&config, id, network()?, clock, random, policy);
-                Ok(Box::pin(run).await?)
+                Box::pin(run).await?;
             }
             Role::Batcher(_) | Role::Unbatcher(_) | Role::ProxyLeader(_) => {
                 unreachable!("a cell books no stateless task")
             }
         }
+        self.tell(task, Ended::Retired);
+        Ok(())
+    }
+
+    fn tell(&self, task: Task, why: Ended) {
+        // The machine reads it as long as it runs.
+        let _ = self.ended.unbounded_send((task, why));
     }
 
     /// Whether the task `ended` because its store is lost. What is left of
@@ -123,18 +133,22 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
         dir: &str,
         ended: &Result<(), TaskError>,
     ) -> Result<bool, MachineError> {
-        match ended {
-            Err(TaskError::Blank(_)) => {}
+        let why = match ended {
+            Err(TaskError::Blank(_)) => Ended::Lost,
             Err(TaskError::Storage(error))
                 if storage::is_damage(error) || storage::is_gone(error) =>
             {
                 let clear = pin!(storage::clear(&self.storage, dir));
                 clear.await?;
+                if storage::is_gone(error) {
+                    Ended::Lost
+                } else {
+                    Ended::Damaged
+                }
             }
             _ => return Ok(false),
-        }
-        // The machine reads it as long as it runs.
-        let _ = self.lost.unbounded_send(task);
+        };
+        self.tell(task, why);
         Ok(true)
     }
 }

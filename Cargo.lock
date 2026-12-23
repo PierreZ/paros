@@ -1135,6 +1135,8 @@ dependencies = [
  "prost",
  "rlimit",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
