@@ -132,9 +132,9 @@
 //! costs each one.
 //!
 //! The node pool ([`node_pool`]) keeps a spare for each lost member: the
-//! members of the configuration of a leader and the spares that every
-//! journal controller offers keep at least as many clean copies as that
-//! configuration has members. So the fault engine admits no fault that
+//! members of the configuration of a leader and the spares that count
+//! (`Pool`) keep at least as many clean copies as that configuration has
+//! members. So the fault engine admits no fault that
 //! leaves fewer spares than lost members, as the pool counts them
 //! (#1746 (stricter journal-sim judges), item 4). A copy of the pool is a
 //! machine: the pool expects one node on each machine, as journal-sim
@@ -247,7 +247,9 @@ pub(crate) struct Ledger {
 /// gone (lost, held retired or checked), asked to retire (from the
 /// caller's call on) or a member; a target counts only
 /// the hosts that are members or spares now, and two nodes on one machine
-/// are one copy.
+/// are one copy. A spare whose machine lost its disk, or never made the
+/// store, stays in the list until it is reported gone, and is no slack: the
+/// fault engine reads the disks and counts such a copy as lost.
 ///
 /// A node that was asked to retire can still join a configuration again:
 /// the call may never strike it (a member refuses it). It is no slack, but
@@ -325,9 +327,6 @@ impl Pool {
     fn shard(&self, booked: &BTreeMap<Booked, Vec<String>>) -> PoolShard {
         let members: BTreeSet<&String> = self.members.iter().collect();
         let targets: Vec<&Vec<String>> = self.next.iter().chain(booked.values()).collect();
-        let free = self.counted.iter().filter(|host| {
-            !members.contains(host) && !self.gone.contains(*host) && !self.asked.contains(*host)
-        });
         // A target that a leader declared holds its new members, but no
         // gone host: a move can name a node that retired, and the leader
         // refuses it (#1885 (a move that names a retired node)).
@@ -352,7 +351,7 @@ impl Pool {
             .chain(&moving)
             .chain(&held)
             .copied()
-            .chain(free)
+            .chain(&self.counted)
             .collect();
         let mut after = before.clone();
         for target in &targets {
@@ -1752,8 +1751,8 @@ pub fn node_families(journal: JournalId) -> Vec<String> {
 }
 
 /// The name of the shard of the node pool of `journal`: the members of the
-/// configuration of a leader and the spares that every journal controller
-/// offers.
+/// configuration of a leader and the spares that count
+/// ([module docs](self)).
 #[must_use]
 pub fn node_pool(journal: JournalId) -> String {
     format!("journal {} node pool", journal.0)
