@@ -29,10 +29,13 @@ use journal_sim::event::{Event, JournalRef, Registry};
 use journal_sim::runner::Recorder;
 use journal_sim::topology::TaskId;
 use journal_sim::under_test::{matchmaker_task, node_task};
-use moonpool_sim::{SimContext, SimFaultEvent, SimFaultRecord, TimeProvider, in_chaos};
+use moonpool_sim::{
+    RandomProvider, SimContext, SimFaultEvent, SimFaultRecord, TimeProvider, in_chaos,
+};
+use paros_consensus::Ballot;
 use paros_consensus::journal::JournalId;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry};
-use paros_control::cell::{Description, MachineId, Plan, Task, TenantId};
+use paros_control::cell::{Booking, Description, MachineId, Plan, Task, TenantId};
 use paros_journal::config::Role;
 use paros_journal_moonpool::address;
 use parosd::Found;
@@ -40,6 +43,7 @@ use parosd::Found;
 use crate::creator::{Asks, journals};
 use crate::ledger::Ledger;
 use crate::machine::Pace;
+use crate::program::waves;
 use crate::reigns::Reigns;
 use crate::socket;
 
@@ -70,6 +74,13 @@ struct Inner {
     quiet: bool,
     /// Do the faults come in waves?
     waves: bool,
+    /// The machine that the quiet tail holds down.
+    held: Option<String>,
+    /// The last move of each journal, by the ballot that ends it, with how
+    /// many more of its garbage collections the network loses.
+    moves: BTreeMap<JournalId, (Ballot, u32)>,
+    /// A long move began, and nobody looked at it.
+    long_move: bool,
     counts: BTreeMap<&'static str, u64>,
     reds: Vec<String>,
     story: Vec<String>,
@@ -93,9 +104,24 @@ impl Default for Written {
     }
 }
 
+/// How often the network makes a move of a journal long.
+const LONG_MOVE: f64 = 0.2;
+
+/// Whether a machine runs, and as whom ([`Record::presence`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Presence {
+    pub(crate) up: bool,
+    /// How many times it started. With the same number at two moments, it had
+    /// one life, or was down, all the time between.
+    pub(crate) starts: usize,
+    pub(crate) id: Option<MachineId>,
+}
+
 /// What a machine did, over all its starts.
 #[derive(Default)]
 struct Machine {
+    /// How many times it started.
+    starts: usize,
     /// How many times its disk was wiped, at its last start.
     wipes: usize,
     /// The id that it had at its last start on this disk.
@@ -281,6 +307,73 @@ impl Record {
         self.lock().waves && !in_chaos()
     }
 
+    /// Whether the network loses this garbage collection of `journal`, which
+    /// ends a move. It loses the first ones of some moves, so that a `status`
+    /// can run in the middle.
+    pub(crate) fn loses_gc(&self, journal: JournalId, ends: Ballot, ctx: &SimContext) -> bool {
+        if self.is_quiet() {
+            return false;
+        }
+        let mut inner = self.lock();
+        if inner
+            .moves
+            .get(&journal)
+            .is_none_or(|(last, _)| *last < ends)
+        {
+            let long = ctx.random().random_bool(LONG_MOVE);
+            let lost = if long {
+                ctx.random().random_range(100..400)
+            } else {
+                0
+            };
+            inner.moves.insert(journal, (ends, lost));
+            inner.long_move |= long;
+        }
+        let left = inner.moves.get_mut(&journal).map(|(_, left)| left);
+        left.is_some_and(|left| {
+            let loses = *left > 0;
+            *left = left.saturating_sub(1);
+            loses
+        })
+    }
+
+    /// Whether a long move began since the last call.
+    pub(crate) fn sees_long_move(&self) -> bool {
+        std::mem::take(&mut self.lock().long_move)
+    }
+
+    /// Each machine that ever started, by its ip.
+    pub(crate) fn presence(&self) -> BTreeMap<String, Presence> {
+        let inner = self.lock();
+        let machines = inner.machines.iter().map(|(ip, machine)| {
+            let presence = Presence {
+                up: inner.up.contains(ip),
+                starts: machine.starts,
+                id: machine.id,
+            };
+            (ip.clone(), presence)
+        });
+        machines.collect()
+    }
+
+    /// Must the machine at `ip` stay down?
+    #[must_use]
+    pub fn is_held(&self, ip: &str) -> bool {
+        self.lock().held.as_deref() == Some(ip)
+    }
+
+    /// Stops the machine at `ip` for the rest of the run.
+    pub fn hold(&self, ip: &str) {
+        self.lock().held = Some(ip.to_owned());
+    }
+
+    /// Did the last fault of the run end? Between two waves it is `false`, and
+    /// [`Self::is_quiet`] is `true`.
+    #[must_use]
+    pub fn is_over(&self) -> bool {
+        self.lock().quiet || (self.in_a_gap() && waves::is_last())
+    }
+
     /// Did the faults stop, for good or until the next wave? The faults that
     /// this crate makes itself stop with the ones of moonpool.
     #[must_use]
@@ -333,6 +426,7 @@ impl Record {
         }
         inner.up.insert(ip.to_owned());
         let machine = inner.machines.entry(ip.to_owned()).or_default();
+        machine.starts += 1;
         machine.cell = None;
         let disk_gone = wipes > machine.wipes;
         machine.wipes = wipes;
@@ -455,6 +549,36 @@ impl Record {
             let most = |lost: Vec<bool>| 2 * lost.iter().filter(|lost| **lost).count() > lost.len();
             most(nodes.collect()) || most(matchmakers.collect())
         })
+    }
+
+    /// The names of the tasks whose store is lost.
+    #[must_use]
+    pub fn lost_tasks(&self) -> BTreeSet<String> {
+        self.lock().lost.iter().map(Task::name).collect()
+    }
+
+    /// Whether the journal of `booking` can heal while `machine` is down: the
+    /// other machines still have the stores of as many nodes and matchmakers
+    /// as the journal has members. A lost store never comes back, and a journal
+    /// gets no spare after its birth. The pools of [`paros_journal::shard`] ask
+    /// the same of the faults of the engine.
+    #[must_use]
+    pub fn heals_without(&self, booking: &Booking, machine: MachineId) -> bool {
+        let inner = self.lock();
+        let stays = |on: MachineId, role: Role| {
+            on != machine
+                && !inner.lost.contains(&Task {
+                    tenant: booking.tenant,
+                    journal: booking.journal,
+                    role,
+                })
+        };
+        let nodes = booking.nodes.all();
+        let nodes = nodes.filter(|(id, on)| stays(*on, Role::Node(*id)));
+        let matchmakers = booking.matchmakers.all();
+        let matchmakers = matchmakers.filter(|(id, on)| stays(*on, Role::Matchmaker(*id)));
+        nodes.count() >= booking.nodes.members.len()
+            && matchmakers.count() >= booking.matchmakers.members.len()
     }
 
     /// The store of `task` is on the disk of the machine of `ctx`, and the

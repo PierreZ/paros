@@ -158,6 +158,7 @@ impl Campaign {
                 Box::new(Program {
                     tally: tally.clone(),
                     waves,
+                    planted,
                 })
             });
         let builder = if waves {

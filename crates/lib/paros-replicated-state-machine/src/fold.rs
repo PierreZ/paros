@@ -15,12 +15,12 @@
 //!    several can be open, at most [`OPEN_RUNS`]: one more drops the run for
 //!    the lowest position. The `Begin`s of the others all land above that
 //!    position, so every fold that can take the run drops it too. A `Chunk`
-//!    counts when it starts where the bytes of its open run end, and an
-//!    `End` when the run holds the length that it names. Every other record
-//!    of a run is void, a copy too. So a member that does not know what
-//!    landed sends the rest again ([`Fold::landed`]), and two members that
-//!    write the same run help each other: a checkpoint is a function of the
-//!    state only.
+//!    counts when its run is open and holds not all of its bytes yet, in any
+//!    order (`crate::pieces`), and an `End` when the run holds each byte of
+//!    the length that it names, and no other. Every other record of a run is
+//!    void, a copy too. So a member that does not know what landed sends the
+//!    rest again ([`Fold::landed`]), and two members that write the same run
+//!    help each other: a checkpoint is a function of the state only.
 //! 3. The fold takes a run at that `End`, when the checksum is right and the
 //!    state restores; else it drops the run. Only the records of the run
 //!    decide that, so every fold that sees them all decides the same. The
@@ -40,6 +40,7 @@ use std::collections::BTreeMap;
 use paros_consensus::journal::Seq;
 
 use crate::machine::StateMachine;
+use crate::pieces::Pieces;
 use crate::record::{Record, crc32c};
 
 /// What one record did to the fold.
@@ -94,7 +95,7 @@ pub struct Fold<S> {
     waiting: Vec<(Seq, Vec<u8>)>,
     /// The bytes of the open runs, by their `covers_up_to`: each one covers
     /// more than the last one that the fold took.
-    runs: BTreeMap<Seq, Vec<u8>>,
+    runs: BTreeMap<Seq, Pieces>,
     /// The highest `covers_up_to` of a run that the fold dropped.
     dropped: Option<Seq>,
     /// The `covers_up_to` of the last run that the fold took.
@@ -166,8 +167,8 @@ impl<S: StateMachine> Fold<S> {
     /// the fold holds no such run: it never began, or the fold took it or
     /// dropped it.
     #[must_use]
-    pub fn landed(&self, covers_up_to: Seq) -> Option<&[u8]> {
-        self.runs.get(&covers_up_to).map(Vec::as_slice)
+    pub fn landed(&self, covers_up_to: Seq) -> Option<&Pieces> {
+        self.runs.get(&covers_up_to)
     }
 
     /// Can a run for `covers_up_to` that did not land still begin at the end
@@ -217,7 +218,7 @@ impl<S: StateMachine> Fold<S> {
             Some(Record::Begin { covers_up_to })
                 if self.can_take(covers_up_to, at) && !self.runs.contains_key(&covers_up_to) =>
             {
-                self.runs.insert(covers_up_to, Vec::new());
+                self.runs.insert(covers_up_to, Pieces::default());
                 if self.runs.len() > OPEN_RUNS {
                     let lowest = self.runs.pop_first().map(|(covers, _)| covers);
                     self.dropped = self.dropped.max(lowest);
@@ -229,9 +230,8 @@ impl<S: StateMachine> Fold<S> {
                 offset,
                 bytes,
             }) if let Some(run) = self.runs.get_mut(&covers_up_to)
-                && run.len() as u64 == offset =>
+                && run.insert(offset, &bytes) =>
             {
-                run.extend_from_slice(&bytes);
                 Folded::InRun
             }
             Some(Record::End {
@@ -240,11 +240,11 @@ impl<S: StateMachine> Fold<S> {
                 checksum,
             }) if self
                 .landed(covers_up_to)
-                .is_some_and(|landed| landed.len() as u64 == length) =>
+                .is_some_and(|landed| landed.are_whole(length)) =>
             {
                 let run = self.runs.remove(&covers_up_to).unwrap_or_default();
-                if crc32c(0, &run) == checksum
-                    && let Some(restored) = S::restore(&run)
+                if crc32c(0, run.prefix()) == checksum
+                    && let Some(restored) = S::restore(run.prefix())
                 {
                     self.take(covers_up_to, restored);
                     Folded::Taken { covers_up_to }
