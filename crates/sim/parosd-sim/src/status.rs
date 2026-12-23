@@ -74,15 +74,25 @@ impl Looker {
         let tenants = facts.tenants.iter().flat_map(BTreeMap::values).flatten();
         let journals = tenants.flat_map(BTreeMap::values);
         let mut journals = journals.chain([&facts.control, &facts.election]);
+        // The quiet tail has its own counts, so that it does not stand for a
+        // look while the faults run.
+        let quiet = self.record.is_quiet();
+        let count = |what, tail| self.record.count(if quiet { tail } else { what });
         if journals.any(|fact| fact.members.as_ref().is_some_and(|now| now.moving)) {
-            self.record.count("status in a move");
+            count("status in a move", "status in a move after the faults");
         }
         if said.controller == Controller::None {
-            self.record.count("status with no controller");
+            count(
+                "status with no controller",
+                "status with no controller after the faults",
+            );
         }
         let healing = |line: &JournalLine| matches!(line.state, JournalState::Healing(_));
         if said.journals.iter().any(healing) {
-            self.record.count("status of a healing journal");
+            count(
+                "status of a healing journal",
+                "status of a healing journal after the faults",
+            );
         }
         if !said.asked.values().any(|answered| *answered) {
             self.record.count("status with no answer");

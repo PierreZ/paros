@@ -5,7 +5,8 @@
 use consensus_sim::campaign::try_campaign;
 use consensus_sim::cluster::{
     Cluster, Flavor, Mutant, PROXY_FORGETS, PROXY_SERVES, READ_ANSWERED, READ_PAST_REFUSAL,
-    REMOVED_LEADER_ENDS, REPLIER, STEADY_LEADER, WRITER_ANSWERED, WRITES_ADVANCE,
+    READ_PAST_SILENCE, REMOVED_LEADER_ENDS, REPLIER, ROW_SERVES, STEADY_LEADER, WRITER_ANSWERED,
+    WRITES_ADVANCE,
 };
 use consensus_sim::oracle::healed::{HEALED, NO_FALSE_SILENCE};
 use consensus_sim::oracle::journal::{JOURNAL_FOLD, ONCE_IN_JOURNAL};
@@ -163,6 +164,33 @@ fn a_reader_that_one_refusal_stops_is_caught_by_the_judge_of_the_cut() {
     for flavor in [Flavor::cut_off_reads(), Flavor::cut_off_grid_reads()] {
         caught(flavor, Mutant::RefusalStopsReads, READ_PAST_REFUSAL);
     }
+}
+
+#[test]
+fn a_reader_that_forgets_a_silent_node_is_caught_by_the_judge_of_the_silence() {
+    caught(
+        Flavor::silent_grid_reads(),
+        Mutant::AnswersNoRound,
+        READ_PAST_SILENCE,
+    );
+}
+
+#[test]
+fn a_reader_that_forgets_a_silent_node_at_a_new_leader_is_caught_by_the_same_judge() {
+    caught(
+        Flavor::silent_grid_reads(),
+        Mutant::ForgetsAtLeadership,
+        READ_PAST_SILENCE,
+    );
+}
+
+#[test]
+fn a_reader_that_never_takes_a_row_back_is_caught_by_the_judge_of_its_return() {
+    caught(
+        Flavor::silent_grid_reads(),
+        Mutant::DeafToTheReturned,
+        ROW_SERVES,
+    );
 }
 
 #[test]

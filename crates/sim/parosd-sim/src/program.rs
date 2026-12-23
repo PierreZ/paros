@@ -18,7 +18,8 @@
 //! journals until there are one or two, as the seed draws. One controller must
 //! then stay. Each machine must then give the same plan and the same
 //! journals. The health check of the controller must then say which machines
-//! answer, with one machine down on some seeds. A plan that the quiet tail itself forms gets
+//! answer, with one machine down on some seeds. When that machine stops, the
+//! program runs `status` until it shows the stop. A plan that the quiet tail itself forms gets
 //! no write before the tail, and the same checks.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1009,6 +1010,22 @@ impl Runtime {
         Ok(())
     }
 
+    /// A person runs `status` again and again after the machine at `at`
+    /// stopped, until it shows that the machine does not answer, before `end`.
+    /// Its journals often heal at that moment.
+    async fn look_until_silent(&self, at: SocketAddr, end: Duration) -> SimulationResult<()> {
+        loop {
+            let said = self.looker.look(&self.client).await;
+            if said.asked.get(&at) == Some(&false) {
+                return Ok(());
+            }
+            if self.over(end) {
+                return Err(failed(format!("status: {at} stopped, and it answers")));
+            }
+            self.sleep_up_to(POLL).await?;
+        }
+    }
+
     /// The controller says of each machine in service whether it answers, and
     /// of each one that answers every task that the cell books on it. One
     /// machine that answers stops first, if every journal can heal without it:
@@ -1030,7 +1047,6 @@ impl Runtime {
         }
         // Before a machine stops, `status` knows the cell as it is.
         self.true_status(cell, &truth).await?;
-        let end = self.ctx.time().now() + HEALTH_FOR;
         let whole = truth.values().all(|health| *health == Health::Answers);
         let plan = self.record.plan();
         let mut bookings: Vec<Booking> = journals(cell).map(|one| one.entry.booking).collect();
@@ -1047,11 +1063,13 @@ impl Runtime {
             .map(|(id, _)| *id)
             .collect();
         let held = !can_stop.is_empty() && (!whole || self.ctx.random().random_bool(0.5));
+        let end = self.ctx.time().now() + HEALTH_FOR;
         if held {
             let id = can_stop[self.ctx.random().random_range(0..can_stop.len())];
             truth.insert(id, Health::Silent);
             let at = cell.machines()[&MachineId(id)].socket;
             self.record.hold(&at.ip().to_string());
+            self.look_until_silent(at, end).await?;
         }
         let booked = |id: u64, lost: &BTreeSet<String>| -> BTreeMap<String, bool> {
             let name = |booking: &Booking, role| {

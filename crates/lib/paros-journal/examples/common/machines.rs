@@ -17,7 +17,7 @@ use paros_journal::handle::Handle;
 use paros_journal::ports::{Clock, Network};
 use paros_journal::task::{
     Policy, TaskError, run_batcher, run_controller, run_matchmaker, run_node, run_proxy_leader,
-    run_unbatcher,
+    run_replica, run_unbatcher,
 };
 use paros_journal::wire::Packet;
 
@@ -87,6 +87,7 @@ impl Machines {
                 Role::Batcher(index) => self.spawn_batcher(executor, index),
                 Role::Unbatcher(index) => self.spawn_unbatcher(executor, index),
                 Role::ProxyLeader(index) => self.spawn_proxy_leader(executor, index),
+                Role::Replica(index) => self.spawn_replica(executor, index),
             }
         }
     }
@@ -118,6 +119,18 @@ impl Machines {
         executor.spawn(async move {
             let stopped = run_proxy_leader(&config, index, network).await;
             panic!("the proxy leader stopped: {stopped:?}");
+        });
+    }
+
+    /// Runs replica `index` on a disk of its own: it keeps the chosen log.
+    fn spawn_replica(&self, executor: &mut Executor, index: usize) {
+        let config = self.config.clone();
+        let disk = NodeDisk::formatted(config.replica_config(index));
+        let network = self.wire(&config.replicas[index]);
+        let clock = self.clock.clone();
+        executor.spawn(async move {
+            let stopped = run_replica(&config, index, disk, network, clock).await;
+            panic!("replica {index} stopped: {stopped:?}");
         });
     }
 

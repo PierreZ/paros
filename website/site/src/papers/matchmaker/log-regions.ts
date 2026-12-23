@@ -38,8 +38,8 @@ const scene: Scene = {
     { say: "One `Phase1A(i)` is the message for every slot after 2, also for the slots that nobody used.",
       do: [{ op: "msg", from: "p", to: ["a1", "a2"], label: "Phase1A(i)" }] },
     { say: "An acceptor answers only for the slots in which it voted.",
-      do: [{ op: "msg", from: "a1", to: "p", label: "Phase1B, slot 3: d" }] },
-    { do: [{ op: "msg", from: "a2", to: "p", label: "Phase1B, slot 5: e" }] },
+      do: [{ op: "msg", from: "a1", to: "p", label: "Phase1B(3: d)" }] },
+    { do: [{ op: "msg", from: "a2", to: "p", label: "Phase1B(5: e)" }] },
     { say: "The last reported slot is 5. This is the pending index, `kp = 5`, and nothing is chosen after it.",
       do: [
         { op: "set", id: "R2", lines: ["Region 2"] },

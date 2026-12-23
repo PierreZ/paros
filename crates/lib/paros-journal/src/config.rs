@@ -122,6 +122,30 @@ pub enum Role {
     /// [`ProxyId`](paros_consensus::membership::ProxyId). It keeps nothing
     /// on disk.
     ProxyLeader(usize),
+    /// A replica of the replica tier (Compartmentalized Paxos §3.3), by its
+    /// index in [`JournalConfig::replicas`]. It keeps the chosen log on a
+    /// store of its own.
+    Replica(usize),
+}
+
+/// The first id of a replica in the messages of the core
+/// ([`replica_node_id`]): far above every node id that a journal hands out,
+/// so a replica is never in a pool.
+const REPLICA_IDS: u64 = 1 << 62;
+
+/// The id of replica `index` in the messages of the core: its address in
+/// `Audience::Node` and in `CatchUpRequest`, outside every pool.
+#[must_use]
+pub const fn replica_node_id(index: usize) -> NodeId {
+    NodeId(REPLICA_IDS + index as u64)
+}
+
+/// The index of the replica whose id is `id` ([`replica_node_id`]), if `id`
+/// names a replica.
+#[must_use]
+pub fn replica_index(id: NodeId) -> Option<usize> {
+    id.0.checked_sub(REPLICA_IDS)
+        .and_then(|i| usize::try_from(i).ok())
 }
 
 impl Role {
@@ -135,6 +159,7 @@ impl Role {
             Role::Batcher(_) => "batcher",
             Role::Unbatcher(_) => "unbatcher",
             Role::ProxyLeader(_) => "proxy leader",
+            Role::Replica(_) => "replica",
         }
     }
 }
@@ -442,6 +467,15 @@ pub struct JournalConfig {
     /// configuration of the journal names this many proxy leaders. Empty:
     /// the leader runs Phase 2 itself. A proxy leader keeps nothing on disk.
     pub proxy_leaders: Vec<Address>,
+    /// The address of each replica of the replica tier (Compartmentalized
+    /// Paxos §3.3), by its index here, its
+    /// [`ReplicaId`](paros_consensus::membership::ReplicaId)
+    /// ([`JournalConfig::with_replicas`]). A replica learns the chosen log
+    /// on a store of its own, serves the reads, and answers the clients of
+    /// its slots. Its id in the messages of the core is
+    /// [`replica_node_id`], outside every pool. Every configuration of the
+    /// journal names this many replicas. Empty: the nodes learn and answer.
+    pub replicas: Vec<Address>,
     /// The quorum system of every configuration of the journal
     /// ([`JournalConfig::with_quorum`]): [`QuorumSystem::Majority`] by
     /// default, or an acceptor grid (Compartmentalized Paxos §3.2). It is
@@ -517,6 +551,7 @@ impl JournalConfig {
             batchers: Vec::new(),
             unbatchers: Vec::new(),
             proxy_leaders: Vec::new(),
+            replicas: Vec::new(),
             quorum: QuorumSystem::Majority,
             limits: Limits::DEFAULT,
             tunables: Tunables::DEFAULT,
@@ -670,6 +705,29 @@ impl JournalConfig {
         self
     }
 
+    /// The same journal, with the replica tier `replicas`
+    /// ([`JournalConfig::replicas`]): none, or two or more, and more than
+    /// the failures that the first configuration tolerates (each slot below
+    /// the floor point is held by `f + 1` replicas). The list is fixed for
+    /// the life of the journal, as the list of proxy leaders is. Call it
+    /// after [`JournalConfig::with_members`] and
+    /// [`JournalConfig::with_quorum`].
+    ///
+    /// # Panics
+    ///
+    /// If the first configuration cannot carry the tier: a programmer
+    /// error.
+    #[must_use]
+    pub fn with_replicas(mut self, replicas: impl IntoIterator<Item = Address>) -> Self {
+        self.replicas = replicas.into_iter().collect();
+        assert!(
+            self.configuration(self.members.clone()).is_ok(),
+            "the first configuration carries the replica tier: none, or two or more and more \
+             than the failures that it tolerates"
+        );
+        self
+    }
+
     /// The same journal, with the quorum system `quorum` for every
     /// configuration. Call it after [`JournalConfig::with_members`]; each
     /// task checks the first configuration again when it builds its core
@@ -700,8 +758,9 @@ impl JournalConfig {
     ///
     /// The [`ShapeError`] of the first rule that `members` breaks.
     pub fn configuration(&self, members: Vec<NodeId>) -> Result<AcceptorConfig, ShapeError> {
-        AcceptorConfig::try_new(members, self.quorum)
-            .and_then(|config| config.try_with_counts(self.proxy_leaders.len(), 0))
+        AcceptorConfig::try_new(members, self.quorum).and_then(|config| {
+            config.try_with_counts(self.proxy_leaders.len(), self.replicas.len())
+        })
     }
 
     /// The same journal, with the writer mode `mode`.
@@ -753,12 +812,18 @@ impl JournalConfig {
             .iter()
             .enumerate()
             .map(|(index, address)| (Role::ProxyLeader(index), address.clone()));
+        let replicas = self
+            .replicas
+            .iter()
+            .enumerate()
+            .map(|(index, address)| (Role::Replica(index), address.clone()));
         nodes
             .chain(matchmakers)
             .chain(controllers)
             .chain(batchers)
             .chain(unbatchers)
             .chain(proxy_leaders)
+            .chain(replicas)
             .collect()
     }
 
@@ -772,6 +837,7 @@ impl JournalConfig {
             Role::Batcher(index) => self.batchers.get(index),
             Role::Unbatcher(index) => self.unbatchers.get(index),
             Role::ProxyLeader(index) => self.proxy_leaders.get(index),
+            Role::Replica(index) => self.replicas.get(index),
         }
     }
 
@@ -808,6 +874,7 @@ impl JournalConfig {
         config.matchmaker_pool = self.matchmakers.keys().copied().collect();
         config.unbatcher_count = self.unbatchers.len();
         config.proxy_count = self.proxy_leaders.len();
+        config.replica_count = self.replicas.len();
         config.quorum_system = self.quorum;
         config.writer_mode = self.writer_mode;
         assert!(
@@ -820,6 +887,26 @@ impl JournalConfig {
             .iter()
             .map(|id| (*id, endpoint_of(&self.nodes[id])))
             .collect();
+        config.assert_valid();
+        config
+    }
+
+    /// The configuration of the core for replica `index` of the tier
+    /// (`ReplicaNode::new`): the configuration of a node, under the id
+    /// [`replica_node_id`] outside the pool. A storage of the replica holds
+    /// it from its creation.
+    ///
+    /// # Panics
+    ///
+    /// When the journal has no replica `index`: a programmer error.
+    #[must_use]
+    pub fn replica_config(&self, index: usize) -> Config {
+        assert!(
+            index < self.replicas.len(),
+            "the journal has replica {index}"
+        );
+        let mut config = self.node_config(self.members[0]);
+        config.id = replica_node_id(index);
         config.assert_valid();
         config
     }
@@ -879,6 +966,49 @@ mod tests {
             2,
             "a node delegates Phase 2 to the proxy leaders"
         );
+    }
+
+    #[test]
+    #[should_panic(expected = "the first configuration carries the replica tier")]
+    fn a_journal_runs_no_replica_alone() {
+        let _ = journal()
+            .with_members([1, 2, 3].map(NodeId))
+            .with_replicas([Address::from("replica-0")]);
+    }
+
+    #[test]
+    fn each_replica_is_a_task_outside_every_pool() {
+        let config = journal()
+            .with_members([1, 2, 3].map(NodeId))
+            .with_replicas([Address::from("replica-0"), Address::from("replica-1")]);
+        let replicas: Vec<_> = config
+            .tasks()
+            .into_iter()
+            .filter(|(role, _)| matches!(role, Role::Replica(_)))
+            .collect();
+        assert_eq!(
+            replicas,
+            [
+                (Role::Replica(0), Address::from("replica-0")),
+                (Role::Replica(1), Address::from("replica-1")),
+            ]
+        );
+        assert_eq!(config.node_config(NodeId(1)).replica_count, 2);
+        let three = config
+            .configuration([1, 2, 3].map(NodeId).to_vec())
+            .expect("three nodes carry two replicas");
+        assert_eq!(
+            three.replica_count(),
+            2,
+            "every configuration names the tier"
+        );
+        // A replica's id in the messages of the core is in no pool, and
+        // names its index back.
+        let id = replica_node_id(1);
+        assert!(!config.nodes.contains_key(&id));
+        assert_eq!(replica_index(id), Some(1));
+        assert_eq!(replica_index(NodeId(1)), None);
+        assert_eq!(config.replica_config(1).id, id);
     }
 
     #[test]
