@@ -1331,6 +1331,11 @@ enum Grids {
 /// drawn with the topology.
 const QUORUM: &str = "journal-sim quorum system";
 
+/// Publishes `quorum` as the quorum system of `journal` in this run.
+fn publish_quorum(ctx: &SimContext, journal: JournalRef, quorum: QuorumSystem) {
+    ctx.state().publish(&journal_key(QUORUM, journal), quorum);
+}
+
 /// The quorum system of `journal` in this run, which its topology drew.
 ///
 /// # Panics
@@ -1443,8 +1448,7 @@ impl Tasks for ParosJournal {
                 .random_range(1..most_failures(node_processes - least_spares) + 1);
             (QuorumSystem::Majority, 2 * f + 1)
         };
-        ctx.state()
-            .publish(&journal_key(QUORUM, self.journal), quorum);
+        publish_quorum(ctx, self.journal, quorum);
         // Half of the seeds take every spare that the processes hold: an
         // operator retires a spare only while another stays, so a seed
         // with one spare never retires a node.
