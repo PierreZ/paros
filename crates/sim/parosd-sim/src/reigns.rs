@@ -480,6 +480,24 @@ impl Reigns {
     }
 }
 
+fn encoded(command: &Command) -> Vec<u8> {
+    let record = Record::Command(Cell::encode(command)).encode();
+    record.as_bytes().to_vec()
+}
+
+/// Whether `record` registers a machine.
+#[must_use]
+pub fn registers(record: &[u8]) -> bool {
+    matches!(command(record), Some(Command::Register { .. }))
+}
+
+/// The record of `other`, in the place of `record`. `None` when `record`
+/// carries no request.
+#[must_use]
+pub fn instead_of_request(record: &[u8], other: &Command) -> Option<Vec<u8>> {
+    request(record).map(|_| encoded(other))
+}
+
 /// `record` with another request id, as a controller that draws a new one for
 /// each write would leave it. `None` when it carries no request.
 #[must_use]
@@ -491,8 +509,7 @@ pub fn other_request(record: &[u8]) -> Option<Vec<u8>> {
         }
         _ => return None,
     }
-    let record = Record::Command(Cell::encode(&command)).encode();
-    Some(record.as_bytes().to_vec())
+    Some(encoded(&command))
 }
 
 #[cfg(test)]

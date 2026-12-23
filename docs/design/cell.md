@@ -29,7 +29,7 @@ test them.
   cell books this journal, and the journal of the election, on the first
   machines.
 - **One controller at a time.** The writer of the control journal is the
-  controller. It answers `create_tenant` and `create`. Every machine that has
+  controller. It answers `create_tenant`, `create` and `register`. Every machine that has
   the plan is a candidate of the election ("The election" below). The
   machine that has the turn takes the control journal, reads it to its end, and
   only then serves (the rules are in `cell/reign.rs` of `paros-control`). When
@@ -60,6 +60,10 @@ test them.
   machine, reads the control journal itself, finds its old id at its own
   address, and answers that the nodes of that id are lost. The journals
   replace them with no controller.
+- **It then registers its new id.** Before the controller writes that, it asks
+  the address of the machine for its id. So the late first call of an id that
+  lost its disk replaces nobody. A machine that reads that its own id was
+  replaced stops for good: its old disk came back.
 - **A booking carries its shape.** The shape is the quorum system of the
   journal and the count of each role. Every new journal has the shape
   `Shape::CELL`: three nodes on a majority, three matchmakers, up to two spares
@@ -178,8 +182,9 @@ covers the first three of this list, and `machine_reads_an_old_state`,
 `open_while_the_journal_heals`. The machines run the real controller, so it
 also covers `create_answer_is_lost`, `controller_dies_after_its_write`,
 `controller_is_slow_not_dead`, `controllers_race_for_the_takeover`,
-`reference_of_a_dead_process`, `too_few_machines_answer` and
-`create_right_after_a_takeover`.
+`reference_of_a_dead_process`, `too_few_machines_answer`,
+`create_right_after_a_takeover` and `late_register_of_a_lost_machine`. A test of
+`parosd` covers `old_disk_comes_back`.
 
 | Scenario | What must hold |
 |---|---|
@@ -199,7 +204,8 @@ also covers `create_answer_is_lost`, `controller_dies_after_its_write`,
 | `create_right_after_a_takeover` | The new controller knows few machines, and the journal still has its spares |
 | `machine_joins_with_no_controller` | A new machine gets the plan from any machine, and reads the control journal |
 | `first_machine_loses_its_disk` | It never forms an empty copy of the control journal |
-| `late_register_of_a_lost_machine` | A late first call of a lost id does not leave the cell without a stable state |
+| `late_register_of_a_lost_machine` | A late first call of a lost id does not put its replacement out of service |
+| `old_disk_comes_back` | The id was registered and replaced: its machine stops, and the replacement stays in service |
 | `open_while_the_journal_heals` | The client reads and writes from the configuration that `open` gave |
 | `client_knows_one_dead_machine` | The client reaches the cell through another machine |
 
@@ -239,7 +245,7 @@ library in its own machine, and the journal of the election is the only server.
 ## Limits
 
 - The controller asks the machines for their health only when it creates a
-  journal, and it does not answer `health` or `register` yet. The next parts of
+  journal, and it does not answer `health` yet. The next parts of
   #1898 (the cell controller) do that. It also writes no checkpoint of the
   control journal yet.
 - After the controller dies, `create` says "not ready" until the election ends
@@ -264,11 +270,17 @@ library in its own machine, and the journal of the election is the only server.
   its members in force can differ from the ones of its team, and the journals
   of one team can be on more than one copyset.
 - The address of a machine never changes.
-- A machine that joins and loses its disk before its first call lands can
-  put its replacement out of service: the controller takes the late call for
-  the one of a new machine. It must ask the address for its id first (#1898,
-  the cell controller). The replacement runs what it has, and gets no new
-  journal.
+- A machine that starts at the address of another one takes its place for good
+  when the cell does not know its id: the cell cannot tell it from a machine that
+  lost its disk. That is an empty directory, or an old disk that came and went
+  before its machine could register.
+- A machine that is not registered yet already answers that the nodes of the id
+  in service at its address are lost. So the control journal and the journal of
+  the election heal with no controller. When the disk of that id comes back
+  first, its nodes are whole and can become members again.
+- A machine whose old disk comes back runs the tasks of its manifest until it
+  read the control journal. Only then does it know that it was replaced. Its
+  stores are whole, so these tasks break no promise.
 - One set of write limits holds for the whole cell, from its birth.
 - A tenant is a name space, not a wall: there is no access token, so any
   client reads every tenant. There is no quota either.

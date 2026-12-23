@@ -44,6 +44,9 @@ pub enum Break {
     /// The record of a creation holds another request id than the one of the
     /// client.
     NewIdOnRepeat,
+    /// The controller registers an id that no machine has, at the address of
+    /// a machine.
+    RegistersUnasked,
 }
 
 impl Break {

@@ -21,7 +21,7 @@ const ROUND: usize = 6;
 const ROUNDS: usize = 10;
 
 /// What every level must do.
-const ALWAYS: [&str; 15] = [
+const ALWAYS: [&str; 16] = [
     "cell formed",
     "journal created",
     "task of a created journal",
@@ -37,6 +37,7 @@ const ALWAYS: [&str; 15] = [
     "controller gave its turn up",
     "create during a takeover",
     "create sent again after a lost answer",
+    "late register of a lost machine",
 ];
 
 /// Runs green rounds at `level` until each of [`ALWAYS`] and of `wanted`
@@ -125,6 +126,8 @@ fn a_cell_heals_from_a_lost_disk() {
             "machine lost its disk",
             "lost node answers",
             "lost node of a created journal answers",
+            "machine registered",
+            "register of a replaced machine",
         ],
     );
 }
@@ -205,4 +208,9 @@ fn a_controller_that_stops_on_a_refusal_turns_red() {
 #[test]
 fn a_creation_under_a_new_request_id_turns_red() {
     turns_red(Level::Calm, Break::NewIdOnRepeat, &["create:"]);
+}
+
+#[test]
+fn a_controller_that_registers_a_lost_machine_turns_red() {
+    turns_red(Level::Calm, Break::RegistersUnasked, &["service:"]);
 }
