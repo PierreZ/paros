@@ -2,9 +2,10 @@
 
 use paros_consensus::WriteOp;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, RegistryStorage};
-use paros_control::cell::{MachineId, Task};
+use paros_control::cell::{Description, MachineId, Step, Task};
 use paros_journal::ports::{Network, Storage};
 use paros_journal_moonpool::storage::NodeImage;
+use paros_replicated_state_machine::journal::Journal;
 
 /// What a machine found on its disk when it started.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,8 +22,9 @@ pub enum Found {
     },
 }
 
-/// Stands between each task of a machine and its ports, to count, to log or
-/// to judge what passes. It changes nothing.
+/// Stands between each task of a machine and its ports, and between the
+/// machine and the journals of its cell, to count, to log or to judge what
+/// passes. It changes nothing.
 ///
 /// Each port has a type of its own, so the caller of a machine sees whether
 /// its futures can move between threads.
@@ -45,6 +47,9 @@ pub trait Watch {
     /// The network of a task.
     type Network<N: Network>: Network;
 
+    /// A journal of the cell that the machine itself calls.
+    type Journal<J: Journal>: Journal;
+
     /// `task` runs from its `store`. The machine calls it before
     /// [`Watch::network`].
     fn node<S>(&self, task: Task, store: S) -> Self::Node<S>
@@ -61,6 +66,13 @@ pub trait Watch {
     /// `task` runs on `network`. A node with no call of [`Watch::node`]
     /// before it only answers that its store is lost.
     fn network<N: Network>(&self, task: Task, network: N) -> Self::Network<N>;
+
+    /// The machine calls `journal` through `handle`: its reader of the control
+    /// journal, its candidate or its controller.
+    fn journal<J: Journal>(&self, journal: &Description, handle: J) -> Self::Journal<J>;
+
+    /// The controller of this machine is about to do `step`.
+    fn step(&self, step: Step);
 }
 
 /// Calls a function with what the machine found on its disk, and watches
@@ -82,6 +94,7 @@ impl<F: Fn(MachineId, Found)> Watch for Reports<F> {
 
     type Network<N: Network> = N;
 
+    type Journal<J: Journal> = J;
     fn opened(&self, machine: MachineId, found: Found) {
         (self.0)(machine, found);
     }
@@ -104,4 +117,10 @@ impl<F: Fn(MachineId, Found)> Watch for Reports<F> {
     fn network<N: Network>(&self, _: Task, network: N) -> N {
         network
     }
+
+    fn journal<J: Journal>(&self, _: &Description, handle: J) -> J {
+        handle
+    }
+
+    fn step(&self, _: Step) {}
 }

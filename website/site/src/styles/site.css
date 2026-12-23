@@ -671,3 +671,199 @@ button.story-answer:hover, button.story-answer:focus-visible { border-color: var
 .lab-narrator[hidden], .lab-help[hidden], .lab-stuck[hidden], .lab-parts[hidden] { display: none; }
 
 .lab .btn[hidden] { display: none; }
+
+/* ---- the paper walkthroughs (public/paper.js, src/papers.ts) ----
+   A scene is a grid of HTML boxes, so its text keeps its size on a phone (11 px
+   or more). A message is ink, a lost one has the fault colour and ✕, and each
+   mark has a glyph. */
+.titleblock .meta.label { margin-bottom: 0; }
+.paper-entry { margin-bottom: 2.4em; }
+.paper-parts { font-family: var(--font-mono); font-size: 14px; }
+.paper-parts ol { margin: 0; padding-left: 2em; }
+.paper-parts li { padding: 2px 0; }
+.prose .paper-parts p { margin: 10px 0 14px; }
+.paper-parts .btn[aria-pressed="true"] { background: var(--fg); color: var(--bg); }
+.paper-short { margin-bottom: 10px; font-size: 13px; }
+.paper-chapter { border-top: 1px solid var(--rule); }
+.paper-chapter:last-child { border-bottom: 1px solid var(--rule); }
+.paper-chapter summary { padding: 7px 0; font-size: 14px; line-height: 1.4; cursor: pointer; }
+.paper-chapter summary:hover b { color: var(--accent); }
+.paper-chapter summary b { font-weight: 600; }
+.paper-chapter summary span { white-space: nowrap; }
+.paper-chapter ol { padding-bottom: 10px !important; }
+.prose .paper-topics .paper-star { color: var(--fg); white-space: nowrap; }
+/* The place of a page: its part, its chapter with one tick for each page, and the
+   pages before and after in a bar at the bottom of a phone. */
+.paper-ticks { display: flex; gap: 3px; margin: 8px 0 -10px; padding: 0; list-style: none; }
+.paper-ticks li { flex: 0 1 40px; min-width: 0; }
+.paper-ticks a { display: block; height: 24px; background: none; }
+.paper-ticks a::before { content: ""; display: block; height: 4px; background: var(--rule-strong); }
+.paper-ticks a[aria-current]::before { height: 10px; background: var(--fg); }
+.paper-ticks a:hover::before { background: var(--accent); }
+.paper-core { margin-top: 32px; padding: 10px 12px; border: 1px solid var(--rule-strong); font-size: 13px; }
+.paper-foot { display: none; }
+@media (max-width: 600px) {
+  .paper-place .wide { display: none; }
+  .paper-foot {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; display: flex; justify-content: space-between; align-items: stretch;
+    border-top: 1px solid var(--rule-strong); background: var(--bg); padding-bottom: env(safe-area-inset-bottom);
+  }
+  .paper-foot a { padding: 11px 16px; text-decoration: none; }
+  .paper-foot span { align-self: center; }
+  /* The bar hides neither the footer nor the element that has the focus. */
+  body:has(.paper-foot) { padding-bottom: 44px; }
+  html:has(.paper-foot) { scroll-padding-bottom: 56px; }
+}
+.paper-parts span, .paper-topics span { color: var(--muted); font-size: 12px; }
+.paper-sources { margin: 0 0 14px; font-size: 13px; line-height: 1.5; color: var(--muted); }
+.paper-sources dd { margin: 0 0 6px; }
+.paper-topics ol { margin: 0; padding-left: 2.6em; font-size: 14px; line-height: 1.45; }
+.paper-topics li { padding: 2px 0; }
+.paper-topics li::marker { color: var(--muted); font-family: var(--font-mono); font-size: 12px; }
+.see-also { margin-top: 1.6em; }
+.paper-scene { margin: 1.8em 0; font-family: var(--font-mono); }
+.paper-scene .panel-head .title { padding: 4px 0; }
+.paper-scene .panel-head .meta { white-space: nowrap; }
+.prose .paper-note { margin: 0; padding: 4px 12px 0; font-size: 11px; line-height: 16px; color: var(--muted); }
+.paper-stage { position: relative; padding: 24px 10px; }
+.paper-stage.chart { padding: 14px 12px 8px; }
+.paper-stage.timeline { padding: 0; }
+.paper-layer { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.paper-grid { position: static; display: grid; gap: 40px 12px; }
+.paper-actor {
+  position: relative; min-width: 0; padding: 3px; border: 1px solid var(--rule-strong); background: var(--bg);
+  font-size: 11px; line-height: 15px; text-align: center; overflow-wrap: anywhere;
+}
+.paper-name { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0 4px; font-weight: 600; font-size: 12px; }
+.paper-tag { padding: 0 2px; background: var(--panel); color: var(--muted); font-size: 11px; font-weight: 400; line-height: 14px; }
+.paper-line { color: var(--muted); }
+.paper-actor.changed { border-color: var(--fg); }
+.paper-actor.changed .paper-line { color: var(--fg); }
+.paper-actor.proposer .paper-tag, .paper-actor.leader .paper-tag { background: var(--fg); color: var(--bg); }
+.paper-actor.voted, .paper-actor.chosen { border-color: var(--pass); }
+.paper-actor.quorum, .paper-actor.new { border-color: var(--fg); }
+.paper-actor.down { border-color: var(--fail); border-style: dashed; color: var(--muted); }
+.paper-actor.down .paper-label { text-decoration: line-through; }
+.paper-actor.wrong { border-color: var(--fail); background: var(--fail-tint); }
+.paper-actor.retired { border-style: dotted; color: var(--muted); }
+/* The bottleneck, and the quorums of a proof: ink, with a glyph. */
+.paper-actor.hot { border: 2px solid var(--fg); padding: 2px; }
+.paper-actor.lit { outline: 2px solid var(--fg); }
+.paper-actor.both { outline: 5px double var(--fg); }
+.paper-meter { height: 7px; margin: 3px 2px 1px; border: 1px solid var(--rule-strong); }
+.paper-meter span { display: block; height: 100%; background: var(--fg); }
+.paper-mark { font-weight: 600; color: var(--fg); }
+.paper-mark.voted, .paper-mark.chosen, .paper-mark.executed { color: var(--pass); }
+.paper-mark.down, .paper-mark.wrong { color: var(--fail); }
+.paper-name.corner .paper-signs { position: absolute; right: 3px; top: -11px; padding: 0 2px; background: var(--bg); line-height: 14px; }
+.paper-mark.lost { color: var(--fault); }
+.paper-mark.retired { color: var(--muted); }
+.paper-slots { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px; margin: 2px 0 1px; }
+.paper-slot { min-width: 15px; padding: 0 2px; border: 1px solid var(--rule-strong); line-height: 14px; }
+.paper-slot { max-width: 100%; }
+.paper-word { display: inline-block; max-width: 100%; }
+.paper-slot.chosen, .paper-slot.executed { border-color: var(--pass); background: var(--pass-tint); }
+.paper-slot.pending { border-style: dashed; }
+.paper-slot.empty { border-color: var(--rule); color: var(--muted); }
+.paper-slot.hole { border-style: dotted; color: var(--muted); }
+.paper-group { position: absolute; border: 1px dashed var(--rule-strong); }
+.paper-group.quorum { border: 2px solid var(--fg); }
+.paper-group.chosen, .paper-group.voted { border: 1px solid var(--pass); }
+.paper-group.new { border-style: solid; border-color: var(--fg); }
+.paper-group.hot { border: 3px solid var(--fg); }
+.paper-group.down { border-color: var(--fail); }
+.paper-group.wrong { border: 2px solid var(--fail); }
+.paper-group.retired { border-style: dotted; }
+.paper-group-title {
+  position: absolute; left: 6px; top: -8px; padding: 0 4px; background: var(--bg); color: var(--fg);
+  font-size: 11px; line-height: 14px; white-space: nowrap;
+}
+.paper-group.column .paper-group-title { left: 50%; top: auto; bottom: -8px; transform: translateX(-50%); }
+.paper-group.retired .paper-group-title { color: var(--muted); }
+.paper-wire { fill: none; stroke: var(--rule-strong); stroke-width: 1; }
+.paper-wire.lost { stroke: var(--fault); stroke-dasharray: 3 3; }
+.paper-wire.dashed { stroke-dasharray: 8 4; }
+.paper-msg { fill: var(--msg); }
+.paper-msg.lost { fill: var(--fault); }
+.paper-msg text { display: none; font-size: 17px; font-weight: 600; text-anchor: middle; }
+.paper-msg.stopped path { display: none; }
+.paper-msg.stopped text { display: block; }
+.paper-msg-label {
+  position: absolute; padding: 0 3px; border: 1px solid var(--rule); background: var(--bg); color: var(--fg);
+  font-size: 11px; line-height: 14px; white-space: nowrap;
+}
+.paper-value { font-weight: 600; }
+.paper-text { font-size: 11px; line-height: 14px; }
+.paper-bar + .paper-bar { margin-top: 10px; }
+.paper-bar-top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; }
+.paper-bar-top .paper-text { font-size: 12px; line-height: 16px; }
+.paper-track { height: 12px; border-left: 1px solid var(--rule-strong); background: var(--panel); }
+.paper-track span { display: block; height: 100%; background: var(--rule-strong); }
+.paper-bar.changed .paper-track span { background: var(--fg); }
+.paper-axis { color: var(--muted); }
+.paper-axis.x { text-align: right; }
+.paper-bars + .paper-axis { margin-top: 18px; }
+.paper-plot { position: relative; height: 240px; }
+.paper-plot .paper-text, .paper-stage.timeline .paper-text { position: absolute; white-space: nowrap; }
+.paper-tick { color: var(--muted); }
+.paper-plot .paper-point { max-width: 150px; padding: 0 3px; background: var(--bg); white-space: normal; }
+.paper-rule { stroke: var(--rule); }
+.paper-rule.base { stroke: var(--rule-strong); }
+.paper-curve { fill: none; stroke: var(--fg); stroke-width: 2; }
+.paper-curve.c1 { stroke-dasharray: 7 4; }
+.paper-curve.c2 { stroke-dasharray: 2 4; }
+.paper-curve.c3 { stroke-dasharray: 10 3 2 3; }
+.paper-curve.c4 { stroke-dasharray: 14 5; }
+.paper-limit { fill: none; stroke: var(--muted); stroke-width: 1; stroke-dasharray: 5 5; }
+.paper-plot .paper-limit-label { padding: 0 3px; background: var(--bg); color: var(--muted); }
+.paper-dot { fill: var(--fg); stroke: var(--bg); stroke-width: 1; }
+.paper-ring { fill: none; stroke: var(--fg); }
+.paper-sample { vertical-align: middle; }
+.paper-data { padding: 0 12px 8px; font-size: 12px; color: var(--muted); }
+.paper-data summary { padding: 4px 0; cursor: pointer; }
+.paper-data > div { overflow-x: auto; }
+.prose .paper-data table { margin: 4px 0; font-size: 12px; }
+.paper-lane { font-weight: 600; }
+.paper-tick-line { position: absolute; border-left: 1px dashed var(--rule-strong); }
+.paper-stage.timeline .paper-tick, .paper-span-label, .paper-pin-label, .paper-link-label { background: var(--bg); }
+.paper-span { position: absolute; height: 16px; border: 1px solid var(--rule-strong); background: var(--panel); }
+.paper-span.changed { border-color: var(--fg); }
+.paper-span.voted, .paper-span.chosen { border-color: var(--pass); background: var(--pass-tint); }
+.paper-span.quorum, .paper-span.new { border-color: var(--fg); }
+.paper-span.hot { border: 2px solid var(--fg); }
+.paper-span.wrong { border-color: var(--fail); background: var(--fail-tint); }
+.paper-span.down { border: 1px dashed var(--fail); }
+.paper-span.retired { border-style: dotted; }
+/* The ragged end of an open span: no end is known. */
+.paper-span.open { border-right: 0; }
+.paper-ragged { position: absolute; right: 0; top: -1px; display: none; background: var(--bg); }
+.paper-span.open .paper-ragged { display: block; }
+.paper-ragged path { fill: var(--panel); stroke: var(--rule-strong); }
+.paper-span.changed .paper-ragged path, .paper-span.quorum .paper-ragged path, .paper-span.new .paper-ragged path, .paper-span.hot .paper-ragged path { stroke: var(--fg); }
+.paper-span.chosen .paper-ragged path, .paper-span.voted .paper-ragged path { stroke: var(--pass); }
+.paper-span.wrong .paper-ragged path, .paper-span.down .paper-ragged path { stroke: var(--fail); }
+.paper-link-line { fill: none; stroke: var(--fg); stroke-width: 1.5; }
+.paper-link-head { fill: var(--fg); }
+.paper-link-label { padding: 0 3px; color: var(--fg); }
+.paper-span-label { text-align: center; }
+.paper-pin { position: absolute; width: 2px; background: var(--fg); }
+.prose .paper-key { display: flex; flex-wrap: wrap; gap: 2px 12px; margin: 0; padding: 0 12px 8px; font-size: 11px; line-height: 16px; color: var(--muted); }
+.prose .paper-says { margin: 0; padding: 8px 12px; border-top: 1px solid var(--rule); font-family: var(--font-sans); font-size: 15px; line-height: 1.45; }
+/* A code span moves whole to the next line; only one wider than the caption breaks. */
+.prose .paper-says code { display: inline-block; max-width: 100%; }
+.paper-steps { display: flex; gap: 3px; padding: 0 12px; }
+.paper-step { flex: 1 1 0; min-width: 0; height: 24px; padding: 0; border: 0; background: none; cursor: pointer; }
+.paper-step::before { content: ""; display: block; height: 4px; background: var(--rule-strong); }
+.paper-step.done::before { height: 7px; background: var(--muted); }
+.paper-step.now::before { height: 10px; background: var(--fg); }
+.paper-step:hover::before { background: var(--accent); }
+.paper-controls { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 12px 12px; border-top: 1px solid var(--rule); }
+.paper-controls .paper-play { min-width: 7em; }
+.paper-next { position: relative; display: flex; min-width: 9em; }
+.paper-next .btn { flex: 1 1 auto; justify-content: center; }
+.paper-next a.btn { position: absolute; inset: 0; }
+@media (max-width: 600px) {
+  .paper-controls .btn { flex: 1 1 0; min-width: 0; padding: 4px 6px; }
+  .paper-next { flex: 1.5 1 0; min-width: 0; }
+  .paper-next a.btn { padding: 4px 2px; white-space: nowrap; }
+}

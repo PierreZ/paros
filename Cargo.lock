@@ -1121,6 +1121,7 @@ dependencies = [
  "async-trait",
  "clap",
  "futures",
+ "moonpool-buggify",
  "moonpool-core",
  "moonpool-rpc",
  "moonpool-sim",
@@ -1132,6 +1133,7 @@ dependencies = [
  "paros-protocol",
  "paros-replicated-state-machine",
  "parosctl",
+ "prost",
  "tokio",
 ]
 
@@ -1140,6 +1142,7 @@ name = "parosd-sim"
 version = "0.3.0"
 dependencies = [
  "async-trait",
+ "election-sim",
  "futures",
  "journal-sim",
  "moonpool-rpc",

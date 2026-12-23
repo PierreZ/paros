@@ -18,6 +18,7 @@ in the repository; the old service is named only as "at the tag". No long book p
 | `/` | `src/pages/index.astro` | what paros is now: the flavors to learn, the core, the journal to come |
 | `/paxos/` | `src/pages/paxos/*.md`, `index.astro` | the course map (`src/course.ts`), the map of the flavors and the words; one page per flavor: the problem, a story and a step-through diagram, the rule, where in paros |
 | `/paxos/concepts/` | `src/pages/paxos/concepts.astro` | one entry per verified card of `docs/knowledge/concepts/`, built from the card at build time: a new card needs its page in `SHOWN`, or the build fails |
+| `/paxos/papers/` | `src/papers.ts`, `src/papers/`, `src/pages/paxos/papers/` + `public/paper.js` | the papers behind the flavors, as one course of four parts: one page per topic, in paper order, with prose and one or two scripted drawings (see "The paper walkthroughs") |
 | `/consensus/` | `src/pages/consensus/*` | the `paros-consensus` library: what the crate is and each flavor with its type and example (`index.astro`), the driver loop with the `Ready` widget (`driver.md`), the three deployments and the matchmaker (`deployments.md`), how it is checked (`proof.md`). Each Paxos page's "In paros" section links its Consensus page, and back |
 | `/engineering/` | `src/pages/engineering/*` + `public/engineering.js` | how paros is made safe: the safety case (`index.astro`: one row per safety claim of `paros-consensus` and of the layered parosd (each model adds its row in the pull request that merges it), with its model and invariant, trace spec, walk and oracle, the controls and mutants that must die, and its state: checked, model only or open, with the issue; the open rows stay), one page each for Specular (`specular.md`), simulation (`simulation.md`) and mutants and assertions (`mutants.md`), and grid quorums with its live widget. A figure on these pages comes from a dated run, with its date |
 | `/parosd/` | `src/pages/parosd/index.astro` | the service that paros is for: what it will be, the goals of paros (read at build time from the table of `docs/design/goals.md`, "The goals"), the limits (nothing of it is built), and how to run the version before the rewrite at the tag. One page: the design is in [`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture), and the page links it and copies no rule. A design page comes back when its code is built |
@@ -47,7 +48,8 @@ These rules are Pierre's.
 - **One idea per drawing or animation.** A drawing shows an idea and does not claim to be a
   run. A run is a real run of `paros-consensus` (the story, the step-through, the widgets).
 - **A limits box.** A page that shows what a part of paros does says what it does not do, in
-  one box: `<aside class="callout" data-tag="What it does not do">`, with a short list.
+  one box: `<aside class="callout" data-tag="What it does not do">`, with a short list. A paper page
+  has none (see "The paper walkthroughs").
 - **Facts from the code** (next section). No count, list or code sample is typed in a page.
 - **The review proves each sentence** (`REVIEW.md`, "When the diff touches the website"): the
   reviewer lists each factual sentence of the diff and finds the file and line that prove it.
@@ -158,7 +160,9 @@ Rules of these parts:
 - **A "Break the rule" run ends with a "find the bug" question.** Every flavor page has one.
 - **Every lesson has exercises.** A demo ("Show me how") never counts as solved.
 - **Every screen of the tour fits a 390 x 660 phone.** The smoke test measures each one.
-- No bench figures and no performance numbers on the site.
+- **No bench figures and no performance numbers on the site.** One exception: a page under
+  `/paxos/papers/` may report a result of the paper's own evaluation, said as the paper's, with its
+  section or figure.
 
 Each lesson names one TLC run of a hand model ([`specs/tla/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/);
 `tlc` in `src/course.ts`), and the map shows its count of distinct states with the day of the
@@ -167,6 +171,100 @@ check out that commit and run, in the folder of the model: `nix shell nixpkgs#tl
 -workers auto -deadlock -config <config>.cfg MC.tla`, copy "distinct states found", and change
 `TLC_RUN` the same day. A lesson whose run alone is
 new names its own day (`date` of its `tlc`).
+
+## The paper walkthroughs
+
+`/paxos/papers/<paper>/<topic>/` tells a paper like a presentation. The walkthroughs are one course
+of four parts, in the order of `order` of their descriptors:
+
+| `order` | `slug` | The part |
+|---|---|---|
+| 1 | `paxos` | single-decree Paxos, from several papers (`sources`) |
+| 2 | `multi-paxos` | Multi-Paxos, from the same papers |
+| 3 | `matchmaker` | Matchmaker Paxos |
+| 4 | `compartmentalized` | Compartmentalized Paxos |
+
+The pager goes through all parts in one line. The last page that the reader opened stays in the
+browser only, and the index shows "Continue". `src/papers.ts` finds the files, so a new part or
+topic changes no shared list, no layout and no test. An author adds only:
+
+- `src/papers/<paper>.ts`: the descriptor (`Paper`): **every** section of the paper (a free label,
+  unique in the part, as "PMS 2.2"), and the topics in order with the sections that each one tells.
+  `part` of a topic is its chapter, for the consecutive topics that have it, and `core: true` puts the
+  page on the short path (see "Slides mode"). `also` of a topic names sections of other papers
+  that the page uses (`[{ source: "Flexible Paxos", sections: ["3"] }]`): shown, not in the coverage.
+  With `also`, `sections` may be empty; a topic with neither fails the build.
+- `src/papers/<paper>/<scene>.ts`: one drawing (`Scene`). The types in `src/papers.ts` are the
+  contract of the format.
+- `src/pages/paxos/papers/<paper>/<topic>.md`: the page. Its front matter has `layout`, `paper`,
+  `topic`, `scenes` ("a b") and `description`; the title comes from the descriptor. A scene goes at
+  `<div data-scene="a"><p class="aside">The animation needs JavaScript.</p></div>`.
+
+A scene has one of three kinds:
+
+| `kind` | It shows | Ops |
+|---|---|---|
+| `"stage"` (the default) | actors on a grid, and their messages | `msg` a message to one or more; `set` the text lines of an actor; `mark` a state of an actor or a group; `show` and `hide`; `slots` the log of an actor; `title` a new title of a group; `lit` a named quorum on or off; `meter` the load bar of an actor (`value: null` removes it). `dashed` on a `msg` is a second kind of path, and `paths` of the scene names both |
+| `"chart"` | the figures of an evaluation: bars, or lines on axes | `show` and `hide` a bar, a line or a rule (hidden until its `show`); `point` a marker on a line. A `free` line is drawn in the order of its points, a rule is a limit, and `about` prints "≈" |
+| `"timeline"` | operations that overlap or not, and the order of events | `show` and `hide` a span or a lane; `mark` a state of a span; `pin` and `unpin` a labelled time on a span; `link` and `unlink` an arrow, "x before y"; `close` the end of an open span (`to: null` or `open: true`) |
+
+### Slides mode
+
+The pages are short and read like slides (`src/layouts/Paper.astro`, `public/paper.js`):
+
+- **Chapters.** A page shows its part (of the 4 of the course, `COURSE`), its chapter, its place in
+  both, and one tick for each page of the chapter. The index folds each chapter.
+- **The short path.** The `core` topics of all parts, in course order, for the main ideas only. The
+  index marks them "★ short path" and can show them alone. A core page links the next one, also in
+  the next part. In a part with a core topic, each other page says "optional reading".
+- **The page changes only when the reader asks.** ← and →, a swipe, the bar at the bottom of a phone,
+  and the pager. A player, a field and a box that scrolls sideways keep their keys and their swipe. In
+  a player the arrow keys move one step; the last step of the last scene has the link "Next page".
+- **The change of page** is a view transition of the browser (`src/components/PageTurn.astro`), with
+  none under reduced motion.
+- The place, the short path and the bar are data of the descriptor, each in a `<nav>`, so they are not
+  in the word count of the page. Put nothing else there.
+
+Rules:
+
+- **Each page ends with the "In paros" box**, `<aside class="callout" data-tag="In paros">`, or with a
+  section `## In paros`. It says in one or two sentences what paros does with the idea of the page, first where paros departs from the
+  paper, and links the code or the design note. Each sentence is proved against the code. The build
+  fails on a page without the box. A paper page explains the paper, not a part of paros, so it has no
+  "What it does not do" box.
+- **A scene is a drawing, not a run.** The player says so on each one. It shows what the paper
+  says, with the message names of the paper. A real run is on the page of the flavor.
+- **The whole paper.** The build fails when a section of the descriptor is in no topic, and when
+  a topic has no page, a page no topic, or a scene no page or two (`check()`). It also fails on a
+  field that the types of `src/papers.ts` do not have, and on a missing label, because no type check
+  runs in the build. A new field goes in the types and in the lists of `src/lib/papers.mjs`.
+- **A step has one idea**: a caption of at most 2 sentences and 40 words. In a step the messages
+  fly together, then the other ops apply. A message to a hidden actor fails the build: show the
+  actor in an earlier step.
+- **Small.** At most 6 columns and 5 rows. Prefer 3 or 4 columns: with 6, a box is 7 characters
+  wide on a phone. The stage is at most 660 px high at 390 px (the smoke test measures it).
+- **Put actors that talk in adjacent rows.** A message that crosses a row goes through a lane
+  between the columns, and many of them share one lane. Keep a message label under about 20
+  characters, and a group title shorter than one column plus a half.
+- **Two quorums that meet are two `lit` sets**: the actors in both get a double outline, "∩" and
+  the glyph of each set. `quorum` marks one group only.
+- **`hot` is the bottleneck.** It is ink with "!", not red: red is a failure.
+- **Two marks are red.** `down` ✕ is a dead process, and `wrong` ✗ is a rule that the run breaks (two
+  values chosen, a wrong answer). A run that only waits is not `wrong`.
+- **A slot is `chosen`, then `executed`.** A replica that executed the slot shows it with "»".
+- **A `server`** (SV) is one box that is proposer, acceptor and learner. A `log` has no tag: a name
+  service, a master, an operator, a garbage collector, a row of rounds.
+- **A mark can have the word of the scene** in the key: `marks: { chosen: "fits" }`. Its colour keeps
+  its meaning.
+- **Every value has its number in print.** A chart also has a table of every value. Name the
+  section or the figure of the paper on the page.
+- **No protocol logic in `public/paper.js`.** The drawing of each step is made at build time
+  (`frames` in `src/lib/papers.mjs`); the script only shows it.
+- The page keeps the word budget of every reading page. The captions are not prose.
+- **Link the other topics.** A few words of the prose are the link. A link with no place in the prose goes in
+  one last line, `<nav class="see-also aside" aria-label="Related pages">See also: …</nav>`, with the titles of the pages.
+- A new op or kind gets its place in `tests/paper-scenes.mjs`: scenes for the tests only, which
+  the unit tests fold and the smoke test puts in a page.
 
 ## Tests
 
@@ -197,6 +295,9 @@ Both run on the built site, so build the wasm and the site first.
   chapter links (`deeper`), is in them with no change of the test: every chapter of the tour
   plays each of its runs in order to its end with motion at speed 8, and every
   exercise with a guide plays "Show me how" to its end, with every line of its goal marked, and
-  is not solved. The quorum picker,
+  is not solved. Each page of a paper walkthrough plays every
+  scene to its last step at 390 px, and so do the scenes of `tests/paper-scenes.mjs`, which use
+  every op. The arrow keys, a swipe, the bar of a phone, the short path and the word count of the pages have
+  their tests too. With `SMOKE_PORT=<port>`, two checkouts can run the test at the same time. The quorum picker,
   the `quorums` widget and the `Ready` widget must answer. A new live part gets its test in
   the same pull request. No test is skipped, and a red run is not run again (`AGENTS.md`).
