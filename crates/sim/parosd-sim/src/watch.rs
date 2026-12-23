@@ -176,6 +176,9 @@ impl Watch for Watched {
 
     fn late(&self, _: MachineId) {
         self.record.count(LATE_REGISTER);
+        if !self.record.is_quiet() {
+            self.record.count("late register refused while faults ran");
+        }
     }
 
     fn network<N: Network>(&self, task: Task, network: N) -> Seen<N> {

@@ -48,6 +48,7 @@ use futures::FutureExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::future::Fuse;
 use futures::stream::{FuturesUnordered, StreamExt};
+use moonpool_buggify::buggify_named;
 use moonpool_core::{LocalStorageProvider, LocalTimeProvider, RandomProvider};
 use moonpool_rpc::{AccessClass, IncomingRequest, RpcConfig, RpcDriver, RpcError, RpcProviders};
 use paros_client::election::{self, Leader};
@@ -62,6 +63,10 @@ use paros_protocol::{
     CatalogRequest, CatalogServer, CellControllerRef, FormReply, FormRequest, FormationRequest,
     FormationServer, IdentifyReply, Status, WHERE_IS, WhereIs,
 };
+
+/// With a fault point on, a new machine waits less than this number of times
+/// [`Settings::follow`] before it registers.
+const SLOW_REGISTER: u32 = 60;
 
 use prost::Message;
 
@@ -471,6 +476,10 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         let manifest = self.disk.manifest();
         let (machine, socket) = (manifest.machine(), manifest.socket());
         async move {
+            if buggify_named!("parosd: a new machine is slow to register", 0.5) {
+                let turns = on.providers.random().random_range(1..SLOW_REGISTER);
+                let _ = on.providers.time().sleep(turns * on.settings.follow).await;
+            }
             let done = join::register(on.calls, machine, socket).await;
             if matches!(done, Err(JoinError::Call(_))) {
                 // It fails only when the network stopped, which ends the

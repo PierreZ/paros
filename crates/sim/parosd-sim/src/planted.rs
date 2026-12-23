@@ -51,6 +51,9 @@ pub enum Break {
     NeverSilent,
     /// A controller says nothing of one task of each machine.
     HealthHidesTask,
+    /// A controller takes the answer of a new machine for the one of the machine
+    /// that had its address before.
+    HealthTrustsAddress,
     /// `parosctl status` takes a machine that does not answer for one that
     /// does.
     StatusTrustsSilence,
@@ -84,6 +87,7 @@ impl Break {
             | Self::NewIdOnRepeat
             | Self::NeverSilent
             | Self::HealthHidesTask
+            | Self::HealthTrustsAddress
             | Self::StatusTrustsSilence
             | Self::StatusTrustsAddress
             | Self::StatusKeepsController

@@ -174,10 +174,13 @@ fn a_cell_heals_from_a_lost_disk() {
             "machine lost its disk",
             "lost node answers",
             "lost node of a created journal answers",
+            "health of a machine that did not register",
+            "status showed a machine that did not register",
             "health showed a replaced machine and one that is down",
             "status showed a replaced machine and one that is down",
             "machine registered",
             "register of a replaced machine",
+            "late register refused while faults ran",
         ],
     );
 }
@@ -285,6 +288,15 @@ fn a_controller_that_never_says_silent_turns_red() {
 #[test]
 fn a_controller_that_hides_a_task_turns_red() {
     turns_red(Level::Calm, Break::HealthHidesTask, &["health:"]);
+}
+
+#[test]
+fn a_controller_that_trusts_an_address_turns_red() {
+    turns_red(
+        Level::Wipe,
+        Break::HealthTrustsAddress,
+        &["and its disk is lost"],
+    );
 }
 
 #[test]

@@ -70,9 +70,11 @@ end.
   that nobody sent, or loses an acknowledged one.
 - **Liveness**: the cell or a journal does not settle after the faults stop, or
   no controller stays, or a machine does not come in service.
-- **Health**: after the faults stop, the controller says of a machine that it
-  answers when it does not, or the reverse. Or it names other tasks of a
-  machine than the cell books on it, or a lost task as one that runs. The harness
+- **Health**: at any moment, the controller says that a machine answers whose disk
+  is lost for some rounds of the check. After the faults stop, the controller
+  says of a machine that it answers when it does not, or the reverse. Or it names
+  other tasks of a machine than the cell books on it, or a lost task as one that
+  runs. The harness
   holds one machine down for this judge: on half of the seeds with a whole cell,
   and always when another machine lost its disk before. It takes only a machine
   that every journal can heal without: a journal has two spares, and a lost
@@ -106,6 +108,8 @@ controller that keeps its turn after a refusal and does nothing more.
 `NewIdOnRepeat` writes another request id than the one of the client.
 `NeverSilent` is a controller that never says that a machine is silent.
 `HealthHidesTask` is one that says nothing of one task of each machine.
+`HealthTrustsAddress` is one that takes the answer of a new machine for the one of
+the machine that had its address before.
 The names in `Status` are a `parosctl status` that takes no answer for an answer
 (`StatusTrustsSilence`), does not look which machine has an address
 (`StatusTrustsAddress`), believes the first controller or the first members of a

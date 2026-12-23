@@ -397,14 +397,13 @@ fn disks_failed(report: &Report) {
     }
 }
 
-/// The seeds of the planted stale accept: about one seed in three takes a
-/// stale accept at the reboot level (31 of 100 seeds when measured), so 60
-/// seeds miss it about one run in five billion.
+/// The seeds of the planted stale accept: most seeds take a stale accept at
+/// the reboot level (52 of 60 when measured).
 const STALE_SEEDS: usize = 60;
 
 /// The planted break of a stale accept: a node holds back one accept in two
-/// from its core, and takes it late, once its durable promise is above it:
-/// it writes the vote and answers it. The reboot level gives the elections
+/// from its core, at most one of each slot, and takes it late, once its durable
+/// promise is above it: it writes the vote and answers it. The reboot level gives the elections
 /// that raise the promise. The judge of votes turns red at the write, and
 /// for no other reason.
 #[test]

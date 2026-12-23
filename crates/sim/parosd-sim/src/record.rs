@@ -132,8 +132,9 @@ struct Machine {
     wipes: usize,
     /// The id that it had at its last start on this disk.
     id: Option<MachineId>,
-    /// The ids that it had on the disks that it lost.
-    gone: Vec<MachineId>,
+    /// The ids that it had on the disks that it lost, with the time when it
+    /// started without them.
+    gone: Vec<(MachineId, Duration)>,
     /// Its manifest is on the disk: a task ran, from a store or for a lost
     /// node, or a start found it.
     kept: bool,
@@ -442,7 +443,10 @@ impl Record {
         let disk_gone = wipes > machine.wipes;
         machine.wipes = wipes;
         if disk_gone {
-            machine.gone.extend(machine.id.take());
+            let last = machine.id.take();
+            machine
+                .gone
+                .extend(last.map(|last| (last, ctx.time().now())));
             machine.kept = false;
         }
         drop(inner);
@@ -463,7 +467,10 @@ impl Record {
             Found::New { damaged, .. } => !machine.kept || (damaged && disk_struck(ctx)),
         };
         let last = machine.id.replace(id);
-        machine.gone.extend(last.filter(|last| *last != id));
+        let last = last.filter(|last| *last != id);
+        machine
+            .gone
+            .extend(last.map(|last| (last, ctx.time().now())));
         machine.kept = found == Found::Manifest;
         if !right {
             let why = format!("one id: {me} is {:x} now, and it found {found:?}", id.0);
@@ -472,6 +479,13 @@ impl Record {
         if matches!(found, Found::New { damaged: true, .. }) {
             *inner.counts.entry("damaged manifest").or_default() += 1;
         }
+    }
+
+    /// Since when `machine` has no disk: its address then started without it.
+    pub(crate) fn gone_since(&self, machine: MachineId) -> Option<Duration> {
+        let inner = self.lock();
+        let mut gone = inner.machines.values().flat_map(|one| &one.gone);
+        gone.find(|(id, _)| *id == machine).map(|(_, since)| *since)
     }
 
     /// The control journal showed `records` from `from`.
@@ -513,7 +527,7 @@ impl Record {
         inner
             .machines
             .get(ip)
-            .map_or_default(|one| one.gone.clone())
+            .map_or_default(|one| one.gone.iter().map(|(id, _)| *id).collect())
     }
 
     /// The machine of `ctx` stopped.

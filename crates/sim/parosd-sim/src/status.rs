@@ -98,6 +98,11 @@ impl Looker {
                 "status of a healing journal after the faults",
             );
         }
+        let mut machines = said.machines.iter().flatten();
+        if machines.any(|line| line.state == MachineState::New) {
+            self.record
+                .count("status showed a machine that did not register");
+        }
         if !said.asked.values().any(|answered| *answered) {
             self.record.count("status with no answer");
         }
@@ -112,9 +117,17 @@ impl Looker {
 
     /// Changes the answer to `health` as a wrong controller would give it.
     pub(crate) fn change_health(&self, machines: &mut [MachineHealth]) {
-        if self.planted == Some(Break::HealthHidesTask) {
-            for machine in machines {
-                machine.tasks.pop();
+        for machine in machines {
+            match self.planted {
+                Some(Break::HealthHidesTask) => {
+                    machine.tasks.pop();
+                }
+                Some(Break::HealthTrustsAddress)
+                    if self.record.gone_since(MachineId(machine.machine)).is_some() =>
+                {
+                    machine.set_health(Health::Answers);
+                }
+                _ => {}
             }
         }
     }

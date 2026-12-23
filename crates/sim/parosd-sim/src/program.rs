@@ -110,6 +110,10 @@ pub mod waves {
     }
 }
 
+/// How long the health check has to see that a machine is gone: some rounds of
+/// [`parosd::Settings::health`], with room for a slow network.
+const FORGETS_IN: Duration = Duration::from_secs(10);
+
 /// How long the cell has to settle once the faults stopped.
 const QUIET_FOR: Duration = Duration::from_secs(180);
 
@@ -538,7 +542,8 @@ impl Runtime {
         let read = future::try_join_all(read);
         let users = self.use_all(tenants, end);
         let late = Box::pin(self.register_late(end));
-        let look = Box::pin(self.look_often(end));
+        let look = future::try_join(self.look_often(end), self.ask_health_often(end));
+        let look = Box::pin(look);
         future::try_join5(Box::pin(create), read, users, late, look)
             .await
             .map(|_| ())
@@ -554,6 +559,37 @@ impl Runtime {
                 self.sleep_up_to(POLL).await?;
             }
             self.looker.look(&self.client).await;
+        }
+        Ok(())
+    }
+
+    /// Asks the controller for the health of the machines until `end`. It
+    /// must not say that a machine answers once its disk is lost for longer
+    /// than [`FORGETS_IN`]: another id is at its address.
+    async fn ask_health_often(&self, end: Duration) -> SimulationResult<()> {
+        let calls = self.calls_for(self.machines(), POLL);
+        while !self.over(end) {
+            self.sleep_up_to(Duration::from_secs(1)).await?;
+            let began = self.ctx.time().now();
+            let asked = calls.controller(|at| at.health(), &HealthRequest {});
+            let mut said = match asked.await {
+                Ok(reply) => reply.machines,
+                Err(CallsError::NotReady | CallsError::NoAnswer) => continue,
+                Err(error) => return Err(failed(format!("health: {error}"))),
+            };
+            self.looker.change_health(&mut said);
+            for machine in &said {
+                let gone = self.record.gone_since(MachineId(machine.machine));
+                if gone.is_none_or(|since| began < since + FORGETS_IN) {
+                    continue;
+                }
+                if machine.health() == Health::Answers {
+                    let why = format!("health: {machine:?} answers, and its disk is lost");
+                    return Err(failed(why));
+                }
+                self.record
+                    .count("health of a machine that did not register");
+            }
         }
         Ok(())
     }
@@ -615,8 +651,7 @@ impl Runtime {
     }
 
     /// `status` comes to the truth: `health` says of each machine of `cell` in
-    /// service whether it answers. One that does not is held down, or a new
-    /// machine has its address.
+    /// service whether it answers. One that does not is held down.
     async fn true_status(
         &self,
         cell: &Cell,
@@ -1061,9 +1096,6 @@ impl Runtime {
         }
         let refused = || self.record.counts().get(LATE_REGISTER).copied();
         let before = refused();
-        if before.is_some() {
-            self.record.count("late register refused while faults ran");
-        }
         for via in machines.iter().cycle() {
             let late = MachineId(self.ctx.random().random());
             let answer = join::register(&self.calls_once(*via), late, machines[0]).await;

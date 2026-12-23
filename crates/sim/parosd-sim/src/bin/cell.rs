@@ -12,7 +12,7 @@
 //! - `cell <break> <level> <seeds>`: machines that break a rule. A red seed is
 //!   expected. The breaks: `format-again`, `older-manifest`, `loses-manifest`,
 //!   `loses-store`, `stops-reading`, `leads-without-term`, `leads-late`, `stops-on-refusal`,
-//!   `new-id-on-repeat`, `never-silent`, `health-hides-task`,
+//!   `new-id-on-repeat`, `never-silent`, `health-hides-task`, `health-trusts-address`,
 //!   `status-trusts-silence`, `status-trusts-address`,
 //!   `status-keeps-controller`, `status-keeps-members`,
 //!   `status-has-no-limit`, `registers-unasked`.
@@ -34,7 +34,7 @@ fn main() -> ExitCode {
         eprintln!(
             "usage: cell run|waves|canary|canary-waves|format-again|older-manifest|loses-manifest|loses-store\
              |stops-reading|leads-without-term|leads-late|stops-on-refusal|new-id-on-repeat|never-silent\
-             |health-hides-task\
+             |health-hides-task|health-trusts-address\
              |status-trusts-silence|status-trusts-address|status-keeps-controller\
              |status-keeps-members|status-has-no-limit|registers-unasked \
              <level> <seeds> \
@@ -81,6 +81,7 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "new-id-on-repeat" => Break::NewIdOnRepeat,
                 "never-silent" => Break::NeverSilent,
                 "health-hides-task" => Break::HealthHidesTask,
+                "health-trusts-address" => Break::HealthTrustsAddress,
                 "status-trusts-silence" => Break::StatusTrustsSilence,
                 "status-trusts-address" => Break::StatusTrustsAddress,
                 "status-keeps-controller" => Break::StatusKeepsController,
