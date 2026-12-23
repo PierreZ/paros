@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use journal_sim::campaign::{Campaign, Report};
+use journal_sim::campaign::{Campaign, RedSeed, Report};
 use journal_sim::inputs::{CLASSES, OUTSIDE_THE_CONTRACT};
 use journal_sim::level::Level;
 use journal_sim::system::System as _;
@@ -427,24 +427,39 @@ fn a_stale_accept_turns_red() {
 const LOSS_SEEDS: usize = 60;
 
 /// The seeds of one batch of a control that is red on a part of its seeds:
-/// it stops after the first batch with a red seed.
+/// it stops after the first batch with a red seed of its judge.
 const BATCH: usize = 12;
+
+/// Runs `journal` on at most `seeds` seeds, in batches of `batch`, until a
+/// batch has a red seed with `cause`. Returns every red seed of the batches
+/// that ran, also those with another cause: the control judges them too.
+fn red_until(
+    journal: ParosJournal,
+    level: Level,
+    (seeds, batch): (usize, usize),
+    cause: &str,
+) -> Vec<RedSeed> {
+    let mut red = Vec::new();
+    for _ in 0..seeds / batch {
+        red.extend(Campaign::new(journal, level).seeds(batch).run().red);
+        if red.iter().any(|red: &RedSeed| red.cause.contains(cause)) {
+            break;
+        }
+    }
+    red
+}
 
 /// Runs the journal whose stores lose the writes of kind `loss`, and checks
 /// that a seed turns red in the judge of the stores, and that no seed turns
 /// red without it: the judge names the loss at the boot, before it does
 /// harm.
 fn a_loss_of_a_store_turns_red(loss: Loss, level: Level) {
-    let mut red = Vec::new();
-    for _ in 0..LOSS_SEEDS / BATCH {
-        red = Campaign::new(ParosJournal::losing(loss), level)
-            .seeds(BATCH)
-            .run()
-            .red;
-        if !red.is_empty() {
-            break;
-        }
-    }
+    let red = red_until(
+        ParosJournal::losing(loss),
+        level,
+        (LOSS_SEEDS, BATCH),
+        "judge stores:",
+    );
     assert!(
         !red.is_empty(),
         "no seed turned red on a store that loses {loss:?}"
@@ -542,22 +557,25 @@ fn a_matchmaker_that_loses_its_registrations_turns_red() {
 /// batches of a red-less run come about once in 10^13.
 #[test]
 fn a_node_whose_scrub_reads_nothing_turns_red() {
-    let mut red = Vec::new();
-    for _ in 0..LOSS_SEEDS / BATCH {
-        red = Campaign::new(ParosJournal::losing(Loss::Scrub), Level::Rot)
-            .seeds(BATCH)
-            .run()
-            .red;
-        if !red.is_empty() {
-            break;
-        }
-    }
-    assert!(
-        red.iter().any(|red| red
-            .cause
-            .contains("reports whole over damage it never read")),
-        "no seed turned red for a report of a whole store: {red:?}"
+    let red = red_until(
+        ParosJournal::losing(Loss::Scrub),
+        Level::Rot,
+        (LOSS_SEEDS, BATCH),
+        "reports whole over damage it never read",
     );
+    assert!(
+        !red.is_empty(),
+        "no seed turned red for a report of a whole store"
+    );
+    for red in &red {
+        assert!(
+            red.cause
+                .contains("reports whole over damage it never read"),
+            "red without the judge of the reports, seed {}: {}",
+            red.seed,
+            red.cause
+        );
+    }
 }
 
 /// The seeds of each planted break of a change: about one seed in three
@@ -609,6 +627,41 @@ fn a_retirement_that_never_ends_turns_red() {
 #[test]
 fn a_handover_left_half_done_turns_red() {
     a_change_that_never_ends_turns_red(Break::HalfHandover, "a handover was left half done");
+}
+
+/// The seeds of a member that never learns the log. The judge named it in 10
+/// of 48 seeds when measured, so 60 seeds miss it about one run in a million.
+/// A seed that moves the member is red for the move instead: the old
+/// configuration ends only once `f + 1` nodes and the leader learned the log.
+const LAG_SEEDS: usize = 60;
+
+/// The seeds of one batch of that member. A red seed runs its whole quiet
+/// tail, so the batch is small.
+const LAG_BATCH: usize = 4;
+
+/// The planted break of a member that never learns the log: node 1 never
+/// hears what was chosen. It votes and follows the leader, so only the quiet
+/// tail shows it.
+#[test]
+fn a_member_that_never_learns_the_log_turns_red() {
+    let red = red_until(
+        ParosJournal::planted(Break::Lag),
+        Level::Calm,
+        (LAG_SEEDS, LAG_BATCH),
+        "did not learn the log",
+    );
+    assert!(
+        red.iter()
+            .any(|red| red.cause.contains("did not learn the log")),
+        "no seed turned red for a member that never learns the log: {red:?}"
+    );
+    for red in &red {
+        assert!(
+            red.cause.contains("judge settle:"),
+            "red without the judge of the quiet tail: {}",
+            red.cause
+        );
+    }
 }
 
 /// The seeds of each planted break of a writer rule. Every seed has many

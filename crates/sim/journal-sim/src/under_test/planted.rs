@@ -1,19 +1,19 @@
-//! The planted breaks of the changes of members: each one keeps a change
-//! that the journal started from ever ending, and the judge of the quiet
-//! tail ([`crate::judge::settle`]) must turn red on it.
+//! The planted breaks of a journal that must settle: each one keeps a
+//! change of members, or a member that learns the log, from ever ending, and
+//! the judge of the quiet tail ([`crate::judge::settle`]) must turn red on
+//! it.
 //!
 //! A break is a thin wrapper around the network of a node or a controller
-//! ([`Planted`]):
-//! it drops, for good, the packets that one step of a change needs. The
-//! code of the task does not know it. So each break is a journal that
-//! never settles, and no other part of the journal changes. The break of a
-//! fault rule ([`past_the_edge`]) changes only what the fault engine
-//! protects.
+//! ([`Planted`]): it drops, for good, the packets that one step needs. The
+//! code of the task does not know it. So each break is a journal that never
+//! settles, and no other part of the journal changes. The break of a fault
+//! rule ([`past_the_edge`]) changes only what the fault engine protects.
 
 use std::io;
 use std::time::Duration;
 
 use moonpool_sim::{Keep, SimContext, TimeProvider, shard};
+use paros_consensus::Message;
 use paros_consensus::journal::JournalId;
 use paros_consensus::matchmaker::{MatchPurpose, ReconfigurePurpose, ToMatchmaker};
 use paros_consensus::membership::QuorumSystem;
@@ -22,7 +22,7 @@ use paros_journal::ports::Network;
 use paros_journal::shard::keep_for;
 use paros_journal::wire::Packet;
 
-/// A planted break of a change of members.
+/// A planted break of a journal that must settle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Break {
     /// A move never ends: the leader's garbage collection never reaches a
@@ -35,6 +35,10 @@ pub enum Break {
     /// A handover is left half done: the decree of the successor never
     /// reaches a matchmaker, so the set stays stopped with no successor.
     HalfHandover,
+    /// A member never learns the log: the node of the seed that has the break
+    /// never hears what was chosen, from the leader or from a peer. It votes
+    /// and follows the leader like any other.
+    Lag,
 }
 
 impl Break {
@@ -53,6 +57,21 @@ impl Break {
             }
             _ => false,
         }
+    }
+
+    /// Does this break hide `packet` from the task that receives it?
+    fn hides(self, packet: &Packet) -> bool {
+        self == Break::Lag
+            && matches!(
+                packet,
+                Packet::Peer {
+                    message: Message::Commit { .. }
+                        | Message::CatchUpResponse { .. }
+                        | Message::ChosenWatermark { .. }
+                        | Message::TrimmedTo { .. },
+                    ..
+                }
+            )
     }
 }
 
@@ -74,7 +93,12 @@ impl<N: Network> Network for Planted<N> {
     }
 
     async fn receive(&self) -> io::Result<Packet> {
-        self.inner.receive().await
+        loop {
+            let packet = self.inner.receive().await?;
+            if !self.planted.is_some_and(|planted| planted.hides(&packet)) {
+                return Ok(packet);
+            }
+        }
     }
 
     fn host(&self, address: &Address) -> String {

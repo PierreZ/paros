@@ -61,8 +61,10 @@ rule.
   journal converges to one stable state. Each move, retirement, handover
   of the matchmakers and heal of a wiped node that started ends; one live
   node leads; each member follows the leader's configuration; each
-  matchmaker of the set in force serves it; each batcher, unbatcher and proxy leader
-  runs again; and one more write is acknowledged. The journal must stay
+  matchmaker of the set in force serves it; each batcher, unbatcher and
+  proxy leader runs again; one more write is acknowledged; and each member
+  learns the log up to the highest chosen index that a store held at that
+  answer. The journal must stay
   settled, with one leader, ballot and configuration, for four windows of
   beats as the polls of the quiet tail see it: a journal that keeps
   electing leaders is not a stable state, and neither is one whose
