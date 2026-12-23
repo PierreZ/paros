@@ -14,7 +14,8 @@
 //!   tool alone decides, and the answer must give the id of the machine: one
 //!   that lost its disk comes back at the same address as a new machine.
 //! - **A journal** is judged from its members in force: the nodes and the
-//!   matchmakers, each on its machine.
+//!   matchmakers, each on its machine. A task that lost its store never
+//!   answers again, also when its machine does: it is no spare.
 //! - **The fault tolerance** is the one of the weakest journal, the two
 //!   journals of the cell included: the machines that can stop with no
 //!   journal that stops. It counts the nodes and the matchmakers only. A
@@ -32,7 +33,8 @@ use std::net::SocketAddr;
 
 use paros_client::{Description, JournalName, MachineId, TenantName};
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
-use paros_control::cell::Shape;
+use paros_control::cell::{Shape, Task};
+use paros_journal::config::Role;
 use paros_journal::wire::Members;
 use paros_protocol::Health;
 
@@ -85,6 +87,8 @@ pub struct ControllerFact {
     pub socket: SocketAddr,
     /// The health of the machines in service.
     pub health: BTreeMap<MachineId, Health>,
+    /// The tasks whose store is gone, by [`Task::name`].
+    pub lost: BTreeSet<String>,
 }
 
 /// What the calls answered for one journal.
@@ -123,8 +127,8 @@ pub enum JournalState {
     Healthy,
     /// It works, and it is not whole.
     Healing(Healing),
-    /// It works, a member does not answer, and no spare can take its place:
-    /// it heals only when a machine comes back.
+    /// It works, a member does not answer, and no spare can take its place. It
+    /// heals only when a machine comes back with its disk.
     CannotHeal,
     /// Too many members are on machines that do not answer.
     Unavailable,
@@ -170,9 +174,9 @@ pub struct JournalLine {
     pub state: JournalState,
     /// The addresses of its nodes in force.
     pub members: Option<Vec<SocketAddr>>,
-    /// The spares that answer: the smaller number of the nodes and of the
-    /// matchmakers. A spare that left the journal for good still counts,
-    /// because no call tells it apart.
+    /// The spares that answer and have their store: the smaller number of the
+    /// nodes and of the matchmakers. A spare that left the journal for good
+    /// still counts, because no call tells it apart.
     pub spares: Option<usize>,
     /// The machines that can stop, whichever they are, with no stop of the
     /// journal. `None` while the journal moves (see the module), and zero
@@ -230,7 +234,7 @@ pub fn report(facts: &Facts) -> Report {
             named.push((format!("{tenant}/{name}"), fact));
         }
     }
-    let seats: Vec<Option<Seats>> = named.iter().map(|(_, fact)| Seats::of(fact)).collect();
+    let seats: Vec<Option<Seats>> = named.iter().map(|(_, fact)| facts.seats(fact)).collect();
     let journals: Vec<JournalLine> = named
         .into_iter()
         .zip(&seats)
@@ -258,13 +262,21 @@ pub fn report(facts: &Facts) -> Report {
     }
 }
 
+/// The machine of one task.
+#[derive(Clone, Copy)]
+struct Seat {
+    on: MachineId,
+    /// The machine answers, and says that the store of the task is gone.
+    lost: bool,
+}
+
 /// The machine of each task of a journal. An id is there once for each task,
 /// so a machine can be there two times.
 struct Seats {
     /// The nodes in force.
-    nodes: BTreeMap<u64, MachineId>,
+    nodes: BTreeMap<u64, Seat>,
     /// The matchmakers in force.
-    matchmakers: BTreeMap<u64, MachineId>,
+    matchmakers: BTreeMap<u64, Seat>,
     /// The nodes that can replace one.
     spare_nodes: Vec<MachineId>,
     /// The matchmakers that can replace one.
@@ -273,19 +285,32 @@ struct Seats {
 
 impl Seats {
     /// `None` when a call got no answer, or when the journal names a node or
-    /// a matchmaker that its description does not hold.
-    fn of(fact: &JournalFact) -> Option<Self> {
+    /// a matchmaker that its description does not hold. `lost` says whether
+    /// the store of a role on a machine is gone.
+    fn of(fact: &JournalFact, lost: impl Fn(Role, MachineId) -> bool) -> Option<Self> {
         let (booking, now) = (fact.description.as_ref()?.booking(), fact.members.as_ref()?);
-        let nodes: BTreeMap<_, _> = booking.nodes.all().collect();
-        let matchmakers: BTreeMap<_, _> = booking.matchmakers.all().collect();
+        let placed = |role, on| Seat {
+            on,
+            lost: lost(role, on),
+        };
+        let nodes = booking.nodes.all();
+        let nodes: BTreeMap<_, _> = nodes
+            .map(|(id, on)| (id, placed(Role::Node(id), on)))
+            .collect();
+        let matchmakers = booking.matchmakers.all();
+        let matchmakers: BTreeMap<_, _> = matchmakers
+            .map(|(id, on)| (id, placed(Role::Matchmaker(id), on)))
+            .collect();
         let set = now.matchmakers.members();
         let spare_nodes = now.pool.iter().filter(|id| !now.members.contains(id));
         let spare_matchmakers = matchmakers.iter().filter(|(id, _)| !set.contains(id));
         Some(Self {
-            spare_nodes: spare_nodes
-                .map(|id| nodes.get(id).copied())
-                .collect::<Option<_>>()?,
-            spare_matchmakers: spare_matchmakers.map(|(_, on)| *on).collect(),
+            spare_nodes: with_store(
+                spare_nodes
+                    .map(|id| nodes.get(id).copied())
+                    .collect::<Option<Vec<_>>>()?,
+            ),
+            spare_matchmakers: with_store(spare_matchmakers.map(|(_, seat)| *seat).collect()),
             nodes: (now.members.iter())
                 .map(|id| Some((id.0, *nodes.get(id)?)))
                 .collect::<Option<_>>()?,
@@ -295,7 +320,7 @@ impl Seats {
         })
     }
 
-    fn members(&self) -> impl Iterator<Item = MachineId> + '_ {
+    fn members(&self) -> impl Iterator<Item = Seat> + '_ {
         self.nodes
             .values()
             .chain(self.matchmakers.values())
@@ -305,8 +330,9 @@ impl Seats {
     /// Whether a role has fewer spares in `up` than members outside it: one of
     /// these members has nothing to take its place.
     fn cannot_heal(&self, up: impl Fn(MachineId) -> bool) -> bool {
-        let short = |members: &BTreeMap<u64, MachineId>, spares: &[MachineId]| {
-            let down = members.values().filter(|on| !up(**on)).count();
+        let short = |members: &BTreeMap<u64, Seat>, spares: &[MachineId]| {
+            let down = members.values().filter(|seat| seat.lost || !up(seat.on));
+            let down = down.count();
             down > spares.iter().filter(|on| up(**on)).count()
         };
         short(&self.nodes, &self.spare_nodes) || short(&self.matchmakers, &self.spare_matchmakers)
@@ -318,16 +344,22 @@ impl Seats {
     }
 }
 
+/// The machines of the `spares` that have their store.
+fn with_store(spares: Vec<Seat>) -> Vec<MachineId> {
+    let whole = spares.into_iter().filter(|seat| !seat.lost);
+    whole.map(|seat| seat.on).collect()
+}
+
 /// How many of the members in `up` can stop, whichever they are, while the
 /// others are a quorum of `members` for both phases. `None` when `up` is no
 /// such quorum.
 fn margin(
-    members: &BTreeMap<u64, MachineId>,
+    members: &BTreeMap<u64, Seat>,
     quorum: QuorumSystem,
     up: impl Fn(MachineId) -> bool,
 ) -> Option<usize> {
     let config = AcceptorConfig::try_new(members.keys().copied().collect(), quorum).ok()?;
-    let up = members.iter().filter(|(_, on)| up(**on));
+    let up = members.iter().filter(|(_, seat)| !seat.lost && up(seat.on));
     worst(&config, &up.map(|(id, _)| *id).collect())
 }
 
@@ -369,6 +401,22 @@ impl Facts {
         }
     }
 
+    /// The tasks of the journal of `fact`. `None` as [`Seats::of`] gives it.
+    fn seats(&self, fact: &JournalFact) -> Option<Seats> {
+        let description = fact.description.as_ref()?;
+        let (booking, sockets) = (description.booking(), description.machines());
+        Seats::of(fact, |role, on| {
+            let task = Task {
+                tenant: booking.tenant,
+                journal: booking.journal,
+                role,
+            };
+            let lost = self.controller.as_ref().map(|one| &one.lost);
+            self.machine(on, sockets[&on]) == MachineState::Answers
+                && lost.is_some_and(|lost| lost.contains(&task.name()))
+        })
+    }
+
     fn controller_knows(&self, id: MachineId) -> bool {
         let controller = self.controller.as_ref();
         controller.is_some_and(|controller| controller.health.contains_key(&id))
@@ -377,7 +425,7 @@ impl Facts {
     fn machine_lines(&self, seats: Option<&[Seats]>) -> Option<Vec<MachineLine>> {
         let line = |(id, machine): (&MachineId, &MachineFact)| {
             let state = self.machine(*id, machine.socket);
-            let holds = |seats: &Seats| seats.members().any(|on| on == *id);
+            let holds = |seats: &Seats| seats.members().any(|seat| seat.on == *id);
             let waits = |seats: &Seats| !holds(seats) && seats.spares().any(|on| on == *id);
             let count = |all: &[Seats]| {
                 let members = all.iter().filter(|seats| holds(seats)).count();
@@ -418,7 +466,7 @@ impl Facts {
         let answers = |on: MachineId| state(on) == MachineState::Answers;
         let may_answer = |on: MachineId| answers(on) || state(on) == MachineState::Unknown;
 
-        let mut members: Vec<_> = seats.nodes.values().map(|on| sockets[on]).collect();
+        let mut members: Vec<_> = seats.nodes.values().map(|seat| sockets[&seat.on]).collect();
         members.sort_unstable();
         line.members = Some(members);
         let roles = [
@@ -442,9 +490,12 @@ impl Facts {
             line.tolerance = margins.into_iter().min().filter(|_| !now.moving);
             line.state = if !now.moving && seats.cannot_heal(may_answer) {
                 JournalState::CannotHeal
-            } else if !seats.members().all(may_answer) {
+            } else if !seats
+                .members()
+                .all(|seat| !seat.lost && may_answer(seat.on))
+            {
                 JournalState::Healing(Healing::Silent)
-            } else if !seats.members().all(answers) {
+            } else if !seats.members().all(|seat| answers(seat.on)) {
                 JournalState::Healing(Healing::Unknown)
             } else if now.moving {
                 JournalState::Healing(Healing::Moving)

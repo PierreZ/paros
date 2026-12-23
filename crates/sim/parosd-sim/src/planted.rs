@@ -76,6 +76,8 @@ pub enum Break {
     StatusKeepsController,
     /// `parosctl status` believes the first members of a journal for ever.
     StatusKeepsMembers,
+    /// `status` does not know which tasks lost their store.
+    StatusForgetsLostTasks,
     /// `parosctl status` has no time limit for its facts.
     StatusHasNoLimit,
 }
@@ -104,6 +106,7 @@ impl Break {
             | Self::StatusTrustsAddress
             | Self::StatusKeepsController
             | Self::StatusKeepsMembers
+            | Self::StatusForgetsLostTasks
             | Self::StatusHasNoLimit => false,
         }
     }

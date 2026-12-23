@@ -399,6 +399,11 @@ fn a_status_that_keeps_old_members_turns_red() {
 }
 
 #[test]
+fn a_status_that_forgets_a_lost_store_turns_red() {
+    turns_red(Level::Rot, Break::StatusForgetsLostTasks, &["status:"]);
+}
+
+#[test]
 fn a_status_with_no_time_limit_turns_red() {
     turns_red(Level::LongDown, Break::StatusHasNoLimit, &["is the limit"]);
 }

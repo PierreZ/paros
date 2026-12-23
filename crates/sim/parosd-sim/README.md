@@ -74,9 +74,11 @@ end.
   answers when it does not, or the reverse. Or it names other tasks of a
   machine than the cell books on it, or a lost task as one that runs. The harness
   holds one machine down for this judge: on half of the seeds with a whole cell,
-  and always when another machine lost its disk before. It takes only a machine
-  that every journal can heal without or go on without: the nodes in force that
-  are left are a quorum of each phase, and enough matchmakers are left.
+  and always when another machine lost its disk before, or when some journals can
+  heal without a machine and others cannot. It takes only a machine that every
+  journal can heal without or go on without: the nodes in force that are left are
+  a quorum of each phase, enough matchmakers are left, and each role with no disk
+  keeps one task.
 - **Lost machines that stay away**: while the machine that is down, and one that
   lost its disk before, stay away, a journal takes no write, or, when it has
   enough spare nodes to heal, does not settle. A machine that comes back with an empty disk is a
@@ -128,8 +130,9 @@ controller that keeps its turn after a refusal and does nothing more.
 The names in `Status` are a `parosctl status` that takes no answer for an answer
 (`StatusTrustsSilence`), does not look which machine has an address
 (`StatusTrustsAddress`), believes the first controller or the first members of a
-journal for ever (`StatusKeepsController`, `StatusKeepsMembers`), and has no time
-limit (`StatusHasNoLimit`). A judge must turn each one red.
+journal for ever (`StatusKeepsController`, `StatusKeepsMembers`), does not know which tasks lost
+their store (`StatusForgetsLostTasks`), and has no time limit
+(`StatusHasNoLimit`). A judge must turn each one red.
 
 ## Run it
 

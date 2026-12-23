@@ -4,14 +4,15 @@
 //! The cell has five machines, `10.0.0.1` to `10.0.0.5`, machine 2 is the
 //! controller, and every test starts from the same facts: all is well.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 
 use paros_client::{JournalName, MachineId, TenantId, TenantName, WriteLimits};
 use paros_consensus::journal::{JournalId, WriterMode};
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_consensus::{Ballot, NodeId};
-use paros_control::cell::{Booking, Cell, CellIds, IndexSeat, Plan, Seats, Shape};
+use paros_control::cell::{Booking, Cell, CellIds, IndexSeat, Plan, Seats, Shape, Task};
+use paros_journal::config::Role;
 use paros_journal::wire::Members;
 use paros_protocol::Health;
 use parosctl::status::{
@@ -108,6 +109,7 @@ fn well() -> Facts {
         controller: Some(ControllerFact {
             socket: socket(2),
             health: (1..=5).map(|n| (id(n), Health::Answers)).collect(),
+            lost: BTreeSet::new(),
         }),
         named: Controller::None,
         control: journal([1, 2, 3, 5], 4),
@@ -499,6 +501,57 @@ fn a_journal_with_no_spare_for_a_dead_member_cannot_heal() {
     users_now(&mut facts).moving = true;
     let healing = JournalState::Healing(Healing::Silent);
     assert_eq!(state(&facts, "acme/users"), healing);
+}
+
+/// The task `role` of the test journals lost its store, and its machine
+/// answers.
+fn lose(facts: &mut Facts, role: Role) {
+    let task = Task {
+        tenant: TenantId(1),
+        journal: JournalId(9),
+        role,
+    };
+    let controller = facts.controller.as_mut().expect("a controller");
+    controller.lost.insert(task.name());
+}
+
+#[test]
+fn a_spare_that_lost_its_store_is_no_spare() {
+    // Machine 3 answers, and the spare node of `users` on it is gone.
+    let mut facts = well();
+    lose(&mut facts, Role::Node(NodeId(3)));
+    let report_now = report(&facts);
+    let users = line(&report_now, "acme/users");
+    assert_eq!(
+        (users.state, users.spares),
+        (JournalState::Healthy, Some(0))
+    );
+    assert_eq!(users.tolerance, Some(1));
+
+    kill(&mut facts, 4);
+    assert_eq!(state(&facts, "acme/users"), JournalState::CannotHeal);
+}
+
+#[test]
+fn a_member_that_lost_its_store_does_not_answer() {
+    let mut facts = well();
+    lose(&mut facts, Role::Node(NodeId(4)));
+    let report_now = report(&facts);
+    let users = line(&report_now, "acme/users");
+    assert_eq!(users.state, JournalState::Healing(Healing::Silent));
+    assert_eq!(users.tolerance, Some(0));
+}
+
+#[test]
+fn a_journal_with_no_spare_matchmaker_cannot_heal() {
+    // `users` has its matchmakers on machines 1, 4 and 5, and its spare ones
+    // on 2 and 3. Its spare node on machine 3 answers.
+    let mut facts = well();
+    lose(&mut facts, Role::Matchmaker(MatchmakerId(12)));
+    lose(&mut facts, Role::Matchmaker(MatchmakerId(13)));
+    assert_eq!(state(&facts, "acme/users"), JournalState::Healthy);
+    lose(&mut facts, Role::Matchmaker(MatchmakerId(14)));
+    assert_eq!(state(&facts, "acme/users"), JournalState::CannotHeal);
 }
 
 #[test]

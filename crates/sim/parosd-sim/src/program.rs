@@ -38,7 +38,7 @@ use async_trait::async_trait;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use futures::future::{self, Either};
 use futures::stream::{FuturesUnordered, StreamExt};
-use journal_sim::event::{AcceptorId, Event, MatchmakerRef, Registry, Stamped};
+use journal_sim::event::{AcceptorId, Event, Registry, Stamped};
 use journal_sim::judge::settle::Settle;
 use journal_sim::judge::{self, Judge, Verdict, stores::Stores, votes::Votes};
 use journal_sim::under_test::{matchmaker_task, node_task};
@@ -61,7 +61,7 @@ use paros_journal_moonpool::address::host;
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, address};
 use paros_protocol::{Health, HealthRequest, OpenRequest};
 use paros_replicated_state_machine::journal::Page;
-use parosctl::status::{Healing, JournalState, MachineState, Report};
+use parosctl::status::{MachineState, Report};
 use parosd::join;
 
 use crate::campaign::Tally;
@@ -177,19 +177,14 @@ fn keeps_diskless_without(booking: &Booking, gone: &BTreeSet<MachineId>) -> bool
     left == of(&mut booking.tasks())
 }
 
-/// What the judge of the quiet tail reads of the stores of `booking` on the
-/// machines of `down`: they are gone. The record of the run does not hold it,
-/// because these machines come back.
+/// What the judge of the quiet tail reads of the nodes of `booking` on the
+/// machines of `down`: their stores are gone. The record of the run does not
+/// hold it, because these machines come back. [`Runtime::matchmakers_leave`]
+/// judges the matchmakers.
 fn away(booking: &Booking, down: &BTreeSet<MachineId>) -> Vec<Event> {
-    let tasks = booking.tasks().filter(|(_, on)| down.contains(on));
-    let events = tasks.filter_map(|(role, _)| match role {
-        Role::Node(id) => Some(Event::Wiped {
-            acceptor: AcceptorId(node_task(id).0.into()),
-        }),
-        Role::Matchmaker(id) => Some(Event::MatchmakerLost {
-            matchmaker: MatchmakerRef(matchmaker_task(id).0.into()),
-        }),
-        _ => None,
+    let nodes = booking.nodes.all().filter(|(_, on)| down.contains(on));
+    let events = nodes.map(|(id, _)| Event::Wiped {
+        acceptor: AcceptorId(node_task(id).0.into()),
     });
     events.collect()
 }
@@ -619,20 +614,22 @@ impl Runtime {
             };
             let (matchmakers, spare_matchmakers) = split(matchmakers, &set);
             let (nodes, spare_nodes) = split(nodes, &now);
-            let lost = booking
-                .nodes
-                .all()
-                .filter(|(id, _)| self.record.is_lost(booking, Role::Node(*id)));
-            let lost: BTreeSet<MachineId> = lost.map(|(_, on)| on).collect();
-            let lost_spares = spare_nodes.iter().filter(|on| lost.contains(on));
-            let lost_spares = lost_spares.copied().collect();
+            let lost = |tasks: &mut dyn Iterator<Item = (Role, MachineId)>| {
+                let lost = tasks.filter(|(role, _)| self.record.is_lost(booking, *role));
+                lost.map(|(_, on)| on).collect()
+            };
+            let all = booking.nodes.all();
+            let lost_nodes = lost(&mut all.map(|(id, on)| (Role::Node(id), on)));
+            let all = booking.matchmakers.all();
+            let lost_matchmakers = lost(&mut all.map(|(id, on)| (Role::Matchmaker(id), on)));
             InForce {
                 name,
                 nodes,
                 matchmakers,
                 spare_nodes,
-                lost_spares,
                 spare_matchmakers,
+                lost_nodes,
+                lost_matchmakers,
             }
         };
         let plan = self.record.plan().expect("the cell is formed");
@@ -673,13 +670,7 @@ impl Runtime {
         let end = self.ctx.time().now() + HEALTH_FOR;
         loop {
             let said = self.looker.look(&self.client).await;
-            let truth = self.truth(cell, &states);
-            let Some(why) = status::untrue(&said, &truth) else {
-                let heals = JournalState::Healing(Healing::Silent);
-                if truth.journals.iter().any(|line| line.state == heals) {
-                    self.record
-                        .count("status of a journal whose last spare lost its store");
-                }
+            let Some(why) = status::untrue(&said, &self.truth(cell, &states)) else {
                 let any = |state| states.values().any(|one| *one == state);
                 let down = any(MachineState::Silent);
                 self.record.count(match (down, any(MachineState::New)) {
@@ -1240,8 +1231,7 @@ impl Runtime {
     /// The controller says of each machine in service whether it answers, and
     /// of each one that answers every task that the cell books on it. One
     /// machine that answers stops first, if every journal can go on without it:
-    /// on half of the seeds with a whole cell, and always when another machine
-    /// lost its disk before.
+    /// see [`Runtime::hold_one`].
     async fn true_health(&self, cell: &Cell) -> SimulationResult<()> {
         let mut truth = BTreeMap::new();
         let end = self.ctx.time().now() + HEALTH_FOR;
@@ -1617,12 +1607,16 @@ impl Runtime {
                     break;
                 }
                 if self.over(end) {
-                    return Err(failed(format!(
-                        "liveness: journal {:x} does not move its matchmakers off the machines \
-                         that are down: they are on {on:?}, down are {gone:?}, and these do not \
-                         serve: {open:?}",
-                        booking.journal.0
-                    )));
+                    let why = if !on.is_empty() && on.is_disjoint(gone) {
+                        format!("has matchmakers that do not serve: {open:?}")
+                    } else {
+                        format!(
+                            "does not move its matchmakers off the machines that are down: \
+                             they are on {on:?}, and down are {gone:?}"
+                        )
+                    };
+                    let id = booking.journal.0;
+                    return Err(failed(format!("liveness: journal {id:x} {why}")));
                 }
                 self.sleep_up_to(POLL).await?;
             }
@@ -1632,7 +1626,7 @@ impl Runtime {
 
     /// Each journal of `bookings` settles, or only goes on when it is one of
     /// `short`, at the same time. The machines of `back` are down now and come
-    /// back later: a journal settles as if their tasks were lost.
+    /// back later: a journal settles as if their nodes were lost.
     async fn each_journal(
         &self,
         cell: &Cell,
@@ -1821,9 +1815,15 @@ impl Runtime {
         loop {
             let record = ledger.send();
             let value = vec![Value::from(record.clone())];
+            let before = ledger.acknowledged();
             let Some((me, next)) = self.lead(journal, ledger, end).await? else {
                 return Ok(false);
             };
+            if before.contains_key(&next.0) {
+                return Err(failed(format!(
+                    "a journal gives {next:?} to its writer, and it holds an acknowledged write"
+                )));
+            }
             if self.ctx.random().random_bool(0.1) {
                 self.stop_after_a_write(journal, ledger, me, next).await?;
             }
@@ -1866,6 +1866,11 @@ impl Runtime {
         match self.ctx.time().timeout(stops, ticket.wait()).await {
             Ok(Ok(written)) => ledger.acknowledge(written.seq.0, &record).map_err(failed),
             Ok(Err(CallError::Unknown)) | Err(_) => Ok(()),
+            // A write that the writer sent in its life before this one.
+            Ok(Err(CallError::Refused(_))) => {
+                self.earlier_write_landed(journal, ledger, next, &record)
+                    .await
+            }
             Ok(Err(error)) => Err(refused(&error)),
         }
     }
@@ -1888,7 +1893,9 @@ impl Runtime {
                 Ok(page) => {
                     let landed = page.records.first().map(Value::as_bytes);
                     if landed.is_some_and(|landed| landed != record && ledger.sent(landed)) {
-                        self.record.count("write with no answer landed late");
+                        if !ledger.acknowledged().contains_key(&next.0) {
+                            self.record.count("write with no answer landed late");
+                        }
                         return Ok(());
                     }
                     return Err(failed(format!(

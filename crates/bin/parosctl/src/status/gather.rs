@@ -173,6 +173,9 @@ async fn controller<P: RpcProviders>(near: &Until<P>) -> (Option<ControllerFact>
     let Some((socket, reply)) = answer else {
         return (None, named);
     };
+    let tasks = reply.machines.iter().flat_map(|one| &one.tasks);
+    let lost = tasks.filter(|task| task.lost);
+    let lost = lost.map(|task| task.name.clone()).collect();
     let health = reply.machines.into_iter().map(|one| {
         let health = Health::try_from(one.health).unwrap_or(Health::Unknown);
         (MachineId(one.machine), health)
@@ -180,6 +183,7 @@ async fn controller<P: RpcProviders>(near: &Until<P>) -> (Option<ControllerFact>
     let controller = ControllerFact {
         socket,
         health: health.collect(),
+        lost,
     };
     (Some(controller), Controller::At(socket))
 }
