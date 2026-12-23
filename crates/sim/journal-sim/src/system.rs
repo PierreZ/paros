@@ -108,8 +108,8 @@ pub trait System: Send + Sync + 'static {
     }
 
     /// The tasks of the write path that the topology of the seed drew: the
-    /// batchers and the unbatchers, which hold nothing and through which a
-    /// write goes. The judge of the quiet tail asks each of them to run
+    /// batchers, the unbatchers and the proxy leaders, which hold nothing
+    /// and through which a write goes. The judge of the quiet tail asks each of them to run
     /// before it calls the journal settled. A system with no such task
     /// gives none.
     fn write_path(&self, ctx: &SimContext) -> Option<Vec<TaskId>> {
@@ -153,6 +153,13 @@ pub trait System: Send + Sync + 'static {
     fn may_hand_over(&self, ctx: &SimContext, matchmakers: &[TaskId]) -> bool {
         let _ = (ctx, matchmakers);
         true
+    }
+
+    /// The sizes of a configuration that an operator's move may name: 3 or
+    /// 5 nodes for a system that sets no bound.
+    fn move_sizes(&self, ctx: &SimContext) -> Vec<usize> {
+        let _ = ctx;
+        vec![3, 5]
     }
 
     /// Does a move onto `nodes` keep a majority of nodes that are not lost?
