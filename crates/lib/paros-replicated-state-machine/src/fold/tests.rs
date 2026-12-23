@@ -1,3 +1,5 @@
+use std::iter::once;
+
 use paros_consensus::journal::Seq;
 
 use super::{Fold, FoldError, Folded, OPEN_RUNS};
@@ -403,14 +405,17 @@ fn a_run_goes_on_from_the_bytes_that_landed() {
     let mut fold = Fold::new(Sum::default());
     fold_all(&mut fold, &[add(5)]);
     assert_eq!(fold.landed(Seq(1)), None);
-    // The second chunk is lost: the third one and the end do not count.
+    // The second chunk is lost: the others count, and the end does not.
     fold_all(&mut fold, &[run[0].clone(), run[1].clone()]);
     fold_all(&mut fold, &run[3..]);
     assert_eq!(
-        (fold.landed(Seq(1)).map(<[u8]>::len), fold.checkpoint()),
-        (Some(3), None)
+        (
+            fold.landed(Seq(1)).map(|run| run.gaps(8)),
+            fold.checkpoint()
+        ),
+        (Some(once(3..6).collect()), None)
     );
-    let rest = rest(Seq(1), &5_u64.to_le_bytes(), 3, 2);
+    let rest = rest(Seq(1), &5_u64.to_le_bytes(), once(3..6), 2);
     let rest: Vec<_> = rest.iter().map(|r| r.encode().to_vec()).collect();
     fold_all(&mut fold, &rest);
     assert_eq!(

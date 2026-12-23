@@ -11,7 +11,9 @@
 //! [`JournalConfig::replica_config`], and the replica catches up from the
 //! nodes of its pool. It holds no promise and no vote. The leader keeps the
 //! highest report of each replica, so its old watermark still counts in the
-//! floor point after the loss: step 3 of #1868, PR 2, judges that case.
+//! floor point after the loss, until the replica reports past it again (D15
+//! of `docs/design/paper-departures.md`, open). The shard of the tier
+//! ([`crate::shard::replicas`]) keeps all the replicas but `f`.
 
 use moonpool_buggify::hint;
 use paros_consensus::membership::{ReaderId, ReplicaId};
@@ -159,7 +161,8 @@ where
 
     /// Takes the packets that already wait, up to [`TAKE_AT_ONCE`] with
     /// the packet that woke the replica, so that one persist covers them.
-    /// A read is taken after a drain, so that it sees what is durable.
+    /// A read needs no drain first: the core answers it through a batch,
+    /// and `drain` sends that answer after the persist.
     async fn take_waiting(&mut self) -> Result<(), TaskError> {
         for _ in 1..TAKE_AT_ONCE {
             let First::Left(packet) = first(self.network.receive(), std::future::ready(())).await
@@ -167,9 +170,10 @@ where
                 break;
             };
             let packet = packet.map_err(TaskError::Network)?;
-            if !matches!(packet, Packet::Peer { .. } | Packet::FromProxy { .. }) {
-                self.drain().await?;
-            }
+            probe!(
+                reachable,
+                "paros-journal: a replica persists the packets that wait at once"
+            );
             self.take(packet).await;
         }
         Ok(())

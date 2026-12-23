@@ -60,14 +60,14 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
 
 ## The journal library
 
-- **L21. Two packets of the journal have no byte limit** (#1708 (packet above the frame
+- **L21. One packet of the journal has no byte limit** (#1708 (packet above the frame
   limit)). The data path is bounded since 2026-12-12: write limits, a `TooLarge` refusal, pages
-  of one write and a frame sized from them. Two packets still carry data that only the
-  garbage collection bounds: the registry that a handover of the matchmakers hands over
-  (`ReconfigureOutcome::Stopped`, `ReconfigurePurpose::Bootstrap`), and the earlier
-  configurations of the leader feedback (`LeaderFeedback::prior`). Both hold every
-  registration above the GC watermark, so a long run of campaigns with no leader that makes
-  its floor effective can grow them past one frame. The adapter then refuses the packet
+  of one write and a frame sized from them. The leader feedback reports at most
+  `Limits::registry_page` earlier configurations (`LeaderFeedback::prior`, with the count it
+  leaves out in `prior_cut`). One packet still carries data that only the garbage collection
+  bounds: the registry that a handover of the matchmakers hands over
+  (`ReconfigureOutcome::Stopped`, `ReconfigurePurpose::Bootstrap`). It holds every registration above the GC watermark, so a long run of
+  campaigns with no leader that makes its floor effective can grow it past one frame. The adapter then refuses the packet
   (`PacketTooLarge`) and journal-sim fails the seed. A frame of 10 MB holds tens of thousands
   of registrations. Also, a journal that restarts with lower write limits can hold a write
   above them; nothing checks it. A page of the handover transfer, like the registry pages of
@@ -134,10 +134,10 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
     12 that replaces several is #1868 (roles in the journal), step 2. The hold of rule 11 (a
     spare outside a pool) never fires: every node has the one pool of the journal. Each
     matchmaker set uses majority quorums.
-  - **Replicas: a fixed tier, not run in journal-sim yet.** A journal may run a replica tier
-    (`JournalConfig::replicas`, `run_replica`, D15 of `paper-departures.md`); the example
-    `replicas` runs one. journal-sim runs no replica until step 3 of #1868 (roles in the
-    journal), PR 2, and a cell of parosd books none (#1987).
+  - **Replicas: a fixed tier.** A journal may run a replica tier (`JournalConfig::replicas`,
+    `run_replica`, D15 of `paper-departures.md`), and journal-sim runs one on some seeds. No
+    replica is ever added or replaced: a lost one starts again empty under its index. No
+    handle reads from a replica yet, and a cell of parosd books none (#1987).
   - **A lost matchmaker store is not healed under its id.** A wiped node never runs again
     under its id, and the controller moves the journal onto a spare. A matchmaker store with
     no identity mark refuses every bootstrap, so it never serves again under its id, and item

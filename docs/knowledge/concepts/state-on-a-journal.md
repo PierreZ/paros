@@ -69,8 +69,9 @@ appends and then plays the log until that entry and returns the result" ([LSP §
   says that it never lands, and the same bytes do not say who wrote them (`Error::Found`). `Member::truncate` reads the floor in the same
   way. With many writers, the journal knows no copy: the member never sends the command again. The program
   proposes the command again, and the state machine applies it once by an id in the command.
-- **A checkpoint with no answer.** The member calls `Member::checkpoint` again. It reads how many
-  bytes of its run landed (`Fold::landed`) and writes the rest of the same run. If its fold took the
+- **A checkpoint with no answer.** The member calls `Member::checkpoint` again. It reads which
+  bytes of its run landed (`Fold::landed`) and writes the rest of the same run, first the bytes
+  that it did not send yet. If its fold took the
   run, only the last answer was lost. If the run did not land and still has room among the open ones
   (`Fold::has_room`), its first write can still land: the member writes the same run again, and a
   copy is void. Else the member starts a new run from its state of now.
@@ -88,9 +89,10 @@ appends and then plays the log until that entry and returns the result" ([LSP §
   state covers every record below `c`. With many writers, other records can land between `c` and
   the `Begin`, and inside the run. A truncate to `c` keeps them, so a new member restores the state
   and then applies every command from `c` on, once. So a run never skips a record.
-- Each `Chunk` names the offset of its first byte, and the `End` names the length of the state. A
-  record of a run counts only when it goes on where the run stands, so a copy, or a record after a
-  hole, is void. The checkpoint is a function of the state only, so two members that write the run
+- Each `Chunk` names the offset of its first byte, and the `End` names the length of the state. The
+  bytes of a run count in any order (`src/pieces.rs`), and the first one that lands at a place stays,
+  so a copy is void. An `End` counts only when the run holds every byte below that length, and no
+  other. The checkpoint is a function of the state only, so two members that write the run
   for one position write the same bytes, and each one can end the run of the other.
 - Runs for different positions do not touch each other. Whether a run is whole depends only on its
   own records, and all of them land at `c` or later, so every member decides the same. The
@@ -114,6 +116,11 @@ appends and then plays the log until that entry and returns the result" ([LSP §
 - A checkpoint in several writes ends also when every answer is lost: each write that lands moves the
   run on, also when it lands after the next read. A member that writes a new run each time never ends
   one, when each answer comes too late.
+- With many writers, a member sends up to eight writes of a run at once, and it reads up to eight
+  pages at once. A run of many writes then does not wait for one call after the other. The writes
+  land in any order, and no chunk is lost by that. Only the write of the `Begin` goes alone, because a
+  chunk before it is void. The run keeps the size of a write that the journal takes, so a later pass
+  sends no write that is too large.
 
 ## 8. Costs
 
@@ -124,7 +131,7 @@ appends and then plays the log until that entry and returns the result" ([LSP §
 ## 9. In paros
 
 - `crates/lib/paros-replicated-state-machine`: `machine.rs` (`StateMachine`), `fold.rs` (`Fold`, the four rules of a
-  run), `member.rs` (`Member`: `sync`, `lead`, `propose`, `settle`, `checkpoint`, `truncate`),
+  run), `pieces.rs` (`Pieces`, the bytes of a run that landed), `member.rs` (`Member`: `sync`, `lead`, `propose`, `settle`, `checkpoint`, `truncate`),
   `record.rs` (`Record`, `MAGIC`, `crc32c`).
 - `crates/lib/paros-journal-port`: the trait `Journal` of the four calls, which the `Handle` of
   paros-journal implements, and `MemJournal`.
