@@ -461,13 +461,17 @@ impl<J: Journal> Journal for Line<J> {
             Vec::new()
         };
         self.land(landing).await;
+        let is_first = round.first;
         drop(round);
-        let (just_won, floor_unknown) = {
+        // The loss of a read ahead changes nothing for the member.
+        let (just_won, floor_unknown) = if is_first {
             let mut seen = self.seen();
             (
                 std::mem::take(&mut seen.just_won),
                 std::mem::take(&mut seen.floor_unknown),
             )
+        } else {
+            (false, false)
         };
         let odds = if just_won {
             LOSE_FOLD

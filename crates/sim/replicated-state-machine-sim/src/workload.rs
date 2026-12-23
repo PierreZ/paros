@@ -145,7 +145,7 @@ impl MembersWorkload {
             records: config.tunables.write_records,
             bytes: config.tunables.write_bytes,
         };
-        let slowest_runs = Pace::of(ctx, limits.bytes, self.planted).slowest_runs;
+        let slowest_runs = Pace::of(ctx, self.planted).slowest_runs;
         let journal = Planted::new(
             Line::new(handle, count, limits, slowest_runs, ctx),
             self.planted,
