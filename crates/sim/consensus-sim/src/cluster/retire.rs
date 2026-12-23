@@ -188,12 +188,13 @@ impl Cluster {
         self.retire_checked(id, cx);
     }
 
-    /// The driver of each node whose retirement an operator's check marked:
-    /// once the node may retire at the floor it heard or at a leader's
-    /// effective floor, it retires at its own driver, as a journal node does
-    /// at its next beat, with no further call. Only a walk with controllers
-    /// judges that a node outside the configuration in force retires
-    /// (`HEALED`).
+    /// The operator's [`Cluster::follow_check`], for every node that a
+    /// check marked, in the settle rounds too: once the matchmakers checked
+    /// a node that does not lead, and it may retire on the floor it heard
+    /// or on a leader's effective floor, it retires on that evidence, as a
+    /// journal node does on a `Retire` call (`may_retire_heard`) or at its
+    /// next beat. Once the faults stop, no random retire move comes back
+    /// for such a node, and `HEALED` asks that it retires.
     pub(super) fn finish_checked_retirements(&mut self, cx: &mut Cx<'_, Self>) {
         let effective: Vec<Ballot> = self
             .leaders()

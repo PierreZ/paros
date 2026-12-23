@@ -1316,10 +1316,7 @@ impl Cluster {
             .map(|id| MatchmakerSite::new(*id, bootstrap.clone(), cluster.flavor.limits))
             .collect();
         cluster.proxies = (0..cluster.flavor.proxies)
-            .map(|i| {
-                let id = ProxyId(i);
-                ProxySite::new(id, &cluster.proxy_config())
-            })
+            .map(|i| ProxySite::new(ProxyId(i), &cluster.proxy_config()))
             .collect();
         for id in cluster.pool.clone() {
             cluster.boot_node(id, false, cx);

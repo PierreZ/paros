@@ -278,6 +278,35 @@ impl ColocatedNode {
     ///
     /// [`NodeFeedback::campaign_bound`]: crate::contract::feedback::NodeFeedback::campaign_bound
     ///
+    /// ```
+    /// use paros_consensus::contract::{Bound, MemStorage};
+    /// use paros_consensus::journal::JournalId;
+    /// use paros_consensus::membership::{AcceptorConfig, MatchmakerId, QuorumSystem};
+    /// use paros_consensus::node::AdoptResult;
+    /// use paros_consensus::{Ballot, ColocatedNode, Config, Limits, NodeId};
+    ///
+    /// // Node 0 of a deployment with matchmakers and a pool of six nodes.
+    /// let mut config = Config::new(NodeId(0), JournalId::UNSET)
+    ///     .with_peers([NodeId(0), NodeId(1), NodeId(2)]);
+    /// config.nodes = (0..6).map(NodeId).collect();
+    /// config.matchmakers = (0..3).map(MatchmakerId).collect();
+    /// let mut node = ColocatedNode::new(&MemStorage::new(config), Limits::DEFAULT);
+    ///
+    /// // The owner points it to {0, 4, 5}, registered at round 7.
+    /// let registered = AcceptorConfig::new(
+    ///     vec![NodeId(0), NodeId(4), NodeId(5)],
+    ///     QuorumSystem::Majority,
+    /// );
+    /// let at = Ballot { round: 7, node: NodeId(3), step: 0 };
+    /// let seen = node.feedback().campaign_bound;
+    /// assert_eq!(node.adopt_registered(seen, at, &registered), AdoptResult::Stored);
+    /// assert_eq!(node.feedback().campaign, registered);
+    /// assert_eq!(node.feedback().campaign_bound, Bound::Heard(at));
+    ///
+    /// // An order from a view the node left (another binding) is stale.
+    /// assert_eq!(node.adopt_registered(seen, at, &registered), AdoptResult::Stale);
+    /// ```
+    ///
     /// # Panics
     ///
     /// If an internal invariant is broken (a programmer error, never an
@@ -318,6 +347,9 @@ impl ColocatedNode {
                 bound: Bound::Heard(at),
                 config: config.clone(),
             });
+            // The round floor is not durable: after a restart, the first
+            // campaign may open at or below `at`, until a matchmaker's
+            // refusal raises it again, as on the path of M11.
             self.round_floor = self.round_floor.max(at.round);
         }
         // Postconditions: the next campaign registers the adopted

@@ -406,6 +406,9 @@ impl Cluster {
         config: &AcceptorConfig,
         cx: &mut Cx<'_, Self>,
     ) {
+        if self.flavor.mutant == Some(Mutant::NoAdopt) {
+            return;
+        }
         let Some(node) = self.node_mut(id).live.as_mut() else {
             return;
         };
@@ -538,7 +541,14 @@ impl Cluster {
         };
         let members = node.acceptors().members().to_vec();
         let replaced = self.control.dead.iter().all(|dead| !members.contains(dead));
-        if replaced || !self.spare_runs(&members) {
+        // A node that a matchmaker holds retired replaces no member: the
+        // driver does not wait for it, as the controller offers it nothing
+        // (`Cluster::spare_nodes`).
+        let replacement_runs = self
+            .pool
+            .iter()
+            .any(|id| self.may_replace(&members, *id) && !self.held_retired(*id));
+        if replaced || !replacement_runs {
             self.control.held = None;
             self.matchmaker_mut(id).boot();
             assert!(
@@ -560,18 +570,20 @@ impl Cluster {
     }
 
     /// The driver's own count: whether a node of the pool runs outside
-    /// `members`, is not retired, no matchmaker holds it retired, was never
-    /// a member and does not leave the cell, so that it could replace a
-    /// member.
+    /// `members`, is not retired, was never a member and does not leave the
+    /// cell, so that it could replace a member.
     fn spare_runs(&self, members: &[NodeId]) -> bool {
-        self.pool.iter().any(|id| {
-            !members.contains(id)
-                && Some(*id) != self.leaving()
-                && self.node(*id).live.is_some()
-                && !self.retired.contains(id)
-                && !self.control.members.contains(id)
-                && !self.held_retired(*id)
-        })
+        self.pool.iter().any(|id| self.may_replace(members, *id))
+    }
+
+    /// Whether node `id` runs outside `members`, is not retired, was never
+    /// a member and does not leave the cell ([`Self::spare_runs`]).
+    fn may_replace(&self, members: &[NodeId], id: NodeId) -> bool {
+        !members.contains(&id)
+            && Some(id) != self.leaving()
+            && self.node(id).live.is_some()
+            && !self.retired.contains(&id)
+            && !self.control.members.contains(&id)
     }
 
     /// Whether matchmaker `id` runs and is active in `set`. One that is

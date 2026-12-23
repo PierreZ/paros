@@ -2793,3 +2793,19 @@ fn rule_1b_gives_nothing_with_no_set_in_force() {
         "with no set in force no registration is judged"
     );
 }
+
+#[test]
+fn rule_1b_skips_a_candidate_that_changes_the_tier_of_the_node() {
+    let kept = Some((ballot(3, 2), majority(&[2, 3, 4])));
+    let mut view = blocked_view(&[kept.clone(), kept, None]);
+    let tiered = majority(&[1, 2, 3]).with_counts(0, 2);
+    view.observe_node(NodeFeedback {
+        campaign: tiered.clone(),
+        ..follower(2, &tiered)
+    });
+    assert_eq!(
+        decide(&view),
+        Decision::Hold(HoldReason::NoLeader),
+        "node 2, the lowest blocked node, refuses a configuration with no replica tier"
+    );
+}

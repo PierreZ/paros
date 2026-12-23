@@ -176,6 +176,21 @@ struct Controller<'a, N> {
     /// The id of the last reconfiguration call and the spares that it adds.
     /// An answer to an older call is late: the rules sent a newer order.
     last_order: Option<(u64, Vec<NodeId>)>,
+    /// The id of the last adoption call, with the registration it names
+    /// and its members: the answer of the node ends its booking, whatever
+    /// it says (rule 1b).
+    adopting: Option<(u64, Ballot, Vec<NodeId>)>,
+    /// The targets of the adoptions in flight, by the ballot of the
+    /// registration and the members. An adoption books no shard: it starts
+    /// no move, and it names a configuration that the matchmakers keep
+    /// registered, which the Phase 1 of every campaign must already reach
+    /// a quorum of, so it asks the fault engine for nothing that the
+    /// elections do not need. Its
+    /// ballot is that of an old registration, not of a leader, so a
+    /// leader fence read above it ends neither its proof nor its call
+    /// ([`Self::pass_leader_fence`]); the answer of the node ends it, and
+    /// so does a fresh leader, which replaces every campaign configuration.
+    adoptions: BTreeSet<(Ballot, Vec<NodeId>)>,
     /// The latest fence that this controller booked from its view
     /// ([`shard::Bookings`]). A leader bound to a later configuration ends
     /// the bookings below it: a started move moves the fence, and its
@@ -305,6 +320,8 @@ impl<'a, N: Network> Controller<'a, N> {
             refused: BTreeSet::new(),
             whole: BTreeSet::new(),
             last_order: None,
+            adopting: None,
+            adoptions: BTreeSet::new(),
             bookings: shard::Bookings::default(),
             next_call,
             asked: first_ask,
@@ -379,6 +396,7 @@ impl<'a, N: Network> Controller<'a, N> {
                         .await;
                 }
             }
+            Packet::Answer { id, .. } if self.answers_the_adoption(id) => self.end_adoption(),
             Packet::Answer {
                 id,
                 answer: ClientAnswer::ChangeRefused(ChangeRefusal::Retired),
@@ -876,7 +894,10 @@ impl<'a, N: Network> Controller<'a, N> {
         }
         let members = target.1.clone();
         if !self.booked.contains_key(&target) {
-            if !self.book(since, &members, None) {
+            // An adoption books nothing (`Self::adoptions`).
+            if order.adopt.is_some() {
+                self.adoptions.insert(target.clone());
+            } else if !self.book(since, &members, None) {
                 return;
             }
             self.asked += 1;
@@ -893,6 +914,24 @@ impl<'a, N: Network> Controller<'a, N> {
         }
         self.ordered = Some(order);
         self.send_proven().await;
+    }
+
+    /// Whether the call `id` is the adoption in flight.
+    fn answers_the_adoption(&self, id: u64) -> bool {
+        self.adopting
+            .as_ref()
+            .is_some_and(|(call, _, _)| *call == id)
+    }
+
+    /// The node stored the adoption in flight or refused it: either way
+    /// the call is over. The rules give the next order from a fresh view.
+    fn end_adoption(&mut self) {
+        if let Some((_, at, members)) = self.adopting.take() {
+            let target = (at, members);
+            self.adoptions.remove(&target);
+            self.called.remove(&target);
+            self.booked.remove(&target);
+        }
     }
 
     /// Passes the latest fence of a leader in the view: a leader bound to a
@@ -912,8 +951,25 @@ impl<'a, N: Network> Controller<'a, N> {
         if let Some(fence) = fence {
             self.bookings.read(fence);
             shard::Bookings::end_below(self.config, &self.me, fence);
-            self.called.retain(|(since, _), _| *since >= fence);
-            self.booked.retain(|(since, _), _| *since >= fence);
+            let adoptions = &self.adoptions;
+            let keep =
+                |target: &(Ballot, Vec<NodeId>)| target.0 >= fence || adoptions.contains(target);
+            self.called.retain(|target, _| keep(target));
+            self.booked.retain(|target, _| keep(target));
+        }
+        // A fresh leader replaces every campaign configuration: no
+        // adoption is needed any more.
+        let led = self
+            .view
+            .nodes()
+            .values()
+            .any(|aged| aged.age <= self.policy.max_age && aged.feedback.leading.is_some());
+        if led {
+            for target in std::mem::take(&mut self.adoptions) {
+                self.called.remove(&target);
+                self.booked.remove(&target);
+            }
+            self.adopting = None;
         }
     }
 
@@ -1017,7 +1073,7 @@ impl<'a, N: Network> Controller<'a, N> {
             adopt,
         } = order;
         let members = config.members().to_vec();
-        if !self.book(since, &members, Some(proven)) {
+        if adopt.is_none() && !self.book(since, &members, Some(proven)) {
             return;
         }
         // An adoption goes to the node whose campaign it replaces, with the
@@ -1030,6 +1086,7 @@ impl<'a, N: Network> Controller<'a, N> {
                 at: since,
                 config: Box::new(config),
             };
+            self.adopting = Some((id, since, members));
             self.call(leader, id, call).await;
             return;
         }
@@ -1074,9 +1131,10 @@ struct Move {
     /// node of an adoption.
     carrier: NodeId,
     /// The fence of the move: the ballot that the configuration in force is
-    /// bound to, or the ballot of the registration that an adoption names.
-    /// Every later leader is bound to a higher ballot, so its fence ends
-    /// the booking of either ([`Controller::pass_leader_fence`]).
+    /// bound to; every later leader is bound to a higher ballot, so its
+    /// fence ends the booking ([`Controller::pass_leader_fence`]). For an
+    /// adoption, the ballot of the registration it names
+    /// ([`Controller::adoptions`]).
     since: Ballot,
     /// The target.
     config: AcceptorConfig,
@@ -2194,6 +2252,74 @@ mod tests {
             node: NodeId(1),
             step: 0,
         }
+    }
+
+    /// Rule 1b, carried: the adoption asks the members of the target,
+    /// leaves once a quorum of them answered, goes to the node whose
+    /// campaign it replaces with the configuration whole, and is not
+    /// dropped by the fence of a leader read above its registration (an
+    /// old registration is no leader fence). The node's answer ends it.
+    #[test]
+    fn an_adoption_is_proven_sent_to_its_node_and_ended_by_the_answer() {
+        let config = journal();
+        let mut controller = controller(&config);
+        // An old leader at a later fence is in the view: it bounds every
+        // reconfiguration, not an adoption.
+        let mut leader = feedback(&config, 2);
+        leader.since = later();
+        leader.leading = Some(LeaderFeedback {
+            settled: true,
+            prior: Vec::new(),
+            gc_effective: None,
+            missed: Vec::new(),
+        });
+        take(&mut controller, node_packet(leader));
+        controller.pass_leader_fence();
+        // The old leader goes silent: no fresh leader stands.
+        controller.view = View::new();
+        let adopted = majority([1, 2, 4]);
+        let bound = Bound::Heard(Ballot::zero());
+        done(controller.carry(Order::Adopt {
+            node: NodeId(3),
+            bound,
+            at: Ballot::zero(),
+            config: adopted.clone(),
+        }));
+        assert!(calls(&controller).is_empty(), "no call before the proof");
+        let ask = last_ask(&controller);
+        answer(&mut controller, 1, ask);
+        answer(&mut controller, 2, ask);
+        let (to, id, call) = calls(&controller).pop().expect("the adoption leaves");
+        assert_eq!(to, "node-3");
+        assert_eq!(
+            call,
+            ClientCall::Adopt {
+                bound,
+                at: Ballot::zero(),
+                config: Box::new(adopted.clone()),
+            }
+        );
+        assert!(
+            controller
+                .adoptions
+                .contains(&(Ballot::zero(), adopted.members().to_vec()))
+        );
+        take(
+            &mut controller,
+            Packet::Answer {
+                id,
+                answer: ClientAnswer::Adopted,
+            },
+        );
+        assert!(
+            controller.adoptions.is_empty(),
+            "the answer ends the adoption"
+        );
+        assert!(controller.adopting.is_none());
+        assert!(
+            controller.called.is_empty(),
+            "the rules may give the adoption again from a fresh view"
+        );
     }
 
     #[test]

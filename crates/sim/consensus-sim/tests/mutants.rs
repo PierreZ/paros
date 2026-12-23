@@ -5,7 +5,7 @@
 use consensus_sim::campaign::try_campaign;
 use consensus_sim::cluster::{
     Cluster, Flavor, Mutant, PROXY_FORGETS, PROXY_SERVES, READ_ANSWERED, READ_PAST_REFUSAL,
-    REMOVED_LEADER_ENDS, REPLIER, STEADY_LEADER, WRITER_ANSWERED, WRITES_ADVANCE,
+    REMOVED_LEADER_ENDS, REPLIER, STEADY_LEADER, WRITER_ANSWERED, WRITES_ADVANCE, reach,
 };
 use consensus_sim::oracle::healed::{HEALED, NO_FALSE_SILENCE};
 use consensus_sim::oracle::journal::{JOURNAL_FOLD, ONCE_IN_JOURNAL};
@@ -340,4 +340,29 @@ fn dropped_retire_orders_are_caught_by_goal_2() {
 #[test]
 fn a_controller_with_a_late_view_is_caught_by_no_false_silence() {
     caught(Flavor::healing(), Mutant::LateView, NO_FALSE_SILENCE);
+}
+
+/// While M11 stands, a node takes the configuration that a matchmaker's
+/// refusal names, so a walk with every `Adopt` order dropped stays green:
+/// rule 1b adds no state that the node's own rule does not heal. The walk
+/// then reaches no adoption, which shows that `retiring_owner` runs the
+/// rule. The control that dropping the adoption turns `HEALED` red comes
+/// when M11 goes (#1875 step 2).
+#[test]
+fn a_dropped_adoption_stays_green_and_reaches_no_adoption() {
+    let flavor = Flavor::retiring_owner().with(Mutant::NoAdopt);
+    let walk = Walk::<Cluster>::new()
+        .seeds(SEEDS)
+        .env_prefix(None)
+        .chaos_steps(flavor.chaos_steps)
+        .deliveries_per_step(flavor.deliveries, 8)
+        .model(move |cx| Cluster::build(flavor.clone(), cx));
+    let Err(failure) = try_campaign(&walk, &[reach::CONTROL_ADOPTED]) else {
+        panic!("a walk with no adoption reached an adoption");
+    };
+    assert!(
+        failure.starts_with("every seed passed, but no seed reached")
+            && failure.contains(reach::CONTROL_ADOPTED),
+        "a dropped adoption failed another way:\n{failure}"
+    );
 }

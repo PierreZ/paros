@@ -953,7 +953,7 @@ fn adoption(view: &View, policy: &Policy) -> Option<Order> {
                     .members()
                     .iter()
                     .all(|member| victim.pool.contains(member))
-                && *config != victim.campaign
+                && keeps_the_tier(&victim.acceptors, config)
                 && is_live(config, &fresh)
         })
         .max_by_key(|(at, _)| *at)?;
@@ -971,6 +971,14 @@ fn adoption(view: &View, policy: &Policy) -> Option<Order> {
         at: *at,
         config: config.clone(),
     })
+}
+
+/// Whether `config` keeps the replica tier of `believed`, the
+/// configuration a node believes in force: a node refuses an adoption that
+/// adds, drops or resizes its tier (`ReconfigureRefusal::TierChange`), so
+/// rule 1b never gives one.
+fn keeps_the_tier(believed: &AcceptorConfig, config: &AcceptorConfig) -> bool {
+    believed.replica_count() == 0 || config.replica_count() == believed.replica_count()
 }
 
 /// Rules 3 to 14, for the leader `leader` of rule 1, once rule 2 gave

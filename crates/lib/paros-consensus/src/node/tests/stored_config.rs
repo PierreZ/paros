@@ -644,6 +644,7 @@ fn a_stale_adoption_changes_nothing() {
         "a node whose retirement was checked never campaigns again"
     );
     assert_eq!(retired.stored_config(), None);
+    assert!(retired.ready().writes().is_empty(), "nothing is written");
 
     let (mut nodes, _) = deployed_cluster();
     let leader = nodes
@@ -658,6 +659,10 @@ fn a_stale_adoption_changes_nothing() {
         "a leader replaces every campaign configuration with its beat"
     );
     assert_eq!(nodes[leader].stored_config().cloned(), before);
+    assert!(
+        nodes[leader].ready().writes().is_empty(),
+        "nothing is written"
+    );
 }
 
 /// An adoption is refused on a plain deployment, outside the pool, and when
@@ -670,12 +675,19 @@ fn an_adoption_the_node_cannot_run_is_refused() {
         plain.adopt_registered(seen, REGISTERED, &cfg(&[0, 1])),
         AdoptResult::Refused(ReconfigureRefusal::NoMatchmakers)
     );
+    assert!(
+        plain.ready().writes().is_empty(),
+        "a refusal writes nothing"
+    );
     let mut n = deployed_node(1, &[0, 1, 2], &[0, 1, 2, 3], 3);
     let seen = n.feedback().campaign_bound;
+    let before = n.stored_config().cloned();
     assert_eq!(
         n.adopt_registered(seen, REGISTERED, &cfg(&[0, 1, 7])),
         AdoptResult::Refused(ReconfigureRefusal::UnknownMember)
     );
+    assert_eq!(n.stored_config().cloned(), before);
+    assert!(n.ready().writes().is_empty(), "a refusal writes nothing");
     let (mut nodes, _) = deployed_cluster();
     for m in 0..2 {
         nodes[1].retired_heard.hear(MatchmakerId(m), NodeId(4));
@@ -687,4 +699,63 @@ fn an_adoption_the_node_cannot_run_is_refused() {
         AdoptResult::Refused(ReconfigureRefusal::Retired)
     );
     assert_eq!(nodes[1].stored_config().cloned(), before);
+    assert!(
+        nodes[1].ready().writes().is_empty(),
+        "a refusal writes nothing"
+    );
+}
+
+/// An adoption is no order: its campaign is bound to the ballot of the
+/// registration (`Heard(at)`), so a matchmaker whose GC floor passed that
+/// ballot, and which keeps no registration of the same configuration,
+/// refuses it as released (M4), as it refuses any belief bound below its
+/// floor (#1930 (a dead order came back after a restart)).
+#[test]
+fn the_campaign_of_an_adoption_below_a_floor_is_refused_as_released() {
+    let mut mms = registries(3);
+    // The floor sits above the registration and below the campaign, which
+    // opens at round 8.
+    let kept = ballot(7, 4);
+    for mm in &mut mms {
+        mm.step(MatchRequest::new(
+            NodeId(1),
+            REGISTERED,
+            cfg(&[0, 4, 5]),
+            MatchmakerGeneration(0),
+        ));
+        mm.ready().advance();
+        mm.step(MatchRequest::new(
+            NodeId(4),
+            kept,
+            cfg(&[0, 1, 2]),
+            MatchmakerGeneration(0),
+        ));
+        mm.ready().advance();
+        let _ = mm.advance_gc_watermark(MatchmakerGeneration(0), kept);
+        mm.ready().advance();
+    }
+    let mut storage = MemStorage::for_node(0, &[0, 1, 2]);
+    storage.config.nodes = (0..6).map(NodeId).collect();
+    storage.config.matchmakers = (0..3).map(MatchmakerId).collect();
+    let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
+    let seen = n.feedback().campaign_bound;
+    assert_eq!(
+        n.adopt_registered(seen, REGISTERED, &cfg(&[0, 4, 5])),
+        AdoptResult::Stored
+    );
+    let _ = persist(&mut n, &mut storage);
+    fire_election(&mut n);
+    let requests: Vec<_> = drain_match_requests(&mut n)
+        .into_iter()
+        .filter(|(_, r)| r.purpose.retire_watermark().is_none())
+        .collect();
+    assert_ne!(requests, Vec::new());
+    let replies = matchmake(&mut mms, requests);
+    assert!(
+        replies.iter().all(|reply| matches!(
+            reply.outcome,
+            MatchOutcome::Refused(MatchRefusal::Released { .. })
+        )),
+        "every matchmaker refuses the adoption below its floor: {replies:?}"
+    );
 }
