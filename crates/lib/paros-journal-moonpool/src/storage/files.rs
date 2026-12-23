@@ -218,7 +218,7 @@ pub(super) fn shard_of(id: JournalId) -> Option<String> {
 /// until its store is created again, which never happens under its id
 /// (#1766 (matchmaker failure: one owner), rule 1): a declaration that
 /// names it again does not count it as a copy. A damage that the store
-/// cannot repair (an entry, or both copies of the metainfo or of a file
+/// cannot read around (an entry, or both copies of the metainfo or of a file
 /// header) costs every copy. The store of a node is a copy of every shard
 /// of the nodes of its journal that holds no record
 /// ([`paros_journal::shard::node_families`]: the registrations, the
@@ -306,9 +306,9 @@ pub async fn clear<P: LocalStorageProvider>(provider: &P, dir: &str) -> io::Resu
 ///   before: an operating failure ([`failed`]). The task stops and its
 ///   process restarts. The load of a node hands the entry to the core as a
 ///   faulty entry, which the node repairs from its peers; the load of a
-///   matchmaker refuses, as any damage loses its store. A merge reports a
-///   known damaged entry at each call until the node writes it again, and
-///   that is no news.
+///   matchmaker refuses, as one damaged entry loses its store. A merge
+///   reports a known damaged entry at each call until the node writes it
+///   again, and that is no news.
 /// - The merge failed after a write: the journal is poisoned.
 pub(super) async fn merge<P: LocalStorageProvider>(journal: &mut Journal<P>) -> io::Result<()> {
     if journal.pairs().len() <= MERGE_ABOVE && !journal.holds_stale_damage() {

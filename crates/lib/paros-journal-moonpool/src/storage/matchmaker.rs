@@ -285,10 +285,10 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
             }
         }
     }
-    /// A matchmaker store scrubs nothing while it runs: any damage loses
-    /// the whole store, and the next load refuses on it (a merge that meets
-    /// damage stops the task, see `files::merge`). Each call so ends a
-    /// pass.
+    /// A matchmaker store scrubs nothing while it runs: no peer gives it a
+    /// damaged entry back, so the damage loses the whole store, and the next
+    /// load refuses on it (a merge that meets a damaged entry stops the
+    /// task, see `files::merge`). Each call so ends a pass.
     fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<bool>> {
         std::future::ready(Ok(true))
     }
