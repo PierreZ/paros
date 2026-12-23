@@ -90,6 +90,7 @@ pub mod record_rot;
 pub mod recorded;
 pub mod stale;
 mod translate;
+pub mod whole;
 pub mod writers;
 
 use std::collections::BTreeSet;
@@ -141,6 +142,7 @@ use lossy::{Loss, Lossy};
 use planted::{Break, Edge, Planted};
 use recorded::{Framed, Ordered, RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage};
 use stale::{SharedStorage, StaleAccepts};
+use whole::WholeReports;
 use writers::WriterBreak;
 
 /// The role of a node task of the first configuration.
@@ -1655,7 +1657,9 @@ impl ParosJournal {
                     }
                 })
             };
-            let network = self.node_network(network, ctx, &config, recorder.clone(), retiring);
+            let network = self
+                .node_network(network, ctx, &config, recorder.clone(), retiring)
+                .judging(storage.whole.clone());
             let random = MoonpoolRandom(ctx.random().clone());
             let node = async {
                 let ran = if self.stale_accepts {
@@ -1730,6 +1734,7 @@ impl ParosJournal {
             },
             recorder: recorder.clone(),
             agreement: Agreement::node(ctx, recorder),
+            whole: WholeReports::new(ctx, recorder),
             sealed_damaged: false,
         })
     }
