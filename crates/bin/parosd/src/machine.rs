@@ -23,6 +23,10 @@
 //! at once. The same holds for the journals that it finds booked on that id
 //! in the control journal.
 //!
+//! It then registers its new id with the controller of the cell, which gives
+//! it new journals from there on. The old id is out of service for ever. When
+//! the old disk comes back, its machine reads that and stops for good.
+//!
 //! **The controller.** Every machine that has the plan is a candidate for the
 //! controller of the cell ([`crate::controller`]). The machine tells its
 //! callers where the controller is, as its candidate read it in the journal
@@ -65,6 +69,7 @@ use crate::controller::{Machinery, run_cell_controller};
 use crate::disk::Disk;
 use crate::events::{self, Ended};
 use crate::follow::follow;
+use crate::join::JoinError;
 use crate::tasks::{Job, Runner};
 use crate::watch::Watch;
 use crate::{answer, join};
@@ -294,6 +299,8 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         let (_, mut asked) = rpc.register_well_known::<WhereIs>(WHERE_IS, public)?;
         let gone = || MachineError::Failed(io::Error::other("the network stopped"));
         let mut learning = FuturesUnordered::new();
+        let mut registering = FuturesUnordered::new();
+        let mut is_registered = false;
         let scrub = self.settings.scrub;
         let mut checked = pin!(providers.time().sleep(scrub).fuse());
         let (tell, mut read) = unbounded();
@@ -314,6 +321,9 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             }
             if self.disk.manifest().plan().is_none() && learning.is_empty() {
                 learning.push(learn(calls, self.ticket));
+            }
+            if self.is_new()? && !is_registered && registering.is_empty() {
+                registering.push(self.register(on));
             }
             // A caller that left does not read its answer.
             futures::select_biased! {
@@ -360,10 +370,13 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                         self.join(ticket, plan).await?;
                     }
                 }
-                cell = read.select_next_some() => {
-                    self.cell = Some(cell);
-                    self.start().await?;
-                }
+                done = registering.select_next_some() => match done {
+                    Ok(()) => is_registered = true,
+                    // The controller did not take it yet.
+                    Err(JoinError::Call(_)) => {}
+                    Err(error) => return Err(MachineError::Broken(error.to_string())),
+                },
+                cell = read.select_next_some() => self.take(cell).await?,
                 leader = leaders.select_next_some() => {
                     here.controller = leader.as_ref().and_then(controller);
                 }
@@ -422,6 +435,50 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             self.start().await?;
         }
         Ok(())
+    }
+
+    /// The control journal says `cell`. A machine that was replaced starts
+    /// nothing more.
+    async fn take(&mut self, cell: Cell) -> Result<(), MachineError> {
+        self.cell = Some(cell);
+        self.is_new()?;
+        self.start().await
+    }
+
+    /// Whether the cell does not know this machine yet.
+    ///
+    /// # Errors
+    ///
+    /// Another machine took its address, or it runs at another address than
+    /// the one that it registered: another start changes nothing.
+    fn is_new(&self) -> Result<bool, MachineError> {
+        let Some(cell) = &self.cell else {
+            return Ok(false);
+        };
+        let manifest = self.disk.manifest();
+        let joins = cell.join(manifest.machine(), manifest.socket());
+        joins
+            .map(|command| command.is_some())
+            .map_err(|refusal| MachineError::Broken(refusal.to_string()))
+    }
+
+    /// Registers this machine with the controller. After a call with no
+    /// answer to use, it waits before it ends: the machine then tries again.
+    fn register<'c, P: RpcProviders, W>(
+        &self,
+        on: &'c Machinery<'_, P, W>,
+    ) -> impl Future<Output = Result<(), JoinError>> + use<'c, P, W, S> {
+        let manifest = self.disk.manifest();
+        let (machine, socket) = (manifest.machine(), manifest.socket());
+        async move {
+            let done = join::register(on.calls, machine, socket).await;
+            if matches!(done, Err(JoinError::Call(_))) {
+                // It fails only when the network stopped, which ends the
+                // machine.
+                let _ = on.providers.time().sleep(on.settings.follow).await;
+            }
+            done
+        }
     }
 
     /// The network of the machine carries the writes of a cell with `plan`.

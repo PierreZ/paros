@@ -8,13 +8,15 @@
 //! then also creates a journal, which the run uses from its start. The disks already fail then, so this try has a time limit too.
 //!
 //! **While the faults run.** A [`Creator`] asks the controller of the cell for
-//! tenants and journals. One writer opens each created journal as a client
+//! tenants and journals. Late calls `register` arrive for machines that lost
+//! their disk. One writer opens each created journal as a client
 //! does, and appends to it. A reader reads each journal.
 //!
 //! **The quiet tail.** The program finishes `cell init` when it did not end,
 //! waits until each journal settles (the judge of the quiet tail of
-//! journal-sim), writes to each journal and reads it whole. A client that has
-//! only the name of a created journal reads it too. It creates
+//! journal-sim). Every machine is then in service. It writes to each journal and
+//! reads it whole. A client that has only the name of a created journal reads it
+//! too. It creates
 //! journals until there are one or two, as the seed draws. One controller must
 //! then stay. Each machine must then give the same plan and the same
 //! journals. The health check of the controller must then say which machines
@@ -51,7 +53,7 @@ use paros_client::{
 };
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalId, JournalView, LeaderUuid, Seq};
-use paros_control::cell::{Booking, Cell, Description, MachineId, Plan, Shape, Task};
+use paros_control::cell::{Booking, Cell, Description, MachineId, Plan, Task};
 use paros_journal::config::{JournalConfig, Role};
 use paros_journal::handle::{CallError, Handle};
 use paros_journal_moonpool::address::host;
@@ -59,13 +61,13 @@ use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, address}
 use paros_protocol::{Health, HealthRequest, OpenRequest};
 use paros_replicated_state_machine::journal::Page;
 use parosctl::status::{MachineState, Report};
-use parosd::join;
+use parosd::join::{self, JoinError};
 
 use crate::campaign::Tally;
 use crate::creator::{Created, Creator, JOURNALS, journal_name, journals};
 use crate::ledger::Ledger;
 use crate::planted::Break;
-use crate::record::Record;
+use crate::record::{LATE_REGISTER, Record};
 use crate::status::{self, InForce, Looker};
 use crate::{GROUP, LIMITS, failed, socket};
 
@@ -323,6 +325,17 @@ fn configs(plan: &Plan) -> [JournalConfig; 2] {
     [config(plan.control()), config(plan.election())]
 }
 
+/// Did no machine of `cell` lose its disk?
+fn is_whole(cell: &Cell) -> bool {
+    cell.machines().values().all(|machine| machine.in_service)
+}
+
+/// No controller served the register.
+fn is_unserved(answer: Result<(), JoinError>) -> bool {
+    use CallsError::{NoAnswer, NotReady};
+    matches!(answer, Err(JoinError::Call(NoAnswer | NotReady)))
+}
+
 impl Runtime {
     async fn listen(
         ctx: &SimContext,
@@ -476,16 +489,20 @@ impl Runtime {
         Ok(Handle::new(config.clone(), me, network, clock, &random))
     }
 
-    /// The client of the controller.
-    fn creator(&self) -> Creator {
+    /// The calls that ask the controller through `machine` alone, one time.
+    fn calls_once(&self, machine: SocketAddr) -> Calls<SimProviders> {
         let patience = Patience {
             total: Duration::ZERO,
             ..Patience::DEFAULT
         };
         let providers = self.ctx.providers().clone();
-        let calls = self.machines().into_iter().map(|machine| {
-            Calls::new(providers.clone(), self.rpc.clone(), vec![machine], patience)
-        });
+        Calls::new(providers, self.rpc.clone(), vec![machine], patience)
+    }
+
+    /// The client of the controller.
+    fn creator(&self) -> Creator {
+        let calls = self.machines().into_iter();
+        let calls = calls.map(|machine| self.calls_once(machine));
         Creator::new(&self.ctx, calls.collect())
     }
 
@@ -507,8 +524,9 @@ impl Runtime {
         });
         let read = future::try_join_all(read);
         let users = self.use_all(tenants, end);
-        let look = self.look_often(end);
-        future::try_join4(Box::pin(create), read, users, Box::pin(look))
+        let late = Box::pin(self.register_late(end));
+        let look = Box::pin(self.look_often(end));
+        future::try_join5(Box::pin(create), read, users, late, look)
             .await
             .map(|_| ())
     }
@@ -592,29 +610,24 @@ impl Runtime {
         health: &BTreeMap<u64, Health>,
     ) -> SimulationResult<()> {
         let states = health.iter().map(|(id, health)| {
-            let id = MachineId(*id);
-            let at = cell.machines()[&id].socket;
             let state = if *health == Health::Answers {
                 MachineState::Answers
-            } else if self.record.is_held(&at.ip().to_string()) {
-                MachineState::Silent
             } else {
-                MachineState::New
+                MachineState::Silent
             };
-            (id, state)
+            (MachineId(*id), state)
         });
         let states: BTreeMap<MachineId, MachineState> = states.collect();
         let end = self.ctx.time().now() + HEALTH_FOR;
         loop {
             let said = self.looker.look(&self.client).await;
             let Some(why) = status::untrue(&said, &self.truth(cell, &states)) else {
-                let any = |state| states.values().any(|one| *one == state);
-                let down = any(MachineState::Silent);
-                self.record.count(match (down, any(MachineState::New)) {
-                    (true, true) => "status showed a new machine and one that is down",
-                    (true, false) => "status showed a machine that is down",
-                    (false, true) => "status showed a new machine",
-                    (false, false) => "status showed a whole cell",
+                let down = states.values().any(|one| *one == MachineState::Silent);
+                self.record.count(match (down, is_whole(cell)) {
+                    (true, false) => "status showed a replaced machine and one that is down",
+                    (true, true) => "status showed a machine that is down",
+                    (false, false) => "status showed a replaced machine",
+                    (false, true) => "status showed a whole cell",
                 });
                 return Ok(());
             };
@@ -851,7 +864,7 @@ impl Runtime {
         };
         let reigns = self.record.reigns();
         if id == plan.control().journal {
-            reigns.control(page.from, &page.records)
+            self.record.control(page.from, &page.records)
         } else if id == plan.election().journal {
             reigns.election(page.from, &page.records)
         } else {
@@ -897,6 +910,8 @@ impl Runtime {
         let cell = async {
             let pen = Pen::Controller(&creator);
             self.settles_alone(&control, pen, end).await?;
+            self.all_in_service(end).await?;
+            self.refuses_old_ids(end).await?;
             self.has_journal(&creator, end).await?;
             self.one_stays(&creator, end).await?;
             // The state of the harness then holds every record.
@@ -954,7 +969,7 @@ impl Runtime {
     }
 
     /// The cell has a created journal, and on some seeds the most that a run
-    /// creates, if enough machines are in service for one.
+    /// creates.
     async fn has_journal(&self, creator: &Creator, end: Duration) -> SimulationResult<()> {
         let least = self.ctx.random().random_range(1..JOURNALS + 1);
         while journals(&self.cell()).count() < least {
@@ -962,12 +977,7 @@ impl Runtime {
                 return Err(failed("liveness: the cell takes no command"));
             }
             let some = self.ctx.time().now() + Duration::from_secs(5);
-            if creator.create_journal(some.min(end)).await?.is_none()
-                && self.with_old_id(&self.cell(), end).await? < Shape::CELL.members()
-            {
-                self.record.count("too few machines for a journal");
-                break;
-            }
+            creator.create_journal(some.min(end)).await?;
         }
         Ok(())
     }
@@ -996,13 +1006,90 @@ impl Runtime {
         }
     }
 
-    /// How many machines of `cell` still have the id that it knows.
-    async fn with_old_id(&self, cell: &Cell, end: Duration) -> SimulationResult<usize> {
-        let mut count = 0;
-        for (id, machine) in cell.machines() {
-            count += usize::from(self.id_at(machine.socket, end).await? == *id);
+    /// Every machine registered the id that it has.
+    async fn all_in_service(&self, end: Duration) -> SimulationResult<()> {
+        for machine in self.machines() {
+            let id = self.id_at(machine, end).await?;
+            let is_in = |cell: &Cell| cell.machines().get(&id).is_some_and(|one| one.in_service);
+            while !is_in(&self.cell()) {
+                if self.over(end) {
+                    let why = format!("liveness: {machine} is not in service as {:x}", id.0);
+                    return Err(failed(why));
+                }
+                self.ctx.time().sleep(POLL).await.map_err(failed)?;
+            }
         }
-        Ok(count)
+        Ok(())
+    }
+
+    /// The controller refuses each id that lost its disk: the ones that the
+    /// cell knows, and one whose first call is late.
+    async fn refuses_old_ids(&self, end: Duration) -> SimulationResult<()> {
+        let machines = self.machines();
+        for at in &machines {
+            for id in self.record.gone(&at.ip().to_string()) {
+                if !self.cell().machines().contains_key(&id) {
+                    continue;
+                }
+                let calls = self.calls(self.machines());
+                let answer = loop {
+                    match join::register(&calls, id, *at).await {
+                        answer if is_unserved(answer) && !self.over(end) => {}
+                        answer => break answer,
+                    }
+                };
+                if answer != Err(JoinError::Replaced) {
+                    let why = format!("service: register of the old {:x}: {answer:?}", id.0);
+                    return Err(failed(why));
+                }
+                self.record.count("register of a replaced machine");
+            }
+        }
+        let refused = || self.record.counts().get(LATE_REGISTER).copied();
+        let before = refused();
+        for via in machines.iter().cycle() {
+            let late = MachineId(self.ctx.random().random());
+            let answer = join::register(&self.calls_once(*via), late, machines[0]).await;
+            if !is_unserved(answer) {
+                let why = format!("service: late register of {:x}: {answer:?}", late.0);
+                return Err(failed(why));
+            }
+            if refused() != before {
+                break;
+            }
+            if self.over(end) {
+                return Err(failed("liveness: no controller looks at a register"));
+            }
+            self.sleep_up_to(POLL).await?;
+        }
+        Ok(())
+    }
+
+    /// Calls `register` again and again, until `end`, for ids that no machine
+    /// has any more: the late first call of a machine that lost its disk.
+    async fn register_late(&self, end: Duration) -> SimulationResult<()> {
+        let random = self.ctx.random();
+        while !self.over(end) {
+            self.sleep_up_to(Duration::from_secs(4)).await?;
+            let machines = self.machines();
+            let at = machines[random.random_range(0..machines.len())];
+            // One that the cell may know, or one whose first call is late.
+            let gone = self.record.gone(&at.ip().to_string());
+            let known = gone.last().filter(|_| random.random_bool(0.5));
+            let id = known.map_or_else(|| MachineId(random.random()), |id| *id);
+            let via = machines[random.random_range(0..machines.len())];
+            match join::register(&self.calls_once(via), id, at).await {
+                Err(JoinError::Replaced) => self.record.count("register of a replaced machine"),
+                answer if is_unserved(answer) => {}
+                // The machine did not register its new id yet.
+                Ok(()) if known.is_some() => {}
+                answer => {
+                    let why = format!("service: register of {:x} at {at}: {answer:?}", id.0);
+                    return Err(failed(why));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The id of the machine at `socket`.
@@ -1145,22 +1232,13 @@ impl Runtime {
     /// on half of the seeds with a whole cell, and always when another machine
     /// lost its disk before.
     async fn true_health(&self, cell: &Cell) -> SimulationResult<()> {
-        let mut truth = BTreeMap::new();
-        let end = self.ctx.time().now() + HEALTH_FOR;
-        for (id, machine) in cell.machines().iter().filter(|(_, one)| one.in_service) {
-            let runs = self.id_at(machine.socket, end).await? == *id;
-            truth.insert(
-                id.0,
-                if runs {
-                    Health::Answers
-                } else {
-                    Health::Silent
-                },
-            );
-        }
+        // Every machine runs under the id that is in service.
+        let in_service = cell.machines().iter().filter(|(_, one)| one.in_service);
+        let mut truth: BTreeMap<u64, Health> =
+            in_service.map(|(id, _)| (id.0, Health::Answers)).collect();
         // Before a machine stops, `status` knows the cell as it is.
         self.true_status(cell, &truth).await?;
-        let whole = truth.values().all(|health| *health == Health::Answers);
+        let whole = is_whole(cell);
         let plan = self.record.plan();
         let mut bookings: Vec<Booking> = journals(cell).map(|one| one.entry.booking).collect();
         bookings.extend(
@@ -1169,9 +1247,9 @@ impl Runtime {
                 .cloned(),
         );
         let can_stop: Vec<u64> = (truth.iter())
-            .filter(|(id, health)| {
+            .filter(|(id, _)| {
                 let heals = |booking| self.record.heals_without(booking, MachineId(**id));
-                **health == Health::Answers && bookings.iter().all(heals)
+                bookings.iter().all(heals)
             })
             .map(|(id, _)| *id)
             .collect();
@@ -1230,9 +1308,9 @@ impl Runtime {
             if since.is_some_and(|since| now.saturating_sub(since) >= SAME_FOR) {
                 self.record.count(match (held, whole) {
                     (true, true) => "health showed a machine that is down",
-                    (true, false) => "health showed a lost machine and one that is down",
+                    (true, false) => "health showed a replaced machine and one that is down",
                     (false, true) => "health showed a whole cell",
-                    (false, false) => "health showed a lost machine",
+                    (false, false) => "health showed a replaced machine",
                 });
                 break;
             }

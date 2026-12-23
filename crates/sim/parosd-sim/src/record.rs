@@ -1,7 +1,7 @@
 //! What a run did, in memory outside the machines, so it survives every
 //! restart.
 //!
-//! Five rules are judged here, at the moment that a machine breaks one:
+//! Six rules are judged here, at the moment that a machine breaks one:
 //!
 //! - **One cell.** The machines that hold a plan hold the same one. Each
 //!   plan has a random cell tenant, and each task names it.
@@ -15,6 +15,8 @@
 //!   task of its earlier life runs from a store.
 //! - **One id for one disk.** A machine finds the manifest that it wrote. It
 //!   is a new machine only when a fault took that manifest.
+//! - **A machine with its disk is in service.** The cell replaces only a
+//!   machine that lost its disk.
 //!
 //! [`Record::reigns`] holds what the controllers did, with its own judge.
 //!
@@ -32,9 +34,9 @@ use journal_sim::under_test::{matchmaker_task, node_task};
 use moonpool_sim::{
     RandomProvider, SimContext, SimFaultEvent, SimFaultRecord, TimeProvider, in_chaos,
 };
-use paros_consensus::Ballot;
-use paros_consensus::journal::JournalId;
+use paros_consensus::journal::{JournalId, Seq};
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry};
+use paros_consensus::{Ballot, Value};
 use paros_control::cell::{Booking, Description, MachineId, Plan, Task, TenantId};
 use paros_journal::config::Role;
 use paros_journal_moonpool::address;
@@ -48,6 +50,10 @@ use crate::reigns::Reigns;
 use crate::socket;
 
 const KEY: &str = "parosd-sim record";
+
+/// The count of the calls `register` that a controller refused, because the
+/// address of the machine answers with another id.
+pub(crate) const LATE_REGISTER: &str = "late register of a lost machine";
 
 /// The record of one run.
 #[derive(Clone, Default)]
@@ -126,6 +132,8 @@ struct Machine {
     wipes: usize,
     /// The id that it had at its last start on this disk.
     id: Option<MachineId>,
+    /// The ids that it had on the disks that it lost.
+    gone: Vec<MachineId>,
     /// Its manifest is on the disk: a task ran, from a store or for a lost
     /// node, or a start found it.
     kept: bool,
@@ -231,9 +239,12 @@ impl Record {
         self.lock().story.clone()
     }
 
-    /// Notes that a rule is broken.
+    /// Notes that a rule is broken, one time for each `why`.
     pub fn red(&self, why: String) {
-        self.lock().reds.push(why);
+        let mut inner = self.lock();
+        if !inner.reds.contains(&why) {
+            inner.reds.push(why);
+        }
     }
 
     /// Every broken rule so far.
@@ -431,7 +442,8 @@ impl Record {
         let disk_gone = wipes > machine.wipes;
         machine.wipes = wipes;
         if disk_gone {
-            (machine.id, machine.kept) = (None, false);
+            machine.gone.extend(machine.id.take());
+            machine.kept = false;
         }
         drop(inner);
         self.note(ctx, format_args!("starts, disk wiped: {disk_gone}"));
@@ -450,7 +462,8 @@ impl Record {
             Found::Manifest => machine.id.is_none_or(|last| last == id),
             Found::New { damaged, .. } => !machine.kept || (damaged && disk_struck(ctx)),
         };
-        machine.id = Some(id);
+        let last = machine.id.replace(id);
+        machine.gone.extend(last.filter(|last| *last != id));
         machine.kept = found == Found::Manifest;
         if !right {
             let why = format!("one id: {me} is {:x} now, and it found {found:?}", id.0);
@@ -459,6 +472,48 @@ impl Record {
         if matches!(found, Found::New { damaged: true, .. }) {
             *inner.counts.entry("damaged manifest").or_default() += 1;
         }
+    }
+
+    /// The control journal showed `records` from `from`.
+    ///
+    /// # Errors
+    ///
+    /// It showed other ones before, or it replaced a machine that still has
+    /// its disk.
+    pub fn control(&self, from: Seq, records: &[Value]) -> Result<(), String> {
+        let reigns = self.reigns();
+        reigns.control(from, records)?;
+        let Some(cell) = reigns.cell() else {
+            return Ok(());
+        };
+        let inner = self.lock();
+        let ids = inner
+            .machines
+            .iter()
+            .filter_map(|(ip, one)| one.id.map(|id| (ip, id)));
+        for (ip, id) in ids {
+            if cell
+                .machines()
+                .get(&id)
+                .is_some_and(|known| !known.in_service)
+            {
+                return Err(format!(
+                    "service: {ip} is {:x}, and the cell replaced it",
+                    id.0
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The ids that the machine at `ip` had on the disks that it lost.
+    #[must_use]
+    pub fn gone(&self, ip: &str) -> Vec<MachineId> {
+        let inner = self.lock();
+        inner
+            .machines
+            .get(ip)
+            .map_or_default(|one| one.gone.clone())
     }
 
     /// The machine of `ctx` stopped.

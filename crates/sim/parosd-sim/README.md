@@ -31,8 +31,8 @@ machines as the journals can lose, never more. After the faults stop, the cell
 must form if it did not (or `cell init` must say that the cell lost a
 majority of its first members), each journal must settle, take a write and give back
 every write that it acknowledged. A client that has only the name of a created
-journal must read it. The cell then has a created journal, or fewer
-than three machines still have their first id. Every machine must give the same
+journal must read it. Every machine is then in service, under the id
+that it has, and the cell has a created journal. Every machine must give the same
 tenants and the same journals. One controller must stay: for two timeouts of the election nobody
 else takes the control journal, and it creates a tenant at the start and at the
 end.
@@ -62,11 +62,14 @@ end.
 - **Lost task**: a task runs again after its machine lost its disk.
 - **One id**: a machine has another id than at its last start, and no fault took
   its manifest.
+- **Service**: the cell replaces a machine that still has its disk, or takes the
+  `register` of an id that no machine has. The program sends such calls at every
+  moment of a run.
 - **Votes** (the judge of journal-sim): a node forgets a vote.
 - **Ledger**: a journal gives a record more times than it was sent, gives one
   that nobody sent, or loses an acknowledged one.
 - **Liveness**: the cell or a journal does not settle after the faults stop, or
-  no controller stays.
+  no controller stays, or a machine does not come in service.
 - **Health**: after the faults stop, the controller says of a machine that it
   answers when it does not, or the reverse. Or it names other tasks of a
   machine than the cell books on it, or a lost task as one that runs. The harness
@@ -107,7 +110,8 @@ The names in `Status` are a `parosctl status` that takes no answer for an answer
 (`StatusTrustsSilence`), does not look which machine has an address
 (`StatusTrustsAddress`), believes the first controller or the first members of a
 journal for ever (`StatusKeepsController`, `StatusKeepsMembers`), and has no time
-limit (`StatusHasNoLimit`). A judge must turn each one red.
+limit (`StatusHasNoLimit`). `RegistersUnasked` writes the registration of an id that no machine has. A judge
+must turn each one red.
 
 ## Run it
 
@@ -124,6 +128,4 @@ target/campaigns/cell older-manifest reboot 8
 
 ## Limits
 
-- No machine registers yet (the next parts of #1898, the cell controller): a
-  machine that lost its disk gets no new journal.
 - The disk of a machine never gets full here. journal-sim does that.

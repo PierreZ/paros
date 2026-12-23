@@ -19,7 +19,7 @@
 //!   yet. The next controller reads what they did.
 //! - When only the lease ran out, the reign waits. It goes on when the election
 //!   gives the same term again: nobody else had the turn.
-//! - It takes one request at a time (`create`), and the next ones wait for
+//! - It takes one request at a time (`carry_out`), and the next ones wait for
 //!   it. While it does not serve (it waits, takes the journal, reads it or
 //!   settles a write), each request gets `NotReady`, and the caller asks again.
 //! - The rounds of the health check run beside the reign (`health`).
@@ -32,6 +32,7 @@
 mod create;
 mod health;
 mod held;
+mod register;
 
 use std::collections::BTreeSet;
 use std::io;
@@ -391,7 +392,7 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
     /// one.
     fn give_up(&mut self) {
         if let Some(asked) = self.asked.take() {
-            asked.answer(&CreateReply::default());
+            asked.not_ready();
         }
     }
 
@@ -401,20 +402,15 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
             self.checks.follow(cell, self.on.settings.silent_after);
         }
         if let Some(asked) = self.asked.take() {
-            return self.create(asked).await;
+            return self.carry_out(asked).await;
         }
         // The other rules of the serve step get their arm here: the checkpoint
         // of the control journal.
         let request = self.server.next().await.ok_or_else(gone)?;
-        match request {
-            CellControllerRequest::Create(asked) => match Asked::journal(asked) {
-                Some(asked) => self.create(asked).await,
-                None => Ok(()),
-            },
-            CellControllerRequest::CreateTenant(asked) => match Asked::tenant(asked) {
-                Some(asked) => self.create(asked).await,
-                None => Ok(()),
-            },
+        let asked = match request {
+            CellControllerRequest::Create(asked) => Asked::journal(asked),
+            CellControllerRequest::CreateTenant(asked) => Asked::tenant(asked),
+            CellControllerRequest::Register(asked) => Asked::machine(asked),
             CellControllerRequest::Health(asked) => {
                 // The wait for the request can outlast the turn, and then the
                 // view is an old one.
@@ -425,12 +421,12 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
                 };
                 // A caller that left does not read its answer.
                 let _ = asked.reply.send(&reply);
-                Ok(())
+                None
             }
-            other @ CellControllerRequest::Register(_) => {
-                refuse(other);
-                Ok(())
-            }
+        };
+        match asked {
+            Some(asked) => self.carry_out(asked).await,
+            None => Ok(()),
         }
     }
 }

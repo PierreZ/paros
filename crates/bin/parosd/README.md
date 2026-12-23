@@ -83,8 +83,10 @@ The rules of a cell are in `crates/lib/paros-control`, and the design is in
    the machine deletes every store that is left, and tells `Watch::opened`
    first. It gets the plan from another machine and reads the control journal.
    It finds its old id at its own address, and answers that the nodes of that id
-   are lost. The journals heal on their spares. It gets no new journal before it
-   is registered, which needs the next parts of #1898 (the cell controller).
+   are lost. The journals heal on their spares. It registers its new id with the
+   controller, and then it gets new journals.
+6. When its old disk comes back after that, the machine reads that another one
+   took its address, and stops with `MachineError::Broken`.
 
 When the disk fails or does not answer in time, `run` returns
 `MachineError::Failed`. The program must end the whole process and start it
@@ -106,8 +108,8 @@ leader and for a read, on real sockets. `scripts/demo-cell.sh` runs it.
   power cut can lose an acknowledged write.
 - The program says what it found on its disk when it starts, and logs nothing
   more until its end.
-- The controller answers `register` with "not ready" (the next
-  parts of #1898, the cell controller).
+- A machine that starts with an empty or wrong `--data` directory at the address
+  of another one takes its place for good.
 - A machine that formats or checks its stores does nothing else meanwhile. When
   its disk is so slow that this takes longer than the lease, a controller loses
   its turn, and another machine takes over.

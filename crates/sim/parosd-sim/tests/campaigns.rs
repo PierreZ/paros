@@ -21,7 +21,7 @@ const ROUND: usize = 6;
 const ROUNDS: usize = 10;
 
 /// What every level must do.
-const ALWAYS: [&str; 23] = [
+const ALWAYS: [&str; 24] = [
     "cell formed",
     "journal created",
     "task of a created journal",
@@ -45,6 +45,7 @@ const ALWAYS: [&str; 23] = [
     "status showed a whole cell",
     "status with no controller",
     "status of a healing journal after the faults",
+    "late register of a lost machine",
 ];
 
 /// Counts that a level with faults must reach while the faults run.
@@ -172,8 +173,10 @@ fn a_cell_heals_from_a_lost_disk() {
             "machine lost its disk",
             "lost node answers",
             "lost node of a created journal answers",
-            "health showed a lost machine and one that is down",
-            "status showed a new machine and one that is down",
+            "health showed a replaced machine and one that is down",
+            "status showed a replaced machine and one that is down",
+            "machine registered",
+            "register of a replaced machine",
         ],
     );
 }
@@ -315,4 +318,9 @@ fn a_status_with_no_time_limit_turns_red() {
 #[test]
 fn a_creation_under_a_new_request_id_turns_red() {
     turns_red(Level::Calm, Break::NewIdOnRepeat, &["create:"]);
+}
+
+#[test]
+fn a_controller_that_registers_a_lost_machine_turns_red() {
+    turns_red(Level::Calm, Break::RegistersUnasked, &["service:"]);
 }

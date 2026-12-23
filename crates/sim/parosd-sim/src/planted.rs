@@ -62,6 +62,9 @@ pub enum Break {
     StatusKeepsMembers,
     /// `parosctl status` has no time limit for its facts.
     StatusHasNoLimit,
+    /// The controller registers an id that no machine has, at the address of
+    /// a machine.
+    RegistersUnasked,
 }
 
 impl Break {
@@ -84,7 +87,8 @@ impl Break {
             | Self::StatusTrustsAddress
             | Self::StatusKeepsController
             | Self::StatusKeepsMembers
-            | Self::StatusHasNoLimit => false,
+            | Self::StatusHasNoLimit
+            | Self::RegistersUnasked => false,
         }
     }
 
