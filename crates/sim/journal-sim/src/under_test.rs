@@ -391,6 +391,9 @@ pub struct ParosJournal {
     /// The first configuration of the seeds ([`ParosJournal::on_a_grid`],
     /// [`ParosJournal::of_five`]).
     members: Members,
+    /// Whether the wipes follow each other fast
+    /// ([`ParosJournal::under_fast_wipes`]).
+    fast_wipes: bool,
     /// The planted break that keeps the journal from settling ([`planted`]),
     /// if any.
     planted: Option<Break>,
@@ -558,6 +561,17 @@ impl ParosJournal {
     pub fn of_five(self) -> Self {
         Self {
             members: Members::Five,
+            ..self
+        }
+    }
+
+    /// The same journal, wiped several times a second at a level that wipes
+    /// disks. The fault engine takes each wipe that the rules of the shards
+    /// allow, so it is at the edge of the rules most of the time.
+    #[must_use]
+    pub fn under_fast_wipes(self) -> Self {
+        Self {
+            fast_wipes: true,
             ..self
         }
     }
@@ -1983,6 +1997,10 @@ impl System for ParosJournal {
 
     fn survives_rot(&self) -> bool {
         true
+    }
+
+    fn wipe_interval_ms(&self) -> Option<std::ops::Range<usize>> {
+        self.fast_wipes.then_some(100..400)
     }
 
     fn groups(&self) -> Vec<&'static str> {

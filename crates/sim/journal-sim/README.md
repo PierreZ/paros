@@ -84,9 +84,10 @@ rule.
   that stays keeps hosts from the faults that nothing needs any more.
   Registrations and bookings are not judged yet (#1853).
 - **answered**: once the quiet tail finds the journal settled in one
-  leadership, every write sent while it stays in that leadership is
-  answered within the call timeout of its handle. A write that ends
-  `Unknown` then is red (#1844 (batcher walks through dead nodes)).
+  leadership, every write and every read sent while it stays in that
+  leadership is answered within the call timeout of its handle. One that
+  ends `Unknown` then is red (#1844 (batcher walks through dead nodes),
+  #2043 (a read asks spares before members)).
 
 The fault levels stay inside what the journal can heal (Pierre,
 2026-12-12: no excuses, and the system always converges), but at the edge

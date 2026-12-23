@@ -236,7 +236,12 @@ impl Level {
     /// Turns on the faults of this level for `system` in `builder`.
     #[must_use]
     pub fn apply(self, system: &dyn System, builder: SimulationBuilder) -> SimulationBuilder {
-        self.apply_to(system.survives_rot(), &system.groups(), builder)
+        self.apply_to(
+            system.survives_rot(),
+            &system.groups(),
+            system.wipe_interval_ms(),
+            builder,
+        )
     }
 
     /// Turns on the faults of this level in `builder`: the levels with
@@ -245,11 +250,13 @@ impl Level {
     /// not survive a rotted record never gets one. From [`Level::LongDown`]
     /// on, every group of `groups` loses power at one instant on half of
     /// the seeds (`Chaos::Outage`): what survives is what the disks hold.
+    /// `wipe_interval_ms` is that of [`System::wipe_interval_ms`].
     #[must_use]
     pub fn apply_to(
         self,
         survives_rot: bool,
         groups: &[&'static str],
+        wipe_interval_ms: Option<Range<usize>>,
         builder: SimulationBuilder,
     ) -> SimulationBuilder {
         let mut chaos = Vec::new();
@@ -288,7 +295,7 @@ impl Level {
                     prob_wipe: 1.0,
                     recovery_delay_ms: Some(self.recovery()),
                     grace_period_ms: None,
-                    interval_ms: None,
+                    interval_ms: wipe_interval_ms,
                     scope: AttritionScope::PerProcess,
                 },
                 mode: ChaosMode::Random,
