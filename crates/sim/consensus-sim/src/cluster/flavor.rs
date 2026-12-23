@@ -888,6 +888,7 @@ impl Flavor {
             reach: &[
                 reach::NODE_READ,
                 reach::SILENT_ROW_ASKED,
+                reach::SILENT_NEW_LEADER,
                 reach::SILENT_ROW_SERVES,
             ],
             ..Self::cut_off_grid_reads()
@@ -1268,6 +1269,10 @@ pub enum Mutant {
     /// again. Caught by
     /// [`READ_PAST_SILENCE`](crate::cluster::READ_PAST_SILENCE).
     AnswersNoRound,
+    /// Each reader forgets the silent node once, when it holds the basis of a
+    /// leader that came in the silence. Caught by
+    /// [`READ_PAST_SILENCE`](crate::cluster::READ_PAST_SILENCE).
+    ForgetsAtLeadership,
     /// The driver drops each `PreReadAck` of a node that was silent and came
     /// back, as a reader that never takes its row again. Caught by
     /// [`ROW_SERVES`](crate::cluster::ROW_SERVES).

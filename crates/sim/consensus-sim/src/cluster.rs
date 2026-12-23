@@ -165,6 +165,9 @@ pub mod reach {
     /// A read waited on the row of a silent node, before its reader knew
     /// (`cluster/silent.rs`).
     pub const SILENT_ROW_ASKED: &str = "cluster: a read waited on the row of a silent node";
+    /// Every reader read past a silent node on the basis of a leader that came in
+    /// the silence (`cluster/silent.rs`).
+    pub const SILENT_NEW_LEADER: &str = "cluster: the reads go past a silent node at a new leader";
     /// The row of a node that was silent and came back served every reader
     /// (`cluster/silent.rs`).
     pub const SILENT_ROW_SERVES: &str = "cluster: the row of a node that came back serves again";
