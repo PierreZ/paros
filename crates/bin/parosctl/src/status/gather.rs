@@ -21,7 +21,7 @@ use paros_control::cell::Cell;
 use paros_journal::wire::Members;
 use paros_protocol::{Health, MachinesRequest, PlanRequest};
 
-use super::{Asked, ControllerFact, Facts, JournalFact, MachineFact};
+use super::{Asked, Controller, ControllerFact, Facts, JournalFact, MachineFact};
 
 /// How long a machine is asked who it is, and the controller for the health.
 /// The network can refuse one try, so it gets more than one in this time.
@@ -77,7 +77,7 @@ pub async fn gather<P: RpcProviders>(client: &Client<P>, facts_for: Duration) ->
         asked: BTreeMap::new(),
         machines: None,
         controller: None,
-        named: None,
+        named: Controller::Unknown,
         control: JournalFact::default(),
         election: JournalFact::default(),
         tenants: None,
@@ -150,23 +150,22 @@ async fn machines<P: RpcProviders>(near: &Until<P>) -> Option<BTreeMap<MachineId
 }
 
 /// The controller that a machine names, when it answers as the controller.
-/// Else the address of one that a machine names, and that gave no answer.
-async fn controller<P: RpcProviders>(
-    near: &Until<P>,
-) -> (Option<ControllerFact>, Option<SocketAddr>) {
+/// Else what the machines say of it.
+async fn controller<P: RpcProviders>(near: &Until<P>) -> (Option<ControllerFact>, Controller) {
     let calls = near.client.calls();
     let asks = calls.machines().iter();
-    let mut silent = None;
+    let mut named = Controller::Unknown;
     let mut answer = None;
     for said in join_all(asks.map(|machine| calls.health(*machine, ANSWER))).await {
         match said {
-            Named::None => {}
-            Named::Silent(at) => silent = Some(at),
+            Named::Silent(at) => named = Controller::Silent(at),
+            Named::None if named == Controller::Unknown => named = Controller::None,
+            Named::None | Named::Unknown => {}
             Named::At(at, reply) => answer = Some((at, reply)),
         }
     }
     let Some((socket, reply)) = answer else {
-        return (None, silent);
+        return (None, named);
     };
     let health = reply.machines.into_iter().map(|one| {
         let health = Health::try_from(one.health).unwrap_or(Health::Unknown);
@@ -176,7 +175,7 @@ async fn controller<P: RpcProviders>(
         socket,
         health: health.collect(),
     };
-    (Some(controller), None)
+    (Some(controller), Controller::At(socket))
 }
 
 /// The control journal and the one of the election.

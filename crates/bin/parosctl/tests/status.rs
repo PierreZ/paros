@@ -96,7 +96,7 @@ fn well() -> Facts {
             socket: socket(2),
             health: (1..=5).map(|n| (id(n), Health::Answers)).collect(),
         }),
-        named: None,
+        named: Controller::None,
         control: journal([1, 2, 3], [4, 5]),
         election: journal([1, 2, 3], [4, 5]),
         tenants: Some(BTreeMap::from([
@@ -314,7 +314,7 @@ fn a_machine_that_the_controller_knows_is_registered() {
 fn a_controller_that_does_not_answer_is_not_none() {
     let mut facts = well();
     facts.controller = None;
-    facts.named = Some(socket(2));
+    facts.named = Controller::Silent(socket(2));
     assert_eq!(
         value(&facts, "Controller"),
         "10.0.0.2:4500 (does not answer)"
@@ -575,7 +575,7 @@ fn a_dead_cell_has_no_good_value() {
         asked: (1..=2).map(|n| (socket(n), Asked::Silent)).collect(),
         machines: None,
         controller: None,
-        named: None,
+        named: Controller::Unknown,
         control: nothing(),
         election: nothing(),
         tenants: None,

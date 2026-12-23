@@ -45,9 +45,8 @@ pub struct Facts {
     pub machines: Option<BTreeMap<MachineId, MachineFact>>,
     /// The controller, or `None` when no machine answered as one.
     pub controller: Option<ControllerFact>,
-    /// With no [`Facts::controller`]: the one that a machine names, and that
-    /// gave no answer.
-    pub named: Option<SocketAddr>,
+    /// With no [`Facts::controller`]: what the machines say of it.
+    pub named: Controller,
     /// The control journal.
     pub control: JournalFact,
     /// The journal of the election.
@@ -181,7 +180,7 @@ pub enum Controller {
     Silent(SocketAddr),
     /// Machines answered, and none of them names a controller.
     None,
-    /// No machine answered.
+    /// No machine said.
     Unknown,
 }
 
@@ -234,14 +233,8 @@ pub fn report(facts: &Facts) -> Report {
         let every: Option<Vec<usize>> = journals.iter().map(of).collect();
         count.and(every)?.into_iter().min()
     };
-    let controller = match (&facts.controller, facts.named) {
-        (Some(controller), _) => Controller::At(controller.socket),
-        (None, Some(named)) => Controller::Silent(named),
-        (None, None) if facts.asked.values().any(|asked| *asked != Asked::Silent) => {
-            Controller::None
-        }
-        (None, None) => Controller::Unknown,
-    };
+    let at = facts.controller.as_ref().map(|one| one.socket);
+    let controller = at.map_or(facts.named, Controller::At);
     Report {
         asked: (facts.asked.iter())
             .map(|(socket, asked)| (*socket, *asked != Asked::Silent))

@@ -50,6 +50,8 @@ impl Patience {
 /// The controller that a machine names ([`Calls::health`]).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Named {
+    /// The machine did not answer in time.
+    Unknown,
     /// It names none, or one that is no controller now.
     None,
     /// The one at this address, which gave no answer in time.
@@ -274,7 +276,7 @@ impl<P: RpcProviders> Calls<P> {
     /// The controller that the machine at `socket` names, asked for `health`
     /// again and again until it answers or `within` is over.
     pub async fn health(&self, socket: SocketAddr, within: Duration) -> Named {
-        let mut said = Named::None;
+        let mut said = Named::Unknown;
         let asks = async {
             loop {
                 if let Some(at) = self.where_is(socket).await {
