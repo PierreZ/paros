@@ -56,7 +56,9 @@ pub const READ_TTL_TICKS: u64 = 20;
 /// [`READ_TTL_TICKS`], so a slow answer still counts. The floor is one normal
 /// round trip: below it, an acceptor that answers in time counts as silent. An
 /// answer arrives within one tick on a healthy link, and the round can open just
-/// before a tick, so 3 leaves one tick to spare.
+/// before a tick, so 3 leaves one tick to spare. An answer to any round excuses
+/// the acceptor for the rounds opened before it, so one that answers each round
+/// late, at a steady rate, is not silent.
 pub const READ_SILENT_TICKS: u64 = 3;
 
 /// The most reads one `Read` carries (`crate::reader::Reader`'s batch):

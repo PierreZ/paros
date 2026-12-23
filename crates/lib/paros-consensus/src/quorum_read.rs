@@ -395,7 +395,12 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
         let late = late.filter(|read| now.saturating_sub(read.opened_tick) >= ticks);
         late.flat_map(|read| {
             let asked = read.config.phase1_addressees(read.row).into_iter();
-            asked.filter(|id| answered.get(id).is_none_or(|tick| *tick < read.opened_tick))
+            asked.filter(|id| {
+                let excused = answered
+                    .get(id)
+                    .is_some_and(|tick| *tick >= read.opened_tick);
+                !excused && !read.watermarks.contains_key(id) && !read.refused.contains(id)
+            })
         })
         .collect()
     }

@@ -543,6 +543,11 @@ fn a_silent_acceptor_that_refuses_stops_its_row() {
     assert_eq!(reader.avoided.refused, [NodeId(1)].into());
     assert!(reader.rounds().is_open(0));
     assert_eq!(reader.counters().superseded, 0);
+    assert_eq!(
+        reads(&reader.take_messages()),
+        [(REPLICA, vec![], ReadAt::Basis)],
+        "a newer basis can be in force"
+    );
 }
 
 /// A silent node gets one question a tick, however many rounds open.

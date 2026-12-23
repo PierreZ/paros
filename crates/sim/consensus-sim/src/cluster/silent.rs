@@ -1,8 +1,8 @@
 //! The silence of [`Steer::SilentNode`]: the network loses every message to a
 //! member and from it, as when it is down, and then heals. A read round on the
 //! row of that member of a grid is never whole meanwhile. The leader has no open
-//! round and gets no write (`Cluster::follower_to_cut`), so only the reads meet
-//! the silence.
+//! round and gets no write (`Cluster::follower_to_cut`), so no slot waits for
+//! the member.
 //!
 //! While the member is silent, a client asks a read at every other reader in
 //! every tick, also while an earlier one waits. Each second read goes to the row
@@ -12,6 +12,8 @@
 //!
 //! Once the network heals, the readers ask on until the row of the member
 //! answered a round of each one ([`ROW_SERVES`]).
+
+use std::collections::BTreeSet;
 
 use moonpool_walk::{Cx, sometimes};
 use paros_consensus::contract::limits::READ_SILENT_TICKS;
@@ -27,10 +29,10 @@ pub const READ_PAST_SILENCE: &str = "a read does not wait for a node that is sil
 /// The judge of a silent node that came back: its row serves reads again.
 pub const ROW_SERVES: &str = "the row of a node that came back serves reads again";
 
-/// The ticks of the silence after which each reader knows it. The rows take
-/// turns, so one of the first two rounds goes to the silent row; a read asked
-/// after a tick can wait in its lane for the next one.
-const KNOWN_TICKS: u64 = READ_SILENT_TICKS + 3;
+/// The ticks of the silence after which each reader knows it. A read asked
+/// later goes past it, also one that waits in its lane: a tick notes the silence
+/// before it sends what the lanes hold.
+const KNOWN_TICKS: u64 = READ_SILENT_TICKS;
 
 /// The most ticks a read waits past a silence that its reader knows: the one of
 /// its lane, and the one of its answer.
@@ -44,7 +46,7 @@ pub(super) struct Silence {
     /// were over when it was asked.
     waiting: Vec<(NodeId, u64, u64)>,
     /// The hosts of those readers.
-    served: Vec<NodeId>,
+    served: BTreeSet<NodeId>,
 }
 
 impl Cluster {
@@ -143,7 +145,7 @@ impl Cluster {
     pub(super) fn served_by_the_returned(&mut self, host: NodeId, round: u64) {
         let mut open = self.readers[&host].rounds().pending().iter();
         if open.all(|open| open.ctx() != round) {
-            self.silence.served.push(host);
+            self.silence.served.insert(host);
         }
     }
 

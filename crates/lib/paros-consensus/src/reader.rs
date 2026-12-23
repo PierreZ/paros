@@ -493,6 +493,9 @@ impl Reader {
             self.answered.insert(from, self.tick_count);
             if fence > Some(basis.since) {
                 self.avoided.refused.insert(from);
+                if let Some(Round { lane, .. }) = self.rounds.get(&round) {
+                    self.ask_basis(lane.0);
+                }
             }
         }
         let fold = self.tally.fold(round, from, watermark, fence);
