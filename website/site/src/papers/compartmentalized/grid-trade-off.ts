@@ -1,13 +1,15 @@
 // Section 3.2, "Scale" and "Discussion": the grid grows from 3 to 6 columns,
 // with 2 rows (f = 1). The shares are arithmetic: 1 / columns, and 7 of 12 for
-// a majority.
+// a majority. The columns are frames; a row, a majority and the column of one
+// command are lit.
 import type { Op, Scene } from "../../papers";
 
 const OLD = ["a1", "a2", "a3", "a4", "a5", "a6"];
 const ALL = [...OLD, "a7", "a8", "a9", "a10", "a11", "a12"];
-const share = (ids: string[], text: string): Op[] => ids.map((id) => ({ op: "set", id, lines: [text] })); // v2: meter
-const clear: Op[] = ALL.map((id) => ({ op: "set", id, lines: [] }));
-const mark = (ids: string[], state: "idle" | "new" | "quorum"): Op[] => ids.map((id) => ({ op: "mark", id, state }));
+const ROW6 = ["a4", "a5", "a6", "a8", "a10", "a12"];
+const share = (ids: string[], votes: number, of: number): Op[] =>
+  ids.map((id) => ({ op: "meter", id, value: votes / of, label: `${votes}/${of}` }));
+const mark = (ids: string[], state: "idle" | "new"): Op[] => ids.map((id) => ({ op: "mark", id, state }));
 
 const scene: Scene = {
   title: "From 3 columns to 6",
@@ -30,9 +32,6 @@ const scene: Scene = {
     { id: "a12", kind: "acceptor", label: "a12", at: [5, 3], hidden: true },
   ],
   groups: [
-    { id: "row3", title: "row 2: read quorum of 3", members: ["a4", "a5", "a6"], hidden: true },
-    { id: "row4", title: "row 2: read quorum of 4", members: ["a4", "a5", "a6", "a8"], hidden: true },
-    { id: "row6", title: "row 2: read quorum of 6", members: ["a4", "a5", "a6", "a8", "a10", "a12"], hidden: true },
     { id: "col1", title: "write", members: ["a1", "a4"] },
     { id: "col2", title: "write", members: ["a2", "a5"] },
     { id: "col3", title: "write", members: ["a3", "a6"] },
@@ -50,66 +49,65 @@ const scene: Scene = {
     { say: "The votes come back. Each acceptor voted for 2 of the 6 commands: its share is 1/3.",
       do: [
         ...OLD.map((from): Op => ({ op: "msg", from, to: "l", label: "Phase2b" })),
-        ...share(OLD, "1/3"),
+        ...share(OLD, 1, 3),
       ] },
     { say: "A row crosses the three columns, so a read quorum has 3 acceptors. A write quorum has 2.",
-      do: [{ op: "show", id: "row3" }] },
+      do: [{ op: "lit", set: "row", ids: ["a4", "a5", "a6"], title: "row 2: read quorum of 3" }] },
     { say: "Add one column: four write quorums share the commands, 1/4 for each acceptor. The row grows to 4.",
       do: [
-        { op: "hide", id: "row3" },
-        { op: "show", id: ["a7", "a8", "col4", "row4"] },
+        { op: "show", id: ["a7", "a8", "col4"] },
+        { op: "lit", set: "row", ids: ["a4", "a5", "a6", "a8"], title: "row 2: read quorum of 4" },
         ...mark(["a7", "a8"], "new"),
-        ...share([...OLD, "a7", "a8"], "1/4"),
+        ...share([...OLD, "a7", "a8"], 1, 4),
       ] },
     { say: "Add two more columns. The same six commands: one for each column.",
       do: [
-        { op: "hide", id: "row4" },
+        { op: "lit", set: "row", ids: null },
         { op: "show", id: ["a9", "a10", "a11", "a12", "col5", "col6"] },
         ...mark(["a7", "a8"], "idle"),
         ...mark(["a9", "a10", "a11", "a12"], "new"),
-        ...clear,
+        ...share(ALL, 0, 6),
       ] },
     { say: "Each acceptor votes for 1 of the 6 commands: its share is 1/6.",
       do: [
         ...ALL.map((from): Op => ({ op: "msg", from, to: "l", label: "Phase2b" })),
         ...mark(["a9", "a10", "a11", "a12"], "idle"),
-        ...share(ALL, "1/6"),
+        ...share(ALL, 1, 6),
       ] },
     { say: "One command still needs only 2 votes: one column. The write quorum did not grow.",
       do: [
-        { op: "hide", id: ["col1", "col2", "col3", "col4", "col5"] },
-        { op: "mark", id: "col6", state: "quorum" },
+        { op: "lit", set: "column", ids: ["a11", "a12"], title: "column 6: write quorum of 2" },
       ] },
     { say: "Compare with majorities. With 12 acceptors, each command needs 7 votes, and the share is 7/12.",
       do: [
-        { op: "hide", id: "col6" },
-        ...mark(["a1", "a2", "a3", "a4", "a5", "a6", "a7"], "quorum"),
-        ...share(ALL, "7/12"),
+        { op: "hide", id: ["col1", "col2", "col3", "col4", "col5", "col6"] },
+        { op: "lit", set: "column", ids: null },
+        { op: "lit", set: "majority", ids: [...OLD, "a7"], title: "a majority: 7 of 12" },
+        ...share(ALL, 7, 12),
       ] },
     { say: "Back to the grid, for its cost. The leader fails, and `p2` must hear every acceptor of one row.",
       do: [
-        ...mark(["a1", "a2", "a3", "a4", "a5", "a6", "a7"], "idle"),
-        ...clear,
+        { op: "lit", set: "majority", ids: null },
+        ...share(ALL, 1, 6),
         { op: "mark", id: "p1", state: "down" },
-        { op: "show", id: "row6" },
-        { op: "msg", from: "p2", to: ["a4", "a5", "a6", "a8", "a10", "a12"], label: "Phase1a" },
+        { op: "show", id: ["col1", "col2", "col3", "col4", "col5", "col6"] },
+        { op: "lit", set: "row", ids: ROW6, title: "row 2: read quorum of 6" },
+        { op: "msg", from: "p2", to: ROW6, label: "Phase1a" },
       ] },
     { say: "Phase 1 needs 6 answers now. With three columns, 3 answers were sufficient.",
       do: [
-        ...["a4", "a5", "a6", "a8", "a10", "a12"].map((from): Op => ({ op: "msg", from, to: "p2", label: "Phase1b" })),
-        { op: "mark", id: "row6", state: "quorum" }, // v2: hot (the long row)
+        ...ROW6.map((from): Op => ({ op: "msg", from, to: "p2", label: "Phase1b" })),
       ] },
     { say: "But Phase 1 occurs only when a leader fails. After it, the proxy leader asks one small column for each command.",
       do: [
-        { op: "hide", id: "row6" },
-        { op: "show", id: "col1" },
+        { op: "lit", set: "row", ids: null },
+        { op: "lit", set: "column", ids: ["a1", "a4"], title: "column 1: write quorum of 2" },
         { op: "msg", from: "l", to: ["a1", "a4"], label: "Phase2a⟨6, u⟩" },
       ] },
     { say: "Phase 1 ran once, with 6 answers. Phase 2 runs for every command, with only 2 votes.",
       do: [
         { op: "msg", from: "a1", to: "l", label: "Phase2b⟨6, u⟩" },
         { op: "msg", from: "a4", to: "l", label: "Phase2b⟨6, u⟩" },
-        { op: "mark", id: "col1", state: "quorum" },
         { op: "mark", id: "a1", state: "voted" },
         { op: "mark", id: "a4", state: "voted" },
       ] },

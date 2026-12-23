@@ -12,9 +12,9 @@ const scene: Scene = {
     { id: "c1", kind: "client", label: "c1", at: [0, 2] },
   ],
   steps: [
-    { say: "Entries 0 to 3 write `v = 1` to `v = 4`. Client `c1` sends a read directly to `r1`: it asks no acceptor and sends no index.",
+    { say: "Entries 0 to 3 write `v = 1` to `v = 4` (our example). Client `c1` sends a read directly to `r1`: it asks no acceptor and sends no index.",
       do: [
-        { op: "msg", from: "c1", to: "r1", label: "Read⟨r⟩" },
+        { op: "msg", from: "c1", to: "r1", label: "read r" },
         { op: "slots", id: "r1", cells: [{ label: "0", state: "chosen" }, { label: "1", state: "chosen" }, { label: "2", state: "chosen" }, { label: "3", state: "chosen" }] },
         { op: "slots", id: "r2", cells: [{ label: "0", state: "chosen" }, { label: "1", state: "chosen" }, { label: "2", state: "hole" }, { label: "3", state: "pending" }] },
         { op: "set", id: "r1", lines: ["up to entry 3", "v = 4"] },
@@ -27,7 +27,7 @@ const scene: Scene = {
       ] },
     { say: "The same client reads again, now at `r2`.",
       do: [
-        { op: "msg", from: "c1", to: "r2", label: "Read⟨r⟩" },
+        { op: "msg", from: "c1", to: "r2", label: "read r" },
       ] },
     { say: "Replica `r2` is late, but it does not wait. The client gets an older value.",
       do: [
@@ -51,7 +51,7 @@ const scene: Scene = {
       ] },
     { say: "The client reads at `r2` again.",
       do: [
-        { op: "msg", from: "c1", to: "r2", label: "Read⟨r⟩" },
+        { op: "msg", from: "c1", to: "r2", label: "read r" },
       ] },
     { say: "A new read there gives the new value.",
       do: [

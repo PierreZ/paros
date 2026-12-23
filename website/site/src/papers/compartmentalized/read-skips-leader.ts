@@ -1,6 +1,6 @@
 // Figure 7 of the paper (f = 1, a 2 x 2 grid): the write path, then the read
 // path. The register `v` and the two "what if" steps are our examples.
-import type { Scene } from "../../papers";
+import type { Op, Scene } from "../../papers";
 
 const scene: Scene = {
   title: "The write path and the read path",
@@ -18,12 +18,8 @@ const scene: Scene = {
     { id: "a4", kind: "acceptor", label: "a4", at: [2, 3] },
     { id: "c3", kind: "client", label: "c3", at: [1, 4] },
   ],
-  groups: [
-    { id: "row2", title: "row 2: read quorum", members: ["a3", "a4"], hidden: true },
-    { id: "col1", title: "column 1: write quorum", members: ["a1", "a3"], hidden: true },
-  ],
   steps: [
-    { say: "All replicas hold the same state. Client `c1` sends a write to the leader.",
+    { say: "All replicas hold the same state, `v = 0` (our example). Client `c1` sends a write to the leader.",
       do: [
         { op: "msg", from: "c1", to: "p1", label: "write v=1" },
         { op: "set", id: "r1", lines: ["v = 0"] },
@@ -37,7 +33,7 @@ const scene: Scene = {
       ] },
     { say: "Phase 2: the proxy leader asks every acceptor of one column, a write quorum.",
       do: [
-        { op: "show", id: "col1" },
+        { op: "lit", set: "column", ids: ["a1", "a3"], title: "column 1: write quorum" },
         { op: "msg", from: "l2", to: ["a1", "a3"], label: "Phase2a⟨0, v=1⟩" },
       ] },
     { say: "Both acceptors of the column vote. The write is chosen.",
@@ -46,7 +42,6 @@ const scene: Scene = {
         { op: "msg", from: "a3", to: "l2", label: "Phase2b⟨0, v=1⟩" },
         { op: "mark", id: "a1", state: "voted" },
         { op: "mark", id: "a3", state: "voted" },
-        { op: "mark", id: "col1", state: "quorum" },
         { op: "mark", id: "l2", state: "chosen" },
       ] },
     { say: "The proxy leader tells every replica. Each replica executes the write.",
@@ -60,10 +55,10 @@ const scene: Scene = {
       do: [
         { op: "msg", from: "r1", to: "c1", label: "result" },
       ] },
-    { say: "What if only `r1` executed the write? The states of the replicas become different, so every replica must execute every write.",
+    { say: "Our example: what if only `r1` executed the write? The states of the replicas become different, so every replica must execute every write.",
       do: [
-        { op: "hide", id: "col1" },
-        { op: "set", id: "r2", lines: ["v = 0: wrong"] }, // v2: hot (r2 and r3)
+        { op: "lit", set: "column", ids: null },
+        { op: "set", id: "r2", lines: ["v = 0: wrong"] },
         { op: "set", id: "r3", lines: ["v = 0: wrong"] },
       ] },
     { say: "Back to the right state. Now `r3` executes two reads, `A` and `B`: in one order or the other, the state stays the same.",
@@ -73,7 +68,7 @@ const scene: Scene = {
       ] },
     { say: "So a read goes around the leader. Client `c3` first asks every acceptor of one row, a read quorum.",
       do: [
-        { op: "show", id: "row2" },
+        { op: "lit", set: "row", ids: ["a3", "a4"], title: "row 2: read quorum" },
         { op: "set", id: "r3", lines: ["v = 1"] },
         { op: "msg", from: "c3", to: ["a3", "a4"], label: "PreRead⟨⟩" },
       ] },
@@ -81,7 +76,6 @@ const scene: Scene = {
       do: [
         { op: "msg", from: "a3", to: "c3", label: "PreReadAck" },
         { op: "msg", from: "a4", to: "c3", label: "PreReadAck" },
-        { op: "mark", id: "row2", state: "quorum" },
       ] },
     { say: "Then the client sends the read to one replica.",
       do: [
@@ -93,12 +87,9 @@ const scene: Scene = {
       ] },
     { say: "The two paths are separate. The leader, the proxy leaders, `r1` and `r2` did no work for the read.",
       do: [
-        { op: "show", id: "col1" },
-        { op: "set", id: "p1", lines: ["reads: 0"] }, // v2: meter
-        { op: "set", id: "l2", lines: ["reads: 0"] },
-        { op: "set", id: "r1", lines: ["v = 1", "reads: 0"] },
-        { op: "set", id: "r2", lines: ["v = 1", "reads: 0"] },
-        { op: "set", id: "r3", lines: ["v = 1", "reads: 1"] },
+        { op: "lit", set: "column", ids: ["a1", "a3"], title: "column 1: write quorum" },
+        ...["p1", "l2", "r1", "r2"].map((id): Op => ({ op: "meter", id, value: 0, label: "0 reads" })),
+        { op: "meter", id: "r3", value: 1, label: "1 read" },
       ] },
   ],
 };

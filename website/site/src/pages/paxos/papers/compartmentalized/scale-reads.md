@@ -3,7 +3,7 @@ layout: ../../../../layouts/Paper.astro
 paper: compartmentalized
 topic: scale-reads
 scenes: "scale-reads"
-description: More rows give more reads, more columns give more writes, and one does not slow the other.
+description: On the acceptors, more rows take more reads and more columns take more writes. One does not cost throughput to the other.
 ---
 
 Reads and writes use the same acceptors and the same replicas. If you add machines for one of them,
@@ -11,14 +11,15 @@ does the other one lose throughput?
 
 <div data-scene="scale-reads"><p class="aside">The animation needs JavaScript.</p></div>
 
-**More rows give more read throughput, more columns give more write throughput, and you can change
-one without a loss of throughput on the other.**
+**On the acceptors, rows scale the reads, columns scale the writes, and one does not cost throughput
+to the other.**
 
-- **Rows.** A read goes to one row. With more rows, each acceptor gets fewer reads.
-- **Columns.** A write goes to one column. With more columns, each acceptor gets fewer writes.
+- **Rows.** A read goes to every acceptor of one row. With more rows, each acceptor gets fewer reads.
+- **Columns.** A write goes to every acceptor of one column. With more columns, each acceptor gets fewer writes.
 - **Replicas.** A read goes to one replica. With more replicas, each replica gets fewer reads.
 
-So neither the acceptors nor the replicas stay a bottleneck for reads.
+So neither the acceptors nor the replicas stay a bottleneck for reads. For writes, the replicas are
+different: each one executes every write.
 
 There is a cost, but it is latency:
 

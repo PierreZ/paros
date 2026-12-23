@@ -25,8 +25,8 @@ So the paper gives the two sets two names:
 Why must these two meet? A new leader must find each command that is already chosen. The write
 quorum voted for that command, so one acceptor in both sets tells the new leader.
 
-Two read quorums do not have to meet: they only read. Two write quorums do not have to meet: each
-command needs one write quorum, not two.
+Two read quorums do not have to meet, and two write quorums do not have to meet. Our reading for the
+write quorums: each command needs one of them, not two.
 
 That last fact is the key. If two write quorums share no acceptor, two commands can use different
 acceptors, and the work is shared.

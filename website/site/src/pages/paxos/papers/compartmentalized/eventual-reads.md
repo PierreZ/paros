@@ -23,7 +23,7 @@ it is a real state of the state machine.
 
 | Read | Who gets a message | The replica waits for | Round trips |
 |---|---|---|---|
-| [Linearizable](../leaderless-read/) | one row of acceptors, then one replica | the maximum vote watermark of the row | two or more |
+| [Linearizable](../leaderless-read/) | every acceptor of one row, then one replica | the maximum vote watermark of the row | two or more |
 | [Sequentially consistent](../sequential-reads/) | one replica | the largest entry that this client wrote or read | one in the best case |
 | Eventually consistent | one replica | nothing | one |
 

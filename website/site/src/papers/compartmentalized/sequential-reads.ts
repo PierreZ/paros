@@ -15,7 +15,7 @@ const scene: Scene = {
     { id: "c2", kind: "client", label: "c2", at: [1, 2] },
   ],
   steps: [
-    { say: "A register is 0 up to entry 1, and `r3` is one entry late. No client has written or read, so each watermark `w` is −1.",
+    { say: "Our example: a register is 0 up to entry 1, and `r3` is one entry late. No client has written or read, so each watermark `w` is −1.",
       do: [
         { op: "set", id: "c1", lines: ["w = −1"] },
         { op: "set", id: "c2", lines: ["w = −1"] },

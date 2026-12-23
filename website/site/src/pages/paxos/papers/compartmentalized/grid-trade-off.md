@@ -11,9 +11,9 @@ processes **1/w** of the commands. To give each acceptor less work, add columns.
 
 <div data-scene="grid-trade-off"><p class="aside">The animation needs JavaScript.</p></div>
 
-**A new column makes each command cheaper for the acceptors, and makes Phase 1 larger.**
+**A new column gives each acceptor fewer commands, and makes Phase 1 larger.**
 
-What changes when you go from 3 to 6 columns, with 2 rows:
+What changes when you go from 3 to 6 columns, with 2 rows (our count from the paper's rule):
 
 | | 2 × 3 | 2 × 6 |
 |---|---|---|

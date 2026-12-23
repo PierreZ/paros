@@ -27,8 +27,8 @@ So each replica has fewer messages to send, and it is less of a bottleneck.
 The work to *run* the commands does not get smaller here. Only the answers are shared.
 
 Again, decoupling permits scaling. Without the proxy leaders, more replicas make the system slower,
-because the leader must tell each one. The [reads](../scale-reads/) give a second, larger reason
-to add replicas.
+because the leader must tell each one. The [reads](../scale-reads/) give a second
+important reason to add replicas.
 
 This is compartmentalization 3:
 
