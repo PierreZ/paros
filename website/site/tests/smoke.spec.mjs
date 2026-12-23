@@ -13,6 +13,8 @@
 //   - a tour (public/tour.js) whose title, chapter menu, bridge or chapter
 //     bar is missing, or a flavor page whose "Watch this flavor" does not
 //     play its chapter;
+//   - a paper walkthrough (public/paper.js) whose scene does not reach its
+//     last step, or does not fit a phone;
 //   - an exercise that the scripted clicks on Deliver and Drop do not
 //     solve, and the Ready and quorum widgets that do not answer.
 // No test is skipped, and a red run is not run again (AGENTS.md).
@@ -859,3 +861,119 @@ test("every exercise with a guide plays Show me how to its end and is not solved
   await context.close();
 });
 
+// The paper walkthroughs (src/papers.ts, public/paper.js). The index gives the
+// pages, so a new topic is in these tests with no change here.
+const PAPERS = "paxos/papers/";
+const TOPICS = [...html(PAPERS).matchAll(/href="\/paros\/(paxos\/papers\/[\w-]+\/[\w-]+\/)"/g)].map((m) => m[1]);
+
+test("papers: the index links each topic page, once", () => {
+  expect(TOPICS.length).toBeGreaterThan(0);
+  expect([...TOPICS].sort()).toEqual(PAGES.filter((p) => p.startsWith(PAPERS) && p !== PAPERS));
+});
+
+for (const path of TOPICS) {
+  test(`papers: /${path} plays every scene to its last step, and fits a phone`, async ({ browser }) => {
+    const context = await browser.newContext({ reducedMotion: "no-preference", baseURL: test.info().project.use.baseURL, viewport: { width: 390, height: 844 } });
+    const page = await context.newPage();
+    const w = watch(page);
+    await page.goto(`${path}?speed=40`);
+    await page.evaluate(() => document.fonts.ready);
+    const scenes = page.locator(".paper-scene");
+    await expect(scenes).toHaveCount(await page.locator("[data-scene]").count());
+    expect(await scenes.count()).toBeGreaterThan(0);
+    for (const scene of await scenes.all()) {
+      await expect(scene).toContainText("A drawing of the paper, not a run of paros");
+      const counter = scene.locator(".panel-head .meta");
+      // Nothing plays before the reader presses Play.
+      await expect(counter).toHaveText(/^0 \/ \d+$/);
+      const last = Number((await counter.textContent()).split("/")[1]);
+      const play = scene.locator(".paper-play");
+      await play.click();
+      await expect(counter).toHaveText(`${last} / ${last}`, { timeout: 60_000 });
+      await expect(play).toHaveText("Play");
+      // Each step, complete: the text is 11 px or more, and nothing leaves
+      // the drawing or its box.
+      const back = scene.getByRole("button", { name: "Back" });
+      for (let k = last; ; k--) {
+        await expect(counter).toHaveText(`${k} / ${last}`);
+        const bad = await scene.evaluate((panel) => {
+          const stage = panel.querySelector(".paper-stage"), box = stage.getBoundingClientRect(), out = [];
+          if (box.height > 660) out.push(`the stage is ${box.height} px high`);
+          for (const e of stage.querySelectorAll(".paper-actor, .paper-actor *, .paper-group-title, .paper-msg-label")) {
+            const r = e.getBoundingClientRect(), what = `${e.className} "${e.textContent}"`;
+            if (r.left < box.left || r.right > box.right || r.top < box.top || r.bottom > box.bottom) out.push(`${what} leaves the stage`);
+            if (parseFloat(getComputedStyle(e).fontSize) < 11) out.push(`${what} is too small`);
+            if (e.scrollWidth > e.clientWidth + 1 && e.clientWidth) out.push(`${what} does not fit its box`);
+          }
+          return out;
+        });
+        expect(bad, `step ${k}`).toEqual([]);
+        if (k === 1) break;
+        await back.click();
+      }
+      await expect(back).toBeDisabled();
+    }
+    w.check();
+    await context.close();
+  });
+}
+
+test("papers: Pause, Back, Next, the arrow keys and Restart", async ({ browser }) => {
+  const context = await browser.newContext({ reducedMotion: "no-preference", baseURL: test.info().project.use.baseURL });
+  const page = await context.newPage();
+  const w = watch(page);
+  await page.goto(`${TOPICS[0]}?speed=4`);
+  const scene = page.locator(".paper-scene").first();
+  const counter = scene.locator(".panel-head .meta");
+  const button = (name) => scene.getByRole("button", { name });
+  await expect(button("Restart")).toBeDisabled();
+  await button("Play").click();
+  await expect(counter).toHaveText(/^2 \//, { timeout: 20_000 });
+  await button("Pause").click();
+  const stopped = await counter.textContent();
+  await page.waitForTimeout(1500);
+  await expect(counter).toHaveText(stopped);
+  const caption = await scene.locator(".paper-says").textContent();
+  await button("Next").click();
+  await expect(counter).toHaveText(/^3 \//);
+  await button("Back").click();
+  await expect(counter).toHaveText(/^2 \//);
+  await expect(scene.locator(".paper-says")).toHaveText(caption);
+  // Back shows the same drawing as the way forward did.
+  const drawing = () => scene.locator(".paper-stage").evaluate((s) => s.innerHTML);
+  const second = await drawing();
+  await button("Next").click();
+  await page.keyboard.press("ArrowLeft");
+  await expect(counter).toHaveText(/^2 \//);
+  expect(await drawing()).toBe(second);
+  await page.keyboard.press("ArrowRight");
+  await expect(counter).toHaveText(/^3 \//);
+  await button("Restart").click();
+  await expect(counter).toHaveText(/^0 \//);
+  await expect(button("Play")).toBeVisible();
+  w.check();
+  await context.close();
+});
+
+test("papers: with reduced motion there is no Play, and each step appears complete", async ({ page }) => {
+  const w = watch(page);
+  await page.goto(TOPICS[0]);
+  const scene = page.locator(".paper-scene").first();
+  const counter = scene.locator(".panel-head .meta");
+  await expect(counter).toHaveText(/^1 \//);
+  await expect(scene.locator(".paper-play")).toBeHidden();
+  const steps = await page.evaluate(() => Object.values(JSON.parse(document.getElementById("paper-scenes").textContent).scenes)[0].steps);
+  const next = scene.getByRole("button", { name: "Next" });
+  for (let k = 0; k < steps.length; k++) {
+    // At once: no wait between the click and the reading.
+    const seen = await scene.evaluate((panel, click) => {
+      if (click) [...panel.querySelectorAll("button")].find((b) => b.textContent === "Next").click();
+      return { at: panel.querySelector(".meta").textContent, says: panel.querySelector(".paper-says").textContent,
+        heads: panel.querySelectorAll(".paper-msg").length, lost: panel.querySelectorAll(".paper-msg.stopped").length };
+    }, k > 0);
+    expect(seen).toEqual({ at: `${k + 1} / ${steps.length}`, says: steps[k].say.replaceAll("`", ""),
+      heads: steps[k].msgs.length, lost: steps[k].msgs.filter((m) => m.lost).length });
+  }
+  await expect(next).toBeDisabled();
+  w.check();
+});

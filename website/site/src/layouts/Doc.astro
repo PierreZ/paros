@@ -31,6 +31,7 @@ const PAGES: Record<string, Sibling[]> = {
     { title: "Compartmentalized Paxos", path: "paxos/compartmentalized/" },
     { title: "Quorums", path: "paxos/quorums/" },
     { title: "Concepts", path: "paxos/concepts/" },
+    { title: "The papers", path: "paxos/papers/" },
   ],
   "consensus/": [
     { title: "paros-consensus", path: "consensus/" },
@@ -103,6 +104,7 @@ const next = i >= 0 && i < siblings.length - 1 ? siblings[i + 1] : undefined;
       {kicker && <div class="kicker label">{kicker}</div>}
       <h1>{title}</h1>
       {description && <p class="lede">{description}</p>}
+      <slot name="meta" />
     </div>
     <article class="prose">
       {status && <div class="callout status" data-tag={status.tag}><p set:html={status.html} /></div>}

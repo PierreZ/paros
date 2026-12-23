@@ -671,3 +671,73 @@ button.story-answer:hover, button.story-answer:focus-visible { border-color: var
 .lab-narrator[hidden], .lab-help[hidden], .lab-stuck[hidden], .lab-parts[hidden] { display: none; }
 
 .lab .btn[hidden] { display: none; }
+
+/* ---- the paper walkthroughs (public/paper.js, src/papers.ts) ----
+   A scene is a grid of HTML boxes, so its text keeps its size on a phone (11 px
+   or more). A message is ink, a lost one has the fault colour and ✕, and each
+   mark has a glyph. */
+.titleblock .meta.label { margin-bottom: 0; }
+.paper-entry { margin-bottom: 2.4em; }
+.paper-scene { margin: 1.8em 0; font-family: var(--font-mono); }
+.paper-scene .panel-head .title { padding: 4px 0; }
+.paper-scene .panel-head .meta { white-space: nowrap; }
+.prose .paper-note { margin: 0; padding: 4px 12px 0; font-size: 11px; line-height: 16px; color: var(--muted); }
+.paper-stage { position: relative; padding: 24px 10px; }
+.paper-layer { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.paper-grid { position: static; display: grid; gap: 38px 12px; }
+.paper-actor {
+  position: relative; min-width: 0; padding: 3px; border: 1px solid var(--rule-strong); background: var(--bg);
+  font-size: 11px; line-height: 15px; text-align: center; overflow-wrap: anywhere;
+}
+.paper-name { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0 4px; font-weight: 600; font-size: 12px; }
+.paper-tag { padding: 0 2px; background: var(--panel); color: var(--muted); font-size: 11px; font-weight: 400; line-height: 14px; }
+.paper-line { color: var(--muted); }
+.paper-actor.changed { border-color: var(--fg); }
+.paper-actor.changed .paper-line { color: var(--fg); }
+.paper-actor.proposer .paper-tag, .paper-actor.leader .paper-tag { background: var(--fg); color: var(--bg); }
+.paper-actor.voted, .paper-actor.chosen { border-color: var(--pass); }
+.paper-actor.quorum, .paper-actor.new { border-color: var(--fg); }
+.paper-actor.down { border-color: var(--fail); border-style: dashed; color: var(--muted); }
+.paper-actor.down .paper-label { text-decoration: line-through; }
+.paper-actor.retired { border-style: dotted; color: var(--muted); }
+.paper-mark { font-weight: 600; color: var(--fg); }
+.paper-mark.voted, .paper-mark.chosen { color: var(--pass); }
+.paper-mark.down { color: var(--fail); }
+.paper-mark.lost { color: var(--fault); }
+.paper-mark.retired { color: var(--muted); }
+.paper-slots { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px; margin: 2px 0 1px; }
+.paper-slot { min-width: 15px; padding: 0 2px; border: 1px solid var(--rule-strong); line-height: 14px; }
+.paper-slot.chosen { border-color: var(--pass); background: var(--pass-tint); }
+.paper-slot.pending { border-style: dashed; }
+.paper-slot.empty { border-color: var(--rule); color: var(--muted); }
+.paper-slot.hole { border-style: dotted; color: var(--muted); }
+.paper-group { position: absolute; border: 1px dashed var(--rule-strong); }
+.paper-group.quorum { border: 2px solid var(--fg); }
+.paper-group.chosen, .paper-group.voted { border: 1px solid var(--pass); }
+.paper-group.new { border-style: solid; border-color: var(--fg); }
+.paper-group.down { border-color: var(--fail); }
+.paper-group.retired { border-style: dotted; }
+.paper-group-title {
+  position: absolute; left: 6px; top: -8px; padding: 0 4px; background: var(--bg); color: var(--fg);
+  font-size: 11px; line-height: 14px; white-space: nowrap;
+}
+.paper-group.column .paper-group-title { left: 50%; top: auto; bottom: -8px; transform: translateX(-50%); }
+.paper-group.retired .paper-group-title { color: var(--muted); }
+.paper-wire { fill: none; stroke: var(--rule-strong); stroke-width: 1; }
+.paper-wire.lost { stroke: var(--fault); stroke-dasharray: 3 3; }
+.paper-msg { fill: var(--msg); }
+.paper-msg.lost { fill: var(--fault); }
+.paper-msg text { display: none; font-size: 17px; font-weight: 600; text-anchor: middle; }
+.paper-msg.stopped path { display: none; }
+.paper-msg.stopped text { display: block; }
+.paper-msg-label {
+  position: absolute; padding: 0 3px; border: 1px solid var(--rule); background: var(--bg); color: var(--fg);
+  font-size: 11px; line-height: 14px; white-space: nowrap;
+}
+.prose .paper-key { display: flex; flex-wrap: wrap; gap: 2px 12px; margin: 0; padding: 0 12px 8px; font-size: 11px; line-height: 16px; color: var(--muted); }
+.prose .paper-says { margin: 0; padding: 8px 12px; border-top: 1px solid var(--rule); font-family: var(--font-sans); font-size: 15px; line-height: 1.45; }
+.paper-controls { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 12px 12px; border-top: 1px solid var(--rule); }
+.paper-controls .paper-play { min-width: 7em; }
+@media (max-width: 600px) {
+  .paper-controls .btn { flex: 1 1 0; min-width: 0; padding: 4px 6px; }
+}

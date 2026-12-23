@@ -1,0 +1,25 @@
+---
+// A topic page of a paper walkthrough (src/papers.ts): the page of Doc.astro,
+// with the place in the paper, the scenes of the page for public/paper.js, and
+// a pager through the topics of the paper. The index is before the first
+// topic and after the last one.
+import Doc from "./Doc.astro";
+import { url } from "../nav";
+import { check, INDEX, pathOf, sectionsOf, topicPage } from "../papers";
+
+interface Props { frontmatter: { paper: string; topic: string; scenes: string; description: string } }
+const { frontmatter: fm } = Astro.props;
+check();
+const { paper, topic, n, of, data } = topicPage(fm.paper, fm.topic);
+const index = { title: "The papers", path: INDEX };
+const siblings = [index, ...paper.topics.map((t) => ({ title: t.title, path: pathOf(paper, t) })), index];
+---
+<Doc title={topic.title} description={fm.description} kicker={`Paper · ${paper.title}`} section="paxos/" siblings={siblings}>
+  <p slot="meta" class="meta label">
+    <a href={paper.link}>Paper: {sectionsOf(topic)}</a>
+    <span class="tnum">page {n} of {of}</span>
+  </p>
+  <slot />
+  <script is:inline type="application/json" id="paper-scenes" set:html={JSON.stringify(data).replace(/</g, "\\u003c")} />
+  <script is:inline src={url("paper.js")} />
+</Doc>

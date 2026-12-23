@@ -1,0 +1,23 @@
+---
+// The index of the paper walkthroughs, from the registry of src/papers.ts.
+import Doc from "../../../layouts/Doc.astro";
+import { url } from "../../../nav";
+import { check, PAPERS, pathOf, sectionsOf } from "../../../papers";
+check();
+---
+<Doc title="The papers" kicker="Paxos" section="paxos/"
+  description="Papers behind the flavors, told page by page with drawings. You need to know Multi-Paxos first.">
+  {PAPERS.map((paper) => (
+    <section class="paper-entry">
+      <h2 id={paper.slug}>{paper.title}</h2>
+      <p class="aside">{paper.authors}, {paper.year}. <a href={paper.link}>The paper</a></p>
+      <nav aria-label={`The pages of ${paper.title}`}>
+        <ol class="index-list">
+          {paper.topics.map((t) => (
+            <li><a href={url(pathOf(paper, t))}>{t.title}</a><span class="desc">{sectionsOf(t)}</span></li>
+          ))}
+        </ol>
+      </nav>
+    </section>
+  ))}
+</Doc>
