@@ -13,9 +13,10 @@ parosd --listen 127.0.0.1:4501 --data ./cell/1 --cell 127.0.0.1:4501,127.0.0.1:4
 - `--cell`, or `PAROS_CELL`, names the machines of the cell. A machine that lost
   its disk asks them for the plan.
 
-The program prints two lines on stderr when it starts, and one when it fails.
-The second line says which machine it is, and warns before it deletes the stores
-of an older one. SIGINT and SIGTERM end it at once with code 0. The other exit
+The program logs on stderr, one line for each fact: what it found on its disk,
+which journals it runs tasks for, a task that ended, when it becomes the
+controller, and the error that ends it. It warns before it deletes the stores of
+an older machine. `--log`, or `PAROSD_LOG`, sets the level. SIGINT and SIGTERM end it at once with code 0. The other exit
 codes:
 
 | Code | Meaning |
@@ -27,7 +28,8 @@ The program raises its soft limit of open files to the hard one: each store
 holds about four files.
 
 Whoever runs the program starts it again after 75. `scripts/demo-cell.sh` has
-the loop, and runs five machines on one host.
+the loop, and runs five machines on one host. `docs/demo.md` is that demo, to
+type by hand.
 
 The library:
 
@@ -37,6 +39,7 @@ returns only on an error.
 - `src/machine.rs`: `run`. It opens the disk, starts the tasks that the
   manifest names, and answers the calls of the cell.
 - `src/flags.rs` and `src/main.rs`: the program.
+- `src/events.rs`: the lines of the log.
 - `src/disk.rs`: the manifest and the directory of each store, with the format
   rule.
 - `src/follow.rs`: reads the control journal again and again, and gives the

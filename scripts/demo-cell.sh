@@ -7,6 +7,9 @@
 # starts them again at once, and waits until the cell is back, three times.
 # "Back" means that each of the two journals of the cell has a leader and
 # answers a read (`crates/bin/parosd/examples/cell_journals.rs`).
+# Between the two, it runs the commands of docs/demo.md: it creates a journal,
+# writes to it, kills one machine and then the controller. After each step the
+# journal must hold every record, one time.
 # Each parosd starts with a low limit of open files, which it must raise.
 # It also checks that a parosd which cannot listen starts again, what a
 # parosd refuses, and how it stops. The `checks` job of
@@ -129,7 +132,10 @@ print(*(one.getsockname()[1] for one in held))
 ')
 socket_of() { echo "127.0.0.1:$(cut -d' ' -f"$1" <<<"$ports")"; }
 PAROS_CELL=$(for n in $MACHINES; do socket_of "$n"; done | paste -sd,)
-export PAROS_CELL parosctl
+export PAROS_CELL
+# The commands below are the ones of docs/demo.md, as a person types them
+# (scripts/check-demo.sh).
+export PATH="$programs:$PATH"
 
 # The loop of each machine, by its number.
 declare -A loops
@@ -172,7 +178,7 @@ for n in $MACHINES; do start "$n"; done
 
 echo "== parosctl init"
 began=$(now)
-first=$(timeout "$LIMIT" "$parosctl" init) || fail "init failed"
+first=$(timeout "$LIMIT" parosctl init) || fail "init failed"
 echo "$first"
 echo "init took $(since "$began")"
 grep -qx "The cell is ready" <<<"$first" || fail "init did not say that the cell is ready"
@@ -180,7 +186,7 @@ ready=$(grep -E '^  127\.0\.0\.1:[0-9]+ +- ready$' <<<"$first" | sort -u | wc -l
 [ "$ready" -eq 5 ] || fail "$ready different machines are ready, not 5"
 
 echo "== parosctl init again goes on with the plan"
-again=$(timeout "$LIMIT" "$parosctl" init) || fail "the second init failed"
+again=$(timeout "$LIMIT" parosctl init) || fail "the second init failed"
 [ "$again" = "$first" ] || fail "the second init printed: $again"
 
 # The election of the first leaders can take longer than init.
@@ -216,28 +222,30 @@ if [ "${DEMO_MEASURE:-}" = 1 ]; then
   done
 fi
 
-# cell_says TEXT ARGS..: `parosctl ARGS' prints a line that matches TEXT.
-cell_says() {
+# says TEXT COMMAND..: COMMAND prints a line that matches TEXT.
+says() {
   local text=$1 command
   shift
-  printf -v command '%q ' "$parosctl" "$@"
+  printf -v command '%q ' "$@"
   wait_until "$command" "$text" "$LIMIT"
 }
 
-# write RECORD: adds one record to the journal of the demo.
+# wrote parosctl write JOURNAL RECORD: adds one record to the journal.
 written=()
-write() {
+wrote() {
+  local said
   # Not in a loop: a write with no answer can still land, and then a second
   # one writes the record two times.
-  timeout "$LIMIT" "$parosctl" --timeout "$LIMIT" write acme/orders "$1" | tee write.out
-  grep -q "^Committed (position ${#written[@]})$" write.out || fail "the write of \`$1' failed"
-  written+=("$1")
+  said=$("$@") || fail "the write of \`${*: -1}' failed"
+  echo "$said"
+  [ "$said" = "Committed (position ${#written[@]})" ] || fail "the write is at another position"
+  written+=("${*: -1}")
 }
 
 # The journal holds each record that was written, one time, in order.
 read_all() {
   local held
-  held=$(timeout "$LIMIT" "$parosctl" --timeout "$LIMIT" read acme/orders) || fail "a read failed"
+  held=$(parosctl read acme/orders) || fail "a read failed"
   [ "$held" = "$(printf '%s\n' "${written[@]}")" ] || fail "the journal holds: $held"
   echo "the journal holds its ${#written[@]} records"
 }
@@ -245,44 +253,50 @@ read_all() {
 # The number of the machine that `status' names as the controller.
 controller() {
   local at n
-  cell_says "^  Controller  *- 127" status
-  at=$("$parosctl" status | sed -n 's/^  Controller  *- //p')
+  says "^  Controller  *- 127" parosctl status
+  at=$(parosctl status | sed -n 's/^  Controller  *- //p')
   for n in $MACHINES; do [ "$(socket_of "$n")" != "$at" ] || echo "$n"; done
+}
+
+# `status' names a controller, and it is not machine N.
+controller_is_not() {
+  local command="parosctl status | grep '^  Controller  ' | grep -v -- '- $(socket_of "$1")\$'"
+  wait_until "$command" "- 127" "$LIMIT"
 }
 
 echo "== a tenant, a journal, a record"
 began=$(now)
-"$parosctl" --timeout "$LIMIT" tenant create acme
-"$parosctl" --timeout "$LIMIT" create acme/orders
-write hello
+parosctl tenant create acme
+parosctl create acme/orders
+wrote parosctl write acme/orders hello
 read_all
 echo "the first record is back $(since "$began") after the creation of the tenant"
-cell_says "^  1. acme$" tenant list
-cell_says "^  1. acme/orders$" list acme
-"$parosctl" show acme/orders
-cell_says "^The cell is available\.$" status
-"$parosctl" status
+says "^  1. acme$" parosctl tenant list
+says "^  1. acme/orders$" parosctl list acme
+parosctl show acme/orders
+says "^The cell is available\.$" parosctl status
+parosctl status
 
 echo "== one machine dies: the journal goes on"
 leads=$(controller)
 other=$((leads % 5 + 1))
 stop KILL "$other"
-cell_says "$(socket_of "$other") does not answer" status
-write "one machine is dead"
+says "$(socket_of "$other") does not answer" parosctl status
+wrote parosctl write acme/orders "one machine is dead"
 read_all
 start "$other"
-cell_says "^The cell is available\.$" status
+says "^The cell is available\.$" parosctl status
 
 echo "== the controller dies: another machine takes its place"
 stop KILL "$leads"
 began=$(now)
-"$parosctl" --timeout "$LIMIT" create acme/bills
-echo "create works again $(since "$began") after the controller died"
-[ "$(controller)" != "$leads" ] || fail "status still names the dead controller"
-write "the controller is dead"
+controller_is_not "$leads"
+echo "another machine is the controller $(since "$began") after it died"
+parosctl create acme/bills
+wrote parosctl write acme/orders "the controller is dead"
 read_all
 start "$leads"
-cell_says "^The cell is available\.$" status
+says "^The cell is available\.$" parosctl status
 
 for round in 1 2 3; do
   echo "== kill -9 of all five, and a start at once ($round of 3)"
@@ -290,20 +304,21 @@ for round in 1 2 3; do
   stop KILL $MACHINES
   for n in $MACHINES; do start "$n"; done
   began=$(now)
-  wait_until "$(printf '%q init' "$parosctl")" "The cell is ready" "$LIMIT"
+  wait_until "parosctl init" "The cell is ready" "$LIMIT"
   journals_work
   echo "all five are back after $(since "$began")"
   read_all
-  write "restart $round"
+  wrote parosctl write acme/orders "restart $round"
 done
-back=$(timeout "$LIMIT" "$parosctl" init) || fail "the last init failed"
+back=$(timeout "$LIMIT" parosctl init) || fail "the last init failed"
 [ "$back" = "$first" ] || fail "the cell came back as: $back"
 
 echo "== the cell that came back has a controller"
 began=$(now)
-"$parosctl" --timeout "$LIMIT" tenant create later
-echo "create works $(since "$began") after the last start"
-cell_says "^The cell is available\.$" status
+controller >/dev/null
+echo "a controller is there $(since "$began") after the last start"
+parosctl tenant create later
+says "^The cell is available\.$" parosctl status
 
 echo "== a parosd whose port is taken starts again until it is free"
 stop TERM 5
@@ -319,7 +334,7 @@ wait_until "cat holder.out" held "$LIMIT"
 start 5
 wait_until "cat 5.log" "ended with 75" "$LIMIT"
 kill "$holder"
-wait_until "$(printf '%q init' "$parosctl")" "The cell is ready" "$LIMIT"
+wait_until "parosctl init" "The cell is ready" "$LIMIT"
 journals_work
 
 echo "== what a parosd refuses"
@@ -333,7 +348,7 @@ stop TERM 1
 rm cell/1/manifest/*.hint
 start 1
 wait_until "cat 1.log" "the manifest is damaged.* that it deletes: [1-9]" "$LIMIT"
-wait_until "$(printf '%q init' "$parosctl")" "$(socket_of 1) .*lost its disk" "$LIMIT"
+wait_until "parosctl init" "$(socket_of 1) .*lost its disk" "$LIMIT"
 journals_work
 read_all
 
