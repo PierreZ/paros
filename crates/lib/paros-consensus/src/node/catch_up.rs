@@ -188,10 +188,13 @@ impl ColocatedNode {
             self.send(from, request);
             return;
         }
-        let state = match self
-            .catch_up
-            .take_page(point, page.state, page.start, page.next)
-        {
+        let state = match self.catch_up.take_page(
+            point,
+            page.state,
+            page.start,
+            page.next,
+            self.limits.table_patience,
+        ) {
             Page::Whole(state) => state,
             Page::More(_) => {
                 probe!(

@@ -174,6 +174,15 @@ pub const MUST_REACH: &[Must] = &[
          draws a new election timeout",
     ),
     mark(
+        "paros-journal: a leader outside waits like a member",
+        "a leader outside its configuration waits for a stalled slot as long as a member, and \
+         not for the widest election timeout of a spare",
+    ),
+    mark(
+        "recover: a leader outside its configuration resigns on a stalled log",
+        "a leader outside its configuration whose slot stays open for a timeout resigns",
+    ),
+    mark(
         "paros-journal: a node announces itself to the controllers",
         "a node tells each controller that did not ask it for feedback for two controller beats \
          where it is",
@@ -370,6 +379,10 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "paros-journal: a node at its read bound refuses a read",
         "a node that holds `held_calls` reads or readers answers a new read busy (L27)",
+    ),
+    mark(
+        "paros-journal: a node rests from its scrub",
+        "a member leaves its disk to the journal after a scrub (`Tunables::scrub_rest`)",
     ),
     // Each step of a matchmaker handover (MMP §5).
     mark(

@@ -48,7 +48,8 @@ unbatchers fan the replica's results back out to the clients.
 A lost `Accept` or `Accepted` heals by a new round: the leader's own election clock, or a
 learner's `Recover` (frankenpaxos), one election timeout later (`node/recover.rs`). At round `n`,
 slot `s` goes to the pair `s + n`: proxy `(s + n) mod p` and column `((s + n) / p) mod cols`, so in
-`p * cols` rounds a slot meets every pair ([`specs/tla/grid-recover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/grid-recover/)). The new round's Phase 1
+`p * cols` rounds a slot meets every pair ([`specs/tla/grid-recover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/grid-recover/)). A slot of a proxy leader
+that is behind goes to another one, in half of the rounds (`node/proxies.rs`). The new round's Phase 1
 meets every column, so it finds the value or proves that none was chosen. On plain Multi-Paxos a
 lost `Accept` costs a campaign; frankenpaxos's plain MultiPaxos keeps a re-send timer, the core
 does not.

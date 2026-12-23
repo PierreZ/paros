@@ -1,0 +1,93 @@
+//! The proxy leaders that a leader hears: the newest beat that each of them
+//! answered, and the pick of the proxy of a round.
+//!
+//! The paper gives each `Phase2a` to a proxy leader drawn at random (SRSM
+//! §3.1), so any choice of a live one is the paper's. The pair rule
+//! ([`AcceptorConfig::proxy_of`](crate::membership::AcceptorConfig::proxy_of))
+//! gives a proxy leader that is down one slot in `p`, and each such slot
+//! waits an election timeout for a new round (`node/recover.rs`). So a leader
+//! skips a proxy leader that is **behind**: another one answered a newer beat.
+//! The slots of the one it skips go round the others.
+//!
+//! - A proxy leader that is down is behind at the next beat. One that is slow
+//!   is behind while the others are faster, however many beats it answers: a
+//!   round through it takes twice as long as a beat, and can outlast the
+//!   patience of a learner, which the leader does not know.
+//! - One that answers the newest beat too gets its slots again. With none that
+//!   answers, or with all of them as slow, none is behind and the pair rule
+//!   stands.
+//! - What the leader heard outlives the leadership. A slot that a proxy leader
+//!   holds when it stops ends the ballot, and the same node leads again at the
+//!   next one: it must not learn again who is behind.
+//! - The rounds alternate: for `p * cols` rounds a leader skips, and for the
+//!   next `p * cols` rounds the pair rule stands. An answer to a beat does not
+//!   show that a proxy leader reaches the acceptors. One that answers before
+//!   the others and reaches none takes every slot, and the pair rule moves
+//!   each slot past it. Without such a fault, a leadership whose node
+//!   already heard the answers lasts at a round that skips.
+//! - The choice changes no decision: a proxy leader contributes nothing to
+//!   it ([`crate::proxy_leader`]). The column of the round stays the one of
+//!   its slot and ballot, which the proxy leader derives by itself.
+//!
+//! The cost: a proxy leader whose answers come a beat after the first ones gets
+//! no slot in the rounds that skip, also when it is fast enough for a round
+//! (D14 of `docs/design/paper-departures.md`). One that does not reach the
+//! acceptors is not behind (L32 of `docs/design/known-limits.md`).
+
+use std::collections::BTreeMap;
+
+use super::{Ballot, ColocatedNode, NodeRole, Slot};
+use crate::membership::ProxyId;
+
+/// The number of the newest beat that each proxy leader answered. Volatile.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Answered(BTreeMap<ProxyId, u64>);
+
+impl ColocatedNode {
+    /// A proxy leader answered beat number `beat` of this leadership.
+    #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, from = from.0)))]
+    pub(super) fn on_proxy_heartbeat_ack(&mut self, from: ProxyId, ballot: Ballot, beat: u64) {
+        // A node that restarted counts its beats from zero again, at a later
+        // ballot: only the ballot and the number together name a beat.
+        if self.role != NodeRole::Leader || ballot != self.ballot || beat > self.beats {
+            return;
+        }
+        if !from.is_in(self.belief.config().proxy_count()) {
+            return;
+        }
+        let newest = self.answered.0.entry(from).or_insert(beat);
+        *newest = beat.max(*newest);
+    }
+
+    /// The proxy leader that this leader hands the round of `slot` to: the
+    /// one of the pair rule, or another one when that one is behind. `None`
+    /// on a deployment without proxies.
+    pub(super) fn pick_proxy(&self, slot: Slot) -> Option<ProxyId> {
+        let config = self.belief.config();
+        let count = config.proxy_count();
+        let round = self.ballot.round;
+        let proxy = config.proxy_of(slot, round)?;
+        if (round / config.pairs()) % 2 == 1 {
+            return Some(proxy);
+        }
+        let answered = |id: ProxyId| self.answered.0.get(&id).copied().unwrap_or(0);
+        let ids = (0..count).map(|id| ProxyId(u64::try_from(id).expect("a count fits a u64")));
+        let newest = ids.clone().map(answered).max().unwrap_or(0);
+        if answered(proxy) == newest {
+            return Some(proxy);
+        }
+        probe!(
+            reachable,
+            "phase2: a round skips a proxy leader that is behind"
+        );
+        let ahead: Vec<ProxyId> = ids.filter(|id| answered(*id) == newest).collect();
+        // The slots of one proxy are `count` apart, so the turn moves by one
+        // from each of them to the next: they go round the others.
+        let pair = slot.0.wrapping_add(round);
+        let turn = pair / u64::try_from(count).expect("a count fits a u64");
+        let rank = ProxyId::of(Slot(turn), 0, ahead.len()).expect("one proxy is ahead");
+        let picked = ahead[usize::try_from(rank.0).expect("a rank below a count")];
+        assert!(picked != proxy, "a proxy that is behind gets no round");
+        Some(picked)
+    }
+}

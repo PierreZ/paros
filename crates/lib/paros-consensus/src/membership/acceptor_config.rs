@@ -526,8 +526,9 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     /// every proxy with every column: a slot that a down proxy or a down
     /// acceptor holds reaches a live pair at a later round (`Recover`,
     /// `node/recover.rs`). Every party that sees the ballot (the leader, a
-    /// proxy, a reader of a trace) derives the same pair without carrying
-    /// it. The sum `slot + round` wraps at `u64::MAX`; a log and a round
+    /// proxy, a reader of a trace) derives the same column without carrying
+    /// it. The proxy is the leader's own pick, which can leave this rule for
+    /// `p * cols` rounds at a time (`node/proxies.rs`). The sum `slot + round` wraps at `u64::MAX`; a log and a round
     /// counter that both come near `2^63` are out of reach, so the walk
     /// through the pairs holds for every reachable slot and round.
     /// `301b57d:specs/tla/grid-recover/` checks the rule, and its controls that
@@ -556,10 +557,18 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
         column
     }
 
-    /// The proxy the `Phase2a` of `slot` at a ballot of round `round` is
-    /// delegated to under this configuration: `(slot + round) % p`, `None`
+    /// The pairs of a proxy and a column, `p * cols`: a slot meets each of
+    /// them once in that many rounds ([`AcceptorConfig::column_of`]).
+    pub(crate) fn pairs(&self) -> u64 {
+        let pairs = self.proxy_count().max(1) * self.quorum_system.columns();
+        u64::try_from(pairs).expect("a count fits a u64")
+    }
+
+    /// The proxy the pair rule gives the `Phase2a` of `slot` at a ballot of
+    /// round `round` under this configuration: `(slot + round) % p`, `None`
     /// on a deployment without proxies ([`AcceptorConfig::column_of`] has
-    /// the rule).
+    /// the rule). In half of the rounds the leader hands the slot to another
+    /// one when that one is behind (`node/proxies.rs`).
     #[must_use]
     pub fn proxy_of(&self, slot: Slot, round: u64) -> Option<ProxyId> {
         ProxyId::of(slot, round, self.proxy_count())

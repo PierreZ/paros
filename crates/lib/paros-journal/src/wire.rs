@@ -165,8 +165,8 @@ pub enum Packet {
     /// The result of one request, to its client.
     Reply(Reply),
     /// A message from proxy leader `from` to a node (Compartmentalized
-    /// Paxos §3.1): an `Accept` it fans out, or the `Commit` of a round it
-    /// decided. A node steps it as it steps [`Packet::Peer`].
+    /// Paxos §3.1): an `Accept` it fans out, the `Commit` of a round it
+    /// decided, or its answer to a beat of the leader. A node steps it as it steps [`Packet::Peer`].
     FromProxy {
         /// The sender.
         from: ProxyId,
@@ -190,9 +190,9 @@ pub enum Feedback {
         /// The feedback of its core.
         node: NodeFeedback,
         /// Its store is whole: a scrub read all of it since the store
-        /// opened with no damage found, and the node holds again each
-        /// record that the store handed over as faulty. A controller
-        /// offers only a node with a whole store as a spare.
+        /// opened, and the store knows of no damage since that pass began
+        /// ([`Scrubbed`](crate::ports::Scrubbed)). A controller offers only
+        /// a node with a whole store as a spare.
         whole: bool,
     },
     /// The feedback of a matchmaker.

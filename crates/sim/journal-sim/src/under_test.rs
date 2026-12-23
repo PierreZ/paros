@@ -90,6 +90,7 @@ pub mod record_rot;
 pub mod recorded;
 pub mod stale;
 mod translate;
+pub mod whole;
 pub mod writers;
 
 use std::collections::BTreeSet;
@@ -141,7 +142,12 @@ use lossy::{Loss, Lossy};
 use planted::{Break, Edge, Planted};
 use recorded::{Framed, Ordered, RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage};
 use stale::{SharedStorage, StaleAccepts};
+use whole::WholeReports;
 use writers::WriterBreak;
+
+/// The node that never learns the log under [`Break::Lag`]: a member of the
+/// first configuration.
+const LAGS: NodeId = NodeId(1);
 
 /// The role of a node task of the first configuration.
 const NODE: &str = "node";
@@ -197,35 +203,47 @@ const PAGES: &str = "journal-sim core pages";
 
 /// The pages of the core of this seed, drawn on the first call: half of
 /// the seeds run the default pages (each at its ceiling), the others draw
-/// small pages of the recovery, the promises, the apply walk and the
-/// client table of a trim point, one to eight entries, so that each walks
-/// its continuation: a recovery over many batches, a `Promise` over many
-/// pages, an apply walk that yields, and a trim point over many pages.
+/// small pages of the recovery, the promises, the apply walk, the client
+/// table of a trim point and the registry, one to eight entries, so that
+/// each walks its continuation: a recovery over many batches, a `Promise`
+/// over many pages, an apply walk that yields, a trim point over many
+/// pages, a matchmaker answer over many pages, and a leader feedback that
+/// leaves out its older prior configurations.
 fn core_pages(ctx: &SimContext) -> Limits {
-    let (recovery_page, promise_page, apply_page, table_page) =
-        if let Some(pages) = ctx.state().get::<(usize, usize, usize, usize)>(PAGES) {
-            pages
+    let (recovery_page, promise_page, apply_page, table_page, registry_page) = if let Some(pages) =
+        ctx.state()
+            .get::<(usize, usize, usize, usize, usize)>(PAGES)
+    {
+        pages
+    } else {
+        let random = ctx.random();
+        let pages = if random.random_bool(0.5) {
+            let d = Limits::DEFAULT;
+            (
+                d.recovery_page,
+                d.promise_page,
+                d.apply_page,
+                d.table_page,
+                d.registry_page,
+            )
         } else {
-            let random = ctx.random();
-            let pages = if random.random_bool(0.5) {
-                let d = Limits::DEFAULT;
-                (d.recovery_page, d.promise_page, d.apply_page, d.table_page)
-            } else {
-                (
-                    random.random_range(1..9usize),
-                    random.random_range(1..9usize),
-                    random.random_range(1..9usize),
-                    random.random_range(1..9usize),
-                )
-            };
-            ctx.state().publish(PAGES, pages);
-            pages
+            (
+                random.random_range(1..9usize),
+                random.random_range(1..9usize),
+                random.random_range(1..9usize),
+                random.random_range(1..9usize),
+                random.random_range(1..9usize),
+            )
         };
+        ctx.state().publish(PAGES, pages);
+        pages
+    };
     Limits {
         recovery_page,
         promise_page,
         apply_page,
         table_page,
+        registry_page,
         ..Limits::DEFAULT
     }
 }
@@ -382,7 +400,8 @@ pub struct ParosJournal {
     edge: Edge,
     /// Which seeds run an acceptor grid ([`ParosJournal::on_a_grid`]).
     grids: Grids,
-    /// The planted break of a change of members ([`planted`]), if any.
+    /// The planted break that keeps the journal from settling ([`planted`]),
+    /// if any.
     planted: Option<Break>,
     /// The planted break of the stores ([`lossy`]), if any.
     loss: Option<Loss>,
@@ -453,6 +472,7 @@ impl ParosJournal {
     /// and the recorder of its promises, votes and reports.
     fn node_network<N>(
         self,
+        id: NodeId,
         network: N,
         ctx: &SimContext,
         config: &JournalConfig,
@@ -464,7 +484,9 @@ impl ParosJournal {
                 recorder: recorder.clone(),
                 inner: Planted {
                     inner: network,
-                    planted: self.planted,
+                    planted: self
+                        .planted
+                        .filter(|planted| *planted != Break::Lag || id == LAGS),
                 },
                 shards: ctx.shards(),
                 hosts: Self::declared_hosts(config),
@@ -1655,7 +1677,9 @@ impl ParosJournal {
                     }
                 })
             };
-            let network = self.node_network(network, ctx, &config, recorder.clone(), retiring);
+            let network = self
+                .node_network(id, network, ctx, &config, recorder.clone(), retiring)
+                .judging(storage.whole.clone());
             let random = MoonpoolRandom(ctx.random().clone());
             let node = async {
                 let ran = if self.stale_accepts {
@@ -1730,6 +1754,7 @@ impl ParosJournal {
             },
             recorder: recorder.clone(),
             agreement: Agreement::node(ctx, recorder),
+            whole: WholeReports::new(ctx, recorder),
             sealed_damaged: false,
         })
     }
@@ -2514,7 +2539,7 @@ impl<N> Declared<N> {
             "journal-sim: the declared check reads a quiet leader"
         );
         assert_sometimes!(
-            leading.prior.len() > 1,
+            leading.prior.len() + leading.prior_cut > 1,
             "journal-sim: a leader holds two prior configurations"
         );
         let hosts = |members: &[NodeId]| {
