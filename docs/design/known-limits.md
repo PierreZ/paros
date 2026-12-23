@@ -282,18 +282,22 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   the longest range can still be restarted by the campaigns of other members (a `Prepare` of a
   node outside the configuration does not restart a member's clock). The first range comes back once a
   leader lasts.
-- **L36. The failure contract is not kept in five places** (`failure-contract.md`, decided by
+- **L36. The failure contract is not kept in six places** (`failure-contract.md`, decided by
   Pierre on 2026-12-23). The contract says what a journal owes when a role stops answering. The
   code differs:
   - A leader does not skip a column of a grid that has a silent acceptor (L32), and a reader does
-    not leave a row that has one.
+    not avoid a row that has one: only a retry, one read window later, may take another row.
   - Nothing replaces a proxy leader, a batcher or an unbatcher: each is a fixed list of addresses
     of the `JournalConfig`, for the life of the journal. A machine that is lost for good leaves
     one fewer of each.
-  - Nothing replaces a replica (L35).
-  - The journal controller has one window for every role (`Policy::silent_windows`), not one for
-    each class (L15).
-  - No simulation judge is tied to a row of the contract.
+  - No journal has a replica tier, and the core replaces no replica of a tier (L35).
+  - The cell gives the seats of a lost machine only to a new machine at the same address
+    (`cell.md`, decision 4). A machine that is gone for good leaves its journal controllers and
+    its spares with no replacement.
+  - The journal controller has a window for the acceptors (`Policy::silent_windows`) and one for
+    the matchmakers (`Policy::install_ticks`), and none for the other roles (L15).
+  - Only the skip of a proxy leader has a simulation judge tied to its row (the walk
+    `lost-proxy` of consensus-sim, D14).
 
   What would decide each point: its rule, with a simulation judge and a red control. How the
   address of a new proxy leader, batcher, unbatcher or replica reaches the leader and the clients
