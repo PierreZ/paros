@@ -307,6 +307,7 @@ where
     let core = ColocatedNode::new(&counted, config.core_limits())
         .with_unbatcher_count(config.unbatchers.len());
     drop(image);
+    shard::boot_node(config, id, core.acceptor().promised());
     let spare = !core.is_acceptor();
     let patience = Patience::new(
         config.tunables.election_ticks,
@@ -667,9 +668,10 @@ where
     /// Declares to a simulation the move from `from` to `target` that this
     /// node just started ([`crate::shard`]). The registration of `target`
     /// has not left yet: once it reaches a matchmaker quorum, every later
-    /// leader needs a Phase-1 quorum of `target` until a GC floor passes it, so the simulation must hold on `target` from now on, while
-    /// this node is a candidate and declares no view. It forgets what it
-    /// declared as the leader, so that it declares again when it leads.
+    /// leader needs a Phase-1 quorum of `target` until the registration
+    /// ends, so the simulation must hold on `target` from now on, while this
+    /// node is a candidate and declares no view. It forgets what it declared
+    /// as the leader, so that it declares again when it leads.
     ///
     /// The call keeps every configuration in force (the view this node
     /// declared last as the leader, and the prior configurations of its
@@ -681,7 +683,12 @@ where
     /// round that no Phase 1 won yet (a campaign), and a round that never
     /// wins must not hide the view of the leader that wins instead. The
     /// target also gets the shard of a registration at `ballot`
-    /// ([`Self::declare_registration`]), also when the call is dropped.
+    /// ([`Self::declare_registration`]), also when the call is dropped. The
+    /// call comes before the persist of the move: a crash can leave the move
+    /// on the disk before the persist returns, and this node then campaigns
+    /// with the target after its boot. When the disk does not hold a move at
+    /// a fresh round, that boot ends the shard ([`shard::boot_node`]). A move
+    /// at the next step of `led` ends with the floor of the next leader.
     fn declare_reconfiguration(
         &mut self,
         led: Ballot,
@@ -741,7 +748,8 @@ where
     /// above the highest ballot that registered it is effective
     /// ([`Self::end_passed_registrations`]), or until every matchmaker
     /// refuses its stale campaigns as released and a floor passed each
-    /// order that registered it ([`shard::report_matchmaker`]). Until then
+    /// order that registered it ([`shard::report_matchmaker`]). A boot ends
+    /// an order that the disk never held ([`shard::boot_node`]). Until then
     /// each later campaign that meets the registration at one matchmaker
     /// needs a majority of `members` (MMP §3.2), whoever leads: the shard of
     /// the nodes names only what the leader knows is in force. A stale campaign (a node
@@ -1218,6 +1226,7 @@ where
             } => {
                 let answer = self.reconfigure(since, members, addresses);
                 if matches!(answer, ClientAnswer::Reconfiguring(_)) {
+                    hint!("paros-journal: a reconfiguration is declared, not durable").await;
                     // The round of the move is durable before the operator
                     // hears that it started.
                     self.drain().await?;
@@ -1831,17 +1840,18 @@ fn mark_change_refused(refusal: ChangeRefusal) {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::future::Future;
     use std::io;
     use std::pin::pin;
+    use std::rc::Rc;
     use std::sync::Mutex;
     use std::task::{Context, Poll, Waker};
     use std::time::Duration;
 
     use paros_consensus::Value;
-    use paros_consensus::contract::{MemStorage, Party};
+    use paros_consensus::contract::{AcceptorWrite, MemStorage, Party};
     use paros_consensus::journal::{ClientAddress, Entry, JournalId, LeaderUuid, Seq};
     use paros_consensus::matchmaker::{FromMatchmaker, MatchOutcome, MatchRefusal, MatchReply};
     use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
@@ -1917,6 +1927,66 @@ mod tests {
             Poll::Ready(result) => result,
             Poll::Pending => panic!("node 1 ran on a storage that is not its own"),
         }
+    }
+
+    /// The shards that ended.
+    struct Gone(Rc<RefCell<Vec<String>>>);
+
+    impl moonpool_buggify::shard::Sink for Gone {
+        fn declare(&self, declaration: moonpool_buggify::shard::Declaration) {
+            if declaration.sets.is_none() {
+                self.0.borrow_mut().push(declaration.name);
+            }
+        }
+    }
+
+    /// Node 1 declared an order at round 2, and crashed. Its next boot ends
+    /// the shard when the disk holds no promise of round 2, and only then.
+    #[test]
+    fn a_boot_ends_the_shard_of_an_order_that_the_disk_lost() {
+        let config = journal(1);
+        let target = nodes(&[1, 2]);
+        let ballot = Ballot {
+            round: 2,
+            node: NodeId(1),
+            step: 0,
+        };
+        let ended = |writes: &[WriteOp]| {
+            let gone = Rc::new(RefCell::new(Vec::new()));
+            let _clear = shard::tests::ClearSink::install(Box::new(Gone(Rc::clone(&gone))));
+            let host = |address: &Address| address.0.clone();
+            let book = AddressBook::new(&config);
+            let at = (ballot, None);
+            assert!(shard::declare_registration(
+                &config,
+                &book,
+                NodeId(1),
+                at,
+                &target,
+                &host
+            ));
+            let mut disk = MemStorage::new(config.node_config(NodeId(1)));
+            disk.apply(writes);
+            let run = run_node(
+                &config,
+                NodeId(1),
+                NodeDisk(Some(disk)),
+                Unused,
+                Unused,
+                Unused,
+            );
+            let poll = pin!(run)
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()));
+            assert!(poll.is_pending(), "node 1 runs: {poll:?}");
+            gone.take()
+        };
+        let shard = shard::registration(config.journal, NodeId(1), &target);
+        assert_eq!(ended(&[]), vec![shard]);
+        assert_eq!(
+            ended(&[WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot))]),
+            Vec::<String>::new()
+        );
     }
 
     /// A network that delivers one controller's ask for feedback, then

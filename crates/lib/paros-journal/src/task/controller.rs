@@ -165,9 +165,10 @@ struct Controller<'a, N> {
     view: View,
     /// Every node that a matchmaker reported it holds retired.
     held_retired: BTreeSet<NodeId>,
-    /// The spares of a reconfiguration that the leader refused because the
-    /// matchmakers hold one of them retired.
-    refused: BTreeSet<NodeId>,
+    /// The spares of each reconfiguration that the leader refused because
+    /// the matchmakers hold one of them retired. The refusal does not name
+    /// the retired one ([`Controller::refused_spares`]).
+    refused: BTreeSet<Vec<NodeId>>,
     /// The nodes whose last feedback said that their store is whole
     /// ([`Feedback::Node`]): only such a node is a spare.
     whole: BTreeSet<NodeId>,
@@ -374,7 +375,7 @@ impl<'a, N: Network> Controller<'a, N> {
                 answer: ClientAnswer::ChangeRefused(ChangeRefusal::Retired),
             } => {
                 if let Some((_, adds)) = self.last_order.take_if(|(call, _)| *call == id) {
-                    self.refused.extend(adds);
+                    self.refused.insert(adds);
                 }
             }
             Packet::Feedback {
@@ -599,12 +600,53 @@ impl<'a, N: Network> Controller<'a, N> {
         (fresh, gone.into_iter().collect())
     }
 
+    /// The spares that explain every refused reconfiguration
+    /// ([`Self::refused`]): a smallest set of nodes with one of each refused
+    /// set. A set that holds a node that `out` names is explained by it. So
+    /// one retired spare never takes a good one with it for ever: the
+    /// retired nodes together explain every refusal, so there are never
+    /// more suspects than retired nodes, and at least as many nodes stay
+    /// spares as are good. No order repeats a refused set, since one of its
+    /// nodes is no spare, so each refusal tells something new.
+    fn refused_spares(&self, out: impl Fn(&NodeId) -> bool) -> BTreeSet<NodeId> {
+        /// Adds to `suspects` at most `more` nodes, so that each set holds
+        /// one. Returns `false`, with `suspects` as it was, when it cannot.
+        fn explain(sets: &[&Vec<NodeId>], more: usize, suspects: &mut BTreeSet<NodeId>) -> bool {
+            let Some(open) = sets
+                .iter()
+                .find(|set| set.iter().all(|id| !suspects.contains(id)))
+            else {
+                return true;
+            };
+            more > 0
+                && open.iter().any(|id| {
+                    suspects.insert(*id);
+                    let explained = explain(sets, more - 1, suspects);
+                    if !explained {
+                        suspects.remove(id);
+                    }
+                    explained
+                })
+        }
+        let sets: Vec<&Vec<NodeId>> = self
+            .refused
+            .iter()
+            .filter(|set| !set.is_empty() && !set.iter().any(&out))
+            .collect();
+        let mut suspects = BTreeSet::new();
+        // One node of each set always explains them all.
+        let explained = (0..=sets.len()).any(|size| explain(&sets, size, &mut suspects));
+        assert!(explained, "a node of each refused set explains it");
+        suspects
+    }
+
     /// The nodes that the controller offers to replace a silent member:
     /// the nodes of the journal that no matchmaker holds retired, whose
     /// retirement no check marked, that are not lost (at any age: a lost
     /// store never comes back under its id, unlike rule 7, which counts a
     /// lost answer only while it is fresh), that no refused
-    /// reconfiguration added, and whose machine holds no member of a
+    /// reconfiguration makes suspect ([`Self::refused_spares`]), and whose
+    /// machine holds no member of a
     /// configuration in force that a fresh node reports
     /// ([`Self::member_hosts`]): a node that left is a spare again. Only
     /// a spare whose last feedback said that its store is whole may
@@ -616,6 +658,8 @@ impl<'a, N: Network> Controller<'a, N> {
                 .get(id)
                 .is_some_and(|aged| aged.feedback.retire_mark.checked)
         };
+        let retired = |id: &NodeId| self.held_retired.contains(id) || checked(id);
+        let refused = self.refused_spares(retired);
         let taken = self.member_hosts();
         let free = |id: &NodeId| {
             self.addresses
@@ -630,9 +674,7 @@ impl<'a, N: Network> Controller<'a, N> {
             .keys()
             .copied()
             .filter(|id| !first(id))
-            .filter(|id| {
-                !self.held_retired.contains(id) && !self.refused.contains(id) && !checked(id)
-            })
+            .filter(|id| !retired(id) && !refused.contains(id))
             .filter(|id| !self.view.lost().contains_key(id))
             .filter(free)
             .collect()
@@ -1084,9 +1126,10 @@ fn mark_decision(decision: &Decision) {
                 "paros-journal: controller: hold, the target loses a column"
             );
         }
-        // Rule 11 never holds in this journal: every node has the one pool
-        // of the journal, so each spare is admitted. The tests of
-        // paros-controller reach it with other pools.
+        // Rule 11 holds only for the time that the announcement of a new
+        // node takes to reach every member; the move that replaces each
+        // silent member asks nothing about the pool of a member that left.
+        // The tests of paros-controller reach it with other pools.
         //
         // Item M2 holds only when no matchmaker outside the set in force
         // answers and every stuck member is silent or lost its store: a
@@ -2244,6 +2287,44 @@ mod tests {
         // The matchmakers hold node 4 retired: the rules get node 5 next.
         take(&mut controller, refusal(id, ChangeRefusal::Retired));
         assert_eq!(controller.spare_nodes(), [NodeId(5)]);
+    }
+
+    #[test]
+    fn a_refused_move_of_two_spares_drops_the_retired_one_only() {
+        let config = journal();
+        let mut controller = controller(&config);
+        let refuse = |controller: &mut Controller<_>, adds: [u64; 2]| {
+            controller.last_order = Some((7, adds.map(NodeId).to_vec()));
+            let answer = ClientAnswer::ChangeRefused(ChangeRefusal::Retired);
+            take(controller, Packet::Answer { id: 7, answer });
+        };
+        // The refusal does not say which one is retired: one of them stays.
+        refuse(&mut controller, [4, 5]);
+        assert_eq!(controller.spare_nodes(), [NodeId(5)]);
+        // Node 5 is in both refused sets, so node 4 is a spare again.
+        refuse(&mut controller, [5, 6]);
+        assert_eq!(controller.spare_nodes(), [NodeId(4)]);
+        // A matchmaker holds node 5 retired: that explains both refusals.
+        controller.held_retired.insert(NodeId(5));
+        let suspects = controller.refused_spares(|id| *id == NodeId(5));
+        assert!(suspects.is_empty());
+        assert_eq!(controller.spare_nodes(), [NodeId(4)]);
+    }
+
+    #[test]
+    fn two_retired_spares_never_hide_the_good_one() {
+        // Node 4 is good, 5 and 6 are retired, and moves of two and of one
+        // come in turn: node 4 is in as many refused sets as each of them.
+        let config = journal();
+        let mut controller = controller(&config);
+        for adds in [&[4, 5][..], &[5], &[4, 6], &[6]] {
+            controller
+                .refused
+                .insert(adds.iter().copied().map(NodeId).collect());
+        }
+        let retired = [5, 6].map(NodeId).into();
+        assert_eq!(controller.refused_spares(|_| false), retired);
+        assert_eq!(controller.spare_nodes(), [NodeId(4)]);
     }
 
     #[test]

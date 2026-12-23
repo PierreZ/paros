@@ -79,8 +79,8 @@ higher ballot, no majority of matchmakers (or a matchmaker reports a configurati
 above the leader's), no Phase-1 quorum of fresh members. Two holds become orders, because
 nothing else ends them (#1711 (a retire stuck after a matchmaker handover)). Rule 2 orders the
 leader to step down (`StepDown`) when each fresh node and proxy above it is **stranded**: it does
-not lead, and both the leader's configuration and its own belief leave it outside, so it never
-campaigns again, and only a later round can make a GC floor above its ballot effective. The
+not lead, and the configuration of its next campaign leaves it outside, so it campaigns only
+after a long wait, and only a later round can make a GC floor above its ballot effective. The
 order comes only while an election can follow it: a matchmaker set is in force and the fresh
 nodes hold a Phase 1 quorum; else the leader stays. It
 orders the same when a member of the matchmaker set in force keeps a registration above the
@@ -113,8 +113,10 @@ member (#1589 (a retirement check that never ends hides a silent member)). Rule 
 `Steady` when no member is silent. Rule 5 gives no hold by itself. Rules 8 to 11 and 13 hold
 when no replacement can start now: the leadership is not settled (8), a configuration other than
 the leader's is still in force (9), no spare fits or none is admitted (10, 11), or no new
-configuration is live at once (13). Rule 12 is an assertion, and rule 14
-orders the replacement.
+configuration is live at once (13). Rule 12 builds the new configuration: a spare in place of
+one silent member, or, when rules 10 to 13 keep no such configuration, a spare in place of each
+silent member at once, where the spares know each other. A grid needs that: each column needs all its members, so with two silent
+members a swap of one leaves a column that cannot write. Rule 14 orders the replacement.
 
 ## 5. Recovery flow
 
@@ -193,7 +195,9 @@ judges:
 - `proposer/authority.rs`: `Authority::missed`, the windows in a row that each member missed.
 - Judges: the table tests of `rules.rs`; the reach points `CONTROL_RETIRE` and
   `CONTROL_RECONFIGURE` of the walk (an order of rule 6 and of rule 14); the `healing` flavor of `consensus-sim` (`cluster/control.rs`), where a
-  member stops for good when the faults stop and two controllers (one with a view 8 rounds late)
+  member stops for good when the faults stop (in the `healing_grid` flavor two members of a grid,
+  with the reach point `CONTROL_HEAL_SEVERAL`; in `healing_grid_handover` the matchmaker set moves
+  during the heal) and two controllers (one with a view 8 rounds late)
   heal the journal; the oracles `HEALED` and `NO_FALSE_SILENCE` (`oracle/healed.rs`) with the
   mutants `DropOrders`, `DropRetires` and `LateView`; the trace check of the walk against
   `node/MatchmakerTrace`.
