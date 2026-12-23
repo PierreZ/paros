@@ -679,6 +679,14 @@ pub const MUST_REACH: &[Must] = &[
         "the fault engine wipes a node while the journal declares a move",
     ),
     mark(
+        "journal-sim: every learner of a slot loses its disk",
+        "each node that learned a slot loses its disk, and the journal keeps the slot from its votes",
+    ),
+    mark(
+        "journal-sim: the only two learners of a slot lose their disks",
+        "a configuration that outlives two failures keeps a slot that two lost nodes alone learned (#1968 (the floor point uses f = 1))",
+    ),
+    mark(
         "journal-sim: a call is sent again",
         "a client sends a call again",
     ),

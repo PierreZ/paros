@@ -75,9 +75,13 @@ impl Looker {
         let journals = tenants.flat_map(BTreeMap::values);
         let mut journals = journals.chain([&facts.control, &facts.election]);
         // The quiet tail has its own counts, so that it does not stand for a
-        // look while the faults run.
-        let quiet = self.record.is_quiet();
-        let count = |what, tail| self.record.count(if quiet { tail } else { what });
+        // look while the faults run. A look between two waves stands for none.
+        let (quiet, over) = (self.record.is_quiet(), self.record.is_over());
+        let count = |what, tail| match (quiet, over) {
+            (false, _) => self.record.count(what),
+            (true, true) => self.record.count(tail),
+            (true, false) => {}
+        };
         if journals.any(|fact| fact.members.as_ref().is_some_and(|now| now.moving)) {
             count("status in a move", "status in a move after the faults");
         }

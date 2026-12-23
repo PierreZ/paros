@@ -14,7 +14,7 @@ use moonpool_sim::{GroupFaults, SimulationBuilder};
 
 use crate::machine::Machine;
 use crate::planted::Break;
-use crate::program::{Program, RUN_FOR};
+use crate::program::{Program, RUN_FOR, waves};
 use crate::rot::StoreRot;
 use crate::{GROUP, MACHINES};
 
@@ -46,6 +46,7 @@ pub struct Campaign {
     seeds: usize,
     replay: Option<u64>,
     canary: bool,
+    waves: bool,
     planted: Option<Break>,
 }
 
@@ -54,6 +55,8 @@ pub struct Campaign {
 pub struct Report {
     /// The fault level.
     pub level: Level,
+    /// Did the faults come in waves?
+    pub waves: bool,
     /// How many seeds ran.
     pub seeds: usize,
     /// Each seed that failed or stalled, with the cause.
@@ -73,6 +76,7 @@ impl Campaign {
             seeds,
             replay: None,
             canary: false,
+            waves: false,
             planted: None,
         }
     }
@@ -81,6 +85,15 @@ impl Campaign {
     #[must_use]
     pub fn replay(mut self, seed: u64) -> Self {
         self.replay = Some(seed);
+        self
+    }
+
+    /// Runs the faults in [`waves`], so that they strike a controller that
+    /// serves. Such a seed costs about eight times the CPU of another one,
+    /// because the cell works between two windows.
+    #[must_use]
+    pub fn in_waves(mut self) -> Self {
+        self.waves = true;
         self
     }
 
@@ -108,6 +121,7 @@ impl Campaign {
         };
         let mut report = Report {
             level: self.level,
+            waves: self.waves,
             seeds: 0,
             red: Vec::new(),
             counts: Counts::new(),
@@ -127,7 +141,12 @@ impl Campaign {
 
     /// Runs `seeds` seeds drawn from `base` in this thread.
     fn part(&self, seeds: usize, base: u64, tally: &Tally) -> (usize, Vec<(u64, String)>) {
-        let Self { level, planted, .. } = *self;
+        let Self {
+            level,
+            planted,
+            waves,
+            ..
+        } = *self;
         let builder = SimulationBuilder::new()
             .processes(MACHINES, move || Box::new(Machine { level, planted }))
             .faults(GroupFaults::Dynamic)
@@ -138,11 +157,19 @@ impl Campaign {
             .workload_factory(move || {
                 Box::new(Program {
                     tally: tally.clone(),
+                    waves,
                     planted,
                 })
-            })
-            .chaos_duration(2 * RUN_FOR + Duration::from_secs(10))
-            .chaos_until_run_ends();
+            });
+        let builder = if waves {
+            builder
+                .chaos_duration(waves::EACH)
+                .chaos_rounds(waves::COUNT..=waves::COUNT, waves::GAP[0]..=waves::GAP[1])
+        } else {
+            builder
+                .chaos_duration(2 * RUN_FOR + Duration::from_secs(10))
+                .chaos_until_run_ends()
+        };
         let builder = if level >= Level::Rot {
             builder.fault_factory(|| Box::new(StoreRot))
         } else {
@@ -190,7 +217,10 @@ impl Report {
     /// The report as text: one line for each red seed, then the counts.
     #[must_use]
     pub fn text(&self) -> String {
-        let level = format!("{:?}", self.level).to_lowercase();
+        let mut level = format!("{:?}", self.level).to_lowercase();
+        if self.waves {
+            level.insert_str(0, "waves ");
+        }
         let mut text = String::new();
         for line in &self.story {
             let _ = writeln!(text, "{line}");

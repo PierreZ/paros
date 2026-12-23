@@ -65,7 +65,8 @@ const ODD: u8 = 11;
 /// The key of the pace of a seed in its state.
 const PACE: &str = "replicated-state-machine-sim pace";
 
-/// How the members of a seed run, drawn once per seed.
+/// How the members of a seed run, drawn once per seed. Only the size of the
+/// chunks is drawn once per member ([`Pace::of_member`]).
 #[derive(Clone, Copy, Debug)]
 pub struct Pace {
     tunables: Tunables,
@@ -87,10 +88,9 @@ const SLOWEST_RUNS: f64 = 0.25;
 const SMALLEST_CHUNK: usize = 48;
 
 impl Pace {
-    /// The pace of the seed of `ctx`, on a journal whose writes hold
-    /// `write_bytes` at most.
+    /// The pace of the seed of `ctx`.
     #[must_use]
-    pub fn of(ctx: &SimContext, write_bytes: usize, planted: Option<Break>) -> Self {
+    pub fn of(ctx: &SimContext, planted: Option<Break>) -> Self {
         if let Some(pace) = ctx.state().get::<Self>(PACE) {
             return pace;
         }
@@ -98,7 +98,6 @@ impl Pace {
         // The break shows only where a run is many writes.
         let slowest_runs =
             random.random_bool(SLOWEST_RUNS) || planted == Some(Break::WaitsForEachPart);
-        let chunk_max = write_bytes.min(8 * 1024 + CHUNK_HEADER) - CHUNK_HEADER;
         let odds = |id: u8, most: f64| {
             if swarm_op_enabled(id) {
                 most * random.random::<f64>()
@@ -113,12 +112,7 @@ impl Pace {
                 } else {
                     random.random_range(1..9usize)
                 },
-                // A state of the longest run fits in about a hundred chunks.
-                chunk_bytes: if slowest_runs {
-                    SMALLEST_CHUNK
-                } else {
-                    random.random_range(64..chunk_max + 1)
-                },
+                chunk_bytes: SMALLEST_CHUNK,
             },
             // Most seeds let a writer reign for a while.
             lead: 0.01 + 0.3 * random.random::<f64>() * random.random::<f64>(),
@@ -129,6 +123,19 @@ impl Pace {
             slowest_runs,
         };
         ctx.state().publish(PACE, pace);
+        pace
+    }
+
+    /// The pace of one member, on a journal whose writes hold `write_bytes` at
+    /// most: with no slowest runs, each member cuts its state into chunks of
+    /// its own size.
+    fn of_member(ctx: &SimContext, write_bytes: usize, planted: Option<Break>) -> Self {
+        let mut pace = Self::of(ctx, planted);
+        if !pace.slowest_runs {
+            let most = write_bytes.min(8 * 1024 + CHUNK_HEADER) - CHUNK_HEADER;
+            // A state of the longest run fits in about a hundred chunks.
+            pace.tunables.chunk_bytes = ctx.random().random_range(64..most + 1);
+        }
         pace
     }
 }
@@ -252,7 +259,7 @@ async fn run(
         records: config.tunables.write_records,
         bytes: config.tunables.write_bytes,
     };
-    let slowest_runs = Pace::of(ctx, limits.bytes, planted).slowest_runs;
+    let slowest_runs = Pace::of(ctx, planted).slowest_runs;
     let line = Line::new(handle, me, limits, slowest_runs, ctx);
     let journal = Planted::new(line, planted, me, ctx);
     let mut program = Program::new(ctx, &journal, limits, writers, planted, me);
@@ -344,7 +351,7 @@ impl<'a> Program<'a> {
         planted: Option<Break>,
         me: MemberId,
     ) -> Self {
-        let pace = Pace::of(ctx, limits.bytes, planted);
+        let pace = Pace::of_member(ctx, limits.bytes, planted);
         Self {
             ctx,
             registry: Registry::of(ctx.state()),
