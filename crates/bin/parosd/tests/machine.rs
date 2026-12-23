@@ -4,11 +4,12 @@
 
 use std::collections::BTreeMap;
 use std::future::{pending, poll_fn};
+use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::pin::pin;
 use std::sync::{Arc, Mutex};
-use std::task::Poll;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -26,6 +27,7 @@ use paros_journal::config::Role;
 use paros_journal_moonpool::JournalRpc;
 use paros_protocol::{ListRequest, ListTenantsRequest, OpenRequest, Status};
 use parosctl::Cli;
+use parosctl::terminal::Terminal;
 use parosd::{Found, MachineError, Reports, Settings, join};
 
 /// The machines of the cell: the processes `10.0.1.1` to `10.0.1.5`.
@@ -360,6 +362,23 @@ impl Workload for Operator {
     }
 }
 
+/// What `parosctl` printed.
+#[derive(Default)]
+struct Person(Mutex<String>);
+
+impl Terminal for Person {
+    fn print(&self, text: &str) -> io::Result<()> {
+        self.0.lock().expect("no panic").push_str(text);
+        Ok(())
+    }
+
+    fn note(&self, _: &str) {}
+
+    fn poll_record(&self, _: &mut Context<'_>) -> Poll<Option<io::Result<Vec<u8>>>> {
+        Poll::Ready(None)
+    }
+}
+
 impl Operator {
     /// Forms the cell with the program `parosctl`, as a person does.
     async fn init(&self, ctx: &SimContext) -> SimulationResult<()> {
@@ -367,8 +386,10 @@ impl Operator {
         let (cell, listen) = (cell.join(","), format!("{}:6001", ctx.my_ip()));
         let line = ["parosctl", "--cell", &cell, "--listen", &listen, "init"];
         let cli = Cli::try_parse_from(line).map_err(failed)?;
-        let printed = parosctl::program::run(ctx.providers().clone(), &cli);
-        let printed = printed.await.map_err(failed)?;
+        let person = Person::default();
+        let ended = parosctl::program::run(ctx.providers().clone(), &cli, &person);
+        ended.await.map_err(failed)?;
+        let printed = person.0.into_inner().expect("no panic");
         let ready = (1..=MACHINES).map(|n| (socket(n), Formed::Ready));
         assert_eq!(printed, parosctl::formed(&ready.collect::<Vec<_>>()));
         Ok(())

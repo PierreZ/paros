@@ -1,10 +1,12 @@
 //! Five real machines, the faults that a test asks for, and the clients.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::pending;
+use std::io;
 use std::net::SocketAddr;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -28,6 +30,7 @@ use paros_journal_moonpool::JournalRpc;
 use paros_journal_moonpool::storage::NodeImage;
 use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written};
 use paros_replicated_state_machine::{StateMachine, record::Record};
+use parosctl::terminal::Terminal;
 use parosctl::{Cli, CommandError, program};
 use parosd::{Found, Settings, Watch};
 
@@ -393,23 +396,72 @@ pub async fn on_journal<T>(
     }
 }
 
-/// Runs the program `parosctl` with `words`, as a person types them.
-pub async fn parosctl(
+/// The streams of a person who runs `parosctl`.
+#[derive(Default)]
+pub struct Person {
+    /// The records of the input that the program did not take.
+    pub input: Mutex<VecDeque<Vec<u8>>>,
+    /// What the program printed.
+    pub printed: Mutex<String>,
+    /// What it said beside its answer.
+    pub notes: Mutex<String>,
+}
+
+impl Person {
+    /// What the program printed.
+    pub fn printed(&self) -> String {
+        self.printed.lock().expect("no panic").clone()
+    }
+
+    /// What it said beside its answer.
+    pub fn notes(&self) -> String {
+        self.notes.lock().expect("no panic").clone()
+    }
+}
+
+impl Terminal for Person {
+    fn print(&self, text: &str) -> io::Result<()> {
+        self.printed.lock().expect("no panic").push_str(text);
+        Ok(())
+    }
+
+    fn note(&self, text: &str) {
+        self.notes.lock().expect("no panic").push_str(text);
+    }
+
+    fn poll_record(&self, _: &mut Context<'_>) -> Poll<Option<io::Result<Vec<u8>>>> {
+        Poll::Ready(self.input.lock().expect("no panic").pop_front().map(Ok))
+    }
+}
+
+/// Runs the program `parosctl` with `words`, as `person` types them.
+pub async fn types(
     ctx: &SimContext,
+    person: &Person,
     words: &[&str],
-) -> SimulationResult<Result<String, String>> {
+) -> SimulationResult<Result<(), String>> {
     let cell: Vec<String> = (1..=MACHINES).map(|n| socket(n).to_string()).collect();
     let (cell, listen) = (cell.join(","), format!("{}:0", ctx.my_ip()));
     let line = ["parosctl", "--cell", &cell, "--listen", &listen];
     let line = line.iter().chain(words);
     let cli = Cli::try_parse_from(line).map_err(failed)?;
-    let ended = program::run(ctx.providers().clone(), &cli).await;
+    let ended = program::run(ctx.providers().clone(), &cli, person).await;
     if let Err(program::Error::Command(CommandError::Journal(JournalError::Unexpected(error)))) =
         &ended
     {
         return Err(failed(format!("parosctl {words:?}: {error:?}")));
     }
     Ok(ended.map_err(|error| error.to_string()))
+}
+
+/// What the program `parosctl` prints for `words`, with no input.
+pub async fn parosctl(
+    ctx: &SimContext,
+    words: &[&str],
+) -> SimulationResult<Result<String, String>> {
+    let person = Person::default();
+    let ended = types(ctx, &person, words).await?;
+    Ok(ended.map(|()| person.printed()))
 }
 
 /// Runs one new seed of `machines` with the workloads that `clients` adds.

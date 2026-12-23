@@ -13,7 +13,7 @@ use paros_consensus::membership::QuorumSystem;
 use paros_control::cell::{Cell, CellIds, IndexRole, Plan, Shape};
 use parosctl::data::{committed, escaped, lines};
 use parosctl::show::show;
-use parosctl::{Cli, Command, Details, JournalPath, Reach, TenantCommand, formed, numbered};
+use parosctl::{Cli, Command, Details, JournalPath, Range, Reach, TenantCommand, formed, numbered};
 
 fn parse(line: &str) -> Result<Cli, ErrorKind> {
     Cli::try_parse_from(line.split(' ')).map_err(|error| error.kind())
@@ -76,14 +76,35 @@ fn a_person_types_a_command() {
             "read acme/orders",
             Command::Read {
                 journal: journal(),
-                from: None,
+                range: Range::default(),
             },
         ),
         (
             "read acme/orders --from 4",
             Command::Read {
                 journal: journal(),
-                from: Some(4),
+                range: Range {
+                    from: Some(4),
+                    ..Range::default()
+                },
+            },
+        ),
+        (
+            "read acme/orders --limit 2 --follow",
+            Command::Read {
+                journal: journal(),
+                range: Range {
+                    from: None,
+                    limit: Some(2),
+                    follow: true,
+                },
+            },
+        ),
+        (
+            "write acme/orders",
+            Command::Write {
+                journal: journal(),
+                records: Vec::new(),
             },
         ),
         ("status", Command::Status { details: None }),
@@ -135,10 +156,9 @@ fn a_bad_line_is_refused() {
             "--cell 10.0.1.1:4500 create a/b/c",
             ErrorKind::ValueValidation,
         ),
-        (
-            "--cell 10.0.1.1:4500 write acme/orders",
-            ErrorKind::MissingRequiredArgument,
-        ),
+        ("status", ErrorKind::MissingRequiredArgument),
+        ("--version", ErrorKind::DisplayVersion),
+        ("help write", ErrorKind::DisplayHelp),
         (
             "--cell 10.0.1.1:4500 read acme/orders --from -1",
             ErrorKind::UnknownArgument,
@@ -252,5 +272,6 @@ fn read_prints_one_line_for_each_record() {
     let records: [&[u8]; 4] = [b"one two", b"", b"a\nb\\n", b"\x00~\x7f\xff"];
     let expected = "one two\n\na\\x0ab\\\\n\n\\x00~\\x7f\\xff\n";
     assert_eq!(lines(&records.map(Value::from)), expected);
-    assert_eq!(escaped("é".as_bytes()), "\\xc3\\xa9");
+    assert_eq!(escaped("é\u{9f}€".as_bytes()), "é\\xc2\\x9f€");
+    assert_eq!(escaped(b"\xe2\x82a"), "\\xe2\\x82a");
 }

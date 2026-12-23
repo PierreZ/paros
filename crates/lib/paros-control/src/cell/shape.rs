@@ -126,6 +126,13 @@ impl Shape {
         }
     }
 
+    /// The machines that must answer before the cell books a journal of this
+    /// shape: each member needs a machine of its own.
+    #[must_use]
+    pub fn least_machines(&self) -> usize {
+        self.members().max(Self::MATCHMAKERS)
+    }
+
     /// The most machines that carry a journal of this shape at its birth.
     #[must_use]
     pub fn most_machines(&self) -> usize {

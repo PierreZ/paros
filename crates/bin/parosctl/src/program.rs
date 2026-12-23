@@ -11,12 +11,16 @@ use std::time::Duration;
 use futures::future::{Either, select};
 use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::{RpcConfig, RpcDriver, RpcProviders};
-use paros_client::{Client, Patience, WriteLimits, rpc_config};
+use paros_client::{Client, ClientError, Patience, WriteLimits, rpc_config};
 use paros_journal_moonpool::JournalRpc;
 
+use crate::terminal::Terminal;
 use crate::{Cli, Command, CommandError};
 
-/// Why a command printed nothing.
+/// How long a person waits before the program says that it still works.
+const SILENCE: Duration = Duration::from_secs(3);
+
+/// Why a command failed.
 #[derive(Debug)]
 pub enum Error {
     /// The machines cannot call the address of `--listen`.
@@ -66,17 +70,44 @@ impl std::error::Error for Error {
     }
 }
 
-/// Runs the command of `cli`, and answers the text to print.
+impl Error {
+    /// What the person can do now, for the command of `cli`.
+    #[must_use]
+    pub fn hint(&self, cli: &Cli) -> Option<String> {
+        match self {
+            Self::Command(CommandError::Client(ClientError::NoAnswer)) => {
+                let machines = cli.reach.machines.iter().map(ToString::to_string);
+                let machines: Vec<String> = machines.collect();
+                Some(format!(
+                    "It asked {}. `--cell' or the variable PAROS_CELL names the machines.",
+                    machines.join(", ")
+                ))
+            }
+            Self::Command(error) => error.hint(),
+            Self::TimedOut { .. } => Some(
+                "`parosctl status' says what is wrong. `--timeout' gives more time.".to_owned(),
+            ),
+            Self::Listen(_) | Self::Network(_) => None,
+        }
+    }
+}
+
+/// Runs the command of `cli`, and prints its answer on `terminal`.
 ///
 /// The program listens, because a journal sends each answer as a packet to
 /// the address of its client. A command that is not done after
-/// [`Cli::timeout`] ends there. One call of the cell gives up before that,
-/// so that its error says what did not answer.
+/// [`Cli::timeout`] ends there, except one that goes on until the person ends
+/// it ([`Command::goes_on`]). One call of the cell gives up before that, so
+/// that its error says what did not answer.
 ///
 /// # Errors
 ///
 /// An [`Error`]. Its text is the one to print.
-pub async fn run<P: RpcProviders>(providers: P, cli: &Cli) -> Result<String, Error> {
+pub async fn run<P: RpcProviders>(
+    providers: P,
+    cli: &Cli,
+    terminal: &impl Terminal,
+) -> Result<(), Error> {
     let listen = cli.reach.listen;
     if listen.ip().is_unspecified() {
         return Err(Error::Listen(listen));
@@ -97,12 +128,26 @@ pub async fn run<P: RpcProviders>(providers: P, cli: &Cli) -> Result<String, Err
     let time = providers.time().clone();
     let client = Client::new(providers, rpc, journals, me, machines, patience);
     let ended = async {
-        match select(pin!(cli.command.run(&client)), pin!(driver.run())).await {
+        match select(pin!(cli.command.run(&client, terminal)), pin!(driver.run())).await {
             Either::Left((printed, _)) => printed.map_err(Error::Command),
             Either::Right((error, _)) => Err(Error::Network(error)),
         }
     };
-    match select(pin!(ended), pin!(time.sleep(after))).await {
+    if cli.command.goes_on() {
+        return ended.await;
+    }
+    let limit = async {
+        let left = after.saturating_sub(SILENCE);
+        let _ = time.sleep(after.min(SILENCE)).await;
+        if !left.is_zero() && !matches!(cli.command, Command::Status { .. }) {
+            let left = left.as_secs();
+            terminal.note(&format!(
+                "No answer yet. The command goes on for {left} s at most.\n"
+            ));
+        }
+        let _ = time.sleep(left).await;
+    };
+    match select(pin!(ended), pin!(limit)).await {
         Either::Left((ended, _)) => ended,
         Either::Right(_) if matches!(cli.command, Command::Write { .. }) => {
             Err(Error::Command(CommandError::MaybeWritten))

@@ -33,6 +33,14 @@ parosctl status                          # The cell is available.
 `status` names the machine that is the controller of the cell, and `show` gives
 the machines of the journal.
 
+`write` also takes each line of a file or a pipe, and `read --follow` prints each
+new record. Open a second shell (`nix run .#cell`) and leave this one running while
+you do the next steps:
+
+```sh
+parosctl read acme/orders --follow       # every record, until Ctrl-C
+```
+
 ## Kill one machine
 
 ```sh
