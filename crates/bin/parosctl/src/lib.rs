@@ -9,9 +9,8 @@
 //! makes that client and runs one command. The output has the style of
 //! `fdbcli`: short sections, one `name - value` on each line, and addresses
 //! and names in place of ids. [`data`] writes a journal and reads it.
-//! [`show`] prints the roles of a journal.
-//! [`status`] holds the rules and the text of `status`; no command runs them
-//! yet.
+//! [`show`] prints the roles of a journal. [`status`] holds the calls, the
+//! rules and the text of `status`.
 
 pub mod data;
 pub mod program;
@@ -24,7 +23,7 @@ use std::net::SocketAddr;
 use std::str::FromStr;
 use std::time::Duration;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use moonpool_rpc::RpcProviders;
 use paros_client::{
     Client, ClientError, Formed, InitError, JournalError, JournalName, TenantName, WriteLimits,
@@ -147,6 +146,20 @@ pub enum Command {
         #[arg(long, value_name = "POSITION")]
         from: Option<u64>,
     },
+    /// Print the state of the cell: its machines, its controller and its
+    /// journals.
+    Status {
+        /// Print each machine and each journal too.
+        #[arg(value_enum)]
+        details: Option<Details>,
+    },
+}
+
+/// The word after [`Command::Status`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum Details {
+    /// One line for each machine and one for each journal.
+    Details,
 }
 
 /// A command on the tenants.
@@ -228,6 +241,7 @@ impl Command {
             | Self::Write { .. } => true,
             Self::Tenant(TenantCommand::List)
             | Self::List { .. }
+            | Self::Status { .. }
             | Self::Show { .. }
             | Self::Read { .. } => false,
         }
@@ -259,6 +273,13 @@ impl Command {
                 let journals = client.tenant(tenant.clone()).list().await?;
                 numbered(journals.iter().map(|(name, _)| format!("{tenant}/{name}")))
                     .unwrap_or_else(|| format!("The tenant `{tenant}' has no journals\n"))
+            }
+            Self::Status { details } => {
+                let report = status::report(&status::gather(client, status::FACTS).await);
+                match details {
+                    Some(Details::Details) => status::print_details(&report),
+                    None => status::print(&report),
+                }
             }
             Self::Show { journal } => {
                 let tenant = client.tenant(journal.tenant.clone());

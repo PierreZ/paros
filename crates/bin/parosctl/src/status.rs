@@ -4,13 +4,15 @@
 //! Facts -> report() -> Report -> print() or print_details() -> String
 //! ```
 //!
-//! Nothing here makes a call. [`Facts`] holds the answer of each call, with
-//! `None` for a call that got no answer. A fact that is not known stays
-//! unknown up to the text: it never becomes a good value.
+//! [`gather()`] makes the calls, and nothing else here makes one. [`Facts`]
+//! holds the answer of each call, with `None` for a call that got no answer. A
+//! fact that is not known stays unknown up to the text: it never becomes a good
+//! value.
 //!
 //! - **A machine** answers when the controller says so and it did not leave
 //!   a call of the tool with no answer. With no controller, the call of the
-//!   tool alone decides.
+//!   tool alone decides, and the answer must give the id of the machine: one
+//!   that lost its disk comes back at the same address as a new machine.
 //! - **A journal** is judged from its members in force: the nodes and the
 //!   matchmakers, each on its machine.
 //! - **The fault tolerance** is the one of the weakest journal, the two
@@ -19,6 +21,8 @@
 //!   move is still in force and [`Members`] does not name it, so the fault
 //!   tolerance is unknown. A journal that is unavailable has none left, in a
 //!   move too.
+
+pub mod gather;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -30,16 +34,19 @@ use paros_control::cell::Shape;
 use paros_journal::wire::Members;
 use paros_protocol::Health;
 
+pub use gather::{FACTS, LONGEST, gather};
+
 /// What the calls answered.
 #[derive(Clone, Debug)]
 pub struct Facts {
-    /// Each address that the tool asked with `WhereIs`, and whether it
-    /// answered.
-    pub asked: BTreeMap<SocketAddr, bool>,
+    /// Each address that the tool asked, and what answered there.
+    pub asked: BTreeMap<SocketAddr, Asked>,
     /// Every machine of the cell, or `None` when no machine gave them.
     pub machines: Option<BTreeMap<MachineId, MachineFact>>,
     /// The controller, or `None` when no machine answered as one.
     pub controller: Option<ControllerFact>,
+    /// With no [`Facts::controller`]: what the machines say of it.
+    pub named: Controller,
     /// The control journal.
     pub control: JournalFact,
     /// The journal of the election.
@@ -47,6 +54,17 @@ pub struct Facts {
     /// The tenants, each with its journals. `None` is a list that no machine
     /// gave.
     pub tenants: Option<BTreeMap<TenantName, Option<BTreeMap<JournalName, JournalFact>>>>,
+}
+
+/// What answered the tool at an address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// Nothing.
+    Silent,
+    /// A machine that did not say its id.
+    Answers,
+    /// This machine.
+    Is(MachineId),
 }
 
 /// One machine, as the cell holds it.
@@ -68,7 +86,7 @@ pub struct ControllerFact {
 }
 
 /// What the calls answered for one journal.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct JournalFact {
     /// Its machines, or `None` when `open` got no answer.
     pub description: Option<Description>,
@@ -85,6 +103,9 @@ pub enum MachineState {
     Silent,
     /// It lost its disk: another machine has its address.
     Lost,
+    /// Another machine answers at its address, and the cell does not hold
+    /// that one yet. So this one lost its disk, and never answers again.
+    New,
     /// Nobody could say.
     Unknown,
 }
@@ -155,9 +176,11 @@ pub struct JournalLine {
 pub enum Controller {
     /// The machine at this address.
     At(SocketAddr),
-    /// Machines answered, and none of them as the controller.
+    /// The machine at this address, as another one says. It gave no answer.
+    Silent(SocketAddr),
+    /// Machines answered, and none of them names a controller.
     None,
-    /// No machine answered.
+    /// No machine said.
     Unknown,
 }
 
@@ -210,13 +233,12 @@ pub fn report(facts: &Facts) -> Report {
         let every: Option<Vec<usize>> = journals.iter().map(of).collect();
         count.and(every)?.into_iter().min()
     };
-    let controller = match &facts.controller {
-        Some(controller) => Controller::At(controller.socket),
-        None if facts.asked.values().any(|answered| *answered) => Controller::None,
-        None => Controller::Unknown,
-    };
+    let at = facts.controller.as_ref().map(|one| one.socket);
+    let controller = at.map_or(facts.named, Controller::At);
     Report {
-        asked: facts.asked.clone(),
+        asked: (facts.asked.iter())
+            .map(|(socket, asked)| (*socket, *asked != Asked::Silent))
+            .collect(),
         machines: facts.machine_lines(known.as_deref()),
         controller,
         tenants: facts.tenants.as_ref().map(BTreeMap::len),
@@ -301,22 +323,27 @@ impl Facts {
         if known.is_some_and(|machine| !machine.in_service) {
             return MachineState::Lost;
         }
-        let asked = self.asked.get(&socket);
-        let Some(controller) = &self.controller else {
-            return match asked {
-                Some(false) => MachineState::Silent,
-                // The answer names no machine. A replacement that the list
-                // of the machines does not hold yet reads as this machine.
-                Some(true) if known.is_some() => MachineState::Answers,
-                _ => MachineState::Unknown,
-            };
-        };
-        match controller.health.get(&id) {
+        let health = (self.controller.as_ref()).map(|controller| controller.health.get(&id));
+        match (health, self.asked.get(&socket)) {
+            // The controller knows the other one, so the list of the machines
+            // is an old one.
+            (Some(_), Some(Asked::Is(other))) if *other != id && self.controller_knows(*other) => {
+                MachineState::Unknown
+            }
+            (_, Some(Asked::Is(other))) if *other != id => MachineState::New,
+            (Some(Some(Health::Silent)), _) | (None, Some(Asked::Silent)) => MachineState::Silent,
+            (None, Some(Asked::Is(_))) if known.is_some() => MachineState::Answers,
             // The controller sees the death of a machine a little later.
-            Some(Health::Answers) if asked != Some(&false) => MachineState::Answers,
-            Some(Health::Silent) => MachineState::Silent,
-            Some(Health::Answers | Health::Unknown) | None => MachineState::Unknown,
+            (Some(Some(Health::Answers)), asked) if asked != Some(&Asked::Silent) => {
+                MachineState::Answers
+            }
+            _ => MachineState::Unknown,
         }
+    }
+
+    fn controller_knows(&self, id: MachineId) -> bool {
+        let controller = self.controller.as_ref();
+        controller.is_some_and(|controller| controller.health.contains_key(&id))
     }
 
     fn machine_lines(&self, seats: Option<&[Seats]>) -> Option<Vec<MachineLine>> {
@@ -392,6 +419,9 @@ impl Facts {
     }
 }
 
+/// The text of [`MachineState::New`].
+const NEW: &str = "new machine, not registered";
+
 /// What `parosctl status` prints.
 #[must_use]
 pub fn print(report: &Report) -> String {
@@ -424,6 +454,7 @@ pub fn print_details(report: &Report) -> String {
 fn summary(report: &Report) -> String {
     let controller = match report.controller {
         Controller::At(socket) => socket.to_string(),
+        Controller::Silent(socket) => format!("{socket} (does not answer)"),
         Controller::None => "none".to_owned(),
         Controller::Unknown => "unknown".to_owned(),
     };
@@ -477,6 +508,9 @@ fn machines(report: &Report) -> String {
     }
     if let unknown @ 1.. = of(MachineState::Unknown) {
         notes.push(format!("{unknown} unknown"));
+    }
+    if let new @ 1.. = of(MachineState::New) {
+        notes.push(format!("{new} not registered"));
     }
     let in_service = machines.len() - of(MachineState::Lost);
     if notes.is_empty() {
@@ -567,10 +601,14 @@ fn last_sentences(report: &Report) -> String {
             "a create does not answer."
         });
     }
+    if let Controller::Silent(_) = report.controller {
+        text.push_str(" The controller does not answer: a create can wait.");
+    }
     let silent = |socket: &SocketAddr| format!("{socket} does not answer");
     let attention: Vec<String> = if let Some(machines) = &report.machines {
         let wrong = machines.iter().filter_map(|line| match line.state {
             MachineState::Silent => Some(silent(&line.socket)),
+            MachineState::New => Some(format!("{} is a {NEW}", line.socket)),
             MachineState::Unknown => Some(format!("{} is unknown", line.socket)),
             MachineState::Answers | MachineState::Lost => None,
         });
@@ -594,11 +632,13 @@ fn machine_row(line: &MachineLine) -> Vec<String> {
         MachineState::Answers => "answers",
         MachineState::Silent => "does not answer",
         MachineState::Lost => "lost its disk",
+        MachineState::New => NEW,
         MachineState::Unknown => "unknown",
     };
     let mut row = vec![line.socket.to_string(), state.to_owned()];
-    // A machine that lost its disk counts in no number.
-    if line.state != MachineState::Lost {
+    // A machine that lost its disk counts in no number, also when the new one
+    // at its address is not registered.
+    if !matches!(line.state, MachineState::Lost | MachineState::New) {
         match line.journals {
             Some((members, spares)) => {
                 row.push(count(members, "member", "members"));

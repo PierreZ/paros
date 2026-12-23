@@ -15,7 +15,7 @@ use paros_control::cell::{Booking, Cell, CellIds, Plan, Seats, Shape};
 use paros_journal::wire::Members;
 use paros_protocol::Health;
 use parosctl::status::{
-    Controller, ControllerFact, Facts, Healing, JournalFact, JournalLine, JournalState,
+    Asked, Controller, ControllerFact, Facts, Healing, JournalFact, JournalLine, JournalState,
     MachineFact, MachineState, Report, print, print_details, report,
 };
 
@@ -92,12 +92,13 @@ fn well() -> Facts {
         (id(n), fact)
     };
     Facts {
-        asked: (1..=5).map(|n| (socket(n), true)).collect(),
+        asked: (1..=5).map(|n| (socket(n), Asked::Is(id(n)))).collect(),
         machines: Some((1..=5).map(machine).collect()),
         controller: Some(ControllerFact {
             socket: socket(2),
             health: (1..=5).map(|n| (id(n), Health::Answers)).collect(),
         }),
+        named: Controller::None,
         control: journal([1, 2, 3], [4, 5]),
         election: journal([1, 2, 3], [4, 5]),
         tenants: Some(BTreeMap::from([
@@ -109,7 +110,7 @@ fn well() -> Facts {
 
 /// Machine `n` died, and the controller knows it.
 fn kill(facts: &mut Facts, n: u8) {
-    facts.asked.insert(socket(n), false);
+    facts.asked.insert(socket(n), Asked::Silent);
     set_health(facts, n, Health::Silent);
 }
 
@@ -247,7 +248,7 @@ fn the_controller_gives_the_state_of_a_machine() {
 #[test]
 fn a_machine_that_did_not_answer_the_tool_never_answers() {
     let mut facts = well();
-    facts.asked.insert(socket(4), false);
+    facts.asked.insert(socket(4), Asked::Silent);
     assert_eq!(machine(&report(&facts), 4), MachineState::Unknown);
     assert_eq!(
         state(&facts, "acme/users"),
@@ -259,7 +260,7 @@ fn a_machine_that_did_not_answer_the_tool_never_answers() {
 fn with_no_controller_the_call_of_the_tool_decides() {
     let mut facts = well();
     facts.controller = None;
-    facts.asked.insert(socket(4), false);
+    facts.asked.insert(socket(4), Asked::Silent);
     facts.asked.remove(&socket(5));
     let now = report(&facts);
     assert_eq!(now.controller, Controller::None);
@@ -267,9 +268,62 @@ fn with_no_controller_the_call_of_the_tool_decides() {
     assert_eq!(machine(&now, 4), MachineState::Silent);
     assert_eq!(machine(&now, 5), MachineState::Unknown);
 
-    // The address answers, and nobody says which machine has it.
+    // A machine answers, and it does not say its id.
+    facts.asked.insert(socket(1), Asked::Answers);
+    assert_eq!(machine(&report(&facts), 1), MachineState::Unknown);
+
+    // The address answers, and nobody says which machine the cell has there.
+    facts.asked.insert(socket(1), Asked::Is(id(1)));
     facts.machines = None;
     assert_eq!(state(&facts, "(cell)/control"), JournalState::Unknown);
+}
+
+#[test]
+fn a_new_machine_at_an_address_is_not_the_old_one() {
+    let mut facts = well();
+    facts.asked.insert(socket(4), Asked::Is(id(6)));
+    for controller in [facts.controller.clone(), None] {
+        facts.controller = controller;
+        let now = report(&facts);
+        assert_eq!(machine(&now, 4), MachineState::New);
+        // The members of the old one are gone.
+        let healing = JournalState::Healing(Healing::Silent);
+        assert_eq!(state(&facts, "acme/users"), healing);
+        assert_eq!(value(&facts, "Machines"), "5 (1 not registered)");
+        let new = "10.0.0.4:4500 is a new machine, not registered\n";
+        assert!(print(&now).contains(new), "{}", print(&now));
+        let row = "  10.0.0.4:4500   new machine, not registered\n";
+        assert!(print_details(&now).contains(row), "{}", print_details(&now));
+    }
+    // The controller knows that the old one is gone, and the new one can even
+    // be the controller.
+    facts.controller = well().controller;
+    set_health(&mut facts, 4, Health::Silent);
+    facts.controller.as_mut().expect("a controller").socket = socket(4);
+    assert_eq!(machine(&report(&facts), 4), MachineState::New);
+}
+
+#[test]
+fn a_machine_that_the_controller_knows_is_registered() {
+    let mut facts = well();
+    // The list of the machines is from before the registration.
+    facts.asked.insert(socket(4), Asked::Is(id(6)));
+    set_health(&mut facts, 6, Health::Answers);
+    assert_eq!(machine(&report(&facts), 4), MachineState::Unknown);
+}
+
+#[test]
+fn a_controller_that_does_not_answer_is_not_none() {
+    let mut facts = well();
+    facts.controller = None;
+    facts.named = Controller::Silent(socket(2));
+    assert_eq!(
+        value(&facts, "Controller"),
+        "10.0.0.2:4500 (does not answer)"
+    );
+    let text = print(&report(&facts));
+    let wait = "The cell is available. The controller does not answer: a create can wait.\n";
+    assert!(text.contains(wait), "{text}");
 }
 
 #[test]
@@ -282,6 +336,7 @@ fn a_machine_that_lost_its_disk_counts_in_no_number() {
         in_service: true,
     };
     machines.insert(id(6), replacement);
+    facts.asked.insert(socket(4), Asked::Is(id(6)));
     set_health(&mut facts, 6, Health::Answers);
     facts.controller.as_mut().expect("a controller").socket = socket(4);
     // The address answers: it is the replacement, and the old members are
@@ -519,9 +574,10 @@ fn a_dead_cell_has_no_good_value() {
         members: None,
     };
     let facts = Facts {
-        asked: (1..=2).map(|n| (socket(n), false)).collect(),
+        asked: (1..=2).map(|n| (socket(n), Asked::Silent)).collect(),
         machines: None,
         controller: None,
+        named: Controller::Unknown,
         control: nothing(),
         election: nothing(),
         tenants: None,

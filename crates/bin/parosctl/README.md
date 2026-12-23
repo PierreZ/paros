@@ -49,7 +49,31 @@ second
 
 $ parosctl --cell 10.0.1.1:4500 read acme/orders --from 1
 second
+
+$ parosctl --cell 10.0.1.1:4500 status
+Configuration:
+  Members per journal    - 3
+  Spares per journal     - 2
+
+Cell:
+  Machines               - 5 (1 does not answer)
+  Controller             - 10.0.1.3:4500
+  Fault tolerance        - 1 machine
+
+Journals:
+  Tenants                - 1
+  Count                  - 1
+  Health                 - Healthy
+  Fewest spares left     - 1
+
+The cell is available. 1 machine needs attention:
+  10.0.1.4:4500 does not answer
 ```
+
+`status` needs one machine that answers, and no controller. A fact that it could
+not read prints as `unknown`. `status details` adds one line for each machine
+and one for each journal. The command ends in 12 seconds at most: what it did
+not read by then prints as `unknown`.
 
 `--cell` takes several machines with commas between them. The variable
 `PAROS_CELL` stands for it.
@@ -95,8 +119,6 @@ under moonpool-sim.
 
 - `show` prints what the cell booked at the birth of the journal. It does not
   know which spares replaced a member.
-- The command `status` does not exist yet. The module `status` holds its rules
-  and its text, and no call fills its facts.
 - `write` takes the place of the writer before it looks at the size: records
   that do not fit in one write are refused, and the old writer lost its place.
 - `read` ends with "the records below position N are gone" when the writer
@@ -104,3 +126,7 @@ under moonpool-sim.
 - `write` takes its records from the command line, as text, and at most as many
   as one write carries. `read` keeps the whole answer in memory before it
   prints it.
+- `status` reads the members in force of a journal, and the two journals of the
+  cell from the plan. It does not know the spares that replace a lost machine
+  (#1912, new spares).
+- `status` prints no metrics.
