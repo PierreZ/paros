@@ -84,7 +84,8 @@
         image = pkgs.dockerTools.streamLayeredImage {
           name = "paros";
           tag = "local";
-          contents = [ programs pkgs.bashInteractive pkgs.busybox ];
+          contents = [ programs pkgs.bashInteractive pkgs.busybox pkgs.dockerTools.fakeNss ];
+          extraCommands = "mkdir -m 1777 tmp";
           config = {
             Entrypoint = [ "/bin/parosd" ];
             WorkingDir = "/";

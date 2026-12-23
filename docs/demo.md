@@ -10,9 +10,12 @@ nix run .#compose
 
 This builds the image with nix, starts the containers of `compose.yaml`, waits
 until the cell is available, and opens a shell on the network of the cell. The
-first build takes some minutes, a start about five seconds. Leave the shell with
-Ctrl-D: the cell runs on. The same command opens another shell, and takes a new
-build to the machines.
+first build takes some minutes. The first start takes about five seconds, and a
+start on existing disks about fifteen. Leave the shell with Ctrl-D: the cell runs
+on, and `docker compose exec shell bash` opens one more shell.
+
+The same command after a change of the code takes the new build to the machines.
+It starts every machine that is down, and a new build ends the open shells.
 
 Type the `parosctl` commands of this page in that shell, and the `docker compose`
 commands in a second terminal, in the clone.
@@ -32,9 +35,14 @@ parosctl status                          # The cell is available.
 the machines of the journal. Machine 2 is the container `parosd2`, at the address
 10.213.45.12.
 
-`write` also takes each line of a file or a pipe, and `read --follow` prints each
-new record. Open one more shell and leave this one running while you do the next
-steps:
+`write` also takes each line of its input as a record. For a file of your host:
+
+```sh
+docker compose exec -T shell parosctl write acme/orders < README.md
+```
+
+`read --follow` prints each new record. Open one more shell and leave this one
+running while you do the next steps:
 
 ```sh
 parosctl read acme/orders --follow       # every record, until Ctrl-C
@@ -81,12 +89,12 @@ parosctl write acme/orders "the controller is dead"
 
 Another machine takes its place in ten to fifteen seconds, and `create` waits for
 it. Until then `status` names the dead one, or none. Writes and reads do not need
-the controller.
+the controller. Start the machine again with `docker compose start` and its name.
 
 ## Kill all five
 
 `docker compose kill` ends every container, the one of your shell too.
-`nix run .#compose` starts them again, on the same disks:
+`nix run .#compose` starts them again on the same disks, in about fifteen seconds:
 
 ```sh
 parosctl read acme/orders                # every record
@@ -96,7 +104,8 @@ parosctl status                          # The cell is available.
 ## Look, stop, delete
 
 - `docker compose logs -f parosd1`: the log of machine 1.
-  `PAROSD_LOG=debug docker compose up -d` gives more lines.
+  `PAROSD_LOG=debug docker compose up -d` gives more lines. It starts every
+  machine again and ends the open shells.
 - `docker stats`: the CPU and the memory of each machine.
 - `docker compose stop`: the cell stops, and the records stay.
 - `docker compose down -v`: the cell and its records are deleted.

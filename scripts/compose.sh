@@ -16,14 +16,28 @@ fail() {
 }
 
 up() {
-  local image
-  docker info >/dev/null 2>&1 || fail "Docker does not answer. \`nix run .#cell' runs a cell with no Docker"
+  local image error
+  error=$(docker info 2>&1 >/dev/null) || fail "Docker does not answer: ${error##*$'\n'}
+\`nix run .#cell' runs a cell with no Docker"
   [ "$(uname -s)" = Linux ] || fail "nix builds the image on Linux only. \`nix run .#cell' runs a cell with no Docker"
   echo "Building the image"
   image=$(nix build .#image --no-link --print-out-paths) || fail "the image does not build"
   "$image" 2>/dev/null | docker load
   # A machine whose image changed starts again, on the same disk.
-  docker compose up --detach --wait || fail "the cell does not start: \`docker compose logs' says why"
+  docker compose up --detach || fail "not every container started (see above)"
+  echo "Waiting for the cell"
+  for _ in $(seq 60); do
+    ! available || return 0
+    sleep 1
+  done
+  docker compose exec -T shell parosctl status >&2 || true
+  fail "the cell is not available: \`docker compose ps' and \`docker compose logs' say why"
+}
+
+# Whether the cell answers and has a controller.
+available() {
+  docker compose exec -T shell parosctl status 2>/dev/null |
+    grep '^The cell is available' | grep -qv controller
 }
 
 wipe() {
@@ -45,6 +59,7 @@ This shell is on the network of the cell. Try:
   parosctl write acme/orders hello
   parosctl read acme/orders --follow
 In another terminal, in the checkout:
+  docker compose exec shell bash     one more shell
   docker compose kill parosd2        docker compose start parosd2
   docker compose pause parosd3       docker compose unpause parosd3
   docker compose stop                stops the cell and keeps its records
