@@ -390,8 +390,15 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
                 None => Ok(()),
             },
             CellControllerRequest::Health(asked) => {
+                // The wait for the request can outlast the turn, and then the
+                // view is an old one.
+                let reply = if self.lease.held() {
+                    self.checks.reply()
+                } else {
+                    HealthReply::default()
+                };
                 // A caller that left does not read its answer.
-                let _ = asked.reply.send(&self.checks.reply());
+                let _ = asked.reply.send(&reply);
                 Ok(())
             }
             other @ CellControllerRequest::Register(_) => {

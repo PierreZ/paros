@@ -29,8 +29,8 @@ test them.
   cell books this journal, and the journal of the election, on the first
   machines.
 - **One controller at a time.** The writer of the control journal is the
-  controller. It answers `create_tenant` and `create`. Every machine that has
-  the plan is a candidate of the election ("The election" below). The
+  controller. It answers `create_tenant`, `create` and `health`. Every machine
+  that has the plan is a candidate of the election ("The election" below). The
   machine that has the turn takes the control journal, reads it to its end, and
   only then serves (the rules are in `cell/reign.rs` of `paros-control`). When
   it loses its turn, it stops at once. The fence of the control journal keeps

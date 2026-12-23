@@ -42,8 +42,8 @@ use paros_client::{
     CallError as CallsError, Calls, Client, ClientError, Formed, InitError, JournalHandle,
     JournalReceiver, Patience, rpc_config,
 };
-use paros_consensus::Value;
 use paros_consensus::journal::{JournalId, JournalView, LeaderUuid, Seq};
+use paros_consensus::{NodeId, Value};
 use paros_control::cell::placement::MEMBERS;
 use paros_control::cell::{Booking, Cell, Description, MachineId, Plan, Task};
 use paros_journal::config::{JournalConfig, Role};
@@ -80,6 +80,10 @@ const LOSES_ITS_ANSWER: &str = "parosd: the answer of the cell controller is los
 /// How long the controller has to see which machines answer. A new controller
 /// can come first.
 const HEALTH_FOR: Duration = Duration::from_secs(60);
+
+/// How long the controller must say the same truth about the machines: more
+/// rounds of its health check than a silent machine needs.
+const SAME_FOR: Duration = Duration::from_secs(5);
 
 /// The time between two looks of the quiet tail.
 const POLL: Duration = Duration::from_millis(500);
@@ -484,9 +488,11 @@ impl Runtime {
             let said = self.looker.look(&self.client).await;
             let now = self.truth(&states);
             let Some(why) = status::untrue(&said, &now) else {
-                let silent = truth.values().any(|health| *health == Health::Silent);
-                self.record.count(if silent {
-                    "status showed a silent machine"
+                let any = |state| states.values().any(|one| *one == state);
+                self.record.count(if any(MachineState::Silent) {
+                    "status showed a machine that is down"
+                } else if any(MachineState::New) {
+                    "status showed a new machine"
                 } else {
                     "status showed a whole cell"
                 });
@@ -955,6 +961,7 @@ impl Runtime {
         }
         // Before a machine stops, `status` knows the cell as it is.
         self.true_status(cell, &truth).await?;
+        let end = self.ctx.time().now() + HEALTH_FOR;
         let whole = truth.values().all(|health| *health == Health::Answers);
         let plan = self.record.plan();
         let mut bookings: Vec<Booking> = journals(cell).map(|one| one.entry.booking).collect();
@@ -971,13 +978,16 @@ impl Runtime {
                 bookings.iter().all(heals)
             })
             .collect();
-        if whole && !can_stop.is_empty() && self.ctx.random().random_bool(0.5) {
+        let held = whole && !can_stop.is_empty() && self.ctx.random().random_bool(0.5);
+        if held {
             let id = can_stop[self.ctx.random().random_range(0..can_stop.len())];
             truth.insert(id, Health::Silent);
             let at = cell.machines()[&MachineId(id)].socket;
             self.record.hold(&at.ip().to_string());
         }
+        // It answers so, and goes on: a view that changes for no reason is wrong.
         let calls = self.calls(self.machines());
+        let mut since = None;
         loop {
             let asked = calls.controller(|at| at.health(), &HealthRequest {});
             let said = match asked.await {
@@ -987,17 +997,32 @@ impl Runtime {
             };
             let seen: BTreeMap<u64, Health> =
                 said.iter().map(|one| (one.machine, one.health())).collect();
-            if seen == truth {
-                let silent = truth.values().any(|health| *health == Health::Silent);
-                self.record.count(if silent {
-                    "health showed a silent machine"
-                } else {
+            let lost = self.record.lost_tasks();
+            let up = said.iter().filter(|one| one.health() == Health::Answers);
+            let mut up = up.map(|one| {
+                one.position >= Some(cell.position().0)
+                    && (one.tasks.iter()).all(|task| task.lost == lost.contains(&task.name))
+            });
+            let now = self.ctx.time().now();
+            since = if seen == truth && up.all(|fresh| fresh) {
+                since.or(Some(now))
+            } else {
+                None
+            };
+            if since.is_some_and(|since| now.saturating_sub(since) >= SAME_FOR) {
+                self.record.count(if held {
+                    "health showed a machine that is down"
+                } else if whole {
                     "health showed a whole cell"
+                } else {
+                    "health showed a lost machine"
                 });
                 break;
             }
             if self.over(end) {
-                let why = format!("health: the controller says {seen:?}, the truth is {truth:?}");
+                let why = format!(
+                    "health: the controller says {said:?}, the truth is {truth:?}, and {lost:?} are lost"
+                );
                 return Err(failed(why));
             }
             self.sleep_up_to(POLL).await?;

@@ -63,7 +63,8 @@ end.
   can heal without: a journal has two spares, and a lost store uses one.
 - **Status**: `parosctl status` shows as one that answers a machine that was
   down for the whole command, or one whose address a new machine has. After the
-  faults stop, it does not come to the truth.
+  faults stop, it does not come to the truth: the machines, the controller, and
+  each journal with its members. Or it takes longer than its time limit.
 - A machine stops with no fault of its disk, or an assert fails.
 
 At the levels with rot, `src/rot.rs` also damages every copy of one record of
@@ -85,10 +86,11 @@ start, and then only when a client asks for something that it does not hold.
 controller that keeps its turn after a refusal and does nothing more.
 `NewIdOnRepeat` writes another request id than the one of the client.
 `NeverSilent` is a controller that never says that a machine is silent.
-`StatusTrustsSilence`, `StatusTrustsAddress` and `StatusKeepsController` are a
-`parosctl status` that takes no answer for an answer, does not look which machine
-has an address, and believes the first controller for ever. A judge
-must turn each one red.
+The names in `Status` are a `parosctl status` that takes no answer for an answer
+(`StatusTrustsSilence`), does not look which machine has an address
+(`StatusTrustsAddress`), believes the first controller or the first members of a
+journal for ever (`StatusKeepsController`, `StatusKeepsMembers`), and has no time
+limit (`StatusHasNoLimit`). A judge must turn each one red.
 
 ## Run it
 
