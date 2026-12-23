@@ -1,0 +1,138 @@
+//! What `show` prints: the machines of each role of a journal, then the roles
+//! of each machine.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::net::SocketAddr;
+
+use paros_client::{Description, MachineId};
+use paros_consensus::membership::QuorumSystem;
+use paros_control::cell::{Booking, IndexRole};
+
+use crate::JournalPath;
+
+/// One role of a journal, with its machines.
+struct Row {
+    title: String,
+    /// The role of one machine.
+    role: &'static str,
+    /// The machines, in lines. Each line has a label, or none.
+    lines: Vec<(String, Vec<SocketAddr>)>,
+}
+
+/// What [`Command::Show`](crate::Command::Show) prints.
+#[must_use]
+pub fn show(name: &JournalPath, journal: &Description) -> String {
+    let booking = journal.booking();
+    let rows = rows(journal);
+    let mut text = format!("Journal `{name}':\n");
+    let mut line = |title: &str, value: &str| {
+        writeln!(text, "  {title:<22} {value}").expect("a String takes every text");
+    };
+    let machines = match booking.shape.tolerates() {
+        1 => "1 lost machine".to_owned(),
+        more => format!("{more} lost machines"),
+    };
+    line("Tolerates", &format!("- {machines}"));
+    for row in &rows {
+        for (n, (label, on)) in row.lines.iter().enumerate() {
+            let (title, dash) = if n == 0 {
+                (&*row.title, "-")
+            } else {
+                ("", " ")
+            };
+            line(title, &format!("{dash} {label}{}", joined(on)));
+        }
+    }
+    text.push_str("\nBy machine:\n");
+    let mut roles: BTreeMap<SocketAddr, Vec<&str>> = BTreeMap::new();
+    for row in &rows {
+        for socket in row.lines.iter().flat_map(|(_, on)| on) {
+            roles.entry(*socket).or_default().push(row.role);
+        }
+    }
+    for (socket, roles) in roles {
+        let socket = socket.to_string();
+        writeln!(text, "  {socket:<22} - {}", roles.join(", ")).expect("a String takes every text");
+    }
+    text.push_str("\nThe cell booked these machines when it created the journal.\n");
+    text
+}
+
+/// Every role that the journal has, and the spares also when it has none.
+fn rows(journal: &Description) -> Vec<Row> {
+    let booking = journal.booking();
+    let on = |machines: &mut dyn Iterator<Item = &MachineId>| {
+        let mut sockets: Vec<SocketAddr> = Vec::new();
+        // A lost machine and its replacement have one address.
+        for socket in machines.map(|on| journal.machines()[on]) {
+            if !sockets.contains(&socket) {
+                sockets.push(socket);
+            }
+        }
+        sockets
+    };
+    let row = |title: &str, role, machines: &mut dyn Iterator<Item = &MachineId>| Row {
+        title: title.to_owned(),
+        role,
+        lines: vec![(String::new(), on(machines))],
+    };
+    let matchmakers = &booking.matchmakers;
+    let mut rows = vec![
+        acceptors(booking, on(&mut booking.nodes.members.values())),
+        row(
+            "Spare nodes",
+            "spare node",
+            &mut booking.nodes.spares.values(),
+        ),
+        row(
+            "Matchmakers",
+            "matchmaker",
+            &mut matchmakers.members.values(),
+        ),
+        row(
+            "Spare matchmakers",
+            "spare matchmaker",
+            &mut matchmakers.spares.values(),
+        ),
+        row(
+            "Controllers",
+            "controller",
+            &mut booking.controllers.values(),
+        ),
+    ];
+    for (role, _) in booking.shape.counts() {
+        let places = booking.places.iter().filter(|(seat, _)| seat.role == role);
+        let mut machines = places.flat_map(|(_, on)| on);
+        rows.push(match role {
+            IndexRole::Batcher => row("Batchers", "batcher", &mut machines),
+            IndexRole::Unbatcher => row("Unbatchers", "unbatcher", &mut machines),
+        });
+    }
+    rows
+}
+
+/// The first members, `on`: one line, or one line for each row of the grid.
+fn acceptors(booking: &Booking, on: Vec<SocketAddr>) -> Row {
+    let (title, lines) = match booking.shape.quorum {
+        QuorumSystem::Majority => ("Nodes".to_owned(), vec![(String::new(), on)]),
+        QuorumSystem::Grid { rows, cols } => {
+            let lines = (1..).zip(on.chunks(cols));
+            let lines = lines.map(|(n, row)| (format!("row {n}: "), row.to_vec()));
+            (format!("Acceptor grid ({rows} x {cols})"), lines.collect())
+        }
+    };
+    Row {
+        title,
+        role: "node",
+        lines,
+    }
+}
+
+fn joined(on: &[SocketAddr]) -> String {
+    if on.is_empty() {
+        return "none".to_owned();
+    }
+    let sockets: Vec<String> = on.iter().map(ToString::to_string).collect();
+    sockets.join(", ")
+}
