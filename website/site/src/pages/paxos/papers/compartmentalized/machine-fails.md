@@ -35,7 +35,7 @@ A lost command leaves a hole in the log, and the [replicas stop there](../replic
 | Unbatcher, `≥ f + 1` | Only the number (4.2). | The results that it held. |
 
 The system survives `f` failures. If you add machines, `f` stays the same, but `f` failures come
-sooner (3.1). New machines replace the failed ones, with a reconfiguration protocol.
+sooner (3.1). New machines replace the failed ones, with a [reconfiguration protocol](../../matchmaker/why-reconfigure/).
 
 The change of machines is short: the time between two failures is many orders of magnitude
 longer. Two roles can share one machine (8.1).

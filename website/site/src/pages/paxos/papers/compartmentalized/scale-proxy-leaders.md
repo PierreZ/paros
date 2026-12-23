@@ -34,5 +34,5 @@ than the mean time between failures.
   ([`proxies.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/node/proxies.rs)).
 - Departure [D8](https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md#compartmentalized-paxos): a configuration names its `f`, and paros refuses 1 to `f` proxy leaders
   ([`acceptor_config.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/membership/acceptor_config.rs)).
-- paros changes its acceptors with the protocol of Matchmaker Paxos
+- paros changes its acceptors with the protocol of [Matchmaker Paxos](../../matchmaker/why-reconfigure/)
   ([`matchmaker.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/matchmaker.rs)).
