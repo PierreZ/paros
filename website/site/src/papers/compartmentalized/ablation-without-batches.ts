@@ -1,6 +1,7 @@
 // Section 8.4, Figure 31a: the ablation study without batches. A value of the
 // text where the text gives one; the note says what the plot shows. The others
-// are read by eye from the plot.
+// are read from the plot (`about`). The paper also has 9 proxy leaders: a chart
+// has at most ten bars, so its value is in a note.
 import type { Scene } from "../../papers";
 
 const scene: Scene = {
@@ -11,13 +12,13 @@ const scene: Scene = {
   bars: [
     { id: "b0", label: "MultiPaxos", value: 25000 },
     { id: "b1", label: "Split, 2 proxy leaders", value: 70000 },
-    { id: "b2", label: "3 proxy leaders", value: 95000, note: "about, read from Figure 31a" },
-    { id: "b3", label: "4 proxy leaders", value: 119000, note: "about, read from Figure 31a" },
-    { id: "b4", label: "5 proxy leaders", value: 128000, note: "about, read from Figure 31a" },
-    { id: "b5", label: "6 proxy leaders", value: 134000, note: "about, read from Figure 31a" },
+    { id: "b2", label: "3 proxy leaders", value: 95000, note: "read from Figure 31a", about: true },
+    { id: "b3", label: "4 proxy leaders", value: 119000, note: "read from Figure 31a", about: true },
+    { id: "b4", label: "5 proxy leaders", value: 128000, note: "read from Figure 31a", about: true },
+    { id: "b5", label: "6 proxy leaders", value: 134000, note: "read from Figure 31a", about: true },
     { id: "b6", label: "7 proxy leaders", value: 135000 },
     { id: "b7", label: "A third replica", value: 135000, note: "the plot shows about 141,000" },
-    { id: "b8", label: "8 proxy leaders", value: 144000, note: "about, read from Figure 31a; 9 give 150,000" },
+    { id: "b8", label: "8 proxy leaders", value: 144000, note: "read from Figure 31a; 9 give about 150,000", about: true },
     { id: "b9", label: "10 proxy leaders", value: 150000, note: "the plot shows about 160,000" },
   ],
   steps: [
