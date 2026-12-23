@@ -39,7 +39,7 @@ export const MAX_LANES = 6;
 const list = (x) => (Array.isArray(x) ? x : [x]);
 
 /** Whether a span has no end until a `close`. */
-export const isOpen = (span) => !!span.open || span.to == null;
+const isOpen = (span) => !!span.open || span.to == null;
 /** The name of a link of a timeline in the drawing. No id of a span has a space in it. */
 const linkId = (o) => `${o.from} ${o.to}`;
 
@@ -108,7 +108,8 @@ export function apply(state, ops = [], kind = "stage") {
  * The scene as the player reads it: the drawing before the first step, then
  * for each step its caption (the one before when it has none), its messages
  * (one for each receiver) and the drawing at its end. The other fields of the
- * scene stay; a stage also gets `sets`, the glyph of each lit set.
+ * scene stay; a stage also gets `sets`, the glyph of each lit set, and each span
+ * of a timeline gets `open`.
  */
 export function frames(scene) {
   const kind = kindOf(scene);
@@ -121,6 +122,7 @@ export function frames(scene) {
     return { say, msgs, state };
   });
   const out = { ...scene, kind, start: start(scene), steps };
+  if (kind === "timeline") out.spans = scene.spans.map((s) => ({ ...s, open: isOpen(s) }));
   if (kind === "stage") {
     out.groups = scene.groups ?? [];
     const sets = new Set(scene.steps.flatMap((step) => (step.do ?? []).filter((o) => o.op === "lit").map((o) => o.set)));
@@ -129,6 +131,42 @@ export function frames(scene) {
   return out;
 }
 
+// ---- the shape: the fields that each thing may have (src/papers.ts has the
+// types). The build runs no type check, so a field with a wrong name would be
+// ignored in silence. ----
+
+const MARK = ["id", "state"], IDS = ["id"];
+/** The ops of each kind of scene, with their fields. */
+const OPS = {
+  stage: {
+    msg: ["from", "to", "label", "lost", "dashed"], set: ["id", "lines"], mark: MARK, show: IDS, hide: IDS, slots: ["id", "cells"],
+    title: ["id", "title"], lit: ["set", "ids", "title"], meter: ["id", "value", "label"],
+  },
+  chart: { show: IDS, hide: IDS, point: ["line", "at", "note"] },
+  timeline: {
+    show: IDS, hide: IDS, mark: MARK, pin: ["id", "at", "label"], unpin: ["id", "at"],
+    link: ["from", "to", "label"], unlink: ["from", "to"], close: ["id", "to"],
+  },
+};
+const SCENE = {
+  stage: ["grid", "actors", "groups", "marks", "paths"],
+  chart: ["unit", "max", "bars", "lines", "rules", "x", "y"],
+  timeline: ["lanes", "spans", "ticks", "marks"],
+};
+/** The fields that are `true` or absent (or `false`). */
+const FLAGS = ["hidden", "lost", "dashed", "about", "free", "open", "core"];
+
+/** Fails when `x` has a field that is not in `names`, or a flag that is no boolean. */
+function shape(what, x, names, fail) {
+  for (const [k, v] of Object.entries(x)) {
+    if (!names.includes(k)) fail(`${what}: no field "${k}" (${names.join(", ")})`);
+    if (FLAGS.includes(k) && v !== undefined && typeof v !== "boolean") fail(`${what}: the field "${k}" is ${JSON.stringify(v)}, not true or false`);
+  }
+}
+
+/** Whether a drawing hides `id`: itself, or the lane of a span. */
+const hides = (scene, state, id) => !!(state.hidden[id] || state.hidden[scene.spans?.find((s) => s.id === id)?.lane]);
+
 /** Throws at the first rule that the scene breaks. `name` is `<paper>/<scene>`. */
 export function checkScene(name, scene) {
   const fail = (why) => { throw new Error(`scene ${name}: ${why}`); };
@@ -136,15 +174,30 @@ export function checkScene(name, scene) {
   if (!scene.title) fail("no title");
   const kind = kindOf(scene);
   if (!Object.hasOwn(CHECKS, kind)) fail(`no kind "${kind}" of a scene (${Object.keys(CHECKS).join(", ")})`);
+  shape("the scene", scene, ["kind", "title", "steps", ...SCENE[kind]], fail);
   const op = CHECKS[kind](scene, fail);
   if (!scene.steps?.length) fail("no step");
   if (!scene.steps[0].say) fail("the first step has no caption");
   let state = start(scene);
   scene.steps.forEach((step, k) => {
     const wrong = (why) => fail(`step ${k + 1}: ${why}`);
+    shape("the step", step, ["say", "do"], wrong);
+    if (step.say === undefined && !step.do?.length) wrong("no caption and no op");
     if (step.say !== undefined) checkSay(step.say, wrong);
+    for (const o of step.do ?? []) {
+      if (!Object.hasOwn(OPS[kind], o.op)) wrong(`no op "${o.op}" in a ${kind} scene`);
+      shape(`the op "${o.op}"`, o, ["op", ...OPS[kind][o.op]], wrong);
+    }
     const after = apply(state, step.do, kind);
-    for (const o of step.do ?? []) if (!op(o, wrong, state, after)) wrong(`no op "${o.op}" in a ${kind} scene`);
+    for (const o of step.do ?? []) op(o, wrong, state, after);
+    // What the boxes show at the end of the step is on boxes that the step shows.
+    for (const o of step.do ?? []) {
+      if (["set", "mark", "slots", "meter"].includes(o.op) && o.state !== "idle" && o.value !== null && hides(scene, after, o.id)) wrong(`the op "${o.op}" of the hidden "${o.id}"`);
+    }
+    // A set stays lit until its `ids: null`, so a later step cannot hide its actors.
+    for (const [set, { ids }] of Object.entries(after.lit ?? {})) {
+      for (const id of ids) if (after.hidden[id]) wrong(`the lit set ${set} has the hidden actor "${id}"`);
+    }
     state = after;
   });
 }
@@ -178,8 +231,8 @@ const badLabel = (x) => !x || x.length > MAX_LABEL;
 const tooLong = (what, label) => `the ${what} "${label}" is empty or longer than ${MAX_LABEL} characters`;
 
 // One check for each kind: it checks the parts of the scene, and returns the
-// check of an op (false: the kind has no such op). `state` is the drawing
-// before the step and `after` the one at its end.
+// check of an op, whose name and fields are good. `state` is the drawing before
+// the step and `after` the one at its end.
 const CHECKS = {
   stage(scene, fail) {
     const [cols, rows] = scene.grid ?? [];
@@ -192,8 +245,10 @@ const CHECKS = {
     if (scene.paths !== undefined && (scene.paths.length !== 2 || scene.paths.some(badLabel))) fail("`paths` is not two short names");
     if (!scene.actors?.length) fail("no actor");
     for (const a of scene.actors) {
+      shape(`actor ${a.id}`, a, ["id", "kind", "label", "at", "hidden"], fail);
       unique(a.id);
       actors.add(a.id);
+      if (!a.label) fail(`actor ${a.id} has no label`);
       if (!Object.hasOwn(KINDS, a.kind)) fail(`actor ${a.id}: no kind "${a.kind}" (${Object.keys(KINDS).join(", ")})`);
       const [c, r] = a.at ?? [];
       if (!(Number.isInteger(c) && c >= 0 && c < cols && Number.isInteger(r) && r >= 0 && r < rows)) fail(`actor ${a.id}: the place ${JSON.stringify(a.at)} is outside the grid`);
@@ -202,8 +257,10 @@ const CHECKS = {
       places.set(place, a.id);
     }
     for (const g of scene.groups ?? []) {
+      shape(`group ${g.id}`, g, ["id", "title", "members", "hidden"], fail);
       unique(g.id);
       groups.add(g.id);
+      if (!g.title) fail(`group ${g.id} has no title`);
       if (!g.members?.length) fail(`group ${g.id} has no member`);
       for (const m of g.members) if (!actors.has(m)) fail(`group ${g.id}: no actor "${m}"`);
     }
@@ -216,6 +273,7 @@ const CHECKS = {
           // The messages fly before the other ops of their step.
           if (state.hidden[id]) wrong(`a message of the hidden actor "${id}" (show it in an earlier step)`);
         }
+        if (new Set(list(o.to)).size < list(o.to).length) wrong(`a message from ${o.from} to one receiver twice`);
         if (list(o.to).includes(o.from)) wrong(`a message from ${o.from} to itself`);
         if (badLabel(o.label)) wrong(tooLong("message label", o.label));
       } else if (o.op === "set") {
@@ -228,26 +286,31 @@ const CHECKS = {
         for (const id of list(o.id)) known(id, actors, groups);
       } else if (o.op === "slots") {
         known(o.id, actors);
-        for (const c of o.cells) if (c.state !== undefined && !CELL_STATES.includes(c.state)) wrong(`no cell state "${c.state}" (${CELL_STATES.join(", ")})`);
+        if (!Array.isArray(o.cells)) wrong(`the cells of ${o.id} are not a list`);
+        for (const c of o.cells) {
+          shape(`a cell of ${o.id}`, c, ["label", "state"], wrong);
+          if (typeof c.label !== "string") wrong(`a cell of ${o.id} has no label ("" is an empty one)`);
+          if (c.state !== undefined && !CELL_STATES.includes(c.state)) wrong(`no cell state "${c.state}" (${CELL_STATES.join(", ")})`);
+        }
       } else if (o.op === "title") {
         known(o.id, groups);
+        if (!o.title) wrong(`the new title of ${o.id} is empty`);
       } else if (o.op === "meter") {
         known(o.id, actors);
-        if (o.value === null) return true;
+        if (o.value === null) return;
         if (!number(o.value) || o.value < 0) wrong(`the meter of ${o.id} has the value ${o.value}, not a number of 0 or more`);
         if (badLabel(o.label)) wrong(tooLong("meter label", o.label));
       } else if (o.op === "lit") {
         if (!o.set) wrong("a lit set has no name");
         sets.add(o.set);
         if (sets.size > SET_GLYPHS.length) wrong(`more than ${SET_GLYPHS.length} lit sets in one scene`);
-        if (o.ids === null) return true;
-        if (!o.ids?.length) wrong(`the lit set ${o.set} has no actor (ids: null turns it off)`);
-        for (const id of o.ids) {
-          known(id, actors);
-          if (after.hidden[id]) wrong(`the lit set ${o.set} has the hidden actor "${id}"`);
+        if (o.ids === null) {
+          if (!state.lit[o.set]) wrong(`no lit set "${o.set}" to turn off`);
+          return;
         }
-      } else return false;
-      return true;
+        if (!o.ids?.length) wrong(`the lit set ${o.set} has no actor (ids: null turns it off)`);
+        for (const id of o.ids) known(id, actors);
+      }
     };
   },
 
@@ -262,11 +325,13 @@ const CHECKS = {
     if (rules.length && !lines.length) fail("a rule needs the axes of the lines");
     const value = (id, v) => { if (!number(v) || v < 0 || v > scene.max) fail(`${id}: the value ${v} is not a number from 0 to the max ${scene.max}`); };
     for (const b of bars) {
+      shape(`bar ${b.id}`, b, ["id", "label", "value", "note", "about"], fail);
       unique(b.id);
       if (badLabel(b.label)) fail(tooLong("bar label", b.label));
       value(b.id, b.value);
     }
     for (const l of lines) {
+      shape(`line ${l.id}`, l, ["id", "name", "points", "free"], fail);
       unique(l.id);
       if (badLabel(l.name)) fail(tooLong("line name", l.name));
       if (!(l.points?.length >= 2)) fail(`the line ${l.id} has less than two points`);
@@ -276,6 +341,7 @@ const CHECKS = {
       });
     }
     for (const r of rules) {
+      shape(`rule ${r.id}`, r, ["id", "label", "value"], fail);
       unique(r.id);
       if (badLabel(r.label)) fail(tooLong("rule label", r.label));
       value(r.id, r.value);
@@ -292,8 +358,7 @@ const CHECKS = {
         if (!l.points[o.at]) wrong(`the line ${o.line} has no point ${o.at} (0 to ${l.points.length - 1})`);
         if (after.hidden[o.line]) wrong(`a point on the hidden line "${o.line}"`);
         if (o.note !== undefined && badLabel(o.note)) wrong(tooLong("note", o.note));
-      } else return false;
-      return true;
+      }
     };
   },
 
@@ -301,9 +366,15 @@ const CHECKS = {
     const unique = ids(fail), lanes = new Set(), spans = new Map();
     checkMarks(scene, fail);
     if (!scene.lanes?.length || scene.lanes.length > MAX_LANES) fail(`${scene.lanes?.length ?? 0} lanes, not 1 to ${MAX_LANES}`);
-    for (const l of scene.lanes) { unique(l.id); lanes.add(l.id); if (badLabel(l.label)) fail(tooLong("lane label", l.label)); }
+    for (const l of scene.lanes) {
+      shape(`lane ${l.id}`, l, ["id", "label", "hidden"], fail);
+      unique(l.id);
+      lanes.add(l.id);
+      if (badLabel(l.label)) fail(tooLong("lane label", l.label));
+    }
     if (!scene.spans?.length) fail("no span");
     for (const s of scene.spans) {
+      shape(`span ${s.id}`, s, ["id", "lane", "from", "to", "open", "label", "hidden"], fail);
       unique(s.id);
       spans.set(s.id, s);
       if (!lanes.has(s.lane)) fail(`span ${s.id}: no lane "${s.lane}"`);
@@ -312,22 +383,24 @@ const CHECKS = {
       if (!number(s.from) || (!isOpen(s) && (!number(s.to) || s.from > s.to))) fail(`span ${s.id}: from ${s.from} to ${s.to} is not a time`);
       if (badLabel(s.label)) fail(tooLong("span label", s.label));
     }
-    for (const t of scene.ticks ?? []) if (!number(t.at) || badLabel(t.label)) fail(`the tick "${t.label}" at ${t.at} has no time or no short label`);
+    for (const t of scene.ticks ?? []) {
+      shape("a tick", t, ["at", "label"], fail);
+      if (!number(t.at) || badLabel(t.label)) fail(`the tick "${t.label}" at ${t.at} has no time or no short label`);
+    }
     return (o, wrong, state, after) => {
-      const off = (id) => after.hidden[id] || after.hidden[spans.get(id).lane];
+      const off = (id) => hides(scene, after, id);
       if (o.op === "link" || o.op === "unlink") {
         for (const id of [o.from, o.to]) if (!spans.has(id)) wrong(`no span "${id}"`);
         if (o.op === "unlink") {
           if (!state.links[linkId(o)]) wrong(`no link from ${o.from} to ${o.to} to remove`);
-          return true;
+          return;
         }
         if (o.from === o.to) wrong(`a link from ${o.from} to itself`);
         for (const id of [o.from, o.to]) if (off(id)) wrong(`a link of the hidden span "${id}"`);
         if (isOpen(spans.get(o.from)) && after.ends[o.from] === undefined) wrong(`a link from the open span "${o.from}", which has no end (close it first)`);
         if (o.label !== undefined && badLabel(o.label)) wrong(tooLong("link label", o.label));
-        return true;
+        return;
       }
-      if (!["show", "hide", "mark", "pin", "unpin", "close"].includes(o.op)) return false;
       const lane = o.op === "show" || o.op === "hide";
       for (const id of list(o.id)) if (!spans.has(id) && !(lane && lanes.has(id))) wrong(`no span${lane ? " or lane" : ""} "${id}"`);
       if (o.op === "mark") checkState(o, wrong);
@@ -345,7 +418,6 @@ const CHECKS = {
         const pin = after.pins[o.id]?.find((p) => p.at > o.to);
         if (pin) wrong(`the span ${o.id} ends at ${o.to}, before its pin at ${pin.at}`);
       }
-      return true;
     };
   },
 };
@@ -411,6 +483,9 @@ export function readPage(source) {
   };
 }
 
+/** The box that says what paros does with the idea of the page: each page has it. */
+export const IN_PAROS = '<aside class="callout" data-tag="In paros">';
+
 /**
  * Throws when the papers, the pages and the scenes do not agree. `papers` is
  * the descriptors by file name, `pages` the sources of the pages by
@@ -421,6 +496,8 @@ export function checkPapers(papers, pages, scenes) {
   const topics = new Set(), orders = new Map();
   for (const [file, p] of Object.entries(papers)) {
     if (!p) fail(`src/papers/${file}.ts has no \`export default\``);
+    shape(file, p, ["slug", "title", "order", "authors", "year", "link", "sources", "sections", "topics"], fail);
+    for (const s of p.sources ?? []) shape(`a source of ${file}`, s, ["title", "authors", "year", "link"], fail);
     if (p.slug !== file) fail(`src/papers/${file}.ts has the slug "${p.slug}"`);
     if (p.order !== undefined) {
       if (!Number.isInteger(p.order) || p.order < 1) fail(`${file}: the order ${p.order} is not 1 or more`);
@@ -435,6 +512,8 @@ export function checkPapers(papers, pages, scenes) {
     const covered = new Set();
     for (const t of p.topics) {
       const key = `${file}/${t.slug}`;
+      shape(`the topic ${key}`, t, ["slug", "title", "sections", "also", "part", "core"], fail);
+      if (!t.title) fail(`the topic ${key} has no title`);
       if (topics.has(key)) fail(`two topics are named ${key}`);
       topics.add(key);
       if (!Object.hasOwn(pages, key)) fail(`the topic ${key} has no page src/pages/paxos/papers/${key}.md`);
@@ -445,9 +524,12 @@ export function checkPapers(papers, pages, scenes) {
       }
       // The sections of other papers: shown, and in no list to cover.
       for (const a of t.also ?? []) {
+        shape(`\`also\` of the topic ${key}`, a, ["source", "sections"], fail);
         if (!a.source || !a.sections?.length || a.sections.some((s) => !s)) fail(`the topic ${key} has an \`also\` with no source or no section`);
       }
     }
+    const chapters = byPart(p.topics).map((c) => c.part).filter(Boolean), twice = chapters.find((c, k) => chapters.indexOf(c) < k);
+    if (twice) fail(`${file}: the topics of the chapter "${twice}" are not consecutive`);
     const open = p.sections.filter((s) => !covered.has(s));
     if (open.length) fail(`no topic of ${file} covers the section ${open.join(", ")}`);
   }
@@ -460,6 +542,7 @@ export function checkPapers(papers, pages, scenes) {
     if ([...page.scenes].sort().join(" ") !== [...page.placed].sort().join(" ")) {
       fail(`${key}.md names the scenes "${page.scenes.join(" ")}" but places "${page.placed.join(" ")}"`);
     }
+    if (!source.includes(IN_PAROS)) fail(`${key}.md has no box "In paros" (${IN_PAROS})`);
     for (const s of page.scenes) {
       const id = `${page.paper}/${s}`;
       if (!Object.hasOwn(scenes, id)) fail(`${key}.md names the scene ${s}, but src/papers/${id}.ts does not exist`);

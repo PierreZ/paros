@@ -60,7 +60,8 @@ export const STAGE = {
   ],
 };
 
-// The ops and fields of version 2.2, in scenes of their own.
+// The second set of scenes: named marks and paths, a meter that goes, long slots,
+// a limit, a free line, links, and spans with no end.
 export const STAGE2 = {
   title: "Two kinds of path, and long slots",
   grid: [2, 4],

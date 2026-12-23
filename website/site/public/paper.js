@@ -28,10 +28,10 @@
 // test); it never starts the player.
 //
 // The pages change like slides, and only when the reader asks: the left and right
-// arrow keys outside a player, and a swipe outside a player and outside a box that
-// scrolls, follow the links of the pager (those of
-// the bar at the bottom, which is on every page and shown on a phone). The last step of the last scene of a
-// page has the link "Next page".
+// arrow keys and a swipe follow the links of the pager (those of the bar at the
+// bottom, which is on every page and shown on a phone). A player, a field and a box
+// that scrolls sideways keep their keys and their swipe. The last step of the last
+// scene of a page has the link "Next page".
 //
 // On the index: the open chapters and "Short path only" stay in this browser.
 // Without storage they work until the page closes.
@@ -96,28 +96,45 @@
   keep(KEY, window.location.pathname);
   turnPages();
 
+  // Whether `e` is in a box that scrolls sideways: its keys and its swipe are its own.
+  function sideways(e) {
+    for (; e && e !== document.body && e.nodeType === 1; e = e.parentElement) {
+      if (e.scrollWidth > e.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(e).overflowX)) return true;
+    }
+    return false;
+  }
+
   // The pages before and after, by a key or a swipe.
   function turnPages() {
+    // One turn for each page: a second key during the load would start the load
+    // again. A page that comes back from the memory of the browser turns again.
+    var turned = false;
+    window.addEventListener("pageshow", function () { turned = false; });
     function turn(rel) {
       var a = document.querySelector('.paper-foot a[rel="' + rel + '"]');
-      if (a) window.location.href = a.href;
+      if (!a || turned) return;
+      turned = true;
+      window.location.href = a.href;
     }
     // Whether the reader is in something that uses the arrow keys or the swipe: a
-    // player, a field, or a box that scrolls sideways.
+    // player, a field, a summary, or a box that scrolls sideways.
     function busy(e) {
-      for (; e && e !== document.body && e.nodeType === 1; e = e.parentElement) {
-        if (e.matches(".paper-scene, input, textarea, select, [contenteditable]")) return true;
-        if (e.scrollWidth > e.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(e).overflowX)) return true;
-      }
-      return false;
+      return !!e && (!!(e.closest && e.closest(".paper-scene, input, textarea, select, summary, [contenteditable]")) || sideways(e));
     }
+    // A click in a box that scrolls gives it the keys but not the focus, so the
+    // place of the last click counts until the focus moves.
+    var pressed = null;
+    document.addEventListener("pointerdown", function (e) { pressed = e.target; });
+    document.addEventListener("focusin", function () { pressed = null; });
     document.addEventListener("keydown", function (e) {
-      if (e.defaultPrevented || e.repeat || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || busy(e.target)) return;
+      if (e.defaultPrevented || e.repeat || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || busy(e.target) || busy(pressed)) return;
       if (e.key === "ArrowRight") turn("next");
       else if (e.key === "ArrowLeft") turn("prev");
     });
     // One finger, far, flat and quick. The edges of the screen belong to the
-    // browser (its own "back"), and so does a page that is zoomed in.
+    // browser (its own "back"), and so does a page that is zoomed in. Elsewhere
+    // public/paper-pages.css turns the swipe of the browser off, so one swipe is
+    // one change of page.
     var EDGE = 24, FAR = 60, QUICK = 700, from = null;
     document.addEventListener("touchstart", function (e) {
       var t = e.touches[0], zoom = window.visualViewport && window.visualViewport.scale > 1.05;
@@ -601,6 +618,8 @@
 
     // Every value, for a reader who does not see the drawing or wants them all.
     var more = el("details", "paper-data"), table = el("table");
+    // The keys scroll a wide table, in each browser, when it has the focus.
+    table.tabIndex = 0;
     more.appendChild(el("summary", null, "Every value"));
     more.appendChild(el("div")).appendChild(table);
     function line(cells, head) {
@@ -741,14 +760,14 @@
   VIEWS.timeline = function (scene, stage, entry) {
     var last = scene.steps.length - 1, parts = {}, lanes = {}, arrows = [], x, reveal = [], late = [];
     markKey(scene, entry);
-    // An open span has no end until a `close`.
-    function open(s) { return s.open || s.to == null; }
+    // An open span has no end until a `close` (`frames` writes `open`).
+    function open(s) { return s.open; }
     var links = {}, times = [].concat.apply([], scene.spans.map(function (s) { return open(s) ? [s.from] : [s.from, s.to]; }))
       .concat((scene.ticks || []).map(function (t) { return t.at; }));
     scene.steps.forEach(function (step) {
       Object.keys(step.state.ends).forEach(function (id) { times.push(step.state.ends[id]); });
       Object.keys(step.state.pins).forEach(function (id) { step.state.pins[id].forEach(function (p) { times.push(p.at); }); });
-      Object.keys(step.state.links).forEach(function (id) { links[id + " " + step.state.links[id].label] = step.state.links[id]; });
+      Object.keys(step.state.links).forEach(function (id) { links[id + " " + step.state.links[id].label] = { key: id, link: step.state.links[id] }; });
     });
     var ragged = scene.spans.some(open), spanOf = {};
     scene.spans.forEach(function (s) { spanOf[s.id] = s; });
@@ -794,11 +813,11 @@
       lanes = {};
       // The links of all steps, each in the first drawing that has it.
       arrows = Object.keys(links).map(function (id) {
-        var a = links[id], at = scene.steps.findIndex(function (step) {
-          return Object.keys(step.state.links).some(function (k) { return step.state.links[k] === a; });
+        var key = links[id].key, a = links[id].link, at = scene.steps.findIndex(function (step) {
+          return step.state.links[key] === a;
         });
         var two = scene.lanes.filter(function (l) { return l.id === spanOf[a.from].lane || l.id === spanOf[a.to].lane; });
-        return { id: id, from: a.from, to: a.to, label: a.label, state: stateAt(at), lane: two[0].id };
+        return { key: key, from: a.from, to: a.to, label: a.label, state: stateAt(at), lane: two[0].id };
       });
       var w = stage.clientWidth, y = 10;
       x = function (t) { return 14 + (w - 28 - (ragged ? 12 : 0)) * (t1 > t0 ? (t - t0) / (t1 - t0) : 0.5); };
@@ -908,7 +927,7 @@
       var layer = svg("svg", { class: "paper-layer" });
       arrows.forEach(function (a) {
         a.g = layer.appendChild(svg("g", { class: "paper-link" }));
-        a.g.dataset.link = a.from + " " + a.to;
+        a.g.dataset.link = a.key;
         var from = parts[a.from], to = parts[a.to], x0 = endOf(from.s, a.state), x1 = to.l, y0 = from.y, y1 = to.y, d, head;
         if (y0 === y1 && beside(a)) {
           // Side by side: an arc over the bars.
@@ -934,7 +953,7 @@
       scene.lanes.forEach(function (lane) { lanes[lane.id].style.visibility = st.hidden[lane.id] ? "hidden" : ""; });
       arrows.forEach(function (a) {
         function has(state) {
-          var l = state.links[a.from + " " + a.to];
+          var l = state.links[a.key];
           return !!l && l.label === a.label && !gone(state, parts[a.from].s) && !gone(state, parts[a.to].s);
         }
         [a.g, a.e].forEach(function (e) {
@@ -1072,6 +1091,8 @@
       if (says.dataset.say !== say) { says.dataset.say = say; rich(says, say); }
       backBtn.disabled = at <= 0;
       nextBtn.disabled = at === last;
+      // A link that goes drops the focus and its keys, so the panel takes them.
+      if (onward && at !== last && document.activeElement === onward) panel.focus({ preventScroll: true });
       if (onward) onward.hidden = at !== last;
       againBtn.disabled = at === FIRST;
       dots.forEach(function (b, k) {
@@ -1125,7 +1146,7 @@
     function restart() { stop(); go(FIRST, false); }
 
     panel.addEventListener("keydown", function (e) {
-      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || sideways(e.target)) return;
       if (e.key === " " && !reduced && e.target === panel) { playBtn.click(); e.preventDefault(); }
       else if (e.key === "ArrowRight") { nextBtn.click(); e.preventDefault(); }
       else if (e.key === "ArrowLeft") { backBtn.click(); e.preventDefault(); }
