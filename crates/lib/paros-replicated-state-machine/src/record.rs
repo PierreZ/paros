@@ -8,7 +8,8 @@
 //! - [`Record::Begin`], at position `covers_up_to` or later: the state
 //!   covers every position below `covers_up_to`.
 //! - [`Record::Chunk`]s: the state, cut into pieces. Each one names the
-//!   offset of its first byte, so a copy of a chunk changes nothing.
+//!   offset of its first byte, so chunks count in any order, and a copy of
+//!   one changes nothing.
 //! - [`Record::End`], the commit point: the length of the state and its
 //!   CRC-32C.
 //!
@@ -19,6 +20,8 @@
 //! The bytes of a record are [`MAGIC`], the format version and a kind, then
 //! the fields in little-endian. The format is version 0: it changes with no
 //! upgrade path until the real components freeze it.
+
+use std::ops::Range;
 
 use paros_consensus::Value;
 use paros_consensus::journal::Seq;
@@ -156,22 +159,29 @@ impl Record {
 #[must_use]
 pub fn run(covers_up_to: Seq, state: &[u8], chunk_bytes: usize) -> Vec<Record> {
     let mut records = vec![Record::Begin { covers_up_to }];
-    records.extend(rest(covers_up_to, state, 0, chunk_bytes));
+    let whole = std::iter::once(0..state.len());
+    records.extend(rest(covers_up_to, state, whole, chunk_bytes));
     records
 }
 
-/// The records of [`run`] that are left when the first `landed` bytes of
-/// `state` are in the journal: the chunks from there on, and the `End`.
+/// The records of [`run`] that are left when the journal holds every byte of
+/// `state` but the ones of `gaps`: the chunks of the gaps, and the `End`.
 ///
 /// # Panics
 ///
-/// When `chunk_bytes` is zero, or `state` holds fewer than `landed` bytes:
-/// a programmer error.
+/// When `chunk_bytes` is zero, or a gap ends past `state`: a programmer error.
 #[must_use]
-pub fn rest(covers_up_to: Seq, state: &[u8], landed: usize, chunk_bytes: usize) -> Vec<Record> {
+pub fn rest(
+    covers_up_to: Seq,
+    state: &[u8],
+    gaps: impl IntoIterator<Item = Range<usize>>,
+    chunk_bytes: usize,
+) -> Vec<Record> {
     assert!(chunk_bytes > 0, "a chunk holds a byte");
-    let offsets = (landed as u64..).step_by(chunk_bytes);
-    let chunks = offsets.zip(state[landed..].chunks(chunk_bytes));
+    let chunks = gaps.into_iter().flat_map(|gap| {
+        let offsets = (gap.start as u64..).step_by(chunk_bytes);
+        offsets.zip(state[gap].chunks(chunk_bytes))
+    });
     let end = Record::End {
         covers_up_to,
         length: state.len() as u64,

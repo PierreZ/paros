@@ -1,3 +1,5 @@
+use std::iter::once;
+
 use paros_consensus::journal::Seq;
 
 use super::{MAGIC, Record, crc32c, rest, run};
@@ -100,7 +102,7 @@ fn a_run_cuts_the_state_into_chunks_and_sums_them() {
     );
     // The rest of a run after three bytes landed: other cuts, the same end.
     assert_eq!(
-        rest(Seq(5), b"abcde", 3, 8),
+        rest(Seq(5), b"abcde", once(3..5), 8),
         vec![
             Record::Chunk {
                 covers_up_to: Seq(5),
@@ -110,7 +112,7 @@ fn a_run_cuts_the_state_into_chunks_and_sums_them() {
             records[4].clone(),
         ]
     );
-    assert_eq!(rest(Seq(5), b"abcde", 5, 2), vec![records[4].clone()]);
+    assert_eq!(rest(Seq(5), b"abcde", [], 2), vec![records[4].clone()]);
     assert_eq!(
         run(Seq(0), b"", 8),
         vec![

@@ -1353,6 +1353,7 @@ name = "replicated-state-machine-sim"
 version = "0.3.0"
 dependencies = [
  "async-trait",
+ "futures",
  "journal-sim",
  "moonpool-sim",
  "paros-consensus",
