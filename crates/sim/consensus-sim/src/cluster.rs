@@ -26,6 +26,7 @@ mod cut_off;
 mod faults;
 mod flavor;
 mod handover;
+mod lost_member;
 mod old_leader;
 mod readers;
 mod removed;
@@ -72,6 +73,7 @@ use crate::oracle::seats::Seats;
 
 pub use cut_off::READ_PAST_REFUSAL;
 pub use flavor::{Flavor, Mutant, SEEDS, Steer};
+pub use lost_member::{COLUMN_SERVES, GRID_ADVANCES, NO_LOST_COLUMN, STEADY_GRID};
 pub use readers::READ_ANSWERED;
 pub use removed::REMOVED_LEADER_ENDS;
 pub use silent::{READ_PAST_SILENCE, ROW_SERVES};
@@ -148,6 +150,22 @@ pub mod reach {
     pub const PROXY_CUT: &str = "cluster: the writes went on past a proxy leader that is cut off";
     /// A proxy leader that came back after the faults ran a round.
     pub const PROXY_SERVES_AGAIN: &str = "cluster: a proxy leader that came back ran a round";
+    /// A leadership lasted past a member of a grid that stayed down
+    /// (`cluster/lost_member.rs`).
+    pub const MEMBER_DOWN: &str = "cluster: a leadership lasted past a member that is down";
+    /// A leadership lasted past a member that stayed down while a member of the
+    /// other column was slow.
+    pub const MEMBER_DOWN_AND_SLOW: &str =
+        "cluster: a leadership lasted past a down and a slow member";
+    /// A leadership lasted past a member that gets each message later than half
+    /// of the longest election timeout.
+    pub const MEMBER_TOO_SLOW: &str = "cluster: a leadership lasted past a member that is too slow";
+    /// The writes went on past a member that answers the leader and that no proxy
+    /// leader reaches.
+    pub const MEMBER_CUT: &str = "cluster: the writes went on past a member that is cut off";
+    /// The column of a member that came back got a slot.
+    pub const COLUMN_SERVES_AGAIN: &str =
+        "cluster: the column of a member that came back got a slot";
     /// A replica applied a slot.
     pub const REPLICA_APPLIED: &str = "cluster: a replica applied a slot";
     /// A leaderless read was answered at an acceptor.
@@ -572,6 +590,8 @@ pub struct Cluster {
     /// The proxy leader of a [`Steer::LostProxy`] walk that reaches no
     /// acceptor.
     cut_proxy: Option<ProxyId>,
+    /// The member of a [`Steer::LostMember`] walk, and its writes.
+    lost_member: lost_member::LostMember,
     /// The newest beat that each proxy leader answered to a node.
     proxy_beats: BTreeMap<ProxyId, (Ballot, u64)>,
     /// The hosts whose reader folded a refusal of the node that was cut off.
@@ -778,6 +798,9 @@ impl Model for Cluster {
         if self.answers_unheard(&envelope) {
             return;
         }
+        let Some(envelope) = self.reaches_the_member(envelope) else {
+            return;
+        };
         if self.learns_slowly(&envelope) {
             sometimes!(true, reach::SLOW_LEARNER);
             return;
@@ -807,8 +830,7 @@ impl Model for Cluster {
                 if self.starves_the_removed_leader(id, &wire) {
                     return;
                 }
-                if self.hides_a_proxy(&wire) {
-                    cx.record(ClusterEvent::Planted);
+                if self.tampers_with_an_answer(id, &wire, cx) {
                     return;
                 }
                 self.note_answer(&wire);
@@ -1052,6 +1074,7 @@ impl Model for Cluster {
             self.lose_a_proxy(cx);
             return;
         }
+        self.lose_a_member(cx);
         // Some proxies stay dead for the tail: a new round of the leader,
         // which gives the slot to a live proxy, is the only way their
         // rounds decide. At most `f` of them, and never every proxy: a
@@ -1118,6 +1141,7 @@ impl Model for Cluster {
         self.cut_healed()?;
         self.removed_leader_gone()?;
         self.steady_leader()?;
+        self.steady_grid()?;
         let leaders = self.leaders();
         let [leader] = leaders.as_slice() else {
             return Err(format!("{} leaders", leaders.len()));
@@ -1272,6 +1296,7 @@ impl Cluster {
             steady: steady::Steady::default(),
             slow_proxies: Vec::new(),
             cut_proxy: None,
+            lost_member: lost_member::LostMember::default(),
             proxy_beats: BTreeMap::new(),
             refused_in_the_cut: BTreeSet::new(),
             flush_reads,
@@ -1625,13 +1650,14 @@ impl Cluster {
             }
         }
         let limits = self.flavor.limits;
+        let timeout = TIMEOUT_MIN + self.patience_of_the_slow(id);
         let site = self.node_mut(id);
         sometimes!(
             site.disk.hard_state().max_promised_ballot != paros_consensus::Ballot::zero(),
             reach::REBOOT
         );
         let mut node = ColocatedNode::new(&site.disk, limits);
-        node.set_election_timeout(TIMEOUT_MIN + cx.rng().below(TIMEOUT_SPREAD));
+        node.set_election_timeout(timeout + cx.rng().below(TIMEOUT_SPREAD));
         let admitted: Vec<NodeId> = self.admitted(id).into_iter().collect();
         if !admitted.is_empty() {
             let _ = node.extend_pool(&admitted);
@@ -2548,6 +2574,7 @@ impl Cluster {
             self.held_back = None;
             self.tick_removed_leader(cx);
             self.tick_steady(cx);
+            self.tick_lost_member(cx);
             self.slow_learners.clear();
             if self.flavor.steer == Steer::BehindReplicas {
                 if self.control.dead.is_empty() {
@@ -2577,6 +2604,7 @@ impl Cluster {
             if self.skips_tick(id, cx) {
                 continue;
             }
+            let timeout = timeout + self.patience_of_the_slow(id);
             let Some(node) = self.node_mut(id).live.as_mut() else {
                 continue;
             };
@@ -3000,7 +3028,7 @@ impl Cluster {
         if self.lost_to_a_proxy(&msg) {
             return;
         }
-        if self.lost_to_the_cut_proxy(id, &msg, cx) {
+        if self.lost_to_the_cut_proxy(id, &msg, cx) || self.goes_to_the_cut_column(&msg, cx) {
             return;
         }
         if let Some(msg) = self.hold_for_a_slow_proxy(id, msg, cx) {
@@ -3011,6 +3039,7 @@ impl Cluster {
     /// Proxy leader `id` steps `msg`, unless no such proxy runs.
     fn step_proxy(&mut self, id: ProxyId, mut msg: Message, cx: &mut Cx<'_, Self>) {
         let mutant = self.flavor.mutant;
+        self.plant_pair_column(&mut msg, cx);
         let Some(proxy) = self.proxy_mut(id).live.as_mut() else {
             return;
         };

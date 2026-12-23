@@ -229,6 +229,7 @@ fn a_replica_never_votes() {
         command: cmd(1),
         config: None,
         chosen: Slot(0),
+        column: None,
     });
     let ready = tier.replicas[0].ready();
     assert!(ready.writes().is_empty(), "no promise, no accepted record");

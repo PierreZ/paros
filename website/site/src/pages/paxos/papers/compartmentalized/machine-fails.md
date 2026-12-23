@@ -44,9 +44,10 @@ longer. Two roles can share one machine (8.1).
 
 paros adds rules ([the departures](https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md#compartmentalized-paxos)):
 
-- D14: the leader skips a [proxy leader](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/node/proxies.rs) that is behind, in half of the rounds.
+- D14: the leader skips a [proxy leader](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/node/proxies.rs) that is behind.
+- D19: it skips a [column](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/node/columns.rs) with a dead acceptor.
 - D9: a batcher follows a hint to the new leader, and sends a repeated request to every node.
 - D2: a late replica learns from a peer.
 - A stalled log entry gets [a new round](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/node/recover.rs).
-- `main` does not keep all of [the failure contract](https://github.com/PierreZ/paros/blob/main/docs/design/failure-contract.md) yet: with a dead column, the leader
-  campaigns repeatedly ([L32](https://github.com/PierreZ/paros/blob/main/docs/design/known-limits.md#the-consensus-core)).
+- [The failure contract](https://github.com/PierreZ/paros/blob/main/docs/design/failure-contract.md) has gaps: nothing replaces a lost
+  proxy leader ([L36](https://github.com/PierreZ/paros/blob/main/docs/design/known-limits.md#the-consensus-core)).

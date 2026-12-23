@@ -191,7 +191,7 @@ node).
 | mark | `paros-journal: a node answers a read truncated` | a read below the first position is refused |
 | mark | `paros-journal: a node answers not leader` | a node that does not lead names the leader it knows |
 | mark | `paros-journal: a write is applied across a move` | a write proposed before a move is acknowledged after it |
-| mark | `paros-journal: a grid journal chooses writes in every column` | a node of a journal on an acceptor grid learns writes chosen in each column of the grid |
+| mark | `paros-journal: a grid journal chooses writes in every column` | a leader of a journal on an acceptor grid learns its writes chosen in each column of the grid |
 | mark | `paros-journal: a grid leader leads with a prior configuration` | a leader of a grid journal leads while a configuration before its own is in force: its Phase 1 sealed a row of it |
 | mark | `paros-journal: a leader proposes a batch` | a leader proposes a batch of requests as one slot (§4.1) |
 | mark | `paros-journal: a leader drops a copy of a request in flight` | a leader proposes no copy of a request that a slot it proposed at its ballot holds |

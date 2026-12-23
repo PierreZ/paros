@@ -605,6 +605,7 @@ pub(crate) fn describe(
     before: &NodeSnapshot,
     after: &NodeSnapshot,
     sent: &Sent,
+    columns: &BTreeMap<Slot, u64>,
     system: QuorumSystem,
     members: usize,
 ) -> Vec<NarrationEvent> {
@@ -625,7 +626,7 @@ pub(crate) fn describe(
     acceptor_writes(&node, before, after, sent, &mut out);
 
     // ---- what it sent ------------------------------------------------------
-    out.extend(describe_sent(id, after, sent, system));
+    out.extend(describe_sent(id, after, sent, columns));
 
     // ---- what it decided ---------------------------------------------------
     for (slot, command) in &after.chosen {
@@ -740,7 +741,12 @@ fn sent_prepares(node: &str, sent: &Sent) -> Option<NarrationEvent> {
 
 /// The Accepts the batches sent, one sentence per slot: to a column of a grid,
 /// a Noop that fills a hole, or a value.
-fn sent_accepts(node: &str, sent: &Sent, system: QuorumSystem, out: &mut Vec<NarrationEvent>) {
+fn sent_accepts(
+    node: &str,
+    sent: &Sent,
+    columns: &BTreeMap<Slot, u64>,
+    out: &mut Vec<NarrationEvent>,
+) {
     let accepts: BTreeMap<Slot, (Ballot, Command, usize)> =
         sent.iter().fold(BTreeMap::new(), |mut acc, (_, m)| {
             if let Message::Accept {
@@ -759,7 +765,7 @@ fn sent_accepts(node: &str, sent: &Sent, system: QuorumSystem, out: &mut Vec<Nar
         });
     for (slot, (ballot, command, fan_out)) in accepts {
         let noop = matches!(command, Command::Noop);
-        if let Some(column) = system.column_of(slot.0.wrapping_add(ballot.round)) {
+        if let Some(column) = columns.get(&slot) {
             let voters: Vec<NodeId> = sent
                 .iter()
                 .filter(|(_, m)| matches!(m, Message::Accept { slot: at, .. } if *at == slot))
@@ -769,8 +775,8 @@ fn sent_accepts(node: &str, sent: &Sent, system: QuorumSystem, out: &mut Vec<Nar
                 NarrationKind::Accept,
                 format!(
                     "{node} proposes {} for slot {} at ballot {}, to column {column}: {}. The \
-                     column is not on the wire. It is (slot {} + round {}) modulo the number of \
-                     columns, so the next round moves the slot to the next column.",
+                     columns take turns: (slot {} + round {}) modulo the number of columns. The \
+                     leader skips a column with an acceptor that it no longer hears.",
                     show_command(&command),
                     slot.0,
                     show_ballot(ballot),
@@ -812,7 +818,7 @@ fn describe_sent(
     id: NodeId,
     after: &NodeSnapshot,
     sent: &Sent,
-    system: QuorumSystem,
+    columns: &BTreeMap<Slot, u64>,
 ) -> Vec<NarrationEvent> {
     let mut out = Vec::new();
     let node = who(id);
@@ -834,7 +840,7 @@ fn describe_sent(
         ));
     }
 
-    sent_accepts(&node, sent, system, &mut out);
+    sent_accepts(&node, sent, columns, &mut out);
 
     if sent
         .iter()

@@ -224,6 +224,7 @@ mod tests {
             command: command(),
             config: Some(round_config(&config)),
             chosen: Slot(0),
+            column: None,
         };
         let accepted = |from| Message::Accepted {
             from: NodeId(from),
@@ -276,6 +277,7 @@ mod tests {
             command: command(),
             config: Some(round_config(&config)),
             chosen: Slot(0),
+            column: None,
         };
         let accepted = Message::Accepted {
             from: NodeId(2),

@@ -2611,7 +2611,7 @@
           "notes": [
             "Client 7 asks node 0 to get alpha chosen. The leader gives it the next free slot, 0, and goes directly to Phase 2. That costs one round trip, because the ballot the leader holds already covers the whole log suffix.",
             "Node 0 records slot 0 = alpha at ballot 1.0. The vote is durable before the Accepted that reports it leaves.",
-            "Node 0 proposes alpha for slot 0 at ballot 1.0, to column 1: acceptors 1 and 4. The column is not on the wire. It is (slot 0 + round 1) modulo the number of columns, so the next round moves the slot to the next column."
+            "Node 0 proposes alpha for slot 0 at ballot 1.0, to column 1: acceptors 1 and 4. The columns take turns: (slot 0 + round 1) modulo the number of columns. The leader skips a column with an acceptor that it no longer hears."
           ],
           "fields": [],
           "voice": "",
@@ -4058,7 +4058,7 @@
           "notes": [
             "Client 7 asks node 0 to get bravo chosen. The leader gives it the next free slot, 1, and goes directly to Phase 2. That costs one round trip, because the ballot the leader holds already covers the whole log suffix.",
             "Node 0 records slot 1 = bravo at ballot 1.0. The vote is durable before the Accepted that reports it leaves.",
-            "Node 0 proposes bravo for slot 1 at ballot 1.0, to column 2: acceptors 2 and 5. The column is not on the wire. It is (slot 1 + round 1) modulo the number of columns, so the next round moves the slot to the next column."
+            "Node 0 proposes bravo for slot 1 at ballot 1.0, to column 2: acceptors 2 and 5. The columns take turns: (slot 1 + round 1) modulo the number of columns. The leader skips a column with an acceptor that it no longer hears."
           ],
           "fields": [],
           "voice": "",
@@ -17893,7 +17893,7 @@
           "notes": [
             "Client 7 asks node 0 to get alpha chosen. The leader gives it the next free slot, 0, and goes directly to Phase 2. That costs one round trip, because the ballot the leader holds already covers the whole log suffix.",
             "Node 0 records slot 0 = alpha at ballot 1.0. The vote is durable before the Accepted that reports it leaves.",
-            "Node 0 proposes alpha for slot 0 at ballot 1.0, to column 1: acceptors 1 and 4. The column is not on the wire. It is (slot 0 + round 1) modulo the number of columns, so the next round moves the slot to the next column."
+            "Node 0 proposes alpha for slot 0 at ballot 1.0, to column 1: acceptors 1 and 4. The columns take turns: (slot 0 + round 1) modulo the number of columns. The leader skips a column with an acceptor that it no longer hears."
           ],
           "fields": [],
           "voice": "",
@@ -18372,7 +18372,7 @@
           "notes": [
             "Client 7 asks node 0 to get bravo chosen. The leader gives it the next free slot, 1, and goes directly to Phase 2. That costs one round trip, because the ballot the leader holds already covers the whole log suffix.",
             "Node 0 records slot 1 = bravo at ballot 1.0. The vote is durable before the Accepted that reports it leaves.",
-            "Node 0 proposes bravo for slot 1 at ballot 1.0, to column 2: acceptors 2 and 5. The column is not on the wire. It is (slot 1 + round 1) modulo the number of columns, so the next round moves the slot to the next column."
+            "Node 0 proposes bravo for slot 1 at ballot 1.0, to column 2: acceptors 2 and 5. The columns take turns: (slot 1 + round 1) modulo the number of columns. The leader skips a column with an acceptor that it no longer hears."
           ],
           "fields": [],
           "voice": "",
@@ -22645,7 +22645,7 @@
           "notes": [
             "Client 7 asks node 0 to get alpha chosen. The leader gives it the next free slot, 0, and goes directly to Phase 2. That costs one round trip, because the ballot the leader holds already covers the whole log suffix.",
             "Node 0 records slot 0 = alpha at ballot 1.0. The vote is durable before the Accepted that reports it leaves.",
-            "Node 0 proposes alpha for slot 0 at ballot 1.0, to column 1: acceptors 1 and 4. The column is not on the wire. It is (slot 0 + round 1) modulo the number of columns, so the next round moves the slot to the next column."
+            "Node 0 proposes alpha for slot 0 at ballot 1.0, to column 1: acceptors 1 and 4. The columns take turns: (slot 0 + round 1) modulo the number of columns. The leader skips a column with an acceptor that it no longer hears."
           ],
           "fields": [],
           "voice": "",
@@ -25145,7 +25145,7 @@
             "Node 0 receives a Promise for ballot 2.0 from node 2. The Promise reports the 0 accepted values it holds at or above the slot the Prepare asked about.",
             "Node 0 is the leader at ballot 2.0. A promise quorum answered its Prepare. No ballot below 2.0 can decide anything now, and node 0 may run Phase 2 alone.",
             "Node 0 replaces its record for slot 0. It held alpha at ballot 1.0, and it now holds alpha at ballot 2.0. The record at the higher ballot replaces the record at the lower one, and that rule makes a restart safe.",
-            "Node 0 proposes alpha for slot 0 at ballot 2.0, to column 2: acceptors 2 and 5. The column is not on the wire. It is (slot 0 + round 2) modulo the number of columns, so the next round moves the slot to the next column."
+            "Node 0 proposes alpha for slot 0 at ballot 2.0, to column 2: acceptors 2 and 5. The columns take turns: (slot 0 + round 2) modulo the number of columns. The leader skips a column with an acceptor that it no longer hears."
           ],
           "fields": [
             {
@@ -29539,7 +29539,7 @@
           "notes": [
             "Client 7 asks node 0 to get alpha chosen. The leader gives it the next free slot, 0, and goes directly to Phase 2. That costs one round trip, because the ballot the leader holds already covers the whole log suffix.",
             "Node 0 records slot 0 = alpha at ballot 1.0. The vote is durable before the Accepted that reports it leaves.",
-            "Node 0 proposes alpha for slot 0 at ballot 1.0, to column 1: acceptors 1 and 4. The column is not on the wire. It is (slot 0 + round 1) modulo the number of columns, so the next round moves the slot to the next column."
+            "Node 0 proposes alpha for slot 0 at ballot 1.0, to column 1: acceptors 1 and 4. The columns take turns: (slot 0 + round 1) modulo the number of columns. The leader skips a column with an acceptor that it no longer hears."
           ],
           "fields": [],
           "voice": "",
@@ -33280,7 +33280,7 @@
             "Node 3 receives a Promise for ballot 2.3 from node 5. The Promise reports the 0 accepted values it holds at or above the slot the Prepare asked about.",
             "Node 3 is the leader at ballot 2.3. A promise quorum answered its Prepare. No ballot below 2.3 can decide anything now, and node 3 may run Phase 2 alone.",
             "Node 3 records slot 0 = alpha at ballot 2.3. The vote is durable before the Accepted that reports it leaves.",
-            "Node 3 proposes alpha for slot 0 at ballot 2.3, to column 2: acceptors 2 and 5. The column is not on the wire. It is (slot 0 + round 2) modulo the number of columns, so the next round moves the slot to the next column."
+            "Node 3 proposes alpha for slot 0 at ballot 2.3, to column 2: acceptors 2 and 5. The columns take turns: (slot 0 + round 2) modulo the number of columns. The leader skips a column with an acceptor that it no longer hears."
           ],
           "fields": [
             {
@@ -48192,7 +48192,7 @@
           "notes": [
             "Client 7 asks node 0 to get alpha chosen. The leader gives it the next free slot, 0, and goes directly to Phase 2. That costs one round trip, because the ballot the leader holds already covers the whole log suffix.",
             "Node 0 records slot 0 = alpha at ballot 1.0. The vote is durable before the Accepted that reports it leaves.",
-            "Node 0 proposes alpha for slot 0 at ballot 1.0, to column 1: acceptors 1 and 4. The column is not on the wire. It is (slot 0 + round 1) modulo the number of columns, so the next round moves the slot to the next column."
+            "Node 0 proposes alpha for slot 0 at ballot 1.0, to column 1: acceptors 1 and 4. The columns take turns: (slot 0 + round 1) modulo the number of columns. The leader skips a column with an acceptor that it no longer hears."
           ],
           "fields": [],
           "voice": "",
@@ -49732,7 +49732,7 @@
           "notes": [
             "Client 7 asks node 0 to get bravo chosen. The leader gives it the next free slot, 1, and goes directly to Phase 2. That costs one round trip, because the ballot the leader holds already covers the whole log suffix.",
             "Node 0 records slot 1 = bravo at ballot 1.0. The vote is durable before the Accepted that reports it leaves.",
-            "Node 0 proposes bravo for slot 1 at ballot 1.0, to column 2: acceptors 2 and 5. The column is not on the wire. It is (slot 1 + round 1) modulo the number of columns, so the next round moves the slot to the next column."
+            "Node 0 proposes bravo for slot 1 at ballot 1.0, to column 2: acceptors 2 and 5. The columns take turns: (slot 1 + round 1) modulo the number of columns. The leader skips a column with an acceptor that it no longer hears."
           ],
           "fields": [],
           "voice": "",
@@ -52698,7 +52698,7 @@
             "Node 0 receives a Promise for ballot 2.0 from node 2. The Promise reports the 1 accepted value it holds at or above the slot the Prepare asked about.",
             "Node 0 is the leader at ballot 2.0. A promise quorum answered its Prepare. No ballot below 2.0 can decide anything now, and node 0 may run Phase 2 alone.",
             "Node 0 replaces its record for slot 1. It held bravo at ballot 1.0, and it now holds bravo at ballot 2.0. The record at the higher ballot replaces the record at the lower one, and that rule makes a restart safe.",
-            "Node 0 proposes bravo for slot 1 at ballot 2.0, to column 0: acceptor 3. The column is not on the wire. It is (slot 1 + round 2) modulo the number of columns, so the next round moves the slot to the next column."
+            "Node 0 proposes bravo for slot 1 at ballot 2.0, to column 0: acceptor 3. The columns take turns: (slot 1 + round 2) modulo the number of columns. The leader skips a column with an acceptor that it no longer hears."
           ],
           "fields": [
             {

@@ -150,6 +150,7 @@ fn a_message_naming_a_stranger_is_ignored() {
         command: ucmd(1, 1, 9),
         config: None,
         chosen: Slot(0),
+        column: None,
     });
     assert!(drain(&mut n).is_empty(), "no answer to a stranger");
     assert_eq!(n.hard_state().max_promised_ballot, promised);
@@ -201,6 +202,7 @@ fn a_stale_beat_ack_does_not_hold_the_leadership() {
                     floor: None,
                     watermark: None,
                     chosen_watermark: Slot(0),
+                    beat: 0,
                 });
             }
         }

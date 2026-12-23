@@ -48,7 +48,7 @@ impl World {
     pub fn deliver(&mut self, id: u64) -> Result<(), ActionError> {
         let position = self.position_of(id)?;
         let entry = self.wire.remove(position);
-        let summary = self.render(&entry).summary;
+        let summary = entry.view().summary;
         // Three addressees, three contracts: a node's own protocol, a
         // matchmaker's registry, and the answers the registry sends back.
         if matches!(entry.to, Party::Matchmaker(_)) {
@@ -93,7 +93,7 @@ impl World {
     /// [`ActionErrorCode`].
     pub fn drop_message(&mut self, id: u64) -> Result<(), ActionError> {
         let position = self.position_of(id)?;
-        let summary = self.render(&self.wire[position]).summary;
+        let summary = self.wire[position].view().summary;
         self.wire.remove(position);
         self.narrate(
             NarrationKind::Info,
@@ -136,7 +136,7 @@ impl World {
                 }
             };
         }
-        let summary = self.render(&copy).summary;
+        let summary = copy.view().summary;
         self.next_message_id += 1;
         copy.sent_at = self.clock;
         let misrouted = copy.to;

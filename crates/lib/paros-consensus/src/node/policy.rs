@@ -151,6 +151,11 @@ impl ColocatedNode {
     /// that long for a repair. So a driver that gives some nodes a longer wait
     /// for a leader gives them the usual one while they lead.
     ///
+    /// It stays above the round trip of this node to the others, also while it
+    /// leads. With a shorter one, a slot that is on its way looks stalled, so the
+    /// node campaigns against itself and against each leader (L32 of
+    /// `docs/design/known-limits.md`).
+    ///
     /// # Panics
     ///
     /// If a batch is still in flight, or an internal invariant is broken: a
