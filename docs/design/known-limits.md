@@ -148,9 +148,10 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
     is a spare: a little traffic for each spare. journal-sim runs such a node on the machine of
     each lost node, once no shard of the nodes names the lost node any more (moonpool counts the
     copies of a shard by machine); a booking that keeps naming it keeps the machine out; the record
-    rot and the aimed rot strike only the first node of each machine. The machine of a lost matchmaker comes back with no matchmaker on
-    it: the matchmaker pool of a `JournalConfig` is fixed, so it never joins again as a new
-    spare under a new id. journal-sim wipes and damages matchmakers (#1770
+    rot and the aimed rot strike only the first node of each machine. The machine of a lost
+    matchmaker runs a new matchmaker under a new id the same way, once no shard of the
+    matchmakers names the lost one; a node admits a joined matchmaker to its pool when a set
+    that names it reaches it. journal-sim wipes and damages matchmakers (#1770
     (matchmaker faults in journal-sim)); its fault engine never takes more matchmakers than
     the spares can replace (the matchmaker pool shard of `paros_journal::shard`).
   - **One journal for each set of tasks.** A `JournalConfig` names one `JournalId`, and each

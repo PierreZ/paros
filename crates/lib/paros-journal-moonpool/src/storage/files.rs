@@ -217,9 +217,12 @@ pub(super) fn shard_of(id: JournalId) -> Option<String> {
 /// created and each time it opens. So a wiped matchmaker holds no copy
 /// until its store is created again, which never happens under its id
 /// (#1766 (matchmaker failure: one owner), rule 1): a declaration that
-/// names it again does not count it as a copy. A damage that the store
-/// cannot read around (an entry, or both copies of the metainfo or of a file
-/// header) costs every copy. The store of a node is a copy of every shard
+/// names it again does not count it as a copy. Its machine can run a
+/// matchmaker under a new id (#1869 (pool refills)), whose store moonpool
+/// would count for a declaration that names the lost one: so a declaration
+/// names no lost matchmaker (`paros_journal::shard::lose_matchmaker`). A
+/// damage that the store cannot read around (an entry, or both copies of
+/// the metainfo or of a file header) costs every copy. The store of a node is a copy of every shard
 /// of the nodes of its journal that holds no record
 /// ([`paros_journal::shard::node_families`]: the registrations, the
 /// bookings and the node pool): a

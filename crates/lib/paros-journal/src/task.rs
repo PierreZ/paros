@@ -181,7 +181,12 @@ pub(crate) fn learn_matchmaker_sets(
     successor: Option<&MatchmakerSet>,
 ) {
     for set in std::iter::once(set).chain(successor) {
-        book.learn_matchmakers(set);
+        if !book.learn_matchmakers(set).is_empty() {
+            probe!(
+                reachable,
+                "paros-journal: a matchmaker tells a task where a matchmaker is"
+            );
+        }
     }
 }
 
