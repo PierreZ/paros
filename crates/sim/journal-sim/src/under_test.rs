@@ -111,7 +111,7 @@ use moonpool_sim::{
 };
 use paros_consensus::contract::Limits;
 use paros_consensus::journal::{JournalId, LeaderUuid, Seq as CoreSeq, WriterMode};
-use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId};
+use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, QuorumSystem};
 use paros_consensus::{NodeId, Value};
 use paros_journal::config::{Address, JournalConfig};
 use paros_journal::handle::{CallError, Handle, Ticket};
@@ -1376,9 +1376,15 @@ impl Tasks for ParosJournal {
         // Swarm: zero to two batchers and zero to two unbatchers.
         let batchers = ctx.random().random_range(0..MOST_BATCHERS + 1);
         let unbatchers = ctx.random().random_range(0..MOST_BATCHERS + 1);
-        // Swarm: zero, two or three proxy leaders.
-        let proxy_leaders =
-            PROXY_LEADER_COUNTS[ctx.random().random_range(0..PROXY_LEADER_COUNTS.len())];
+        // Swarm: zero, two or three proxy leaders, more than the failures
+        // that the first configuration tolerates (a tier of `f + 1` or
+        // more, `AcceptorConfig::try_with_counts`).
+        let failures = QuorumSystem::Majority.tolerated_failures(nodes);
+        let counts: Vec<usize> = PROXY_LEADER_COUNTS
+            .into_iter()
+            .filter(|count| *count == 0 || *count > failures)
+            .collect();
+        let proxy_leaders = counts[ctx.random().random_range(0..counts.len())];
         let mut roles = vec![NODE; nodes];
         roles.extend(vec![SPARE; spares]);
         roles.extend(vec![MATCHMAKER; matchmakers]);
@@ -1934,6 +1940,24 @@ impl System for ParosJournal {
     /// `{1, 3}`, which a lost node 3 leaves with no majority.
     fn keeps_majority(&self, ctx: &SimContext, nodes: &[TaskId]) -> bool {
         majority_kept(&lost_nodes(ctx, self.journal), nodes)
+    }
+
+    /// 3 or 5 nodes, each a size whose configuration the proxy leaders of
+    /// the journal can serve: none, or more than the failures that it
+    /// tolerates (`JournalConfig::configuration`).
+    fn move_sizes(&self, ctx: &SimContext) -> Vec<usize> {
+        let proxies = runner::topology(ctx, self)
+            .of_journal(self.journal)
+            .tasks
+            .iter()
+            .filter(|task| task.role == PROXY_LEADER)
+            .count();
+        [3, 5]
+            .into_iter()
+            .filter(|size| {
+                proxies == 0 || proxies > QuorumSystem::Majority.tolerated_failures(*size)
+            })
+            .collect()
     }
 
     fn controllers(&self, ctx: &SimContext) -> Controllers {

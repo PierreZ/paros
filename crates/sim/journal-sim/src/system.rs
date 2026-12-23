@@ -155,6 +155,13 @@ pub trait System: Send + Sync + 'static {
         true
     }
 
+    /// The sizes of a configuration that an operator's move may name: 3 or
+    /// 5 nodes for a system that sets no bound.
+    fn move_sizes(&self, ctx: &SimContext) -> Vec<usize> {
+        let _ = ctx;
+        vec![3, 5]
+    }
+
     /// Does a move onto `nodes` keep a majority of nodes that are not lost?
     /// The quiet tail asks this. A system that loses no node says yes.
     fn keeps_majority(&self, ctx: &SimContext, nodes: &[TaskId]) -> bool {
