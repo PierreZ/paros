@@ -46,6 +46,11 @@ fn last(member: usize) -> Event {
                     id: 2,
                     taken: false,
                 },
+                Entry {
+                    seq: 5,
+                    id: 4,
+                    taken: false,
+                },
             ],
         },
     }
@@ -74,6 +79,8 @@ fn good() -> Vec<Event> {
         Event::Members(1),
         Event::Quiet,
         Event::Turn(0),
+        proposed(4, 500),
+        applied(4, 5, false, 3),
         Event::TurnDone(0),
         Event::Tail(6),
         last(1),
@@ -229,10 +236,28 @@ fn a_broken_call_is_red() {
 
 #[test]
 fn a_quiet_tail_that_does_not_end_is_red() {
-    // No turn done, no tail, no end of member 0, no end of the new member.
-    for missing in [11, 12, 13, 14] {
+    // No transfer applied, no turn done, no tail, no end of the new member,
+    // no end of member 0.
+    for missing in [12, 13, 14, 15, 16] {
         let mut events = good();
         events.remove(missing);
         assert_eq!(red(&events), "converge", "without event {missing}");
     }
+}
+
+#[test]
+fn a_turn_with_a_transfer_from_before_it_is_red() {
+    let mut events = good();
+    events.swap(10, 11);
+    assert_eq!(red(&events), "converge");
+}
+
+#[test]
+fn a_turn_with_the_transfer_of_another_member_is_red() {
+    let mut events = good();
+    let Event::Proposed(member, _) = &mut events[11] else {
+        panic!("the transfer of the turn");
+    };
+    *member = 1;
+    assert_eq!(red(&events), "converge");
 }

@@ -207,7 +207,7 @@ impl ColocatedNode {
             // branch for a replay we can serve normally).
             // At an equal commit the replay starts past our own prefix and
             // sends nothing.
-            self.serve_catchup(from, commit.map_or(Slot(0), |c| Slot(c.0 + 1)));
+            self.serve_catchup(from, commit.map_or(Slot(0), |c| Slot(c.0 + 1)), None);
             // No gap: the next pull starts fresh.
             self.pull_beats = 0;
         }

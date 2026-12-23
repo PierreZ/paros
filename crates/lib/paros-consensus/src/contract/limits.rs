@@ -72,6 +72,15 @@ pub const REGISTRY_PAGE: usize = 64;
 // A registry page that carries nothing could never deliver a history.
 const _: () = assert!(REGISTRY_PAGE > 0);
 
+/// The most rows of the client table that one `TrimmedTo` carries: the
+/// ceiling of [`Limits::table_page`]. A table of more rows crosses in
+/// several pages, so no `TrimmedTo` grows with the clients that ever wrote,
+/// and a receiver ignores a longer page.
+pub const TABLE_PAGE: usize = 4096;
+
+// A table page that carries no row could never move its cursor.
+const _: () = assert!(TABLE_PAGE > 0);
+
 /// The page sizes and the page byte budget one deployment runs under (#330,
 /// #338), handed to its constructor and fixed for the incarnation.
 /// [`Limits::DEFAULT`] runs every page at its ceiling, with no byte budget.
@@ -89,6 +98,9 @@ pub struct Limits {
     /// The most registrations one `Registered` answer carries (#338), in
     /// `1..=REGISTRY_PAGE`.
     pub registry_page: usize,
+    /// The most rows of the client table that one `TrimmedTo` carries, in
+    /// `1..=TABLE_PAGE`.
+    pub table_page: usize,
     /// The most bytes of commands one `Promise` page or one
     /// `CatchUpResponse` carries, by the weight of each command
     /// ([`crate::types::Weigh`]), at least one. A page stops before the entry that
@@ -107,6 +119,7 @@ impl Limits {
         promise_page: PROMISE_BATCH,
         apply_page: APPLY_BATCH,
         registry_page: REGISTRY_PAGE,
+        table_page: TABLE_PAGE,
         page_bytes: u64::MAX,
     };
 
@@ -149,6 +162,11 @@ impl Limits {
             self.registry_page <= REGISTRY_PAGE,
             "a registry page never exceeds its ceiling"
         );
+        assert!(self.table_page > 0, "a table page carries at least one row");
+        assert!(
+            self.table_page <= TABLE_PAGE,
+            "a table page never exceeds its ceiling"
+        );
         assert!(self.page_bytes > 0, "a page budget holds at least one byte");
     }
 }
@@ -164,6 +182,7 @@ const _: () = assert!(Limits::DEFAULT.recovery_page > 0);
 const _: () = assert!(Limits::DEFAULT.promise_page > 0);
 const _: () = assert!(Limits::DEFAULT.apply_page > 0);
 const _: () = assert!(Limits::DEFAULT.registry_page > 0);
+const _: () = assert!(Limits::DEFAULT.table_page > 0);
 const _: () = assert!(Limits::DEFAULT.page_bytes > 0);
 
 #[cfg(test)]

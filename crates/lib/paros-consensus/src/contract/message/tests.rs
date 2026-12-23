@@ -45,6 +45,7 @@ fn a_message_names_its_variant() {
     let pull = Message::CatchUpRequest {
         from: NodeId(1),
         from_slot: Slot(4),
+        table_from: None,
     };
     assert_eq!(pull.kind(), "CatchUpRequest");
     let recover = Message::Recover {
@@ -107,6 +108,7 @@ fn a_message_gives_the_configuration_it_carries() {
     let pull = Message::CatchUpRequest {
         from: NodeId(1),
         from_slot: Slot(4),
+        table_from: None,
     };
     assert_eq!(pull.config(), None);
 }

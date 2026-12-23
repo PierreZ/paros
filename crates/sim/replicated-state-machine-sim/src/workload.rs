@@ -105,6 +105,9 @@ impl MembersWorkload {
                     let _ = ctx.time().sleep(POLL).await;
                 }
             }
+            while registry.phase().joining != 0 {
+                let _ = ctx.time().sleep(POLL).await;
+            }
             settle(
                 ctx,
                 &below,
@@ -138,16 +141,16 @@ impl MembersWorkload {
             config,
             driver,
         } = self.journal.open(ctx, call_timeout(ctx)).await?;
-        let journal = Planted::new(
-            Line::new(handle, count, self.writers, ctx),
-            self.planted,
-            count,
-            ctx,
-        );
         let limits = Limits {
             records: config.tunables.write_records,
             bytes: config.tunables.write_bytes,
         };
+        let journal = Planted::new(
+            Line::new(handle, count, limits, ctx),
+            self.planted,
+            count,
+            ctx,
+        );
         let mut program = Program::new(ctx, &journal, limits, self.writers, self.planted, count);
         let reads = async {
             while !program.sync().await {

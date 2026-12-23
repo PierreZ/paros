@@ -19,8 +19,8 @@ red seed is a finding.
   contract excludes becomes `Event::Broken`. `Pace` and `call_timeout` are
   drawn once per seed.
 - `src/member/many.rs`: the moves with many writers.
-- `src/line.rs`: the faults between a member and its handle: a lost answer,
-  and a stop after a write. While a member is stopped, another one takes the
+- `src/line.rs`: the faults between a member and its handle: a lost
+  write, a lost answer, and a stop after a write. While a member is stopped, another one takes the
   writer, checkpoints and truncates (`Program::any_move`), so the floor
   passes the write (`Error::Jumped`).
 - `src/foreign.rs`: records of no member, which the fold must void.
