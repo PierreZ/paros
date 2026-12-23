@@ -3,7 +3,8 @@
 //!
 //! Each creation has one request id. The program sends the request until it
 //! gets the answer, as a client that must know the end does, and it sends
-//! some requests again after that. The judge **create** holds the answers to
+//! some requests again after that. On some calls it leaves when the record is
+//! written, before the answer comes, and sends the request again. The judge **create** holds the answers to
 //! three rules:
 //!
 //! - the answers to one request name one id and one position;
@@ -249,7 +250,7 @@ impl Creator {
         request: RequestId,
         end: Duration,
     ) -> SimulationResult<Option<CreateReply>> {
-        let mut lost = false;
+        let (mut lost, mut stopped) = (false, false);
         for calls in self.calls.iter().cycle() {
             let held = self.record.reigns().holds(request);
             let answer = async {
@@ -262,12 +263,19 @@ impl Creator {
             let written = self.is_written(request, stops);
             let answer = match future::select(pin!(answer), pin!(written)).await {
                 Either::Left((answer, _)) => answer,
-                Either::Right(((), _)) => Err(CallError::NoAnswer),
+                Either::Right(((), _)) => {
+                    // The record is there, so the next call does not stop.
+                    stopped = true;
+                    continue;
+                }
             };
             match answer {
                 Ok(reply) => {
                     if lost && held {
                         self.record.count("create sent again after a lost answer");
+                    }
+                    if stopped {
+                        self.record.count("create sent again by a client that left");
                     }
                     return Ok(Some(reply));
                 }
@@ -281,8 +289,8 @@ impl Creator {
         unreachable!("the cell has machines")
     }
 
-    /// Ends when the control journal holds the record of `request`: its answer
-    /// is on the way then. Never ends when the client does not stop.
+    /// Ends when the control journal holds the record of `request`: an answer
+    /// can be on its way then. Never ends when the client does not stop.
     async fn is_written(&self, request: RequestId, stops: bool) {
         let reigns = self.record.reigns();
         while !stops || !reigns.holds(request) {

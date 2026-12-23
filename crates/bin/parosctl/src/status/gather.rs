@@ -250,8 +250,8 @@ async fn journal<P: RpcProviders>(near: &Until<P>, description: Description) -> 
     }
 }
 
-/// The members in force, or `None` when no node answers. One call asks one node, and the next call asks the
-/// node after it: each node gets a call.
+/// The members in force, or `None` when no leader says them. There is one call
+/// for each node, and a call after one with no answer asks the next node.
 async fn members<P: RpcProviders>(
     client: &Client<P>,
     description: &Description,
@@ -269,6 +269,7 @@ async fn members<P: RpcProviders>(
     };
     match select(pin!(asks), pin!(receiver.run())).await {
         Either::Left((members, _)) => Ok(members),
-        Either::Right(_) => Ok(None),
+        // The runtime of the tool failed: that says nothing of the journal.
+        Either::Right((error, _)) => Err(ClientError::Runtime(error)),
     }
 }

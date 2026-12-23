@@ -92,9 +92,9 @@ pub struct JournalFact {
     pub description: Option<Description>,
     /// Its members in force, or `None` when no node said them.
     pub members: Option<Members>,
-    /// Each of its nodes was asked, and none answered. While this is `false`
-    /// and a fact is absent, nobody knows whether the journal answers: no
-    /// call said its machines, or the time of the command was over.
+    /// It got one call for each of its nodes, and no leader answered. While
+    /// this is `false` and a fact is absent, nobody knows whether the journal
+    /// answers: no call said its machines, or the time of the command was over.
     pub silent: bool,
 }
 
@@ -123,10 +123,10 @@ pub enum JournalState {
     Healing(Healing),
     /// Too many members are on machines that do not answer.
     Unavailable,
-    /// No node of the journal answered.
+    /// No leader of the journal answered.
     NoAnswer,
     /// The journal answered, and the state of its machines is not known well
-    /// enough to judge it. Or the tool did not ask all its nodes.
+    /// enough to judge it. Or the tool did not make all the calls to it.
     Unknown,
 }
 

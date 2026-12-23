@@ -4,8 +4,8 @@
 //! **`cell init`.** The program runs it until it ends. On a share of the
 //! tries it stops the run at a random moment, or lets two runs go at the same
 //! time. On half of the seeds it also tries before the first reboot, else a
-//! seed whose machines are often down would write only in the quiet tail. The
-//! disks already fail then, so this try has a time limit too.
+//! seed whose machines are often down would write only in the quiet tail. It
+//! then also creates a journal, which the run uses from its start. The disks already fail then, so this try has a time limit too.
 //!
 //! **While the faults run.** A [`Creator`] asks the controller of the cell for
 //! tenants and journals. One writer opens each created journal as a client
@@ -13,7 +13,8 @@
 //!
 //! **The quiet tail.** The program finishes `cell init` when it did not end,
 //! waits until each journal settles (the judge of the quiet tail of
-//! journal-sim), writes to each journal and reads it whole. It creates
+//! journal-sim), writes to each journal and reads it whole. A client that has
+//! only the name of a created journal reads it too. It creates
 //! journals until there are one or two, as the seed draws. One controller must
 //! then stay. Each machine must then give the same plan and the same
 //! journals. The health check of the controller must then say which machines
@@ -134,11 +135,21 @@ impl Workload for Program {
         }
         let (driver, runtime) = Runtime::listen(ctx, 6000, self.planted).await?;
         let end = ctx.time().now() + RUN_FOR;
-        beside(runtime.form(Some(end)), driver).await?;
-        if Record::of(ctx).plan().is_some() {
-            Record::of(ctx).count("cell formed before the reboots");
-        }
-        Ok(())
+        let work = async {
+            runtime.form(Some(end)).await?;
+            if runtime.record.plan().is_none() {
+                return Ok(());
+            }
+            runtime.record.count("cell formed before the reboots");
+            // A journal to use from the first reboot on.
+            let creator = runtime.creator();
+            let end = ctx.time().now() + RUN_FOR;
+            if creator.create_tenant(end).await? && creator.create_journal(end).await?.is_some() {
+                runtime.record.count("journal created before the reboots");
+            }
+            Ok(())
+        };
+        Box::pin(beside(work, driver)).await
     }
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
@@ -615,8 +626,6 @@ impl Runtime {
         };
         let ledger = self.record.ledger(id);
         self.record.count("created journal opened by name");
-        self.record
-            .count("created journal used by name under the faults");
         let work = async {
             let write = self.write_single(&journal, &ledger, end);
             future::try_join(write, self.read_often(&journal, id, end)).await
@@ -819,7 +828,8 @@ impl Runtime {
         if !receiving(read, receiver).await? {
             return Err(failed("liveness: a created journal does not answer"));
         }
-        self.record.count("created journal opened by name");
+        self.record
+            .count("created journal read by name after the faults");
         Ok(())
     }
 

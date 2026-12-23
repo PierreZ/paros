@@ -21,7 +21,7 @@ const ROUND: usize = 6;
 const ROUNDS: usize = 10;
 
 /// What every level must do.
-const ALWAYS: [&str; 21] = [
+const ALWAYS: [&str; 23] = [
     "cell formed",
     "journal created",
     "task of a created journal",
@@ -37,6 +37,8 @@ const ALWAYS: [&str; 21] = [
     "controller gave its turn up",
     "create during a takeover",
     "create sent again after a lost answer",
+    "create sent again by a client that left",
+    "created journal read by name after the faults",
     "health showed a machine that is down",
     "health showed a whole cell",
     "status showed a machine that is down",
@@ -87,7 +89,6 @@ fn a_cell_holds_on_a_calm_network() {
             "init stopped in the middle",
             "reign goes on in the same term",
             "takeover that outlives its lease",
-            "created journal used by name under the faults",
         ],
     );
 }
@@ -99,7 +100,6 @@ fn a_cell_comes_back_when_every_machine_restarts() {
         &[
             "whole cell restarted",
             "controller stopped before its answer",
-            "created journal used by name under the faults",
         ],
     );
 }

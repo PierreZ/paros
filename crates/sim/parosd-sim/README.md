@@ -10,7 +10,8 @@ again, or runs two at the same time.
 Then the program asks the controller of the cell for tenants and up to two
 journals, with real calls. The controller is the one of `parosd`: every machine
 is a candidate, and the one that has the turn serves. The program sends some
-requests again, also after their answer. Each machine reads the control journal
+requests again, also after their answer, and leaves some calls just before their
+answer. Each machine reads the control journal
 and runs its tasks. The program opens each journal by its name, as a client
 does, and writes to it.
 
@@ -24,7 +25,8 @@ moonpool's fault engine chooses the faults. It takes down and wipes as many
 machines as the journals can lose, never more. After the faults stop, the cell
 must form if it did not (or `cell init` must say that the cell lost a
 majority of its first members), each journal must settle, take a write and give back
-every write that it acknowledged. The cell then has a created journal, or fewer
+every write that it acknowledged. A client that has only the name of a created
+journal must read it. The cell then has a created journal, or fewer
 than three machines still have their first id. Every machine must give the same
 tenants and the same journals. One controller must stay: for two timeouts of the election nobody
 else takes the control journal, and it creates a tenant at the start and at the
