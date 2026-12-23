@@ -1,20 +1,10 @@
 use super::{BTreeMap, Ballot, ColocatedNode, Command, Message, NodeId, Slot};
 use crate::contract::write::WriteOp;
 use crate::journal::ClientId;
-use crate::journal::state::JournalState;
 use crate::replica::catch_up::Page;
-use crate::replica::catch_up::serve::{Served, serve};
+use crate::replica::catch_up::serve::{Served, TablePage, serve};
 
 use crate::contract::limits::{CATCHUP_BATCH, TABLE_PAGE};
-
-/// One page of the client table of a trim point, as a `TrimmedTo` carries
-/// it: the state with the rows from `start` on, and the first client of
-/// the next page.
-struct TablePage {
-    state: JournalState,
-    start: Option<ClientId>,
-    next: Option<ClientId>,
-}
 
 impl ColocatedNode {
     /// Route one catch-up message: a request, a page of decided slots or
@@ -89,22 +79,19 @@ impl ColocatedNode {
             self.limits.page_bytes,
             self.limits.table_page,
         ) {
-            Some(Served::Trimmed {
-                point,
-                state,
-                start,
-                next,
-            }) => {
-                self.send(
-                    to,
-                    Message::TrimmedTo {
-                        from: me,
-                        point,
-                        state,
-                        start,
-                        next,
-                    },
-                );
+            Some(Served::Trimmed { point, pages }) => {
+                for TablePage { state, start, next } in pages {
+                    self.send(
+                        to,
+                        Message::TrimmedTo {
+                            from: me,
+                            point,
+                            state,
+                            start,
+                            next,
+                        },
+                    );
+                }
             }
             Some(Served::Page(entries)) => {
                 self.send(to, Message::CatchUpResponse { from: me, entries });
@@ -163,8 +150,11 @@ impl ColocatedNode {
     /// candidate campaigning here still collects promises by Phase 1.
     ///
     /// A client table larger than one page crosses in several `TrimmedTo`
-    /// of one point ([`TablePage`]): the node gathers them, asks the same
-    /// peer for each next page, and jumps only with the last one.
+    /// of one point ([`TablePage`]), several for one request: the node
+    /// gathers them, asks the same peer for the next ones when an answer
+    /// ends ([`CatchUp::answer_ended`]), and jumps only with the last one.
+    ///
+    /// [`CatchUp::answer_ended`]: crate::replica::catch_up::CatchUp::answer_ended
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, point = point.0)))]
     fn on_trimmed_to(&mut self, from: NodeId, point: Slot, page: TablePage) {
         // Wire hygiene: a jump drops every record below `point`, so only a
@@ -201,8 +191,10 @@ impl ColocatedNode {
                     reachable,
                     "catch-up: a trim point crosses in several pages of the client table"
                 );
-                let request = self.catch_up_request(self.catch_up_need());
-                self.send(from, request);
+                if self.catch_up.answer_ended() {
+                    let request = self.catch_up_request(self.catch_up_need());
+                    self.send(from, request);
+                }
                 return;
             }
             Page::Restart => {

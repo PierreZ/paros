@@ -1767,25 +1767,29 @@ fn a_replica_seated_again_empty_is_not_counted_at_the_report_of_its_lost_store()
     }
 }
 
-/// A replica gathers the pages of a trim point as a node does: it asks the
-/// same node for each next page, ignores a copy of a page it took, and
+/// A replica gathers the pages of a trim point as a node does: after a full
+/// page, which is a whole answer, it asks the same node for the next one, ignores a copy of a page it took, and
 /// jumps only with the last one, holding the whole table.
 #[test]
 fn a_replica_gathers_every_page_of_a_trim_point() {
+    use crate::contract::limits::TABLE_PAGE;
     use crate::journal::state::{Executed, Outcome};
     use crate::journal::{ClientId, RequestId};
-    let page = |client: u64, start: Option<u64>, next: Option<u64>| {
+    let full = TABLE_PAGE as u64;
+    let page = |start: Option<u64>, last: u64, next: Option<u64>| {
         let mut state = JournalState::default();
-        state.clients.insert(
-            ClientId(client),
-            Executed {
-                id: RequestId(client),
-                outcome: Outcome::Accepted {
-                    seq: Seq(client),
-                    count: 1,
+        for client in start.unwrap_or(1)..=last {
+            state.clients.insert(
+                ClientId(client),
+                Executed {
+                    id: RequestId(client),
+                    outcome: Outcome::Accepted {
+                        seq: Seq(client),
+                        count: 1,
+                    },
                 },
-            },
-        );
+            );
+        }
         Message::TrimmedTo {
             from: NodeId(0),
             point: Slot(4),
@@ -1795,9 +1799,9 @@ fn a_replica_gathers_every_page_of_a_trim_point() {
         }
     };
     let mut replica = plain_replica(Limits::DEFAULT);
-    replica.step(page(1, None, Some(2)));
+    replica.step(page(None, full, Some(full + 1)));
     let _ = sent(&mut replica);
-    replica.step(page(1, None, Some(2)));
+    replica.step(page(None, full, Some(full + 1)));
     assert_eq!(
         replica.first_slot(),
         Slot(0),
@@ -1805,26 +1809,25 @@ fn a_replica_gathers_every_page_of_a_trim_point() {
     );
     let asked = sent(&mut replica);
     assert!(
-        matches!(asked.as_slice(), [(to, Message::CatchUpRequest { table_from: Some(ClientId(2)), .. })]
-            if *to == NodeId(0)),
+        matches!(asked.as_slice(), [(to, Message::CatchUpRequest { table_from: Some(ClientId(from)), .. })]
+            if *to == NodeId(0) && *from == full + 1),
         "the replica asks the same node for the next page: {asked:?}"
     );
-    replica.step(page(1, None, Some(2)));
+    replica.step(page(None, full, Some(full + 1)));
     assert!(
         sent(&mut replica).is_empty(),
         "a copy of a taken page asks nothing"
     );
-    replica.step(page(2, Some(2), None));
+    replica.step(page(Some(full + 1), full + 1, None));
     assert_eq!(replica.first_slot(), Slot(4), "the last page jumps");
     assert_eq!(
         replica
             .replica()
             .journal()
             .clients
-            .keys()
-            .copied()
+            .into_keys()
             .collect::<Vec<_>>(),
-        [ClientId(1), ClientId(2)],
+        (1..=full + 1).map(ClientId).collect::<Vec<_>>(),
         "the jump holds the whole table"
     );
 }

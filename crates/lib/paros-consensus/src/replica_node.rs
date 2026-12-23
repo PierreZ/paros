@@ -134,7 +134,7 @@ use crate::journal::state::JournalState;
 use crate::journal::{ClientId, Command, Seq};
 use crate::membership::{AcceptorConfig, MAX_ROLE_COUNT, ReaderId, ReplicaId};
 use crate::quorum_read::{HeldReads, ReadBasis};
-use crate::replica::catch_up::serve::{Served, serve};
+use crate::replica::catch_up::serve::{Served, TablePage, serve};
 use crate::replica::catch_up::{CatchUp, Page};
 use crate::replica::learned::{LearnedBoot, LearnedLog};
 use crate::replica::{Answers, Replica, UnbatcherTurn};
@@ -594,21 +594,20 @@ impl ReplicaNode {
             self.limits.page_bytes,
             self.limits.table_page,
         ) {
-            Some(Served::Trimmed {
-                point,
-                state,
-                start,
-                next,
-            }) => self.pending_messages.push((
-                Audience::Node(from),
-                Message::TrimmedTo {
-                    from: me,
-                    point,
-                    state,
-                    start,
-                    next,
-                },
-            )),
+            Some(Served::Trimmed { point, pages }) => {
+                for TablePage { state, start, next } in pages {
+                    self.pending_messages.push((
+                        Audience::Node(from),
+                        Message::TrimmedTo {
+                            from: me,
+                            point,
+                            state,
+                            start,
+                            next,
+                        },
+                    ));
+                }
+            }
             Some(Served::Page(entries)) => self.pending_messages.push((
                 Audience::Node(from),
                 Message::CatchUpResponse { from: me, entries },
@@ -734,6 +733,7 @@ impl ReplicaNode {
                 .take_page(point, state, start, next, self.limits.table_patience)
             {
                 Page::Whole(state) => state,
+                Page::More(_) if !self.catch_up.answer_ended() => return,
                 Page::More(_) | Page::Restart => {
                     self.request_catch_up(from, self.catch_up_need());
                     return;

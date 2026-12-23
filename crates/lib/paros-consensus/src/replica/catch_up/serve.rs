@@ -5,12 +5,35 @@
 
 use std::collections::BTreeMap;
 
-use crate::contract::limits::CATCHUP_BATCH;
+use crate::contract::limits::{CATCHUP_BATCH, TABLE_ANSWER, TABLE_PAGE};
 use crate::journal::state::JournalState;
 use crate::journal::{ClientId, Command};
 use crate::replica::learned::LearnedLog;
 use crate::replica::{ChosenLog, Replica};
 use crate::types::{Ballot, Slot, Weigh};
+
+/// One page of the client table of a trim point, as a `TrimmedTo` carries it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TablePage {
+    /// The journal state that the log folded to below the point, with only
+    /// the client rows from `start` up to `next`.
+    pub(crate) state: JournalState,
+    /// The client that the page was asked from, `None` for the first page.
+    pub(crate) start: Option<ClientId>,
+    /// The first client of the next page, `None` on the last.
+    pub(crate) next: Option<ClientId>,
+}
+
+/// How many pages of `rows` rows answer one request: as many as hold
+/// [`TABLE_PAGE`] rows together, and at most [`TABLE_ANSWER`]. A page is
+/// small when a frame is small, and a learner that got one small page for
+/// each round trip would take a time that grows with the clients of the
+/// journal, while no replica far behind answers a client. The learner
+/// counts the pages of an answer by the same rule
+/// ([`CatchUp::answer_ended`](super::CatchUp::answer_ended)).
+pub(crate) fn answer_pages(rows: usize) -> usize {
+    (TABLE_PAGE / rows.max(1)).clamp(1, TABLE_ANSWER)
+}
 
 /// What a learner answers to a request from a slot.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,13 +43,10 @@ pub(crate) enum Served {
     Trimmed {
         /// The learner's floor.
         point: Slot,
-        /// The journal state its log folded to below `point`, with one page
-        /// of its client table: the rows from `start` on.
-        state: JournalState,
-        /// The first client of the page, as the request asked.
-        start: Option<ClientId>,
-        /// The first client of the next page, `None` on the last.
-        next: Option<ClientId>,
+        /// The pages of the client table that answer this request, in cursor
+        /// order from the client that it asked from. Each goes in its own
+        /// `TrimmedTo`.
+        pages: Vec<TablePage>,
     },
     /// The decided `(ballot, command)` of each slot from the request's.
     Page(BTreeMap<Slot, (Ballot, Command)>),
@@ -34,8 +54,8 @@ pub(crate) enum Served {
 
 /// The answer of a learner with `replica` over `log` to a request from
 /// `from_slot`: its trim point when the slot is below its floor, with the
-/// page of its client table from `table_from`, of at most `table_page`
-/// rows ([`page_of_table`]), else a
+/// pages of its client table from `table_from` that answer one request
+/// ([`pages_of_table`]), of at most `table_page` rows each, else a
 /// page of its chosen prefix from the slot, bounded by
 /// [`CATCHUP_BATCH`] and `page_bytes` (a page always holds its first
 /// entry), and cut at the learner's own faulty record. `None` when it holds
@@ -60,12 +80,9 @@ pub(crate) fn serve(
     // ballot: the requester's promise does not move (#180).
     let point = log.floor();
     if from_slot < point {
-        let (state, next) = page_of_table(replica.journal_base(), table_from, table_page);
         return Some(Served::Trimmed {
             point,
-            state,
-            start: table_from,
-            next,
+            pages: pages_of_table(replica.journal_base(), table_from, table_page),
         });
     }
     if from_slot > ci {
@@ -144,30 +161,47 @@ pub(crate) fn serve(
     Some(Served::Page(entries))
 }
 
-/// The page of the client table of `state` from `from` (the first row when
-/// `None`), of at most `rows` rows: `state` with only those rows, and the
-/// first client of the next page, `None` when the page holds the last row.
+/// The pages of the client table of `state` that answer one request from
+/// `from` (the first row when `None`): [`answer_pages`] pages in cursor
+/// order, or fewer when the table ends. Each holds `rows` rows, the last
+/// page of the table at most as many, and the scalars of `state`.
 ///
 /// # Panics
 ///
 /// If `rows` is zero: a page with no row never moves its cursor.
-pub(crate) fn page_of_table(
+pub(crate) fn pages_of_table(
     mut state: JournalState,
     from: Option<ClientId>,
     rows: usize,
-) -> (JournalState, Option<ClientId>) {
+) -> Vec<TablePage> {
     assert!(rows > 0, "a table page carries at least one row");
-    let mut page = state.clients.split_off(&from.unwrap_or(ClientId(0)));
-    let next = page.keys().nth(rows).copied();
-    if let Some(next) = next {
-        page.split_off(&next);
+    let mut rest = state.clients.split_off(&from.unwrap_or(ClientId(0)));
+    state.clients.clear();
+    let mut pages = Vec::new();
+    let mut start = from;
+    while pages.len() < answer_pages(rows) {
+        let next = rest.keys().nth(rows).copied();
+        let after = next.map_or_else(BTreeMap::new, |next| rest.split_off(&next));
+        let page = std::mem::replace(&mut rest, after);
+        assert!(page.len() <= rows, "a table page holds at most its rows");
+        assert!(
+            page.keys()
+                .all(|client| start.is_none_or(|start| *client >= start)),
+            "a table page starts at its cursor"
+        );
+        pages.push(TablePage {
+            state: JournalState {
+                clients: page,
+                ..state.clone()
+            },
+            start,
+            next,
+        });
+        if next.is_none() {
+            break;
+        }
+        start = next;
     }
-    assert!(page.len() <= rows, "a table page holds at most its rows");
-    assert!(
-        page.keys()
-            .all(|client| from.is_none_or(|from| *client >= from)),
-        "a table page starts at its cursor"
-    );
-    state.clients = page;
-    (state, next)
+    assert!(!pages.is_empty(), "an answer holds at least one page");
+    pages
 }

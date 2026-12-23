@@ -1,5 +1,6 @@
-use super::serve::page_of_table;
+use super::serve::{answer_pages, pages_of_table};
 use super::{CatchUp, Page};
+use crate::contract::limits::{TABLE_ANSWER, TABLE_PAGE};
 use crate::journal::state::{Executed, JournalState, Outcome};
 use crate::journal::{ClientId, RequestId, Seq};
 use crate::types::Slot;
@@ -51,6 +52,98 @@ fn table(rows: u64) -> JournalState {
         );
     }
     state
+}
+
+/// The first page of the answer to a request from `from`, and the first
+/// client of the next one.
+fn page_of_table(
+    state: JournalState,
+    from: Option<ClientId>,
+    rows: usize,
+) -> (JournalState, Option<ClientId>) {
+    let page = pages_of_table(state, from, rows).swap_remove(0);
+    assert_eq!(page.start, from, "an answer starts at the cursor asked");
+    (page.state, page.next)
+}
+
+/// Small pages go many to an answer, and a page at the ceiling goes alone.
+#[test]
+fn an_answer_holds_many_small_pages_or_one_full_page() {
+    assert_eq!(answer_pages(1), TABLE_ANSWER);
+    assert_eq!(answer_pages(TABLE_PAGE / 2), 2);
+    assert_eq!(answer_pages(TABLE_PAGE / 2 + 1), 1);
+    assert_eq!(answer_pages(TABLE_PAGE), 1);
+}
+
+/// A learner asks again once for each answer, not for each page, and the
+/// answers that it asks for give the whole table.
+#[test]
+fn a_learner_asks_once_for_each_answer() {
+    let rows = 3 * TABLE_ANSWER as u64 + 5;
+    let mut pull = CatchUp::default();
+    let mut asked = 1;
+    let mut answer = pages_of_table(table(rows), None, 1).into_iter();
+    let gathered = loop {
+        let page = answer.next().expect("the answer goes on to its end");
+        match pull.take_page(Slot(9), page.state, page.start, page.next, PATIENCE) {
+            Page::Whole(state) => break state,
+            Page::More(_) if pull.answer_ended() => {
+                assert_eq!(answer.next(), None, "it asks after the last page");
+                let from = pull.table_from(Slot(0));
+                asked += 1;
+                answer = pages_of_table(table(rows), from, 1).into_iter();
+            }
+            Page::More(_) => {}
+            other => panic!("pages in order give {other:?}"),
+        }
+    };
+    assert_eq!(gathered, table(rows));
+    assert_eq!(asked, 4, "three full answers and the rest");
+}
+
+/// A pull of the beat in the middle of an answer starts the count again:
+/// its own answer starts at the cursor of that time. The copies that the two
+/// answers share are ignored, and the learner asks after the last page of
+/// the second one.
+#[test]
+fn a_pull_inside_an_answer_moves_its_end() {
+    let state = table(3 * TABLE_ANSWER as u64);
+    let mut pull = CatchUp::default();
+    let mut first = pages_of_table(state.clone(), None, 1).into_iter();
+    for page in first.by_ref().take(10) {
+        let took = pull.take_page(Slot(9), page.state, page.start, page.next, PATIENCE);
+        assert!(matches!(took, Page::More(_)));
+    }
+    let second = pages_of_table(state, pull.table_from(Slot(0)), 1);
+    let last = second.len() - 1;
+    for page in first {
+        let took = pull.take_page(Slot(9), page.state, page.start, page.next, PATIENCE);
+        assert!(matches!(took, Page::More(_)));
+        assert!(!pull.answer_ended(), "the second answer goes on");
+    }
+    for (place, page) in second.into_iter().enumerate() {
+        let took = pull.take_page(Slot(9), page.state, page.start, page.next, PATIENCE);
+        if matches!(took, Page::More(_)) {
+            assert_eq!(pull.answer_ended(), place == last, "page {place}");
+        }
+    }
+}
+
+/// The later pages of one answer of a lower point are not more answers: they
+/// do not make the learner give up the point that it gathers.
+#[test]
+fn one_answer_of_a_lower_point_counts_once() {
+    let mut pull = CatchUp::default();
+    assert_eq!(page(&mut pull, 9, None), Page::More(ClientId(3)));
+    for page in pages_of_table(table(40), Some(ClientId(3)), 1) {
+        let took = pull.take_page(Slot(7), page.state, page.start, page.next, 2);
+        assert_eq!(took, Page::Ignore);
+    }
+    assert_eq!(
+        pull.table_from(Slot(0)),
+        Some(ClientId(3)),
+        "the point stays"
+    );
 }
 
 /// A table cut in pages of two rows: each page starts at its cursor, holds
@@ -131,7 +224,7 @@ fn a_page_that_comes_twice_is_ignored() {
     assert!(matches!(page(&mut pull, 9, Some(5)), Page::Whole(state) if state == table(5)));
     assert_eq!(
         page(&mut pull, 9, Some(5)),
-        Page::Restart,
+        Page::Ignore,
         "after the jump, nothing is held"
     );
 }
@@ -174,7 +267,7 @@ fn a_higher_point_replaces_a_lower_one() {
 }
 
 /// The peer at the held point is lost, and the others serve a lower one: the
-/// learner gives the held point up after [`PATIENCE`] of their pages, and
+/// learner gives the held point up after [`PATIENCE`] of their answers, and
 /// gathers the lower point. One page of the held point starts the count
 /// again: a peer still serves it.
 #[test]
