@@ -29,7 +29,7 @@ use async_trait::async_trait;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use futures::future::{self, Either};
 use futures::stream::{FuturesUnordered, StreamExt};
-use journal_sim::event::{Event, Registry};
+use journal_sim::event::{AcceptorId, Event, Registry};
 use journal_sim::judge::settle::Settle;
 use journal_sim::judge::{self, Judge, Verdict, votes::Votes};
 use journal_sim::under_test::{matchmaker_task, node_task};
@@ -42,8 +42,8 @@ use paros_client::{
     CallError as CallsError, Calls, Client, ClientError, Formed, InitError, JournalHandle,
     JournalReceiver, Patience, rpc_config,
 };
+use paros_consensus::Value;
 use paros_consensus::journal::{JournalId, JournalView, LeaderUuid, Seq};
-use paros_consensus::{NodeId, Value};
 use paros_control::cell::placement::MEMBERS;
 use paros_control::cell::{Booking, Cell, Description, MachineId, Plan, Task};
 use paros_journal::config::{JournalConfig, Role};
@@ -438,12 +438,24 @@ impl Runtime {
     fn truth(&self, states: &BTreeMap<SocketAddr, MachineState>) -> Truth {
         let cell = self.cell();
         let in_force = |booking: &Booking| {
+            // The judge names a node by the number of its task.
+            let nodes = booking.nodes.all();
+            let on: BTreeMap<u64, MachineId> = nodes
+                .map(|(id, on)| (u64::from(node_task(id).0), on))
+                .collect();
+            let at = |id: &AcceptorId| Some(cell.machines()[on.get(&id.0)?].socket);
+            let is_held = |at: SocketAddr| self.record.is_held(&at.ip().to_string());
             let registry = self.record.journal(booking.journal, &self.ctx);
-            let events = registry.since(0);
-            let members = Settle::of(&events).members().into_iter();
-            let on: BTreeMap<_, _> = booking.nodes.all().collect();
-            let members = members.filter_map(|id| on.get(&NodeId(id.0)));
-            members.map(|id| cell.machines()[id].socket).collect()
+            let mut events = registry.since(0);
+            // The judge takes every node for one that runs. The last report of
+            // a node on the machine that is held down is an old one: it can
+            // say that the node leads.
+            events.retain(|event| match &event.event {
+                Event::NodeReport { acceptor, .. } => !at(acceptor).is_some_and(is_held),
+                _ => true,
+            });
+            let members = Settle::of(&events).members();
+            members.iter().filter_map(at).collect()
         };
         let plan = self.record.plan().expect("the cell is formed");
         let mut all = BTreeMap::from([
