@@ -186,9 +186,20 @@ struct Controller<'a, N> {
     /// The number of the last ask for feedback, from [`first_call`] up as
     /// the call ids: an answer names its ask.
     asked: u64,
-    /// The move booked and not called yet, while it waits for the proof
-    /// that its target runs ([`Self::configure`]).
-    proof: Option<Proof>,
+    /// The first ask number of this run: an answer below it is to an ask of
+    /// an earlier run at the same address.
+    first_ask: u64,
+    /// The newest ask that each sender answered: the view keeps the
+    /// feedback of a sender in the order of the asks ([`Self::in_order`]).
+    answered: BTreeMap<Sender, u64>,
+    /// The move that the rules order since the last beat: only this move
+    /// may leave ([`Self::send_proven`]).
+    ordered: Option<Move>,
+    /// The fence and the target of each move booked and not called yet,
+    /// until a later fence passes it, and the ask sent after its booking:
+    /// the answers to that ask and the later ones prove that the target
+    /// runs ([`Self::configure`]).
+    booked: BTreeMap<(Ballot, Vec<NodeId>), u64>,
     /// The fence and the target of each move whose call left, until a later
     /// fence passes it: an order of it again goes at once.
     called: BTreeSet<(Ballot, Vec<NodeId>)>,
@@ -272,6 +283,8 @@ impl<'a, N: Network> Controller<'a, N> {
         random: &impl Random,
         policy: Policy,
     ) -> Self {
+        let next_call = first_call(random);
+        let first_ask = first_call(random);
         Controller {
             config,
             addresses: AddressBook::new(config),
@@ -285,9 +298,12 @@ impl<'a, N: Network> Controller<'a, N> {
             whole: BTreeSet::new(),
             last_order: None,
             bookings: shard::Bookings::default(),
-            next_call: first_call(random),
-            asked: first_call(random),
-            proof: None,
+            next_call,
+            asked: first_ask,
+            first_ask,
+            answered: BTreeMap::new(),
+            ordered: None,
+            booked: BTreeMap::new(),
             called: BTreeSet::new(),
             handover: MatchmakerReconfigurer::new(id, random.between(1, u64::MAX)),
             resend_in: 0,
@@ -370,6 +386,9 @@ impl<'a, N: Network> Controller<'a, N> {
                     },
             } if self.addresses.knows(feedback.id) => {
                 let node = feedback.id;
+                if !self.in_order(Sender::Node(node), ask) {
+                    return;
+                }
                 self.addresses.learn(&feedback.acceptors);
                 for prior in feedback.leading.iter().flat_map(|leading| &leading.prior) {
                     self.addresses.learn(prior);
@@ -380,7 +399,7 @@ impl<'a, N: Network> Controller<'a, N> {
                     self.whole.remove(&node);
                 }
                 self.view.observe_node(feedback);
-                self.note_answer(ask, node).await;
+                self.send_proven().await;
             }
             Packet::Feedback {
                 feedback: Feedback::Announce { node, at, .. },
@@ -395,10 +414,12 @@ impl<'a, N: Network> Controller<'a, N> {
                 self.addresses.admit_matchmaker(matchmaker, at);
             }
             Packet::Feedback {
+                ask,
                 feedback: Feedback::Lost(node),
-                ..
             } if self.addresses.knows(node) => {
-                self.view.observe_lost(node);
+                if self.in_order(Sender::Node(node), ask) {
+                    self.view.observe_lost(node);
+                }
             }
             Packet::Feedback {
                 feedback: Feedback::Proxy(feedback),
@@ -411,26 +432,62 @@ impl<'a, N: Network> Controller<'a, N> {
                 self.view.observe_proxy(feedback);
             }
             Packet::Feedback {
+                ask,
                 feedback: Feedback::Matchmaker(feedback),
-                ..
             } if self.addresses.matchmaker(feedback.id).is_some() => {
-                // The set and its successor name where their members are:
-                // a matchmaker that joined under a new id is in no
-                // `JournalConfig` (#1869 (pool refills)).
-                learn_matchmaker_sets(
-                    &mut self.addresses,
-                    &feedback.set,
-                    feedback.successor.as_ref(),
-                );
-                // A node that a matchmaker holds retired is no spare: rule 6
-                // finishes its retirement.
-                self.held_retired.extend(feedback.retired.iter().copied());
-                self.view.observe_matchmaker(feedback);
+                self.take_matchmaker_feedback(ask, feedback);
             }
             // A feedback of a task that the journal does not have, or a
             // packet that is not a feedback.
             _ => {}
         }
+    }
+
+    /// Keeps the feedback of a matchmaker to the ask `ask`, unless it is
+    /// older than the last one that the view took from it.
+    fn take_matchmaker_feedback(
+        &mut self,
+        ask: u64,
+        feedback: paros_consensus::contract::feedback::MatchmakerFeedback,
+    ) {
+        if !self.in_order(Sender::Matchmaker(feedback.id), ask) {
+            return;
+        }
+        // The set and its successor name where their members are: a
+        // matchmaker that joined under a new id is in no `JournalConfig`
+        // (#1869 (pool refills)).
+        learn_matchmaker_sets(
+            &mut self.addresses,
+            &feedback.set,
+            feedback.successor.as_ref(),
+        );
+        // A node that a matchmaker holds retired is no spare: rule 6
+        // finishes its retirement.
+        self.held_retired.extend(feedback.retired.iter().copied());
+        self.view.observe_matchmaker(feedback);
+    }
+
+    /// Whether the feedback of `sender` to the ask `ask` is no older than
+    /// the last one that the view took from it; its ask is remembered. The
+    /// network can deliver an answer late, and the view takes the feedback
+    /// of each sender in the order of the asks ([`View`]): a late
+    /// answer of a node whose store was lost since would offer it as a spare
+    /// again. An ask that this run did not send comes from an earlier run at
+    /// the same address, and says nothing about now.
+    fn in_order(&mut self, sender: Sender, ask: u64) -> bool {
+        if !(self.first_ask..=self.asked).contains(&ask) {
+            return false;
+        }
+        let newest = self.answered.entry(sender).or_insert(ask);
+        if ask < *newest {
+            probe!(
+                reachable,
+                "paros-journal: controller: drops a late feedback"
+            );
+            return false;
+        }
+        *newest = ask;
+        true
     }
 
     /// One beat: age the view, ask every task again, and carry the order
@@ -464,7 +521,14 @@ impl<'a, N: Network> Controller<'a, N> {
         let decision = evaluate(&self.view, &spares, &self.policy);
         mark_decision(&decision);
         self.pass_leader_fence();
-        self.keep_proof_of(&decision);
+        self.follow(decision).await;
+    }
+
+    /// Carries what the rules decided at this beat. The move of an earlier
+    /// beat may leave no more, unless `decision` orders it again; its proof
+    /// stands ([`Self::configure`]).
+    async fn follow(&mut self, decision: Decision) {
+        self.ordered = None;
         if let Decision::Order(order) = decision {
             self.carry(order).await;
         }
@@ -673,22 +737,6 @@ impl<'a, N: Network> Controller<'a, N> {
         self.call(to, id, call).await;
     }
 
-    /// Ends the proof that runs unless `decision` orders its move again:
-    /// the rules chose another target, or none ([`Self::configure`]). A
-    /// proof has no deadline: every ask of a beat asks its target again, and
-    /// an answer counts once it answers an ask sent after the booking.
-    fn keep_proof_of(&mut self, decision: &Decision) {
-        let ordered = |proof: &Proof| match decision {
-            Decision::Order(Order::Configure { since, config, .. }) => {
-                (proof.since, proof.config.members()) == (*since, config.members())
-            }
-            _ => false,
-        };
-        if self.proof.as_ref().is_some_and(|proof| !ordered(proof)) {
-            self.abandon_proof();
-        }
-    }
-
     /// Sends `call` with the id `id` to the node `to`, and counts the id.
     async fn call(&mut self, to: NodeId, id: u64, call: ClientCall) {
         let Some(address) = self.addresses.get(to) else {
@@ -708,7 +756,8 @@ impl<'a, N: Network> Controller<'a, N> {
     ///
     /// The controller declares the target first ([`crate::shard`]), then
     /// sends the call only once a Phase-1 quorum of the target answered an
-    /// ask sent after that declaration ([`Proof`]). The feedback that chose
+    /// ask sent after that declaration, with a feedback still fresh
+    /// ([`Self::send_proven`]). The feedback that chose
     /// the target can be older than a fault: a node whose disk was wiped
     /// never runs again, and stays fresh in the view until its feedback
     /// ages out. A move onto such a target binds every later campaign to a
@@ -716,6 +765,13 @@ impl<'a, N: Network> Controller<'a, N> {
     /// its node ran after the declaration, so every fault that takes it
     /// later is judged against the target. An order of a target whose call
     /// left goes again at once, as each order does at every beat.
+    ///
+    /// A booking stands until a later fence passes it, and so does what
+    /// proves its target. The rules may order another thing meanwhile: with
+    /// a short [`Policy::max_age`] the view turns at each late answer
+    /// between the move, a hold, another spare and a retirement, and a
+    /// proof that started again at each turn would never end in a move, so
+    /// a dead member would stay.
     ///
     /// A node rebuilds the configuration of a reconfiguration call as a
     /// majority of its members with the proxy leaders of the journal, and
@@ -740,36 +796,29 @@ impl<'a, N: Network> Controller<'a, N> {
             self.send_move(leader, since, config).await;
             return;
         }
-        if self
-            .proof
-            .as_ref()
-            .is_some_and(|proof| (proof.since, proof.config.members()) == (since, &target.1[..]))
-        {
-            // The answers to the asks of the booking are on their way.
-            return;
-        }
-        self.abandon_proof();
-        let members = target.1;
-        if !self.book(since, &members) {
-            return;
-        }
-        self.asked += 1;
-        let ask = Packet::AskFeedback {
-            reply_to: self.me.clone(),
-            ask: self.asked,
-        };
-        for id in &members {
-            if let Some(address) = self.addresses.get(*id) {
-                let _ = self.network.send(address, ask.clone()).await;
+        let members = target.1.clone();
+        if !self.booked.contains_key(&target) {
+            if !self.book(since, &members) {
+                return;
             }
+            self.asked += 1;
+            let ask = Packet::AskFeedback {
+                reply_to: self.me.clone(),
+                ask: self.asked,
+            };
+            for id in &members {
+                if let Some(address) = self.addresses.get(*id) {
+                    let _ = self.network.send(address, ask.clone()).await;
+                }
+            }
+            self.booked.insert(target, self.asked);
         }
-        self.proof = Some(Proof {
+        self.ordered = Some(Move {
             leader,
             since,
             config,
-            from: self.asked,
-            answered: BTreeSet::new(),
         });
+        self.send_proven().await;
     }
 
     /// Passes the latest fence of a leader in the view: a leader bound to a
@@ -790,6 +839,7 @@ impl<'a, N: Network> Controller<'a, N> {
             self.bookings.read(fence);
             shard::Bookings::end_below(self.config, &self.me, fence);
             self.called.retain(|(since, _)| *since >= fence);
+            self.booked.retain(|(since, _), _| *since >= fence);
         }
     }
 
@@ -827,42 +877,42 @@ impl<'a, N: Network> Controller<'a, N> {
         true
     }
 
-    /// Counts the feedback of node `node` to the ask `ask` for the proof
-    /// that runs, and sends its move once a Phase-1 quorum of the target
-    /// answered ([`Self::configure`]).
-    async fn note_answer(&mut self, ask: u64, node: NodeId) {
-        let asked = self.asked;
-        let Some(proof) = self.proof.as_mut() else {
-            return;
+    /// Sends the move that the rules order, once a Phase-1 quorum of its
+    /// target answered an ask sent after its booking, each with a feedback
+    /// that is still fresh in the view ([`Self::configure`]). The view
+    /// counts the age of a feedback from its arrival, so slow answers prove
+    /// as fast ones do, and it holds none of a node whose store is lost.
+    async fn send_proven(&mut self) {
+        let proven = |ordered: &Move| {
+            let from = self
+                .booked
+                .get(&(ordered.since, ordered.config.members().to_vec()));
+            let answers = |id: &NodeId| {
+                let asked = self.answered.get(&Sender::Node(*id));
+                let aged = self.view.nodes().get(id);
+                from.is_some_and(|from| asked.is_some_and(|ask| ask >= from))
+                    && aged.is_some_and(|aged| aged.age <= self.policy.max_age)
+            };
+            let members = ordered.config.members().iter().copied();
+            ordered
+                .config
+                .has_phase1_quorum(&members.filter(answers).collect())
         };
-        // An answer to an ask before the booking, of an earlier run of the
-        // controller too, proves nothing about the node now.
-        if !(proof.from..=asked).contains(&ask) || !proof.config.members().contains(&node) {
+        if !self.ordered.as_ref().is_some_and(proven) {
             return;
         }
-        proof.answered.insert(node);
-        if !proof.config.has_phase1_quorum(&proof.answered) {
-            return;
-        }
-        let Some(proof) = self.proof.take() else {
+        let Some(ordered) = self.ordered.take() else {
             return;
         };
         probe!(
             reachable,
             "paros-journal: controller: a quorum of the target answers"
         );
-        self.called
-            .insert((proof.since, proof.config.members().to_vec()));
-        self.send_move(proof.leader, proof.since, proof.config)
+        let target = (ordered.since, ordered.config.members().to_vec());
+        self.booked.remove(&target);
+        self.called.insert(target);
+        self.send_move(ordered.leader, ordered.since, ordered.config)
             .await;
-    }
-
-    /// Ends the proof that runs, if any. Its booking stands until a later
-    /// fence passes it, as every booking does: an earlier run of this
-    /// controller, at the same address, may have sent a call of the same
-    /// target, and a copy of it can still start the move.
-    fn abandon_proof(&mut self) {
-        self.proof = None;
     }
 
     /// Sends the call of a move onto `config`, fenced by `since`, to the
@@ -908,22 +958,23 @@ impl<'a, N: Network> Controller<'a, N> {
     }
 }
 
-/// A move that the controller booked and did not call yet: it waits for a
-/// Phase-1 quorum of its target to answer an ask sent after the booking
-/// ([`Controller::configure`]).
+/// A move that the rules order ([`Controller::configure`]).
 #[derive(Debug)]
-struct Proof {
+struct Move {
     /// The leader that carries the move.
     leader: NodeId,
     /// The fence of the move.
     since: Ballot,
     /// The target.
     config: AcceptorConfig,
-    /// The first ask sent after the booking: an answer counts only to this
-    /// ask or a later one.
-    from: u64,
-    /// The members of the target that answered.
-    answered: BTreeSet<NodeId>,
+}
+
+/// The task that sent a feedback ([`Controller::in_order`]). A node and the
+/// answer that its store is lost are one sender.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Sender {
+    Node(NodeId),
+    Matchmaker(MatchmakerId),
 }
 
 /// Marks each decision of the rules of the controller (`paros-controller`):
@@ -1029,7 +1080,7 @@ mod tests {
     use paros_consensus::contract::MemStorage;
     use paros_consensus::contract::feedback::{LeaderFeedback, NodeFeedback};
     use paros_consensus::journal::JournalId;
-    use paros_consensus::membership::{AcceptorConfig, MatchmakerId};
+    use paros_consensus::membership::{AcceptorConfig, MatchmakerId, MatchmakerSet};
     use paros_consensus::{Ballot, ColocatedNode};
 
     use super::*;
@@ -1120,10 +1171,14 @@ mod tests {
         AcceptorConfig::new(members.map(NodeId).to_vec(), QuorumSystem::Majority)
     }
 
-    /// The packet of the feedback `feedback` of a node, to the ask 0.
+    /// The first ask number of a controller of a test: the second draw of
+    /// [`Counter`].
+    const FIRST_ASK: u64 = 2;
+
+    /// The packet of the feedback `feedback` of a node, to the first ask.
     fn node_packet(feedback: NodeFeedback) -> Packet {
         Packet::Feedback {
-            ask: 0,
+            ask: FIRST_ASK,
             feedback: Feedback::Node {
                 node: feedback,
                 whole: true,
@@ -1256,7 +1311,7 @@ mod tests {
         take(
             &mut controller,
             Packet::Feedback {
-                ask: 0,
+                ask: FIRST_ASK,
                 feedback: Feedback::Lost(NodeId(4)),
             },
         );
@@ -1276,7 +1331,7 @@ mod tests {
         let mut controller = controller(&config);
         let joined = Address::from("mm-9");
         let announce = |at: &Address| Packet::Feedback {
-            ask: 0,
+            ask: FIRST_ASK,
             feedback: Feedback::MatchmakerAnnounce {
                 matchmaker: MatchmakerId(9),
                 at: at.clone(),
@@ -1320,7 +1375,7 @@ mod tests {
         take(
             &mut controller,
             Packet::Feedback {
-                ask: 0,
+                ask: FIRST_ASK,
                 feedback: Feedback::Announce {
                     node: NodeId(9),
                     at: joined.clone(),
@@ -1333,7 +1388,7 @@ mod tests {
         take(
             &mut controller,
             Packet::Feedback {
-                ask: 0,
+                ask: FIRST_ASK,
                 feedback: Feedback::Announce {
                     node: NodeId(9),
                     at: Address::from("elsewhere"),
@@ -1372,7 +1427,7 @@ mod tests {
         take(
             &mut controller,
             Packet::Feedback {
-                ask: 0,
+                ask: FIRST_ASK,
                 feedback: Feedback::Node {
                     node: feedback(&config, 4),
                     whole: false,
@@ -1590,7 +1645,7 @@ mod tests {
         take(
             &mut controller,
             Packet::Feedback {
-                ask: 0,
+                ask: FIRST_ASK,
                 feedback: Feedback::Matchmaker(
                     paros_consensus::contract::feedback::MatchmakerFeedback {
                         id: MatchmakerId(0),
@@ -1761,7 +1816,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_target_ends_the_proof_of_the_last_one() {
+    fn an_answer_to_an_ask_before_the_booking_of_a_target_proves_nothing_for_it() {
         let config = journal();
         let mut controller = controller(&config);
         order(&mut controller, [1, 2, 4]);
@@ -1770,7 +1825,7 @@ mod tests {
         order(&mut controller, [1, 2, 5]);
         let second = last_ask(&controller);
         assert!(second > first);
-        // Answers to the ask of the first target count for neither.
+        // Answers to the ask of the first target do not count for the second.
         answer(&mut controller, 1, first);
         answer(&mut controller, 2, first);
         assert_eq!(calls(&controller).len(), 0);
@@ -1787,26 +1842,218 @@ mod tests {
         );
     }
 
+    /// The decision that orders the move onto `members`, as [`order`] does.
+    fn configure(members: [u64; 3]) -> Decision {
+        Decision::Order(Order::Configure {
+            leader: NodeId(1),
+            ballot: Ballot::zero(),
+            since: Ballot::zero(),
+            config: majority(members),
+        })
+    }
+
+    /// Decisions that can take the place of a move for a beat: a hold, a
+    /// `Publish`, a retirement, and the move onto another spare.
+    fn turns() -> [Decision; 4] {
+        let set = MatchmakerSet::new(
+            MatchmakerGeneration(1),
+            [0, 1, 2].map(MatchmakerId).to_vec(),
+        );
+        [
+            Decision::Hold(HoldReason::NoLeader),
+            Decision::Order(Order::Publish {
+                set,
+                to: Learner::Matchmaker(MatchmakerId(0)),
+            }),
+            Decision::Order(Order::Retire {
+                node: NodeId(5),
+                watermark: Ballot::zero(),
+            }),
+            configure([1, 2, 5]),
+        ]
+    }
+
+    /// The moves that `controller` called, by target.
+    fn moves(controller: &Controller<'_, Recording>) -> Vec<Vec<NodeId>> {
+        let target = |(_, _, call)| match call {
+            ClientCall::Reconfigure { members, .. } => Some(members),
+            _ => None,
+        };
+        calls(controller).into_iter().filter_map(target).collect()
+    }
+
     #[test]
-    fn a_proof_ends_when_the_rules_order_another_thing() {
+    fn a_proof_stands_while_the_rules_turn_and_its_move_leaves_at_the_next_order() {
+        for turn in turns() {
+            let config = journal();
+            let mut controller = controller(&config);
+            order(&mut controller, [1, 2, 4]);
+            let ask = last_ask(&controller);
+            done(controller.follow(turn.clone()));
+            // The quorum answers meanwhile: the move does not leave.
+            answer(&mut controller, 1, ask);
+            answer(&mut controller, 4, ask);
+            assert_eq!(moves(&controller).len(), 0, "{turn:?}");
+            // The rules order the move again: it leaves with no new ask.
+            let sent = asks(&controller).len();
+            done(controller.follow(configure([1, 2, 4])));
+            assert_eq!(moves(&controller), [[1, 2, 4].map(NodeId)], "{turn:?}");
+            assert_eq!(asks(&controller).len(), sent, "{turn:?}");
+        }
+    }
+
+    #[test]
+    fn an_answer_that_is_not_fresh_any_more_proves_nothing() {
         let config = journal();
         let mut controller = controller(&config);
         order(&mut controller, [1, 2, 4]);
         let ask = last_ask(&controller);
-        // The rules hold, or order the same move again.
-        controller.keep_proof_of(&Decision::Order(Order::Configure {
-            leader: NodeId(1),
-            ballot: Ballot::zero(),
-            since: Ballot::zero(),
-            config: majority([1, 2, 4]),
-        }));
-        assert!(controller.proof.is_some());
-        controller.keep_proof_of(&Decision::Steady);
-        assert!(controller.proof.is_none());
-        // The answers that come later send no call.
         answer(&mut controller, 1, ask);
-        answer(&mut controller, 2, ask);
+        for _ in 0..=controller.policy.max_age {
+            controller.view.tick();
+        }
+        answer(&mut controller, 4, ask);
         assert_eq!(calls(&controller).len(), 0);
+        // Node 4 lost its store since: only nodes 1 and 2 are left.
+        take(
+            &mut controller,
+            Packet::Feedback {
+                ask,
+                feedback: Feedback::Lost(NodeId(4)),
+            },
+        );
+        answer(&mut controller, 1, ask);
+        assert_eq!(calls(&controller).len(), 0);
+        answer(&mut controller, 2, ask);
+        assert_eq!(calls(&controller).len(), 1);
+    }
+
+    /// Runs 100 beats of a journal whose member 3 is dead. `heard(beat)` names
+    /// the nodes whose answer to the ask of `late` beats before arrives after
+    /// each beat, besides the leader's. Returns the targets of the moves called.
+    fn moves_of(
+        max_age: u64,
+        late: usize,
+        retire: Option<NodeId>,
+        heard: impl Fn(usize) -> Vec<u64>,
+    ) -> Vec<Vec<NodeId>> {
+        let config = journal();
+        let mut controller = controller(&config);
+        controller.policy.max_age = max_age;
+        controller.held_retired.extend(retire);
+        let mut sent = Vec::new();
+        for beat in 0..100_usize {
+            done(controller.beat(&Counter::default()));
+            sent.push(controller.asked);
+            sees_the_first_set(&mut controller, &config);
+            let Some(ask) = beat.checked_sub(late).map(|at| sent[at]) else {
+                continue;
+            };
+            let mut leader = feedback(&config, 1);
+            leader.leading = Some(LeaderFeedback {
+                settled: true,
+                prior: Vec::new(),
+                gc_effective: Some(Ballot::zero()),
+                missed: vec![(NodeId(3), 9)],
+            });
+            let others = heard(beat).into_iter().map(|id| feedback(&config, id));
+            for mut node in std::iter::once(leader).chain(others) {
+                node.retirement_unchecked = (retire == Some(node.id)).then(Ballot::zero);
+                take(
+                    &mut controller,
+                    Packet::Feedback {
+                        ask,
+                        feedback: Feedback::Node { node, whole: true },
+                    },
+                );
+            }
+        }
+        moves(&controller)
+    }
+
+    #[test]
+    fn slow_answers_prove_a_move() {
+        for late in [0, 1, 8, 20] {
+            let moves = moves_of(8, late, None, |_| vec![2, 4, 5]);
+            assert!(
+                moves.contains(&[1, 2, 4].map(NodeId).to_vec()),
+                "{late}: {moves:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_view_that_turns_at_each_beat_still_moves() {
+        let spare_4_at_even_beats = |other: &'static [u64]| {
+            move |beat: usize| {
+                let spare: &[u64] = if beat.is_multiple_of(2) { &[4] } else { other };
+                [&[2], spare].concat()
+            }
+        };
+        let first = |moves: Vec<Vec<NodeId>>| moves.first().cloned();
+        let [onto_4, onto_5] = [4, 5].map(|spare| Some([1, 2, spare].map(NodeId).to_vec()));
+        // The rules turn between the move and a hold.
+        assert_eq!(
+            first(moves_of(1, 1, None, spare_4_at_even_beats(&[]))),
+            onto_4
+        );
+        // Between two spares.
+        assert_eq!(
+            first(moves_of(1, 1, None, spare_4_at_even_beats(&[5]))),
+            onto_5
+        );
+        // Between the move and the retirement of node 5.
+        let retiring = |beat| [spare_4_at_even_beats(&[])(beat), vec![5]].concat();
+        assert_eq!(first(moves_of(1, 1, Some(NodeId(5)), retiring)), onto_4);
+    }
+
+    #[test]
+    fn a_feedback_older_than_the_last_one_of_its_sender_is_dropped() {
+        let config = journal();
+        let mut controller = controller(&config);
+        controller.asked = FIRST_ASK + 1;
+        let lost = |ask| Packet::Feedback {
+            ask,
+            feedback: Feedback::Lost(NodeId(4)),
+        };
+        take(&mut controller, lost(FIRST_ASK + 1));
+        assert_eq!(controller.spare_nodes(), [NodeId(5)]);
+        // The answer of node 4 to the ask before, from before its disk was
+        // lost, lands after it.
+        answer(&mut controller, 4, FIRST_ASK);
+        assert_eq!(controller.spare_nodes(), [NodeId(5)]);
+        // An answer to an ask of another run, below or above this run's,
+        // from a node not heard yet.
+        answer(&mut controller, 5, FIRST_ASK - 1);
+        answer(&mut controller, 5, FIRST_ASK + 2);
+        assert!(!controller.view.nodes().contains_key(&NodeId(5)));
+        // Another sender keeps its own order.
+        answer(&mut controller, 5, FIRST_ASK);
+        assert!(controller.view.nodes().contains_key(&NodeId(5)));
+    }
+
+    #[test]
+    fn a_late_feedback_of_a_matchmaker_is_dropped() {
+        let config = journal();
+        let mut controller = controller(&config);
+        sees_the_first_set(&mut controller, &config);
+        controller.asked = FIRST_ASK + 1;
+        let id = MatchmakerId(0);
+        let serves = controller.view.matchmakers()[&id].feedback.clone();
+        assert!(serves.active);
+        let mut stopped = serves.clone();
+        stopped.active = false;
+        stopped.stopped = true;
+        for (ask, feedback) in [(FIRST_ASK + 1, stopped.clone()), (FIRST_ASK, serves)] {
+            take(
+                &mut controller,
+                Packet::Feedback {
+                    ask,
+                    feedback: Feedback::Matchmaker(feedback),
+                },
+            );
+        }
+        assert_eq!(controller.view.matchmakers()[&id].feedback, stopped);
     }
 
     /// A ballot of node 1 at round 2, above the zero fence of [`order`].
@@ -1865,6 +2112,29 @@ mod tests {
     }
 
     #[test]
+    fn a_later_fence_ends_the_bookings_below_it() {
+        let config = journal();
+        let mut controller = controller(&config);
+        order_proven(&mut controller, [1, 2, 4]);
+        order(&mut controller, [1, 3, 5]);
+        let target = |members: [u64; 3]| (Ballot::zero(), members.map(NodeId).to_vec());
+        // The move whose call left is not booked any more: it is called.
+        assert!(controller.booked.keys().eq([&target([1, 3, 5])]));
+        assert!(controller.called.iter().eq([&target([1, 2, 4])]));
+        let mut leader = feedback(&config, 3);
+        leader.since = later();
+        leader.leading = Some(LeaderFeedback {
+            settled: true,
+            prior: Vec::new(),
+            gc_effective: None,
+            missed: Vec::new(),
+        });
+        take(&mut controller, node_packet(leader));
+        controller.pass_leader_fence();
+        assert!(controller.booked.is_empty() && controller.called.is_empty());
+    }
+
+    #[test]
     fn a_target_whose_call_left_needs_no_new_proof() {
         let config = journal();
         let mut controller = controller(&config);
@@ -1878,7 +2148,6 @@ mod tests {
         let sent = asks(&controller).len();
         order(&mut controller, [1, 2, 4]);
         assert_eq!(asks(&controller).len(), sent);
-        assert!(controller.proof.is_none());
         assert_eq!(calls(&controller).len(), 3);
     }
 
