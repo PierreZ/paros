@@ -278,7 +278,7 @@ up() {
   "$programs/parosctl" init || fail "the cell is not ready. The logs are $dir/1.log to 5.log"
   # The first leaders and the first controller come after init.
   until=$((SECONDS + LIMIT))
-  until printed=$("$programs/parosctl" status 2>&1) && grep -q '^The cell is available' <<<"$printed"; do
+  until printed=$("$programs/parosctl" status 2>&1) && grep '^The cell is available' <<<"$printed" | grep -qv controller; do
     if [ "$SECONDS" -ge "$until" ]; then
       echo "$printed" >&2
       fail "the cell is not available after $LIMIT seconds"
