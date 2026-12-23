@@ -635,7 +635,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
             // Only the fence of the configuration that the caller read in
             // force books: the caller may name any fence, and a forged one
             // ends no booking of a call that can still start.
-            if booked.book(&inner.config, &inner.me, since, &members, &hosts) {
+            if booked.book(&inner.config, &inner.me, since, &members, &hosts, None) {
                 probe!(
                     reachable,
                     "paros-journal: a caller declares the move it books"

@@ -552,3 +552,30 @@ fn a_wire_configuration_pairs_its_endpoints_with_its_members() {
         Ok(AcceptorConfig::new(nodes(1..=3), QuorumSystem::Majority))
     );
 }
+
+#[test]
+fn the_rest_may_be_silent_only_up_to_the_failures_the_configuration_tolerates() {
+    let ids = |list: &[u64]| -> BTreeSet<NodeId> { list.iter().copied().map(NodeId).collect() };
+    let members = |list: &[u64]| -> Vec<NodeId> { list.iter().copied().map(NodeId).collect() };
+    let majority = AcceptorConfig::new(members(&[1, 2, 3]), QuorumSystem::Majority);
+    assert!(majority.tolerates_silence_of_the_rest(&ids(&[1, 2])));
+    assert!(!majority.tolerates_silence_of_the_rest(&ids(&[1])));
+    // On a 2x3 grid the row 1 2 3 is a Phase-1 quorum, but with 4 and 6
+    // silent the columns 1 4 and 3 6 hold no Phase-2 quorum.
+    let grid = AcceptorConfig::new(
+        members(&[1, 2, 3, 4, 5, 6]),
+        QuorumSystem::Grid { rows: 2, cols: 3 },
+    );
+    assert!(grid.has_phase1_quorum(&ids(&[1, 2, 3, 5])));
+    assert!(!grid.tolerates_silence_of_the_rest(&ids(&[1, 2, 3, 5])));
+    assert!(grid.tolerates_silence_of_the_rest(&ids(&[1, 2, 3, 4, 5])));
+    // A 3x2 grid: one silent member is tolerated, two are not.
+    let tall = AcceptorConfig::new(
+        members(&[1, 2, 3, 4, 5, 6]),
+        QuorumSystem::Grid { rows: 3, cols: 2 },
+    );
+    assert!(tall.tolerates_silence_of_the_rest(&ids(&[1, 2, 3, 4, 5])));
+    assert!(!tall.tolerates_silence_of_the_rest(&ids(&[1, 2, 3, 4])));
+    // A voter outside the membership does not count.
+    assert!(!majority.tolerates_silence_of_the_rest(&ids(&[1, 9])));
+}

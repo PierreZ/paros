@@ -36,7 +36,9 @@
 //!   leader declares the move only once the call reaches it. A journal
 //!   controller chose the target from feedback that can be older than a
 //!   wipe, so after the declaration it asks the target for feedback, and
-//!   sends the call only once a Phase-1 quorum of it answered. Each call
+//!   sends the call only once all but the failures that it tolerates
+//!   answered, a Phase-1 quorum among them; the booking then names only
+//!   the members that answered. Each call
 //!   (a fence and a target) gets its own shard (`Bookings`). It ends when
 //!   the answer says that the move started, or once a later fence passes
 //!   it: a later fence that the handle reads, or a leader bound to a later
@@ -870,7 +872,10 @@ impl Bookings {
 
     /// Declares the target `members` of the call fenced by `since` that the
     /// caller at `by` sends next: its hosts `hosts` must keep what
-    /// [`keep_of`] asks.
+    /// [`keep_of`] asks. A caller that proved the target names the hosts of
+    /// the members that answered, `proven`: they keep as many copies as
+    /// [`keep_of`] asks of the whole target, since a member that did not
+    /// answer may be lost already.
     ///
     /// A fence above every fence that the caller read in force names a
     /// configuration that the caller has no evidence of: nothing is
@@ -892,6 +897,7 @@ impl Bookings {
         since: Ballot,
         members: &[NodeId],
         hosts: &[String],
+        proven: Option<&[String]>,
     ) -> bool {
         if !self.reads(since)
             || self.unchanged(since, members)
@@ -902,11 +908,15 @@ impl Bookings {
         {
             return false;
         }
-        shard!(
-            booking(config.journal, by, since, members),
-            keep = keep_of(config),
-            members = hosts
-        );
+        let name = booking(config.journal, by, since, members);
+        match proven {
+            None => shard!(name, keep = keep_of(config), members = hosts),
+            Some(proven) => shard!(
+                name,
+                keep = Keep::AtLeast(keep_of(config).needs(members.len())),
+                members = proven
+            ),
+        }
         declare_node_pool(config);
         true
     }
@@ -2524,6 +2534,7 @@ mod tests {
             ballot(1, 1),
             &[NodeId(1), NodeId(2)],
             &hosts(&AddressBook::new(&config), &[NodeId(1), NodeId(2)], &host),
+            None,
         ));
 
         let declared = declared.borrow();

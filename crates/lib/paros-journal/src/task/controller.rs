@@ -8,8 +8,9 @@
 //! that arrives ([`Packet::Feedback`]). An order of the rules becomes the
 //! call that an operator makes: a reconfiguration to the leader, a
 //! retirement or a step down to the node. A reconfiguration leaves only
-//! once a Phase-1 quorum of its target answered an ask sent after the
-//! controller booked it (`Controller::configure`), and only while no
+//! once all but the failures that its target tolerates answered an ask
+//! sent after the controller booked it, a Phase-1 quorum among them
+//! (`Controller::configure`), and only while no
 //! later fence passed it. The orders of the matchmaker rule
 //! are acts of the controller itself: it runs a handover, or tells a
 //! matchmaker or a node the set in force. The answer to an order shows only in the next
@@ -187,9 +188,10 @@ struct Controller<'a, N> {
     /// The move booked and not called yet, while it waits for the proof
     /// that its target runs ([`Self::configure`]).
     proof: Option<Proof>,
-    /// The fence and the target of each move whose call left, until a later
-    /// fence passes it: an order of it again goes at once.
-    called: BTreeSet<(Ballot, Vec<NodeId>)>,
+    /// The fence and the target of each move whose call left, with the
+    /// members that proved it, until a later fence passes it: an order of
+    /// it again goes at once.
+    called: BTreeMap<(Ballot, Vec<NodeId>), BTreeSet<NodeId>>,
     /// The handover of the matchmaker set that this controller runs, if
     /// any ([`handover`]).
     handover: MatchmakerReconfigurer,
@@ -286,7 +288,7 @@ impl<'a, N: Network> Controller<'a, N> {
             next_call: first_call(random),
             asked: first_call(random),
             proof: None,
-            called: BTreeSet::new(),
+            called: BTreeMap::new(),
             handover: MatchmakerReconfigurer::new(id, random.between(1, u64::MAX)),
             resend_in: 0,
             superseded: None,
@@ -708,7 +710,9 @@ impl<'a, N: Network> Controller<'a, N> {
     /// The controller declares the target first ([`crate::shard`]), then
     /// sends the call only once all but the failures that the target
     /// tolerates answered an ask sent after that declaration, a Phase-1
-    /// quorum among them ([`Proof`], [`answers_prove`]). The feedback that chose
+    /// quorum among them ([`Proof`]). The booking then keeps that many
+    /// copies among the members that answered, so the faults after the
+    /// proof never take more than the silent members leave. The feedback that chose
     /// the target can be older than a fault: a node whose disk was wiped
     /// never runs again, and stays fresh in the view until its feedback
     /// ages out. A move onto such a target binds every later campaign to a
@@ -736,8 +740,8 @@ impl<'a, N: Network> Controller<'a, N> {
         );
         assert!(!config.has_replicas(), "the journal has no replica");
         let target = (since, config.members().to_vec());
-        if self.called.contains(&target) {
-            self.send_move(leader, since, config).await;
+        if let Some(proven) = self.called.get(&target).cloned() {
+            self.send_move(leader, since, config, &proven).await;
             return;
         }
         if self
@@ -750,7 +754,7 @@ impl<'a, N: Network> Controller<'a, N> {
         }
         self.abandon_proof();
         let members = target.1;
-        if !self.book(since, &members) {
+        if !self.book(since, &members, None) {
             return;
         }
         self.asked += 1;
@@ -789,7 +793,7 @@ impl<'a, N: Network> Controller<'a, N> {
         if let Some(fence) = fence {
             self.bookings.read(fence);
             shard::Bookings::end_below(self.config, &self.me, fence);
-            self.called.retain(|(since, _)| *since >= fence);
+            self.called.retain(|(since, _), _| *since >= fence);
         }
     }
 
@@ -804,7 +808,12 @@ impl<'a, N: Network> Controller<'a, N> {
     /// leader still bound to `since` could start it with no booking. So
     /// the caller sends no such call; the rules order again from the view.
     #[must_use]
-    fn book(&mut self, since: Ballot, members: &[NodeId]) -> bool {
+    fn book(
+        &mut self,
+        since: Ballot,
+        members: &[NodeId],
+        proven: Option<&BTreeSet<NodeId>>,
+    ) -> bool {
         // The fence of an order is the fence of a settled leader in the
         // view: the evidence that a handle reads from a leader.
         self.bookings.read(since);
@@ -812,13 +821,20 @@ impl<'a, N: Network> Controller<'a, N> {
             return false;
         }
         if moonpool_buggify::shard::is_active() {
-            let hosts = shard::hosts(&self.addresses, members, &|a: &Address| {
-                self.network.host(a)
+            let host = |a: &Address| self.network.host(a);
+            let hosts = shard::hosts(&self.addresses, members, &host);
+            let proven = proven.map(|answered| {
+                let answered: Vec<NodeId> = answered.iter().copied().collect();
+                shard::hosts(&self.addresses, &answered, &host)
             });
-            if self
-                .bookings
-                .book(self.config, &self.me, since, members, &hosts)
-            {
+            if self.bookings.book(
+                self.config,
+                &self.me,
+                since,
+                members,
+                &hosts,
+                proven.as_deref(),
+            ) {
                 probe!(
                     reachable,
                     "paros-journal: controller: declares the move it orders"
@@ -829,8 +845,10 @@ impl<'a, N: Network> Controller<'a, N> {
     }
 
     /// Counts the feedback of node `node` to the ask `ask` for the proof
-    /// that runs, and sends its move once the answers prove the target
-    /// ([`answers_prove`], [`Self::configure`]).
+    /// that runs, and sends its move once the answers prove the target:
+    /// all but the failures that it tolerates, a Phase-1 quorum among them
+    /// (`AcceptorConfig::tolerates_silence_of_the_rest`,
+    /// [`Self::configure`]).
     async fn note_answer(&mut self, ask: u64, node: NodeId) {
         let asked = self.asked;
         let Some(proof) = self.proof.as_mut() else {
@@ -842,7 +860,7 @@ impl<'a, N: Network> Controller<'a, N> {
             return;
         }
         proof.answered.insert(node);
-        if !answers_prove(&proof.config, &proof.answered) {
+        if !proof.config.tolerates_silence_of_the_rest(&proof.answered) {
             return;
         }
         let Some(proof) = self.proof.take() else {
@@ -852,9 +870,11 @@ impl<'a, N: Network> Controller<'a, N> {
             reachable,
             "paros-journal: controller: a quorum of the target answers"
         );
-        self.called
-            .insert((proof.since, proof.config.members().to_vec()));
-        self.send_move(proof.leader, proof.since, proof.config)
+        self.called.insert(
+            (proof.since, proof.config.members().to_vec()),
+            proof.answered.clone(),
+        );
+        self.send_move(proof.leader, proof.since, proof.config, &proof.answered)
             .await;
     }
 
@@ -871,10 +891,16 @@ impl<'a, N: Network> Controller<'a, N> {
     /// the booking again first, and sends nothing when `since` is below a
     /// fence that this controller read since: the call never leaves
     /// without its booking.
-    async fn send_move(&mut self, leader: NodeId, since: Ballot, config: AcceptorConfig) {
+    async fn send_move(
+        &mut self,
+        leader: NodeId,
+        since: Ballot,
+        config: AcceptorConfig,
+        proven: &BTreeSet<NodeId>,
+    ) {
         let id = self.next_call;
         let members = config.members().to_vec();
-        if !self.book(since, &members) {
+        if !self.book(since, &members, Some(proven)) {
             return;
         }
         // The nodes that the move adds: the members of the target outside
@@ -909,28 +935,10 @@ impl<'a, N: Network> Controller<'a, N> {
     }
 }
 
-/// A move that the controller booked and did not call yet: it waits for a
-/// Phase-1 quorum of its target to answer an ask sent after the booking
+/// A move that the controller booked and did not call yet: it waits until
+/// all but the failures that its target tolerates answered an ask sent
+/// after the booking, a Phase-1 quorum among them
 /// ([`Controller::configure`]).
-/// Whether the members of `config` that `answered` prove the target: a
-/// Phase-1 quorum answered, and no more members are silent than the
-/// target tolerates failures (`QuorumSystem::tolerated_failures`). The
-/// booking holds the target to that rule from then on, so a target whose
-/// silent members are lost already never starts. Under a majority this
-/// is a majority. On a grid one row is a Phase-1 quorum, but a target
-/// whose other rows lost two stores holds no column, and every column of
-/// a grid holds its own slots.
-fn answers_prove(config: &AcceptorConfig, answered: &BTreeSet<NodeId>) -> bool {
-    let members = config.members().len();
-    let silent = members - answered.len();
-    assert!(
-        answered.iter().all(|node| config.contains(*node)),
-        "only a member of the target proves it"
-    );
-    config.has_phase1_quorum(answered)
-        && silent <= config.quorum_system().tolerated_failures(members)
-}
-
 #[derive(Debug)]
 struct Proof {
     /// The leader that carries the move.
@@ -1062,31 +1070,6 @@ mod tests {
     use paros_consensus::{Ballot, ColocatedNode};
 
     use super::*;
-
-    #[test]
-    fn the_answers_prove_a_target_only_with_its_failures_silent_at_most() {
-        let ids = |list: &[u64]| -> BTreeSet<NodeId> { list.iter().copied().map(NodeId).collect() };
-        let majority = AcceptorConfig::new(
-            ids(&[1, 2, 3]).into_iter().collect(),
-            QuorumSystem::Majority,
-        );
-        assert!(answers_prove(&majority, &ids(&[1, 2])));
-        assert!(!answers_prove(&majority, &ids(&[1])));
-        // On a 2x3 grid the row 1 2 3 is a Phase-1 quorum, but with 4 and 6
-        // silent the columns 1 4 and 3 6 hold no quorum: no proof.
-        let grid = AcceptorConfig::new(
-            ids(&[1, 2, 3, 4, 5, 6]).into_iter().collect(),
-            QuorumSystem::Grid { rows: 2, cols: 3 },
-        );
-        assert!(!answers_prove(&grid, &ids(&[1, 2, 3, 5])));
-        assert!(answers_prove(&grid, &ids(&[1, 2, 3, 4, 5])));
-        // A 3x2 grid with one member silent keeps a whole row.
-        let wide = AcceptorConfig::new(
-            ids(&[1, 2, 3, 4, 5, 6]).into_iter().collect(),
-            QuorumSystem::Grid { rows: 3, cols: 2 },
-        );
-        assert!(answers_prove(&wide, &ids(&[1, 2, 3, 4, 5])));
-    }
 
     /// A network that records each packet it sends and delivers nothing.
     /// The host of an address is its part before a `/`.

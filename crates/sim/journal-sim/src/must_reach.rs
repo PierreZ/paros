@@ -520,7 +520,7 @@ pub const MUST_REACH: &[Must] = &[
     ),
     mark(
         "paros-journal: controller: a quorum of the target answers",
-        "a controller calls a move only once a quorum of its target answered",
+        "a controller calls a move only once all but the failures that its target tolerates answered",
     ),
     mark(
         "paros-journal: a lost node answers it is lost",

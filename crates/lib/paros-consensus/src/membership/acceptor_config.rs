@@ -271,6 +271,33 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
         quorum
     }
 
+    /// Whether `answered` holds a Phase-1 quorum of this configuration and
+    /// misses no more members than its quorum system tolerates failures
+    /// ([`QuorumSystem::tolerated_failures`]): the members that did not
+    /// answer may all be lost, and the configuration still holds a
+    /// Phase-1 quorum and a Phase-2 quorum of every column. Under a
+    /// majority this is a majority. A voter outside the membership never
+    /// counts.
+    ///
+    /// # Panics
+    ///
+    /// If an assertion on its own invariants, preconditions or postconditions
+    /// fails: a programmer error, never an operating condition.
+    #[must_use]
+    pub fn tolerates_silence_of_the_rest(&self, answered: &BTreeSet<Id>) -> bool {
+        let members = self.members.len();
+        let silent = members - counted(&self.members, answered);
+        let tolerates = self.has_phase1_quorum(answered)
+            && silent <= self.quorum_system.tolerated_failures(members);
+        if self.quorum_system == QuorumSystem::Majority {
+            assert!(
+                tolerates == self.has_phase1_quorum(answered),
+                "under a majority the rest may be silent exactly when a majority answered"
+            );
+        }
+        tolerates
+    }
+
     /// Whether `voters` **seal** this configuration for an election —
     /// [`QuorumSystem::is_phase1_seal`] over it: a Phase-1 quorum and, on a
     /// full-column grid, one voter in each row (decision 31, #1209).
