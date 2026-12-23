@@ -18,18 +18,6 @@
 //! learner pulls it from a peer on the leader's beat (`node/replication.rs`)
 //! and the leader ignores the `Recover`.
 //!
-//! A round takes time: the campaign, the pages of the recovery, and the
-//! messages of the rounds before, which the acceptors work off first. When it
-//! takes longer than one election timeout, each round would end before it
-//! chooses the slot. So the leader counts its new rounds at one slot. Each
-//! time they gave the slot to every pair of a proxy leader and a column
-//! ([`AcceptorConfig::pairs`](crate::AcceptorConfig) rounds, twice, because
-//! the leader skips a proxy leader that is behind in half of the rounds),
-//! the next rounds get twice the time, up to [`WIDEST_ROUND`] doublings: every
-//! pair gets its try at each length. The count starts again when the log
-//! moves, so a dead column costs one election timeout for each round. A
-//! `Recover` does not end a longer round: the clock of the leader does.
-//!
 //! `301b57d:specs/tla/grid-recover/` checks that these two rules end every slot
 //! with up to f acceptors and one proxy down, and its control
 //! `live_nopeer` that a learner that never pulls from a peer does not. The
@@ -39,77 +27,48 @@
 use super::{Ballot, ColocatedNode, Message, NodeRole, Slot};
 use crate::matchmaker::RegistrationKind;
 
-/// What a node keeps of its stalled log. Volatile.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Recovery {
-    clock: RecoverClock,
-    rounds: NewRounds,
-}
-
-/// How many times the leader doubles the time of a new round at most.
-const WIDEST_ROUND: u32 = 5;
-
-/// The new rounds that this node opened, one after the other, at the same
-/// first unchosen slot. Volatile.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct NewRounds {
-    at: Slot,
-    opened: u64,
-}
-
-impl NewRounds {
-    /// One more new round, for the first unchosen slot `at`.
-    fn open(&mut self, at: Slot) {
-        if self.at != at {
-            *self = Self { at, opened: 0 };
-        }
-        self.opened = self.opened.saturating_add(1);
-    }
-
-    /// How many times the time of a round at `at` is doubled, when the slot
-    /// needs `walk` rounds to meet every pair.
-    fn doublings(self, at: Slot, walk: u64) -> u32 {
-        if self.at != at {
-            return 0;
-        }
-        let walks = u32::try_from(self.opened / walk).unwrap_or(u32::MAX);
-        walks.min(WIDEST_ROUND)
-    }
-}
-
 /// The stall a node watches: the first unchosen slot it saw stalled and the
 /// ticks it stayed there. Volatile.
 ///
-/// The count starts again when the node wins or loses a leadership: a new
-/// leader proposes the slot in its own rounds, and those get a full timeout.
+/// The count starts again with each new leadership, of this node or of the
+/// leader that it follows: a new leader proposes the slot in its own rounds,
+/// and those get a full timeout. If the count of a follower went on through
+/// the campaign, its `Recover` would end each new leadership at the first
+/// beat, again and again.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct RecoverClock {
+pub(super) struct RecoverClock {
     at: Option<Slot>,
-    /// The round that the node led when it counted, `None` when it did not
-    /// lead. A move of a leader keeps the round.
+    /// The round of the leadership that the node has or follows, once it has
+    /// won it or heard a beat of it. A move of a leader keeps the round.
     led: Option<u64>,
     ticks: u64,
 }
 
 impl RecoverClock {
-    /// One more tick stalled at `at`, on a node that leads the round `led`,
-    /// if any; returns the ticks stalled there. A stall at another slot or
-    /// in another leadership starts the count again.
-    fn advance(&mut self, at: Slot, led: Option<u64>) -> u64 {
-        if self.at != Some(at) || self.led != led {
-            *self = Self {
-                at: Some(at),
-                led,
-                ticks: 0,
-            };
+    /// One more tick stalled at `at`; returns the ticks stalled there. A
+    /// stall at another slot starts the count again.
+    fn advance(&mut self, at: Slot) -> u64 {
+        if self.at != Some(at) {
+            self.at = Some(at);
+            self.ticks = 0;
         }
         self.ticks = self.ticks.saturating_add(1);
         self.ticks
     }
 
+    /// The node won round `led`, or heard a beat of its leader. A `Prepare`
+    /// starts no count, because its campaign may take long.
+    pub(super) fn led_by(&mut self, led: u64) {
+        if self.led != Some(led) {
+            self.led = Some(led);
+            self.ticks = 0;
+        }
+    }
+
     /// The log moved or does not stall: nothing to watch.
     fn clear(&mut self) {
-        *self = Self::default();
+        self.at = None;
+        self.ticks = 0;
     }
 
     /// The stall at the watched slot was acted on: wait a full timeout
@@ -127,31 +86,18 @@ impl ColocatedNode {
             || (self.role == NodeRole::Leader && !self.proposer.rounds().by_slot().is_empty())
     }
 
-    /// How long this node waits at its first unchosen slot, in ticks: one
-    /// election timeout, and longer on a leader whose new rounds there all
-    /// ended before they chose the slot.
-    fn round_time(&self) -> u64 {
-        if self.role != NodeRole::Leader {
-            return self.election_timeout;
-        }
-        let walk = self.belief.config().pairs().saturating_mul(2);
-        let doublings = self.recover.rounds.doublings(self.first_unchosen(), walk);
-        self.election_timeout.saturating_mul(1 << doublings)
-    }
-
     /// Per-tick recover clock. A node without an election clock never
     /// recovers by itself: a test that elects by hand drives it.
     pub(super) fn tick_recover(&mut self) {
         if self.election_timeout == 0 || !self.log_stalls() {
-            self.recover.clock.clear();
+            self.recover.clear();
             return;
         }
         let at = self.first_unchosen();
-        let led = (self.role == NodeRole::Leader).then_some(self.ballot.round);
-        if self.recover.clock.advance(at, led) < self.round_time() {
+        if self.recover.advance(at) < self.election_timeout {
             return;
         }
-        self.recover.clock.restart();
+        self.recover.restart();
         if at < self.acceptor.first_slot() {
             // Below the acceptor floor no round can recover the slot: every
             // acceptor may have dropped its votes there, and `f + 1`
@@ -242,9 +188,6 @@ impl ColocatedNode {
             );
             return;
         }
-        if self.log_stalls() && self.round_time() > self.election_timeout {
-            return;
-        }
         self.recover_by_new_round();
     }
 
@@ -272,7 +215,6 @@ impl ColocatedNode {
         }
         probe!(reachable, "recover: a stalled log opens a new round");
         let previous = self.ballot;
-        self.recover.rounds.open(self.first_unchosen());
         self.open_campaign(RegistrationKind::Belief, self.belief.config().clone());
         // A configuration whose own promise is a Phase-1 quorum (one
         // acceptor) wins the campaign in the same call: the node leads

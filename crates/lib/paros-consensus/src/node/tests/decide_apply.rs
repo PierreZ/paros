@@ -476,62 +476,61 @@ fn a_new_leader_gives_its_rounds_a_full_timeout() {
     );
 }
 
-/// Rounds that all end before they choose their slot get more and more time,
-/// each time the slot had the rounds that meet every pair: two here. A `Recover` ends no such
-/// longer round. The next slot starts with one election timeout again.
+/// A follower gives each new leadership a full election timeout before it
+/// asks for the next one: neither the leaderships before nor the campaign,
+/// which the follower promised at its start, count.
 #[test]
-fn rounds_that_choose_nothing_get_more_time_until_the_log_moves() {
+fn a_follower_gives_each_new_leadership_a_full_timeout() {
     const TIMEOUT: u64 = 6;
     let mut nodes = cluster::<3>();
     make_leader(&mut nodes, 0);
-    nodes[0].set_election_timeout(TIMEOUT);
-    // Delivers what the leader sends, without its `Accept`s when `lost`.
-    let deliver = |nodes: &mut [ColocatedNode; 3], lost: bool| {
-        let sent = drain(&mut nodes[0]);
-        deliver_filtered(nodes, sent, |_, m| !lost || m.kind() != "Accept");
-    };
-    // The ticks until the leader opens a new round, which then wins.
-    let round = |nodes: &mut [ColocatedNode; 3]| {
-        let opened = nodes[0].counters().recover_rounds;
-        let mut ticks = 0;
-        while nodes[0].counters().recover_rounds == opened {
-            nodes[0].tick();
-            deliver(nodes, true);
-            ticks += 1;
-        }
-        assert!(nodes[0].is_leader(), "the new round won");
-        nodes[0].advance_recovery();
-        deliver(nodes, true);
-        ticks / TIMEOUT
-    };
+    // Slot 0 is lost on its way to every node; slot 1 is chosen.
     let _ = nodes[0].propose_entry(entry(1, 1, 10));
     let _ = drain(&mut nodes[0]);
-    let rounds: Vec<u64> = (0..5).map(|_| round(&mut nodes)).collect();
-    assert_eq!(rounds, [1, 1, 2, 2, 4]);
-
-    let ballot = nodes[0].ballot();
-    nodes[0].step(Message::Recover {
-        from: NodeId(1),
-        ballot,
-        slot: Slot(0),
-    });
-    assert_eq!(nodes[0].ballot(), ballot, "the round keeps its time");
-    let rounds: Vec<u64> = (0..6).map(|_| round(&mut nodes)).collect();
-    assert_eq!(rounds, [4, 8, 8, 16, 16, 32]);
-
-    let rounds: Vec<u64> = (0..2).map(|_| round(&mut nodes)).collect();
-    assert_eq!(rounds, [32, 32], "the widest round");
-
-    // The next round reaches the acceptors, and chooses the slot.
-    while chosen_at(&nodes[0], 0).is_none() {
-        nodes[0].tick();
-        nodes[0].advance_recovery();
-        deliver(&mut nodes, false);
-    }
     let _ = nodes[0].propose_entry(entry(1, 2, 20));
-    let _ = drain(&mut nodes[0]);
-    let rounds: Vec<u64> = (0..4).map(|_| round(&mut nodes)).collect();
-    assert_eq!(rounds, [1, 1, 2, 2], "the log moved");
+    pump(&mut nodes, 0);
+    nodes[2].set_election_timeout(TIMEOUT);
+    // One beat reaches node 2, then node 2 ticks.
+    let beat = |nodes: &mut [ColocatedNode; 3]| {
+        nodes[0].tick();
+        let sent = drain(&mut nodes[0]);
+        deliver_filtered(nodes, sent, |_, m| m.kind().starts_with("Heartbeat"));
+        nodes[2].tick();
+        let _ = drain(&mut nodes[2]);
+    };
+    for _ in 0..3 {
+        for _ in 0..2 {
+            beat(&mut nodes);
+        }
+        let recover = Message::Recover {
+            from: NodeId(1),
+            ballot: nodes[0].ballot(),
+            slot: Slot(0),
+        };
+        nodes[0].step(recover);
+        // Node 2 promises, and node 1 answers only after a while. The new
+        // round wins, and each of its `Accept`s is lost.
+        let campaign = drain(&mut nodes[0]);
+        for (to, message) in campaign.clone() {
+            if to == NodeId(2) {
+                nodes[2].step(message);
+            }
+        }
+        let _ = drain(&mut nodes[2]);
+        for _ in 0..3 {
+            nodes[2].tick();
+            let _ = drain(&mut nodes[2]);
+        }
+        deliver_filtered(&mut nodes, campaign, |to, m| {
+            to != NodeId(2) && m.kind() != "Accept"
+        });
+        assert!(nodes[0].is_leader());
+    }
+    for _ in 0..TIMEOUT {
+        assert_eq!(nodes[2].counters().recovers_sent, 0);
+        beat(&mut nodes);
+    }
+    assert_eq!(nodes[2].counters().recovers_sent, 1, "a full timeout");
 }
 
 /// A hole below the acceptor floor that a floor point raised: no round can

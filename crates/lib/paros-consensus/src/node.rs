@@ -37,7 +37,7 @@ pub use self::counters::{MembershipCounters, NodeCounters, RepairCounters};
 pub use self::matchmaking::{MatchStep, MatchmakerStep};
 pub use self::ready::{Flight, Ready};
 pub use self::reconfigure::{OrderResult, ReconfigureRefusal, ReconfigureResult};
-use self::recover::Recovery;
+use self::recover::RecoverClock;
 pub use self::replication::HEARTBEAT_TICKS;
 use crate::acceptor::Acceptor;
 use crate::belief::Belief;
@@ -415,10 +415,9 @@ pub struct ColocatedNode {
     pull_index: Option<Slot>,
     pull_beats: u64,
     /// The recover clock (`node/recover.rs`): the first unchosen slot of
-    /// the stall this node watches, the ticks it has stalled there, and the
-    /// new rounds that did not choose that slot.
+    /// the stall this node watches, and the ticks it has stalled there.
     /// Volatile: a restart watches afresh.
-    recover: Recovery,
+    recover: RecoverClock,
     /// The open pull of this node's learner: a `TrimmedTo` is taken only
     /// when it answers a request below its point (#1100 (contract and
     /// assertions)). Volatile.
