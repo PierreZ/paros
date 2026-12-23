@@ -501,6 +501,33 @@ fn a_proxy_batch_is_empty_until_a_delegation() {
     assert!(proxy.ready().is_empty());
 }
 
+/// A delegation whose column its configuration does not have opens no round,
+/// and the proxy counts it: no column on a grid, a column past the last one,
+/// and a column under a majority. The next good one opens its round.
+#[test]
+fn a_delegation_with_no_column_of_its_configuration_is_ignored() {
+    let grid = AcceptorConfig::new(
+        vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
+        QuorumSystem::grid(2, 2),
+    );
+    let mut on_grid = ProxyLeader::new(ProxyId(0), &plain(&grid));
+    on_grid.step(delegation(0, ballot(1, 0), 0, cmd(0)));
+    assert_eq!(on_grid.counters().ignored, 1);
+    on_grid.step(in_column(delegation(0, ballot(1, 0), 0, cmd(0)), 2));
+    assert_eq!(on_grid.counters().ignored, 2);
+    assert_eq!(drain(&mut on_grid), []);
+    assert_eq!(on_grid.pending_rounds(), []);
+    assert_eq!(on_grid.highest(), Ballot::zero());
+    on_grid.step(in_column(delegation(0, ballot(1, 0), 0, cmd(0)), 1));
+    assert!(on_grid.is_pending(Slot(0), ballot(1, 0)));
+    assert_eq!(on_grid.counters().ignored, 2);
+
+    let mut on_majority = ProxyLeader::new(ProxyId(0), &plain(&majority(&[0, 1, 2])));
+    on_majority.step(in_column(delegation(0, ballot(1, 0), 0, cmd(0)), 0));
+    assert_eq!(on_majority.counters().ignored, 1);
+    assert_eq!(on_majority.pending_rounds(), []);
+}
+
 /// On a grid the proxy fans a round out to the column of its delegation
 /// alone, also when the pair rule gives another one, and counts only the votes of that column (#907 (core unit
 /// tests)): a vote from another column is not the round's, and the full
