@@ -61,7 +61,7 @@ const scene: Scene = {
         { op: "meter", id: "r1", value: 2 / 7, label: "2 msgs" },
       ] },
     { say: "The leader handled 7 messages. No other machine handled more than 2.",
-      do: [{ op: "mark", id: "p1", state: "hot" }, { op: "set", id: "p1", lines: ["3f + 4 ="] }] },
+      do: [{ op: "mark", id: "p1", state: "hot" }, { op: "set", id: "p1", lines: ["3f + 4"] }] },
   ],
 };
 export default scene;

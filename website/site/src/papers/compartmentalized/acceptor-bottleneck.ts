@@ -43,7 +43,7 @@ const scene: Scene = {
         { op: "set", id: "a1", lines: ["0:x"] },
         { op: "set", id: "a2", lines: ["0:x"] },
       ] },
-    { say: "The next command, `y`, is in entry 1. It gets the votes of `a2` and `a3`.",
+    { say: "The next command, `y`, is in entry 1. It gets the votes of `a2` and `a3` (the requests are not drawn).",
       do: [
         { op: "msg", from: "a2", to: "l2", label: "Phase2b⟨1, y⟩" },
         { op: "msg", from: "a3", to: "l2", label: "Phase2b⟨1, y⟩" },
@@ -51,7 +51,7 @@ const scene: Scene = {
         { op: "set", id: "a2", lines: ["0:x", "1:y"] },
         { op: "set", id: "a3", lines: ["1:y"] },
       ] },
-    { say: "Command `z`, in entry 2, gets the votes of `a1` and `a3`.",
+    { say: "Command `z`, in entry 2, gets the votes of `a1` and `a3` (the requests are not drawn).",
       do: [
         { op: "msg", from: "a1", to: "l1", label: "Phase2b⟨2, z⟩" },
         { op: "msg", from: "a3", to: "l1", label: "Phase2b⟨2, z⟩" },
@@ -84,7 +84,7 @@ const scene: Scene = {
         { op: "set", id: "a2", lines: ["3:u"] },
         { op: "set", id: "a3", lines: ["3:u"] },
       ] },
-    { say: "Reason 1 is gone: the leader still handles 2 messages. The proxy leader handles `1 + 3 + 3 + 2 = 9` (the last 2 are the replicas, not drawn), so we add a proxy leader.",
+    { say: "Reason 1 is gone: the leader still handles 2 messages. The proxy leader now handles 9 messages, with 2 for the replicas (not drawn), so we add a proxy leader.",
       do: [
         { op: "show", id: "l3" },
         { op: "mark", id: "l3", state: "new" },
@@ -105,7 +105,7 @@ const scene: Scene = {
         { op: "mark", id: "a7", state: "new" },
         ...share(7, 4, "4/7"),
       ] },
-    { say: "With majorities, the share of each acceptor never goes below 1/2. So the acceptors stay a possible bottleneck.",
+    { say: "With majorities, the share of each acceptor is always more than 1/2. So the acceptors stay a possible bottleneck.",
       do: [
         { op: "lit", set: "more", ids: null },
         ...ACCEPTORS.map((id): Op => ({ op: "mark", id, state: "hot" })),

@@ -6,12 +6,9 @@ scenes: "decouple-then-scale"
 description: Compartmentalization separates the jobs of a busy machine into roles, then scales each role alone.
 ---
 
-Researchers often remove a bottleneck with a new protocol. Often, such a protocol removes only
-one bottleneck, and then a different one appears. The best throughput needs the removal of **all** the
-bottlenecks.
-
-To remove a bottleneck, you scale the busy part. Many people think that these protocols cannot
-scale. The paper shows that they can, and it uses MultiPaxos as its example.
+MultiPaxos and Raft keep copies of one state machine on several machines. Their throughput is low,
+because one machine, the leader, does too much work. How do we remove this bottleneck, and the next
+ones?
 
 <div data-scene="decouple-then-scale"><p class="aside">The animation needs JavaScript.</p></div>
 
@@ -32,7 +29,11 @@ Two broadcasts do not depend on each other, so you can add proxy leaders until t
 bottleneck. This is the scale step. It was not possible before, because the sequencing does not
 scale: one leader must give the order.
 
-The authors call it the first comprehensive technique to remove these bottlenecks.
+Many people think that these protocols cannot scale, and new protocols often remove only one
+bottleneck. Then a different one appears. For the best throughput, you must remove **all** the
+bottlenecks.
+
+The authors call compartmentalization the first comprehensive technique to do this.
 
 ## In paros
 

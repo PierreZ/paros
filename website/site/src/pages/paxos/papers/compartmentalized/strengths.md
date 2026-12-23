@@ -26,8 +26,8 @@ The paper names three strengths.
 | Protocol and workload | Machines | Throughput |
 |---|---|---|
 | MultiPaxos | 1× | 1× |
-| Compartmentalized, writes only | 6.66× | 6× |
-| Compartmentalized, reads and writes | 4.33× | 16× |
+| Compartmentalized MultiPaxos, writes only | 6.66× | 6× |
+| Compartmentalized MultiPaxos, reads and writes | 4.33× | 16× |
 
 Other protocols with similar speed need strong assumptions. This work does not assume any of
 these:

@@ -83,6 +83,7 @@ const scene: Scene = {
         { op: "meter", id: "p1", value: 4 / 7, label: "4 msgs" },
         { op: "meter", id: "l3", value: 1 / 7, label: "1 msg" },
       ] },
+    { say: "A proxy leader now has the `3f + 4 = 7` messages of a command, as `l2` shows. But you can add proxy leaders." },
   ],
 };
 export default scene;

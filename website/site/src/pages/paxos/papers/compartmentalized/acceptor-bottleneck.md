@@ -20,7 +20,7 @@ leader does not talk to the acceptors now. Each proxy leader gets more work, but
 add proxy leaders.
 
 **Reason 2: every command needs a majority of the acceptors.** This is still true. With more
-acceptors the majority is larger too, so each acceptor still processes at least half of all the
+acceptors the majority is larger too, so each acceptor still processes more than half of all the
 commands (our count from the paper's rule):
 
 | Acceptors | Majority | Share of the commands for each acceptor |

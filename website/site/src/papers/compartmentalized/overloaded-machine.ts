@@ -34,10 +34,10 @@ const scene: Scene = {
         { op: "set", id: "s1", lines: ["1 batch", "2 order", "3 send"] },
       ] },
     { do: [{ op: "msg", from: "s2", to: "s1", label: "ack" }, { op: "msg", from: "s3", to: "s1", label: "ack" }] },
-    { say: "The leader is also a replica of the state machine: it runs the command. One machine did four jobs.",
+    { say: "The leader is also a replica of the state machine: it executes the command. One machine has four jobs.",
       do: [
         { op: "msg", from: "s1", to: "c1", label: "result of x" },
-        { op: "set", id: "s1", lines: ["1 batch", "2 order", "3 send", "4 run"] },
+        { op: "set", id: "s1", lines: ["1 batch", "2 order", "3 send", "4 execute"] },
       ] },
     { say: "More clients come. The leader is full, but the partition is still below its storage limit.",
       do: [

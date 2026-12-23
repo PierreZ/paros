@@ -68,7 +68,7 @@ const scene: Scene = {
         ...mark(["a9", "a10", "a11", "a12"], "new"),
         ...share(ALL, 0, 6),
       ] },
-    { say: "Each acceptor votes for 1 of the 6 commands: its share is 1/6.",
+    { say: "Each acceptor votes for 1 of the 6 commands (the requests are not drawn): its share is 1/6.",
       do: [
         ...ALL.map((from): Op => ({ op: "msg", from, to: "l", label: "Phase2b" })),
         ...mark(["a9", "a10", "a11", "a12"], "idle"),
@@ -85,26 +85,29 @@ const scene: Scene = {
         { op: "lit", set: "majority", ids: [...OLD, "a7"], title: "a majority: 7 of 12" },
         ...share(ALL, 7, 12),
       ] },
-    { say: "Back to the grid, for its cost. The leader fails, and `p2` must hear every acceptor of one row.",
+    { say: "Back to the grid, for its cost. The leader fails.",
       do: [
         { op: "lit", set: "majority", ids: null },
         ...share(ALL, 1, 6),
         { op: "mark", id: "p1", state: "down" },
         { op: "show", id: ["col1", "col2", "col3", "col4", "col5", "col6"] },
-        { op: "lit", set: "row", ids: ROW6, title: "row 2: read quorum of 6" },
+      ] },
+    { say: "The new leader, `p2`, must ask every acceptor of one row.",
+      do: [
         { op: "msg", from: "p2", to: ROW6, label: "Phase1a" },
+        { op: "lit", set: "row", ids: ROW6, title: "row 2: read quorum of 6" },
       ] },
     { say: "Phase 1 needs 6 answers now. With three columns, 3 answers were sufficient.",
       do: [
         ...ROW6.map((from): Op => ({ op: "msg", from, to: "p2", label: "Phase1b" })),
       ] },
-    { say: "But Phase 1 occurs only when a leader fails. After it, the proxy leader asks one small column for each command.",
+    { say: "But Phase 1 runs once for each new leader. After it, the proxy leader asks one small column for each command.",
       do: [
         { op: "lit", set: "row", ids: null },
         { op: "lit", set: "column", ids: ["a1", "a4"], title: "column 1: write quorum of 2" },
         { op: "msg", from: "l", to: ["a1", "a4"], label: "Phase2a⟨6, u⟩" },
       ] },
-    { say: "Phase 1 ran once, with 6 answers. Phase 2 runs for every command, with only 2 votes.",
+    { say: "Phase 1 ran once for this leader, with 6 answers. Phase 2 runs for every command, with only 2 votes.",
       do: [
         { op: "msg", from: "a1", to: "l", label: "Phase2b⟨6, u⟩" },
         { op: "msg", from: "a4", to: "l", label: "Phase2b⟨6, u⟩" },

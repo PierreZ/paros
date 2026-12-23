@@ -4,14 +4,14 @@
 // the leader and of the proxy leader is out of 10 messages for one command.
 import type { Op, Scene } from "../../papers";
 
-/** A replica that ran `ran` commands and sent `sent` results. */
-const work = (id: string, ran: number, sent: number, label = `answered ${sent}`): Op[] => [
-  { op: "set", id, lines: [`ran ${ran}`] },
-  { op: "meter", id, value: ran ? sent / ran : 0, label },
+/** A replica that executed `done` commands and sent `sent` results. */
+const work = (id: string, done: number, sent: number, label = `answered ${sent}`): Op[] => [
+  { op: "set", id, lines: [`executed ${done}`] },
+  { op: "meter", id, value: done ? sent / done : 0, label },
 ];
 
 const scene: Scene = {
-  title: "Every replica runs, one replica answers",
+  title: "Every replica executes, one replica answers",
   grid: [3, 4],
   actors: [
     { id: "p1", kind: "leader", label: "p1", at: [0, 0] },
@@ -41,7 +41,7 @@ const scene: Scene = {
         { op: "mark", id: "a4", state: "voted" },
         { op: "mark", id: "l2", state: "chosen" },
       ] },
-    { say: "The proxy leader tells both replicas, and both run `u`.",
+    { say: "The proxy leader tells both replicas, and both execute `u`.",
       do: [
         { op: "msg", from: "l2", to: ["r1", "r2"], label: "chosen⟨0, u⟩" },
         ...work("r1", 1, 0),
@@ -52,7 +52,13 @@ const scene: Scene = {
         { op: "msg", from: "r1", to: "c", label: "result of u" },
         ...work("r1", 1, 1),
       ] },
-    { say: "For five more commands, the replicas answer in turn: `r1` for entries 2 and 4, `r2` for 1, 3 and 5. Each replica ran 6 commands and answered 3: one half.",
+    { say: "Five more commands are chosen, for entries 1 to 5 (their votes are not drawn). Both replicas execute all five.",
+      do: [
+        { op: "msg", from: "l2", to: ["r1", "r2"], label: "entries 1 to 5" },
+        ...work("r1", 6, 1),
+        ...work("r2", 6, 0),
+      ] },
+    { say: "The replicas answer in turn: `r1` for entries 2 and 4, `r2` for 1, 3 and 5. With entry 0, each one answered 3 of 6: one half.",
       do: [
         { op: "msg", from: "r1", to: "c", label: "2, 4" },
         { op: "msg", from: "r2", to: "c", label: "1, 3, 5" },
@@ -72,7 +78,7 @@ const scene: Scene = {
         ...work("r2", 0, 0),
         ...work("r3", 0, 0),
       ] },
-    { say: "The proxy leader sends one more message for each command: `1 + 2 + 2 + 3 = 8`. If this is too much work, we add proxy leaders.",
+    { say: "`u` is chosen again (its votes are not drawn). The proxy leader now sends one more message, `1 + 2 + 2 + 3 = 8`: if this is too much, we add proxy leaders.",
       do: [
         { op: "msg", from: "l2", to: ["r1", "r2", "r3"], label: "chosen⟨0, u⟩" },
         { op: "meter", id: "l2", value: 0.8, label: "8 msgs" },
@@ -80,22 +86,29 @@ const scene: Scene = {
         ...work("r2", 1, 0),
         ...work("r3", 1, 0),
       ] },
-    { say: "All three replicas ran `u`. Again, only `r1` answers.",
+    { say: "All three replicas executed `u`. Again, only `r1` answers.",
       do: [
         { op: "msg", from: "r1", to: "c", label: "result of u" },
         ...work("r1", 1, 1),
       ] },
-    { say: "The same five commands again (each arrow has its log entries). Each replica ran 6 commands, but answered only 2: one third.",
+    { say: "The same five commands again. All three replicas execute them.",
+      do: [
+        { op: "msg", from: "l2", to: ["r1", "r2", "r3"], label: "entries 1 to 5" },
+        { op: "mark", id: "r3", state: "idle" },
+        ...work("r1", 6, 1),
+        ...work("r2", 6, 0),
+        ...work("r3", 6, 0),
+      ] },
+    { say: "Each arrow has the log entries that this replica answers. With entry 0, each one answered only 2 of 6: one third.",
       do: [
         { op: "msg", from: "r1", to: "c", label: "3" },
         { op: "msg", from: "r2", to: "c", label: "1, 4" },
         { op: "msg", from: "r3", to: "c", label: "2, 5" },
-        { op: "mark", id: "r3", state: "idle" },
         ...work("r1", 6, 2),
         ...work("r2", 6, 2),
         ...work("r3", 6, 2),
       ] },
-    { say: "So each replica sends 2 results, not 3. The work to run the commands is the same: 6.",
+    { say: "So each replica sends 2 results, not 3. The work to execute the commands is the same: 6.",
       do: [
         ...work("r1", 6, 2, "sent 2, was 3"),
         ...work("r2", 6, 2, "sent 2, was 3"),

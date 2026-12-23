@@ -6,8 +6,8 @@ scenes: "paxos-recap"
 description: "A short recap: Phase 1 reads the old votes, and Phase 2 writes new votes."
 ---
 
-Consensus means: choose one value from the values that are proposed. This is a short recap of
-Paxos, because the next pages change *who* sends these messages and *who* must answer.
+How does Paxos choose one value, when machines can fail? Consensus means: choose one value from the
+values that are proposed. This is a short recap, because the next pages change *who* sends these messages and *who* must answer.
 
 The network is asynchronous: messages can be lost, late or out of order. Machines have any speed,
 nobody can assume that their clocks agree, and they can crash. But they do not lie (no Byzantine

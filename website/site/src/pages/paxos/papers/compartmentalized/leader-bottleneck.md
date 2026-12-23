@@ -6,8 +6,10 @@ scenes: "leader-bottleneck"
 description: For one command the leader handles at least 3f + 4 messages, and each acceptor handles 2.
 ---
 
-Before we fix the leader, we count its work. A message that a machine sends counts as one, and a
-message that it receives counts as one. We follow one command.
+How many messages does the leader handle for one command? We count them.
+
+A message that a machine sends counts as one, and a
+message that it receives counts as one.
 
 <div data-scene="leader-bottleneck"><p class="aside">The animation needs JavaScript.</p></div>
 

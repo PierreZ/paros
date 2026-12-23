@@ -3,26 +3,26 @@ layout: ../../../../layouts/Paper.astro
 paper: compartmentalized
 topic: replicated-log
 scenes: "replicated-log"
-description: The replicas start in the same state and run the same commands in log order.
+description: The replicas start in the same state and execute the same commands in log order.
 ---
 
-Paxos chooses one value. A database needs many commands, in order. So state machine replication
-chooses a sequence of values: the **log**.
+Several machines keep a copy of one database. Why do all the copies stay the same? Paxos chooses one
+value, but state machine replication chooses a sequence of values: the **log**.
 
 Each **log entry** holds one state machine command. The log grows with time, and several
-**replicas** of one deterministic state machine run its commands.
+**replicas** of one deterministic state machine execute its commands.
 
 <div data-scene="replicated-log"><p class="aside">The animation needs JavaScript.</p></div>
 
-**All the replicas start in the same state and run the same commands in log order, so they stay
+**All the replicas start in the same state and execute the same commands in log order, so they stay
 the same.**
 
 Two different things happen to a command:
 
 - **Chosen.** The log entry has its command, and this does not change.
-- **Executed.** The replica runs the command. It can do this only after it ran every entry below.
+- **Executed.** The replica executes the command. It can do this only after it executed every entry below.
 
-Commands can be chosen out of order, but every replica runs them in log order.
+Commands can be chosen out of order, but every replica executes them in log order.
 
 "Deterministic" is the important word. The same state and the same command always give the same
 new state, so the replicas stay the same.

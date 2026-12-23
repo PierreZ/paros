@@ -6,9 +6,9 @@ scenes: "overloaded-machine"
 description: Many databases copy one state machine on several machines. One machine with too many jobs often limits the throughput.
 ---
 
-MultiPaxos and Raft keep copies of one state machine on several machines. Many distributed systems
-and databases depend on such protocols. But their throughput is low, because a few machines have
-too much work.
+Why does one machine limit a replicated database? MultiPaxos and Raft keep copies of one state
+machine on several machines, and many databases depend on such protocols. But their throughput is
+low, because a few machines have too much work.
 
 In many of these protocols, one machine has many jobs. A Raft leader makes batches, orders the
 commands and sends them to the other machines. It is also a replica of the state machine.

@@ -55,9 +55,9 @@ const scene: Scene = {
         { op: "set", id: "p1", lines: ["sequence"] },
         { op: "set", id: "l1", lines: ["broadcast"] },
       ] },
-    { say: "The leader sends `x`, then `y`, then `z`, one message for each. Now it has little work, but one proxy leader has all the broadcasts.",
+    { say: "The leader sends `x`, `y` and `z` to it (one arrow here). Now the leader has little work, but one proxy leader has all the broadcasts.",
       do: [
-        { op: "msg", from: "p1", to: "l1", label: "x, then y, then z" },
+        { op: "msg", from: "p1", to: "l1", label: "x, y, z" },
         { op: "mark", id: "l1", state: "hot" },
         { op: "set", id: "l1", lines: ["broadcast", "x, y, z"] },
       ] },

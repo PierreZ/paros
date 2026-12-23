@@ -6,8 +6,8 @@ scenes: "why-more-machines-fail"
 description: Every command goes through one leader, so more machines do not take work away from it.
 ---
 
-Many people think that MultiPaxos does not scale. The paper says that this is not true. But the
-obvious method, to add machines, does not work, and it is useful to see why.
+Why does MultiPaxos not get faster with more machines? Many people think that it does not scale. The
+paper says that this is not true, but the obvious method, to add machines, does not work.
 
 MultiPaxos has three roles that you can make larger. We try each one, and count the messages of the
 leader for one command (our count from the paper's rule).
@@ -32,9 +32,9 @@ work.**
 
 The acceptors and the replicas do not get much help either:
 
-- Each acceptor still processes at least half of all the commands, because every command needs a
+- Each acceptor still processes more than half of all the commands, because every command needs a
   majority.
-- Each replica still runs every command.
+- Each replica still executes every command.
 
 The next pages remove these reasons one by one. First we take the messages away from the leader.
 Then we give each acceptor, and each replica, less work.

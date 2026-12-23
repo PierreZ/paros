@@ -6,8 +6,9 @@ scenes: "six-steps"
 description: The paper uses its technique six times on MultiPaxos, because the bottleneck moves each time.
 ---
 
-One use of the technique removes one bottleneck, and then the bottleneck moves. So the paper uses
-the technique six times on MultiPaxos.
+Compartmentalization splits the jobs of a busy machine, then adds machines for one job. One use
+removes one bottleneck, and then the bottleneck moves. So the paper uses it six times on MultiPaxos:
+what are the six uses?
 
 <div data-scene="six-steps"><p class="aside">The animation needs JavaScript.</p></div>
 

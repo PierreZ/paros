@@ -6,12 +6,12 @@ scenes: "grid-trade-off"
 description: More columns give each acceptor less work for the commands, but a new leader must ask a longer row.
 ---
 
-A grid with w columns has w write quorums, and each command uses only one. So each acceptor
-processes **1/w** of the commands. To give each acceptor less work, add columns.
+What does a wider grid cost? A grid with w columns has w write quorums, and each command uses only
+one. So each acceptor processes **1/w** of the commands.
 
 <div data-scene="grid-trade-off"><p class="aside">The animation needs JavaScript.</p></div>
 
-**A new column gives each acceptor fewer commands, and makes Phase 1 larger.**
+**Add a column to scale the writes. The cost is a longer row, for Phase 1 and for the reads.**
 
 What changes when you go from 3 to 6 columns, with 2 rows (our count from the paper's rule):
 
@@ -25,14 +25,17 @@ What changes when you go from 3 to 6 columns, with 2 rows (our count from the pa
 The write quorum stays at 2. With majorities it does not: the two types of quorum are the same
 thing, so more acceptors make **all** the quorums larger.
 
-The grid cuts the link between the number of acceptors and the size of a write quorum. As with the
-proxy leaders, decoupling is what permits scaling.
+With a grid, you can add acceptors, and the write quorum keeps its size. As with the proxy leaders,
+decoupling is what permits scaling.
 
 **The cost.** Each new column adds one acceptor to every row. So a new leader must contact more
 acceptors in Phase 1.
 
-The authors think that this is a good exchange. Phase 2 runs for every command. Phase 1 runs only
-when a leader fails.
+The authors think that this is a good exchange: Phase 2 runs for every command,
+and Phase 1 runs once for each new leader.
+
+A [read of a client](../leaderless-read/) uses one row, so **add a row to
+[scale the reads](../scale-reads/)**. The cost is a longer column for each write.
 
 ## In paros
 
