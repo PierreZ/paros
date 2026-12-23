@@ -146,6 +146,11 @@ impl ColocatedNode {
     /// jitter from the driver's own random source). Clears the [`ColocatedNode::needs_election_timeout`]
     /// flag.
     ///
+    /// The timeout is not only the wait for a leader. A leader waits that long
+    /// for a stalled slot, an open move and a quorum of beats, and three times
+    /// that long for a repair. So a driver that gives some nodes a longer wait
+    /// for a leader gives them the usual one while they lead.
+    ///
     /// # Panics
     ///
     /// If a batch is still in flight, or an internal invariant is broken: a
