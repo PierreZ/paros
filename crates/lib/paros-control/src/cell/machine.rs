@@ -53,9 +53,10 @@ impl Task {
         let id = match self.role {
             Role::Node(id) | Role::Controller(id) => id.0,
             Role::Matchmaker(id) => id.0,
-            Role::Batcher(index) | Role::Unbatcher(index) | Role::ProxyLeader(index) => {
-                index as u64
-            }
+            Role::Batcher(index)
+            | Role::Unbatcher(index)
+            | Role::ProxyLeader(index)
+            | Role::Replica(index) => index as u64,
         };
         let (tenant, journal) = (self.tenant.0, self.journal.0);
         format!("{tenant:016x}-{journal:x}-{}-{id:x}", self.role.name())
@@ -88,7 +89,7 @@ impl Entry {
     ///
     /// # Panics
     ///
-    /// When the entry names a proxy leader: a cell books none.
+    /// When the entry names a proxy leader or a replica: a cell books none.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Writer::new();
@@ -110,6 +111,7 @@ impl Entry {
                     Role::Batcher(index) => (5, *index as u64),
                     Role::Unbatcher(index) => (6, *index as u64),
                     Role::ProxyLeader(_) => panic!("a cell books no proxy leader"),
+                    Role::Replica(_) => panic!("a cell books no replica"),
                 };
                 out.u8(2);
                 out.u8(kind);

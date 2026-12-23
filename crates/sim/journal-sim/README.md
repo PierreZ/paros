@@ -61,10 +61,10 @@ rule.
   journal converges to one stable state. Each move, retirement, handover
   of the matchmakers and heal of a wiped node that started ends; one live
   node leads; each member follows the leader's configuration; each
-  matchmaker of the set in force serves it; each batcher, unbatcher and
-  proxy leader runs again; one more write is acknowledged; and each member
-  learns the log up to the highest chosen index that a store held at that
-  answer. The journal must stay
+  matchmaker of the set in force serves it; each batcher, unbatcher, proxy
+  leader and replica runs again; one more write is acknowledged; and each
+  member learns the log up to the highest chosen index that a store held at
+  that answer. The journal must stay
   settled, with one leader, ballot and configuration, for four windows of
   beats as the polls of the quiet tail see it: a journal that keeps
   electing leaders is not a stable state, and neither is one whose
@@ -84,9 +84,10 @@ rule.
   that stays keeps hosts from the faults that nothing needs any more.
   Registrations and bookings are not judged yet (#1853).
 - **answered**: once the quiet tail finds the journal settled in one
-  leadership, every write sent while it stays in that leadership is
-  answered within the call timeout of its handle. A write that ends
-  `Unknown` then is red (#1844 (batcher walks through dead nodes)).
+  leadership, every write and every read sent while it stays in that
+  leadership is answered within the call timeout of its handle. One that
+  ends `Unknown` then is red (#1844 (batcher walks through dead nodes),
+  #2043 (a read asks spares before members)).
 
 The fault levels stay inside what the journal can heal (Pierre,
 2026-12-12: no excuses, and the system always converges), but at the edge
@@ -201,6 +202,7 @@ node).
 | mark | `paros-journal: a matchmaker announces itself to the controllers` | a matchmaker tells each controller that did not ask it for feedback for two controller beats where it is |
 | mark | `paros-journal: a node gives a batch back` | a node that does not lead gives a batch back to its sender, with a hint |
 | mark | `paros-journal: a node persists the packets that wait at once` | a node steps the packets that wait behind its input, and persists them once (group commit) |
+| mark | `paros-journal: a replica persists the packets that wait at once` | a replica steps the packets that wait behind its input, and persists them once (group commit) |
 | mark | `paros-journal: a proxy leader runs the Phase 2 of a slot` | a proxy leader sends the `Accept`s of a slot that a leader delegated, or its `Commit` (§3.1) |
 | mark | `paros-journal: a batcher sends a batch` | a batcher sends a lane to the node it believes leads (§4.1) |
 | mark | `paros-journal: a batcher moves to the hinted leader` | a batcher follows the hint of a node that does not lead |
@@ -214,6 +216,9 @@ node).
 | mark | `paros-journal: a client asks every node on a resend` | a client with no batcher and no reply sends the request again to every node |
 | mark | `paros-journal: a client reads again at the next node` | a client with no page within a read window reads at the next node |
 | mark | `journal: a client's last request is answered from the table` | a copy of a request that ran is answered from the client table, and runs no second time |
+| mark | `reply: the replica of a slot answers its clients` | the replica `slot % replicas` answers the clients of the slot (Compartmentalized Paxos §3.3) |
+| mark | `reply: a replica answers a copy in a slot of another one` | every replica answers a copy of a request that ran, also in a slot that another replica answers (#1990 (every replica answers a copy)) |
+| mark | `journal-sim: a replica with a lost store learned again` | a replica whose store a wipe or damage took starts empty under its index and learns the log from the nodes |
 | mark | `batcher: a held batch goes to a new leader` | a batch that a node gave back goes to the next leader |
 | mark | `journal-sim: a write is acknowledged across a move` | a client hears a write acknowledged after a move that ended while it waited |
 | mark | `journal-sim: a read is answered across a move` | a read dropped by a move is answered after it (the core drops a read whose configuration moved) |
@@ -364,6 +369,11 @@ node).
 | mark | `paros-journal: a node passes an announcement on to the leader` | a node that does not lead passes a new node's announcement on to the leader it knows |
 | mark | `paros-journal: a task that hears no node asks the matchmakers` | a client or a batcher that hears no node asks the matchmakers where the members are |
 | mark | `paros-journal: a matchmaker tells a task where a member is` | a client or a batcher learns a member that joined later from a matchmaker |
+| mark | `journal-sim: a lost matchmaker's machine joins under a new id` | the machine of a lost matchmaker joins the journal again as a new matchmaker under a new id |
+| count | `matchmaker joined` | a new matchmaker joins the matchmaker pool of the journal |
+| mark | `paros-journal: a controller learns a new matchmaker` | a matchmaker that joined under a new id announces itself, and a controller learns where it is |
+| mark | `paros-journal: a matchmaker tells a task where a matchmaker is` | a task learns where a matchmaker that joined later is from the set that names it |
+| mark | `paros-journal: a node admits a matchmaker that joined later` | a node told of a set that names a matchmaker that joined under a new id admits it to the matchmaker pool of its core |
 | mark | `journal-sim: the operator names no lost matchmaker` | the operator gives up a handover whose target names a lost matchmaker |
 | mark | `journal-sim: a matchmaker loses its disk` | moonpool wipes a matchmaker, and the owner replaces it with a spare |
 | mark | `journal-sim: a matchmaker is wiped while a set is published` | the fault engine wipes a matchmaker while the old and the new set are both declared |

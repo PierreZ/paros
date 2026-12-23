@@ -35,8 +35,8 @@ use paros_journal_moonpool::{
 use paros_protocol::{
     Catalog, CatalogServer, CellController, CellControllerServer, CreateReply, CreateRequest,
     CreateTenantRequest, HealthReply, HealthRequest, ListReply, ListRequest, ListTenantsRequest,
-    Listed, OpenReply, OpenRequest, PlanReply, PlanRequest, RegisterReply, RegisterRequest, Status,
-    WHERE_IS, WhereIs, WhereReply,
+    Listed, OpenReply, OpenRequest, PlanReply, PlanRequest, RegisterReply, RegisterRequest,
+    ReportReply, ReportRequest, Status, WHERE_IS, WhereIs, WhereReply,
 };
 
 fn failed(error: impl std::fmt::Display) -> SimulationError {
@@ -192,6 +192,10 @@ impl Catalog for Machine {
             page: page.collect(),
             more: false,
         }
+    }
+
+    fn report(&self, _: ReportRequest) -> impl Future<Output = ReportReply> {
+        future::ready(ReportReply::default())
     }
 
     fn plan(&self, _: PlanRequest) -> impl Future<Output = PlanReply> {

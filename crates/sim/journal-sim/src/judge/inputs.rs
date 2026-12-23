@@ -63,6 +63,10 @@
 //!   nor joined, is red, and the rules above judge a move against that
 //!   pool. A stream with no [`Event::Pool`] takes it from the first
 //!   `Members` answer.
+//! - The pool of matchmakers is the one of the first `Members` answer, and
+//!   grows by the matchmakers that joined since
+//!   ([`Event::MatchmakerJoined`]): the rule of a handover above judges
+//!   against that pool.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -84,6 +88,9 @@ pub struct Inputs {
     /// The pool of nodes and the pool of matchmakers, as the first
     /// `Members` answer names them.
     pools: Option<(BTreeSet<TaskId>, BTreeSet<TaskId>)>,
+    /// The matchmakers that joined the pool so far
+    /// ([`Event::MatchmakerJoined`]).
+    joined_matchmakers: BTreeSet<TaskId>,
     /// The nodes that answered that they retired.
     retired: BTreeSet<TaskId>,
     /// Every leader uuid that a `SetLeader` named as `new`, with the place
@@ -125,16 +132,10 @@ impl Inputs {
         {
             self.named.entry(*new).or_insert(at);
         }
+        if self.learn_pool(&event.event) {
+            return None;
+        }
         match &event.event {
-            Event::Pool(pool) => {
-                self.drawn = Some(pool.iter().copied().collect());
-                None
-            }
-            Event::Joined { acceptor } => {
-                let task = TaskId(u16::try_from(acceptor.0).expect("a node is a task"));
-                self.joined.insert(task);
-                None
-            }
             Event::FirstMembers(members) => {
                 self.first = Some(members.len() == 1);
                 None
@@ -241,6 +242,35 @@ impl Inputs {
         }
     }
 
+    /// Learns the pools from `event`: the drawn pool of nodes and each node
+    /// or matchmaker that joined. Returns whether `event` was one of them.
+    fn learn_pool(&mut self, event: &Event) -> bool {
+        match event {
+            Event::Pool(pool) => self.drawn = Some(pool.iter().copied().collect()),
+            Event::Joined { acceptor } => {
+                let task = TaskId(u16::try_from(acceptor.0).expect("a node is a task"));
+                self.joined.insert(task);
+            }
+            Event::MatchmakerJoined { matchmaker } => {
+                let task = TaskId(u16::try_from(matchmaker.0).expect("a matchmaker is a task"));
+                self.joined_matchmakers.insert(task);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Does `matchmakers` name one outside the pool of matchmakers: the one
+    /// of the first `Members` answer and the matchmakers that joined since?
+    /// With no `Members` answer yet, none is outside.
+    fn outside_matchmaker_pool(&self, matchmakers: &[TaskId]) -> bool {
+        self.pools.as_ref().is_some_and(|(_, pool)| {
+            matchmakers
+                .iter()
+                .any(|id| !pool.contains(id) && !self.joined_matchmakers.contains(id))
+        })
+    }
+
     /// The pool of nodes: the one that the topology drew and the nodes
     /// that joined since, else the one of the first `Members` answer.
     fn node_pool(&self) -> Option<BTreeSet<TaskId>> {
@@ -327,10 +357,7 @@ impl Inputs {
                 generation,
                 matchmakers,
             } => {
-                if let Some((_, pool)) = &self.pools
-                    && outside(matchmakers, pool)
-                    && !refused_unknown
-                {
+                if self.outside_matchmaker_pool(matchmakers) && !refused_unknown {
                     return Some(
                         "a handover that names a matchmaker outside the matchmaker pool is refused \"unknown member\"",
                     );

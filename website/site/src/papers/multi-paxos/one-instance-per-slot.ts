@@ -1,0 +1,101 @@
+// Paxos Made Simple, section 3, paragraph 3: a sequence of separate instances,
+// each one with its two phases.
+import type { Scene } from "../../papers";
+
+const scene: Scene = {
+  title: "Two commands, two instances",
+  marks: { quorum: "majority" },
+  grid: [3, 2],
+  actors: [
+    { id: "p", kind: "proposer", label: "p1", at: [0, 0] },
+    { id: "l", kind: "learner", label: "l1", at: [2, 0] }, 
+    { id: "a1", kind: "acceptor", label: "a1", at: [0, 1] },
+    { id: "a2", kind: "acceptor", label: "a2", at: [1, 1] },
+    { id: "a3", kind: "acceptor", label: "a3", at: [2, 1] },
+  ],
+  steps: [
+    { say: "The log has one place for each command, and one instance of Paxos chooses each command. An acceptor keeps its state for each instance.",
+      do: [
+        { op: "set", id: "a1", lines: ["1: none", "2: none"] },
+        { op: "set", id: "a2", lines: ["1: none", "2: none"] },
+        { op: "set", id: "a3", lines: ["1: none", "2: none"] },
+        { op: "set", id: "p", lines: ["number 1"] },
+        { op: "slots", id: "l", cells: [{ label: "1", state: "empty" }, { label: "2", state: "empty" }, { label: "3", state: "empty" }] },
+      ] },
+    { say: "Instance 1 starts. The proposer sends a prepare request with number 1 for instance 1, and the acceptors promise (`prom 1`).",
+      do: [
+        { op: "msg", from: "p", to: ["a1", "a2", "a3"], label: "prepare 1, inst 1" },
+        { op: "set", id: "a1", lines: ["1: prom 1", "2: none"] },
+        { op: "set", id: "a2", lines: ["1: prom 1", "2: none"] },
+        { op: "set", id: "a3", lines: ["1: prom 1", "2: none"] },
+      ] },
+    { say: "Acceptors `a1` and `a2` answer with nothing to report. They are a majority, so the proposer can propose any command.",
+      do: [
+        { op: "msg", from: "a1", to: "p", label: "promise 1, inst 1: none" },
+        { op: "msg", from: "a2", to: "p", label: "promise 1, inst 1: none" },
+        { op: "mark", id: "a1", state: "quorum" },
+        { op: "mark", id: "a2", state: "quorum" },
+      ] },
+    { say: "The proposer sends an accept request with command `x` for instance 1. Each acceptor accepts it: `x (1)` is command `x` with number 1.",
+      do: [
+        { op: "msg", from: "p", to: ["a1", "a2", "a3"], label: "accept 1, 1=x" },
+        { op: "set", id: "a1", lines: ["1: prom 1, x (1)", "2: none"] },
+        { op: "set", id: "a2", lines: ["1: prom 1, x (1)", "2: none"] },
+        { op: "set", id: "a3", lines: ["1: prom 1, x (1)", "2: none"] },
+        { op: "mark", id: "a1", state: "idle" },
+        { op: "mark", id: "a2", state: "idle" },
+      ] },
+    { say: "Acceptors `a1` and `a2` are a majority. Command `x` is chosen as command 1.",
+      do: [
+        { op: "msg", from: "a1", to: "l", label: "accepted 1, inst 1" },
+        { op: "msg", from: "a2", to: "l", label: "accepted 1, inst 1" },
+        { op: "mark", id: "a1", state: "quorum" },
+        { op: "mark", id: "a2", state: "quorum" },
+        { op: "slots", id: "l", cells: [{ label: "1 x", state: "chosen" }, { label: "2", state: "empty" }, { label: "3", state: "empty" }] },
+      ] },
+    { say: "Instance 2 starts from nothing. What an acceptor promised in instance 1 says nothing about instance 2.",
+      do: [
+        { op: "msg", from: "p", to: ["a1", "a2", "a3"], label: "prepare 1, inst 2" },
+        { op: "set", id: "a1", lines: ["1: prom 1, x (1)", "2: prom 1"] },
+        { op: "set", id: "a2", lines: ["1: prom 1, x (1)", "2: prom 1"] },
+        { op: "set", id: "a3", lines: ["1: prom 1, x (1)", "2: prom 1"] },
+        { op: "mark", id: "a1", state: "idle" },
+        { op: "mark", id: "a2", state: "idle" },
+      ] },
+    { say: "Acceptors `a2` and `a3` promise in instance 2. They accepted nothing there.",
+      do: [
+        { op: "msg", from: "a2", to: "p", label: "promise 1, inst 2: none" },
+        { op: "msg", from: "a3", to: "p", label: "promise 1, inst 2: none" },
+        { op: "mark", id: "a2", state: "quorum" },
+        { op: "mark", id: "a3", state: "quorum" },
+      ] },
+    { say: "The proposer sends an accept request with command `y` for instance 2.",
+      do: [
+        { op: "msg", from: "p", to: ["a1", "a2", "a3"], label: "accept 1, 2=y" },
+        { op: "set", id: "a1", lines: ["1: prom 1, x (1)", "2: prom 1, y (1)"] },
+        { op: "set", id: "a2", lines: ["1: prom 1, x (1)", "2: prom 1, y (1)"] },
+        { op: "set", id: "a3", lines: ["1: prom 1, x (1)", "2: prom 1, y (1)"] },
+        { op: "mark", id: "a2", state: "idle" },
+        { op: "mark", id: "a3", state: "idle" },
+      ] },
+    { say: "Acceptors `a2` and `a3` are a majority. Command `y` is chosen as command 2.",
+      do: [
+        { op: "msg", from: "a2", to: "l", label: "accepted 1, inst 2" },
+        { op: "msg", from: "a3", to: "l", label: "accepted 1, inst 2" },
+        { op: "mark", id: "a2", state: "quorum" },
+        { op: "mark", id: "a3", state: "quorum" },
+        { op: "slots", id: "l", cells: [{ label: "1 x", state: "chosen" }, { label: "2 y", state: "chosen" }, { label: "3", state: "empty" }] },
+      ] },
+    { say: "The learner executes command 1, then command 2 (»). Every server that learns this log executes the same sequence.",
+      do: [
+        { op: "mark", id: "a2", state: "idle" },
+        { op: "mark", id: "a3", state: "idle" },
+        { op: "slots", id: "l", cells: [{ label: "1 x", state: "executed" }, { label: "2 y", state: "executed" }, { label: "3", state: "empty" }] },
+      ] },
+    { say: "Each command used two phases, so it cost two round trips. The next pages remove the first phase.",
+      do: [
+        { op: "set", id: "p", lines: ["number 1", "2 trips each"] },
+      ] },
+  ],
+};
+export default scene;
