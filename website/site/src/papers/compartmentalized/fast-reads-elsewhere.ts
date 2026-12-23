@@ -67,7 +67,7 @@ const scene: Scene = {
         { op: "set", id: "c2", lines: [] },
         { op: "set", id: "c3", lines: [] },
       ] },
-    { say: "So the write `k = 2` goes to all the nodes with a lease, and no holder keeps the old value.",
+    { say: "So the write `k = 2` (its client and its votes are not drawn) goes to all the nodes with a lease. No holder keeps the old value.",
       do: [
         { op: "msg", from: "n1", to: ["n2", "n3"], label: "k = 2" },
         { op: "set", id: "n1", lines: ["leader", "lease", "k = 2"] },

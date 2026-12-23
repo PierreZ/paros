@@ -6,17 +6,21 @@ scenes: "linearizable-history linearizable-history-extend"
 description: A history is linearizable if one sequential history has the same events for each client and keeps the real-time order.
 ---
 
-A choice of [points in time](../linearizable/) is an idea. With [histories](../histories/), it becomes a
-test.
+How do you test that an execution is linearizable? A choice of [points in time](../linearizable/) is an
+idea. With [histories](../histories/), it becomes a test.
 
 A history `H` is the list of the requests and responses of all clients. `w(1)` writes 1 to a register,
 and `r()` reads it.
 
 <div data-scene="linearizable-history"><p class="aside">The animation needs JavaScript.</p></div>
 
-**A history `H` is linearizable if you can add zero or more responses at its end, which gives `H'`,
-such that (a) `complete(H')` is equivalent to a sequential history `S`, and (b) `S` keeps the order
-`<_H`.**
+**Add zero or more responses at the end of `H`. This gives `H'`. `H` is linearizable if some `H'`
+passes two tests:**
+
+- **(a)** `complete(H')` is equivalent to a sequential history `S`.
+- **(b)** `S` keeps the order `<_H`.
+
+The words of the tests:
 
 - `complete(H')` is `H'` without the requests that have no response.
 - **Equivalent**: each client has the same events in the same order.

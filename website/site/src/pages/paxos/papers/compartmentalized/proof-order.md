@@ -6,9 +6,11 @@ scenes: "proof-order"
 description: The proof puts the writes in log order, and each read after the write that it reads from.
 ---
 
+We prove that the reads without a leader are linearizable. In which order do we put the operations?
+
 `H` is a [history](../histories/): the requests and responses of all clients. The proof added
 [some responses](../proof-pending-writes/), which gives `H'`, and `complete(H')` has only the
-operations with a response. Now it must build one order `S` of these operations, one at a time.
+operations with a response. Now it must build one order `S` of these operations.
 
 <div data-scene="proof-order"><p class="aside">The animation needs JavaScript.</p></div>
 

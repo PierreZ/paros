@@ -6,8 +6,10 @@ scenes: "read-skips-leader"
 description: A write needs the leader and every replica. A read changes nothing, so it needs no leader and only one replica.
 ---
 
+So far, every read goes through the leader, as a write does. Is this necessary?
+
 The paper has now split and scaled the leader, the acceptors and the replicas. The bottleneck that
-stays is in one of two places: the leader or the replicas. One change goes around both.
+stays is the leader or the replicas. One change goes around both.
 
 A **write** is a command that changes the state of the state machine. A **read** is a command that
 does not change it.

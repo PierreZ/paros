@@ -6,8 +6,8 @@ scenes: "read-batches"
 description: A batch of reads asks one row of acceptors once, and goes to one replica as one message.
 ---
 
-A read alone needs one message to each acceptor of a row, their answers, and one message to a
-replica. A batch of reads can share this work.
+How do reads use batchers and unbatchers? A read alone needs one message to each acceptor of a row,
+their answers, and one message to a replica. A batch of reads can share this work.
 
 <div data-scene="read-batches"><p class="aside">The animation needs JavaScript.</p></div>
 
@@ -16,7 +16,7 @@ message.**
 
 Read batching is almost the same as write batching, but the leader has no part in it:
 
-1. A client sends its read to a random batcher.
+1. A client sends its read to a batcher that it selects at random.
 2. The batcher puts many reads into one read batch `X`.
 3. When the batch is complete, the batcher sends `PreRead⟨⟩` to a read quorum: one row.
 4. The batcher computes the watermark `i`, the maximum of the answers. It then sends `Read⟨X, i⟩`
@@ -25,7 +25,7 @@ Read batching is almost the same as write batching, but the leader has no part i
 Read unbatching is the same as write unbatching:
 
 5. The replica executes the reads and puts the results into one result batch.
-6. It sends this batch to a random unbatcher, which sends each result to its client.
+6. It sends this batch to an unbatcher that it selects at random. The unbatcher sends each result to its client.
 
 So the batcher does the work that [the client did before](../leaderless-read/).
 

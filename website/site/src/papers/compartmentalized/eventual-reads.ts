@@ -12,13 +12,16 @@ const scene: Scene = {
     { id: "c1", kind: "client", label: "c1", at: [0, 2] },
   ],
   steps: [
-    { say: "Entries 0 to 3 write `v = 1` to `v = 4` (our example). Client `c1` sends a read directly to `r1`: it asks no acceptor and sends no index.",
+    { say: "Entries 0 to 3 write `v = 1` to `v = 4` (our example). Replica `r1` executed them all, and `r2` executed only entries 0 and 1.",
       do: [
-        { op: "msg", from: "c1", to: "r1", label: "read r" },
-        { op: "slots", id: "r1", cells: [{ label: "0", state: "chosen" }, { label: "1", state: "chosen" }, { label: "2", state: "chosen" }, { label: "3", state: "chosen" }] },
-        { op: "slots", id: "r2", cells: [{ label: "0", state: "chosen" }, { label: "1", state: "chosen" }, { label: "2", state: "hole" }, { label: "3", state: "pending" }] },
+        { op: "slots", id: "r1", cells: [{ label: "0", state: "executed" }, { label: "1", state: "executed" }, { label: "2", state: "executed" }, { label: "3", state: "executed" }] },
+        { op: "slots", id: "r2", cells: [{ label: "0", state: "executed" }, { label: "1", state: "executed" }, { label: "2", state: "hole" }, { label: "3", state: "pending" }] },
         { op: "set", id: "r1", lines: ["up to entry 3", "v = 4"] },
         { op: "set", id: "r2", lines: ["up to entry 1", "v = 2"] },
+      ] },
+    { say: "Client `c1` sends a read directly to `r1`. It asks no acceptor and sends no index.",
+      do: [
+        { op: "msg", from: "c1", to: "r1", label: "read r" },
       ] },
     { say: "Replica `r1` executes the read immediately and answers.",
       do: [
@@ -40,13 +43,13 @@ const scene: Scene = {
       ] },
     { say: "The read saw entries 0 and 1, and no more. This is a prefix of the log, with no hole.",
       do: [
-        { op: "slots", id: "r2", cells: [{ label: "0", state: "chosen" }, { label: "1", state: "chosen" }] },
+        { op: "slots", id: "r2", cells: [{ label: "0", state: "executed" }, { label: "1", state: "executed" }] },
         { op: "set", id: "r2", lines: ["prefix: 0, 1", "v = 2"] },
       ] },
     { say: "Entry 2 arrives, and `r2` executes entries 2 and 3.",
       do: [
         { op: "msg", from: "wp", to: "r2", label: "chosen⟨2, v = 3⟩" },
-        { op: "slots", id: "r2", cells: [{ label: "0", state: "chosen" }, { label: "1", state: "chosen" }, { label: "2", state: "chosen" }, { label: "3", state: "chosen" }] },
+        { op: "slots", id: "r2", cells: [{ label: "0", state: "executed" }, { label: "1", state: "executed" }, { label: "2", state: "executed" }, { label: "3", state: "executed" }] },
         { op: "set", id: "r2", lines: ["up to entry 3", "v = 4"] },
       ] },
     { say: "The client reads at `r2` again.",

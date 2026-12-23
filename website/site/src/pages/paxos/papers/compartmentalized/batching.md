@@ -6,6 +6,8 @@ scenes: "batching"
 description: With larger batches, the proxy leaders and the acceptors do less work for each command, but the leader and the replicas do not.
 ---
 
+Which machines have less work when the commands go in batches, and which do not?
+
 Every state machine replication protocol can use **batching** to increase throughput, and
 MultiPaxos too. The usual way: clients send their commands to the leader, and the leader groups many commands into
 one batch.
@@ -16,8 +18,8 @@ that has a command in the batch.
 
 <div data-scene="batching"><p class="aside">The animation needs JavaScript.</p></div>
 
-**With larger batches, the work of a proxy leader and an acceptor follows the number of batches;
-the work of the leader and the replicas still follows the number of commands.**
+**Proxy leaders and acceptors work once for each batch. The leader and the replicas still work once
+for each command.**
 
 The commands of a batch share the communication cost and the computation cost of the protocol:
 
@@ -29,7 +31,7 @@ The commands of a batch share the communication cost and the computation cost of
 - **A replica** has the same problem at the other end: it sends `n` results for a batch of `n`
   commands.
 
-So the leader is a very probable bottleneck. [Batchers](../batchers/) correct this first, and
+So the leader is probably the bottleneck. [Batchers](../batchers/) correct this first, and
 then [unbatchers](../unbatchers/) correct the replicas.
 
 ## In paros

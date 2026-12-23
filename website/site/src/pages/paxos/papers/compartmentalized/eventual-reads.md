@@ -6,8 +6,8 @@ scenes: "eventual-reads"
 description: Any one replica answers immediately, from a prefix of the log that can be old.
 ---
 
-The weakest read of the paper asks for no guarantee on how new the value is. It is also the simplest
-one.
+What does a read give up, if it never waits? The weakest read of the paper gives no guarantee on how
+new the value is. It is also the simplest one.
 
 <div data-scene="eventual-reads"><p class="aside">The animation needs JavaScript.</p></div>
 

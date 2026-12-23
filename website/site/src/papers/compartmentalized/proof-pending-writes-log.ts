@@ -23,7 +23,7 @@ const scene: StageScene = {
     { id: "r1", kind: "replica", label: "r1", at: [0, 1] },
   ],
   steps: [
-    { say: "The paper draws only the clients of `G`: this log and this replica are our drawing. First, `w0` and `w1` are chosen in entries 0 and 1.",
+    { say: "The paper draws only the clients of `G`: this log and this replica are our drawing. First, `w0` and `w1` are chosen in entries 0 and 1 (the requests are not drawn).",
       do: [
         log(0, "w0", "w1"),
         { op: "set", id: "r1", lines: ["executed: none"] },
