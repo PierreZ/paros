@@ -57,6 +57,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+use futures::channel::mpsc::UnboundedSender;
 use moonpool_core::{LocalProviders, LocalTimeProvider, RandomProvider, TimeError};
 use paros_consensus::journal::{Seq, WriterMode};
 use paros_replicated_state_machine::journal::{CallError, Journal};
@@ -195,6 +196,9 @@ pub struct Lease<T> {
     time: T,
     /// Microseconds on the clock of the leader. Zero once the term ended.
     until: Arc<AtomicU64>,
+    /// When the last write that landed was sent, in microseconds on the same
+    /// clock.
+    sent: Arc<AtomicU64>,
     /// The session is over. Every lease of one session shares this, so none
     /// outlives it.
     over: Arc<AtomicBool>,
@@ -205,6 +209,7 @@ impl<T: LocalTimeProvider> Lease<T> {
         Self {
             time,
             until: Arc::new(AtomicU64::new(0)),
+            sent: Arc::new(AtomicU64::new(0)),
             over: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -227,9 +232,26 @@ impl<T: LocalTimeProvider> Lease<T> {
         Duration::from_micros(self.until.load(Ordering::Relaxed)).saturating_sub(self.time.timer())
     }
 
-    fn set(&self, until: Duration) {
-        let until = u64::try_from(until.as_micros()).unwrap_or(u64::MAX);
-        self.until.store(until, Ordering::Relaxed);
+    /// When the leader sent the last renewal that landed, or its join: a
+    /// time of [`LocalTimeProvider::timer`]. The journal showed that the
+    /// leader had its turn at some time after this one. So a leader that has a doubt at a time
+    /// `t`, such as a refusal of another journal, waits until this is above
+    /// `t`: it then still has the turn, or [`Term::lost`] ends.
+    #[must_use]
+    pub fn sent(&self) -> Duration {
+        Duration::from_micros(self.sent.load(Ordering::Relaxed))
+    }
+
+    /// The write that was sent at `sent` landed: the leader leads for
+    /// `lease` from then on.
+    fn renew(&self, sent: Duration, lease: Duration) {
+        self.sent.store(micros(sent), Ordering::Relaxed);
+        self.until.store(micros(sent + lease), Ordering::Relaxed);
+    }
+
+    /// The leader leads no more, until a renewal lands.
+    fn stop(&self) {
+        self.until.store(0, Ordering::Relaxed);
     }
 
     /// Ends every lease of the session.
@@ -243,9 +265,14 @@ impl<T: LocalTimeProvider> Lease<T> {
         Self {
             time: self.time.clone(),
             until: Arc::new(AtomicU64::new(self.until.load(Ordering::Relaxed))),
+            sent: Arc::new(AtomicU64::new(self.sent.load(Ordering::Relaxed))),
             over: Arc::clone(&self.over),
         }
     }
+}
+
+fn micros(time: Duration) -> u64 {
+    u64::try_from(time.as_micros()).unwrap_or(u64::MAX)
 }
 
 /// The session that this candidate holds, as its last read shows it.
@@ -264,8 +291,7 @@ struct Own<T> {
 ///
 /// A dropped call leaves the candidate as it is: its session stays open until
 /// the timeout, and the next call goes on with it. A program that asks who
-/// leads while it waits for its own turn uses a second `Election` on the same
-/// journal.
+/// leads while it waits for its own turn calls [`Election::tell`] first.
 pub struct Election<P: LocalProviders, J> {
     providers: P,
     config: Config,
@@ -281,6 +307,25 @@ pub struct Election<P: LocalProviders, J> {
     behind: bool,
     /// The session that the candidate gives up: it is never renewed again.
     leaving: Option<Session>,
+    /// Who hears of each new leader, and the last one that it heard of.
+    told: Option<Told>,
+}
+
+/// See [`Election::tell`].
+struct Told {
+    to: UnboundedSender<Option<Leader>>,
+    /// `None` before the first leader.
+    last: Option<Leader>,
+}
+
+impl Told {
+    fn hears(&mut self, leader: Option<Leader>) {
+        if self.last != leader {
+            self.last.clone_from(&leader);
+            // The program stopped listening.
+            let _ = self.to.unbounded_send(leader);
+        }
+    }
 }
 
 impl<P: LocalProviders, J: Journal> Election<P, J> {
@@ -306,7 +351,16 @@ impl<P: LocalProviders, J: Journal> Election<P, J> {
             joining: false,
             behind: false,
             leaving: None,
+            told: None,
         }
+    }
+
+    /// From here on, `to` gets who has the turn each time that a read shows
+    /// a change: `None` when nobody has it any more. It works while
+    /// [`Election::lead`] waits and while [`Term::lost`] runs, with no call
+    /// more to the journal.
+    pub fn tell(&mut self, to: UnboundedSender<Option<Leader>>) {
+        self.told = Some(Told { to, last: None });
     }
 
     /// The state at the last read, or `None` while a read is inside a
@@ -556,6 +610,9 @@ impl<P: LocalProviders, J: Journal> Election<P, J> {
             return;
         };
         self.silence.look(state, now);
+        if let Some(told) = &mut self.told {
+            told.hears(state.leader());
+        }
         let row = state.session_of(self.me);
         let session = row.map(|(session, _)| session);
         if self.leaving != session {
@@ -585,12 +642,10 @@ impl<P: LocalProviders, J: Journal> Election<P, J> {
         {
             own.term = Some((leader.term, Lease::new(self.providers.time().clone())));
         }
-        if let (Some((_, lease)), Some(until), None) = (
-            &own.term,
-            own.renewals.until(self.config.lease),
-            self.leaving,
-        ) {
-            lease.set(until);
+        if let (Some((_, lease)), Some(sent), None) =
+            (&own.term, own.renewals.landed(), self.leaving)
+        {
+            lease.renew(sent, self.config.lease);
         }
     }
 
@@ -683,7 +738,7 @@ impl<P: LocalProviders, J: Journal> Term<'_, P, J> {
                 }
             };
             if let Err(error) = ended {
-                self.lease.set(Duration::ZERO);
+                self.lease.stop();
                 return Err(error);
             }
             self.election.learn(None);

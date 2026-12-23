@@ -115,9 +115,10 @@ impl Renewals {
         last.is_none_or(|last| now.saturating_sub(last) >= heartbeat)
     }
 
-    /// Until when the session is alive for its own candidate.
-    pub(super) fn until(&self, lease: Duration) -> Option<Duration> {
-        self.landed.map(|landed| landed + lease)
+    /// When the newest write that the fold showed was sent. The session is
+    /// alive for its own candidate for one lease after it.
+    pub(super) fn landed(&self) -> Option<Duration> {
+        self.landed
     }
 }
 

@@ -1,7 +1,8 @@
 //! The breaks that a judge must turn red. A break of the format rule changes
 //! the manifest or the stores of a machine before it starts, as a wrong machine
-//! would leave them. [`Break::StopsReading`] changes the settings of the machine. The
-//! machine itself runs unchanged.
+//! would leave them. [`Break::StopsReading`] and [`Break::StopsOnRefusal`]
+//! change the settings of the machine. The other ones change its calls of the
+//! control journal ([`crate::line`]). The machine itself runs unchanged.
 
 use std::io;
 
@@ -32,6 +33,14 @@ pub enum Break {
     /// A machine reads the control journal one time after it starts, and then
     /// only when a client asks for something that it does not hold.
     StopsReading,
+    /// A machine takes the control journal with no turn.
+    LeadsWithoutTerm,
+    /// A controller that is refused keeps its turn, and never takes the
+    /// control journal again.
+    StopsOnRefusal,
+    /// The record of a creation holds another request id than the one of the
+    /// client.
+    NewIdOnRepeat,
 }
 
 impl Break {
@@ -45,7 +54,10 @@ impl Break {
     ///
     /// When the plan names no machine at the address of `ctx`.
     pub async fn before_start(self, ctx: &SimContext, record: &Record) -> io::Result<()> {
-        if self == Self::StopsReading {
+        if !matches!(
+            self,
+            Self::FormatAgain | Self::OlderManifest | Self::LosesManifest
+        ) {
             return Ok(());
         }
         let dir = format!("{DIR}/manifest");

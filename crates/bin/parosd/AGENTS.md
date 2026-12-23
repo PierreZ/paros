@@ -15,8 +15,15 @@ paros-client, because a machine finds the controller as a client does.
 - `src/follow.rs` → the reader of the control journal. It gives a state only
   after a whole read, and a failed read gives none. A request that waits for a
   read gets one that began after it.
+- `src/controller.rs` → `run_cell_controller`: the election, then one reign for
+  each term. It does each `Step` of `Reign` and decides nothing: a rule goes in
+  `cell/reign.rs` of paros-control. It asks for the step again just before a
+  write. `src/controller/create.rs` → one creation. A declaration of
+  `forming` ends with its `Declared`, unless the write was sent.
+- `src/journal.rs` → `open`, for the reader, the controller and the election.
 - `src/tasks.rs` → one future for each task. `src/watch.rs` → `Watch`, the
-  place where a simulation sees the ports of each task.
+  place where a simulation sees the ports of each task, the journals of the
+  cell and the steps of the controller.
 - `src/answer.rs` → the answers, pure functions of `Option<&Cell>`. `None`, or a
   copy below the position of the request, is `NotReady`, never `NotFound`.
   `is_enough` names the only answers that an old state may give.
