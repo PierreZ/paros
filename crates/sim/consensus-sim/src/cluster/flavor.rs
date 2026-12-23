@@ -72,7 +72,8 @@ pub struct Flavor {
     /// The bug planted in the driver, for a control run.
     pub mutant: Option<Mutant>,
     /// Two journal controllers run at each tick, and a member of the
-    /// configuration in force stops for good when the faults stop
+    /// configuration in force, or its `f` members, stops for good
+    /// when the faults stop
     /// (`cluster/control.rs`).
     pub controllers: bool,
     /// The sites that the walk of this flavor must reach, beside the ones
@@ -252,6 +253,8 @@ macro_rules! for_each_flavor {
             owner_heal,
             retiring_handover,
             healing,
+            healing_grid,
+            healing_grid_handover,
         }
     };
 }
@@ -963,6 +966,61 @@ impl Flavor {
                 reach::GC_ACKED,
             ],
             ..Self::matchmakers()
+        }
+    }
+
+    /// [`Flavor::healing`] on a grid of three by three, which has `f = 2`:
+    /// two members stop for good when the faults stop. Each
+    /// column of a new configuration needs all its members, so no swap of
+    /// one member is live, and the controllers must replace both in one
+    /// move (rule 12 of `paros_controller`). Six spares: two for the
+    /// members that stop, one that leaves the cell, and three for the
+    /// members that the controllers replace in the chaos.
+    #[must_use]
+    pub fn healing_grid() -> Self {
+        Self {
+            name: "healing-grid",
+            acceptors: 9,
+            quorum: QuorumSystem::grid(3, 3),
+            spares: 6,
+            reach: &[
+                reach::CONTROL_RECONFIGURE,
+                reach::CONTROL_HEAL_SEVERAL,
+                reach::CONTROL_STARTED,
+                reach::CONTROL_RETIRED,
+                reach::GC_ACKED,
+            ],
+            ..Self::healing()
+        }
+    }
+
+    /// [`Flavor::healing`] on the full Compartmentalized topology (a grid of
+    /// two by two, proxy leaders, replicas and unbatchers), where an
+    /// operator also hands the matchmaker set over and a wipe may take the
+    /// disk of a matchmaker: a member is replaced while the set that
+    /// registers the new configuration moves.
+    #[must_use]
+    pub fn healing_grid_handover() -> Self {
+        Self {
+            name: "healing-grid-handover",
+            acceptors: 4,
+            quorum: QuorumSystem::grid(2, 2),
+            proxies: 2,
+            replicas: 3,
+            unbatchers: 2,
+            spares: 2,
+            matchmaker_spares: 2,
+            matchmaker_wipes: true,
+            options: &[Action::Handover],
+            reach: &[
+                reach::CONTROL_RECONFIGURE,
+                reach::CONTROL_STARTED,
+                reach::CONTROL_RETIRED,
+                reach::HANDED_OVER,
+                reach::MATCHMAKER_WIPED,
+                reach::GC_ACKED,
+            ],
+            ..Self::healing()
         }
     }
 

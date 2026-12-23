@@ -149,8 +149,8 @@ forgets its view and its memory of named and refused nodes. It sends no order un
 arrives: the rules need a member silent for `silent_windows` windows of a fresh leader feedback,
 so a restart delays a heal by those windows at most, and a beat of feedback rebuilds the rest.
 The nodes report `named` and the matchmakers report the nodes they hold retired, so a restarted
-controller offers no node that left. What it can lose: one reconfiguration that the leader
-refuses as retired, sent again once (the refused spare is forgotten); that costs one lost order
+controller offers no node that left. What it can lose: the reconfigurations that the leader
+refused as retired, sent again (the refused spares are forgotten); that costs a few lost orders
 for each restart, never safety. Each run of a controller draws the id of its first call
 (`first_call` in `task/controller.rs`): an answer to an order of an earlier run at the same
 address can still arrive, and with ids that count from zero again a late `Retired` refusal
@@ -198,7 +198,10 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   no fresh feedback. Each order needs fresh feedback from a matchmaker majority and from a
   Phase-1 quorum of the configuration in force (rules 3, 4). A `Configure` also needs the
   fresh nodes to be a Phase-1 quorum of the new configuration that holds a Phase-2 quorum of
-  each of its columns (rule 13).
+  each of its columns (rule 13). When no swap of one silent member passes rules 10 to 13, the
+  `Configure` replaces every silent member at once (rule 12, #1868 (grids in the journal)): each
+  column of a grid needs all its members, so a grid with two dead members would hold for ever
+  with spares at hand.
 - **No proof of the leadership in the core.** `ColocatedNode::reconfigure` takes a move as MMP
   §4.3 gives it: it asks no proof that the configurations in force still answer the leader
   ([`specs/tla/reconfig-guards/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/reconfig-guards/), `paper`). The controller proves its side: rules 3 and 4 need
@@ -214,7 +217,9 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   ends hides a silent member), option 1 of the issue): a `Retire` never takes the place of a
   `Configure`. A check needs each matchmaker of the set in force, so a matchmaker that does
   not answer kept rule 6 true in each round and starved rules 10 to 14. The walk holds a
-  matchmaker down from the calm until the member is replaced, in half its seeds. The oracle of goal 2
+  matchmaker down from the calm until the member is replaced, in half its seeds. The
+  `healing_grid` flavor stops two members of a grid of three by three, which only one move
+  that replaces both can heal. The oracle of goal 2
   (`HEALED`) judges each seed at the end of the settle rounds: each member of the configuration in
   force runs and the controller is `Steady`, or it holds `NoSpare` while no spare runs, and each
   node that left every configuration retired once a floor is effective.
@@ -383,8 +388,9 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   ballot and bound no lower than the leader's configuration), that no
   matchmaker holds
   retired or checked, whose store is not lost, whose last feedback says that its store is whole
-  (a scrub read all of it, departure M12; Pierre's option C on 2026-12-20), and that no
-  reconfiguration refused as retired added. A node below the leader's ballot believes a configuration that no campaign of its
+  (a scrub read all of it, departure M12; Pierre's option C on 2026-12-20), and that is no
+  suspect of a reconfiguration refused as retired: the refusal does not name the retired node, so
+  the suspects are a smallest set of nodes that explains every refusal. A node below the leader's ballot believes a configuration that no campaign of its
   ballot can put in force; a node that left names itself in the configuration it left until it
   hears a newer one, so that belief does not keep it out. The one memory it keeps is the nodes that a matchmaker reported it holds retired
   (`MatchmakerFeedback::retired`): such a node is no spare, whatever it remembers, because the

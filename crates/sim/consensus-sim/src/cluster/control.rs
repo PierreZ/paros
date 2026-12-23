@@ -11,11 +11,12 @@
 //!   late: a second controller with an older view, which two controllers at
 //!   the same time make safe (`docs/design/journal-controller.md`, "Two controllers").
 //!
-//! When the faults stop, one member of the configuration in force stops for
-//! good ([`Cluster::calm`](moonpool_walk::Model::calm)). In half the seeds a
-//! matchmaker stops with it and comes back only once that member is
-//! replaced, or once no node can replace it: until then no retirement check
-//! ends, and the controller must replace the member all the same (#1589 (a
+//! When the faults stop, `f` members of the configuration in force stop for
+//! good ([`Cluster::calm`](moonpool_walk::Model::calm)):
+//! one of a majority of three, two of a grid of three by three. In half the
+//! seeds a matchmaker stops with them and comes back only once they are
+//! replaced, or once no node can replace them: until then no retirement check
+//! ends, and the controller must replace the members all the same (#1589 (a
 //! retirement check that never ends hides a silent member)). Goal 2 is the
 //! oracle ([`Cluster::healed`]): once the faults stop, within the settle
 //! rounds of the walk, each member of the configuration in force runs and
@@ -77,11 +78,11 @@ pub(super) struct Controllers {
     /// Each node that a configuration in force named: the driver offers
     /// only the other nodes of the pool as spares.
     members: BTreeSet<NodeId>,
-    /// The member that stopped for good when the faults stopped.
-    pub(super) dead: Option<NodeId>,
-    /// The matchmaker that stopped with it. It stays down until that
-    /// member left the configuration in force, or until no node runs that
-    /// could replace it.
+    /// The members that stopped for good when the faults stopped.
+    pub(super) dead: BTreeSet<NodeId>,
+    /// The matchmaker that stopped with them. It stays down until they
+    /// left the configuration in force, or until no node runs that could
+    /// replace one.
     pub(super) held: Option<MatchmakerId>,
     /// Each node that the driver started to retire, with the watermarks of
     /// its `Retire` orders. Rule 6 orders no more once the matchmakers
@@ -145,6 +146,11 @@ impl Cluster {
         if !chaos && let Decision::Order(order @ Order::Configure { leader, .. }) = &fresh {
             let members = self.members_of(*leader);
             judge_order(order, &members, |id| self.node(id).live.is_some());
+        }
+        if let Decision::Order(Order::Configure { leader, config, .. }) = &fresh {
+            let members = self.members_of(*leader);
+            let leave = members.iter().filter(|id| !config.contains(**id)).count();
+            sometimes!(leave > 1, reach::CONTROL_HEAL_SEVERAL);
         }
         // The judge takes the set from the cluster, never from the order:
         // the set that the first leader that runs believes. An order of
@@ -218,7 +224,7 @@ impl Cluster {
             .copied()
             .filter(|id| Some(*id) != self.leaving())
             .filter(|id| !self.control.members.contains(id))
-            .filter(|id| !self.retired.contains(id) && self.control.dead != Some(*id))
+            .filter(|id| !self.retired.contains(id) && !self.control.dead.contains(id))
             .collect();
         assert!(
             spares.iter().all(|s| self.pool.contains(s)),
@@ -417,13 +423,13 @@ impl Cluster {
         cx.crashed(&super::Party::Node(id));
     }
 
-    /// When the faults stop, a member of the configuration in force stops
-    /// for good: the one machine that the controller must replace.
+    /// When the faults stop, `f` members of the configuration in force stop
+    /// for good: the machines that the controller must replace.
     pub(super) fn stop_for_good(&mut self, cx: &mut Cx<'_, Self>) {
         if !self.flavor.controllers {
             return;
         }
-        let members: Vec<NodeId> = self
+        let mut members: Vec<NodeId> = self
             .leaders()
             .first()
             .and_then(|id| self.node(*id).live.as_ref())
@@ -431,11 +437,14 @@ impl Cluster {
                 || (0..self.flavor.acceptors).map(NodeId).collect(),
                 |node| node.acceptors().members().to_vec(),
             );
-        let Some(&id) = cx.rng().pick(&members) else {
-            return;
-        };
-        assert!(!self.retired.contains(&id), "a member is not retired");
-        self.stop_node(id, cx);
+        for _ in 0..self.flavor.failures_of(members.len()) {
+            let Some(&id) = cx.rng().pick(&members) else {
+                return;
+            };
+            assert!(!self.retired.contains(&id), "a member is not retired");
+            members.retain(|member| *member != id);
+            self.stop_node(id, cx);
+        }
         // Half the seeds: a matchmaker that runs stops too, so that each
         // retirement check waits for it.
         if cx.rng().chance(1, 2) {
@@ -444,6 +453,7 @@ impl Cluster {
                 .iter()
                 .filter(|site| site.live.is_some())
                 .map(|site| site.id)
+                .filter(|id| self.may_hold(*id))
                 .collect();
             if let Some(&matchmaker) = cx.rng().pick(&running) {
                 self.control.held = Some(matchmaker);
@@ -456,16 +466,16 @@ impl Cluster {
 
     /// Node `id` stops and never comes back.
     pub(super) fn stop_node(&mut self, id: NodeId, cx: &mut Cx<'_, Self>) {
-        self.control.dead = Some(id);
+        self.control.dead.insert(id);
         if self.node(id).live.is_some() {
             self.crash_node(id, cx);
             cx.crashed(&super::Party::Node(id));
         }
     }
 
-    /// Bring back the matchmaker held down since the calm, once the member
+    /// Bring back the matchmaker held down since the calm, once the members
     /// that stopped for good left the configuration of the leader, or once
-    /// no node runs that could replace it.
+    /// no node runs that could replace one.
     fn release_held(&mut self) {
         let Some(id) = self.control.held else { return };
         let leaders = self.leaders();
@@ -474,10 +484,7 @@ impl Cluster {
             return;
         };
         let members = node.acceptors().members().to_vec();
-        let replaced = self
-            .control
-            .dead
-            .is_none_or(|dead| !members.contains(&dead));
+        let replaced = self.control.dead.iter().all(|dead| !members.contains(dead));
         if replaced || !self.spare_runs(&members) {
             self.control.held = None;
             self.matchmaker_mut(id).boot();

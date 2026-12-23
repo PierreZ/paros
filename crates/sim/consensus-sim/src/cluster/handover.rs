@@ -736,6 +736,24 @@ impl Cluster {
             })
     }
 
+    /// Whether the walk may hold matchmaker `id` down after the faults stop:
+    /// without it, each set that a store or an owner holds keeps a majority
+    /// of members whose disk was never wiped. Else no majority of a set
+    /// answers, and no leader comes back for ever.
+    pub(super) fn may_hold(&self, id: MatchmakerId) -> bool {
+        self.held_sets()
+            .iter()
+            .filter(|set| set.contains(id))
+            .all(|set| {
+                let others = set
+                    .members()
+                    .iter()
+                    .filter(|m| **m != id && !self.wiped.contains(m))
+                    .count();
+                2 * others > set.members().len()
+            })
+    }
+
     /// Every set that a store or an owner holds: see [`Self::may_wipe`].
     fn held_sets(&self) -> Vec<MatchmakerSet> {
         let mut sets: Vec<MatchmakerSet> = Vec::new();

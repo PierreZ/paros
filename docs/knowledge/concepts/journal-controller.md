@@ -113,8 +113,10 @@ member (#1589 (a retirement check that never ends hides a silent member)). Rule 
 `Steady` when no member is silent. Rule 5 gives no hold by itself. Rules 8 to 11 and 13 hold
 when no replacement can start now: the leadership is not settled (8), a configuration other than
 the leader's is still in force (9), no spare fits or none is admitted (10, 11), or no new
-configuration is live at once (13). Rule 12 is an assertion, and rule 14
-orders the replacement.
+configuration is live at once (13). Rule 12 builds the new configuration: a spare in place of
+one silent member, or, when rules 10 to 13 keep no such configuration, a spare in place of each
+silent member at once, where the spares know each other. A grid needs that: each column needs all its members, so with two silent
+members a swap of one leaves a column that cannot write. Rule 14 orders the replacement.
 
 ## 5. Recovery flow
 
@@ -193,7 +195,9 @@ judges:
 - `proposer/authority.rs`: `Authority::missed`, the windows in a row that each member missed.
 - Judges: the table tests of `rules.rs`; the reach points `CONTROL_RETIRE` and
   `CONTROL_RECONFIGURE` of the walk (an order of rule 6 and of rule 14); the `healing` flavor of `consensus-sim` (`cluster/control.rs`), where a
-  member stops for good when the faults stop and two controllers (one with a view 8 rounds late)
+  member stops for good when the faults stop (in the `healing_grid` flavor two members of a grid,
+  with the reach point `CONTROL_HEAL_SEVERAL`; in `healing_grid_handover` the matchmaker set moves
+  during the heal) and two controllers (one with a view 8 rounds late)
   heal the journal; the oracles `HEALED` and `NO_FALSE_SILENCE` (`oracle/healed.rs`) with the
   mutants `DropOrders`, `DropRetires` and `LateView`; the trace check of the walk against
   `node/MatchmakerTrace`.
