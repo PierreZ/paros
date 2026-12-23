@@ -187,7 +187,9 @@ pub struct Tunables {
     /// here once the matchmakers in the controller's view report a newer
     /// set. A controller that meets the stopped set finishes it later (item
     /// M1 of `paros_controller::rules`), and the operator can ask again.
-    /// Floor: above zero.
+    /// After lost rounds of the decree a controller waits up to 63 beats
+    /// before it opens the next one, so a value below 64 can give a handover
+    /// up during that wait. Floor: above zero.
     pub handover_stall_ticks: u64,
     /// The time between two beats of a journal controller: at each one it
     /// asks every task for its feedback and evaluates its rules once.
