@@ -196,12 +196,13 @@ test("the scenes of the tests pass the check, and use each op", () => {
 test("the red marks, the server and the executed slot", () => {
   assert.ok(STATES.wrong && STATES.down && STATES.wrong !== STATES.down, "two red marks, two glyphs");
   assert.equal(new Set(Object.values(STATES)).size, Object.keys(STATES).length, "each state has its glyph");
-  assert.ok(CELL_GLYPHS.executed);
+  assert.ok(CELL_GLYPHS.executed && CELL_GLYPHS.faulty && CELL_GLYPHS.executed !== CELL_GLYPHS.faulty);
   assert.equal(KINDS.server, "SV");
   const f = frames(STAGE);
   assert.equal(f.steps[4].state.marks.s, "wrong");
   assert.equal(f.steps[4].state.marks.C0, "wrong");
   assert.equal(f.steps[0].state.slots.l[2].state, "executed");
+  assert.equal(f.steps[0].state.slots.l[3].state, "faulty");
   assert.equal(frames(TIMELINE).steps[3].state.marks.r, "wrong");
   // A topic with sections of another paper passes.
   checkPapers({ p: paper({ topics: [{ ...paper().topics[0], also: [{ source: "Flexible Paxos", sections: ["3", "4.1"] }] }] }) }, { "p/t": page() }, { "p/s": scene() });

@@ -764,6 +764,7 @@ button.story-answer:hover, button.story-answer:focus-visible { border-color: var
 .paper-word { display: inline-block; max-width: 100%; }
 .paper-slot.chosen, .paper-slot.executed { border-color: var(--pass); background: var(--pass-tint); }
 .paper-slot.pending { border-style: dashed; }
+.paper-slot.faulty { border: 1px double var(--fault); border-width: 3px; background: var(--fault-tint); }
 .paper-slot.empty { border-color: var(--rule); color: var(--muted); }
 .paper-slot.hole { border-style: dotted; color: var(--muted); }
 .paper-group { position: absolute; border: 1px dashed var(--rule-strong); }

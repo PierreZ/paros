@@ -253,6 +253,7 @@ Rules:
 - **Two marks are red.** `down` ✕ is a dead process, and `wrong` ✗ is a rule that the run breaks (two
   values chosen, a wrong answer). A run that only waits is not `wrong`.
 - **A slot is `chosen`, then `executed`.** A replica that executed the slot shows it with "»".
+  A damaged entry of a log on disk is `faulty`: "≠" and the colour of a fault.
 - **A `server`** (SV) is one box that is proposer, acceptor and learner. A `log` has no tag: a name
   service, a master, an operator, a garbage collector, a row of rounds.
 - **A mark can have the word of the scene** in the key: `marks: { chosen: "fits" }`. Its colour keeps

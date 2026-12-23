@@ -112,7 +112,7 @@ export interface Actor {
 export interface Group { id: string; title: string; members: string[]; hidden?: boolean }
 /** `executed`: the replica executed the command of this slot. It has the green of
  * `chosen`, and "»" after its text. */
-export interface Cell { label: string; state?: "chosen" | "pending" | "empty" | "hole" | "executed" }
+export interface Cell { label: string; state?: "chosen" | "pending" | "empty" | "hole" | "executed" | "faulty" }
 export type Op =
   /** A message to one receiver or to more: the copies fly together, with one
    * label. A lost one stops half-way with ✕. A message between rows that are

@@ -1060,6 +1060,8 @@ for (const width of [390, 1280]) {
     await expect(stage.locator('[data-group="C0"]')).toContainText("configuration C0 ✗");
     await expect(stage.locator('[data-actor="l"] .paper-slot.executed')).toHaveText("w»");
     await expect(stage.locator(".paper-key").last()).toContainText("» executed");
+    await expect(stage.locator('[data-actor="l"] .paper-slot.faulty')).toHaveText("v≠");
+    await expect(stage.locator(".paper-key").last()).toContainText("≠ faulty");
     if (width === 390) await expect(stage.locator('[data-actor="s"] .paper-name')).toHaveClass(/\bcorner\b/);
     // Two lit sets: the legend names both, and the actor in both has both glyphs.
     await step(stage, 4);
