@@ -18,6 +18,11 @@
 //! then stay. Each machine must then give the same plan and the same
 //! journals. A plan that the quiet tail itself forms gets
 //! no write before the tail, and the same checks.
+//!
+//! **In waves.** The faults of a run in [`waves`] come in two windows with a
+//! gap between them. The program goes on with `cell init` in the gap, its
+//! writers are slower there, and the quiet tail runs inside `run`, after the
+//! last window.
 
 use std::net::SocketAddr;
 use std::pin::pin;
@@ -34,7 +39,7 @@ use journal_sim::under_test::{matchmaker_task, node_task};
 use moonpool_rpc::{RpcConfig, RpcDriver, RpcHandle};
 use moonpool_sim::{
     RandomProvider, SimContext, SimProviders, SimulationError, SimulationResult, TimeProvider,
-    Workload,
+    Workload, in_chaos,
 };
 use paros_client::{
     CallError as CallsError, Calls, Client, ClientError, Formed, InitError, JournalHandle,
@@ -61,6 +66,32 @@ use crate::{GROUP, LIMITS, failed, socket};
 /// how long it writes to a cell that is formed.
 pub const RUN_FOR: Duration = Duration::from_secs(30);
 
+/// The windows of faults of a run in waves. The cell forms in the first one.
+/// Then it heals with no fault, and a controller serves: it needs a lease of
+/// the election and a takeover for that. The next window strikes a controller
+/// that works. In one long window a machine restarts every 2 to 3 seconds at
+/// most levels, and a controller seldom lives long enough to serve.
+pub mod waves {
+    use std::time::Duration;
+
+    /// How many windows there are.
+    pub const COUNT: u32 = 2;
+    /// How long each one is.
+    pub const EACH: Duration = Duration::from_secs(45);
+    /// The least and the most time with no fault between two.
+    pub const GAP: [Duration; 2] = [Duration::from_secs(45), Duration::from_secs(60)];
+
+    /// The most time from the start of a run to the end of its last window.
+    pub(super) fn most() -> Duration {
+        EACH * COUNT + GAP[1] * (COUNT - 1)
+    }
+
+    /// Does the last window run, or did it end?
+    pub(super) fn is_last() -> bool {
+        moonpool_sim::chaos_window() + 1 >= COUNT
+    }
+}
+
 /// How long the cell has to settle once the faults stopped.
 const QUIET_FOR: Duration = Duration::from_secs(180);
 
@@ -77,6 +108,8 @@ const POLL: Duration = Duration::from_millis(500);
 /// The program.
 pub struct Program {
     pub(crate) tally: Tally,
+    /// Do the faults come in [`waves`]? Else they run as long as `run` does.
+    pub(crate) waves: bool,
 }
 
 /// One runtime of the program, with what it calls the cell through.
@@ -127,19 +160,57 @@ impl Workload for Program {
     }
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
+        if self.waves {
+            Record::of(ctx).comes_in_waves();
+        }
         let (driver, runtime) = Runtime::listen(ctx, 6001).await?;
         let work = async {
-            let end = ctx.time().now() + RUN_FOR;
-            runtime.form(Some(end)).await?;
-            match runtime.record.plan() {
-                Some(plan) => runtime.write_all(&plan, ctx.time().now() + RUN_FOR).await,
-                None => Ok(()),
+            // An operator does not leave a cell half formed: only `cell init`
+            // heals a cell that a fault stopped in the middle. So the program
+            // goes on with it between two windows.
+            let start = ctx.time().now();
+            let form_for = if self.waves { waves::most() } else { RUN_FOR };
+            runtime.form(Some(start + form_for)).await?;
+            let plan = runtime.record.plan();
+            if !self.waves {
+                return match plan {
+                    Some(plan) => runtime.write_all(&plan, ctx.time().now() + RUN_FOR).await,
+                    None => Ok(()),
+                };
             }
+            if let Some(plan) = plan {
+                let used = runtime.write_all(&plan, start + waves::most());
+                future::try_join(Box::pin(used), runtime.sees_the_last_window()).await?;
+            }
+            Ok(())
         };
-        Box::pin(beside(work, driver)).await
+        let worked = Box::pin(beside(work, driver)).await;
+        if !self.waves {
+            return worked;
+        }
+        // With waves the machines do not outlive `run`, so the quiet tail and
+        // the judges run here. They run also after an error: a broken rule must
+        // not hide behind it.
+        while !waves::is_last() || in_chaos() {
+            ctx.time().sleep(POLL).await.map_err(failed)?;
+        }
+        match (worked, self.settle(ctx).await) {
+            (Err(work), Err(judged)) => Err(failed(format!("{work}; {judged}"))),
+            (worked, judged) => worked.and(judged),
+        }
     }
 
     async fn check(&mut self, ctx: &SimContext) -> SimulationResult<()> {
+        if self.waves {
+            return Ok(());
+        }
+        self.settle(ctx).await
+    }
+}
+
+impl Program {
+    /// The quiet tail, then the judges. The faults stopped for good.
+    async fn settle(&self, ctx: &SimContext) -> SimulationResult<()> {
         let record = Record::of(ctx);
         record.quiet(ctx);
         record.note(ctx, "the faults stopped");
@@ -557,7 +628,7 @@ impl Runtime {
                     Err(error) => return Err(refused(&error)),
                 }
             }
-            self.sleep_up_to(Duration::from_millis(300)).await?;
+            self.sleep_up_to(self.record.between_writes()).await?;
         }
         Ok(())
     }
@@ -626,6 +697,31 @@ impl Runtime {
         } else {
             Ok(())
         }
+    }
+
+    /// Looks at the controller that serves when the last window of faults
+    /// opens, and counts it when the faults of that window take its turn.
+    async fn sees_the_last_window(&self) -> SimulationResult<()> {
+        while !waves::is_last() {
+            self.ctx.time().sleep(POLL).await.map_err(failed)?;
+        }
+        let reigns = self.record.reigns();
+        let Some(life) = reigns.serving().filter(|_| in_chaos()) else {
+            return Ok(());
+        };
+        self.record
+            .count("window of faults opens on a controller that serves");
+        while in_chaos() {
+            if !reigns.has_turn(life) {
+                if !reigns.resigned(life) {
+                    self.record
+                        .count("faults take the turn from a controller that served");
+                }
+                return Ok(());
+            }
+            self.ctx.time().sleep(POLL).await.map_err(failed)?;
+        }
+        Ok(())
     }
 
     async fn quiet_tail(&self) -> SimulationResult<()> {

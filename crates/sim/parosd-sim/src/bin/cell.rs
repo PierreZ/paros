@@ -3,8 +3,11 @@
 //! - `cell run <level> <seeds>`: new seeds at one level (`calm`, `reboot`,
 //!   `messages`, `cuts`, `longdown`, `wipe`, `tornwrite`, `rot`, `top`).
 //! - `cell canary <level> <seeds>`: each seed two times, to see that a seed
-//!   replays.
-//! - `cell replay <level> <seed>`: one seed that a report named.
+//!   replays. `cell canary-waves <level> <seeds>` does it in waves.
+//! - `cell waves <level> <seeds>`: seeds whose faults come in waves, so that
+//!   they strike a controller that serves.
+//! - `cell replay <level> <seed>`: one seed that a report named, and
+//!   `cell replay-waves <level> <seed>` when the report says `waves`.
 //! - `cell <break> <level> <seeds>`: machines that break a rule. A red seed is
 //!   expected. The breaks: `format-again`, `older-manifest`, `loses-manifest`,
 //!   `loses-store`, `stops-reading`, `leads-without-term`, `stops-on-refusal`,
@@ -24,10 +27,10 @@ fn main() -> ExitCode {
     };
     let Some(campaign) = campaign else {
         eprintln!(
-            "usage: cell run|canary|format-again|older-manifest|loses-manifest|loses-store\
+            "usage: cell run|waves|canary|canary-waves|format-again|older-manifest|loses-manifest|loses-store\
              |stops-reading|leads-without-term|stops-on-refusal|new-id-on-repeat \
              <level> <seeds> \
-             | cell replay <level> <seed>"
+             | cell replay|replay-waves <level> <seed>"
         );
         return ExitCode::FAILURE;
     };
@@ -47,8 +50,11 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
     let seeds = usize::try_from(number).unwrap_or(usize::MAX);
     match command {
         "run" => Some(Campaign::new(level, seeds)),
+        "waves" => Some(Campaign::new(level, seeds).in_waves()),
         "canary" => Some(Campaign::new(level, seeds).check_determinism()),
+        "canary-waves" => Some(Campaign::new(level, seeds).in_waves().check_determinism()),
         "replay" => Some(Campaign::new(level, 1).replay(number)),
+        "replay-waves" => Some(Campaign::new(level, 1).in_waves().replay(number)),
         _ => {
             let planted = match command {
                 "format-again" => Break::FormatAgain,

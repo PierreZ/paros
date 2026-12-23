@@ -242,9 +242,21 @@ impl Reigns {
     /// Does a controller serve now?
     #[must_use]
     pub fn serves(&self) -> bool {
+        self.serving().is_some()
+    }
+
+    /// The start whose controller serves now.
+    #[must_use]
+    pub fn serving(&self) -> Option<Life> {
         let mut inner = self.lock();
         let holder = inner.turn().ok().flatten().map(|(_, life)| life);
-        holder.is_some_and(|life| inner.steps.get(&life) == Some(&Step::Serve))
+        holder.filter(|life| inner.steps.get(life) == Some(&Step::Serve))
+    }
+
+    /// Did the controller of `life` give its turn up itself?
+    #[must_use]
+    pub fn resigned(&self, life: Life) -> bool {
+        self.lock().steps.get(&life) == Some(&Step::Resign)
     }
 
     /// Does the start `life` have the turn?

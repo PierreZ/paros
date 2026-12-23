@@ -57,6 +57,30 @@ fn holds(level: Level, wanted: &[&'static str]) {
     panic!("{level:?}: the runs did not do all of {ALWAYS:?} and {wanted:?}: {seen:?}");
 }
 
+/// Runs green rounds at `level` with the faults in waves, until a wave took the
+/// turn from a controller that served when it began, and the cell answered a
+/// creation during that wave.
+fn holds_in_waves(level: Level) {
+    let wanted = [
+        "faults take the turn from a controller that served",
+        "creation answered in a later wave",
+    ];
+    let mut seen = BTreeMap::new();
+    for _ in 0..ROUNDS {
+        // One seed for each core: such a seed is long.
+        let report = Campaign::new(level, 4).in_waves().run();
+        println!("{}", report.text());
+        assert!(report.is_green(), "{}", report.text());
+        for (what, count) in report.counts {
+            *seen.entry(what).or_insert(0) += count;
+        }
+        if wanted.iter().all(|what| seen.contains_key(what)) {
+            return;
+        }
+    }
+    panic!("{level:?}: no wave did all of {wanted:?}: {seen:?}");
+}
+
 /// Runs rounds at `level` with machines that break a rule, until a
 /// seed is red with a cause that names each of `rules`.
 fn turns_red(level: Level, planted: Break, rules: &[&str]) {
@@ -149,6 +173,25 @@ fn a_cell_holds_on_rotting_disks() {
 #[test]
 fn a_cell_holds_under_every_fault() {
     holds(Level::Top, &["machine asked for a restart"]);
+}
+
+#[test]
+fn restarts_strike_a_controller_that_serves() {
+    holds_in_waves(Level::Reboot);
+}
+
+#[test]
+fn every_fault_strikes_a_controller_that_serves() {
+    holds_in_waves(Level::Top);
+}
+
+#[test]
+fn a_seed_in_waves_replays() {
+    let report = Campaign::new(Level::Top, 2)
+        .in_waves()
+        .check_determinism()
+        .run();
+    assert!(report.is_green(), "{}", report.text());
 }
 
 #[test]
