@@ -387,15 +387,39 @@ type RegistrationKey = (NodeId, Vec<NodeId>);
 /// A registration of the [`Ledger`]: what registered one configuration, in
 /// parts that end apart. The shard stands while one part does. A floor
 /// above the ballot of a part ends it. No matchmaker refuses an order as
-/// released, so nothing else ends an order. The campaigns of a stored
+/// released, so only a boot of its node on a disk that never held it also
+/// ends an order ([`Ledger::boot`]). The campaigns of a stored
 /// configuration also end once every matchmaker refuses them as released
 /// ([`Ledger::release`]), and a registration that only a matchmaker
 /// reported once every member of a later matchmaker set serves without it
 /// ([`Ledger::end_replaced`]).
+///
+/// An entry can open in four ways:
+///
+/// - A move, an order at the next step of the ballot of a leader. The
+///   leader makes the target its configuration, or it stops leading. Every
+///   later leader has a higher ballot than that step, and its floor passes
+///   the entry.
+/// - A campaign that runs an order at a fresh round. The floor of a leader
+///   above the ballot passes it. A leader below the ballot moves above it:
+///   the node that campaigned, or a member of the matchmaker set in force
+///   that keeps the ballot, shows it to the journal controller. A node
+///   declares the entry before its persist, so a crash can lose the ballot:
+///   the next boot of the node ends the entry then ([`Ledger::boot`]). One
+///   case has no rule: the node lost its store for good, and no member of
+///   the matchmaker set in force keeps the ballot (#2011 (order of a lost
+///   node)).
+/// - A campaign of a stored configuration. A floor above the ballot passes
+///   it, or every matchmaker refuses it ([`Refusal`]).
+/// - The report of a matchmaker. A floor above the ballot passes it, or
+///   every member of a later matchmaker set serves without it.
+///
+/// An entry at the ballot of the leader itself stays: it names the
+/// configuration in force, until the floor of a later leader passes it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Registered {
-    /// The highest ballot of a campaign that ran an order.
-    order: Option<Ballot>,
+    /// The ballot of each campaign and of each move that ran an order.
+    orders: BTreeSet<Ballot>,
     /// The highest ballot of a campaign of a stored configuration, and the
     /// highest belief bound of those campaigns.
     heard: Option<Heard>,
@@ -420,7 +444,9 @@ impl Registered {
     /// a campaign of a stored configuration bound by `bound`.
     fn add(&mut self, ballot: Ballot, bound: Option<Ballot>) {
         match bound {
-            None => self.order = self.order.max(Some(ballot)),
+            None => {
+                self.orders.insert(ballot);
+            }
             Some(bound) => {
                 self.heard = Some(self.heard.map_or(Heard { ballot, bound }, |heard| Heard {
                     ballot: heard.ballot.max(ballot),
@@ -431,13 +457,13 @@ impl Registered {
     }
 
     /// A matchmaker of the set `generation` reports that it keeps the
-    /// configuration at `ballot`. A ballot at or below an order the ledger
-    /// knows changes nothing. A higher one comes from a copy of a stale
-    /// campaign, since a node declares each order before it sends it: the
-    /// campaigns of a stored configuration take it when they stand, so
-    /// their release rule stays, and else it stands on its own.
+    /// configuration at `ballot`. The ballot of an order the ledger knows
+    /// changes nothing. Another one comes from a copy of a stale campaign,
+    /// since a node declares each order before it sends it: the campaigns of
+    /// a stored configuration take it when they stand, so their release rule
+    /// stays, and else it stands on its own.
     fn kept(&mut self, ballot: Ballot, generation: u64) {
-        if self.order.is_some_and(|order| ballot <= order) {
+        if self.orders.contains(&ballot) {
             return;
         }
         if let Some(heard) = &mut self.heard {
@@ -451,9 +477,17 @@ impl Registered {
     /// Ends each part that the effective floor `floor` passed; returns
     /// whether no part stands.
     fn pass(&mut self, floor: Ballot) -> bool {
-        self.order = self.order.filter(|ballot| *ballot >= floor);
+        self.orders.retain(|ballot| *ballot >= floor);
         self.heard = self.heard.filter(|heard| heard.ballot >= floor);
         self.landed.retain(|_, ballot| *ballot >= floor);
+        self.ended()
+    }
+
+    /// Ends each order at a round above `promised`, the promise that the disk
+    /// of its node holds; returns whether no part stands.
+    fn boot(&mut self, promised: Ballot) -> bool {
+        self.orders
+            .retain(|ballot| Ballot { step: 0, ..*ballot } <= promised);
         self.ended()
     }
 
@@ -474,7 +508,7 @@ impl Registered {
 
     /// Whether no part stands.
     fn ended(&self) -> bool {
-        self.order.is_none() && self.heard.is_none() && self.landed.is_empty()
+        self.orders.is_empty() && self.heard.is_none() && self.landed.is_empty()
     }
 }
 
@@ -634,6 +668,32 @@ impl Ledger {
         released
     }
 
+    /// Node `id` boots, and its disk holds the promise `promised`: ends each
+    /// of its orders at a round above it, and returns each registration with
+    /// no part left, to end. A campaign promises its own round in the batch
+    /// of its order, and nothing leaves the node before that batch is
+    /// durable: no registration at such a round ever left. A move needs no such
+    /// rule, since the promise of its leadership covers its round.
+    fn boot(&mut self, id: NodeId, promised: Ballot) -> Vec<RegistrationKey> {
+        self.end_registrations(|key, registered| key.0 == id && registered.boot(promised))
+    }
+
+    /// Removes each registration for which `ends` holds, and returns it.
+    fn end_registrations(
+        &mut self,
+        mut ends: impl FnMut(&RegistrationKey, &mut Registered) -> bool,
+    ) -> Vec<RegistrationKey> {
+        let mut ended = Vec::new();
+        self.registered.retain(|key, registered| {
+            let gone = ends(key, registered);
+            if gone {
+                ended.push(key.clone());
+            }
+            !gone
+        });
+        ended
+    }
+
     /// Ends each reported registration that no member of the latest served
     /// set reported, once every member reported from that set
     /// ([`Self::whole`]), and returns each registration with no part left,
@@ -642,15 +702,7 @@ impl Ledger {
         let Some((latest, _)) = self.whole() else {
             return Vec::new();
         };
-        let mut ended = Vec::new();
-        self.registered.retain(|key, registered| {
-            let gone = registered.replace(latest);
-            if gone {
-                ended.push(key.clone());
-            }
-            !gone
-        });
-        ended
+        self.end_registrations(|_, registered| registered.replace(latest))
     }
 
     /// The generation of the latest served set and the last report of each
@@ -660,9 +712,9 @@ impl Ledger {
     /// stopped, so a campaign that completed on the old set registered at a
     /// member of that quorum before its stop, and the new set starts with
     /// its registration. A campaign with an answer from before the stop can
-    /// still complete at a matchmaker that never heard the stop, and hear
-    /// such a registration there: no value was chosen under it, and a
-    /// campaign that loses its Phase 1 asks the new set the next time.
+    /// have heard another registration there, or can still hear one at a
+    /// matchmaker that never heard the stop: no value was chosen under it,
+    /// and a campaign that loses its Phase 1 asks the new set the next time.
     ///
     /// The first member that serves is not enough. Two owners can rebuild
     /// one set from two quorums, and a member drops what is below its own
@@ -706,16 +758,7 @@ impl Ledger {
     /// campaign takes the highest watermark of its quorum.
     pub(crate) fn pass(&mut self, floor: Ballot) -> Vec<(NodeId, Vec<NodeId>)> {
         self.floor = self.floor.max(Some(floor));
-        let mut passed = Vec::new();
-        for (key, registered) in &mut self.registered {
-            if registered.pass(floor) {
-                passed.push(key.clone());
-            }
-        }
-        for key in &passed {
-            self.registered.remove(key);
-        }
-        passed
+        self.end_registrations(|_, registered| registered.pass(floor))
     }
 
     /// The call of `by` fenced by `since` to `members` has a shard.
@@ -1189,7 +1232,8 @@ fn shard_registration(
 /// effective ([`pass_floor`]), or until every matchmaker refuses its stale
 /// campaigns as released and a floor passed each order that registered it
 /// ([`report_matchmaker`], which also ends one that only a matchmaker of a
-/// replaced set reported). Returns whether it declared a new shard: a
+/// replaced set reported). A boot of `node` ends an order that its disk
+/// never held ([`boot_node`]). Returns whether it declared a new shard: a
 /// floor above `ballot` hides the registration already, a shard that
 /// stands for it takes the higher ballot, and a campaign that every
 /// matchmaker refuses needs none ([`Ledger::register`]).
@@ -1223,12 +1267,23 @@ pub(crate) fn pass_floor(config: &JournalConfig, floor: Ballot) -> usize {
     passed.len()
 }
 
+/// Node `id` of the journal of `config` boots on a disk that holds the
+/// promise `promised`: ends the shard of each order that a crash lost before
+/// its persist ([`Ledger::boot`]).
+pub(crate) fn boot_node(config: &JournalConfig, id: NodeId, promised: Ballot) {
+    let lost = with_ledger(config.journal, |ledger| ledger.boot(id, promised));
+    for (node, members) in &lost.unwrap_or_default() {
+        shard!(registration(config.journal, *node, members), gone);
+    }
+}
+
 /// Matchmaker `id` of the journal of `config` reports its state after a
 /// durable batch ([`Ledger::report`]): declares the shard of each
 /// registration that landed with no shard, and ends the shard of each one
 /// that no matchmaker can take any more or that a replaced set left behind
 /// ([`Ledger::end_replaced`]). `host` names the process of an address.
-/// Returns how many registrations every matchmaker refuses now.
+/// Returns how many shards ended because every matchmaker refuses the
+/// campaigns.
 pub(crate) fn report_matchmaker(
     config: &JournalConfig,
     book: &AddressBook,
@@ -1771,7 +1826,7 @@ pub fn end_first(config: &JournalConfig) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::wire::ChangeRefusal;
 
@@ -2288,6 +2343,62 @@ mod tests {
         assert_eq!(released, vec![(NodeId(2), old.to_vec())]);
     }
 
+    /// A crash loses an order that its disk never held: the next boot of the
+    /// node ends it, and nothing else. What the disk holds can have left the
+    /// node, and so can a move, whose round its leadership promised.
+    #[test]
+    fn a_boot_ends_the_orders_that_the_disk_never_held() {
+        let mut ledger = Ledger::default();
+        let (sent, lost) = (
+            [NodeId(1), NodeId(2), NodeId(4)],
+            [NodeId(1), NodeId(3), NodeId(4)],
+        );
+        let step = |step: u64| Ballot {
+            step,
+            ..ballot(5, 1)
+        };
+        assert!(ledger.register(NodeId(1), step(0), None, &sent));
+        assert!(!ledger.register(NodeId(1), ballot(6, 1), None, &sent));
+        assert!(ledger.register(NodeId(1), ballot(6, 1), None, &lost));
+        assert!(ledger.register(NodeId(2), ballot(6, 2), None, &lost));
+        assert_eq!(
+            ledger.boot(NodeId(1), ballot(5, 1)),
+            vec![(NodeId(1), lost.to_vec())],
+            "the order at round 5 stands, and so does the one of node 2"
+        );
+        // The order at round 6 left the entry, so a floor of round 5 ends it.
+        assert_eq!(ledger.pass(ballot(5, 2)), vec![(NodeId(1), sent.to_vec())]);
+
+        // A campaign of the stored configuration can be on the network: the
+        // boot ends the lost order beside it, and the shard stands.
+        let mut ledger = Ledger::default();
+        assert!(ledger.register(NodeId(1), ballot(5, 1), Some(ballot(2, 2)), &sent));
+        assert!(!ledger.register(NodeId(1), ballot(6, 1), None, &sent));
+        assert_eq!(ledger.boot(NodeId(1), ballot(5, 1)), vec![]);
+        assert_eq!(ledger.pass(ballot(5, 2)), vec![(NodeId(1), sent.to_vec())]);
+
+        // A move at the next step of the ballot that the disk promised.
+        let mut ledger = Ledger::default();
+        assert!(ledger.register(NodeId(1), step(1), None, &sent));
+        assert_eq!(ledger.boot(NodeId(1), step(0)), vec![]);
+    }
+
+    /// A matchmaker keeps a stale copy below an order that a crash lost: the
+    /// shard stands after the boot, for that copy.
+    #[test]
+    fn a_boot_keeps_what_a_matchmaker_keeps_below_a_lost_order() {
+        let mut ledger = Ledger::default();
+        let members = [NodeId(1), NodeId(2), NodeId(4)];
+        assert!(ledger.register(NodeId(1), ballot(6, 1), None, &members));
+        let copy = reported(0, Ballot::zero(), &[(ballot(4, 1), &[1, 2, 4])]);
+        ledger.report(MatchmakerId(0), copy);
+        assert_eq!(ledger.boot(NodeId(1), ballot(5, 1)), vec![]);
+        assert_eq!(
+            ledger.pass(ballot(5, 1)),
+            vec![(NodeId(1), members.to_vec())]
+        );
+    }
+
     /// The latest set stops for the next one while a member of the set
     /// before it never heard its stop, and still serves: the ledger does
     /// not go back to that older set.
@@ -2626,10 +2737,10 @@ mod tests {
     /// shard sink, and the buggify state that keeps the run-scoped
     /// [`Ledger`] (with no fault: the activation probability is zero).
     /// Clears both when the test ends.
-    struct ClearSink;
+    pub(crate) struct ClearSink;
 
     impl ClearSink {
-        fn install(sink: Box<dyn shard::Sink>) -> Self {
+        pub(crate) fn install(sink: Box<dyn shard::Sink>) -> Self {
             shard::set_sink(sink);
             moonpool_buggify::set_random_source(|| 0.5);
             moonpool_buggify::buggify_init(0.0);
