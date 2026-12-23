@@ -397,6 +397,12 @@ pub struct ColocatedNode {
     /// Ticks since the last leader contact (reset on `Prepare`/`Accept`/
     /// `Heartbeat`/`Commit` at a ballot `>=` ours, and on becoming Leader).
     election_elapsed: u64,
+    /// Whether this node campaigns after `SOON_TICKS` with no leader, not
+    /// after its election window: a jump past its acceptor floor ended its
+    /// own campaign or leadership (`end_past_floor`), so its followers may
+    /// still wait for it. Cleared when the clock fires, when the node hears
+    /// a leader or another campaign, and at each change of role.
+    campaign_soon: bool,
     /// Ticks since a leader opened its move (MMP §4.4) while the move is
     /// still open: its matchmaking, or its fence Phase 1. A move open for
     /// an election timeout ends the leadership, so a fresh campaign runs
@@ -893,6 +899,7 @@ impl ColocatedNode {
             }
             if self.election_timeout != 0 && self.election_elapsed >= self.election_window() {
                 self.election_elapsed = 0;
+                self.campaign_soon = false;
                 self.needs_election_timeout = true;
                 if self.matchmaking.is_some() && self.round_floor >= self.ballot.round {
                     // A `Stale` or `BelowWatermark` refusal raised the round
