@@ -20,14 +20,14 @@ const scene: Scene = {
         { op: "set", id: "r1", lines: ["ran: –"] },
         { op: "set", id: "r2", lines: ["ran: –"] },
       ] },
-    { say: "At time 1 the command `x` is chosen in log entry 0. The replicas learn it.",
+    { say: "At time 1 the command `x` is chosen in log entry 0, and the replicas learn it. The paper gives this message no name: these drawings write `chosen⟨i, x⟩`.",
       do: [
         { op: "msg", from: "p1", to: ["r1", "r2"], label: "chosen⟨0, x⟩" },
         { op: "slots", id: "p1", cells: [{ label: "x", state: "chosen" }, { label: "1", state: "empty" }, { label: "2", state: "empty" }] },
         { op: "slots", id: "r1", cells: [{ label: "x", state: "chosen" }, { label: "1", state: "empty" }, { label: "2", state: "empty" }] },
         { op: "slots", id: "r2", cells: [{ label: "x", state: "chosen" }, { label: "1", state: "empty" }, { label: "2", state: "empty" }] },
       ] },
-    { say: "No entry is below entry 0, so both replicas run `x`. The ✓ marks a command that ran.",
+    { say: "No entry is below entry 0, so both replicas run `x` now. The ✓ marks a command that ran.",
       do: [
         { op: "slots", id: "r1", cells: [{ label: "x✓", state: "chosen" }, { label: "1", state: "empty" }, { label: "2", state: "empty" }] },
         { op: "slots", id: "r2", cells: [{ label: "x✓", state: "chosen" }, { label: "1", state: "empty" }, { label: "2", state: "empty" }] },

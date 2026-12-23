@@ -3,7 +3,7 @@ layout: ../../../../layouts/Paper.astro
 paper: compartmentalized
 topic: overloaded-machine
 scenes: "overloaded-machine"
-description: Many databases copy one state machine on several machines. The machine with the most work limits the throughput.
+description: Many databases copy one state machine on several machines. One machine with too many jobs often limits the throughput.
 ---
 
 MultiPaxos and Raft keep copies of one state machine on several machines. Many distributed systems
@@ -15,7 +15,7 @@ commands and sends them to the other machines. It is also a replica of the state
 
 <div data-scene="overloaded-machine"><p class="aside">The animation needs JavaScript.</p></div>
 
-**The machine with the most work for each command sets the throughput of the full system.**
+**One machine with too many jobs is often the bottleneck of the full system.**
 
 This is a problem for databases. Many of them replicate large partitions of data, each with tens
 of gigabytes. The protocol must handle all the requests of a partition, and partitions often need

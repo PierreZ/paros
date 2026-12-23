@@ -19,11 +19,11 @@ The paper names three strengths.
 1. **Performance without strong assumptions.** Compartmentalized MultiPaxos has much more
    throughput than MultiPaxos.
 2. **General, in small steps.** You can add one part at a time and keep the code that you trust.
-   The authors apply the technique to three other protocols too.
+   The authors also apply the technique to S-Paxos, Scalog and Mencius.
 3. **Easy to understand.** Many fast protocols are subtle and complicated, and industry largely
    ignores them for this reason. Here there are only two simple ideas: decouple and scale.
 
-| Workload | Machines | Throughput |
+| Protocol and workload | Machines | Throughput |
 |---|---|---|
 | MultiPaxos | 1× | 1× |
 | Compartmentalized, writes only | 6.66× | 6× |
@@ -43,7 +43,8 @@ The paper makes three contributions:
 - It describes all the bottlenecks of MultiPaxos, and says why people thought that they could not
   scale.
 - It gives the technique.
-- It uses the technique to remove the bottlenecks one after the other.
+- It uses the technique to remove the bottlenecks one after the other. So it shows that a common
+  belief is wrong: MultiPaxos and similar protocols can scale.
 
 ## In paros
 

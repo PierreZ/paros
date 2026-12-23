@@ -10,7 +10,8 @@ Consensus means: choose one value from the values that are proposed. This is a s
 Paxos, because the next pages change *who* sends these messages and *who* must answer.
 
 The network is asynchronous: messages can be lost, late or out of order. Machines have any speed,
-their clocks do not agree, and they can crash. But they do not lie (no Byzantine failure).
+nobody can assume that their clocks agree, and they can crash. But they do not lie (no Byzantine
+failure).
 
 You choose **f**, the number of machines that can fail. To survive `f` failures, Paxos has any
 number of clients, at least `f + 1` proposers and `2f + 1` acceptors.

@@ -1,5 +1,6 @@
 // Section 3.1, "Scale" and "Discussion" (f = 1): six commands, in the log
-// entries 0 to 5, spread evenly. A counter is the total for the six commands.
+// entries 0 to 5, spread evenly. A bar has the total for these six commands; a
+// full bar is 21 messages.
 import type { Scene } from "../../papers";
 
 const scene: Scene = {
@@ -22,21 +23,21 @@ const scene: Scene = {
     { id: "a3", kind: "acceptor", label: "a3", at: [2, 3] },
   ],
   steps: [
-    { say: "Six commands arrive at the leader, for the log entries 0 to 5.",
+    { say: "Six commands arrive at the leader, for the log entries 0 to 5. A bar counts the messages of a machine.",
       do: [
         { op: "msg", from: "c1", to: "p1", label: "u v w x y z" },
-        { op: "set", id: "p1", lines: ["6 in"] },
+        { op: "set", id: "p1", lines: ["6 × 1"] },
+        { op: "meter", id: "p1", value: 6 / 21, label: "6" },
       ] },
-    // v2: meter (p1 and the proxy leaders)
-    { say: "The leader handles 2 messages for each command, 12 in total. With two proxy leaders (`f + 1`), each one gets three commands.",
+    { say: "The leader handles 2 messages for each command, 12 in total. With `f + 1 = 2` proxy leaders, each one gets three commands.",
       do: [
         { op: "msg", from: "p1", to: "l1", label: "u w y" },
         { op: "msg", from: "p1", to: "l2", label: "v x z" },
-        { op: "set", id: "p1", lines: ["6 × 2", "= 12"] },
+        { op: "set", id: "p1", lines: ["6 × 2"] },
+        { op: "meter", id: "p1", value: 12 / 21, label: "12" },
         { op: "set", id: "l1", lines: ["u w y"] },
         { op: "set", id: "l2", lines: ["v x z"] },
       ] },
-    // v2: hot (l1, l2)
     { say: "One command costs a proxy leader `3f + 4 = 7` messages, so three commands cost 21.",
       do: [
         { op: "msg", from: "l1", to: ["a1", "a2"], label: "Phase2a" },
@@ -50,8 +51,12 @@ const scene: Scene = {
     { do: [
         { op: "msg", from: "l1", to: ["r1", "r2"], label: "chosen" },
         { op: "msg", from: "l2", to: ["r1", "r2"], label: "chosen" },
-        { op: "set", id: "l1", lines: ["3 × 7", "= 21"] },
-        { op: "set", id: "l2", lines: ["3 × 7", "= 21"] },
+        { op: "mark", id: "l1", state: "hot" },
+        { op: "mark", id: "l2", state: "hot" },
+        { op: "set", id: "l1", lines: ["3 × 7"] },
+        { op: "meter", id: "l1", value: 21 / 21, label: "21" },
+        { op: "set", id: "l2", lines: ["3 × 7"] },
+        { op: "meter", id: "l2", value: 21 / 21, label: "21" },
       ] },
     { say: "The bottleneck did move. But now we can add proxy leaders.",
       do: [
@@ -63,10 +68,15 @@ const scene: Scene = {
         { op: "msg", from: "p1", to: "l1", label: "u x" },
         { op: "msg", from: "p1", to: "l2", label: "v y" },
         { op: "msg", from: "p1", to: "l3", label: "w z" },
+        { op: "mark", id: "l1", state: "idle" },
+        { op: "mark", id: "l2", state: "idle" },
         { op: "mark", id: "l3", state: "idle" },
-        { op: "set", id: "l1", lines: ["2 × 7", "= 14"] },
-        { op: "set", id: "l2", lines: ["2 × 7", "= 14"] },
-        { op: "set", id: "l3", lines: ["2 × 7", "= 14"] },
+        { op: "set", id: "l1", lines: ["2 × 7"] },
+        { op: "meter", id: "l1", value: 14 / 21, label: "14" },
+        { op: "set", id: "l2", lines: ["2 × 7"] },
+        { op: "meter", id: "l2", value: 14 / 21, label: "14" },
+        { op: "set", id: "l3", lines: ["2 × 7"] },
+        { op: "meter", id: "l3", value: 14 / 21, label: "14" },
       ] },
     { say: "With six proxy leaders, each one gets one command: 7 messages. The leader still handles 12.",
       do: [
@@ -85,12 +95,18 @@ const scene: Scene = {
         { op: "mark", id: "l4", state: "idle" },
         { op: "mark", id: "l5", state: "idle" },
         { op: "mark", id: "l6", state: "idle" },
-        { op: "set", id: "l1", lines: ["1 × 7", "= 7"] },
-        { op: "set", id: "l2", lines: ["1 × 7", "= 7"] },
-        { op: "set", id: "l3", lines: ["1 × 7", "= 7"] },
-        { op: "set", id: "l4", lines: ["1 × 7", "= 7"] },
-        { op: "set", id: "l5", lines: ["1 × 7", "= 7"] },
-        { op: "set", id: "l6", lines: ["1 × 7", "= 7"] },
+        { op: "set", id: "l1", lines: ["1 × 7"] },
+        { op: "meter", id: "l1", value: 7 / 21, label: "7" },
+        { op: "set", id: "l2", lines: ["1 × 7"] },
+        { op: "meter", id: "l2", value: 7 / 21, label: "7" },
+        { op: "set", id: "l3", lines: ["1 × 7"] },
+        { op: "meter", id: "l3", value: 7 / 21, label: "7" },
+        { op: "set", id: "l4", lines: ["1 × 7"] },
+        { op: "meter", id: "l4", value: 7 / 21, label: "7" },
+        { op: "set", id: "l5", lines: ["1 × 7"] },
+        { op: "meter", id: "l5", value: 7 / 21, label: "7" },
+        { op: "set", id: "l6", lines: ["1 × 7"] },
+        { op: "meter", id: "l6", value: 7 / 21, label: "7" },
       ] },
     { say: "We cannot do this with leaders. Two leaders can give log entry 6 to two different commands, and the protocol does not permit two sequencers.",
       do: [
@@ -103,6 +119,7 @@ const scene: Scene = {
         { op: "hide", id: "p2" },
         { op: "mark", id: "l4", state: "down" },
         { op: "set", id: "l4", lines: [] },
+        { op: "meter", id: "l4", value: 0, label: "0" },
       ] },
     { do: [{ op: "msg", from: "p1", to: "l3", label: "6:a" }] },
     { do: [{ op: "msg", from: "l3", to: ["a2", "a3"], label: "Phase2a" }] },

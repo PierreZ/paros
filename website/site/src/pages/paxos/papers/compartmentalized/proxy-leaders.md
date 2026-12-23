@@ -28,7 +28,8 @@ In the past, the leader did both jobs, but this is not necessary. So the paper a
    to the acceptors.
 2. It sends this `Phase2a` to one proxy leader, drawn at random. So all the proxy leaders get the
    same load.
-3. The proxy leader sends the `Phase2a` to the acceptors and waits for `f + 1` `Phase2b` answers.
+3. The proxy leader sends the `Phase2a` to the acceptors and waits for `f + 1` `Phase2b` answers
+   (a majority; the [grid](../acceptor-grid/) changes this later).
 4. Then it tells the replicas.
 
 Nothing else in the protocol changes. A proxy leader does not vote and does not give log entries.

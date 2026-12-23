@@ -25,7 +25,10 @@ Two different things happen to a command:
 Commands can be chosen out of order, but every replica runs them in log order.
 
 "Deterministic" is the important word. The same state and the same command always give the same
-new state, so nobody must compare the replicas.
+new state, so the replicas stay the same.
+
+The paper gives no name to the message that tells the replicas a chosen command. These drawings
+write `chosen⟨i, x⟩`: the command `x` is chosen in log entry `i`.
 
 ## In paros
 

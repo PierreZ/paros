@@ -6,8 +6,8 @@ scenes: "decouple-then-scale"
 description: Compartmentalization separates the jobs of a busy machine into roles, then scales each role alone.
 ---
 
-Researchers often remove a bottleneck with a new protocol. But each new protocol removes only one
-bottleneck, and then a different one appears. The best throughput needs the removal of **all** the
+Researchers often remove a bottleneck with a new protocol. Often, such a protocol removes only
+one bottleneck, and then a different one appears. The best throughput needs the removal of **all** the
 bottlenecks.
 
 To remove a bottleneck, you scale the busy part. Many people think that these protocols cannot

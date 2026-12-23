@@ -20,14 +20,13 @@ at the start, for every log entry.
 1. The client sends `x` to the leader.
 2. The leader gives `x` the next log entry `i`, and sends `Phase2a⟨i, x⟩` to the acceptors.
 3. The acceptors vote and answer `Phase2b⟨i, x⟩`.
-4. With answers from a majority, `x` is chosen, and the leader tells the replicas.
+4. With answers from a majority, `x` is chosen, and the leader tells the replicas
+   (`chosen⟨i, x⟩`).
 5. The replicas put `x` in their logs and run the log in order. One replica sends the result.
 
 Every replica runs every command, but only **one** replica must send the result. For example, the
 replicas can answer in turn, one log entry each. This small fact is important later, for
 [more replicas](../more-replicas/).
-
-The paper gives no name to the message of step 4. In this walkthrough it is `chosen⟨i, x⟩`.
 
 ## In paros
 

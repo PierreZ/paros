@@ -9,7 +9,8 @@ description: Every command goes through one leader, so more machines do not take
 Many people think that MultiPaxos does not scale. The paper says that this is not true. But the
 obvious method, to add machines, does not work, and it is useful to see why.
 
-MultiPaxos has three roles that you can make larger. We try each one, and count the messages of the leader for one command.
+MultiPaxos has three roles that you can make larger. We try each one, and count the messages of the
+leader for one command (our count from the paper's rule).
 
 <div data-scene="why-more-machines-fail"><p class="aside">The animation needs JavaScript.</p></div>
 
@@ -40,5 +41,6 @@ Then we give each acceptor, and each replica, less work.
 
 ## In paros
 
-- The same limit applies: with majority quorums, five members need three votes (`majority_of` in
+- The same limit applies: with majority quorums, five members need three votes. But the leader of
+  paros asks all five, so 9 is not its count (`majority_of` and `phase2_addressees` in
   [`quorum_system.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/membership/quorum_system.rs)).

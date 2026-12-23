@@ -25,8 +25,8 @@ and not the other.
 machines. But with more machines, the time until `f` of them fail is shorter.
 
 This is true for every protocol that adds machines. The authors accept this cost: a reconfiguration
-protocol replaces a failed machine with a new one. It needs much less time than the usual time
-between two failures.
+protocol replaces a failed machine with a new one. Its time is many orders of magnitude smaller
+than the mean time between failures.
 
 ## In paros
 

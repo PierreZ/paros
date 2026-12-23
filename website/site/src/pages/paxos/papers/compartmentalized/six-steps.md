@@ -32,10 +32,8 @@ Three things to see in this table:
 
 ## In paros
 
-- Rows 1 to 5 are in `paros-consensus`: [`proxy_leader.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/proxy_leader.rs),
+- All six rows have their type in `paros-consensus`: [`proxy_leader.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/proxy_leader.rs),
   [`quorum_system.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/membership/quorum_system.rs), [`replica_node.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/replica_node.rs),
-  [`reader.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/reader.rs) and [`batcher.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/batcher.rs).
-- The unbatcher of row 6 runs in the journal
-  ([`unbatcher.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-journal/src/task/unbatcher.rs)).
+  [`reader.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/reader.rs) and [`batcher.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/batcher.rs) (`Batcher` and `Unbatcher`).
 - The rules that the paper does not give are in the
   [departures](https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md#compartmentalized-paxos).

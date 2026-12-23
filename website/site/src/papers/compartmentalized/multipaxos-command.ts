@@ -1,6 +1,5 @@
 // Figure 3 of the paper (f = 1), with the same machines. The replicas are
-// beside the proposers, so that no message crosses a row. The paper gives no
-// name to the message to the replicas: it is `chosen⟨i, x⟩` here.
+// beside the proposers, so that no message crosses a row.
 import type { Scene } from "../../papers";
 
 const scene: Scene = {
@@ -41,6 +40,7 @@ const scene: Scene = {
         { op: "msg", from: "a1", to: "p1", label: "Phase2b⟨0, x⟩" },
         { op: "msg", from: "a2", to: "p1", label: "Phase2b⟨0, x⟩" },
         { op: "set", id: "p1", lines: ["next: 1", "0:x ✓"] },
+        { op: "lit", set: "M", ids: ["a1", "a2"], title: "majority: 2 of 3" },
       ] },
     { say: "The leader tells every replica. Both replicas put `x` in their logs and run it.",
       do: [
@@ -49,7 +49,7 @@ const scene: Scene = {
         { op: "slots", id: "r2", cells: [{ label: "x✓", state: "chosen" }, { label: "1", state: "empty" }] },
       ] },
     { say: "Both replicas ran `x`, but only `r1` sends the result.",
-      do: [{ op: "msg", from: "r1", to: "c1", label: "result of x" }] },
+      do: [{ op: "msg", from: "r1", to: "c1", label: "result of x" }, { op: "lit", set: "M", ids: null }] },
     { say: "The next command, `y`, gets entry 1. It needs no Phase 1.",
       do: [{ op: "msg", from: "c3", to: "p1", label: "y" }] },
     { do: [
@@ -62,6 +62,7 @@ const scene: Scene = {
         { op: "msg", from: "a1", to: "p1", label: "Phase2b⟨1, y⟩" },
         { op: "msg", from: "a2", to: "p1", label: "Phase2b⟨1, y⟩" },
         { op: "set", id: "p1", lines: ["next: 2", "0:x ✓", "1:y ✓"] },
+        { op: "lit", set: "M", ids: ["a1", "a2"], title: "majority: 2 of 3" },
       ] },
     { do: [
         { op: "msg", from: "p1", to: ["r1", "r2"], label: "chosen⟨1, y⟩" },

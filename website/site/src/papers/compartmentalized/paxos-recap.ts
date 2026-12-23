@@ -14,7 +14,6 @@ const scene: Scene = {
     { id: "a2", kind: "acceptor", label: "a2", at: [1, 2] },
     { id: "a3", kind: "acceptor", label: "a3", at: [2, 2] },
   ],
-  groups: [{ id: "Q", title: "majority", members: ["a1", "a2"], hidden: true }],
   steps: [
     { say: "With `f = 1` there are two proposers and three acceptors. A majority is 2 of 3.",
       do: [
@@ -22,7 +21,7 @@ const scene: Scene = {
         { op: "set", id: "a2", lines: ["no vote"] },
         { op: "set", id: "a3", lines: ["no vote"] },
       ] },
-    { say: "Client `c1` sends its value `x` to the proposer `p1`.",
+    { say: "Client `c1` has the value `x`. It sends `x` to a proposer, `p1`.",
       do: [{ op: "msg", from: "c1", to: "p1", label: "x" }] },
     { say: "Phase 1. `p1` asks a majority: did you vote before?",
       do: [
@@ -34,6 +33,7 @@ const scene: Scene = {
         { op: "msg", from: "a1", to: "p1", label: "Phase1b" },
         { op: "msg", from: "a2", to: "p1", label: "Phase1b" },
         { op: "set", id: "p1", lines: ["Phase 1:", "2 of 3"] },
+        { op: "lit", set: "Q", ids: ["a1", "a2"], title: "majority that answered Phase 1" },
       ] },
     { say: "Phase 2. `p1` asks the acceptors to vote for `x`.",
       do: [
@@ -43,6 +43,7 @@ const scene: Scene = {
         { op: "set", id: "a1", lines: ["x"] },
         { op: "set", id: "a2", lines: ["x"] },
         { op: "set", id: "p1", lines: ["Phase 2"] },
+        { op: "lit", set: "Q", ids: null },
       ] },
     { say: "Both acceptors voted, and they answer. That is a majority, so `x` is chosen.",
       do: [
@@ -50,14 +51,12 @@ const scene: Scene = {
         { op: "msg", from: "a2", to: "p1", label: "Phase2b⟨x⟩" },
         { op: "mark", id: "p1", state: "chosen" },
         { op: "set", id: "p1", lines: ["Phase 2:", "2 of 3"] },
+        { op: "lit", set: "Q", ids: ["a1", "a2"], title: "majority that voted for x" },
       ] },
-    { say: "`p1` tells the client. The acceptor `a3` did nothing, and it can even be down.",
+    { say: "`p1` tells the client. The acceptor `a3` did nothing: even if it is down, `x` is chosen.",
       do: [
         { op: "msg", from: "p1", to: "c1", label: "x is chosen" },
         { op: "mark", id: "c1", state: "chosen" },
-        { op: "show", id: "Q" },
-        { op: "mark", id: "Q", state: "quorum" },
-        { op: "mark", id: "a3", state: "down" },
       ] },
   ],
 };
