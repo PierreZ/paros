@@ -100,9 +100,10 @@ client reader of a leaderless read (Compartmentalized Paxos §3.4): it asks a no
 basis, asks a row of the basis's acceptors for their vote watermarks, and sends the read with the
 page it asks for to one node at the maximum. That node answers the page once its replica executed
 the index. While no page comes, the handle asks one more node each `resend` period, under a new
-token, and takes the first page of any of them. A `NotServed` from a node whose log no longer holds
-the records moves it on at once. It asks in turn a member that a matchmaker named and a member of
-the read basis, then the spares and the lost nodes. A page holds at most the records and
+token, and takes the first page of any of them. A node that is busy, or whose log no longer holds
+the records, says so, and the handle asks the next one after one tick. It asks in turn a member of
+the read basis, of the newest reconfiguration and of the newest registration that a matchmaker
+named, then the spares and the lost nodes. A page holds at most the records and
 the bytes that one write may hold, so a short page is not the end of the journal: read on from
 `from + records.len()` until `view.next_seq`.
 

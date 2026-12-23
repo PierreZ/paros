@@ -37,8 +37,8 @@
 //! ([`paros_consensus::reader::Reader`]). The reader asks a row of
 //! acceptors for their vote watermarks, takes the maximum, and sends the
 //! read to one node at that index; the node answers with the page once its
-//! replica executed the index. With no page within one read window, the
-//! handle reads again at the next node.
+//! replica executed the index. While no page comes, the handle asks one more
+//! node each re-send period, and takes the first page of any of them.
 //!
 //! The calls of an operator go to one node at a time and wait for its
 //! answer. A node that does not lead answers
@@ -47,9 +47,9 @@
 //! [`CallError::Unknown`], and the handle never sends it again.
 //!
 //! Every node that a handle knows may be lost for good while the journal
-//! lives on new ones. So a handle that gets no answer within a read window or a
-//! re-send period asks the matchmakers, whose feedback names the
-//! newest configurations they keep with the address of each member, and
+//! lives on new ones. So a handle that gets no answer within a re-send
+//! period asks the matchmakers, whose feedback names the newest
+//! configurations they keep with the address of each member, and
 //! goes on at the nodes it learned.
 //!
 //! A handle has its own address. Its answers come through a [`Receiver`],
@@ -78,6 +78,7 @@ use paros_consensus::contract::limits::READ_TTL_TICKS;
 use paros_consensus::journal::{
     ClientId, Control, Entry, JournalView, LeaderUuid, Op, Outcome, Request, RequestId, Seq,
 };
+use paros_consensus::membership::AcceptorConfig;
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, ReaderId};
 use paros_consensus::quorum_read::ReadOpen;
 use paros_consensus::reader::Reader;
@@ -198,9 +199,21 @@ struct Inner<N, C> {
     /// configuration or a matchmaker named with its address (#1869 (pool
     /// refills)).
     book: Mutex<AddressBook>,
-    /// The members of the newest configuration that a matchmaker named, and
-    /// its ballot ([`Inner::hear_members`]).
-    named: Mutex<Option<(Ballot, Vec<NodeId>)>>,
+    /// The configurations that the matchmakers named
+    /// ([`Inner::hear_members`]).
+    named: Mutex<Named>,
+}
+
+/// The members of a configuration, and its ballot.
+type MembersAt = (Ballot, Vec<NodeId>);
+
+/// The newest configurations that the matchmakers named.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Named {
+    /// The newest reconfiguration.
+    reconfigured: Option<MembersAt>,
+    /// The newest registration of any kind.
+    registered: Option<MembersAt>,
 }
 
 /// What the request path brings back to a request that waits.
@@ -271,7 +284,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
             draws: Mutex::new(random.between(0, u64::MAX)),
             reader: Mutex::new((reader, started)),
             pages: Mutex::new(BTreeMap::new()),
-            named: Mutex::new(None),
+            named: Mutex::default(),
         });
         let receiver = Receiver {
             inner: Arc::clone(&inner),
@@ -1500,8 +1513,8 @@ impl<N, C> Drop for ReadStart<'_, N, C> {
 struct Asks {
     nodes: BTreeSet<NodeId>,
     basis: Option<Ballot>,
-    /// How many nodes the read asked in all.
-    count: usize,
+    /// Which configuration gives the next node ([`Inner::next_reader`]).
+    turn: usize,
 }
 
 impl Asks {
@@ -1509,17 +1522,17 @@ impl Asks {
         Self {
             nodes: BTreeSet::new(),
             basis,
-            count: 0,
+            turn: 0,
         }
     }
 
     fn any(&self) -> bool {
-        self.count > 0
+        !self.nodes.is_empty()
     }
 
     fn ask(&mut self, node: NodeId) {
         self.nodes.insert(node);
-        self.count += 1;
+        self.turn += 1;
     }
 }
 
@@ -1741,7 +1754,7 @@ impl<N, C> Inner<N, C> {
         self.first.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn named(&self) -> std::sync::MutexGuard<'_, Option<(Ballot, Vec<NodeId>)>> {
+    fn named(&self) -> std::sync::MutexGuard<'_, Named> {
         self.named.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -1761,45 +1774,55 @@ impl<N, C> Inner<N, C> {
 
     /// The ballot and the members of the configuration that the reader reads
     /// on.
-    fn basis(&self) -> Option<(Ballot, Vec<NodeId>)> {
+    fn basis(&self) -> Option<MembersAt> {
         let reader = self.reader();
         let basis = reader.0.basis()?;
         Some((basis.since, basis.config().members().to_vec()))
     }
 
     /// The node that a read asks after `target`: in turn a member of the
-    /// configuration that a matchmaker named, and a member of the one that
-    /// the reader reads on, then any other node, each in id order after
-    /// `target`, and only a node that is not in `asked`. After every node,
-    /// the round starts again.
+    /// configuration that the reader reads on, of the newest reconfiguration
+    /// and of the newest registration that a matchmaker named, then any other
+    /// node, each in id order after `target`, and only a node that is not in
+    /// `asked`. After every node, the round starts again.
     ///
-    /// Neither configuration is enough alone: the members of the one that
-    /// the reader reads on may all be lost, and the one that a matchmaker
-    /// named may never have won. A handle that heard of neither takes the
-    /// first configuration.
+    /// None of the three is enough alone: the members of the one that the
+    /// reader reads on may all be lost, a reconfiguration may never have won
+    /// or a later one replaced it, and a late campaign can register an old
+    /// configuration. A handle that heard of none takes the first
+    /// configuration.
     ///
     /// A read asked on an old basis waits for answers of old members, so a
     /// healthy node gives it no page. Once the reader learns a new basis,
-    /// the read may ask each node again.
+    /// the read may ask each node again, a member of the new basis first.
     fn next_reader(&self, target: NodeId, asked: &mut Asks) -> NodeId {
         let (basis, read_on) = self.basis().unzip();
         if basis != asked.basis {
             asked.basis = basis;
             asked.nodes.clear();
+            asked.turn = 0;
         }
         let nodes = self.nodes();
         if nodes.iter().all(|node| asked.nodes.contains(node)) {
             asked.nodes.clear();
             asked.nodes.insert(target);
         }
-        let named = self.named().as_ref().map(|(_, members)| members.clone());
-        let mut lists = match (named, read_on) {
-            (None, None) => [self.config.members.clone(), Vec::new()],
-            (named, read_on) => [named.unwrap_or_default(), read_on.unwrap_or_default()],
-        };
-        if asked.count.is_multiple_of(2) {
-            lists.reverse();
+        let named = self.named().clone();
+        let mut lists: Vec<Vec<NodeId>> = Vec::new();
+        let heard = [named.reconfigured, named.registered];
+        for members in read_on
+            .into_iter()
+            .chain(heard.into_iter().flatten().map(|(_, members)| members))
+        {
+            if !lists.contains(&members) {
+                lists.push(members);
+            }
         }
+        if lists.is_empty() {
+            lists.push(self.config.members.clone());
+        }
+        let turn = asked.turn % lists.len();
+        lists.rotate_left(turn);
         let start = nodes.partition_point(|node| *node <= target);
         let (before, behind) = nodes.split_at(start);
         let fresh = || {
@@ -1816,26 +1839,22 @@ impl<N, C> Inner<N, C> {
             .unwrap_or(target)
     }
 
-    /// Keeps the configuration that `feedback` of a matchmaker names, if it
-    /// is newer than the one that the handle holds: the newest
-    /// reconfiguration, or, once a GC floor dropped it, the newest
-    /// registration. A late campaign can register an old configuration above
-    /// the reconfiguration that replaced it, so the reconfiguration goes
-    /// first.
+    /// Keeps the newest reconfiguration and the newest registration that
+    /// the matchmakers named, each by its ballot.
     fn hear_members(&self, feedback: &Feedback) {
         let Feedback::Matchmaker(feedback) = feedback else {
             return;
         };
-        let newest = feedback
-            .reconfigured
-            .as_ref()
-            .or(feedback.registered.as_ref());
-        if let Some((ballot, config)) = newest {
-            let mut named = self.named();
-            if named.as_ref().is_none_or(|(held, _)| held < ballot) {
-                *named = Some((*ballot, config.members().to_vec()));
+        let mut named = self.named();
+        let keep = |held: &mut Option<MembersAt>, heard: &Option<(Ballot, AcceptorConfig)>| {
+            if let Some((ballot, config)) = heard
+                && held.as_ref().is_none_or(|(since, _)| since < ballot)
+            {
+                *held = Some((*ballot, config.members().to_vec()));
             }
-        }
+        };
+        keep(&mut named.reconfigured, &feedback.reconfigured);
+        keep(&mut named.registered, &feedback.registered);
     }
 
     /// Whether the handle knows where `node` is.
@@ -1950,7 +1969,7 @@ mod tests {
     use paros_consensus::Slot;
     use paros_consensus::contract::message::ReadAt;
     use paros_consensus::journal::JournalId;
-    use paros_consensus::membership::{AcceptorConfig, MatchmakerId, QuorumSystem};
+    use paros_consensus::membership::{MatchmakerId, QuorumSystem};
     use paros_consensus::quorum_read::ReadBasis;
 
     use super::*;
@@ -3225,8 +3244,8 @@ mod tests {
         }
 
         /// From each node that the handle may ask first, one read gets its
-        /// page within `limit` (re-send periods, and a tick for the page), and the next call starts at a node that
-        /// serves.
+        /// page within `limit` (re-send periods, and a tick for the page), and
+        /// the next call starts at a node that serves.
         fn one_read_is_enough(self, limit: Duration) {
             for first in 1..=9 {
                 let handle = self.handle(first);
@@ -3381,22 +3400,72 @@ mod tests {
         close(&handle);
     }
 
-    /// The handle keeps the newest configuration that a matchmaker named. A
-    /// late campaign can register an old one above the reconfiguration that
-    /// replaced it, so a registration counts only with no reconfiguration.
+    /// The handle keeps the newest configuration of each kind that a
+    /// matchmaker named.
     #[test]
-    fn the_handle_keeps_the_newest_reconfiguration() {
+    fn the_handle_keeps_the_newest_configuration_of_each_kind() {
         let handle = path(0, Box::new(|_, _| None));
         let config = |ballot, member| Some((round(ballot), configuration(&[member])));
+        let kept = |ballot, member| Some((round(ballot), vec![NodeId(member)]));
         let hear = |reconfigured, registered| {
             handle.inner.deliver(feedback_of(reconfigured, registered));
-            let named = handle.inner.named().clone();
-            named.map(|(_, members)| members)
+            let Named {
+                reconfigured,
+                registered,
+            } = handle.inner.named().clone();
+            (reconfigured, registered)
         };
-        assert_eq!(hear(None, None), None);
-        assert_eq!(hear(None, config(1, 1)), Some(vec![NodeId(1)]));
-        assert_eq!(hear(config(3, 3), config(4, 1)), Some(vec![NodeId(3)]));
-        assert_eq!(hear(config(2, 2), None), Some(vec![NodeId(3)]));
+        assert_eq!(hear(None, None), (None, None));
+        assert_eq!(hear(config(3, 3), config(4, 1)), (kept(3, 3), kept(4, 1)));
+        assert_eq!(hear(config(2, 2), None), (kept(3, 3), kept(4, 1)));
+        assert_eq!(hear(None, config(5, 5)), (kept(3, 3), kept(5, 5)));
+        close(&handle);
+    }
+
+    /// The members of the basis are lost and the journal lives on two other
+    /// nodes. One matchmaker names their reconfiguration, and another one,
+    /// which did not hear of it, names a late campaign of the old members.
+    /// The read ends in its call, whichever answer came last.
+    #[test]
+    fn a_late_registration_does_not_hide_the_reconfiguration() {
+        let scene = Scene {
+            basis: &[1, 2, 3],
+            in_force: &[7, 8],
+            named: &[7, 8],
+            live: &[7, 8],
+        };
+        let late = || feedback_of(None, Some((round(10), configuration(&[1, 2, 3]))));
+        let moved = || feedback_of(Some((round(9), configuration(&[7, 8]))), None);
+        for answers in [[late(), moved()], [moved(), late()]] {
+            let handle = scene.handle(1);
+            for answer in answers {
+                handle.inner.deliver(answer);
+            }
+            let answer = poll_once(handle.read(Seq(3), 1));
+            assert!(matches!(answer, Poll::Ready(Ok(_))), "{answer:?}");
+            close(&handle);
+        }
+    }
+
+    /// The same where the reconfiguration fell below the GC floor of the
+    /// matchmakers, and the handle holds an older one of lost nodes.
+    #[test]
+    fn an_old_reconfiguration_does_not_hide_the_registration() {
+        let scene = Scene {
+            basis: &[1, 2, 3],
+            in_force: &[7, 8],
+            named: &[],
+            live: &[7, 8],
+        };
+        let handle = scene.handle(1);
+        for answer in [
+            feedback_of(Some((round(5), configuration(&[4, 5, 6]))), None),
+            feedback_of(None, Some((round(10), configuration(&[7, 8])))),
+        ] {
+            handle.inner.deliver(answer);
+        }
+        let answer = poll_once(handle.read(Seq(3), 1));
+        assert!(matches!(answer, Poll::Ready(Ok(_))), "{answer:?}");
         close(&handle);
     }
 
