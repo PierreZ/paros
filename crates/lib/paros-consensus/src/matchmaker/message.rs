@@ -470,7 +470,7 @@ pub struct ReconfigureRequest {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ReconfigurePurpose {
     /// Freeze `generation` and report the page of its registry that starts
-    /// at `from_ballot` (`StopA`; M15: the report comes in pages).
+    /// at `from_ballot` (`StopA`; M16: the report comes in pages).
     Stop {
         /// The generation to freeze. A `Stop` names no target (#1766
         /// (matchmaker failure: one owner), rule 5): each owner brings its

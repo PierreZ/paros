@@ -1685,7 +1685,7 @@ fn stop_cursor(r: &mut MatchmakerReconfigurer, m: u64) -> Option<Ballot> {
     *cursors.last().expect("a Stop is queued")
 }
 
-/// M15: a page that is not the one at the cursor changes nothing, and a
+/// M16: a page that is not the one at the cursor changes nothing, and a
 /// page at the cursor asks the next one at once.
 #[test]
 fn a_stop_page_out_of_turn_changes_nothing() {
@@ -1722,7 +1722,7 @@ fn a_stop_page_out_of_turn_changes_nothing() {
     assert_eq!(stop_cursor(&mut r, 0), Some(ballot(3, 1)));
 }
 
-/// M15: a member counts for the stop quorum only once its last page is
+/// M16: a member counts for the stop quorum only once its last page is
 /// taken, and the reconstruction holds every page.
 #[test]
 fn a_member_counts_for_the_stop_quorum_only_after_its_last_page() {
@@ -1753,7 +1753,7 @@ fn a_member_counts_for_the_stop_quorum_only_after_its_last_page() {
     assert_eq!(reconstruction.bootstrap.registry.history, registry.history);
 }
 
-/// M15: a walk whose pages rebuild a registry that does not match its
+/// M16: a walk whose pages rebuild a registry that does not match its
 /// digest is dropped, and the next re-send asks from the start.
 #[test]
 fn a_stop_walk_with_another_digest_starts_again() {
@@ -1785,7 +1785,7 @@ fn a_stop_walk_with_another_digest_starts_again() {
     assert_eq!(stop_cursor(&mut r, 0), None, "asked from the start");
 }
 
-/// M15, rule D: each page taken restarts the stall clock, so a registry of
+/// M16, rule D: each page taken restarts the stall clock, so a registry of
 /// ten pages freezes under a stall bound of two ticks.
 #[test]
 fn a_long_stop_walk_restarts_the_stall_clock_at_each_page() {
@@ -1816,7 +1816,7 @@ fn a_long_stop_walk_restarts_the_stall_clock_at_each_page() {
     }
 }
 
-/// M15: two walks of one frozen member give its frozen registry, whatever
+/// M16: two walks of one frozen member give its frozen registry, whatever
 /// the page size, and the pages fold into it.
 #[test]
 fn a_walk_of_frozen_pages_gives_the_frozen_registry() {
@@ -1837,4 +1837,78 @@ fn a_walk_of_frozen_pages_gives_the_frozen_registry() {
         };
         assert_eq!(whole, registry, "page size {max}");
     }
+}
+
+/// M16: a page at the cursor of another registry (another digest, watermark
+/// or retired set) is not taken, and the walk keeps its cursor.
+#[test]
+fn a_page_of_another_registry_at_the_cursor_is_not_taken() {
+    let registry = registrations(3);
+    let (taken, held) = PagedRegistry::take(None, registry.page(None, 1));
+    assert!(matches!(taken, PageTaken::More(_)));
+    let held = held.expect("a walk in progress");
+    let second = registry.page(Some(ballot(2, 1)), 1);
+    let mut digest = second.clone();
+    digest.digest ^= 1;
+    let mut watermark = second.clone();
+    watermark.gc_watermark = ballot(9, 9);
+    let mut retired = second.clone();
+    retired.retired.insert(NodeId(9));
+    for other in [digest, watermark, retired] {
+        let (taken, after) = PagedRegistry::take(Some(&held), other);
+        assert!(matches!(taken, PageTaken::Ignored));
+        assert_eq!(after.as_ref().and_then(PagedRegistry::next), held.next());
+    }
+    let (taken, _) = PagedRegistry::take(Some(&held), second);
+    assert!(matches!(taken, PageTaken::More(_)));
+}
+
+/// M16: a page whose next cursor is not past its last registration breaks
+/// the walk, so a walk never asks the same range twice.
+#[test]
+fn a_page_whose_next_cursor_does_not_move_breaks_the_walk() {
+    let registry = registrations(3);
+    let mut first = registry.page(None, 1);
+    let last = *first.history.keys().next_back().expect("one registration");
+    first.next_from_ballot = Some(last);
+    let (taken, held) = PagedRegistry::take(None, first);
+    assert!(matches!(taken, PageTaken::Broken));
+    assert!(held.is_none());
+    let mut moved = registry.page(None, 1);
+    moved.next_from_ballot = Some(ballot(2, 1));
+    assert!(matches!(
+        PagedRegistry::take(None, moved).0,
+        PageTaken::More(_)
+    ));
+}
+
+/// M16: a member that serves the chosen successor has no frozen copy left:
+/// its walk is dropped, and a late page of it is not taken.
+#[test]
+fn a_member_that_serves_the_successor_drops_its_walk() {
+    let mut r = MatchmakerReconfigurer::new(NodeId(7), 7);
+    r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 3]))
+        .expect("start");
+    r.ready().advance();
+    let registry = registrations(2);
+    assert!(matches!(
+        r.on_reply(stopped(0, registry.page(None, 1))),
+        ReconfigurerStep::Stopped { .. }
+    ));
+    let _ = r.on_reply(chosen_refusal(0, MatchmakerPhase::Active));
+    let ReconfigurerPhase::Stopping { partial, .. } = r.phase() else {
+        panic!("one refusal leaves the freeze open");
+    };
+    assert!(
+        partial.is_empty(),
+        "the walk of a member that serves is gone"
+    );
+    assert!(matches!(
+        r.on_reply(stopped(0, registry.page(Some(ballot(2, 1)), 1))),
+        ReconfigurerStep::Ignored
+    ));
+    assert!(matches!(
+        r.on_reply(stopped(0, registry.page(None, 1))),
+        ReconfigurerStep::Ignored
+    ));
 }

@@ -117,7 +117,7 @@ pub enum ReconfigurerPhase {
         /// member counts only once its last page is taken and checked.
         acks: BTreeMap<MatchmakerId, JournalRegistry>,
         /// The frozen registries that are still coming in pages, one per
-        /// member (M15: a stop answer comes in pages). A member here does
+        /// member (M16: a stop answer comes in pages). A member here does
         /// not count for the stop quorum.
         partial: BTreeMap<MatchmakerId, PagedRegistry>,
         /// The members that refused the stop because they serve the chosen
@@ -1294,7 +1294,7 @@ impl MatchmakerReconfigurer {
         if generation != old.generation || !old.contains(from) {
             return ReconfigurerStep::Ignored;
         }
-        let retargeted = successor.is_some_and(|successor| retarget(target, successor));
+        let retargeted = successor.is_some_and(|successor| retarget(target, &successor));
         if acks.contains_key(&from) {
             // A member that already answered: the freeze is
             // idempotent, so a re-sent `Stop` is answered again and the
@@ -1309,7 +1309,7 @@ impl MatchmakerReconfigurer {
             return ReconfigurerStep::Ignored;
         }
         // The page joins the registry of `from` that is still coming in
-        // pages (M15). A page out of turn, a page of another registry, and
+        // pages (M16). A page out of turn, a page of another registry, and
         // a whole registry that does not match its digest or holds a
         // registration below its own watermark move nothing; the broken
         // walk starts again at the next re-send.
@@ -1758,16 +1758,20 @@ fn successor_decree(
 /// value it finds, so the run chooses the same set. A member that already
 /// serves the successor answers a later generation, which supersedes the
 /// run. Returns whether the target moved.
-fn retarget(target: &mut MatchmakerSet, successor: MatchmakerSet) -> bool {
-    if *target == successor {
-        return false;
+fn retarget(target: &mut MatchmakerSet, successor: &MatchmakerSet) -> bool {
+    let moved = *target != *successor;
+    if moved {
+        probe!(
+            reachable,
+            "reconfigurer: a run finishes the successor that the decree chose"
+        );
+        target.clone_from(successor);
     }
-    probe!(
-        reachable,
-        "reconfigurer: a run finishes the successor that the decree chose"
+    assert!(
+        *target == *successor,
+        "a run that learns the chosen successor proposes it"
     );
-    *target = successor;
-    true
+    moved
 }
 
 #[cfg(test)]

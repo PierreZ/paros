@@ -70,9 +70,9 @@ use crate::contract::limits::Limits;
 use crate::matchmaker::{
     Bound, JournalRegistry, MatchOutcome, MatchRefusal, MatchReply, MatchRequest, Matchmaker,
     MatchmakerConfig, MatchmakerHardState, MatchmakerPhase, MatchmakerReconfigurer,
-    MatchmakerWriteOp, MemRegistry, ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply,
-    ReconfigureRequest, ReconfigurerPhase, ReconfigurerStep, Reconstruction, Registration,
-    RegistrationKind,
+    MatchmakerWriteOp, MemRegistry, PagedRegistry, ReconfigureOutcome, ReconfigurePurpose,
+    ReconfigureReply, ReconfigureRequest, ReconfigurerPhase, ReconfigurerStep, Reconstruction,
+    Registration, RegistrationKind,
 };
 use crate::matchmaking::{MatchFold, Matchmaking, RegisteredPage};
 use crate::membership::{AcceptorConfig, Endpoint, QuorumSystem};
@@ -188,7 +188,7 @@ enum PhaseShape {
         target: Vec<MatchmakerId>,
         acks: Vec<MatchmakerId>,
         /// Each frozen registry still in pages, with where its next page
-        /// starts (M15).
+        /// starts (M16).
         partial: Vec<(MatchmakerId, Option<Ballot>)>,
         activated: Vec<MatchmakerId>,
         quorum: usize,
@@ -358,7 +358,7 @@ struct Reach {
     /// again and answered `Learned` again.
     chosen_resent_to_activated: u64,
     /// A reconfigurer took a page of a stop answer that was not the last
-    /// (M15): the frozen registry came in more than one page.
+    /// (M16): the frozen registry came in more than one page.
     stop_paged: u64,
     /// A frozen registry that a reconfigurer counted was checked against
     /// the disk of its member (claim 11).
@@ -568,7 +568,7 @@ struct World {
     /// draws one.
     finish_target: Option<Vec<MatchmakerId>>,
     /// Whether the reply being delivered is a forged stop page that claims
-    /// to be the last one (M15): the fold must not count its member.
+    /// to be the last one (M16): the fold must not count its member.
     forged_last: bool,
 }
 
@@ -1021,6 +1021,7 @@ impl World {
 
     fn reconfigure_reply(&mut self, to: NodeId, reply: &ReconfigureReply) {
         let counted_before = Self::counted_freezes(&self.node(to).reconfigurer);
+        let at_cursor = Self::at_cursor(&self.node(to).reconfigurer, reply);
         let shape_before = PhaseShape::of(&self.node(to).reconfigurer);
         let elapsed_before = self.node(to).reconfigurer.stalled_for();
         let step = self.node(to).reconfigurer.on_reply(reply.clone());
@@ -1066,7 +1067,9 @@ impl World {
                 "a forged last page never counts its member: node{} folded {reply:?} into {step:?}",
                 to.0
             );
-            self.reach.forged_refused += 1;
+            if at_cursor {
+                self.reach.forged_refused += 1;
+            }
         }
         if matches!(step, ReconfigurerStep::Stopped { .. })
             && matches!(&reply.outcome, ReconfigureOutcome::Stopped { page, .. } if page.next_from_ballot.is_some())
@@ -1634,10 +1637,11 @@ impl World {
         self.forged_last = false;
     }
 
-    /// Forges a stop page that is not the last (M15): either it claims to
-    /// be the last, or it loses one registration of its range. A walk that
-    /// takes either never counts its member: the digest of the whole
-    /// registry refuses it (claims 11 and the `forged_refused` count).
+    /// Forges a stop page that is not the last (M16): it claims to be the
+    /// last, it loses one registration of its range, or it carries the
+    /// digest of another reconstruction. A walk never counts its member
+    /// with such a page: the digest of the whole registry refuses it
+    /// (claims 11 and the `forged_refused` count).
     fn forge(&mut self, envelope: &mut Envelope) {
         let Envelope::ReconfigureReply { reply, .. } = envelope else {
             return;
@@ -1648,11 +1652,17 @@ impl World {
         if page.next_from_ballot.is_none() {
             return;
         }
-        if self.rng.chance(1, 2) {
-            page.next_from_ballot = None;
-            self.forged_last = true;
-        } else if let Some(first) = page.history.keys().next().copied() {
-            page.history.remove(&first);
+        match self.rng.below(3) {
+            0 => {
+                page.next_from_ballot = None;
+                self.forged_last = true;
+            }
+            1 => {
+                if let Some(first) = page.history.keys().next().copied() {
+                    page.history.remove(&first);
+                }
+            }
+            _ => page.digest ^= 1,
         }
     }
 
@@ -1993,9 +2003,26 @@ impl World {
         }
     }
 
+    /// Whether `reply` is a stop page at the cursor of the walk that
+    /// `reconfigurer` holds for its member (so the digest judges it, not the
+    /// cursor).
+    fn at_cursor(reconfigurer: &MatchmakerReconfigurer, reply: &ReconfigureReply) -> bool {
+        let ReconfigureOutcome::Stopped { page, .. } = &reply.outcome else {
+            return false;
+        };
+        match reconfigurer.phase() {
+            ReconfigurerPhase::Stopping { acks, partial, .. } => {
+                !acks.contains_key(&reply.matchmaker)
+                    && partial.get(&reply.matchmaker).and_then(PagedRegistry::next)
+                        == page.from_ballot
+            }
+            _ => false,
+        }
+    }
+
     /// Claim 11: a frozen registry that a reconfigurer counts for its stop
     /// quorum is the frozen registry on the disk of its member, whatever
-    /// pages it came in (M15). A member whose disk left that frozen
+    /// pages it came in (M16). A member whose disk left that frozen
     /// generation has nothing left to compare with.
     fn check_frozen_acks(&mut self) {
         let mut checked = 0;
