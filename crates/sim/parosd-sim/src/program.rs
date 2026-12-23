@@ -615,6 +615,8 @@ impl Runtime {
         };
         let ledger = self.record.ledger(id);
         self.record.count("created journal opened by name");
+        self.record
+            .count("created journal used by name under the faults");
         let work = async {
             let write = self.write_single(&journal, &ledger, end);
             future::try_join(write, self.read_often(&journal, id, end)).await
@@ -784,12 +786,13 @@ impl Runtime {
         };
         let election = Box::pin(self.settles_alone(&election, Pen::Candidates, end));
         let (cell, ()) = future::try_join(Box::pin(cell), election).await?;
-        let created = journals(&cell).map(|one| cell.describe(&one.entry.booking));
-        let created = created.map(|journal| async move {
+        let created = journals(&cell).map(|one| (cell.describe(&one.entry.booking), one));
+        let created = created.map(|(journal, one)| async move {
             self.lose_old_ids(&journal, end).await?;
             let config = journal.config();
             let ledger = self.record.ledger(config.journal);
-            self.settles_alone(&config, Pen::One(&ledger), end).await
+            self.settles_alone(&config, Pen::One(&ledger), end).await?;
+            self.reads_by_name(one, end).await
         });
         future::try_join_all(created).await?;
         self.one_state(&cell, end).await?;
@@ -799,6 +802,25 @@ impl Runtime {
             self.lose_old_ids(&cell.describe(booking), end).await?;
         }
         self.true_health(&cell).await
+    }
+
+    /// A client that has only the name of `created` reads the whole journal.
+    async fn reads_by_name(&self, created: Created, end: Duration) -> SimulationResult<()> {
+        let of = self.client.tenant(created.tenant);
+        let (journal, receiver) = loop {
+            if let Some(opened) = seen(of.open(&journal_name()).await)? {
+                break opened;
+            }
+            if self.over(end) {
+                return Err(failed("liveness: a created journal does not open by name"));
+            }
+        };
+        let read = self.read_whole(&journal, created.entry.booking.journal, end);
+        if !receiving(read, receiver).await? {
+            return Err(failed("liveness: a created journal does not answer"));
+        }
+        self.record.count("created journal opened by name");
+        Ok(())
     }
 
     /// The state of the cell that is formed.

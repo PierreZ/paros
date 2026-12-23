@@ -77,7 +77,14 @@ impl Break {
             | Self::LeadsWithoutTerm
             | Self::LeadsLate
             | Self::StopsOnRefusal
-            | Self::NewIdOnRepeat => false,
+            | Self::NewIdOnRepeat
+            | Self::NeverSilent
+            | Self::HealthHidesTask
+            | Self::StatusTrustsSilence
+            | Self::StatusTrustsAddress
+            | Self::StatusKeepsController
+            | Self::StatusKeepsMembers
+            | Self::StatusHasNoLimit => false,
         }
     }
 

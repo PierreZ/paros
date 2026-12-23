@@ -87,6 +87,7 @@ fn a_cell_holds_on_a_calm_network() {
             "init stopped in the middle",
             "reign goes on in the same term",
             "takeover that outlives its lease",
+            "created journal used by name under the faults",
         ],
     );
 }
@@ -98,6 +99,7 @@ fn a_cell_comes_back_when_every_machine_restarts() {
         &[
             "whole cell restarted",
             "controller stopped before its answer",
+            "created journal used by name under the faults",
         ],
     );
 }
