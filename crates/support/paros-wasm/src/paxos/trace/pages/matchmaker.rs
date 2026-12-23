@@ -227,11 +227,11 @@ fn replace() -> Scenario {
     )
     .settle(matchmaking);
     run.beat(
-        "Node 0 crashes before its move ends. Node 3 campaigns at ballot 2.3. The matchmakers \
+        "Node 0 crashes before its move ends. Node 1 campaigns at ballot 2.1. The matchmakers \
          report two sets: 0, 1, 2 for ballot 1.0 and 0, 1, 3 for ballot 1.0.1.",
     )
     .ask(
-        "The matchmakers report two sets of acceptors. Whose promises does node 3 need?",
+        "The matchmakers report two sets of acceptors. Whose promises does node 1 need?",
         &[
             "A majority of the new set only",
             "A majority of each set",
@@ -242,17 +242,20 @@ fn replace() -> Scenario {
          matchmakers report. Nodes 1 and 2 cover the old set, and nodes 1 and 3 the new one.",
     )
     .play(crash(0), "node 0 crashes")
-    .play(elect(3), "node 3 starts an election")
+    .play(elect(1), "node 1 starts an election")
     .settle_dropping(touches(0))
-    .holds(leads(3), "node 3 leads with promises from nodes 1 and 2");
-    run.beat("bravo is chosen at slot 1 by nodes 1 and 3.")
-        .play(propose(3, "bravo"), "the client writes bravo")
-        .settle_dropping(touches(0))
-        .holds(chosen_at(1, "bravo"), "bravo is chosen at slot 1");
+    .holds(leads(1), "node 1 leads with promises from nodes 1, 2 and 3");
+    run.beat(
+        "Node 1 never heard of the move, so ballot 2.1 uses acceptors 0, 1 and 2 again. Nodes 1 \
+         and 2 choose bravo at slot 1.",
+    )
+    .play(propose(1, "bravo"), "the client writes bravo")
+    .settle_dropping(touches(0))
+    .holds(chosen_at(1, "bravo"), "bravo is chosen at slot 1");
     back(
         &mut run,
-        "Node 2 is out of the new set, but its promise still counts for the old one. Removed \
-         is not shut down.",
+        "The move did not survive the crash, so the operator orders it again. Until it ends, \
+         every set that the matchmakers report counts: removed is not shut down.",
     );
     run.finish(
         "replace",

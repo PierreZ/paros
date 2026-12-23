@@ -42,8 +42,7 @@ use paros_client::{
 };
 use paros_consensus::Value;
 use paros_consensus::journal::{LeaderUuid, Seq};
-use paros_control::cell::placement::MEMBERS;
-use paros_control::cell::{Booking, Cell, Description, MachineId, Plan, Task};
+use paros_control::cell::{Booking, Cell, Description, MachineId, Plan, Shape, Task};
 use paros_journal::config::{JournalConfig, Role};
 use paros_journal::handle::{CallError, Handle};
 use paros_journal_moonpool::address::host;
@@ -655,7 +654,7 @@ impl Runtime {
     }
 
     /// The cell has a created journal, and on some seeds the most that a run
-    /// creates, if three machines are in service.
+    /// creates, if enough machines are in service for one.
     async fn has_journal(
         &self,
         controller: &mut Controller<'_>,
@@ -667,7 +666,7 @@ impl Runtime {
                 return Err(failed("liveness: the cell takes no command"));
             }
             if controller.create_journal(end).await?.is_none()
-                && self.with_old_id(controller.cell(), end).await? < MEMBERS
+                && self.with_old_id(controller.cell(), end).await? < Shape::CELL.members()
             {
                 break;
             }

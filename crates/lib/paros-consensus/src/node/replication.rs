@@ -104,7 +104,7 @@ impl ColocatedNode {
         // basis, unlike the `Prepare` of a campaign that may never finish,
         // whatever this node promised. A basis only moves forward, and a
         // reader on any won basis is safe (`crate::quorum_read`): the
-        // answers of the acceptors end a read that a newer leadership
+        // answers of the acceptors stop a read that a newer leadership
         // passed.
         if let Some(basis) = config.as_ref() {
             self.learn_read_basis(basis, ballot, fence);

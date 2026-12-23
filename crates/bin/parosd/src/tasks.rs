@@ -92,11 +92,6 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
             }
             Role::Matchmaker(id) => {
                 let of = journal_id(task.journal, StoreKind::Matchmaker, id.0);
-                let blank =
-                    !storage.exists(&dir).await? || storage.list_dir(&dir).await?.is_empty();
-                if blank {
-                    return Ok(());
-                }
                 let kept = MatchmakerStore::new(storage, &dir, of, store);
                 let kept = self.watch.matchmaker(task, kept);
                 let matchmaker = run_matchmaker(&config, id, kept, network()?, clock);
@@ -125,7 +120,9 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
     ) -> Result<bool, MachineError> {
         match ended {
             Err(TaskError::Blank(_)) => Ok(true),
-            Err(TaskError::Storage(error)) if storage::is_damage(error) => {
+            Err(TaskError::Storage(error))
+                if storage::is_damage(error) || storage::is_gone(error) =>
+            {
                 let clear = pin!(storage::clear(&self.storage, dir));
                 clear.await?;
                 Ok(true)

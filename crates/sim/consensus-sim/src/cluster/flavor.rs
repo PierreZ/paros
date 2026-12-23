@@ -70,6 +70,9 @@ pub struct Flavor {
     /// [`Limits::DEFAULT`] runs each page at its ceiling;
     /// [`paged`](Flavor::paged) makes every page as small as it can be.
     pub limits: Limits,
+    /// The `f` that the operator names in each configuration, or `None` for
+    /// what the quorum system tolerates at that size.
+    pub failures: Option<usize>,
     /// The bug planted in the driver, for a control run.
     pub mutant: Option<Mutant>,
     /// Two journal controllers run at each tick, and a member of the
@@ -201,6 +204,17 @@ pub enum Steer {
     /// order any node of the pool: it campaigns with the order, or reboots on
     /// it first.
     OrderedRestart,
+    /// Steered toward a node that promised a campaign that never wins
+    /// (`cluster/cut_off.rs`): in the settle rounds a member campaigns and
+    /// is cut off from every party but the readers, and every other reader
+    /// still gets its answers. Then the cut heals.
+    CutOffNode,
+    /// Steered toward a leader that its own reconfiguration removes under a
+    /// steady load (`cluster/removed.rs`): in the settle rounds the leader
+    /// moves the journal to a configuration without itself, and a client
+    /// writes at it before every tick until it leads no more. In most walks
+    /// the network loses the votes for its last rounds.
+    RemovedLeader,
 }
 
 /// The seeds of a flavor's walk in `tests/flavors.rs`: a seed takes a few
@@ -224,6 +238,7 @@ macro_rules! for_each_flavor {
             compartments,
             many_writers,
             seated_again,
+            seated_again_moved,
             compaction,
             compartments_compacting,
             disk_faults,
@@ -238,6 +253,9 @@ macro_rules! for_each_flavor {
             old_leader,
             behind_replicas,
             lagging_reads,
+            cut_off_reads,
+            cut_off_grid_reads,
+            removed_leader,
             lagging_grid_reads,
             handover,
             later_wipe,
@@ -249,6 +267,14 @@ macro_rules! for_each_flavor {
 }
 
 impl Flavor {
+    /// The `f` of a configuration of `members` nodes in this walk: what the
+    /// operator names, or what the size tolerates. The oracles count holders
+    /// with it, and do not ask the core.
+    pub(super) fn failures_of(&self, members: usize) -> usize {
+        self.failures
+            .unwrap_or_else(|| self.quorum.tolerated_failures(members))
+    }
+
     /// Every flavor of the cluster ([`for_each_flavor`]).
     #[must_use]
     pub fn all() -> Vec<Self> {
@@ -281,6 +307,7 @@ impl Flavor {
             replica_wipes: false,
             writers: WriterMode::Single,
             limits: Limits::DEFAULT,
+            failures: None,
             mutant: None,
             controllers: false,
             reach: &[reach::LOST_UNSYNCED],
@@ -439,16 +466,48 @@ impl Flavor {
             replicas: 3,
             replica_wipes: true,
             steer: Steer::SeatedAgain,
+            // The reads would fill the network, and it then loses the reports.
+            options: &[Action::Truncate],
             // A loss, its heal and the next one take longer than the default
             // chaos.
             chaos_steps: 4 * CHAOS_STEPS,
+            seeds: SEEDS / 2,
             reach: &[
                 reach::REPLICA_APPLIED,
-                reach::REPLICA_READ,
                 reach::REPLICA_WIPED,
                 reach::SEATED_REPORTS_LESS,
+                reach::SEATED_UNHEARD,
             ],
             ..Self::compartments()
+        }
+    }
+
+    /// A replica seated again ([`Flavor::seated_again`]) while the operator
+    /// moves the members: GC waits for the floor point of the tier, and a
+    /// lost store does not count in it.
+    #[must_use]
+    pub fn seated_again_moved() -> Self {
+        Self {
+            name: "seated-again-moved",
+            acceptors: 3,
+            quorum: QuorumSystem::Majority,
+            spares: 2,
+            late: 0,
+            options: &[Action::Truncate, Action::Reconfigure],
+            replicas: 3,
+            proxies: 0,
+            replica_wipes: true,
+            steer: Steer::SeatedAgain,
+            chaos_steps: 4 * CHAOS_STEPS,
+            seeds: SEEDS / 2,
+            reach: &[
+                reach::RECONFIGURED,
+                reach::GC_ACKED,
+                reach::REPLICA_WIPED,
+                reach::SEATED_REPORTS_LESS,
+                reach::SEATED_UNHEARD,
+            ],
+            ..Self::reconfigured_compartments()
         }
     }
 
@@ -671,7 +730,8 @@ impl Flavor {
 
     /// Retirement while a deposed leader beats on ([`Steer::OldLeader`]).
     /// Seven members, so that `f + 1` of them can answer the old leader while
-    /// a quorum of the others elects a later one. There is no spare: more
+    /// a quorum of the others elects a later one: the operator names `f = 1`
+    /// for them, below what seven members tolerate. There is no spare: more
     /// nodes send more messages, and the network of the walk then loses the
     /// answers that a retirement waits for.
     #[must_use]
@@ -679,6 +739,7 @@ impl Flavor {
         Self {
             name: "old-leader",
             acceptors: 7,
+            failures: Some(1),
             spares: 0,
             late: 0,
             steer: Steer::OldLeader,
@@ -740,6 +801,49 @@ impl Flavor {
                 reach::NODE_READ,
                 reach::READ_SUPERSEDED,
                 reach::READ_REFUSED,
+            ],
+            seeds: 120,
+            ..Self::matchmakers()
+        }
+    }
+
+    /// Leaderless reads while a member that promised a campaign that never
+    /// wins refuses each of them ([`Steer::CutOffNode`]), under a majority.
+    #[must_use]
+    pub fn cut_off_reads() -> Self {
+        Self {
+            name: "cut-off-reads",
+            spares: 0,
+            steer: Steer::CutOffNode,
+            options: &[Action::Read],
+            reach: &[reach::NODE_READ, reach::CUT_OFF_READ],
+            ..Self::matchmakers()
+        }
+    }
+
+    /// The reads of [`Flavor::cut_off_reads`] on a full grid of two rows:
+    /// the cut-off member stops its row, and the reads go to the other.
+    #[must_use]
+    pub fn cut_off_grid_reads() -> Self {
+        Self {
+            name: "cut-off-grid-reads",
+            acceptors: 4,
+            quorum: QuorumSystem::grid(2, 2),
+            ..Self::cut_off_reads()
+        }
+    }
+
+    /// A leader moves the journal to a configuration without itself while a
+    /// client keeps writing ([`Steer::RemovedLeader`]).
+    #[must_use]
+    pub fn removed_leader() -> Self {
+        Self {
+            name: "removed-leader",
+            steer: Steer::RemovedLeader,
+            reach: &[
+                reach::RECONFIGURED,
+                reach::REMOVED_LEADER,
+                reach::STARVED_LEADER,
             ],
             seeds: 120,
             ..Self::matchmakers()
@@ -1031,6 +1135,24 @@ pub enum Mutant {
     /// serves a sequential read at once, below the index it names. Caught
     /// by [`READ_SEES_WRITES`](crate::oracle::reads::READ_SEES_WRITES).
     SequentialNoIndex,
+    /// The network loses every `PreReadAck`, so no linearizable read ends.
+    /// Caught by [`READ_ANSWERED`](crate::cluster::READ_ANSWERED).
+    LosePreReadAcks,
+    /// The driver drops every later `PreReadAck` of a basis once an answer
+    /// above that basis reached its reader, as a reader that one refusal
+    /// stops until it learns a newer basis. Caught by
+    /// [`READ_PAST_REFUSAL`](crate::cluster::READ_PAST_REFUSAL).
+    RefusalStopsReads,
+    /// The driver gives a leader that its own reconfiguration removed no
+    /// election clock, and the network loses every vote for its rounds, so
+    /// they never decide and it never resigns. Caught by
+    /// [`REMOVED_LEADER_ENDS`](crate::cluster::REMOVED_LEADER_ENDS).
+    UndrainedLeader,
+    /// The driver hides from a proxy leader each floor that does not move its
+    /// watermark, as a proxy that forgets rounds only when the watermark
+    /// moves. Caught by
+    /// [`PROXY_FORGETS`](crate::cluster::PROXY_FORGETS).
+    ProxyKeepsRound,
     /// The driver drops the votes from every `Promise` it sends. The
     /// oracle [`ONE_VALUE`](crate::oracle::ledger::ONE_VALUE) catches it
     /// only when a second value is chosen; a model checked against the trace refuses the
@@ -1040,6 +1162,10 @@ pub enum Mutant {
     /// `Recover`, so no new round heals a round whose messages were lost.
     /// Caught by the liveness judge ([`Cluster::converged`](super::Cluster)).
     NoRecover,
+    /// The network raises the floor of each beat to the second highest
+    /// report of a member, whatever `f` is: a floor point for `f = 1`. Caught
+    /// by [`FLOOR_HELD`](crate::oracle::ledger::FLOOR_HELD) with five members.
+    FloorOfTwo,
     /// The driver drops every catch-up request of a leader, so a leader
     /// that is behind its replica tier stays there. Caught by the liveness
     /// judge.
@@ -1061,7 +1187,9 @@ pub enum Mutant {
     /// frontier. Safety breaks only if an old configuration then decides
     /// alone; a model checked against the trace refuses the request
     /// (a Specular control; hand trace spec
-    /// `301b57d:specs/tla/node/MatchmakerTrace.tla`).
+    /// `301b57d:specs/tla/node/MatchmakerTrace.tla`). On a walk whose
+    /// replicas lose stores, [`GC_HELD`](crate::oracle::ledger::GC_HELD)
+    /// catches it.
     EarlyGc,
     /// The driver writes the sender's belief ballot as the read fence of
     /// each `PreReadAck`, and not the higher of its promise and its belief
@@ -1173,6 +1301,10 @@ pub enum Mutant {
     /// report of each replica. Caught by
     /// [`FLOOR_SEATED`](crate::oracle::seats::FLOOR_SEATED).
     LostStoreCounts,
+    /// A leader that wins again counts the report that a lost store sent to
+    /// its earlier ballot. Caught by
+    /// [`FLOOR_SEATED`](crate::oracle::seats::FLOOR_SEATED).
+    EarlierReportCounts,
     /// The beats of a deposed leader carry the highest slot that `f + 1`
     /// members of its side hold, also past its own prefix: slots that a later
     /// ballot chose. Caught by

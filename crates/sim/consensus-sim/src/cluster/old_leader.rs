@@ -119,8 +119,17 @@ impl Cluster {
             .filter_map(|id| self.ledger.report_of(&format!("node {}", id.0)))
             .collect();
         held.sort_unstable();
-        let nth = self.config.failures() + 1;
+        let nth = self.flavor.failures_of(self.config.members().len()) + 1;
         held.len().checked_sub(nth).map(|i| held[i])
+    }
+
+    /// Each node that runs draws a new election timeout.
+    pub(super) fn draw_short_clocks(&mut self, cx: &mut Cx<'_, Self>) {
+        for site in &mut self.nodes {
+            if let Some(node) = site.live.as_mut() {
+                node.set_election_timeout(TIMEOUT_MIN + cx.rng().below(TIMEOUT_SPREAD));
+            }
+        }
     }
 
     /// One tick of the steer.
@@ -133,11 +142,7 @@ impl Cluster {
                 self.settled_clocks = true;
                 // The long election timeouts of the steer end with the
                 // faults: a member campaigns before a node that left.
-                for site in &mut self.nodes {
-                    if let Some(node) = site.live.as_mut() {
-                        node.set_election_timeout(TIMEOUT_MIN + cx.rng().below(TIMEOUT_SPREAD));
-                    }
-                }
+                self.draw_short_clocks(cx);
             }
             return;
         }
@@ -214,6 +219,12 @@ impl Cluster {
         let node = self.node(leader).live.as_ref().expect("a leader is up");
         let ballot = node.ballot();
         let config = node.acceptors().clone();
+        if Some(config.failures()) != self.flavor.failures {
+            // The nodes boot with the `f` of their size: the operator names
+            // the lower one first.
+            self.reconfigure(cx);
+            return;
+        }
         let mut rest: Vec<NodeId> = config
             .members()
             .iter()

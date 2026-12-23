@@ -11,9 +11,9 @@ use paros_control::cell::placement::Fault;
 use paros_control::cell::plan::PlanError;
 use paros_control::cell::team::TEAMS_PER_MACHINE;
 use paros_control::cell::{
-    Booking, Cell, CellIds, Command, Created, Creation, Description, Done, Entry, JournalEntry,
-    JournalName, MachineId, Manifest, Plan, Refusal, RequestId, Start, Task, TenantId, TenantName,
-    WriteLimits, lost, work,
+    Booking, Cell, CellIds, Command, Created, Creation, Description, Done, Entry, IndexRole,
+    IndexSeat, JournalEntry, JournalName, MachineId, Manifest, Plan, Refusal, RequestId, Start,
+    Task, TenantId, TenantName, WriteLimits, lost, work,
 };
 use paros_journal::config::Role;
 use paros_replicated_state_machine::StateMachine;
@@ -1072,6 +1072,9 @@ fn a_command_reads_back_from_its_bytes() {
             node: Some(NodeId(90)),
             matchmaker: None,
             controller: Some(NodeId(91)),
+            places: BTreeSet::from(
+                [IndexRole::Batcher, IndexRole::Unbatcher].map(|role| IndexSeat { role, index: 1 }),
+            ),
         },
         Command::CreateTenant {
             name: tenant("zeta"),

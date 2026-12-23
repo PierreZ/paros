@@ -2,19 +2,23 @@
 //! (D7 of `docs/design/paper-departures.md`).
 //!
 //! A replica that lost its disk is seated again, empty, under the same id.
-//! The leader cannot know it before it hears the new store, so until then it
-//! may count the lost store: one loss, within the `f` that a floor point
-//! covers. From then on only what the new store reported counts. This judge
-//! follows each store by the messages that left it and the ones that reached
-//! the leader, and it judges each floor point that rises.
+//! The leader cannot know it at once. It may count the lost store until it
+//! hears an answer to a beat later than every beat that the lost store
+//! answered: one loss, within the `f` that a floor point covers. From then on
+//! only what the new store reported counts. A leadership that the lost store
+//! never answered counts it never. This judge follows each store by the
+//! messages that left it and the ones that reached the leader. It judges the
+//! floor point of each beat, and the first GC request of each leadership.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use paros_consensus::{Ballot, NodeId, Slot};
 
-/// Oracle: when a leader's floor point rises, `f + 1` replicas of the tier
-/// reported it from the store they have now. A lost store counts only until
-/// the leader hears an answer to a beat that the lost store did not answer.
+use super::ledger::GC_HELD;
+
+/// Oracle: `f + 1` replicas of the tier reported the floor point of each
+/// beat, from the store they have now. A lost store counts only until the
+/// leader hears an answer to a beat later than every beat that it answered.
 pub const FLOOR_SEATED: &str = "a floor point rests on the stores that the replicas have now";
 
 /// What a leadership saw of one replica.
@@ -39,8 +43,8 @@ pub struct Seats {
     lost: BTreeMap<NodeId, Slot>,
     /// Per replica and leadership, the beats of their exchange.
     beats: BTreeMap<(NodeId, Ballot), Beats>,
-    /// The highest floor point that a beat carried.
-    floor: Slot,
+    /// The leaderships that asked the matchmakers for GC.
+    collected: BTreeSet<Ballot>,
 }
 
 impl Seats {
@@ -95,47 +99,72 @@ impl Seats {
         self.lost.get(&replica).copied()
     }
 
-    /// Whether each replica that lost a store holds again all that any
-    /// store ever reported: one more loss is then the only one.
+    /// Whether each replica but `replica` that lost a store holds again all
+    /// that any store ever reported: a loss of `replica` is then the only
+    /// one.
     #[must_use]
-    pub fn healed(&self) -> bool {
+    pub fn healed_but(&self, replica: NodeId) -> bool {
         let top = self.reported.values().chain(self.lost.values()).max();
         self.lost
             .keys()
-            .all(|replica| Some(&self.report_of(*replica)) >= top)
+            .filter(|other| **other != replica)
+            .all(|other| Some(&self.report_of(*other)) >= top)
     }
 
     /// Oracle 11: a leader at `ballot` sent a beat with the floor point
-    /// `floor`, in a deployment built to survive `f` failures. A point at or
-    /// below an earlier one drops no vote that the earlier one kept.
+    /// `floor`, in a deployment built to survive `f` failures.
     ///
     /// # Panics
     ///
-    /// If the point rose and fewer than `f + 1` of `tier` hold it.
-    pub fn floor_sent(&mut self, tier: &[NodeId], ballot: Ballot, floor: Slot, f: usize) {
-        if floor <= self.floor {
-            return;
-        }
-        self.floor = floor;
-        let counted: BTreeMap<NodeId, Slot> = tier
-            .iter()
-            .map(|replica| (*replica, self.counted(*replica, ballot)))
-            .collect();
+    /// If fewer than `f + 1` of `tier` hold it.
+    pub fn floor_sent(&self, tier: &[NodeId], ballot: Ballot, floor: Slot, f: usize) {
+        let counted = self.counted_of(tier, ballot);
         let holders = counted.values().filter(|held| **held >= floor).count();
         assert!(
-            holders > f,
-            "{FLOOR_SEATED}: the leader at {ballot:?} raised its floor point to {}, the replicas hold {counted:?} (f = {f}, lost {:?})",
+            holders > f || floor == Slot(0),
+            "{FLOOR_SEATED}: the leader at {ballot:?} sent the floor point {}, the replicas hold {counted:?} (f = {f}, lost {:?})",
             floor.0,
             self.lost
         );
+    }
+
+    /// Oracle 10 for a tier whose replicas lose stores: the leader at
+    /// `ballot` asked the matchmakers for GC, and `fence` is the last slot
+    /// that an older configuration can have chosen. Only the first request
+    /// of a leadership is judged: the later ones repeat it, and a store may
+    /// be lost between them.
+    ///
+    /// # Panics
+    ///
+    /// If fewer than `f + 1` of `tier` hold each slot up to `fence`.
+    pub fn collects(&mut self, tier: &[NodeId], ballot: Ballot, fence: Option<Slot>, f: usize) {
+        if !self.collected.insert(ballot) {
+            return;
+        }
+        // With no fence, no older configuration can have chosen a slot.
+        let Some(fence) = fence else { return };
+        let counted = self.counted_of(tier, ballot);
+        let holders = counted.values().filter(|held| **held > fence).count();
+        assert!(
+            holders > f,
+            "{GC_HELD}: the leader at {ballot:?} asked for GC past the fence {}, the replicas hold {counted:?} (f = {f}, lost {:?})",
+            fence.0,
+            self.lost
+        );
+    }
+
+    fn counted_of(&self, tier: &[NodeId], ballot: Ballot) -> BTreeMap<NodeId, Slot> {
+        tier.iter()
+            .map(|replica| (*replica, self.counted(*replica, ballot)))
+            .collect()
     }
 
     /// The most that the leader at `ballot` may count `replica` at.
     fn counted(&self, replica: NodeId, ballot: Ballot) -> Slot {
         let present = self.report_of(replica);
         let beats = self.beats.get(&(replica, ballot));
-        // The lost store answered this leadership, and no later answer
-        // reached the leader.
+        // The lost store answered this leadership, and no answer to a later
+        // beat reached the leader.
         let unknown = beats.is_some_and(|b| b.lost.is_some() && b.heard <= b.lost);
         if unknown {
             present.max(self.lost_report_of(replica).unwrap_or_default())
@@ -171,7 +200,7 @@ mod tests {
         seats
     }
 
-    fn red(mut seats: Seats, at: Ballot) -> bool {
+    fn red(seats: Seats, at: Ballot) -> bool {
         let judge = move || seats.floor_sent(&TIER, at, Slot(9), 1);
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(judge)).is_err()
     }
@@ -196,10 +225,35 @@ mod tests {
     #[test]
     fn a_replica_is_healed_once_it_holds_all_that_was_reported() {
         let mut seats = one_lost();
-        assert!(!seats.healed());
+        assert!(!seats.healed_but(TIER[1]));
+        assert!(seats.healed_but(TIER[0]), "it is the one loss itself");
         seats.reported(TIER[0], Slot(8));
-        assert!(!seats.healed());
+        assert!(!seats.healed_but(TIER[1]));
         seats.reported(TIER[0], Slot(9));
-        assert!(seats.healed());
+        assert!(seats.healed_but(TIER[1]));
+    }
+
+    /// The answer of the lost store to a later beat is still on its way when
+    /// the leader hears the new store.
+    #[test]
+    fn an_answer_to_an_earlier_beat_does_not_end_the_lost_store() {
+        let mut seats = one_lost();
+        seats.answered(TIER[0], ballot(1), 3);
+        seats.heard(TIER[0], ballot(1), 3, Slot(0));
+        assert!(!red(seats, ballot(1)));
+    }
+
+    #[test]
+    fn a_gc_request_counts_no_store_that_the_leader_knows_lost() {
+        let mut seats = one_lost();
+        let collects = |seats: &Seats, round: u64| {
+            let mut seats = seats.clone();
+            let judge = move || seats.collects(&TIER, ballot(round), Some(Slot(8)), 1);
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(judge)).is_ok()
+        };
+        assert!(collects(&seats, 1));
+        assert!(!collects(&seats, 2));
+        seats.heard(TIER[0], ballot(1), 5, Slot(0));
+        assert!(!collects(&seats, 1));
     }
 }

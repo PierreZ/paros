@@ -753,6 +753,12 @@ fn an_old_leader_beats_on() -> (Vec<ColocatedNode>, Slot) {
     for n in &mut nodes {
         n.set_election_timeout(NO_CHECK_QUORUM);
     }
+    // The operator names the lower `f`: nodes 1 and 2 are then `f + 1`.
+    let moved = nodes[0].reconfigure(&cfg(&members).with_failures(1));
+    assert!(matches!(moved, ReconfigureResult::Started(_)));
+    register(&mut nodes, &mut mms, 0);
+    pump(&mut nodes, 0);
+    assert_eq!(nodes[0].acceptors().failures(), 1);
     let _ = nodes[0].propose_entry(entry(1, 1, 7));
     pump(&mut nodes, 0);
     for _ in 0..2 {
@@ -882,4 +888,76 @@ fn a_leader_that_jumps_to_its_own_prefix_leads_on() {
     assert!(nodes[0].is_leader());
     nodes[0].end_past_floor(Slot(own.0 + 1));
     assert!(!nodes[0].is_leader(), "one slot more ends the leadership");
+}
+
+/// With the default `f` of each size, and as many members down for good as the
+/// configuration tolerates, the floor point passes every chosen slot and the
+/// GC floor of each move is effective: 5 to 5, 5 to 3, 3 to 5, and moves that
+/// change only `f`.
+#[test]
+fn the_floor_point_and_gc_advance_with_f_members_down_through_each_size() {
+    let pool: Vec<u64> = (0..9).collect();
+    let mut nodes: Vec<ColocatedNode> = pool
+        .iter()
+        .map(|id| deployed_node(*id, &[0, 1, 2, 3, 4], &pool, 1))
+        .collect();
+    let mut mms = registries(1);
+    let mut seq = 0;
+    let mut run = |nodes: &mut Vec<ColocatedNode>, to: Option<AcceptorConfig>, down: &[u64]| {
+        let flow = |nodes: &mut Vec<ColocatedNode>| {
+            for _ in 0..40 {
+                let mut sent = Vec::new();
+                for n in nodes.iter_mut() {
+                    sent.extend(drain(n));
+                }
+                if sent.is_empty() {
+                    break;
+                }
+                for (dst, msg) in sent {
+                    if !down.contains(&dst.0) {
+                        step_at(nodes, dst, msg);
+                    }
+                }
+            }
+        };
+        match to {
+            None => campaign(&mut nodes[0]),
+            Some(config) => assert!(matches!(
+                nodes[0].reconfigure(&config),
+                ReconfigureResult::Started(_)
+            )),
+        }
+        register(nodes, &mut mms, 0);
+        nodes[0].set_election_timeout(NO_CHECK_QUORUM);
+        flow(nodes);
+        assert!(nodes[0].is_leader());
+        for _ in 0..3 {
+            seq += 1;
+            let _ = nodes[0].propose_entry(entry(1, seq, 7));
+            flow(nodes);
+        }
+        let end = nodes[0].first_unchosen();
+        for _ in 0..12 {
+            nodes[0].tick();
+            flow(nodes);
+            let requests = gc_requests(&mut nodes[0]);
+            for ack in answer(&mut mms, &requests) {
+                let _ = nodes[0].on_gc_ack(&ack);
+            }
+        }
+        let f = nodes[0].acceptors().failures();
+        assert_eq!(nodes[0].acceptor().first_slot(), end, "floor, f = {f}");
+        assert!(nodes[0].gc_effective().is_some(), "GC, f = {f}");
+    };
+    run(&mut nodes, None, &[3, 4]);
+    run(
+        &mut nodes,
+        Some(cfg(&[0, 1, 2, 3, 4]).with_failures(1)),
+        &[3, 4],
+    );
+    run(&mut nodes, Some(cfg(&[0, 1, 2, 3, 4])), &[3, 4]);
+    run(&mut nodes, Some(cfg(&[0, 1, 2, 3, 5])), &[3, 4]);
+    run(&mut nodes, Some(cfg(&[0, 1, 2, 5, 6])), &[3, 4]);
+    run(&mut nodes, Some(cfg(&[0, 1, 2])), &[2, 3, 4]);
+    run(&mut nodes, Some(cfg(&[0, 1, 2, 5, 7])), &[2, 3, 4, 7]);
 }

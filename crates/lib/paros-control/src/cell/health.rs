@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use paros_consensus::journal::Seq;
 
 use super::id::MachineId;
-use super::placement::MEMBERS;
+use super::shape::Shape;
 use super::state::Cell;
 
 /// A machine is silent after this many misses, one after the other.
@@ -168,11 +168,12 @@ impl View {
     }
 
     /// Whether the controller knows enough to place a journal: one round
-    /// asked every machine, and at least [`MEMBERS`] machines answer.
+    /// asked every machine, and enough machines answer for the members of a
+    /// new journal.
     #[must_use]
     pub fn ready(&self) -> bool {
         let answering = self.machines.keys().filter(|id| self.answers(**id));
-        self.whole && answering.count() >= MEMBERS
+        self.whole && answering.count() >= Shape::CELL.members()
     }
 
     /// Whether `machine` answers, as [`Cell::create`] asks it.

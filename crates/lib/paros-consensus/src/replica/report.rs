@@ -16,9 +16,10 @@
 //! - A **place of the replica tier** ([`ReplicaId`]) can get another store: a
 //!   replica that lost its disk is seated again, empty, under the same id.
 //!   The leader keeps the answer to its latest beat ([`TierReport`]). A
-//!   store answers no beat after its loss, so once the new store answers a
-//!   beat that the lost one did not, the leader never counts the lost store
-//!   again, whatever the network delays or repeats.
+//!   store answers no beat after its loss. So once the leader hears the
+//!   answer to a beat later than every beat that the lost store answered, it
+//!   never counts the lost store again, whatever the network delays or
+//!   repeats.
 
 use std::collections::BTreeMap;
 

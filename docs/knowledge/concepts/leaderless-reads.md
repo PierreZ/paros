@@ -86,12 +86,17 @@ A **sequential** read asks a replica for at least the highest index its client s
   held read surfaces nothing and is dropped after the read window (`READ_TTL_TICKS`, 20 ticks,
   at the reader and at the replica); the driver's timeout answers the client **unserved**
   (ambiguous), and the client asks again.
-- **A newer configuration.** An answer whose read fence sits above the round's basis ballot ends
-  the round (`PreReadFold::Superseded`): its reads queue again, and the reader asks the replica
-  for a basis above the round's. The row it asked need not meet the successor's columns. A row
-  that heard nothing of the successor still ends the round: on a full-column grid the
-  successor's Phase 1 seals each row of the old grid (one promise in each row, #1209), so an
-  acceptor of the row answers with the new ballot.
+- **A newer configuration.** An answer whose read fence sits above the round's basis ballot is a
+  refusal (`PreReadFold::Refused`): it is never counted, and the reader asks the replica for its
+  basis. When the refusals leave no Phase-1 quorum in the row, the round ends
+  (`PreReadFold::Superseded`) and its reads queue again. The row need not meet the successor's
+  columns. A row that heard nothing of the successor still stops the round: on a full-column grid
+  the successor's Phase 1 seals each row of the old grid (one promise in each row, #1209), so an
+  acceptor of the row refuses, and a row is whole only with every member.
+- **An acceptor that promised a campaign that never won** (cut off, or dead) refuses every round on
+  the basis in force. Under a majority the others still hold a quorum. On a grid a round on its
+  row ends, and the reads go on with a row that holds no such acceptor (`AcceptorConfig::read_row`).
+  A caller that names a row keeps it.
 - **A replica on a newer basis** refuses a linearizable read whose basis is older than its own
   (`ReadRefused`, with its basis). The reader learns the basis and reads again. This is how a
   reader catches up, not a safety rule: a read on an old basis is safe
@@ -123,12 +128,12 @@ with its fence: everything an earlier configuration chose sits at or below the f
 "option A").
 
 A `PreReadAck` carries the read fence of the acceptor: the higher of its durable promise and its
-belief ballot (`wire_read_fence`). An answer above the basis ends the round. The promise is the
+belief ballot (`wire_read_fence`). An answer above the basis is not counted. The promise is the
 fence that the reads model checks ([`specs/tla/reads/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/reads/), `Fence = "promise"`): an acceptor that
 promised a later campaign may have helped it win, whether or not it adopted that campaign's
 configuration. The reader is a client: it holds no promise and counts no answer of its own, so
 nothing of its own gates its read, and any won basis is safe, old or new: the fences of the
-answers end a round that a later leadership passed ([`specs/tla/read-replica/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/read-replica/), `client_stale`;
+answers stop a round that a later leadership passed ([`specs/tla/read-replica/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/read-replica/), `client_stale`;
 the control `client_no_fence` reads stale with no fence).
 
 **Across a reshape of the segmented journal** (design A of #1213, the segment table in the
@@ -155,8 +160,9 @@ and does not read the segment table at a matchmaker quorum on each read (decided
 - The read window is fixed (`READ_TTL_TICKS` = 20 ticks); a driver answers the client inside
   it. The sim floors the driver's `read_retry_ticks` at two round trips of the slowest link it keeps,
   because a shorter window is not winnable (PR #789 (fix main: three sim reds)).
-- A round that a campaign's fence ends queues its reads again; they wait for a basis above it,
-  which a replica learns from the new leadership's first beat.
+- A round that the fences of campaigns end queues its reads again; they read on the newest basis at
+  the next tick. When the campaign won, the replica learns the new basis from the first beat of
+  its leadership.
 
 ## 8. Costs
 
@@ -186,6 +192,11 @@ and does not read the segment table at a matchmaker quorum on each read (decided
   (`consensus-sim/src/oracle/reads.rs`); its control is `Mutant::LocalRead`.
   `Mutant::BeliefFence` and `Mutant::HideWatermark` pass the oracle on most seeds and are refused
   by the trace check ([`specs/tla/node/ReadsTrace.tla` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/ReadsTrace.tla)).
+- `READ_ANSWERED` (`consensus-sim/src/cluster/readers.rs`): once the faults stop, each host gets
+  the answer of a linearizable read. Its control is `Mutant::LosePreReadAcks`.
+- `READ_PAST_REFUSAL` (`cluster/cut_off.rs`), in the flavors `Flavor::cut_off_reads` and
+  `Flavor::cut_off_grid_reads`: a member that refuses every read stops no other reader. Its
+  control is `Mutant::RefusalStopsReads`.
 - The models [`specs/tla/reads/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/reads/) and [`specs/tla/read-replica/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/read-replica/) (the client readers), and the
   flavors `Flavor::compartments` and `Flavor::lagging_reads`, with a client reader beside each
   node and replica, and the walk sites "cluster: a node answered a leaderless read", "cluster: a

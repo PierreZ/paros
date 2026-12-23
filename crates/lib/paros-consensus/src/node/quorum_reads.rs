@@ -32,8 +32,8 @@ impl ColocatedNode {
     /// ([`Audience::Reader`]): the driver routes it to the client.
     ///
     /// A rebooted node answers too, before it hears a leadership: the fence of its answer is its durable promise when that is
-    /// above its belief (`wire_read_fence`), so the answer ends every read
-    /// on a basis below a campaign it promised before the crash
+    /// above its belief (`wire_read_fence`), so no read counts the
+    /// answer on a basis below a campaign it promised before the crash
     /// (`301b57d:specs/tla/reads/`, `reboot_promise_open`).
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, from = reply_to.0, ctx)))]
     pub(super) fn on_pre_read(&mut self, reply_to: ReaderId, ctx: u64) {
