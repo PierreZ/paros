@@ -1,8 +1,9 @@
 //! The breaks that a judge must turn red. A break of the format rule changes
 //! the manifest or the stores of a machine before it starts, as a wrong machine
-//! would leave them. [`Break::StopsReading`] and [`Break::StopsOnRefusal`]
-//! change the settings of the machine. The other ones change its calls of the
-//! control journal ([`crate::line`]). The machine itself runs unchanged.
+//! would leave them. [`Break::StopsReading`], [`Break::StopsOnRefusal`] and
+//! [`Break::NeverTruncates`] change the settings of the machine. The other ones
+//! change its calls of the control journal ([`crate::line`]). The machine itself
+//! runs unchanged.
 
 use std::io;
 
@@ -47,6 +48,8 @@ pub enum Break {
     /// The controller registers an id that no machine has, at the address of
     /// a machine.
     RegistersUnasked,
+    /// The controller writes no checkpoint of the control journal.
+    NeverTruncates,
 }
 
 impl Break {

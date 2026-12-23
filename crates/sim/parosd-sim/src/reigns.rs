@@ -86,6 +86,11 @@ struct Inner {
     came_late: BTreeSet<LeaderUuid>,
     /// The requests that a start of a machine wrote, and that got no answer.
     open: BTreeMap<RequestId, Life>,
+    /// The writer of the checkpoint that covers the records up to each
+    /// position.
+    checkpoints: BTreeMap<Seq, LeaderUuid>,
+    /// The writer whose last truncate did not land.
+    mute: Option<LeaderUuid>,
 }
 
 /// The request of a record of the control journal.
@@ -453,6 +458,39 @@ impl Reigns {
             self.lock().open.insert(request, life);
         }
         asked.is_some()
+    }
+
+    /// `leader` wrote `records`. Do they end a checkpoint?
+    #[must_use]
+    pub fn checkpoints(&self, leader: LeaderUuid, records: &[Value]) -> bool {
+        let ended = records.iter().find_map(|one| match Record::decode(one) {
+            Some(Record::End { covers_up_to, .. }) => Some(covers_up_to),
+            _ => None,
+        });
+        if let Some(covers) = ended {
+            self.lock().checkpoints.insert(covers, leader);
+        }
+        ended.is_some()
+    }
+
+    /// Whether another writer than `leader` wrote the checkpoint that covers
+    /// the records up to `up_to`.
+    #[must_use]
+    pub fn is_checkpoint_of_another(&self, leader: LeaderUuid, up_to: Seq) -> bool {
+        let writer = self.lock().checkpoints.get(&up_to).copied();
+        writer.is_some_and(|writer| writer != leader)
+    }
+
+    /// The last truncate of the control journal: its writer when it did not
+    /// land.
+    pub fn mutes(&self, writer: Option<LeaderUuid>) {
+        self.lock().mute = writer;
+    }
+
+    /// Whether the last truncate of `writer` did not land.
+    #[must_use]
+    pub fn is_mute(&self, writer: LeaderUuid) -> bool {
+        self.lock().mute == Some(writer)
     }
 
     /// The caller of `asked` got its answer.

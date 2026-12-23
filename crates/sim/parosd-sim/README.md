@@ -14,11 +14,12 @@ requests again, also after their answer. Each machine reads the control journal
 and runs its tasks. The program opens each journal by its name, as a client
 does, and writes to it.
 
-`src/line.rs` brings three faults more. The call of a controller that takes the
+`src/line.rs` brings four faults more. The call of a controller that takes the
 control journal gets no answer, comes late, and lands just before the call of
 the next controller. So a machine that has the turn is refused. A controller
 stops just after a write that it owes an answer for. And a controller hears
 nothing from the two journals until just after its lease ran out.
+On some seeds, the control journal answers no truncate until the faults stop.
 
 moonpool's fault engine chooses the faults. It takes down and wipes as many
 machines as the journals can lose, never more. After the faults stop, the cell
@@ -62,7 +63,8 @@ end.
 - **Ledger**: a journal gives a record more times than it was sent, gives one
   that nobody sent, or loses an acknowledged one.
 - **Liveness**: the cell or a journal does not settle after the faults stop, or
-  no controller stays, or a machine does not come in service.
+  no controller stays, a machine does not come in service, or the control
+  journal does not get shorter.
 - A machine stops with no fault of its disk, or an assert fails.
 
 At the levels with rot, `src/rot.rs` also damages every copy of one record of
@@ -81,7 +83,8 @@ start, and then only when a client asks for something that it does not hold.
 after its lease ran out, in a step that it began before. `StopsOnRefusal` is a
 controller that keeps its turn after a refusal and does nothing more.
 `NewIdOnRepeat` writes another request id than the one of the client.
-`RegistersUnasked` writes the registration of an id that no machine has. A judge
+`RegistersUnasked` writes the registration of an id that no machine has.
+`NeverTruncates` writes no checkpoint. A judge
 must turn each one red.
 
 ## Run it

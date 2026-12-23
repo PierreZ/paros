@@ -16,7 +16,7 @@
 //! waits until each journal settles (the judge of the quiet tail of
 //! journal-sim). Every machine is then in service. It writes to each journal and reads it whole. It creates
 //! journals until there are one or two, as the seed draws. One controller must
-//! then stay. Each machine must then give the same plan and the same
+//! then stay, and the control journal must get shorter. Each machine must then give the same plan and the same
 //! journals. A plan that the quiet tail itself forms gets
 //! no write before the tail, and the same checks.
 
@@ -71,6 +71,9 @@ const DIES_BEFORE_ITS_ANSWER: &str =
 
 /// The point of parosd where the answer of a creation is lost.
 const LOSES_ITS_ANSWER: &str = "parosd: the answer of the cell controller is lost";
+
+/// More records than a checkpoint of the cell of a run has.
+const CHECKPOINT: u64 = 6;
 
 /// The time between two looks of the quiet tail.
 const POLL: Duration = Duration::from_millis(500);
@@ -658,6 +661,7 @@ impl Runtime {
             self.refuses_old_ids(end).await?;
             self.has_journal(&creator, end).await?;
             self.one_stays(&creator, end).await?;
+            self.gets_shorter(&control, &creator, end).await?;
             // The state of the harness then holds every record.
             let (journal, receiver) = self.open(&control)?;
             let read = self.read_whole(&journal, control.journal, end);
@@ -722,6 +726,53 @@ impl Runtime {
                 return Err(failed("liveness: no controller stays"));
             }
         }
+    }
+
+    /// The control journal gets shorter while the controller creates: its
+    /// floor moves, and it holds at most the records between two checkpoints,
+    /// with these two checkpoints.
+    async fn gets_shorter(
+        &self,
+        control: &JournalConfig,
+        creator: &Creator,
+        end: Duration,
+    ) -> SimulationResult<()> {
+        let every = self.record.pace(&self.ctx).checkpoint_every;
+        let (journal, receiver) = self.open(control)?;
+        let shorter = async {
+            let before = loop {
+                if let Some(view) = view(&journal).await? {
+                    break view.first_seq;
+                }
+                if self.over(end) {
+                    return Err(failed("liveness: the control journal does not answer"));
+                }
+            };
+            // So many creations always make a checkpoint due.
+            let mut creations = every + CHECKPOINT;
+            loop {
+                if creations > 0 {
+                    creations -= 1;
+                    if !creator.create_tenant(end).await? {
+                        return Err(failed("liveness: no controller creates a tenant"));
+                    }
+                } else {
+                    self.ctx.time().sleep(POLL).await.map_err(failed)?;
+                }
+                let view = view(&journal).await?;
+                if let Some(view) = &view
+                    && view.first_seq > before
+                    && view.next_seq.0 - view.first_seq.0 < every + 2 * CHECKPOINT
+                {
+                    return Ok(());
+                }
+                if self.over(end) {
+                    let why = format!("liveness: the control journal stays long: {view:?}");
+                    return Err(failed(why));
+                }
+            }
+        };
+        receiving(shorter, receiver).await
     }
 
     /// Every machine registered the id that it has.

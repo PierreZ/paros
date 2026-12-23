@@ -21,6 +21,7 @@ paros-client, because a machine finds the controller as a client does.
   write. `src/controller/create.rs` → one request that ends in a
   record. A declaration of `forming` ends with its `Declared`, unless the write
   was sent. `src/controller/register.rs` → what a registration checks first.
+  `src/controller/compact.rs` → the checkpoint and the truncate.
 - `src/journal.rs` → `open`, for the reader, the controller and the election.
 - `src/tasks.rs` → one future for each task. `src/watch.rs` → `Watch`, the
   place where a simulation sees the ports of each task, the journals of the
