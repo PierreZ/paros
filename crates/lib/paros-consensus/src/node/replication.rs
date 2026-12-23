@@ -24,7 +24,7 @@ const _: () = assert!(HEARTBEAT_TICKS == 1);
 /// (`ColocatedNode::end_past_floor`): the least election timeout of the
 /// driver contract (`2 * HEARTBEAT_TICKS`), so a live leader beats before it
 /// fires. A shorter election timeout of the driver wins.
-pub(super) const SOON_TICKS: u64 = 2 * HEARTBEAT_TICKS;
+pub(super) const SOON_TICKS: u64 = HEARTBEAT_TICKS + HEARTBEAT_TICKS;
 
 impl ColocatedNode {
     /// Broadcast one leader beat ([`ColocatedNode::tick`] beats through
