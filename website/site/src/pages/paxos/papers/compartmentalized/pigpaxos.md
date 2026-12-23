@@ -27,8 +27,9 @@ damage.
 A relay is simpler than a proxy leader. In general, it cannot count a quorum or answer clients for
 the leader.
 
-The goals are also different: PigPaxos wants more nodes in one deployment. Compartmentalization is
-more general, and it gives more throughput in more situations.
+PigPaxos also wants to improve scalability and throughput, but its main goal is more nodes in one
+deployment. Compartmentalization is more general, and it improves throughput in different
+situations.
 
 The design of **MultiPaxos helps the method**. It already has separate roles (proposer, acceptor
 and replica), and Raft and Viewstamped Replication do not. Separate roles alone do not give the

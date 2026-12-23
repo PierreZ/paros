@@ -6,31 +6,30 @@ scenes: "decoupling-elsewhere"
 description: Servers and threads were split in the same way before. The paper applies the idea to the roles of a protocol.
 ---
 
-Decouple, then scale: is this idea new? The paper names earlier works that use a part of it.
+Is this idea new? The paper names works that use a part of it.
 
 <div data-scene="decoupling-elsewhere"><p class="aside">The animation needs JavaScript.</p></div>
 
-**The idea is older: the paper applies it to the roles of a distributed protocol, not to the parts of
-one server.**
+**The idea is older: the paper applies it at a fine grain to distributed protocols, not to one
+server.**
 
-- **SEDA** builds one server as a line of modules, each with its own threads and joined by queues.
-  You can make each module larger or smaller, so that it is not the bottleneck. The paper uses this
-  idea at a finer grain.
+- **SEDA** builds one server as a pipeline of modules, each with its own threads and joined by queues.
+  So the modules work in parallel (*pipeline parallelism*). You can make each module larger or smaller, so that it is not the bottleneck.
 - **Multithreaded replication** splits the work inside one machine. One work gives each module its
-  own thread, with actors and SEDA: one module receives, one orders, one sends. Another work gives
-  each thread all the functions, and shares the log entries in turn, as
+  own thread, with actors and SEDA: one module receives, one orders, one sends. Another gives each
+  thread all the functions, and shares the log entries in turn, as
   [Mencius](../mencius-log/) does.
 - **Scalable Agreement** shares the log in turn between groups of replicas on the same machines. Each
-  group has `2f+1` replicas, which are proposers and acceptors.
-  [Compartmentalized Mencius](../compartmentalized-mencius/) is similar, and adds the other splits of
-  this paper.
-- **A family of leaderless generalized protocols** gives a template with two modules. One finds the
+  group has `2f+1` replicas, all proposers and acceptors.
+  [Compartmentalized Mencius](../compartmentalized-mencius/) adds the other splits of this paper.
+- **A family of leaderless generalized protocols** has a template with two modules (*generalized*:
+  only commands that depend on each other need an order, our gloss). One finds the
   dependencies between commands, and the other chooses and executes them. The goal is to unify
-  protocols such as EPaxos and Caesar, but the split can also give speed: the paper calls it an
-  example of compartmentalization.
+  protocols such as EPaxos and Caesar, but the split can also give speed, so it is an example of
+  compartmentalization.
 
-Threads scale one process, and compartmentalization scales the protocol. The two fit together: one
-protocol can use both.
+Threads work in one process, and compartmentalization works on the protocol. One protocol can use
+both.
 
 ## In paros
 

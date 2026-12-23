@@ -3,7 +3,7 @@ layout: ../../../../layouts/Paper.astro
 paper: compartmentalized
 topic: limits-and-costs
 scenes: "limits-and-costs"
-description: Compartmentalization gives throughput and pays with machines and network delays. The replicas are its last limit.
+description: Compartmentalization gives throughput and pays with machines and network delays. The replicas are a fundamental limit.
 ---
 
 More throughput is not free. What does the method cost, and where does it stop?
@@ -21,9 +21,9 @@ More throughput is not free. What does the method cost, and where does it stop?
 If low latency is your goal, the paper tells you to choose a protocol made for it, such as CURP or
 SpecPaxos.
 
-**The replicas are the last limit.** The paper assumes nothing about the state machine, so it cannot
-split the replicas. Every replica must execute every write, and this sets a fundamental limit on the
-throughput.
+**The replicas are a fundamental limit.** The paper assumes nothing about the state machine, so it
+cannot split the replicas, and every replica must execute every write. The single leader is the other
+possible limit (section 8.1).
 
 If the state divides into independent parts, each group of replicas can hold one part. **With such
 shards, the throughput can grow again.** The paper points to the work of Bezerra and others for this.
