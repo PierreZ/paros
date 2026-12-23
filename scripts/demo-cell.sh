@@ -304,6 +304,7 @@ leads=$(controller)
 other=$((leads % 5 + 1))
 stop KILL "$other"
 says "$(socket_of "$other") does not answer" parosctl status
+says "$(socket_of "$other")  *- does not answer: " parosctl show acme/orders
 wrote parosctl write acme/orders "one machine is dead"
 read_all
 start "$other"

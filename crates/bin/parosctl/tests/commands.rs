@@ -2,6 +2,7 @@
 //! line refuses. The commands run against a cell in the example `cell_sim`
 //! of parosd.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -13,6 +14,7 @@ use paros_consensus::membership::QuorumSystem;
 use paros_control::cell::{Cell, CellIds, IndexRole, Plan, Shape};
 use parosctl::data::{committed, escaped, lines};
 use parosctl::show::show;
+use parosctl::status::Asked;
 use parosctl::{Cli, Command, Details, JournalPath, Reach, TenantCommand, formed, numbered};
 
 fn parse(line: &str) -> Result<Cli, ErrorKind> {
@@ -43,7 +45,11 @@ fn cell(count: u8) -> Cell {
 /// `count` machines.
 fn shown(count: u8) -> String {
     let cell = cell(count);
-    show(&path("acme/orders"), &cell.describe(cell.control()))
+    show(
+        &path("acme/orders"),
+        &cell.describe(cell.control()),
+        &BTreeMap::new(),
+    )
 }
 
 #[test]
@@ -197,6 +203,7 @@ By machine:
   10.0.1.3:4500          - node, matchmaker, controller, proxy leader, batcher, unbatcher
 
 The cell booked these machines when it created the journal.
+`parosctl status details' prints the nodes that are its members now.
 "
     );
     assert_eq!(shown(3), expected);
@@ -237,11 +244,40 @@ By machine:
   10.0.1.5:4500          - spare node, spare matchmaker, batcher, unbatcher
 
 The cell booked these machines when it created the journal.
+`parosctl status details' prints the nodes that are its members now.
 ";
     assert_eq!(
-        show(&path("acme/orders"), &cell.describe(&booking)),
+        show(
+            &path("acme/orders"),
+            &cell.describe(&booking),
+            &BTreeMap::new()
+        ),
         expected
     );
+}
+
+#[test]
+fn show_marks_the_machines_that_do_not_run_their_roles() {
+    let cell = cell(5);
+    let asked = [
+        (socket(1), Asked::Silent),
+        (socket(2), Asked::Is(MachineId(2))),
+        (socket(3), Asked::Is(MachineId(9))),
+        (socket(4), Asked::Answers),
+    ];
+    let journal = cell.describe(cell.control());
+    let text = show(&path("acme/orders"), &journal, &asked.into());
+    let says = |n: u8| {
+        let start = format!("  {}          - ", socket(n));
+        let line = text.lines().find_map(|line| line.strip_prefix(&start));
+        line.expect("a line for each machine").to_owned()
+    };
+    assert!(says(1).starts_with("does not answer: node, "), "{text}");
+    assert!(says(2).starts_with("node, "), "{text}");
+    let new = "a new machine, runs none of: node, ";
+    assert!(says(3).starts_with(new), "{text}");
+    assert!(says(4).starts_with("spare node, "), "{text}");
+    assert!(says(5).starts_with("spare node, "), "{text}");
 }
 
 #[test]

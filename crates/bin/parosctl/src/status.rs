@@ -36,7 +36,7 @@ use paros_control::cell::Shape;
 use paros_journal::wire::Members;
 use paros_protocol::Health;
 
-pub use gather::{FACTS, LONGEST, gather};
+pub use gather::{FACTS, LONGEST, gather, who};
 
 /// What the calls answered.
 #[derive(Clone, Debug)]

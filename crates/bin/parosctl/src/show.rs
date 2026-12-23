@@ -1,5 +1,5 @@
 //! What `show` prints: the machines of each role of a journal, then the roles
-//! of each machine.
+//! of each machine, and whether that machine runs them.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -10,6 +10,7 @@ use paros_consensus::membership::QuorumSystem;
 use paros_control::cell::{Booking, IndexRole};
 
 use crate::JournalPath;
+use crate::status::Asked;
 
 /// One role of a journal, with its machines.
 struct Row {
@@ -20,9 +21,14 @@ struct Row {
     lines: Vec<(String, Vec<SocketAddr>)>,
 }
 
-/// What [`Command::Show`](crate::Command::Show) prints.
+/// What [`Command::Show`](crate::Command::Show) prints. `asked` is what
+/// answered at the addresses of the machines of the journal.
 #[must_use]
-pub fn show(name: &JournalPath, journal: &Description) -> String {
+pub fn show(
+    name: &JournalPath,
+    journal: &Description,
+    asked: &BTreeMap<SocketAddr, Asked>,
+) -> String {
     let booking = journal.booking();
     let rows = rows(journal);
     let mut text = format!("Journal `{name}':\n");
@@ -52,10 +58,21 @@ pub fn show(name: &JournalPath, journal: &Description) -> String {
         }
     }
     for (socket, roles) in roles {
-        let socket = socket.to_string();
-        writeln!(text, "  {socket:<22} - {}", roles.join(", ")).expect("a String takes every text");
+        let trouble = match asked.get(&socket) {
+            Some(Asked::Silent) => "does not answer: ",
+            // The machine that the cell booked lost its disk.
+            Some(Asked::Is(id)) if !journal.machines().contains_key(id) => {
+                "a new machine, runs none of: "
+            }
+            Some(Asked::Is(_) | Asked::Answers) | None => "",
+        };
+        let (socket, roles) = (socket.to_string(), roles.join(", "));
+        writeln!(text, "  {socket:<22} - {trouble}{roles}").expect("a String takes every text");
     }
-    text.push_str("\nThe cell booked these machines when it created the journal.\n");
+    text.push_str(
+        "\nThe cell booked these machines when it created the journal.
+`parosctl status details' prints the nodes that are its members now.\n",
+    );
     text
 }
 

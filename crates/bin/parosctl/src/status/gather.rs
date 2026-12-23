@@ -122,8 +122,9 @@ fn every<F: Future>(each: impl Iterator<Item = F>) -> impl Future<Output = Vec<F
     stream::iter(each).buffered(AT_ONCE).collect()
 }
 
-/// What answers at each address of `sockets`.
-async fn who<P: RpcProviders>(
+/// What answers at each address of `sockets`. It takes no longer than the wait
+/// for one machine that is silent.
+pub async fn who<P: RpcProviders>(
     client: &Client<P>,
     sockets: impl Iterator<Item = SocketAddr>,
 ) -> BTreeMap<SocketAddr, Asked> {
