@@ -118,7 +118,7 @@ pub enum ReconfigurerPhase {
         /// member counts only once its last page is taken and checked.
         acks: BTreeMap<MatchmakerId, JournalRegistry>,
         /// The frozen registries that are still coming in pages, one per
-        /// member (M16: a stop answer comes in pages). A member here does
+        /// member (M17: a stop answer comes in pages). A member here does
         /// not count for the stop quorum.
         partial: BTreeMap<MatchmakerId, PagedRegistry>,
         /// The members that refused the stop because they serve the chosen
@@ -198,7 +198,7 @@ pub enum ReconfigurerStep {
         reconstruction: Reconstruction,
     },
     /// A member that does not hold the bootstrap asked a new page of it
-    /// (departure M16), and the page went.
+    /// (departure M17), and the page went.
     BootstrapPaged,
     /// One more member holds the bootstrap; `remaining` more before a
     /// majority of the proposed set does.
@@ -393,15 +393,15 @@ pub struct MatchmakerReconfigurer {
     /// Driver ticks since the running phase last made progress (see
     /// [`MatchmakerReconfigurer::stalled_for`]).
     elapsed: u64,
-    /// The most registrations one bootstrap page carries (departure M16).
+    /// The most registrations one bootstrap page carries (departure M17).
     registry_page: usize,
     /// For each member that does not hold the bootstrap yet, where the page
-    /// it last asked starts and the page last sent to it (departure M16).
+    /// it last asked starts and the page last sent to it (departure M17).
     boot: BTreeMap<MatchmakerId, BootCursor>,
 }
 
 /// Where a bootstrap that comes in pages stands at one member (departure
-/// M16): the transfer it names, the cursor it last asked, and the cursor of
+/// M17): the transfer it names, the cursor it last asked, and the cursor of
 /// the page last sent to it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct BootCursor {
@@ -451,7 +451,7 @@ impl MatchmakerReconfigurer {
     }
 
     /// This reconfigurer, sending at most `registry_page` registrations in
-    /// each bootstrap page (departure M16). The default is
+    /// each bootstrap page (departure M17). The default is
     /// [`REGISTRY_PAGE`].
     ///
     /// # Panics
@@ -493,7 +493,7 @@ impl MatchmakerReconfigurer {
     }
 
     /// Where the page last asked by each member stands, for the bootstrap
-    /// of the running phase (departure M16).
+    /// of the running phase (departure M17).
     #[must_use]
     pub fn boot_cursors(&self) -> Vec<(MatchmakerId, Option<Ballot>)> {
         let Some((_, held)) = self.bootstrap_in_flight() else {
@@ -515,7 +515,7 @@ impl MatchmakerReconfigurer {
     }
 
     /// A member that does not hold the bootstrap asks the page that starts
-    /// at `next` of the transfer `(set, digest)` (departure M16). A new
+    /// at `next` of the transfer `(set, digest)` (departure M17). A new
     /// cursor is kept, and the page goes at once unless it is the page last
     /// sent; a repeat of the cursor already heard changes nothing.
     fn fold_bootstrap_paged(
@@ -1166,7 +1166,7 @@ impl MatchmakerReconfigurer {
     }
 
     /// Each bootstrap page in `queue` is the page last sent to its member
-    /// (departure M16).
+    /// (departure M17).
     fn note_sent(&mut self, queue: &[(MatchmakerId, ReconfigureRequest)]) {
         for (m, request) in queue {
             if let ReconfigurePurpose::Bootstrap { set, page } = &request.purpose {
@@ -1191,7 +1191,7 @@ impl MatchmakerReconfigurer {
         let me = self.node;
         let mut queue = Vec::new();
         // Each member gets the page at the cursor it last asked (departure
-        // M16): the start, until it asks another.
+        // M17): the start, until it asks another.
         let bootstrap_to = |queue: &mut Vec<_>,
                             bootstrap: &PendingBootstrap,
                             held: &dyn Fn(&MatchmakerId) -> bool| {
@@ -1514,7 +1514,7 @@ impl MatchmakerReconfigurer {
             return ReconfigurerStep::Ignored;
         }
         // The page joins the registry of `from` that is still coming in
-        // pages (M16). A page out of turn, a page of another registry, and
+        // pages (M17). A page out of turn, a page of another registry, and
         // a whole registry that does not match its digest or holds a
         // registration below its own watermark move nothing; the broken
         // walk starts again at the next re-send.

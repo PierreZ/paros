@@ -298,7 +298,7 @@ pub struct Matchmaker {
     /// (#338), [`Limits::registry_page`], and the bootstrap transfers it
     /// keeps, [`Limits::bootstrap_transfers`].
     limits: Limits,
-    /// The bootstraps that come in pages here (departure M16), at most
+    /// The bootstraps that come in pages here (departure M17), at most
     /// [`Limits::bootstrap_transfers`], in memory only: a matchmaker that restarts
     /// holds none and asks each owner for the start again.
     transfers: Vec<Transfer>,
@@ -307,7 +307,7 @@ pub struct Matchmaker {
     fed: u64,
 }
 
-/// One bootstrap that comes in pages to a matchmaker (departure M16): the
+/// One bootstrap that comes in pages to a matchmaker (departure M17): the
 /// proposed set, the walk of its pages, and when it last took a page.
 #[derive(Clone, Debug)]
 struct Transfer {
@@ -429,7 +429,7 @@ impl Matchmaker {
     }
 
     /// The sets of the bootstraps that come in pages here, in memory only
-    /// (departure M16).
+    /// (departure M17).
     #[must_use]
     pub fn transfer_sets(&self) -> Vec<&MatchmakerSet> {
         self.transfers.iter().map(|t| &t.set).collect()

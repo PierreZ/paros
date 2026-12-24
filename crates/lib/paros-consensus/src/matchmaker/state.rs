@@ -168,7 +168,7 @@ impl JournalRegistry {
     }
 }
 
-/// One page of a [`JournalRegistry`] as a handover carries it (M16 in
+/// One page of a [`JournalRegistry`] as a handover carries it (M17 in
 /// `docs/design/paper-departures.md`, #1873 (page the handover registry)):
 /// a stop answer and a bootstrap come in pages, so no packet grows with
 /// the registry. The cursor is a ballot, as for a matchmaking page (M10).

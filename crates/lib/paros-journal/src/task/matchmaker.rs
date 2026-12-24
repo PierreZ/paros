@@ -93,7 +93,7 @@ where
             announce(config, id, &me, &network, &mut asked, ticks).await;
             continue;
         };
-        // A request of a node, or a controller that asks for the feedback,
+        // A request of a node, or a task that asks for the feedback,
         // reaches a matchmaker. Anything else is not for it: a correct peer
         // does not send it here.
         let (request, reply_to) = match packet {
@@ -123,7 +123,7 @@ where
         ready.advance();
         // The matchmaker holds a part of a bootstrap, in memory only: a
         // restart here loses it, and the next page gets the answer that asks
-        // the first page again (departure M16).
+        // the first page again (departure M17).
         if replies.iter().any(|(_, reply)| {
             matches!(
                 reply,

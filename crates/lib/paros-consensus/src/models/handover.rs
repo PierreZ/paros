@@ -188,7 +188,7 @@ enum PhaseShape {
         target: Vec<MatchmakerId>,
         acks: Vec<MatchmakerId>,
         /// Each frozen registry still in pages, with where its next page
-        /// starts (M16).
+        /// starts (M17).
         partial: Vec<(MatchmakerId, Option<Ballot>)>,
         activated: Vec<MatchmakerId>,
         quorum: usize,
@@ -198,7 +198,7 @@ enum PhaseShape {
         set: MatchmakerSet,
         acks: Vec<MatchmakerId>,
         /// Where each member that does not hold the bootstrap asked its next
-        /// page (M16).
+        /// page (M17).
         cursors: Vec<(MatchmakerId, Option<Ballot>)>,
     },
     Deciding {
@@ -366,7 +366,7 @@ struct Reach {
     /// again and answered `Learned` again.
     chosen_resent_to_activated: u64,
     /// A reconfigurer took a page of a stop answer that was not the last
-    /// (M16): the frozen registry came in more than one page.
+    /// (M17): the frozen registry came in more than one page.
     stop_paged: u64,
     /// A frozen registry that a reconfigurer counted was checked against
     /// the disk of its member (claim 11).
@@ -374,9 +374,9 @@ struct Reach {
     /// A forged stop page that claimed to be the last was delivered, and
     /// the reconfigurer did not count its member.
     forged_refused: u64,
-    /// A reconfigurer sent a bootstrap page that was not the last (M16).
+    /// A reconfigurer sent a bootstrap page that was not the last (M17).
     boot_paged: u64,
-    /// A forged bootstrap page was delivered to a matchmaker (M16).
+    /// A forged bootstrap page was delivered to a matchmaker (M17).
     boot_forged: u64,
     /// A bootstrap on a disk was checked against the bootstraps the owners
     /// handed out (claim 10).
@@ -586,12 +586,12 @@ struct World {
     /// draws one.
     finish_target: Option<Vec<MatchmakerId>>,
     /// Whether the reply being delivered is a forged stop page that claims
-    /// to be the last one (M16): the fold must not count its member.
+    /// to be the last one (M17): the fold must not count its member.
     forged_last: bool,
     /// The page size of every matchmaker and reconfigurer of this seed.
     page: usize,
     /// Each bootstrap, set and folded registry, that an owner handed out in
-    /// pages (claim 10, M16). Compared whole, not by digest.
+    /// pages (claim 10, M17). Compared whole, not by digest.
     handed: Vec<PendingBootstrap>,
 }
 
@@ -1722,7 +1722,7 @@ impl World {
         self.forged_last = false;
     }
 
-    /// Forges a stop page that is not the last (M16): it claims to be the
+    /// Forges a stop page that is not the last (M17): it claims to be the
     /// last, it loses one registration of its range, or it carries the
     /// digest of another reconstruction. A walk never counts its member
     /// with such a page: the digest of the whole registry refuses it
@@ -2123,7 +2123,7 @@ impl World {
 
     /// Claim 11: a frozen registry that a reconfigurer counts for its stop
     /// quorum is the frozen registry on the disk of its member, whatever
-    /// pages it came in (M16). A member whose disk left that frozen
+    /// pages it came in (M17). A member whose disk left that frozen
     /// generation has nothing left to compare with.
     fn check_frozen_acks(&mut self) {
         let mut checked = 0;
@@ -2162,7 +2162,7 @@ impl World {
     }
 
     /// Claim 10: a bootstrap that a disk holds is one that an owner handed
-    /// out whole, whatever pages it came in, forged ones included (M16).
+    /// out whole, whatever pages it came in, forged ones included (M17).
     fn check_pending_handed(&mut self) {
         let mut checked = 0;
         for (i, site) in self.sites.iter().enumerate() {

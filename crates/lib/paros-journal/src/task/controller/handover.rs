@@ -919,7 +919,7 @@ fn serving_members(
         .collect()
 }
 
-/// A page of a handover that a reply carries or asks for (departure M16).
+/// A page of a handover that a reply carries or asks for (departure M17).
 #[derive(Clone, Copy)]
 enum Page {
     /// A stop answer past the first page of its registry.

@@ -80,7 +80,7 @@ fn no_bootstrap_transfer_is_refused() {
     .assert_valid();
 }
 
-/// More bootstrap transfers than the ceiling pass the memory bound of M16.
+/// More bootstrap transfers than the ceiling pass the memory bound of M17.
 /// The check refuses them.
 #[test]
 #[should_panic(expected = "a matchmaker keeps at most BOOTSTRAP_TRANSFERS bootstrap transfers")]

@@ -1700,7 +1700,7 @@ fn stop_cursor(r: &mut MatchmakerReconfigurer, m: u64) -> Option<Ballot> {
     *cursors.last().expect("a Stop is queued")
 }
 
-/// M16: a page that is not the one at the cursor changes nothing, and a
+/// M17: a page that is not the one at the cursor changes nothing, and a
 /// page at the cursor asks the next one at once.
 #[test]
 fn a_stop_page_out_of_turn_changes_nothing() {
@@ -1737,7 +1737,7 @@ fn a_stop_page_out_of_turn_changes_nothing() {
     assert_eq!(stop_cursor(&mut r, 0), Some(ballot(3, 1)));
 }
 
-/// M16: a member counts for the stop quorum only once its last page is
+/// M17: a member counts for the stop quorum only once its last page is
 /// taken, and the reconstruction holds every page.
 #[test]
 fn a_member_counts_for_the_stop_quorum_only_after_its_last_page() {
@@ -1768,7 +1768,7 @@ fn a_member_counts_for_the_stop_quorum_only_after_its_last_page() {
     assert_eq!(reconstruction.bootstrap.registry.history, registry.history);
 }
 
-/// M16: a walk whose pages rebuild a registry that does not match its
+/// M17: a walk whose pages rebuild a registry that does not match its
 /// digest is dropped, and the next re-send asks from the start.
 #[test]
 fn a_stop_walk_with_another_digest_starts_again() {
@@ -1800,7 +1800,7 @@ fn a_stop_walk_with_another_digest_starts_again() {
     assert_eq!(stop_cursor(&mut r, 0), None, "asked from the start");
 }
 
-/// M16, rule D: each page taken restarts the stall clock, so a registry of
+/// M17, rule D: each page taken restarts the stall clock, so a registry of
 /// ten pages freezes under a stall bound of two ticks.
 #[test]
 fn a_long_stop_walk_restarts_the_stall_clock_at_each_page() {
@@ -1831,7 +1831,7 @@ fn a_long_stop_walk_restarts_the_stall_clock_at_each_page() {
     }
 }
 
-/// M16: two walks of one frozen member give its frozen registry, whatever
+/// M17: two walks of one frozen member give its frozen registry, whatever
 /// the page size, and the pages fold into it.
 #[test]
 fn a_walk_of_frozen_pages_gives_the_frozen_registry() {
@@ -1854,7 +1854,7 @@ fn a_walk_of_frozen_pages_gives_the_frozen_registry() {
     }
 }
 
-/// M16: a page at the cursor of another registry (another digest, watermark
+/// M17: a page at the cursor of another registry (another digest, watermark
 /// or retired set) is not taken, and the walk keeps its cursor.
 #[test]
 fn a_page_of_another_registry_at_the_cursor_is_not_taken() {
@@ -1878,7 +1878,7 @@ fn a_page_of_another_registry_at_the_cursor_is_not_taken() {
     assert!(matches!(taken, PageTaken::More(_)));
 }
 
-/// M16: a page whose next cursor is not past its last registration breaks
+/// M17: a page whose next cursor is not past its last registration breaks
 /// the walk, so a walk never asks the same range twice.
 #[test]
 fn a_page_whose_next_cursor_does_not_move_breaks_the_walk() {
@@ -1897,7 +1897,7 @@ fn a_page_whose_next_cursor_does_not_move_breaks_the_walk() {
     ));
 }
 
-/// M16: a member that serves the chosen successor has no frozen copy left:
+/// M17: a member that serves the chosen successor has no frozen copy left:
 /// its walk is dropped, and a late page of it is not taken.
 #[test]
 fn a_member_that_serves_the_successor_drops_its_walk() {
@@ -1969,7 +1969,7 @@ fn paged(m: u64, registry: &JournalRegistry, next: Option<Ballot>) -> Reconfigur
     }
 }
 
-/// M16, rule D: a bootstrap of ten pages ends under a stall bound of two
+/// M17, rule D: a bootstrap of ten pages ends under a stall bound of two
 /// ticks, because each page that a member asks restarts the clock.
 #[test]
 fn a_bootstrap_of_ten_pages_ends_under_a_short_stall_bound() {
@@ -1995,7 +1995,7 @@ fn a_bootstrap_of_ten_pages_ends_under_a_short_stall_bound() {
     }
 }
 
-/// M16: a member that asks the page it asked already gets nothing new, and a
+/// M17: a member that asks the page it asked already gets nothing new, and a
 /// member that asks from the start again gets the first page at once.
 #[test]
 fn a_repeated_ask_of_a_bootstrap_page_sends_nothing() {
@@ -2033,7 +2033,7 @@ fn a_repeated_ask_of_a_bootstrap_page_sends_nothing() {
     ));
 }
 
-/// M16: a re-send gives each member the page at the cursor it asked, so a
+/// M17: a re-send gives each member the page at the cursor it asked, so a
 /// lost page is sent again.
 #[test]
 fn a_resend_gives_each_member_the_page_it_asked() {

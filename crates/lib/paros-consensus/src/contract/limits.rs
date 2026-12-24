@@ -86,7 +86,7 @@ pub const REGISTRY_PAGE: usize = 64;
 const _: () = assert!(REGISTRY_PAGE > 0);
 
 /// The ceiling of the bootstrap transfers a matchmaker keeps in memory at
-/// once ([`Limits::bootstrap_transfers`], departure M16 of
+/// once ([`Limits::bootstrap_transfers`], departure M17 of
 /// `docs/design/paper-departures.md`): one for each owner
 /// that bootstraps it in pages. A new transfer past the bound takes the place
 /// of the one that got a page least recently. After the faults stop, a journal

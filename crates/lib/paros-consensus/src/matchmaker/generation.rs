@@ -154,7 +154,7 @@ impl Matchmaker {
         }
     }
 
-    /// Take one page of a bootstrap of `set` (departure M16). The refusals
+    /// Take one page of a bootstrap of `set` (departure M17). The refusals
     /// of [`Self::bootstrap_refusal`] come first, on each page. A member that
     /// holds a bootstrap of `set` answers `Bootstrapped` and keeps no page.
     /// Else the page goes to the transfer of `(set, digest)` when it starts

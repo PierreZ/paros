@@ -1430,7 +1430,7 @@ fn a_held_bootstrap_is_never_replaced() {
 
 /// A bootstrap whose history reaches below its own watermark is not held
 /// and writes nothing: no member holds a registry its own floor says is
-/// collected. The member asks the bootstrap again from the start (M16).
+/// collected. The member asks the bootstrap again from the start (M17).
 #[test]
 fn a_bootstrap_with_a_record_below_its_floor_is_refused() {
     let successor = set(1, &[0, 1, 2]);
@@ -1771,7 +1771,7 @@ fn a_decree_vote_for_another_generation_is_refused_and_records_nothing() {
 }
 
 /// A whole bootstrap in one page: a registry that fits one page needs no
-/// second (departure M16).
+/// second (departure M17).
 fn boot(bootstrap: PendingBootstrap) -> ReconfigurePurpose {
     ReconfigurePurpose::Bootstrap {
         page: bootstrap.registry.page(None, usize::MAX),
@@ -1819,7 +1819,7 @@ fn asks(outcome: &ReconfigureOutcome) -> Option<Ballot> {
     }
 }
 
-/// M16: pages taken in cursor order give the whole bootstrap; a page out of
+/// M17: pages taken in cursor order give the whole bootstrap; a page out of
 /// turn changes nothing and answers the cursor held.
 #[test]
 fn a_bootstrap_in_pages_is_held_after_its_last_page() {
@@ -1854,7 +1854,7 @@ fn a_bootstrap_in_pages_is_held_after_its_last_page() {
     assert_eq!(mm.hard_state().pending, vec![bootstrap]);
 }
 
-/// M16: the pages wait in memory only, so a matchmaker that restarts in the
+/// M17: the pages wait in memory only, so a matchmaker that restarts in the
 /// middle of a bootstrap asks for the start again.
 #[test]
 fn a_matchmaker_that_restarts_in_a_bootstrap_asks_the_start() {
@@ -1872,7 +1872,7 @@ fn a_matchmaker_that_restarts_in_a_bootstrap_asks_the_start() {
     assert_eq!(mm.hard_state().pending, Vec::new());
 }
 
-/// M16: a member that holds a bootstrap of the set answers `Bootstrapped`
+/// M17: a member that holds a bootstrap of the set answers `Bootstrapped`
 /// to a page of another transfer of that set, and keeps the one it holds.
 #[test]
 fn a_held_bootstrap_answers_a_page_of_another_transfer() {
@@ -1886,7 +1886,7 @@ fn a_held_bootstrap_answers_a_page_of_another_transfer() {
     assert_eq!(mm.hard_state().pending, vec![held]);
 }
 
-/// M16: a page of the set a member already holds drops only the transfers
+/// M17: a page of the set a member already holds drops only the transfers
 /// of that set: the transfer of a later set goes on.
 #[test]
 fn a_page_of_a_held_set_keeps_the_transfers_of_other_sets() {
@@ -1909,7 +1909,7 @@ fn a_page_of_a_held_set_keeps_the_transfers_of_other_sets() {
     );
 }
 
-/// M16: a matchmaker keeps at most `Limits::bootstrap_transfers` transfers (`BOOTSTRAP_TRANSFERS` by default); a new one
+/// M17: a matchmaker keeps at most `Limits::bootstrap_transfers` transfers (`BOOTSTRAP_TRANSFERS` by default); a new one
 /// takes the place of the one fed least recently.
 #[test]
 fn the_fifth_transfer_takes_the_place_of_the_one_fed_least_recently() {
@@ -1948,7 +1948,7 @@ fn the_fifth_transfer_takes_the_place_of_the_one_fed_least_recently() {
     ));
 }
 
-/// M16: pages that rebuild a registry with another digest are dropped, and
+/// M17: pages that rebuild a registry with another digest are dropped, and
 /// the member asks the start again.
 #[test]
 fn a_bootstrap_whose_pages_do_not_match_their_digest_starts_again() {
@@ -1964,7 +1964,7 @@ fn a_bootstrap_whose_pages_do_not_match_their_digest_starts_again() {
     assert_eq!(mm.hard_state().pending, Vec::new());
 }
 
-/// M16: a transfer of a set that can no longer be chosen is dropped when the
+/// M17: a transfer of a set that can no longer be chosen is dropped when the
 /// successor is learned, at a spare that never activates.
 #[test]
 fn a_transfer_of_a_losing_set_is_dropped_when_the_successor_is_learned() {
@@ -1984,7 +1984,7 @@ fn a_transfer_of_a_losing_set_is_dropped_when_the_successor_is_learned() {
     assert_eq!(mm.transfer_sets(), Vec::<&MatchmakerSet>::new());
 }
 
-/// M16: a member that holds a bootstrap drops the other transfers of its
+/// M17: a member that holds a bootstrap drops the other transfers of its
 /// set, so an activation keeps only the transfers of later sets.
 #[test]
 fn a_held_bootstrap_drops_the_other_transfers_of_its_set() {
@@ -2007,7 +2007,7 @@ fn a_held_bootstrap_drops_the_other_transfers_of_its_set() {
     assert_eq!(mm.transfer_sets(), vec![&later.set]);
 }
 
-/// M16: two transfers of one set, interleaved, each rebuild their own
+/// M17: two transfers of one set, interleaved, each rebuild their own
 /// registry: a transfer is named by its set and its digest.
 #[test]
 fn two_transfers_of_one_set_do_not_mix_their_pages() {
@@ -2026,7 +2026,7 @@ fn two_transfers_of_one_set_do_not_mix_their_pages() {
     assert_eq!(mm.hard_state().pending, vec![b]);
 }
 
-/// M16: a page of exactly `REGISTRY_PAGE` registrations is taken whole.
+/// M17: a page of exactly `REGISTRY_PAGE` registrations is taken whole.
 #[test]
 fn a_bootstrap_page_at_the_page_ceiling_is_taken() {
     use crate::contract::limits::REGISTRY_PAGE;
@@ -2039,7 +2039,7 @@ fn a_bootstrap_page_at_the_page_ceiling_is_taken() {
     assert_eq!(mm.hard_state().pending, vec![full]);
 }
 
-/// M16: a page above `REGISTRY_PAGE` registrations is not taken.
+/// M17: a page above `REGISTRY_PAGE` registrations is not taken.
 #[test]
 fn a_bootstrap_page_above_the_page_ceiling_is_not_taken() {
     use crate::contract::limits::REGISTRY_PAGE;

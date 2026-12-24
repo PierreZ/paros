@@ -470,7 +470,7 @@ pub struct ReconfigureRequest {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ReconfigurePurpose {
     /// Freeze `generation` and report the page of its registry that starts
-    /// at `from_ballot` (`StopA`; M16: the report comes in pages).
+    /// at `from_ballot` (`StopA`; M17: the report comes in pages).
     Stop {
         /// The generation to freeze. A `Stop` names no target (#1766
         /// (matchmaker failure: one owner), rule 5): each owner brings its
@@ -480,7 +480,7 @@ pub enum ReconfigurePurpose {
         from_ballot: Option<Ballot>,
     },
     /// Hand one page of a proposed successor's initial state to one of its
-    /// members (departure M16): the member holds the bootstrap only once the
+    /// members (departure M17): the member holds the bootstrap only once the
     /// pages, in cursor order, rebuilt a registry with the page's digest.
     Bootstrap {
         /// The proposed set.
@@ -629,7 +629,7 @@ pub enum ReconfigureOutcome {
         successor: Option<MatchmakerSet>,
     },
     /// A bootstrap of `set` comes in pages here, and this member holds
-    /// none yet (departure M16): send the page that starts at
+    /// none yet (departure M17): send the page that starts at
     /// `next_from_ballot` (`None`: the start).
     BootstrapPaged {
         /// The proposed set of the transfer.

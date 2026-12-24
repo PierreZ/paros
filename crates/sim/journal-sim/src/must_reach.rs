@@ -428,15 +428,15 @@ pub const MUST_REACH: &[Must] = &[
     ),
     mark(
         "paros-journal: handover: a stop answer comes in pages",
-        "a frozen registry larger than `Limits::registry_page` comes in pages (M16)",
+        "a frozen registry larger than `Limits::registry_page` comes in pages (M17)",
     ),
     mark(
         "paros-journal: handover: a bootstrap goes in pages",
-        "a target asks the next page of a bootstrap, and it goes (M16)",
+        "a target asks the next page of a bootstrap, and it goes (M17)",
     ),
     mark(
         "paros-journal: handover: a target restarts the bootstrap",
-        "a target that restarted or dropped a transfer asks its first page again (M16)",
+        "a target that restarted or dropped a transfer asks its first page again (M17)",
     ),
     mark(
         "paros-journal: handover: a target takes the bootstrap",
@@ -777,6 +777,18 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "paros-journal: a matchmaker tells a task where a member is",
         "a client or a batcher learns a member that joined later from a matchmaker",
+    ),
+    mark(
+        "paros-journal: a node that knows no leader asks the matchmakers",
+        "a node that knows no leader asks the matchmakers where the members are",
+    ),
+    mark(
+        "paros-journal: a matchmaker tells a node where a member is",
+        "a node that asked learns a member that joined later from a matchmaker",
+    ),
+    mark(
+        "paros-journal: a matchmaker tells a node where a matchmaker is",
+        "a node that asked admits a matchmaker that joined later to its pool",
     ),
     mark(
         "journal-sim: a lost matchmaker's machine joins under a new id",
