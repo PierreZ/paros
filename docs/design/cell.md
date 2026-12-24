@@ -57,6 +57,17 @@ test them.
 - **A machine starts from its own disk.** Its manifest names the tasks that
   it runs, with their configurations. A cell that restarts as a whole comes
   back with no controller.
+- **A machine keeps the newest description of its journals.** When the control
+  journal shows that a booking grew, the machine writes the description of that
+  journal on its disk (`Entry::Seats`), for each journal that it carries and for
+  the two journals of the cell. It starts from these, not from the plan. A new
+  machine gets those of the two journals of the cell with the plan. So a cell
+  that replaced each of its first machines can still restart.
+- **A configuration does not grow with each loss.** It names the first members,
+  and each other task on a machine that is in service. So the frame of the
+  network, which is fixed at the start of a machine, has room for each journal
+  for its whole life (`Shape::most_nodes`). A node that starts with a newer
+  configuration than its store takes the new nodes in its pool.
 - **A store is formatted once.** The machine formats the store, writes that in
   its manifest, and then runs the task. The manifest is whole or lost, never
   older. A machine that lost it is a new machine: it deletes its stores and
@@ -337,7 +348,11 @@ library in its own machine, and the journal of the election is the only server.
   heal on the spares that are left, and the leader skips its proxy leader (D14 of
   [`paper-departures.md`](paper-departures.md)).
 - A booking grows by two or three ids each time that one of its machines loses
-  its disk, with no bound.
+  its disk, with no bound. Its description and the checkpoint grow with it.
+- A machine that was down while each machine of its newest description was
+  replaced finds no task of the control journal. It does not ask the others for
+  a newer description: only a machine with no plan asks. And a new machine keeps
+  the old descriptions when such a machine gave them.
 - A journal that healed on a spare stays there when the replacement comes. So
   its members in force can differ from the ones of its team, and the journals
   of one team can be on more than one copyset.

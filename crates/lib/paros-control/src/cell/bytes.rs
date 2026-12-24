@@ -86,6 +86,13 @@ impl Writer {
         self.u32(limits.bytes);
     }
 
+    pub(super) fn machines(&mut self, machines: &BTreeSet<MachineId>) {
+        self.count(machines.len());
+        for machine in machines {
+            self.u64(machine.0);
+        }
+    }
+
     pub(super) fn sockets(&mut self, sockets: &BTreeMap<MachineId, SocketAddr>) {
         self.count(sockets.len());
         for (machine, socket) in sockets {
@@ -262,6 +269,11 @@ impl<'a> Reader<'a> {
             }
         }
         Some(map)
+    }
+
+    pub(super) fn machines(&mut self) -> Option<BTreeSet<MachineId>> {
+        let machines = self.map(|input| Some((MachineId(input.u64()?), ())))?;
+        Some(machines.into_keys().collect())
     }
 
     fn seats<I: TaskId>(&mut self) -> Option<BTreeMap<I, MachineId>> {

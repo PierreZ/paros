@@ -62,7 +62,6 @@ use paros_control::cell::{
 };
 use paros_journal::config::{JournalConfig, Role};
 use paros_journal::handle::{CallError, Handle};
-use paros_journal_moonpool::address::host;
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, address};
 use paros_protocol::{Health, HealthRequest, OpenRequest};
 use paros_replicated_state_machine::journal::Page;
@@ -1267,10 +1266,8 @@ impl Runtime {
     /// Records as lost each task of `journal` with a store that is booked on an
     /// id whose machine lost its disk, maybe before it read the booking.
     async fn lose_old_ids(&self, journal: &Description, end: Duration) -> SimulationResult<()> {
-        let config = journal.config();
         for (role, machine) in journal.booking().tasks() {
-            let at = config.address(role).expect("a task of its journal");
-            let socket = host(at).parse().map_err(failed)?;
+            let socket = journal.machines()[&machine];
             if !diskless(role) && self.id_at(socket, end).await? != machine {
                 let booking = journal.booking();
                 let (tenant, journal) = (booking.tenant, booking.journal);

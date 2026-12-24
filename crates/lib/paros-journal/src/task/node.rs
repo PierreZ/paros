@@ -341,6 +341,13 @@ where
     // each boot (`ColocatedNode::restore_stored`), and the book learns
     // where they are.
     node.learn_from_core();
+    // The caller can give a configuration that is newer than the store: its new
+    // nodes and matchmakers are in the book already, so no announcement admits
+    // them.
+    let nodes: Vec<_> = config.nodes.keys().copied().collect();
+    node.core.extend_pool(&nodes);
+    let matchmakers: Vec<_> = config.matchmakers.keys().copied().collect();
+    node.core.extend_matchmaker_pool(&matchmakers);
     node.run(clock, random).await
 }
 

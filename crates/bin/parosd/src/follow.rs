@@ -19,7 +19,7 @@ use futures::stream::StreamExt;
 use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::RpcProviders;
 use paros_consensus::journal::WriterMode;
-use paros_control::cell::Cell;
+use paros_control::cell::{Cell, Description};
 use paros_protocol::CatalogRequest;
 use paros_replicated_state_machine::{Member, Tunables};
 
@@ -29,8 +29,9 @@ use crate::journal;
 use crate::machine::MachineError;
 use crate::watch::Watch;
 
-/// Follows the control journal of `cell`, a cell that read nothing yet. It
-/// ends only when the network stopped.
+/// Follows the control journal of `cell`, a cell that read nothing yet, from
+/// `control`, the newest description that this machine has. It ends only when
+/// the network stopped.
 ///
 /// A read that fails gives no state. The next one goes on from the records
 /// that the earlier ones took. A request of `asked` that waits for a slow or
@@ -38,11 +39,11 @@ use crate::watch::Watch;
 pub(crate) async fn follow<P: RpcProviders, W: Watch>(
     on: &Machinery<'_, P, W>,
     cell: Cell,
+    control: Description,
     cells: UnboundedSender<Cell>,
     mut asked: UnboundedReceiver<CatalogRequest>,
 ) -> MachineError {
     let (providers, settings) = (on.providers, on.settings);
-    let control = cell.describe(cell.control());
     let opened = journal::open(on, &control, "reader");
     let (handle, receiver) = match opened {
         Ok(opened) => opened,

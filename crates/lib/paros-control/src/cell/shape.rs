@@ -118,6 +118,10 @@ impl Shape {
     /// matchmakers.
     pub const SPARES: usize = 2;
 
+    /// The most matchmakers that a configuration names for the whole life of a
+    /// journal: the first members, also the lost ones, and one on each address.
+    pub const MOST_MATCHMAKERS: usize = 2 * Self::MATCHMAKERS + Self::SPARES;
+
     /// The controllers of a journal at its birth.
     pub const CONTROLLERS: usize = 3;
 
@@ -161,6 +165,14 @@ impl Shape {
     #[must_use]
     pub fn most_machines(&self) -> usize {
         self.members().saturating_add(Self::SPARES)
+    }
+
+    /// The most nodes that a configuration names for the whole life of a journal
+    /// of this shape: the first members, also the lost ones, and one on each
+    /// address.
+    #[must_use]
+    pub fn most_nodes(&self) -> usize {
+        self.members().saturating_add(self.most_machines())
     }
 
     /// How many machines the journal can lose at the same time, whichever

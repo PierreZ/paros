@@ -71,11 +71,11 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
             journal,
             lost,
         } = job;
-        let config = journal.config();
+        let config = journal.config_of(task.role).expect("a task of its journal");
         let me = config.address(task.role).expect("a task of its journal");
         // The next network of a task takes the place of the one before.
         let network = || {
-            let network = self.journals.network(&config, me)?;
+            let network = self.journals.network(&journal.config(), me)?;
             Ok::<_, std::io::Error>(self.watch.network(task, network))
         };
         let clock = MoonpoolClock(self.providers.time().clone());
