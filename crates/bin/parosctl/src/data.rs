@@ -15,9 +15,6 @@ use crate::program::SILENCE;
 use crate::terminal::Terminal;
 use crate::{CommandError, JournalPath, Range};
 
-/// The most records that `read` holds before it prints them.
-const PAGE: u64 = 1024;
-
 /// How often `read --follow` looks for new records at the end of a journal.
 const LOOK: Duration = Duration::from_millis(250);
 
@@ -142,7 +139,8 @@ pub(crate) async fn read<P: RpcProviders>(
         terminal.idle(range.follow);
         let mut away = false;
         while at < end {
-            let read = pin!(journal.read(at, end.min(last(at, PAGE))));
+            // Each page is printed at once: it is the progress of the command.
+            let read = pin!(journal.read_page(at, end));
             let read = match select(read, pin!(time.sleep(SILENCE))).await {
                 Either::Left((read, _)) => read,
                 Either::Right((_, read)) => {

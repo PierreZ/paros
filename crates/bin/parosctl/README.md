@@ -80,8 +80,8 @@ and one for each journal. The command ends in 12 seconds at most: what it did
 not read by then prints as `unknown`. With a `--timeout` below 12 seconds, the
 command can end with the error of the timeout and print no fact.
 
-Journals with no spare left, or too few machines for a new journal, get a
-sentence at the end. `status details` has no line for a disk that was lost when
+When journals have no spare left and no silent machine holds one, or when too few
+machines answer for a new journal, a sentence at the end says so. `status details` has no line for a disk that was lost when
 another machine has the address.
 
 `show` asks each machine of the journal who it is. One with no mark answers, and

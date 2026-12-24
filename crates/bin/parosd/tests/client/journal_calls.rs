@@ -11,6 +11,7 @@
 use std::collections::BTreeSet;
 use std::io;
 use std::pin::pin;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::Poll;
 use std::time::Duration;
@@ -585,6 +586,15 @@ async fn input_and_follow(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     records.extend(larger);
     records.push("after".to_owned());
 
+    // Two pages of the journal: each one is printed when it is there.
+    let reader = Person::default();
+    let from = count.to_string();
+    let read = types(ctx, &reader, &["read", ORDERS, "--from", &from]).await?;
+    assert_eq!(read, Ok(()));
+    let largest = &records[usize::try_from(count).expect("few")..];
+    assert_eq!(reader.printed(), largest.join("\n") + "\n");
+    assert_eq!(reader.prints.load(Ordering::Relaxed), 2);
+
     // One line that no write carries.
     let typist = Person::with(["small".to_owned(), "x".repeat(large * 3), "lost".to_owned()]);
     let ended = types(ctx, &typist, &["write", ORDERS]).await?;
@@ -592,6 +602,21 @@ async fn input_and_follow(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     records.push("small".to_owned());
     let count = records.len() as u64;
     assert_eq!(typist.printed(), data::committed(Seq(count - 1), 1));
+
+    // A person who stops typing for longer than the time of the cell.
+    let typist = Person::with(["first"]).and_more();
+    let types_on = async {
+        ctx.time().sleep(6 * LATE).await.map_err(failed)?;
+        assert_eq!(typist.printed(), data::committed(Seq(count), 1));
+        typist.types_last("last");
+        Ok::<_, SimulationError>(())
+    };
+    let (ended, typed) = join(types(ctx, &typist, &["write", ORDERS]), types_on).await;
+    typed?;
+    assert_eq!(ended?, Ok(()));
+    assert_eq!(typist.notes(), "");
+    records.extend(["first".to_owned(), "last".to_owned()]);
+    let count = count + 2;
 
     let reader = Person::default();
     let every = (count + 2).to_string();
