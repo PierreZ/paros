@@ -15,7 +15,7 @@
 //! ([`truth`]): also the spares, the fault tolerance, and the members and the
 //! spares of each machine.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -98,6 +98,13 @@ impl Looker {
                 "status of a healing journal after the faults",
             );
         }
+        let cannot = |line: &JournalLine| line.state == JournalState::CannotHeal;
+        if said.journals.iter().any(cannot) {
+            count(
+                "status of a journal that cannot heal",
+                "status of a journal that cannot heal after the faults",
+            );
+        }
         let mut machines = said.machines.iter().flatten();
         if machines.any(|line| line.state == MachineState::New) {
             self.record
@@ -158,6 +165,11 @@ impl Looker {
                     first.clone_from(&facts.controller);
                 }
                 facts.controller.clone_from(&first);
+            }
+            Some(Break::StatusForgetsLostTasks) => {
+                if let Some(controller) = &mut facts.controller {
+                    controller.lost.clear();
+                }
             }
             Some(Break::StatusKeepsMembers) => {
                 let mut first = self.election.lock().unwrap_or_else(PoisonError::into_inner);
@@ -223,11 +235,15 @@ pub(crate) struct InForce {
     pub(crate) spare_nodes: Vec<MachineId>,
     /// The machines of its other matchmakers.
     pub(crate) spare_matchmakers: Vec<MachineId>,
+    /// The machines whose node of this journal lost its store.
+    pub(crate) lost_nodes: BTreeSet<MachineId>,
+    /// The machines whose matchmaker of this journal lost its store.
+    pub(crate) lost_matchmakers: BTreeSet<MachineId>,
 }
 
 /// The report of a cell that is `cell`, whose machines are in `states` and
-/// whose `journals` are healthy: the two of the cell, then the ones of the
-/// tenants. `controller` has the turn.
+/// whose `journals` are healthy, or short of a node that no spare can replace:
+/// the two of the cell, then the ones of the tenants. `controller` has the turn.
 pub(crate) fn truth(
     cell: &Cell,
     states: &BTreeMap<MachineId, MachineState>,
@@ -238,7 +254,14 @@ pub(crate) fn truth(
     let line = |(id, machine): (&MachineId, &Machine)| {
         let holds = |one: &&InForce| one.nodes.contains(id) || one.matchmakers.contains(id);
         let waits = |one: &&InForce| {
-            !holds(one) && (one.spare_nodes.contains(id) || one.spare_matchmakers.contains(id))
+            // `status` counts a spare until a machine that answers says that its
+            // store is gone (`MachineLine::journals`).
+            let whole = |lost: &BTreeSet<MachineId>| {
+                state(id) != MachineState::Answers || !lost.contains(id)
+            };
+            let node = one.spare_nodes.contains(id) && whole(&one.lost_nodes);
+            let matchmaker = one.spare_matchmakers.contains(id) && whole(&one.lost_matchmakers);
+            !holds(one) && (node || matchmaker)
         };
         MachineLine {
             socket: machine.socket,
@@ -252,24 +275,32 @@ pub(crate) fn truth(
     };
     let mut machines: Vec<MachineLine> = cell.machines().iter().map(line).collect();
     machines.sort_by_key(|line| (line.socket, line.state == MachineState::Lost));
-    let ready = |spares: &[MachineId]| {
-        let answer = spares
-            .iter()
-            .filter(|id| state(id) == MachineState::Answers);
-        answer.count()
+    let runs = |id: &MachineId, lost: &BTreeSet<MachineId>| {
+        state(id) == MachineState::Answers && !lost.contains(id)
     };
-    // Every member of a healthy journal answers, and a majority must stay.
-    let tolerance = Some((Shape::CELL.members() - 1) / 2);
+    let ready = |spares: &[MachineId], lost: &BTreeSet<MachineId>| {
+        spares.iter().filter(|id| runs(id, lost)).count()
+    };
+    // Every member of a healthy journal answers. A journal never heals from a
+    // member that is down when no spare node answers from its store, and it
+    // tolerates one loss less.
     let line = |one: &InForce| {
         let at = one.nodes.iter().map(|id| cell.machines()[id].socket);
         let mut members: Vec<SocketAddr> = at.collect();
         members.sort_unstable();
+        let down = (one.nodes.iter()).filter(|id| !runs(id, &one.lost_nodes));
+        let spares = ready(&one.spare_nodes, &one.lost_nodes);
+        let short = if spares == 0 { down.count() } else { 0 };
         JournalLine {
             name: one.name.clone(),
-            state: JournalState::Healthy,
+            state: if short == 0 {
+                JournalState::Healthy
+            } else {
+                JournalState::CannotHeal
+            },
             members: Some(members),
-            spares: Some(ready(&one.spare_nodes).min(ready(&one.spare_matchmakers))),
-            tolerance,
+            spares: Some(spares.min(ready(&one.spare_matchmakers, &one.lost_matchmakers))),
+            tolerance: Shape::CELL.tolerates().checked_sub(short),
         }
     };
     let lines: Vec<JournalLine> = journals.iter().map(line).collect();
@@ -283,7 +314,7 @@ pub(crate) fn truth(
         tenants: Some(cell.tenants().len()),
         // The two journals of the cell are in no count.
         count: Some(lines.len() - 2),
-        tolerance,
+        tolerance: lines.iter().filter_map(|line| line.tolerance).min(),
         spares: lines.iter().filter_map(|line| line.spares).min(),
         journals: lines,
     }

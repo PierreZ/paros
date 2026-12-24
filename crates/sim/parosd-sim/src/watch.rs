@@ -237,6 +237,8 @@ impl Watch for Watched {
             journal: task.journal,
             ctx: self.ctx.clone(),
             record: self.record.clone(),
+            stays: self.planted == Some(Break::MatchmakersStay)
+                && matches!(task.role, Role::Controller(_)),
             _run: run,
         }))
     }
@@ -249,11 +251,17 @@ pub struct Running<N> {
     journal: JournalId,
     ctx: SimContext,
     record: Record,
+    /// The task is a controller under [`Break::MatchmakersStay`].
+    stays: bool,
     _run: Run,
 }
 
 impl<N: Network> Running<N> {
     async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
+        if self.stays && self.record.holds_one() && matches!(packet, Packet::ToMatchmaker { .. }) {
+            self.record.count("planted break");
+            return Ok(());
+        }
         if let Packet::ToMatchmaker {
             request: ToMatchmaker::Gc(gc),
             ..

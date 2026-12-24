@@ -65,9 +65,10 @@ moonpool-sim: `cargo run -p paros-client --example election`.
   have an effect: `create_as` with the same request id goes on.
 - A call of a `Journal` with no answer opens the journal again one time, with
   the machines that the cell knows then, and is tried for as long again.
-- `Client::init` needs an answer from every machine. When a majority of the
-  first members of a journal lost their disks before it ended, it gives
-  `InitError::LostMajority`, and each later run gives it too. The journals can
+- `Client::init` needs an answer from every machine. When a
+  journal lost more first members with their disks than its quorums can lose
+  (two nodes of four) before it ended, it gives
+  `InitError::LostQuorum`, and each later run gives it too. The journals can
   still run, if they moved to their spares in time. Else the operator empties
   the machines and starts again.
 - The cell has no access token: a tenant is a name space, not a wall.

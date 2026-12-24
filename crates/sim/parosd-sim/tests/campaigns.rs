@@ -1,5 +1,5 @@
-//! The campaigns of the cell: five machines, level by level, and the machines
-//! that break a rule.
+//! The campaigns of the cell: five machines, level by level, some
+//! levels also with four and with six, and the machines that break a rule.
 //!
 //! The seeds are new at each run. A level draws them in rounds of
 //! [`ROUND`], until its runs did what the level is for, at most [`ROUNDS`]
@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 
 use journal_sim::level::Level;
+use parosd_sim::MACHINES;
 use parosd_sim::campaign::Campaign;
 use parosd_sim::planted::Break;
 
@@ -21,7 +22,7 @@ const ROUND: usize = 6;
 const ROUNDS: usize = 10;
 
 /// What every level must do.
-const ALWAYS: [&str; 33] = [
+const ALWAYS: [&str; 32] = [
     "chain: a client lost its place",
     "chain: a client left in a write",
     "chain: a write with no answer was there",
@@ -50,35 +51,51 @@ const ALWAYS: [&str; 33] = [
     "status showed a machine that is down",
     "status showed a whole cell",
     "status with no controller",
-    "status of a healing journal after the faults",
     "late register of a lost machine",
     "control journal truncated",
     "read starts at a checkpoint",
     "creation while the truncate waits",
 ];
 
-/// Counts that a level with faults must reach while the faults run.
-const UNDER_FAULTS: &[&str] = &[
-    "status of a healing journal",
-    "chain: write while the faults run",
-];
-
-/// Runs green rounds at `level` until each of [`ALWAYS`] and of `wanted`
-/// happened, and of [`UNDER_FAULTS`] when the level has faults. Where machines
-/// restart, a controller seldom serves under faults that never pause, so few
-/// journals are created before the quiet tail. There, two more seeds of each
-/// round have their faults in waves.
-fn holds(level: Level, wanted: &[&'static str]) {
-    let faults = if level == Level::Calm {
-        &[]
+/// What `status` must say of a journal with a member that is down, in a cell of
+/// `machines` machines: while the faults run, and after them. With four, a
+/// journal has no spare node.
+fn with_a_member_down(machines: usize) -> [&'static str; 2] {
+    if machines == 4 {
+        [
+            "status of a journal that cannot heal",
+            "status of a journal that cannot heal after the faults",
+        ]
     } else {
-        UNDER_FAULTS
-    };
-    let must = [&ALWAYS[..], wanted, faults].concat();
+        [
+            "status of a healing journal",
+            "status of a healing journal after the faults",
+        ]
+    }
+}
+
+/// Runs green rounds at `level` until each of [`ALWAYS`], of `wanted` and of
+/// [`with_a_member_down`] happened, and a write of a chain while the faults run. A
+/// calm level has no faults, so it needs only the second one of
+/// [`with_a_member_down`]. Where machines restart, a controller seldom serves
+/// under faults that never pause, so few journals are created before the quiet
+/// tail. There, two more seeds of each round have their faults in waves.
+fn holds(level: Level, wanted: &[&'static str]) {
+    holds_with(MACHINES, level, wanted);
+}
+
+/// [`holds`], in a cell of `machines` machines.
+fn holds_with(machines: usize, level: Level, wanted: &[&'static str]) {
+    let [under_faults, after] = with_a_member_down(machines);
+    let mut must = [&ALWAYS[..], &[after], wanted].concat();
+    if level != Level::Calm {
+        must.extend([under_faults, "chain: write while the faults run"]);
+    }
     let mut seen = BTreeMap::new();
     for _ in 0..ROUNDS {
-        let waves = (level != Level::Calm).then(|| Campaign::new(level, 2).in_waves());
-        for round in [Campaign::new(level, ROUND)].into_iter().chain(waves) {
+        let seeds = |count| Campaign::new(level, count).machines(machines);
+        let waves = (level != Level::Calm).then(|| seeds(2).in_waves());
+        for round in [seeds(ROUND)].into_iter().chain(waves) {
             let report = round.run();
             println!("{}", report.text());
             assert!(report.is_green(), "{}", report.text());
@@ -120,7 +137,13 @@ fn holds_in_waves(level: Level) {
 /// Runs rounds at `level` with machines that break a rule, until a
 /// seed is red with a cause that names each of `rules`.
 fn turns_red(level: Level, planted: Break, rules: &[&str]) {
-    turn_red(|| Campaign::new(level, ROUND), planted, rules);
+    turns_red_with(MACHINES, level, planted, rules);
+}
+
+/// [`turns_red`], in a cell of `machines` machines.
+fn turns_red_with(machines: usize, level: Level, planted: Break, rules: &[&str]) {
+    let campaign = || Campaign::new(level, ROUND).machines(machines);
+    turn_red(campaign, planted, rules);
 }
 
 /// [`turns_red`] with rounds of `campaign`.
@@ -192,8 +215,8 @@ fn a_cell_heals_from_a_lost_disk() {
             "machine lost its disk",
             "lost node answers",
             "lost node of a created journal answers",
+            "journals went on without one machine",
             "journals went on without two machines",
-            "journal went on with one proxy leader",
             "health of a machine that did not register",
             "status showed a machine that did not register",
             "health showed a replaced machine and one that is down",
@@ -202,6 +225,45 @@ fn a_cell_heals_from_a_lost_disk() {
             "machine with a new id starts at a checkpoint",
             "register of a replaced machine",
             "late register refused while faults ran",
+            "machine with a matchmaker in force held down",
+            "cell settled with its machine back",
+        ],
+    );
+}
+
+/// With two spare nodes, a journal lives through the loss of two machines, one
+/// after the other.
+#[test]
+fn a_cell_of_six_goes_on_without_two_machines() {
+    holds_with(
+        6,
+        Level::Wipe,
+        &[
+            "machine lost its disk",
+            "journals went on without two machines",
+            "journal went on with one proxy leader",
+            "health showed a replaced machine and one that is down",
+            "status showed a replaced machine and one that is down",
+            "machine registered",
+        ],
+    );
+}
+
+/// The smallest cell. A journal has no spare node, so the fault engine takes no
+/// store of it. The machines restart, the network and the disks fail, and one
+/// machine is down at the end: the journals go on short of a node, and settle
+/// when it comes back.
+#[test]
+fn a_cell_of_four_holds_under_every_fault() {
+    holds_with(
+        4,
+        Level::Top,
+        &[
+            "machine asked for a restart",
+            "status with no answer",
+            "journal went on short of a node",
+            "machine with a matchmaker in force held down",
+            "cell settled with its machine back",
         ],
     );
 }
@@ -219,6 +281,9 @@ fn a_cell_holds_on_rotting_disks() {
             "machine lost its disk",
             "node store refused on damage",
             "lost node found no store",
+            "machine came back without the store of a node",
+            "machine came back without the store of a matchmaker",
+            "status with a lost store on a machine that answers",
         ],
     );
 }
@@ -283,10 +348,33 @@ fn a_machine_that_starts_no_diskless_task_again_turns_red() {
 
 #[test]
 fn a_journal_with_two_proxy_leaders_turns_red_when_it_loses_both() {
-    turns_red(
+    turns_red_with(
+        6,
         Level::Wipe,
         Break::TwoProxyLeaders,
         &["only proxy leader 0 of"],
+    );
+}
+
+#[test]
+fn a_journal_that_loses_two_members_of_its_grid_turns_red() {
+    // With two free spares, only the lost quorum stops the heal.
+    turns_red_with(
+        6,
+        Level::Calm,
+        Break::PastTheEdge,
+        &["are no quorum for", "and 2 spare nodes run"],
+    );
+}
+
+#[test]
+fn a_journal_that_keeps_its_matchmakers_on_a_dead_machine_turns_red() {
+    // With four machines, no node can heal: only the matchmakers move.
+    turns_red_with(
+        4,
+        Level::Calm,
+        Break::MatchmakersStay,
+        &["does not move its matchmakers off"],
     );
 }
 
@@ -358,6 +446,11 @@ fn a_status_that_keeps_an_old_controller_turns_red() {
 #[test]
 fn a_status_that_keeps_old_members_turns_red() {
     turns_red(Level::Reboot, Break::StatusKeepsMembers, &["status:"]);
+}
+
+#[test]
+fn a_status_that_forgets_a_lost_store_turns_red() {
+    turns_red(Level::Rot, Break::StatusForgetsLostTasks, &["status:"]);
 }
 
 #[test]

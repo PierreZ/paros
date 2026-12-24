@@ -3,7 +3,7 @@
 //!
 //! The network, the client and the tasks of the journal are the real ones,
 //! under moonpool-sim. The machines are played: the first one answers from a
-//! cell that it keeps in memory, and each of the three runs its tasks of the
+//! cell that it keeps in memory, and each of the four runs its tasks of the
 //! one journal that they know. `parosd` is the real machine.
 //!
 //! Run it with `cargo run -p paros-client --example client`.
@@ -338,7 +338,7 @@ impl Process for MachineProcess {
     }
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
-        let machines = (1..=3).map(|n| (MachineId(u64::from(n)), socket(n)));
+        let machines = (1..=4).map(|n| (MachineId(u64::from(n)), socket(n)));
         let ids = CellIds {
             tenant: TenantId(1),
             control: JournalId(2),
@@ -390,7 +390,7 @@ impl Process for MachineProcess {
 
 fn main() {
     let report = SimulationBuilder::new()
-        .processes(3, || Box::new(MachineProcess))
+        .processes(4, || Box::new(MachineProcess))
         .workload(Program)
         .set_iterations(1)
         .run()

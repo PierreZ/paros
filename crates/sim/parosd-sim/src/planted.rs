@@ -4,10 +4,13 @@
 //! [`Break::NeverSilent`], [`Break::NeverTruncates`] and
 //! [`Break::TruncatesAtOnce`] change the settings of the machine.
 //! [`Break::NoDiskless`] and [`Break::TwoProxyLeaders`] give a task a network
-//! that carries nothing. The breaks of `status` change what `parosctl` read, and
-//! [`Break::HealthHidesTask`] what the judge of the health read (`status.rs`).
-//! The breaks of the chain are in its clients (`chain.rs`). The other ones
-//! change the calls of the control journal ([`crate::line`]). The machine itself runs
+//! that carries nothing. [`Break::PastTheEdge`] stops more machines than a
+//! journal can lose (`program.rs`). [`Break::MatchmakersStay`] loses what the
+//! controllers of a journal send (`watch.rs`). The breaks of `status` change what
+//! `parosctl` read, and [`Break::HealthHidesTask`] what the judge of the health
+//! read (`status.rs`). The breaks of the chain are in its clients (`chain.rs`).
+//! The other ones change the calls of the control journal ([`crate::line`]). The
+//! machine itself runs
 //! unchanged.
 
 use std::io;
@@ -45,6 +48,12 @@ pub enum Break {
     /// The first proxy leader of each journal hears and sends nothing, so a
     /// journal has two. The loss of the machines of both ends its writes.
     TwoProxyLeaders,
+    /// At the end, two machines stop that carry nodes of one journal. A grid of
+    /// 2 x 2 has then no whole row or no whole column.
+    PastTheEdge,
+    /// While a machine is held down at the end, the controllers of the journals
+    /// say nothing to a matchmaker, so no set of matchmakers moves.
+    MatchmakersStay,
     /// A machine takes the control journal with no turn.
     LeadsWithoutTerm,
     /// A machine that began to take the control journal goes on after its lease
@@ -74,6 +83,8 @@ pub enum Break {
     StatusKeepsController,
     /// `parosctl status` believes the first members of a journal for ever.
     StatusKeepsMembers,
+    /// `status` does not know which tasks lost their store.
+    StatusForgetsLostTasks,
     /// `parosctl status` has no time limit for its facts.
     StatusHasNoLimit,
     /// A client of a created journal that takes the place again links to the
@@ -107,6 +118,8 @@ impl Break {
             Self::StopsReading
             | Self::NoDiskless
             | Self::TwoProxyLeaders
+            | Self::PastTheEdge
+            | Self::MatchmakersStay
             | Self::LeadsWithoutTerm
             | Self::LeadsLate
             | Self::StopsOnRefusal
@@ -118,6 +131,7 @@ impl Break {
             | Self::StatusTrustsAddress
             | Self::StatusKeepsController
             | Self::StatusKeepsMembers
+            | Self::StatusForgetsLostTasks
             | Self::StatusHasNoLimit
             | Self::ChainKeepsItsEnd
             | Self::ChainTrustsSilence

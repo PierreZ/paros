@@ -16,8 +16,8 @@
 #
 # The part `journal` runs journal-sim: 1200 seeds, the canary, and 50 seeds
 # of two journals on the same machines. The part `users` runs what is built on
-# the journal: parosd-sim (a cell of five machines, 100 seeds, then 8 seeds
-# in waves), the members of `replicated-state-machine-sim` (100 seeds with one
+# the journal: parosd-sim (a cell of five machines, 100 seeds, then 26
+# seeds with four machines, 26 with six, and 8 seeds in waves), the members of `replicated-state-machine-sim` (100 seeds with one
 # writer, 100 with many) and the candidates of `election-sim` (100 seeds).
 #
 # Level calm is the slowest, about 30 minutes for each part. In one job the two
@@ -87,6 +87,10 @@ jobs:
             record -two target/campaigns/nightly two "$LEVEL" "$((SEEDS / 24 + 1))"
           else
             record -cell target/campaigns/cell run "$LEVEL" "$CELL_SEEDS"
+            # The smallest cell, and one where a journal has two spare nodes.
+            for machines in 4 6; do
+              record "-cell-$machines" target/campaigns/cell run "$LEVEL" "$((CELL_SEEDS / 4 + 1))" "$machines"
+            done
             # The faults in waves, which strike a controller that serves: a
             # thirteenth of the seeds: each one is long.
             record -cell-waves target/campaigns/cell waves "$LEVEL" "$((CELL_SEEDS / 13 + 1))"
