@@ -172,8 +172,9 @@ check of one. Two operators can still do it: a check that fails at the one match
 reconfiguration naming the node leaves the matchmakers that agreed holding the node retired,
 while that matchmaker still holds the reconfiguration. A node records which matchmaker holds
 which node retired, from each `Retired` refusal; once those matchmakers leave its stored
-configuration with no quorum, it stores the newest registration a refusal names instead (#1692
-(no leader after a check of a named node), [`specs/tla/retire-takeover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-takeover/)). This rule is paros's,
+configuration with no quorum, its campaign ends and it picks no other configuration itself: the
+journal controller gives it a registration that the matchmakers keep (rule 1b, #1692 (no leader
+after a check of a named node), #1875 (the owner chooses)). This rule is paros's,
 not the paper's: [MMP] has no retirement record, and its configuration is the one a leader
 chose.
 

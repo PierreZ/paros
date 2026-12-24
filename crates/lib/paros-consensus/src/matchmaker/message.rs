@@ -306,7 +306,7 @@ pub enum MatchRefusal {
     /// The configuration names `node`, which this matchmaker allowed to
     /// retire from the journal (#1002 (retire fence gaps)): a later Phase 1
     /// could never have its promise. The candidate picks no other
-    /// configuration from it: the journal controller orders one
+    /// configuration from it: the journal controller gives it one
     /// (`ColocatedNode::adopt_registered`).
     Retired {
         /// The retired node the configuration names.

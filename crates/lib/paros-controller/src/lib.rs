@@ -201,7 +201,8 @@ pub enum Order {
         /// Who missed it.
         to: Learner,
     },
-    /// **The owner's adoption** (rule 1b): with no leader, the node `node`
+    /// **The owner's adoption** (rule 1b): with no leader, or while rule 2
+    /// holds on [`HoldReason::LeadershipMoves`], the node `node`
     /// takes `config`, which a matchmaker of the set in force keeps
     /// registered at `at`, as the configuration of its next campaign, bound
     /// to `at` (`ColocatedNode::adopt_registered`). The matchmakers refuse

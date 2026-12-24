@@ -86,7 +86,7 @@ configuration to the owner, and frankenpaxos gives a leader its configuration fr
 node takes one from a refusal. With no leader, the controller heals the state of #1692 itself.
 It does the same where rule 2 would hold on `LeadershipMoves`: a member whose campaign promised a
 ballot above the leader refuses the leader's beats, and with a blocked campaign configuration it
-campaigns for good and never wins (consensus-sim `retiring-owner`, seed 150, once M11 was gone). A configuration is **blocked** when the members of the matchmaker set in force that do
+campaigns for good and never wins. A configuration is **blocked** when the members of the matchmaker set in force that do
 not report a node of it retired (`MatchmakerFeedback::retired`) are not a quorum of the set; a
 member with no fresh feedback counts as one that does not refuse. The rule takes the lowest
 fresh node that does not lead, whose retire mark is not checked, and whose campaign

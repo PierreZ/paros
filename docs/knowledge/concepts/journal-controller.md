@@ -76,8 +76,8 @@ sequenceDiagram
 The rules are one ordered table (`rules.rs` of `paros-controller`, rules 1 to 14); the first rule that
 applies gives the decision. Rules 1 to 4 hold when the view cannot judge: no fresh leader, a
 higher ballot, no majority of matchmakers (or a matchmaker reports a configuration in force
-above the leader's), no Phase-1 quorum of fresh members. With no leader, rule 1b gives an
-order first (#1875 (the owner chooses)): when the matchmakers of the set in force refuse a
+above the leader's), no Phase-1 quorum of fresh members. With no leader, or while rule 2 holds
+on `LeadershipMoves`, rule 1b gives an order first (#1875 (the owner chooses)): when the matchmakers of the set in force refuse a
 node's campaign configuration for a retired node, so no quorum takes it, the controller gives the
 lowest such node the newest registration that a voter keeps and that no quorum refuses
 (`Order::Adopt`, `ColocatedNode::adopt_registered`), bound to the ballot of that registration.

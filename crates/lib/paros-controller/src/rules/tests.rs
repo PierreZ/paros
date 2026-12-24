@@ -2713,7 +2713,7 @@ fn rule_1b_takes_the_registration_with_the_highest_ballot() {
 }
 
 #[test]
-fn rule_1b_gives_nothing_while_a_leader_stands() {
+fn rule_1b_gives_nothing_while_a_leader_stands_with_no_node_above() {
     let kept = Some((ballot(3, 2), majority(&[2, 3, 4])));
     let mut view = blocked_view(&[kept.clone(), kept, None]);
     view.observe_node(leader(&majority(&[2, 3, 4]), &[]));

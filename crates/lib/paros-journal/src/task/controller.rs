@@ -190,7 +190,10 @@ struct Controller<'a, N> {
     /// leader fence read above it ends neither its proof nor its call
     /// ([`Self::pass_leader_fence`]); the answer of the node ends it, and
     /// so does a fresh leader that no fresh node is above, which replaces
-    /// every campaign configuration.
+    /// every campaign configuration. While a fresh node stays above every
+    /// fresh leader, only the node's answer ends it, and a later adoption
+    /// of the same target reuses its proof (`called`). Nothing waits on
+    /// it: the next call replaces `adopting`.
     adoptions: BTreeSet<(Ballot, Vec<NodeId>)>,
     /// The latest fence that this controller booked from its view
     /// ([`shard::Bookings`]). A leader bound to a later configuration ends

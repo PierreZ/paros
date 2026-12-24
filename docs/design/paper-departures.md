@@ -393,8 +393,8 @@ configuration"). A node also takes a configuration from a matchmaker's `Released
   records which matchmaker refused for which node (`RetiredHeard`). A leader refuses a move onto
   a configuration that those refusals leave with no matchmaker quorum, and a node refuses such an
   order or adoption (`ReconfigureRefusal::Retired`): that configuration can never register. The
-  node picks no other configuration from the refusal. With no leader, the journal controller gives
-  a node a configuration that a matchmaker keeps registered (rule 1b, `Order::Adopt`,
+  node picks no other configuration from the refusal. With no leader, or while rule 2 holds on
+  `LeadershipMoves`, the journal controller gives a node a configuration that a matchmaker keeps registered (rule 1b, `Order::Adopt`,
   `ColocatedNode::adopt_registered`; #1692 (no leader after a check of a named node), #1875 (the
   owner orders a node directly)). Check: consensus-sim `retiring-owner` heals the no-leader state
   of #1692 (`HEALED`); the control `Mutant::NoAdopt` drops each adoption and turns `HEALED` red.

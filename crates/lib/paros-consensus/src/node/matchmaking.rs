@@ -691,7 +691,7 @@ impl ColocatedNode {
     /// set: a matchmaker never drops a node it holds retired, so the fact
     /// stays true. The answer itself goes on unchanged.
     fn screen_retired(&mut self, matchmaker: MatchmakerId, answer: Answer) -> Answer {
-        if let Answer::Refused(MatchRefusal::Retired { node, .. }) = &answer {
+        if let Answer::Refused(MatchRefusal::Retired { node }) = &answer {
             self.retired_heard.hear(matchmaker, *node);
         }
         answer
@@ -1000,8 +1000,8 @@ impl ColocatedNode {
     /// is never booked again (`301b57d:specs/tla/retire-fence`, `Rebook = FALSE`).
     /// A belief that still names a retired node is stale, and the campaign
     /// on it ends once no quorum of the matchmakers can take it. The node
-    /// picks no other configuration itself: the journal controller orders a
-    /// registered one (`adopt_registered`, rule 1b of `paros-controller`).
+    /// picks no other configuration itself: the journal controller gives it
+    /// a registered one (`adopt_registered`, rule 1b of `paros-controller`).
     fn fold_campaign_refusal(
         &mut self,
         matchmaker: MatchmakerId,

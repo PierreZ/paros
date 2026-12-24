@@ -139,7 +139,7 @@ Two facts paros asserts make this hold:
   refuses each registration that names it (`MatchRefusal::Retired`). A node records which
   matchmaker refused for which node (`RetiredHeard`), and its campaign ends once no matchmaker
   quorum can take its configuration. The node picks no other configuration itself, as in [MMP
-  §4.2] the owner chooses: with no leader, the journal controller gives the lowest blocked node
+  §4.2] the owner chooses: with no leader, or while rule 2 holds on `LeadershipMoves`, the journal controller gives the lowest blocked node
   the newest registration that a voter of the set in force keeps and that no quorum refuses
   (rule 1b of `docs/design/journal-controller.md`, #1875; `ColocatedNode::adopt_registered`,
   bound `Heard(at)`). The dead registration stays in `H_b`, so Phase 1 still asks a quorum of
