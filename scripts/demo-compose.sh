@@ -101,7 +101,7 @@ docker compose kill
 began=$(now)
 scripts/compose.sh up
 read_all
-says "^The cell is available\. $SLOW" parosctl status
+says "^The cell is available\.$" parosctl status
 echo "all five are back after $(since "$began")"
 
 # ends CODE TEXT ARGS..: a container of machine 1, which must end with CODE and
