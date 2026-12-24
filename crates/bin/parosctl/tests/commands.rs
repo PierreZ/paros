@@ -2,6 +2,7 @@
 //! line refuses. The commands run against a cell in `tests/client/` of
 //! parosd.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -13,6 +14,7 @@ use paros_consensus::membership::QuorumSystem;
 use paros_control::cell::{Cell, CellIds, IndexRole, Plan, Shape};
 use parosctl::data::{committed, escaped, lines};
 use parosctl::show::show;
+use parosctl::status::Asked;
 use parosctl::{Cli, Command, Details, JournalPath, Reach, TenantCommand, formed, numbered};
 
 fn parse(line: &str) -> Result<Cli, ErrorKind> {
@@ -39,11 +41,22 @@ fn cell(count: u8) -> Cell {
     Cell::formed(&plan.expect("a plan"))
 }
 
+/// Each machine of `cell` answers, and says its id.
+fn all_answer(cell: &Cell) -> BTreeMap<SocketAddr, Asked> {
+    let machines = cell.machines().iter();
+    let asked = machines.map(|(id, machine)| (machine.socket, Asked::Is(*id)));
+    asked.collect()
+}
+
 /// What `show acme/orders` prints for the first journal of a cell of
 /// `count` machines.
 fn shown(count: u8) -> String {
     let cell = cell(count);
-    show(&path("acme/orders"), &cell.describe(cell.control()))
+    show(
+        &path("acme/orders"),
+        &cell.describe(cell.control()),
+        &all_answer(&cell),
+    )
 }
 
 #[test]
@@ -187,13 +200,17 @@ fn show_prints_the_machines() {
   Matchmakers            - {three}
   Spare matchmakers      - none
   Controllers            - {three}
+  Proxy leaders          - {three}
+  Batchers               - {three}
+  Unbatchers             - {three}
 
 By machine:
-  10.0.1.1:4500          - node, matchmaker, controller
-  10.0.1.2:4500          - node, matchmaker, controller
-  10.0.1.3:4500          - node, matchmaker, controller
+  10.0.1.1:4500          - node, matchmaker, controller, proxy leader, batcher, unbatcher
+  10.0.1.2:4500          - node, matchmaker, controller, proxy leader, batcher, unbatcher
+  10.0.1.3:4500          - node, matchmaker, controller, proxy leader, batcher, unbatcher
 
 The cell booked these machines when it created the journal.
+`parosctl status details' prints the nodes that are its members now.
 "
     );
     assert_eq!(shown(3), expected);
@@ -234,11 +251,41 @@ By machine:
   10.0.1.5:4500          - spare node, spare matchmaker, batcher, unbatcher
 
 The cell booked these machines when it created the journal.
+`parosctl status details' prints the nodes that are its members now.
 ";
     assert_eq!(
-        show(&path("acme/orders"), &cell.describe(&booking)),
+        show(
+            &path("acme/orders"),
+            &cell.describe(&booking),
+            &all_answer(&cell)
+        ),
         expected
     );
+}
+
+#[test]
+fn show_marks_each_machine_that_does_not_answer_as_itself() {
+    let cell = cell(5);
+    let asked = [
+        (socket(1), Asked::Silent),
+        (socket(2), Asked::Is(MachineId(2))),
+        (socket(3), Asked::Is(MachineId(9))),
+        (socket(4), Asked::Answers),
+    ];
+    let journal = cell.describe(cell.control());
+    let text = show(&path("acme/orders"), &journal, &asked.into());
+    let says = |n: u8| {
+        let start = format!("  {}          - ", socket(n));
+        let line = text.lines().find_map(|line| line.strip_prefix(&start));
+        line.expect("a line for each machine").to_owned()
+    };
+    assert!(says(1).ends_with(" (does not answer)"), "{text}");
+    assert!(!says(2).contains('('), "{text}");
+    let new = " (new machine, not registered)";
+    assert!(says(3).ends_with(new), "{text}");
+    // A machine that said no id can be a new one, and nobody asked machine 5.
+    assert!(says(4).ends_with(" (unknown)"), "{text}");
+    assert!(says(5).ends_with(" (unknown)"), "{text}");
 }
 
 #[test]

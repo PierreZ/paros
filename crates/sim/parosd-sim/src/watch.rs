@@ -24,9 +24,11 @@ use paros_journal_moonpool::storage::{self, NodeImage};
 use paros_replicated_state_machine::journal::Journal;
 use parosd::{Found, Watch};
 
+use crate::GROUP;
 use crate::line::Line;
 use crate::planted::Break;
-use crate::record::Record;
+use crate::record::{Record, Run};
+use crate::shape::diskless;
 
 /// What the harness sees of one start of a machine.
 pub struct Watched {
@@ -34,6 +36,8 @@ pub struct Watched {
     record: Record,
     /// The tasks that this start began from a store.
     stores: Stores,
+    /// The break of this start gives no network to a diskless task.
+    mute: bool,
     /// The number of this start.
     life: Life,
     level: Level,
@@ -56,10 +60,14 @@ impl Watched {
     #[must_use]
     pub fn new(ctx: &SimContext, record: &Record, level: Level, planted: Option<Break>) -> Self {
         record.starts(ctx);
+        let machines = ctx.topology().ips_in_group(GROUP);
+        let first = machines.first().is_some_and(|ip| ip == ctx.my_ip());
+        let mute = planted == Some(Break::NoDiskless) && first && record.ran_before(ctx);
         Self {
             ctx: ctx.clone(),
             record: record.clone(),
             stores: Stores::default(),
+            mute,
             life: record.reigns().new_life(ctx.my_ip()),
             level,
             planted,
@@ -170,7 +178,17 @@ impl Watch for Watched {
     }
 
     fn network<N: Network>(&self, task: Task, network: N) -> Seen<N> {
-        self.record.runs(task, &self.ctx);
+        let run = self.record.runs(task, &self.ctx);
+        if self.mute && diskless(task.role) {
+            // The run ends here, as the one of a task that returns.
+            self.record.count("planted break");
+            return Seen::Mute(network, None);
+        }
+        let first = Role::ProxyLeader(0);
+        if self.planted == Some(Break::TwoProxyLeaders) && task.role == first {
+            self.record.count("planted break");
+            return Seen::Mute(network, Some(run));
+        }
         let store = lock(&self.stores).get(&task).copied();
         if matches!(task.role, Role::Node(_)) && store != Some(true) {
             if store.is_none() {
@@ -185,7 +203,7 @@ impl Watch for Watched {
                 } else {
                     "lost node answers"
                 });
-            return Seen::Lost(network);
+            return Seen::Lost(network, run);
         }
         let recorder = self.record.recorder(task, &self.ctx);
         let retired = recorder.clone();
@@ -202,6 +220,7 @@ impl Watch for Watched {
             journal: task.journal,
             ctx: self.ctx.clone(),
             record: self.record.clone(),
+            _run: run,
         }))
     }
 }
@@ -213,6 +232,7 @@ pub struct Running<N> {
     journal: JournalId,
     ctx: SimContext,
     record: Record,
+    _run: Run,
 }
 
 impl<N: Network> Running<N> {
@@ -234,28 +254,33 @@ pub enum Seen<N> {
     /// The task runs from its store.
     Runs(Box<Running<N>>),
     /// The task only answers that its store is lost.
-    Lost(N),
+    Lost(N, Run),
+    /// The task sends and hears nothing, as if it did not run. With no [`Run`],
+    /// the record counts it as stopped ([`Break::NoDiskless`], [`Break::TwoProxyLeaders`]).
+    Mute(N, Option<Run>),
 }
 
 impl<N: Network> Network for Seen<N> {
     async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
         match self {
             Self::Runs(network) => network.send(to, packet).await,
-            Self::Lost(network) => network.send(to, packet).await,
+            Self::Lost(network, _) => network.send(to, packet).await,
+            Self::Mute(..) => Ok(()),
         }
     }
 
     async fn receive(&self) -> io::Result<Packet> {
         match self {
             Self::Runs(network) => network.inner.receive().await,
-            Self::Lost(network) => network.receive().await,
+            Self::Lost(network, _) => network.receive().await,
+            Self::Mute(..) => std::future::pending().await,
         }
     }
 
     fn host(&self, address: &Address) -> String {
         match self {
             Self::Runs(network) => network.inner.host(address),
-            Self::Lost(network) => network.host(address),
+            Self::Lost(network, _) | Self::Mute(network, _) => network.host(address),
         }
     }
 }

@@ -174,6 +174,8 @@ fn a_cell_heals_from_a_lost_disk() {
             "lost node of a created journal answers",
             "health showed a lost machine and one that is down",
             "status showed a new machine and one that is down",
+            "journals went on without two machines",
+            "journal went on with one proxy leader",
         ],
     );
 }
@@ -246,6 +248,20 @@ fn a_machine_that_loses_its_manifest_with_no_fault_turns_red() {
 #[test]
 fn a_machine_that_loses_a_matchmaker_store_with_no_fault_turns_red() {
     turns_red(Level::Reboot, Break::LosesStore, &["format:"]);
+}
+
+#[test]
+fn a_machine_that_starts_no_diskless_task_again_turns_red() {
+    turns_red(Level::Reboot, Break::NoDiskless, &["whole again:"]);
+}
+
+#[test]
+fn a_journal_with_two_proxy_leaders_turns_red_when_it_loses_both() {
+    turns_red(
+        Level::Wipe,
+        Break::TwoProxyLeaders,
+        &["only proxy leader 0 of"],
+    );
 }
 
 #[test]

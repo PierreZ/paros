@@ -73,6 +73,7 @@ Take one that is not the controller. Here it is 4502:
 ```sh
 pkill -9 -f 'parosd --listen 127.0.0.1:4502'
 parosctl status                          # 127.0.0.1:4502 does not answer
+parosctl show acme/orders                # 4502 does not answer, and its roles
 parosctl write acme/orders "one machine is dead"
 parosctl read acme/orders
 ```
@@ -133,7 +134,7 @@ start from nothing.
   ([#1898](https://github.com/PierreZ/paros/issues/1898),
   [#1912](https://github.com/PierreZ/paros/issues/1912)). Do not delete the
   directory of a second machine.
-- The journal has no proxy leaders, grids and separate replicas yet
+- The journal has no grids and separate replicas yet
   ([#1987](https://github.com/PierreZ/paros/issues/1987)).
 
 ## Limits

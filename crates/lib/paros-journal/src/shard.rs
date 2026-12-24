@@ -1543,13 +1543,13 @@ pub(crate) fn replica_reported(config: &JournalConfig, index: usize, watermark: 
 
 /// Whether the program formatted a new store for replica `index` of the
 /// journal of `config` and did not say that the old one is lost
-/// ([`lose_replica`]): the replica reported, and it starts `empty`.
-pub(crate) fn replica_lost_unsaid(config: &JournalConfig, index: usize, empty: bool) -> bool {
-    empty
-        && with_ledger(config.journal, |ledger| {
-            let tier = &ledger.tier;
-            tier.reported.contains_key(&index) && !tier.lost.contains(&index)
-        }) == Some(true)
+/// ([`lose_replica`]): the replica reported, and its store
+/// is `new`.
+pub(crate) fn replica_lost_unsaid(config: &JournalConfig, index: usize, new: bool) -> bool {
+    new && with_ledger(config.journal, |ledger| {
+        let tier = &ledger.tier;
+        tier.reported.contains_key(&index) && !tier.lost.contains(&index)
+    }) == Some(true)
 }
 
 /// Declares the shard of the matchmaker set `set` of the journal of
