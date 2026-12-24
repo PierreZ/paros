@@ -17,7 +17,7 @@
 //!   `status-trusts-silence`, `status-trusts-address`,
 //!   `status-keeps-controller`, `status-keeps-members`,
 //!   `status-has-no-limit`, `registers-unasked`, `chain-keeps-its-end`,
-//!   `chain-trusts-silence`.
+//!   `chain-trusts-silence`, `never-truncates`, `truncates-at-once`.
 
 use std::process::ExitCode;
 
@@ -39,7 +39,8 @@ fn main() -> ExitCode {
              |stops-on-refusal|new-id-on-repeat|never-silent\
              |health-hides-task|health-trusts-address\
              |status-trusts-silence|status-trusts-address|status-keeps-controller\
-             |status-keeps-members|status-has-no-limit|registers-unasked|chain-keeps-its-end|chain-trusts-silence \
+             |status-keeps-members|status-has-no-limit|registers-unasked|chain-keeps-its-end\
+             |chain-trusts-silence|never-truncates|truncates-at-once \
              <level> <seeds> \
              | cell replay|replay-waves <level> <seed>"
         );
@@ -95,6 +96,8 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "registers-unasked" => Break::RegistersUnasked,
                 "chain-keeps-its-end" => Break::ChainKeepsItsEnd,
                 "chain-trusts-silence" => Break::ChainTrustsSilence,
+                "never-truncates" => Break::NeverTruncates,
+                "truncates-at-once" => Break::TruncatesAtOnce,
                 _ => return None,
             };
             Some(Campaign::new(level, seeds).plant(planted))

@@ -1,12 +1,13 @@
 //! The breaks that a judge must turn red. A break of the format rule changes
 //! the manifest or the stores of a machine before it starts, as a wrong machine
-//! would leave them. [`Break::StopsReading`], [`Break::StopsOnRefusal`] and
-//! [`Break::NeverSilent`] change the settings of the machine. [`Break::NoDiskless`]
-//! and [`Break::TwoProxyLeaders`] give a task a network that carries nothing. The breaks of
-//! `status` change what `parosctl` read, and [`Break::HealthHidesTask`] what the
-//! judge of the health read (`status.rs`). The breaks of the chain are
-//! in its clients (`chain.rs`). The other ones change the
-//! calls of the control journal ([`crate::line`]). The machine itself runs
+//! would leave them. [`Break::StopsReading`], [`Break::StopsOnRefusal`],
+//! [`Break::NeverSilent`], [`Break::NeverTruncates`] and
+//! [`Break::TruncatesAtOnce`] change the settings of the machine.
+//! [`Break::NoDiskless`] and [`Break::TwoProxyLeaders`] give a task a network
+//! that carries nothing. The breaks of `status` change what `parosctl` read, and
+//! [`Break::HealthHidesTask`] what the judge of the health read (`status.rs`).
+//! The breaks of the chain are in its clients (`chain.rs`). The other ones
+//! change the calls of the control journal ([`crate::line`]). The machine itself runs
 //! unchanged.
 
 use std::io;
@@ -87,6 +88,11 @@ pub enum Break {
     /// `a_machine_that_was_replaced_stops_when_its_old_disk_comes_back` of
     /// parosd.
     RegistersUnasked,
+    /// The controller writes no checkpoint of the control journal.
+    NeverTruncates,
+    /// The controller tries a truncate with no answer again at once, and takes
+    /// no request before it lands.
+    TruncatesAtOnce,
 }
 
 impl Break {
@@ -115,7 +121,9 @@ impl Break {
             | Self::StatusHasNoLimit
             | Self::ChainKeepsItsEnd
             | Self::ChainTrustsSilence
-            | Self::RegistersUnasked => false,
+            | Self::RegistersUnasked
+            | Self::NeverTruncates
+            | Self::TruncatesAtOnce => false,
         }
     }
 

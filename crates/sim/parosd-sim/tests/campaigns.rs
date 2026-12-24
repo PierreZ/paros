@@ -21,7 +21,7 @@ const ROUND: usize = 6;
 const ROUNDS: usize = 10;
 
 /// What every level must do.
-const ALWAYS: [&str; 30] = [
+const ALWAYS: [&str; 33] = [
     "chain: a client lost its place",
     "chain: a client left in a write",
     "chain: a write with no answer was there",
@@ -52,6 +52,9 @@ const ALWAYS: [&str; 30] = [
     "status with no controller",
     "status of a healing journal after the faults",
     "late register of a lost machine",
+    "control journal truncated",
+    "read starts at a checkpoint",
+    "creation while the truncate waits",
 ];
 
 /// Counts that a level with faults must reach while the faults run.
@@ -155,6 +158,7 @@ fn a_cell_comes_back_when_every_machine_restarts() {
         &[
             "whole cell restarted",
             "controller stopped before its answer",
+            "truncate to the checkpoint of another controller",
         ],
     );
 }
@@ -195,6 +199,7 @@ fn a_cell_heals_from_a_lost_disk() {
             "health showed a replaced machine and one that is down",
             "status showed a replaced machine and one that is down",
             "machine registered",
+            "machine with a new id starts at a checkpoint",
             "register of a replaced machine",
             "late register refused while faults ran",
         ],
@@ -381,5 +386,23 @@ fn a_client_that_takes_silence_for_an_answer_turns_red() {
         Level::Calm,
         Break::ChainTrustsSilence,
         &["ledger: position"],
+    );
+}
+
+#[test]
+fn a_control_journal_that_never_gets_shorter_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::NeverTruncates,
+        &["the control journal stays long"],
+    );
+}
+
+#[test]
+fn a_controller_that_truncates_again_at_once_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::TruncatesAtOnce,
+        &["no creation lands while the truncate has no answer"],
     );
 }
