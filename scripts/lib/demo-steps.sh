@@ -109,8 +109,9 @@ step_forget() {
   # All five die: a leader that lives can move the journal to its spare before
   # it needs the two nodes, and then the replicas keep every record.
   echo "== the control: all five die, and two nodes of the journal lose their disks"
-  # The first command after this one must not wait for long.
-  export PAROS_TIMEOUT=20
+  # The next command fails after this time. It is several times what a cell that
+  # lost no disk needs to come back from a stop of all five.
+  export PAROS_TIMEOUT=60
   # The first node of each row: one whole column of the grid, and no row is left.
   nodes=$(parosctl show acme/orders | sed -n 's/^.*row [0-9]*: \([0-9.:]*\),.*/\1/p')
   lost=

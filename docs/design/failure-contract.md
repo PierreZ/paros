@@ -83,6 +83,7 @@ What the contract promises for the whole journal:
 
 - **One lost machine never stops a journal and never leaves it slow.** Writes go on at the
   normal pace during the bridge, and the move ends the degraded state when a spare exists.
+  A lost replica or unbatcher does not meet this yet: #2090 (a silent replica slows writes).
 - **With no spare, the journal stays degraded and says so.** It does not hold its writes, it
   moves to no smaller shape, and no shape is refused at creation for this reason.
 - **A machine that returns before the move is taken back** as soon as it answers. A machine that
