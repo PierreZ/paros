@@ -552,6 +552,27 @@ fn a_leader_votes_in_its_delegated_round_with_no_second_write() {
     }
 }
 
+/// The same command at a higher ballot is another vote: the acceptor writes
+/// it before it answers.
+#[test]
+fn the_same_command_at_a_higher_ballot_is_written() {
+    let mut node = proxied_node(1, 0);
+    for (ballot, writes) in [
+        (ballot(1, 0), true),
+        (ballot(1, 0), false),
+        (ballot(2, 0), true),
+    ] {
+        node.step(accept(0, ballot, 0, ucmd(1, 1, 1)));
+        let ready = node.ready();
+        assert_eq!(writes_the_vote(ready.writes()), writes, "at {ballot:?}");
+        ready.advance();
+        assert_eq!(
+            node.acceptor().record(Slot(0)),
+            Some(&(ballot, ucmd(1, 1, 1)))
+        );
+    }
+}
+
 fn writes_the_vote(writes: &[WriteOp]) -> bool {
     writes.iter().any(|write| {
         matches!(

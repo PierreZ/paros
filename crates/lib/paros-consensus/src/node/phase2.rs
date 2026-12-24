@@ -293,10 +293,8 @@ impl ColocatedNode {
             "an own round's promise sits at its ballot"
         );
         assert!(
-            self.acceptor
-                .record(slot)
-                .is_some_and(|(_, c)| c == command),
-            "an own round is recorded with its command"
+            self.holds_record(slot, ballot, command),
+            "an own round is recorded at its ballot, with its command"
         );
     }
 

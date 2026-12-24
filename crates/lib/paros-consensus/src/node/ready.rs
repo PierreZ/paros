@@ -66,8 +66,9 @@ use crate::types::{Ballot, NodeId, Slot};
 /// later batch. The core assumes that the batch of an earlier input is
 /// durable when a later input arrives: an acceptor emits no write for a
 /// `Prepare` at the ballot it already promised, because the batch that raised
-/// the promise carries it. A `Promise` sent before that batch is durable can
-/// be lost in a crash after a candidate counted it. The core holds this rule
+/// the promise carries it, and no write for an `Accept` of a record that its
+/// log holds. A `Promise` or an `Accepted` sent before that batch is durable
+/// can be lost in a crash after a peer counted it. The core holds this rule
 /// for a driver that releases its batches: every mutating entry point of a
 /// node with a batch in flight panics, and so does `ready()`. A driver that
 /// flushes before it calls `advance()` holds the rule by its order alone.

@@ -52,8 +52,8 @@ buckets in a fixed order (the `Ready` doc, `paros-consensus/src/node/ready.rs`):
 1. **Persist** `Ready::writes`, in order. Fsync the batch when `MustSync::for_batch` says
    `Sync`.
 2. **Send** `Ready::messages`, only after step 1 is durable. Until the flush ends, the driver gives
-   the node no other input: a second copy of a `Prepare` would get a `Promise` that needs no write
-   of its own, and that answer would leave before the promise is durable.
+   the node no other input: a second copy of a `Prepare` or of an `Accept` would get an answer that
+   needs no write of its own, and that answer would leave before the promise or the vote is durable.
 3. **Learn** `Ready::committed`: ack the clients waiting on those slots.
 4. **Answer** `Ready::read_states`, after step 3.
 5. Call `Ready::advance`.
@@ -93,7 +93,7 @@ promise", the `split_early` doc).
 [`docs/journal/04-roles.md` at 1c225fd](https://github.com/PierreZ/paros/blob/1c225fd1f3b5ac57846a92bba8f8a375225fb071/docs/journal/04-roles.md) §J4.2). The journal's roles replace the one batch in flight
 with ids: each persist batch has an id, each send names the persist id it waits on, and the
 driver transmits a send only once that batch is durable. The driver may then pipeline and group
-commit. A reply that writes nothing (a second copy of a `Prepare` at the promised ballot) waits
+commit. A reply that writes nothing (a second copy of a `Prepare` at the promised ballot, or of an `Accept`) waits
 on the **last** batch the role emitted, not on a batch of its own step. etcd-raft states the same
 rule: no message is sent until "all Entries written by any previous Ready batch" are persisted
 ([etcd-raft replication §1], `doc.go:79`).

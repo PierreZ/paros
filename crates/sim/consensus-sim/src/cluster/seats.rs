@@ -9,14 +9,16 @@
 //! its floor point to slots that one replica holds
 //! ([`FLOOR_SEATED`](crate::oracle::seats::FLOOR_SEATED)).
 //!
-//! After half of these losses the leader steps down and campaigns at once,
+//! After half of these losses (one of four on a walk that moves the members)
+//! the leader steps down and campaigns at once,
 //! and the network loses what the new store answers to a later ballot. A
 //! leader that wins again heard the lost store at its earlier ballot only.
 //!
 //! On a walk that moves the members, the journal moves as the steer starts:
 //! GC then waits for `f + 1` replicas past the fence of the move, and one of
 //! them loses its disk
-//! ([`GC_HELD`](crate::oracle::ledger::GC_HELD)).
+//! ([`GC_HELD`](crate::oracle::ledger::GC_HELD)). The network
+//! lets the two others learn before the empty store, so GC goes past it.
 
 use moonpool_walk::{Cx, Model, sometimes};
 use paros_consensus::matchmaker::GcRequest;
@@ -31,10 +33,14 @@ const ALONE_TICKS: u64 = 100;
 /// It loses its disk once a leader heard it report this many slots past the
 /// others.
 const AHEAD: u64 = 2;
-/// The ticks for which the empty store and one other replica learn nothing.
+/// The ticks for which the empty store learns nothing, and the other replica
+/// that stays behind on a walk that moves no member.
 const EMPTY_TICKS: u64 = 40;
+/// The ticks for which the replica that stays behind learns nothing on a walk
+/// that moves the members.
+const BEHIND_TICKS: u64 = 10;
 /// One loss starts in this many ticks, once the last one healed.
-const LOSS_ODDS: u64 = 12;
+const LOSS_ODDS: u64 = 4;
 /// The ticks between two campaigns of the steer.
 const CAMPAIGN_TICKS: u64 = 12;
 
@@ -148,11 +154,16 @@ impl Cluster {
             return;
         };
         self.wipe_replica(loss.replica);
-        for id in [loss.replica, loss.behind] {
-            self.slow_learners.insert(id, Some(EMPTY_TICKS));
-        }
+        // On a walk that moves the members, the one that stays behind learns
+        // before the empty store: `f + 1` replicas are then past the fence
+        // without it, and the leader may ask for GC.
+        let moves = self.flavor.allows(Action::Reconfigure);
+        let behind = if moves { BEHIND_TICKS } else { EMPTY_TICKS };
+        self.slow_learners.insert(loss.replica, Some(EMPTY_TICKS));
+        self.slow_learners.insert(loss.behind, Some(behind));
         self.restart(&Party::Replica(loss.replica), cx);
-        if cx.rng().chance(1, 2) {
+        // A new ballot has a later fence, which the lost store never passed.
+        if cx.rng().chance(1, if moves { 4 } else { 2 }) {
             self.leads_again(leader, loss.replica, cx);
         }
     }
