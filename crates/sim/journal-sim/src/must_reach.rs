@@ -932,7 +932,7 @@ pub const MUST_REACH: &[Must] = &[
         "a node that lost its sealed state learned every slot below the lost floor with no new truncate: the scrub of its store ends the damage",
     ),
     mark(
-        "journal-sim: a node boots from a base whose metainfo a crash lost",
+        "journal-sim: a node boots from a base that lost its metainfo",
         "a node learned every slot below the floor of its damaged state, and a crash stopped the scrub that wrote the base again after the entry and before the metainfo: the node boots from that base, with the slots above it (#2104 (an old base above cleared slots))",
     ),
     mark(

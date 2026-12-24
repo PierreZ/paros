@@ -221,7 +221,7 @@ where
         );
         assert_sometimes!(
             image.sealed_rebased(),
-            "journal-sim: a node boots from a base whose metainfo a crash lost"
+            "journal-sim: a node boots from a base that lost its metainfo"
         );
         assert_sometimes!(
             image.vote_ahead(),
