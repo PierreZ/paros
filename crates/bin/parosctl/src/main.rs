@@ -1,10 +1,10 @@
 //! The program `parosctl`, on real sockets. The work is in the library
 //! ([`parosctl::program::run`]).
 
-use std::io::{self, BufRead as _, IsTerminal as _, Write as _};
+use std::io::{self, BufRead, IsTerminal as _, Read as _, Write as _};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::process::ExitCode;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::task::{Context, Poll};
 
 use clap::Parser;
@@ -12,6 +12,7 @@ use clap::error::ErrorKind;
 use futures::channel::mpsc::{Receiver, channel};
 use futures::{SinkExt as _, StreamExt as _};
 use moonpool_core::TokioProviders;
+use paros_client::WriteLimits;
 use parosctl::program::{self, Error};
 use parosctl::terminal::Terminal;
 use parosctl::{Cli, Command, CommandError};
@@ -19,9 +20,37 @@ use parosctl::{Cli, Command, CommandError};
 /// The most lines of the input that wait for their write.
 const WAITING: usize = 4096;
 
+/// The bytes of the lines that wait for their write.
+#[derive(Default)]
+struct Waiting {
+    bytes: Mutex<usize>,
+    fewer: Condvar,
+}
+
+impl Waiting {
+    /// Counts a line of `bytes`, once less than one write waits.
+    fn add(&self, bytes: usize) {
+        let waiting = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+        let full = |waiting: &mut usize| *waiting >= largest();
+        let waiting = self.fewer.wait_while(waiting, full);
+        *waiting.unwrap_or_else(PoisonError::into_inner) += bytes;
+    }
+
+    fn take(&self, bytes: usize) {
+        *self.bytes.lock().unwrap_or_else(PoisonError::into_inner) -= bytes;
+        self.fewer.notify_one();
+    }
+}
+
+/// The bytes of the largest write, and so of the largest line.
+fn largest() -> usize {
+    usize::try_from(WriteLimits::DEFAULT.bytes).unwrap_or(usize::MAX)
+}
+
 /// The streams of this process.
 struct Process {
     input: Mutex<Receiver<io::Result<Vec<u8>>>>,
+    waiting: Arc<Waiting>,
 }
 
 impl Terminal for Process {
@@ -39,22 +68,49 @@ impl Terminal for Process {
     fn poll_record(&self, context: &mut Context<'_>) -> Poll<Option<io::Result<Vec<u8>>>> {
         let input = self.input.lock();
         let mut input = input.unwrap_or_else(PoisonError::into_inner);
-        input.poll_next_unpin(context)
+        let line = input.poll_next_unpin(context);
+        if let Poll::Ready(Some(Ok(line))) = &line {
+            self.waiting.take(line.len());
+        }
+        line
     }
 }
 
 /// The lines of stdin, from a thread of their own: a read of a terminal
 /// blocks until the person types.
-fn lines() -> Receiver<io::Result<Vec<u8>>> {
+fn lines(waiting: Arc<Waiting>) -> Receiver<io::Result<Vec<u8>>> {
     let (mut lines, input) = channel(WAITING);
     std::thread::spawn(move || {
-        for line in io::stdin().lock().split(b'\n') {
-            if futures::executor::block_on(lines.send(line)).is_err() {
+        let mut stdin = io::stdin().lock();
+        while let Some(line) = next_line(&mut stdin).transpose() {
+            if let Ok(line) = &line {
+                waiting.add(line.len());
+            }
+            let failed = line.is_err();
+            if futures::executor::block_on(lines.send(line)).is_err() || failed {
                 break;
             }
         }
     });
     input
+}
+
+/// The next line of `input`, or `None` at its end. It holds one byte more than
+/// the largest line at most: such a line is too large, and ends the command.
+fn next_line(input: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
+    let most = u64::try_from(largest()).unwrap_or(u64::MAX);
+    let mut line = Vec::new();
+    if input
+        .take(most.saturating_add(1))
+        .read_until(b'\n', &mut line)?
+        == 0
+    {
+        return Ok(None);
+    }
+    if line.last() == Some(&b'\n') {
+        line.pop();
+    }
+    Ok(Some(line))
 }
 
 /// The address of this host on the network of `machine`, with a free port. It
@@ -85,15 +141,21 @@ fn main() -> ExitCode {
         }
     };
     if cli.reach.listen.is_none() {
-        cli.reach.listen = cli.reach.machines.first().copied().and_then(this_host);
+        cli.reach.listen = cli.reach.machines.iter().copied().find_map(this_host);
     }
     let types = matches!(&cli.command, Command::Write { records, .. } if records.is_empty());
     if types && io::stdin().is_terminal() {
         eprintln!("Each line is a record. Ctrl-D ends.");
     }
-    let input = if types { lines() } else { channel(0).1 };
+    let waiting = Arc::<Waiting>::default();
+    let input = if types {
+        lines(waiting.clone())
+    } else {
+        channel(0).1
+    };
     let terminal = Process {
         input: Mutex::new(input),
+        waiting,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -104,9 +166,10 @@ fn main() -> ExitCode {
     match ended {
         Ok(()) => ExitCode::SUCCESS,
         // A reader that left, as in `parosctl read acme/orders | head`, is
-        // not a bug.
+        // not a bug. A write that ends early is: records are not written.
         Err(Error::Command(CommandError::Terminal(error)))
-            if error.kind() == io::ErrorKind::BrokenPipe =>
+            if error.kind() == io::ErrorKind::BrokenPipe
+                && !matches!(cli.command, Command::Write { .. }) =>
         {
             ExitCode::FAILURE
         }

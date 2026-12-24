@@ -5,8 +5,9 @@ use std::future::pending;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -402,8 +403,14 @@ pub struct Person {
     /// The input that the program did not take. [`Poll::Pending`] is a moment
     /// with no record there.
     pub input: Mutex<VecDeque<Poll<io::Result<Vec<u8>>>>>,
+    /// The person types more later: the end of `input` is not the end.
+    types_on: Mutex<bool>,
+    /// The program that waits for more.
+    waits: Mutex<Option<Waker>>,
     /// What the program printed.
     pub printed: Mutex<String>,
+    /// How many times it printed.
+    pub prints: AtomicUsize,
     /// What it said beside its answer.
     pub notes: Mutex<String>,
 }
@@ -416,6 +423,23 @@ impl Person {
         Self {
             input: Mutex::new(input.collect()),
             ..Self::default()
+        }
+    }
+
+    /// The same person, who does not end the input yet.
+    #[must_use]
+    pub fn and_more(self) -> Self {
+        *self.types_on.lock().expect("no panic") = true;
+        self
+    }
+
+    /// Types `record` as the last one.
+    pub fn types_last(&self, record: &str) {
+        let record = Poll::Ready(Ok(record.as_bytes().to_vec()));
+        self.input.lock().expect("no panic").push_back(record);
+        *self.types_on.lock().expect("no panic") = false;
+        if let Some(waits) = self.waits.lock().expect("no panic").take() {
+            waits.wake();
         }
     }
 
@@ -433,6 +457,7 @@ impl Person {
 impl Terminal for Person {
     fn print(&self, text: &str) -> io::Result<()> {
         self.printed.lock().expect("no panic").push_str(text);
+        self.prints.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
@@ -447,6 +472,10 @@ impl Terminal for Person {
                 Poll::Pending
             }
             Some(Poll::Ready(record)) => Poll::Ready(Some(record)),
+            None if *self.types_on.lock().expect("no panic") => {
+                *self.waits.lock().expect("no panic") = Some(context.waker().clone());
+                Poll::Pending
+            }
             None => Poll::Ready(None),
         }
     }

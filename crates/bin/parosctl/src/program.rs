@@ -19,6 +19,9 @@ use paros_journal_moonpool::JournalRpc;
 use crate::terminal::Terminal;
 use crate::{Cli, Command, CommandError};
 
+#[cfg(test)]
+mod tests;
+
 /// How long a person waits before the program says that it still works.
 pub(crate) const SILENCE: Duration = Duration::from_secs(3);
 
@@ -131,7 +134,7 @@ impl<T: Terminal, C: LocalTimeProvider> Watched<'_, T, C> {
                 }
                 if silent >= SILENCE && !told {
                     told = true;
-                    let left = left.as_secs();
+                    let left = left.as_secs() + u64::from(left.subsec_nanos() > 0);
                     self.inner.note(&format!(
                         "No answer yet. The command waits {left} s more at most.\n"
                     ));
