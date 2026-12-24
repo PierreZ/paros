@@ -80,6 +80,7 @@ state.
 - **Shape**: two tasks of one role of a journal are on one machine in service.
 - **Whole again**: after the faults stop, a machine does not run a task that is
   booked on it and that keeps nothing on disk. A task that ended does not run.
+  A machine that the harness holds down is judged from the time that it is back.
 - **One state**: a machine that is asked for a created journal says that there is
   none, or gives another booking. The client names the position of the creation,
   or none, as a new client.
@@ -114,15 +115,19 @@ state.
   and always when another machine lost its disk before, or when some journals can
   heal without a machine and others cannot. It takes only a machine that every
   journal can heal without or go on without: the nodes in force that are left are
-  a quorum of each phase, enough matchmakers are left, and each role with no disk
-  keeps one task.
+  a quorum of each phase, most matchmakers in force are left, with enough stores
+  for the set, and each role with no disk keeps one task.
 - **Lost machines that stay away**: while the machine that is down, and one that
-  lost its disk before, stay away, a journal takes no write, or, when it has
-  enough spare nodes to heal, does not settle. A machine that comes back with an empty disk is a
+  lost its disk before, stay away, a journal takes no write, does not move its
+  matchmakers off them, or, when it has
+  enough spare nodes to heal, does not settle. After every journal healed, the
+  harness stops one more machine in the same way, and the judge starts again: up
+  to three machines are down at once in a cell of six. A machine that comes back with an empty disk is a
   new one: no task of the old one runs on it.
 - **Short of a spare node**: a journal of four machines has no spare node, and one
-  of five machines has none after a lost disk. It cannot heal without one machine
-  more, so that machine comes back at the end. Before that, the journal takes a
+  of five machines has none while one machine is down. It cannot heal without one
+  machine more, so the machine that stopped last comes back at the end, and the
+  ones before it stay down. Before that, the journal takes a
   write, gives every record and moves its matchmakers off the machine, and the
   new set serves. After it, every journal settles, every task with no disk runs
   and `status` tells the truth.

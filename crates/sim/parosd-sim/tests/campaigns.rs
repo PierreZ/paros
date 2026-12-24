@@ -112,12 +112,14 @@ fn holds_with(machines: usize, level: Level, wanted: &[&'static str]) {
 
 /// Runs green rounds at `level` with the faults in waves, until a wave took the
 /// turn from a controller that served when it began, and a cell, maybe of
-/// another seed, answered a creation in a later wave.
-fn holds_in_waves(level: Level) {
-    let wanted = [
+/// another seed, answered a creation in a later wave, and each of `more`
+/// happened.
+fn holds_in_waves(level: Level, more: &[&str]) {
+    let mut wanted = vec![
         "faults take the turn from a controller that served",
         "creation answered in a later wave",
     ];
+    wanted.extend(more);
     // One seed for each core: such a seed is long.
     reaches(|| Campaign::new(level, 4).in_waves(), &wanted);
 }
@@ -229,7 +231,7 @@ fn a_cell_heals_from_a_lost_disk() {
             "status showed a replaced machine and one that is down",
             "machine registered",
             "machine with a new id starts at a checkpoint",
-            "register of a replaced machine",
+            "one more machine held down after the journals healed",
             "late register refused while faults ran",
             "machine with a matchmaker in force held down",
             "cell settled with its machine back",
@@ -247,6 +249,7 @@ fn a_cell_of_six_goes_on_without_two_machines() {
         &[
             "machine lost its disk",
             "journals went on without two machines",
+            "one more machine held down after the journals healed",
             "journal went on with one proxy leader",
             "health showed a replaced machine and one that is down",
             "status showed a replaced machine and one that is down",
@@ -304,12 +307,12 @@ fn a_cell_holds_under_every_fault() {
 
 #[test]
 fn restarts_strike_a_controller_that_serves() {
-    holds_in_waves(Level::Reboot);
+    holds_in_waves(Level::Reboot, &[]);
 }
 
 #[test]
 fn every_fault_strikes_a_controller_that_serves() {
-    holds_in_waves(Level::Top);
+    holds_in_waves(Level::Top, &["register of a replaced machine"]);
 }
 
 /// Every first machine loses its disk, one after the other, and then the whole
@@ -322,6 +325,7 @@ fn a_cell_outlives_every_first_machine() {
         "control journal lost more machines than its first spares",
         "created journal lost more machines than its first spares",
         "controller stopped after it gave seats",
+        "register of a replaced machine",
         "whole cell restarted with no first machine",
     ];
     // Two seeds: such a seed is long.
