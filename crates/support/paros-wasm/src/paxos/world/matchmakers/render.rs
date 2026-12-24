@@ -105,13 +105,13 @@ fn reconfigure_request_summary(request: &ReconfigureRequest) -> (&'static str, S
         ReconfigurePurpose::Stop { generation, .. } => {
             ("Stop", format!("Freeze generation {}", generation.0))
         }
-        ReconfigurePurpose::Bootstrap { bootstrap, .. } => (
+        ReconfigurePurpose::Bootstrap { set, page } => (
             "Bootstrap",
             format!(
                 "Hold generation {} = {} pending, with {}",
-                bootstrap.set.generation.0,
-                show_set(bootstrap.set.members()),
-                many(bootstrap.registry.history.len(), "registration")
+                set.generation.0,
+                show_set(set.members()),
+                many(page.history.len(), "registration")
             ),
         ),
         ReconfigurePurpose::DecreePrepare { ballot, .. } => (
@@ -143,20 +143,22 @@ fn reconfigure_request_summary(request: &ReconfigureRequest) -> (&'static str, S
 fn reconfigure_reply_summary(answer: &ReconfigureReply) -> (&'static str, String) {
     match &answer.outcome {
         ReconfigureOutcome::Stopped {
-            generation,
-            registry,
-            ..
+            generation, page, ..
         } => (
             "Stopped",
             format!(
                 "Frozen for generation {}, handing over {}",
                 generation.0,
-                many(registry.history.len(), "registration")
+                many(page.history.len(), "registration")
             ),
         ),
         ReconfigureOutcome::Bootstrapped { set, .. } => (
             "Bootstrapped",
             format!("Generation {} is held pending here", set.generation.0),
+        ),
+        ReconfigureOutcome::BootstrapPaged { set, .. } => (
+            "BootstrapPaged",
+            format!("Send the next page of generation {}", set.generation.0),
         ),
         ReconfigureOutcome::Promised { ballot, vote, .. } => (
             "Promised",

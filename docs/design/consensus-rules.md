@@ -151,8 +151,12 @@ these rules updates this page.
   maximum decree promise, which only skips rounds the matchmakers refuse. A `Stop` names no
   target: each owner brings its own, and an owner that meets a stopped set finishes it toward
   its own target (a member that holds the set stays, a stuck one gives its place to a spare, or
-  stays when no spare runs). The stop closes at the `Stopped` that completes a majority (MMP
-  §5). The first write closes at a majority of the target, and the owner keeps the bootstrap in
+  stays when no spare runs). A `Stopped` answer is one page of the frozen registry: the `Stop`
+  names a cursor, each page carries the digest of the whole registry, and a member counts only
+  once its last page rebuilt a registry with that digest (M17 of `paper-departures.md`). The stop
+  closes at the member that completes a majority (MMP §5). The bootstrap travels in pages too: a
+  new matchmaker keeps them in memory, answers the cursor it asks next, and writes the bootstrap
+  only once its last page rebuilt the digest (M17). The first write closes at a majority of the target, and the owner keeps the bootstrap in
   memory and sends it to the other members until each one serves the set (a departure from
   the write to every member of frankenpaxos: with it, a stopped set whose target lost a member
   never finishes; `live_every` of `handover/`). Every matchmaker store, spares included,
