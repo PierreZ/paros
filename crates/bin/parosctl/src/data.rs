@@ -1,57 +1,187 @@
 //! What `write` and `read` do to a journal, and the text that they print.
 
 use std::fmt::Write as _;
+use std::future::poll_fn;
 use std::pin::pin;
+use std::time::Duration;
 
+use futures::FutureExt as _;
 use futures::future::{Either, select};
+use moonpool_core::LocalTimeProvider as _;
 use moonpool_rpc::RpcProviders;
-use paros_client::{Client, Journal, JournalError, Seq, Value};
+use paros_client::{Client, Journal, JournalError, Seq, Value, WriteLimits};
 
-use crate::{CommandError, JournalPath};
+use crate::program::SILENCE;
+use crate::terminal::Terminal;
+use crate::{CommandError, JournalPath, Range};
+
+/// How often `read --follow` looks for new records at the end of a journal.
+const LOOK: Duration = Duration::from_millis(250);
 
 /// Takes the place of the writer of `path`, and writes `records` in one
 /// write.
 pub(crate) async fn write<P: RpcProviders>(
     client: &Client<P>,
+    terminal: &impl Terminal,
     path: &JournalPath,
     records: &[String],
-) -> Result<String, CommandError> {
+) -> Result<(), CommandError> {
     let values = records.iter().map(|record| Value::from(record.as_bytes()));
     let values: Vec<Value> = values.collect();
-    let count = values.len() as u64;
-    let at = on_journal(client, path, async |journal| {
+    on_journal(client, path, async |journal| {
         journal.take_over().await?;
-        journal.write(values).await.map_err(|error| match error {
-            JournalError::NoAnswer | JournalError::Open(_) | JournalError::Trimmed(_) => {
-                CommandError::MaybeWritten
-            }
-            error => error.into(),
-        })
-    });
-    Ok(committed(at.await?, count))
+        write_one(terminal, journal, values).await
+    })
+    .await
 }
 
-/// Reads the records of `path` from `from`, or from the first one, to the
-/// end that the journal has when the command starts.
+/// Writes each record of the input of `terminal`, until its end. The records
+/// that are there at the same time go in one write. It takes the place of the
+/// writer when the first one is there.
+pub(crate) async fn write_input<P: RpcProviders>(
+    client: &Client<P>,
+    terminal: &impl Terminal,
+    path: &JournalPath,
+) -> Result<(), CommandError> {
+    let limits = WriteLimits::DEFAULT;
+    let [most, bytes] =
+        [limits.records, limits.bytes].map(|n| usize::try_from(n).unwrap_or(usize::MAX));
+    let record = || poll_fn(|context| terminal.poll_record(context));
+    on_journal(client, path, async |journal| {
+        // A record that did not fit in the write before.
+        let mut held: Option<Vec<u8>> = None;
+        let mut lines = 0;
+        loop {
+            let first = if let Some(first) = held.take() {
+                first
+            } else {
+                terminal.idle(true);
+                let first = record().await;
+                terminal.idle(false);
+                let Some(first) = first else { break };
+                first.map_err(CommandError::Terminal)?
+            };
+            lines += 1;
+            if first.len() > bytes {
+                return Err(CommandError::LineTooLarge(lines));
+            }
+            let mut size = first.len();
+            let mut values = vec![Value::from(first)];
+            while values.len() < most
+                && let Some(Some(next)) = record().now_or_never()
+            {
+                let next = next.map_err(CommandError::Terminal)?;
+                size += next.len();
+                if size > bytes {
+                    held = Some(next);
+                    break;
+                }
+                values.push(Value::from(next));
+            }
+            lines += values.len() as u64 - 1;
+            if journal.writer().is_none() {
+                journal.take_over().await?;
+            }
+            write_one(terminal, journal, values).await?;
+        }
+        if journal.writer().is_none() {
+            terminal.note("No record came: nothing is written\n");
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// One write of the writer, and what it prints.
+async fn write_one<P: RpcProviders>(
+    terminal: &impl Terminal,
+    journal: &mut Journal<'_, P>,
+    values: Vec<Value>,
+) -> Result<(), CommandError> {
+    let count = values.len() as u64;
+    let at = journal.write(values).await.map_err(|error| match error {
+        JournalError::NoAnswer | JournalError::Open(_) | JournalError::Trimmed(_) => {
+            CommandError::MaybeWritten
+        }
+        error => error.into(),
+    })?;
+    let printed = terminal.print(&committed(at, count));
+    printed.map_err(CommandError::Terminal)
+}
+
+/// Prints the records of `path` that `range` names. Without
+/// [`Range::follow`] it ends at the end that the journal has when the command
+/// starts.
 pub(crate) async fn read<P: RpcProviders>(
     client: &Client<P>,
+    terminal: &impl Terminal,
     path: &JournalPath,
-    from: Option<u64>,
-) -> Result<String, CommandError> {
+    range: &Range,
+) -> Result<(), CommandError> {
+    let time = client.calls().providers().time();
     on_journal(client, path, async |journal| {
         let view = journal.view().await?;
-        let start = from.map_or(view.first_seq, Seq);
+        let start = range.from.map_or(view.first_seq, Seq);
         if start < view.first_seq {
             return Err(JournalError::Trimmed(view.first_seq).into());
         }
-        let records = journal.read(start, view.next_seq).await?;
-        Ok(match from {
-            _ if !records.is_empty() => lines(&records),
-            Some(from) if view.first_seq < view.next_seq => {
-                format!("The journal `{path}' has no records from position {from}\n")
+        let last = |from: Seq, count: u64| Seq(from.0.saturating_add(count));
+        let mut end = if range.follow {
+            Seq(u64::MAX)
+        } else {
+            view.next_seq
+        };
+        if let Some(limit) = range.limit {
+            end = end.min(last(start, limit));
+        }
+        let mut at = start;
+        // A person who follows a journal waits as long as it takes.
+        terminal.idle(range.follow);
+        let mut away = false;
+        while at < end {
+            // Each page is printed at once: it is the progress of the command.
+            let read = pin!(journal.read_page(at, end));
+            let read = match select(read, pin!(time.sleep(SILENCE))).await {
+                Either::Left((read, _)) => read,
+                Either::Right((_, read)) => {
+                    if range.follow && !away {
+                        away = true;
+                        terminal.note(&format!(
+                            "The journal `{path}' does not answer: the command waits for it\n"
+                        ));
+                    }
+                    read.await
+                }
+            };
+            let records = match read {
+                Err(JournalError::NoAnswer | JournalError::Open(_)) if range.follow => continue,
+                read => read?,
+            };
+            if away {
+                away = false;
+                terminal.note(&format!("The journal `{path}' answers again\n"));
             }
-            _ => format!("The journal `{path}' has no records\n"),
-        })
+            if records.is_empty() {
+                if !range.follow {
+                    break;
+                }
+                let paused = time.sleep(LOOK).await;
+                paused.map_err(|error| CommandError::Network(std::io::Error::other(error)))?;
+                continue;
+            }
+            at = last(at, records.len() as u64);
+            let printed = terminal.print(&lines(&records));
+            printed.map_err(CommandError::Terminal)?;
+        }
+        if at == start {
+            terminal.note(&match range.from {
+                Some(from) if view.first_seq < view.next_seq => {
+                    format!("The journal `{path}' has no records from position {from}\n")
+                }
+                _ => format!("The journal `{path}' has no records\n"),
+            });
+        }
+        Ok(())
     })
     .await
 }
@@ -63,7 +193,8 @@ async fn on_journal<P: RpcProviders, T>(
     work: impl AsyncFnOnce(&mut Journal<'_, P>) -> Result<T, CommandError>,
 ) -> Result<T, CommandError> {
     let tenant = client.tenant(path.tenant.clone());
-    let (mut journal, receiving) = tenant.journal(&path.journal).await?;
+    let opened = tenant.journal(&path.journal).await;
+    let (mut journal, receiving) = opened.map_err(|error| CommandError::of(error, path))?;
     match select(pin!(work(&mut journal)), pin!(receiving.run())).await {
         Either::Left((ended, _)) => ended,
         Either::Right((error, _)) => Err(CommandError::Network(error)),
@@ -90,17 +221,27 @@ pub fn lines(records: &[Value]) -> String {
     text
 }
 
-/// `record` as text, in the way of `fdbcli`: a byte that is no printable
-/// ASCII is `\xNN`, and a backslash is `\\`.
+/// `record` as text, in the way of `fdbcli`: a byte that is no text in UTF-8
+/// or that is a control character is `\xNN`, and a backslash is `\\`.
 #[must_use]
 pub fn escaped(record: &[u8]) -> String {
     let mut text = String::with_capacity(record.len());
-    for byte in record {
-        match byte {
-            b'\\' => text.push_str("\\\\"),
-            b' '..=b'~' => text.push(char::from(*byte)),
-            _ => write!(text, "\\x{byte:02x}").expect("a String takes every text"),
+    let bytes = |text: &mut String, bytes: &[u8]| {
+        for byte in bytes {
+            write!(text, "\\x{byte:02x}").expect("a String takes every text");
         }
+    };
+    for chunk in record.utf8_chunks() {
+        for letter in chunk.valid().chars() {
+            match letter {
+                '\\' => text.push_str("\\\\"),
+                letter if letter.is_control() => {
+                    bytes(&mut text, letter.encode_utf8(&mut [0; 4]).as_bytes());
+                }
+                letter => text.push(letter),
+            }
+        }
+        bytes(&mut text, chunk.invalid());
     }
     text
 }

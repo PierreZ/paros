@@ -33,6 +33,14 @@ parosctl status                          # The cell is available.
 `status` names the machine that is the controller of the cell, and `show` gives
 the machines of the journal.
 
+`write` also takes each line of a file or a pipe, and `read --follow` prints each
+new record. Open a second shell (`nix run .#cell`) and leave this one running while
+you do the next steps:
+
+```sh
+parosctl read acme/orders --follow       # every record, until Ctrl-C
+```
+
 ## Kill one machine
 
 ```sh
@@ -73,8 +81,7 @@ the controller.
 A machine that lost its disk joins again as a new machine:
 
 ```sh
-cell wipe 4                              # a new machine, on an empty disk
-parosctl status details                  # 127.0.0.1:4504 answers, and its old disk is lost
+cell wipe 4                              # its directory is gone, and it starts again
 parosctl status                          # Health - Healthy
 parosctl create acme/refunds             # The journal `acme/refunds' has been created
 parosctl write acme/refunds "on a new disk"
