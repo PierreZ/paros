@@ -27,13 +27,14 @@ use paros_consensus::membership::MatchmakerSet;
 use paros_consensus::node::MatchmakerStep;
 
 use super::Node;
-use crate::ports::{Network, Storage};
+use crate::ports::{Clock, Network, Storage};
 use crate::wire::ClientAnswer;
 
-impl<S, N> Node<'_, S, N>
+impl<S, N, C> Node<'_, S, N, C>
 where
     S: Storage<Write = WriteOp>,
     N: Network,
+    C: Clock,
 {
     /// Steps one answer of a matchmaker into the core.
     pub(super) fn take_matchmaker_answer(&mut self, reply: FromMatchmaker) {

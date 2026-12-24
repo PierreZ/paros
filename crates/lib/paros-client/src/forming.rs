@@ -12,11 +12,6 @@
 //! - of all the machines of a journal, as many as it has first members, so
 //!   that a spare can replace each member that is lost.
 //!
-//! A replica has an index and no spare, and a machine with a new id does not run
-//! the index of the old one. So a majority of the replicas of each journal keep
-//! the id of their machine for as long as the journal lives, also when they
-//! hold no record yet.
-//!
 //! A machine that starts with a new id takes its old one out
 //! ([`lost`]), and the sets that named it need as many machines as before.
 //!
@@ -66,14 +61,6 @@ struct Booked {
     waiting: BTreeSet<String>,
 }
 
-/// The machines of the replicas of one journal, also after it is formed.
-#[derive(Debug)]
-struct Replicas {
-    /// The draft that names the journal: a journal of the cell itself.
-    draft: Option<String>,
-    needs: Needs,
-}
-
 /// What a run declared: its drafts, each by its name, and its new journals.
 #[derive(Debug, Default)]
 struct Drafts {
@@ -85,7 +72,6 @@ struct Drafts {
     /// one, no other draft needs a machine.
     held: Option<(String, BTreeSet<SocketAddr>)>,
     booked: BTreeMap<JournalId, Booked>,
-    replicas: BTreeMap<JournalId, Replicas>,
 }
 
 impl Drafts {
@@ -94,53 +80,8 @@ impl Drafts {
         self.held.as_ref().is_some_and(|(held, _)| held != draft)
     }
 
-    /// Declares the machines of the replicas of the journal of `config`, among
-    /// the hosts that have their id.
-    fn keep_replicas(
-        &mut self,
-        draft: Option<String>,
-        config: &JournalConfig,
-        has_id: impl Fn(&str) -> bool,
-    ) {
-        let hosts = config.replicas.iter().map(host);
-        let needed = Needed {
-            machines: hosts.filter(|host| has_id(host)).collect(),
-            least: Keep::Majority.needs(config.replicas.len()),
-        };
-        let name = format!("journal {} replica machines", config.journal.0);
-        declare(&name, &needed);
-        let needs = Needs::from([(name, needed)]);
-        self.replicas
-            .insert(config.journal, Replicas { draft, needs });
-    }
-
-    /// The machine at `host` has its id no more.
-    fn lose_id(&mut self, host: &str) {
-        let booked = self.booked.values_mut().map(|one| &mut one.needs);
-        let replicas = self.replicas.values_mut().map(|one| &mut one.needs);
-        let all = self.needs.values_mut().chain(booked).chain(replicas);
-        for (name, needed) in all.flatten() {
-            if needed.machines.remove(host) {
-                declare(name, needed);
-            }
-        }
-        self.no_longer_waits(host, |_| true);
-    }
-
-    /// The journals that `of` names never live.
-    fn end_replicas(&mut self, of: impl Fn(JournalId, Option<&str>) -> bool) {
-        self.replicas.retain(|journal, replicas| {
-            let ends = of(*journal, replicas.draft.as_deref());
-            if ends {
-                end(&replicas.needs);
-            }
-            !ends
-        });
-    }
-
     /// Ends each declaration of every draft but `kept`.
     fn end_others(&mut self, kept: &str) {
-        self.end_replicas(|_, draft| draft.is_some_and(|draft| draft != kept));
         self.needs.retain(|draft, needs| {
             if draft != kept {
                 end(needs);
@@ -254,9 +195,6 @@ pub(crate) fn draw(plan: &Plan) {
         for (name, needed) in &needs {
             declare(name, needed);
         }
-        for config in &configs(plan) {
-            drafts.keep_replicas(Some(draft.clone()), config, |_| true);
-        }
         drafts.needs.insert(draft, needs);
     });
 }
@@ -264,11 +202,9 @@ pub(crate) fn draw(plan: &Plan) {
 /// The run that drew `plan` never gives it: its machines changed.
 pub(crate) fn drop_draft(plan: &Plan) {
     moonpool_buggify::run::with(|drafts: &mut Drafts| {
-        let dropped = draft(plan);
-        if let Some(needs) = drafts.needs.remove(&dropped) {
+        if let Some(needs) = drafts.needs.remove(&draft(plan)) {
             end(&needs);
         }
-        drafts.end_replicas(|_, draft| draft == Some(&dropped));
     });
 }
 
@@ -323,7 +259,14 @@ pub fn lost(socket: SocketAddr) {
                 drafts.held = None;
             }
         }
-        drafts.lose_id(&socket.to_string());
+        let socket = socket.to_string();
+        let booked = drafts.booked.values_mut().map(|one| &mut one.needs);
+        for (name, needed) in drafts.needs.values_mut().chain(booked).flatten() {
+            if needed.machines.remove(&socket) {
+                declare(name, needed);
+            }
+        }
+        drafts.no_longer_waits(&socket, |_| true);
     });
 }
 
@@ -338,7 +281,6 @@ pub fn book(config: &JournalConfig, has_id: impl Fn(&str) -> bool) {
         for (name, needed) in &needs {
             declare(name, needed);
         }
-        drafts.keep_replicas(None, config, &has_id);
         paros_journal::shard::declare_first(config, host);
         let hosts = config.nodes.values().chain(config.matchmakers.values());
         let booked = Booked {
@@ -357,7 +299,6 @@ pub fn unbook(journal: JournalId) {
             end(&booked.needs);
             paros_journal::shard::end_first(&booked.config);
         }
-        drafts.end_replicas(|one, _| one == journal);
     });
 }
 
@@ -367,7 +308,6 @@ pub fn unbook(journal: JournalId) {
 /// nothing more.
 pub fn unbook_others(held: impl Fn(JournalId) -> bool) {
     let booked = moonpool_buggify::run::with(|drafts: &mut Drafts| {
-        drafts.end_replicas(|one, draft| draft.is_none() && !held(one));
         let booked = drafts.booked.keys().copied();
         booked.filter(|one| !held(*one)).collect::<Vec<_>>()
     });
@@ -379,54 +319,4 @@ pub fn formatted(journal: JournalId, socket: SocketAddr) {
     moonpool_buggify::run::with(|drafts: &mut Drafts| {
         drafts.no_longer_waits(&socket.to_string(), |one| one == journal);
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    use paros_consensus::NodeId;
-    use paros_consensus::membership::MatchmakerId;
-
-    /// A journal whose three replicas are at three machines.
-    fn config(journal: u64) -> JournalConfig {
-        let node = [(NodeId(1), Address::from("10.0.1.1:4500"))];
-        let matchmaker = [(MatchmakerId(1), Address::from("10.0.1.1:4500"))];
-        let replicas = (1..=3).map(|n| Address(format!("10.0.1.{n}:4500")));
-        JournalConfig::new(JournalId(journal), node, matchmaker).with_replicas(replicas)
-    }
-
-    /// The machines that keep their id for the replicas of `journal`, and how
-    /// many of them must.
-    fn kept(drafts: &Drafts, journal: u64) -> Option<(usize, usize)> {
-        let replicas = drafts.replicas.get(&JournalId(journal))?;
-        let needed = replicas.needs.values().next()?;
-        Some((needed.machines.len(), needed.least))
-    }
-
-    #[test]
-    fn a_majority_of_the_replicas_keep_their_machine_while_the_journal_lives() {
-        let mut drafts = Drafts::default();
-        drafts.keep_replicas(None, &config(1), |_| true);
-        assert_eq!(kept(&drafts, 1), Some((3, 2)));
-        // One machine can go, and then no other one.
-        drafts.lose_id("10.0.1.2:4500");
-        drafts.lose_id("10.0.1.9:4500");
-        assert_eq!(kept(&drafts, 1), Some((2, 2)));
-        // A machine that had no id at the booking never counts.
-        drafts.keep_replicas(None, &config(2), |host| host != "10.0.1.3:4500");
-        assert_eq!(kept(&drafts, 2), Some((2, 2)));
-    }
-
-    #[test]
-    fn the_replicas_of_a_draft_that_no_machine_takes_keep_nothing() {
-        let mut drafts = Drafts::default();
-        drafts.keep_replicas(Some("taken".to_owned()), &config(1), |_| true);
-        drafts.keep_replicas(Some("other".to_owned()), &config(2), |_| true);
-        drafts.keep_replicas(None, &config(3), |_| true);
-        drafts.end_others("taken");
-        assert_eq!(kept(&drafts, 1), Some((3, 2)));
-        assert_eq!(kept(&drafts, 2), None);
-        assert_eq!(kept(&drafts, 3), Some((3, 2)));
-    }
 }

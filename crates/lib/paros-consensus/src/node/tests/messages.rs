@@ -13,7 +13,8 @@ use crate::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId};
 use crate::types::{Ballot, NodeId, Slot};
 
 /// A `Heartbeat` from `from` at `ballot`: nothing chosen, no
-/// configuration, no read fence and no GC floor.
+/// configuration, no read fence and no GC floor. It has no number, so the next
+/// one is not a copy of it.
 pub(super) fn beat(from: u64, ballot: Ballot) -> Message {
     Message::Heartbeat {
         from: NodeId(from),
@@ -23,7 +24,7 @@ pub(super) fn beat(from: u64, ballot: Ballot) -> Message {
         fence: None,
         gc_floor: None,
         floor: Slot(0),
-        beat: 1,
+        beat: 0,
     }
 }
 

@@ -61,19 +61,18 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
 
 ## The journal library
 
-- **L21. One packet of the journal has no byte limit** (#1708 (packet above the frame
-  limit)). The data path is bounded since 2026-12-12: write limits, a `TooLarge` refusal, pages
-  of one write and a frame sized from them. The leader feedback reports at most
-  `Limits::registry_page` earlier configurations (`LeaderFeedback::prior`, with the count it
-  leaves out in `prior_cut`). One packet still carries data that only the garbage collection
-  bounds: the registry that a handover of the matchmakers hands over
-  (`ReconfigureOutcome::Stopped`, `ReconfigurePurpose::Bootstrap`). It holds every registration above the GC watermark, so a long run of
-  campaigns with no leader that makes its floor effective can grow it past one frame. The adapter then refuses the packet
-  (`PacketTooLarge`) and journal-sim fails the seed. A frame of 10 MB holds tens of thousands
-  of registrations. Also, a journal that restarts with lower write limits can hold a write
-  above them; nothing checks it. A page of the handover transfer, like the registry pages of
-  matchmaking, is a change of the handover protocol: it needs a simulation judge with a
-  red control and Pierre's go.
+- **L21. The retired set of a registry travels whole** (#1708 (packet above the frame
+  limit), #1873 (page the handover registry)). Every packet has a byte bound: write limits, a
+  `TooLarge` refusal, pages of one write, registry pages of `Limits::registry_page`
+  registrations for a campaign and for a handover, and a leader feedback with at most
+  `Limits::registry_page` earlier configurations. One list is not paged: the retired nodes of
+  a registry, in each page of a handover and in `MatchmakerFeedback::retired`. It holds one id
+  for each node that ever retired, and a machine that comes back under a new id adds one.
+  The core never forgets one. `frame_bytes` keeps room for `RETIRED_PER_POOL` ids (2, a chosen
+  count) for each node and matchmaker of the pool. Past that count such a packet is not sure to
+  fit; a packet that does not fit meets `PacketTooLarge`, and journal-sim fails the seed.
+  Also, a journal that restarts with lower write limits can hold a write above them; nothing
+  checks it.
 - **L25. A node takes each operator call once only while it remembers it** (#1731 (a repeated
   Truncate trims an acknowledged block)). The network delivers a packet at most once and a
   handle never reuses a call id; as defence in depth, a node takes only the first copy of an
@@ -111,7 +110,9 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
     either bound is dropped, as a lost packet is.
   - A moonpool-journal batch holds at most 65,535 writes. A matchmaker installs a registry
     in one batch, so a registry above about 65,000 registrations is refused at every load, and
-    the matchmaker stops. L21 stops the run before: such a registry does not fit one frame.
+    the matchmaker stops. Since #1873 a handover carries the registry in pages, so this batch is
+    the first bound that a very long run with no leader meets. An install in several batches
+    belongs to the store of `paros-journal-moonpool`, not to the protocol.
   - The metainfo of a node store (its configuration and its scalars) must fit one metainfo
     block of moonpool-journal (about 4 KB). A pool of about a hundred nodes with large ids does
     not fit, and the node does not format.
@@ -296,8 +297,10 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   - Nothing replaces a proxy leader, a batcher or an unbatcher: each is a fixed list of addresses
     of the `JournalConfig`, for the life of the journal. A machine that is lost for good leaves
     one fewer of each.
-  - The core replaces no replica of a tier (L35), and a silent one slows the writes of a client
-    (#2090 (a silent replica slows writes)).
+  - A replica tier is fixed for the life of the journal (D15 of `paper-departures.md`): the core
+    has no rule for a learner that leaves the tier (L35). A replica that lost its disk starts
+    again empty under its index, and a silent one slows the writes of a client (#2090 (a silent
+    replica slows writes)).
   - The cell gives the seats of a lost machine only to a new machine at the same address
     (`cell.md`, decision 4). A machine that is gone for good leaves its journal controllers and
     its spares with no replacement.
@@ -314,3 +317,29 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   What would decide each point: its rule, with a simulation judge and a red control. How the
   address of a new proxy leader, batcher, unbatcher or replica reaches the leader and the clients
   is not designed.
+- **L37. A leader is silent until it beats at a new ballot** (#2144 (a slow disk ends the leader)).
+  A leader repeats its beat while it waits for its disk, but only a beat that it sent before. A
+  node that just won has none until its first batch is durable. On a slow disk that write can
+  outlast the election timeout, and another node campaigns. Seen with a store that rolls to new files on a disk of about
+  120 operations each second.
+- **L38. A disk that answers each call late keeps its leader** (#2144 (a slow disk ends the leader)).
+  A leader repeats its beat for 3 s of one storage call (`Tunables::repeated_beats`), and each
+  call starts the count again. So a leader whose disk hangs falls after 3.5 to 4 s, not 0.5 to
+  1 s, and one whose disk answers each call after just less than 3 s stays, while calls of the clients time
+  out and two healthy nodes wait. A follower behind such a leader also asks the whole pool later,
+  since it counts the beats and not their copies. What would decide it: a rule that compares the disks of the
+  members, with a simulation judge and a red control.
+- **L39. Slow disks can cost the cell its controller** (#2149 (a cell with
+  no controller on slow disks)). The lease of the election covers two calls with no answer (3 s
+  each), and the leader sees its renewal only at a later read. So a write that takes longer than a
+  call can end its turn, also when every task answers. In one simulated run no controller then stays
+  long enough to create a tenant; with a lease 4 s longer the same run is green. A machine that
+  stays off makes it worse. One replica in three and one unbatcher in three of the journal of the election are then
+  silent, and the slots that they owe get no answer (D11). The client asks again, and its write
+  takes a second slot. When two slots take longer than a call (3 s), the write ends with no answer,
+  and after some of these the lease of the leader ends. In two simulated runs with every fault,
+  a machine stayed off until the end: both runs were green, and the leader of the election still
+  lost its turn several times. A machine that comes back with an empty disk runs its
+  unbatcher at once, but its replica only when a controller gives it the seat. What would decide it: an answer from another unbatcher (#2090 (a silent
+  replica slows the writes)), a longer lease, or a rule that gives the tasks of a machine that is gone to
+  another address. Each one is a choice of design.

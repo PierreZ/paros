@@ -462,16 +462,30 @@ fn a_vote_below_the_promise_keeps_the_promise() {
     });
 }
 
-/// Many batches on small files: the store merges its oldest pairs, keeps
-/// a bounded number of them, and reads back what the reference holds.
+/// Many batches on small files: the store merges what is dead, stays small,
+/// and reads back what the reference holds. A batch of a small record is
+/// nearly all padding, which is dead too.
 #[test]
-fn a_busy_store_merges_its_old_files() {
-    let dir = Dir::new("node-merge");
+fn a_busy_store_stays_small() {
+    for (name, len) in [("node-merge", 2_000), ("node-merge-padding", 10)] {
+        stays_small(name, len);
+    }
+}
+
+fn stays_small(name: &str, len: usize) {
+    let dir = Dir::new(name);
     run(async {
-        let mut store = formatted(&dir, JournalConfig::small()).await;
+        // Files so large that their number says nothing about the dead bytes.
+        let small = JournalConfig {
+            max_file_size: 64 << 20,
+            ..JournalConfig::small()
+        };
+        // Where a merge is due, and what a merge writes before it frees.
+        let most = small.merge_from + 2 * MERGE_BUDGET;
+        let mut store = formatted(&dir, small).await;
         store.load().await.expect("load");
         let mut reference = MemStorage::new(config());
-        let big = vec![7_u8; 2_000];
+        let big = vec![7_u8; len];
         for round in 1..400_u64 {
             // The same few slots again and again: most entries die.
             let batch = [
@@ -481,18 +495,45 @@ fn a_busy_store_merges_its_old_files() {
             store.persist(&batch).await.expect("persist");
             reference.apply(&batch);
         }
-        let pairs = store
-            .open
-            .as_ref()
-            .map(|(journal, _)| journal.pairs().len());
+        let written = store.open.as_ref().map(|(j, _)| j.written_bytes());
         assert!(
-            pairs.is_some_and(|pairs| pairs <= crate::storage::MERGE_ABOVE + 1),
-            "the store keeps few pairs: {pairs:?}"
+            written.is_some_and(|bytes| bytes <= most),
+            "the store takes {written:?} bytes, more than {most}"
         );
         same_as(
             &store.load().await.expect("load").expect("a mark"),
             &reference,
         );
+    });
+}
+
+/// Large batches beside live entries that nobody writes again: a merge copies
+/// as much as the batch before it took, so the store takes a few times its
+/// live bytes, and not the bytes of all the batches that a merge of the
+/// least budget needs to pass the live entries.
+#[test]
+fn a_merge_keeps_up_with_large_batches() {
+    let dir = Dir::new("node-merge-large");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        store.load().await.expect("load");
+        let cold = vec![7_u8; 20_000];
+        for slot in 1..=100 {
+            let batch = [accept(slot, ballot(1, 1), write(slot, &cold))];
+            store.persist(&batch).await.expect("persist");
+        }
+        let large = vec![8_u8; 500_000];
+        let mut most = 0;
+        for round in 1..=100 {
+            let batch = [
+                WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot(round, 1))),
+                accept(0, ballot(round, 1), write(round, &large)),
+            ];
+            store.persist(&batch).await.expect("persist");
+            let (journal, _) = store.open.as_ref().expect("open");
+            most = most.max(journal.written_bytes() / journal.live_bytes());
+        }
+        assert!(most <= 5, "{most} times the live bytes");
     });
 }
 

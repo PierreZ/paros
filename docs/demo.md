@@ -109,13 +109,14 @@ parosctl read acme/orders                # every record
 ```
 
 The controller takes the new machine in a few seconds, and new journals can use
-it. The journals that the machine had move to their spares. When the machine was
-the controller, all this takes ten to fifteen seconds more.
+it. The journals that the machine had move to their spares, and the new machine
+becomes a spare of them. When the machine was the controller, all this takes ten
+to fifteen seconds more.
 
-In a cell of five machines a journal has one spare node, and this step used it.
-**Do not wipe a second machine.** Two at once can delete the records of a journal
-for ever. When the journals healed from the first one, they go on with three nodes
-after the second, and `parosctl status` says `Cannot heal`.
+So you can wipe every machine, one after the other. **Wipe one machine at a
+time, and only when `parosctl status` says `Healthy`.** Two at once can delete the
+records of a journal for ever. In a cell of five machines a journal has one
+spare node, and `status` shows it.
 
 ## Kill all five
 
@@ -169,13 +170,6 @@ starts it again. `parosctl init` forms the cell one time. The README of `parosd`
 `scripts/demo-compose.sh` does this tour by itself, on a cell of its own that it
 deletes at the end. `scripts/demo-cell.sh` does it on processes, with no frozen
 machine and no cut of the network, and CI runs that one. Both run each `parosctl` command of this page and check what it prints.
-
-## Not yet
-
-- An old journal does not get its spares back after a machine lost its
-  directory ([#1912](https://github.com/PierreZ/paros/issues/1912)). In a
-  cell of five machines it has one spare node, so it does not survive the loss of
-  many directories, one after the other.
 
 ## Limits
 
