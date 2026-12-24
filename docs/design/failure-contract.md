@@ -47,7 +47,7 @@ a move to a new configuration.
 | A. The write generation | Leader, acceptors | A role that does not answer ends the generation: a new leader, or a new configuration without the silent member. The write path has no lasting degraded mode. A skip is only a bridge until the move. |
 | B. Outside the generation | Replicas | A loss never slows a write and never triggers a move. The owner replaces the replica in the background, and the new one counts only once it caught up. |
 | C. The base | Matchmakers | A loss within `f` changes nothing in the write path. The owner hands the set over in the background. |
-| D. The edge | Proxy leaders, batchers, unbatchers, journal controllers | No state. The caller goes around a silent one. A replacement is a booking, never a move. |
+| D. The edge | Proxy leaders, batchers, unbatchers, journal controllers | No state. The caller goes around a silent one. A replacement is a booking, never a move. A new machine at the address of a lost one runs its proxy leaders, batchers and unbatchers before the booking: for the journal it is a restart at the same address. |
 
 Three rules hold for every class:
 
@@ -110,9 +110,9 @@ of it. The GC waits for the durable reports of the learners (D7 and M9 of
 `paper-departures.md`), and the controller holds the next move until GC is effective (rule 9 of
 the table in `crates/lib/paros-controller/src/rules.rs`). So the classes are linked: a learner
 that is down stops no write, but when fewer than `f + 1` learners report, GC waits, and with it
-the retirement of the old node and the next move. With a replica tier, its replicas are the
-learners, else the nodes of the configuration. A tier of `f + 1` replicas waits for each of them;
-a tier of `2f + 1`, as parosd books, does not.
+the retirement of the old node and the next move. With a replica tier (D15 of
+`paper-departures.md`), its replicas are the learners, else the nodes of the configuration. A
+tier of `f + 1` replicas waits for each of them; a tier of `2f + 1`, as parosd books, does not.
 
 ## How each write completes
 

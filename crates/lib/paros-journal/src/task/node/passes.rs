@@ -29,7 +29,13 @@ impl Passes {
             self.spare = spare;
             self.owed = 2;
         }
-        spare && self.owed > 0
+        spare && self.owes()
+    }
+
+    /// Whether the node owes a pass: the report of its store waits for the
+    /// end of it.
+    pub(super) fn owes(&self) -> bool {
+        self.owed > 0
     }
 
     /// The scrub answered `scrubbed`.

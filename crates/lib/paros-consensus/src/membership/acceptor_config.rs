@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::MatchmakerSet;
 use super::quorum_system::counted;
 use super::{Endpoint, MAX_ROLE_COUNT, ProxyId, QuorumSystem, ShapeError};
-use crate::types::{NodeId, Slot};
+use crate::types::{NodeId, Slot, fnv1a};
 
 /// The acceptors that a read which names no row goes past
 /// ([`AcceptorConfig::read_row`]).
@@ -166,6 +166,36 @@ impl<Id: Copy + Ord> TryFrom<SerdeAcceptorConfig<Id>> for AcceptorConfig<Id> {
         config
             .try_with_counts(wire.proxies, wire.replicas)?
             .try_with_endpoints(endpoints)
+    }
+}
+
+impl AcceptorConfig<NodeId> {
+    /// Fold every field that `PartialEq` reads into the FNV-1a `hash`: the
+    /// members, the quorum system, the counts, `f` and the endpoints. Two
+    /// equal configurations fold the same; the digest of a registry page
+    /// rests on it ([`crate::matchmaker::JournalRegistry::digest`]).
+    #[must_use]
+    pub(crate) fn fold_digest(&self, hash: u64) -> u64 {
+        let word = |hash: u64, n: usize| {
+            fnv1a(
+                hash,
+                &u64::try_from(n).expect("a count fits in u64").to_le_bytes(),
+            )
+        };
+        let mut hash = word(hash, self.members.len());
+        for member in &self.members {
+            hash = fnv1a(hash, &member.0.to_le_bytes());
+        }
+        hash = match self.quorum_system {
+            QuorumSystem::Majority => word(hash, 0),
+            QuorumSystem::Grid { rows, cols } => word(word(word(hash, 1), rows), cols),
+        };
+        hash = word(word(word(hash, self.proxies), self.replicas), self.failures);
+        hash = word(hash, self.endpoints.len());
+        for endpoint in &self.endpoints {
+            hash = fnv1a(word(hash, endpoint.0.len()), &endpoint.0);
+        }
+        hash
     }
 }
 

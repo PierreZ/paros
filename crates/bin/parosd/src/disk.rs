@@ -144,6 +144,17 @@ impl<S: LocalStorageProvider> Disk<S> {
             }
             Role::Replica(index) => {
                 let config = journal.config();
+                let on = journal
+                    .booking()
+                    .tasks()
+                    .filter(|(role, _)| *role == task.role);
+                if on.count() > 1 {
+                    // This machine takes the seat of a lost one, whose store
+                    // can have held the log. The new store is no copy until it
+                    // caught up, so the simulation hears first that the old one
+                    // is lost.
+                    paros_journal::shard::lose_replica(&config, index);
+                }
                 Box::pin(format_replica(storage, &dir, store, task, &config, index)).await?;
             }
             // These keep nothing.
@@ -166,6 +177,9 @@ impl<S: LocalStorageProvider> Disk<S> {
 
 /// Formats the store in `dir` of the replica `task`, with the index `index` in
 /// the journal of `config`.
+///
+/// When an earlier store of this index is lost, the caller says that first
+/// ([`paros_journal::shard::lose_replica`]).
 pub(crate) async fn format_replica<S: LocalStorageProvider>(
     storage: S,
     dir: &str,

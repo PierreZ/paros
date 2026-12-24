@@ -360,6 +360,9 @@ fn a_machine_that_lost_its_disk_counts_in_no_number() {
         JournalState::Healing(Healing::Silent)
     );
     assert_eq!(line(&report(&facts), "acme/orders").spares, Some(0));
+    let lines = report(&facts).machines.expect("the machines");
+    let lost = lines.iter().find(|line| line.state == MachineState::Lost);
+    assert_eq!(lost.expect("machine 4").journals, Some((0, 0)));
     let text = print_details(&report(&facts));
     assert!(
         text.contains("  10.0.0.4:4500   answers   0 members   0 spares   controller\n"),
@@ -368,7 +371,7 @@ fn a_machine_that_lost_its_disk_counts_in_no_number() {
     // One line for each address, however many disks it lost.
     assert!(!text.contains("lost its disk"), "{text}");
     // The heal takes the one spare node of a journal.
-    let warning = "no spare left (those of the cell count): nothing replaces the next machine that loses its disk.\n";
+    let warning = "no spare left (those of the cell count): the next machine that loses its disk must join again before they heal.\n";
     let text = ending(&facts);
     assert!(text.starts_with("The cell is available.\n"), "{text}");
     assert!(text.ends_with(warning), "{text}");

@@ -68,10 +68,11 @@ use std::fmt::Write as _;
 use super::support::{Mailbox, Rng, env_or};
 use crate::contract::limits::Limits;
 use crate::matchmaker::{
-    Bound, MatchOutcome, MatchRefusal, MatchReply, MatchRequest, Matchmaker, MatchmakerConfig,
-    MatchmakerHardState, MatchmakerPhase, MatchmakerReconfigurer, MatchmakerWriteOp, MemRegistry,
-    ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply, ReconfigureRequest,
-    ReconfigurerPhase, ReconfigurerStep, Reconstruction, Registration, RegistrationKind,
+    Bound, JournalRegistry, MatchOutcome, MatchRefusal, MatchReply, MatchRequest, Matchmaker,
+    MatchmakerConfig, MatchmakerHardState, MatchmakerPhase, MatchmakerReconfigurer,
+    MatchmakerWriteOp, MemRegistry, PagedRegistry, PendingBootstrap, ReconfigureOutcome,
+    ReconfigurePurpose, ReconfigureReply, ReconfigureRequest, ReconfigurerPhase, ReconfigurerStep,
+    Reconstruction, Registration, RegistrationKind,
 };
 use crate::matchmaking::{MatchFold, Matchmaking, RegisteredPage};
 use crate::membership::{AcceptorConfig, Endpoint, QuorumSystem};
@@ -186,6 +187,9 @@ enum PhaseShape {
         generation: MatchmakerGeneration,
         target: Vec<MatchmakerId>,
         acks: Vec<MatchmakerId>,
+        /// Each frozen registry still in pages, with where its next page
+        /// starts (M17).
+        partial: Vec<(MatchmakerId, Option<Ballot>)>,
         activated: Vec<MatchmakerId>,
         quorum: usize,
         decree_floor: Ballot,
@@ -193,6 +197,9 @@ enum PhaseShape {
     Bootstrapping {
         set: MatchmakerSet,
         acks: Vec<MatchmakerId>,
+        /// Where each member that does not hold the bootstrap asked its next
+        /// page (M17).
+        cursors: Vec<(MatchmakerId, Option<Ballot>)>,
     },
     Deciding {
         ballot: Ballot,
@@ -201,11 +208,13 @@ enum PhaseShape {
         voted: Vec<MatchmakerId>,
         preempted: bool,
         boot_acks: Vec<MatchmakerId>,
+        cursors: Vec<(MatchmakerId, Option<Ballot>)>,
     },
     Publishing {
         boot_acks: Vec<MatchmakerId>,
         old_acks: Vec<MatchmakerId>,
         new_acks: Vec<MatchmakerId>,
+        cursors: Vec<(MatchmakerId, Option<Ballot>)>,
     },
 }
 
@@ -217,12 +226,14 @@ impl PhaseShape {
                 old,
                 target,
                 acks,
+                partial,
                 activated,
                 decree_floor,
             } => Self::Stopping {
                 generation: old.generation,
                 target: target.members().to_vec(),
                 acks: acks.keys().copied().collect(),
+                partial: partial.iter().map(|(m, walk)| (*m, walk.next())).collect(),
                 activated: activated.iter().copied().collect(),
                 quorum: old.members().len() / 2 + 1,
                 decree_floor: *decree_floor,
@@ -232,6 +243,7 @@ impl PhaseShape {
             } => Self::Bootstrapping {
                 set: bootstrap.set.clone(),
                 acks: acks.iter().copied().collect(),
+                cursors: reconfigurer.boot_cursors(),
             },
             ReconfigurerPhase::Deciding {
                 decree, boot_acks, ..
@@ -242,6 +254,7 @@ impl PhaseShape {
                 voted: decree.voted(),
                 preempted: decree.preempted().is_some(),
                 boot_acks: boot_acks.iter().copied().collect(),
+                cursors: reconfigurer.boot_cursors(),
             },
             ReconfigurerPhase::Publishing {
                 boot_acks,
@@ -252,6 +265,7 @@ impl PhaseShape {
                 boot_acks: boot_acks.iter().copied().collect(),
                 old_acks: old_acks.iter().copied().collect(),
                 new_acks: new_acks.iter().copied().collect(),
+                cursors: reconfigurer.boot_cursors(),
             },
         }
     }
@@ -351,6 +365,22 @@ struct Reach {
     /// A member that had already activated a successor was told `Chosen`
     /// again and answered `Learned` again.
     chosen_resent_to_activated: u64,
+    /// A reconfigurer took a page of a stop answer that was not the last
+    /// (M17): the frozen registry came in more than one page.
+    stop_paged: u64,
+    /// A frozen registry that a reconfigurer counted was checked against
+    /// the disk of its member (claim 11).
+    frozen_checked: u64,
+    /// A forged stop page that claimed to be the last was delivered, and
+    /// the reconfigurer did not count its member.
+    forged_refused: u64,
+    /// A reconfigurer sent a bootstrap page that was not the last (M17).
+    boot_paged: u64,
+    /// A forged bootstrap page was delivered to a matchmaker (M17).
+    boot_forged: u64,
+    /// A bootstrap on a disk was checked against the bootstraps the owners
+    /// handed out (claim 10).
+    pending_checked: u64,
 }
 
 impl Reach {
@@ -388,6 +418,12 @@ impl Reach {
                 "chosen_resent_to_activated",
                 self.chosen_resent_to_activated,
             ),
+            ("stop_paged", self.stop_paged),
+            ("frozen_checked", self.frozen_checked),
+            ("forged_refused", self.forged_refused),
+            ("boot_paged", self.boot_paged),
+            ("boot_forged", self.boot_forged),
+            ("pending_checked", self.pending_checked),
         ];
         for (name, count) in counters {
             assert!(
@@ -549,18 +585,22 @@ struct World {
     /// The target of the next finish, when a test fixes it; else a finish
     /// draws one.
     finish_target: Option<Vec<MatchmakerId>>,
+    /// Whether the reply being delivered is a forged stop page that claims
+    /// to be the last one (M17): the fold must not count its member.
+    forged_last: bool,
+    /// The page size of every matchmaker and reconfigurer of this seed.
+    page: usize,
+    /// Each bootstrap, set and folded registry, that an owner handed out in
+    /// pages (claim 10, M17). Compared whole, not by digest.
+    handed: Vec<PendingBootstrap>,
 }
 
 impl World {
     fn new(seed: u64) -> Self {
         let bootstrap: Vec<MatchmakerId> = (0..BOOTSTRAP).map(MatchmakerId).collect();
-        // The page size of every matchmaker (#338): on half the seeds one
-        // or two, so a registration answer spans several pages.
-        let page = if seed.is_multiple_of(2) {
-            1 + usize::try_from(seed / 2 % 2).unwrap_or(0)
-        } else {
-            crate::contract::limits::REGISTRY_PAGE
-        };
+        // The page size of every matchmaker (#338, #1873): one to three,
+        // so a registration answer and a stop answer span several pages.
+        let page = 1 + usize::try_from(seed % 3).expect("a page size fits usize");
         let sites = (0..POOL)
             .map(|i| {
                 let config = MatchmakerConfig {
@@ -581,7 +621,8 @@ impl World {
         let believed = MatchmakerSet::new(MatchmakerGeneration(0), bootstrap.clone());
         let nodes = (0..NODES)
             .map(|i| Node {
-                reconfigurer: MatchmakerReconfigurer::new(NodeId(i), i + 1),
+                reconfigurer: MatchmakerReconfigurer::new(NodeId(i), i + 1)
+                    .with_registry_page(page),
                 believed: believed.clone(),
                 next_round: 1,
                 backoff: 0,
@@ -601,6 +642,9 @@ impl World {
             started: BTreeSet::new(),
             next_run: NODES + 1,
             finish_target: None,
+            forged_last: false,
+            page,
+            handed: Vec::new(),
         }
     }
 
@@ -608,7 +652,7 @@ impl World {
     fn fresh_reconfigurer(&mut self, node: NodeId) -> MatchmakerReconfigurer {
         let run = self.next_run;
         self.next_run += 1;
-        MatchmakerReconfigurer::new(node, run)
+        MatchmakerReconfigurer::new(node, run).with_registry_page(self.page)
     }
 
     fn site(&mut self, id: MatchmakerId) -> &mut Site {
@@ -654,7 +698,24 @@ impl World {
     }
 
     fn queue_requests(&mut self, from: NodeId) {
+        let folded = self
+            .node(from)
+            .reconfigurer
+            .bootstrap_in_flight()
+            .map(|(b, _)| b.clone());
         for (to, request) in self.node(from).drain() {
+            if let ReconfigurePurpose::Bootstrap { page, .. } = &request.purpose {
+                let folded = folded
+                    .clone()
+                    .expect("an owner sends a bootstrap page only while it hands one out");
+                assert_eq!(page.digest, folded.registry.digest());
+                if !self.handed.contains(&folded) {
+                    self.handed.push(folded);
+                }
+                if page.next_from_ballot.is_some() {
+                    self.reach.boot_paged += 1;
+                }
+            }
             self.send(Envelope::Reconfigure { to, request });
         }
     }
@@ -952,7 +1013,7 @@ impl World {
             Envelope::ReconfigureReply { reply, .. } => match &reply.outcome {
                 ReconfigureOutcome::Stopped {
                     generation,
-                    registry,
+                    page,
                     decree_promised,
                     ..
                 } => {
@@ -963,7 +1024,7 @@ impl World {
                         set.generation
                     );
                     assert!(
-                        registry.gc_watermark == disk.gc_watermark()
+                        page.gc_watermark == disk.gc_watermark()
                             && *decree_promised == disk.decree.promised,
                         "a Stopped reply reports the durable scalars"
                     );
@@ -993,7 +1054,9 @@ impl World {
                         );
                     }
                 }
-                ReconfigureOutcome::Nacked { .. } | ReconfigureOutcome::Refused { .. } => {}
+                ReconfigureOutcome::Nacked { .. }
+                | ReconfigureOutcome::Refused { .. }
+                | ReconfigureOutcome::BootstrapPaged { .. } => {}
             },
             Envelope::Reconfigure { .. } | Envelope::Register { .. } | Envelope::Gc { .. } => {
                 unreachable!("a matchmaker sends replies only")
@@ -1002,6 +1065,8 @@ impl World {
     }
 
     fn reconfigure_reply(&mut self, to: NodeId, reply: &ReconfigureReply) {
+        let counted_before = Self::counted_freezes(&self.node(to).reconfigurer);
+        let at_cursor = Self::at_cursor(&self.node(to).reconfigurer, reply);
         let shape_before = PhaseShape::of(&self.node(to).reconfigurer);
         let elapsed_before = self.node(to).reconfigurer.stalled_for();
         let step = self.node(to).reconfigurer.on_reply(reply.clone());
@@ -1038,6 +1103,24 @@ impl World {
         // Claim 7: the f + 1-th freeze ack closes the freeze (MMP §5), and
         // the close proposes the run's own target or the chosen successor
         // (`check_close`); an ack short of the quorum leaves it open.
+        if self.forged_last {
+            let counted_after = Self::counted_freezes(&self.node(to).reconfigurer);
+            assert!(
+                !matches!(step, ReconfigurerStep::Closed { .. })
+                    && (counted_before.contains(&reply.matchmaker)
+                        || !counted_after.contains(&reply.matchmaker)),
+                "a forged last page never counts its member: node{} folded {reply:?} into {step:?}",
+                to.0
+            );
+            if at_cursor {
+                self.reach.forged_refused += 1;
+            }
+        }
+        if matches!(step, ReconfigurerStep::Stopped { .. })
+            && matches!(&reply.outcome, ReconfigureOutcome::Stopped { page, .. } if page.next_from_ballot.is_some())
+        {
+            self.reach.stop_paged += 1;
+        }
         if matches!(step, ReconfigurerStep::Stopped { .. }) {
             assert!(
                 matches!(shape_after, PhaseShape::Stopping { .. }),
@@ -1527,6 +1610,46 @@ impl World {
         }
     }
 
+    /// The last fault of the chaos: an owner that publishes a chosen set
+    /// while a member of it does not hold the bootstrap loses its run, and
+    /// the bootstrap pages in flight to that member are lost. The member has
+    /// no bootstrap and no owner, the case that the heal of the top
+    /// generation exists for (`healed`).
+    fn kill_publishing_owners(&mut self) {
+        for i in 0..NODES {
+            let node = NodeId(i);
+            let lacking: Vec<MatchmakerId> = match self.nodes[usize::try_from(i).expect("index")]
+                .reconfigurer
+                .phase()
+            {
+                ReconfigurerPhase::Publishing { successor, .. } => successor
+                    .members()
+                    .iter()
+                    .copied()
+                    .filter(|m| {
+                        let hs = self.sites[usize::try_from(m.0).expect("index")]
+                            .disk
+                            .hard_state();
+                        hs.generation < successor.generation
+                            && !hs.pending.iter().any(|p| p.set == *successor)
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            if !lacking.is_empty() {
+                self.network.retain(|e| {
+                    !matches!(e, Envelope::Reconfigure { to, request }
+                        if lacking.contains(to)
+                            && matches!(request.purpose, ReconfigurePurpose::Bootstrap { .. }))
+                });
+                let fresh = self.fresh_reconfigurer(node);
+                let n = self.node(node);
+                n.reconfigurer = fresh;
+                n.backoff = 0;
+            }
+        }
+    }
+
     // ---- schedule -------------------------------------------------------------
 
     fn chaos_step(&mut self) {
@@ -1583,6 +1706,7 @@ impl World {
         let Some(envelope) = self.network.take(&mut self.rng) else {
             return;
         };
+        let mut envelope = envelope;
         if self.chaos {
             if self.rng.chance(1, 8) {
                 return; // dropped
@@ -1590,8 +1714,52 @@ impl World {
             if self.rng.chance(1, 8) {
                 self.send(envelope.clone()); // duplicated
             }
+            if self.rng.chance(1, 20) {
+                self.forge(&mut envelope);
+            }
         }
         self.deliver(envelope);
+        self.forged_last = false;
+    }
+
+    /// Forges a stop page that is not the last (M17): it claims to be the
+    /// last, it loses one registration of its range, or it carries the
+    /// digest of another reconstruction. A walk never counts its member
+    /// with such a page: the digest of the whole registry refuses it
+    /// (claims 11 and the `forged_refused` count).
+    fn forge(&mut self, envelope: &mut Envelope) {
+        let is_reply = matches!(envelope, Envelope::ReconfigureReply { .. });
+        let page = match envelope {
+            Envelope::ReconfigureReply { reply, .. } => {
+                let ReconfigureOutcome::Stopped { page, .. } = &mut reply.outcome else {
+                    return;
+                };
+                page
+            }
+            Envelope::Reconfigure { request, .. } => {
+                let ReconfigurePurpose::Bootstrap { page, .. } = &mut request.purpose else {
+                    return;
+                };
+                self.reach.boot_forged += 1;
+                page
+            }
+            _ => return,
+        };
+        if page.next_from_ballot.is_none() {
+            return;
+        }
+        match self.rng.below(3) {
+            0 => {
+                page.next_from_ballot = None;
+                self.forged_last = is_reply;
+            }
+            1 => {
+                if let Some(first) = page.history.keys().next().copied() {
+                    page.history.remove(&first);
+                }
+            }
+            _ => page.digest ^= 1,
+        }
     }
 
     /// The recovery tail: no faults, every matchmaker up, nodes keep meeting
@@ -1810,8 +1978,10 @@ impl World {
         );
         let first = self.next_run;
         self.next_run += self.nodes.len() as u64;
+        let page = self.page;
         for (i, node) in self.nodes.iter_mut().enumerate() {
-            node.reconfigurer = MatchmakerReconfigurer::new(NodeId(i as u64), first + i as u64);
+            node.reconfigurer = MatchmakerReconfigurer::new(NodeId(i as u64), first + i as u64)
+                .with_registry_page(page);
             node.believed = bootstrap.clone();
             node.backoff = 0;
             node.campaign = None;
@@ -1867,6 +2037,8 @@ impl World {
             self.chaos_step();
             self.check_all();
         }
+        self.kill_publishing_owners();
+        self.check_all();
         if std::env::var("HANDOVER_MODEL_TRACE").is_ok() {
             eprintln!("seed {seed}: chaos over{}", self.dump());
         }
@@ -1905,6 +2077,8 @@ impl World {
         for i in 0..POOL {
             self.check_disk(MatchmakerId(i));
         }
+        self.check_frozen_acks();
+        self.check_pending_handed();
         // A half-completed handover: two matchmakers serving two different
         // generations at once. Everything the discovery rules exist for
         // (the `Generation` refusal, the republication, the successor a
@@ -1918,6 +2092,91 @@ impl World {
         if generations.len() > 1 {
             self.reach.concurrent_generations += 1;
         }
+    }
+}
+
+impl World {
+    /// The members whose freeze `reconfigurer` counts, while it freezes.
+    fn counted_freezes(reconfigurer: &MatchmakerReconfigurer) -> BTreeSet<MatchmakerId> {
+        match reconfigurer.phase() {
+            ReconfigurerPhase::Stopping { acks, .. } => acks.keys().copied().collect(),
+            _ => BTreeSet::new(),
+        }
+    }
+
+    /// Whether `reply` is a stop page at the cursor of the walk that
+    /// `reconfigurer` holds for its member (so the digest judges it, not the
+    /// cursor).
+    fn at_cursor(reconfigurer: &MatchmakerReconfigurer, reply: &ReconfigureReply) -> bool {
+        let ReconfigureOutcome::Stopped { page, .. } = &reply.outcome else {
+            return false;
+        };
+        match reconfigurer.phase() {
+            ReconfigurerPhase::Stopping { acks, partial, .. } => {
+                !acks.contains_key(&reply.matchmaker)
+                    && partial.get(&reply.matchmaker).and_then(PagedRegistry::next)
+                        == page.from_ballot
+            }
+            _ => false,
+        }
+    }
+
+    /// Claim 11: a frozen registry that a reconfigurer counts for its stop
+    /// quorum is the frozen registry on the disk of its member, whatever
+    /// pages it came in (M17). A member whose disk left that frozen
+    /// generation has nothing left to compare with.
+    fn check_frozen_acks(&mut self) {
+        let mut checked = 0;
+        for node in &self.nodes {
+            let ReconfigurerPhase::Stopping { old, acks, .. } = node.reconfigurer.phase() else {
+                continue;
+            };
+            for (m, counted) in acks {
+                let site = &self.sites[usize::try_from(m.0).expect("index")];
+                if site.disk_phase() != MatchmakerPhase::Stopped
+                    || site.disk_set().generation != old.generation
+                {
+                    continue;
+                }
+                let hard_state = site.disk.hard_state();
+                let floor = hard_state.gc_watermark();
+                let frozen = JournalRegistry {
+                    gc_watermark: floor,
+                    history: site
+                        .disk
+                        .registrations()
+                        .range(floor..)
+                        .map(|(b, r)| (*b, r.clone()))
+                        .collect(),
+                    retired: hard_state.journal.retired.clone(),
+                };
+                assert!(
+                    *counted == frozen,
+                    "a counted frozen registry is the one on the disk of mm{}: {counted:?} against {frozen:?}",
+                    m.0
+                );
+                checked += 1;
+            }
+        }
+        self.reach.frozen_checked += checked;
+    }
+
+    /// Claim 10: a bootstrap that a disk holds is one that an owner handed
+    /// out whole, whatever pages it came in, forged ones included (M17).
+    fn check_pending_handed(&mut self) {
+        let mut checked = 0;
+        for (i, site) in self.sites.iter().enumerate() {
+            for pending in &site.disk.hard_state().pending {
+                assert!(
+                    self.handed.contains(pending),
+                    "mm{i} holds a bootstrap of {:?} that no owner handed out: {:?}",
+                    pending.set,
+                    pending.registry
+                );
+                checked += 1;
+            }
+        }
+        self.reach.pending_checked += checked;
     }
 }
 
@@ -1979,6 +2238,12 @@ fn handover_holds_under_seeded_chaos_and_converges() {
         total.completeness_across_handover += reach.completeness_across_handover;
         total.reply_ignored += reach.reply_ignored;
         total.chosen_resent_to_activated += reach.chosen_resent_to_activated;
+        total.stop_paged += reach.stop_paged;
+        total.frozen_checked += reach.frozen_checked;
+        total.forged_refused += reach.forged_refused;
+        total.boot_paged += reach.boot_paged;
+        total.boot_forged += reach.boot_forged;
+        total.pending_checked += reach.pending_checked;
     }
     eprintln!("handover model: {seeds} seeds x {chaos_steps} chaos steps: {total:?}");
     total.assert_all();
@@ -2373,6 +2638,7 @@ fn every_quorum_registration_survives_every_stop_quorum() {
                                 from: reconfigurer_node,
                                 purpose: ReconfigurePurpose::Stop {
                                     generation: MatchmakerGeneration(0),
+                                    from_ballot: None,
                                 },
                             };
                             world.deliver(Envelope::Reconfigure {

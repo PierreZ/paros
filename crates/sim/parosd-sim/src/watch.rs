@@ -1,26 +1,27 @@
 //! The [`Watch`] of a machine under test: it records what the tasks write,
 //! send and lose, and changes nothing.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use election_sim::event::Life;
 use journal_sim::level::Level;
 use journal_sim::under_test::agreement::Agreement;
+use journal_sim::under_test::held::HeldSlots;
 use journal_sim::under_test::lossy::LostBase;
 use journal_sim::under_test::recorded::{
     RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage,
 };
 use journal_sim::under_test::whole::WholeReports;
 use moonpool_sim::SimContext;
-use paros_consensus::journal::{JournalId, WriterMode};
+use paros_consensus::WriteOp;
+use paros_consensus::journal::WriterMode;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry, RegistryStorage, ToMatchmaker};
-use paros_consensus::{Slot, WriteOp};
 use paros_control::cell::{Description, MachineId, Step, Task, View};
 use paros_journal::config::{Address, Role};
 use paros_journal::ports::{Network, ReplicaImage, Scrub, Storage};
-use paros_journal::wire::Packet;
+use paros_journal::wire::{ClientCall, Packet};
 use paros_journal_moonpool::storage::{self, NodeImage};
 use paros_replicated_state_machine::journal::Journal;
 use parosd::{Found, Watch};
@@ -29,6 +30,7 @@ use crate::GROUP;
 use crate::line::Line;
 use crate::planted::Break;
 use crate::record::{LATE_REGISTER, Record, Run};
+use crate::seats::INHERITS;
 use crate::shape::diskless;
 
 /// What the harness sees of one start of a machine.
@@ -43,9 +45,9 @@ pub struct Watched {
     life: Life,
     level: Level,
     planted: Option<Break>,
-    /// The judge of the reports of a whole store of each node, which its
-    /// store and its network share.
-    whole: Mutex<BTreeMap<Task, WholeReports>>,
+    /// The judge of the watermarks of each node and replica, which its store
+    /// and its network share. A node has the judge of its reports too.
+    judges: Mutex<BTreeMap<Task, (Option<WholeReports>, HeldSlots)>>,
 }
 
 /// The stores that a start of a machine opened, by their task: `false`
@@ -72,7 +74,7 @@ impl Watched {
             life: record.reigns().new_life(ctx.my_ip()),
             level,
             planted,
-            whole: Mutex::default(),
+            judges: Mutex::default(),
         }
     }
 
@@ -144,10 +146,12 @@ impl Watch for Watched {
         let recorder = self.record.recorder(task, &self.ctx);
         let agreement = Agreement::node(&self.ctx, &recorder);
         let whole = WholeReports::new(&self.ctx, &recorder);
-        lock(&self.whole).insert(task, whole.clone());
+        let held = HeldSlots::default();
+        lock(&self.judges).insert(task, (Some(whole.clone()), held.clone()));
         let store = RecordedStorage {
             inner: store,
             whole,
+            held,
             recorder,
             agreement,
             sealed_damaged: false,
@@ -160,9 +164,11 @@ impl Watch for Watched {
     where
         S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
     {
+        let held = HeldSlots::default();
+        lock(&self.judges).insert(task, (None, held.clone()));
         let store = Reports {
             inner: store,
-            held: Held::default(),
+            held,
             task,
             record: self.record.clone(),
         };
@@ -224,6 +230,14 @@ impl Watch for Watched {
     }
 
     fn network<N: Network>(&self, task: Task, network: N) -> Seen<N> {
+        let inherits = self.record.inherits(task, &self.ctx);
+        if inherits && self.planted == Some(Break::WaitsForSeat) {
+            self.record.count("planted break");
+            return Seen::Mute(network, None);
+        }
+        if inherits {
+            self.record.count(INHERITS);
+        }
         let run = self.record.runs(task, &self.ctx);
         if self.mute && diskless(task.role) {
             // The run ends here, as the one of a task that returns.
@@ -257,19 +271,25 @@ impl Watch for Watched {
         let retired = recorder.clone();
         let retiring = Arc::new(move || retired.retired());
         let network = RecordedNetwork::new(network, recorder, retiring);
-        let inner = if matches!(task.role, Role::Node(_)) {
-            let whole = lock(&self.whole).get(&task).cloned();
-            network.judging(whole.expect("a machine opens the store of a node before its network"))
+        let inner = if matches!(task.role, Role::Node(_) | Role::Replica(_)) {
+            let judges = lock(&self.judges).get(&task).cloned();
+            let (whole, held) = judges.expect("a machine opens a store before its network");
+            let network = network.holding(held);
+            match whole {
+                Some(whole) => network.judging(whole),
+                None => network,
+            }
         } else {
             network
         };
         Seen::Runs(Box::new(Running {
             inner,
-            journal: task.journal,
+            task,
             ctx: self.ctx.clone(),
             record: self.record.clone(),
-            stays: self.planted == Some(Break::MatchmakersStay)
-                && matches!(task.role, Role::Controller(_)),
+            planted: self
+                .planted
+                .filter(|_| matches!(task.role, Role::Controller(_))),
             _run: run,
         }))
     }
@@ -279,29 +299,59 @@ impl Watch for Watched {
 /// ([`Record::loses_gc`]), as a network can: the leader sends them again.
 pub struct Running<N> {
     inner: RecordedNetwork<N>,
-    journal: JournalId,
+    task: Task,
     ctx: SimContext,
     record: Record,
-    /// The task is a controller under [`Break::MatchmakersStay`].
-    stays: bool,
+    /// What the task does wrong, when it is a controller.
+    planted: Option<Break>,
     _run: Run,
 }
 
 impl<N: Network> Running<N> {
     async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
-        if self.stays && self.record.holds_one() && matches!(packet, Packet::ToMatchmaker { .. }) {
+        let stays = self.planted == Some(Break::MatchmakersStay);
+        if stays && self.record.holds_one() && matches!(packet, Packet::ToMatchmaker { .. }) {
             self.record.count("planted break");
             return Ok(());
+        }
+        if self.planted == Some(Break::RetiresNodes)
+            && let Packet::AskFeedback { reply_to, ask } = &packet
+        {
+            self.record.count("planted break");
+            let call = Packet::Call {
+                reply_to: reply_to.clone(),
+                id: *ask,
+                call: ClientCall::Retire,
+            };
+            self.inner.send(to, call).await?;
         }
         if let Packet::ToMatchmaker {
             request: ToMatchmaker::Gc(gc),
             ..
         } = &packet
-            && self.record.loses_gc(self.journal, gc.watermark, &self.ctx)
+            && self
+                .record
+                .loses_gc(self.task.journal, gc.watermark, &self.ctx)
         {
             return Ok(());
         }
         self.inner.send(to, packet).await
+    }
+
+    async fn receive(&self) -> io::Result<Packet> {
+        let packet = self.inner.receive().await?;
+        let asks = |packet: &Packet| {
+            let call = ClientCall::Retire;
+            matches!(packet, Packet::Call { call: asked, .. } if *asked == call)
+        };
+        // From the first check on, the matchmakers refuse the node for ever.
+        if matches!(self.task.role, Role::Node(_)) && asks(&packet) {
+            self.record.red(format!(
+                "spares: {} was asked to retire, and its machine gets no other node",
+                self.task.name()
+            ));
+        }
+        Ok(packet)
     }
 }
 
@@ -312,7 +362,8 @@ pub enum Seen<N> {
     /// The task only answers that its store is lost.
     Lost(N, Run),
     /// The task sends and hears nothing, as if it did not run. With no [`Run`],
-    /// the record counts it as stopped ([`Break::NoDiskless`], [`Break::TwoProxyLeaders`]).
+    /// the record counts it as stopped ([`Break::NoDiskless`], [`Break::WaitsForSeat`]). With
+    /// one, as in [`Break::TwoProxyLeaders`], it runs for the record.
     Mute(N, Option<Run>),
 }
 
@@ -327,7 +378,7 @@ impl<N: Network> Network for Seen<N> {
 
     async fn receive(&self) -> io::Result<Packet> {
         match self {
-            Self::Runs(network) => network.inner.receive().await,
+            Self::Runs(network) => network.receive().await,
             Self::Lost(network, _) => network.receive().await,
             Self::Mute(..) => std::future::pending().await,
         }
@@ -405,56 +456,11 @@ impl<S: Storage> Storage for Losing<S> {
     }
 }
 
-/// The learned slots that the store of a replica durably holds.
-#[derive(Debug, Default)]
-struct Held {
-    /// The first slot that it does not hold.
-    next: Slot,
-    /// The slots that it holds above it.
-    above: BTreeSet<Slot>,
-}
-
-impl Held {
-    fn read(image: &impl paros_consensus::Storage) -> Self {
-        let first = image.learned_first();
-        let last = image.learned_last().map_or(first.0, |last| last.0 + 1);
-        let slots = (first.0..last).map(Slot);
-        let mut held = Self {
-            next: first,
-            above: slots
-                .filter(|slot| image.learned(*slot).is_some())
-                .collect(),
-        };
-        held.advance();
-        held
-    }
-
-    fn apply(&mut self, write: &WriteOp) {
-        match write {
-            WriteOp::Learned { slot, .. } if *slot >= self.next => {
-                self.above.insert(*slot);
-            }
-            WriteOp::TrimmedTo { point, .. } => self.next = self.next.max(*point),
-            _ => {}
-        }
-        self.advance();
-    }
-
-    fn advance(&mut self) {
-        while let Some(slot) = self.above.first().copied()
-            && slot <= self.next
-        {
-            self.above.remove(&slot);
-            self.next = self.next.max(Slot(slot.0 + 1));
-        }
-    }
-}
-
-/// The store of a replica: it tells the record each durable report, and what
-/// the store holds.
+/// The store of a replica: it tells the record each durable report, and its
+/// judge what the store holds.
 pub struct Reports<S> {
     inner: S,
-    held: Held,
+    held: HeldSlots,
     task: Task,
     record: Record,
 }
@@ -468,16 +474,18 @@ where
 
     async fn load(&mut self) -> io::Result<S::Image> {
         let image = self.inner.load().await?;
-        self.held = image.as_ref().map_or_default(Held::read);
+        if let Some(image) = &image {
+            self.held.opened(image);
+        }
         Ok(image)
     }
 
     async fn persist(&mut self, writes: &[WriteOp]) -> io::Result<()> {
         self.inner.persist(writes).await?;
+        self.held.persisted(writes);
         for write in writes {
-            self.held.apply(write);
             if let WriteOp::Report(watermark) = write {
-                self.record.reports(self.task, *watermark, self.held.next);
+                self.record.reports(self.task, *watermark);
             }
         }
         Ok(())
@@ -520,37 +528,5 @@ where
 
     async fn scrub(&mut self, spare: bool) -> io::Result<Scrub> {
         self.inner.scrub(spare).await
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use paros_consensus::Ballot;
-    use paros_consensus::journal::Command;
-    use paros_consensus::journal::state::JournalState;
-
-    use super::*;
-
-    fn learned(slot: u64) -> WriteOp {
-        WriteOp::Learned {
-            slot: Slot(slot),
-            ballot: Ballot::default(),
-            command: Command::Noop,
-        }
-    }
-
-    #[test]
-    fn a_store_holds_its_slots_up_to_the_first_hole() {
-        let mut held = Held::default();
-        held.apply(&learned(1));
-        assert_eq!(held.next, Slot(0));
-        held.apply(&learned(0));
-        assert_eq!(held.next, Slot(2));
-        held.apply(&learned(5));
-        held.apply(&WriteOp::TrimmedTo {
-            point: Slot(5),
-            state: JournalState::default(),
-        });
-        assert_eq!(held.next, Slot(6));
     }
 }

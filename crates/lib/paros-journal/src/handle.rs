@@ -868,7 +868,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
         // a re-send still finds a new leader, and the other requests of
         // the handle still share batches.
         let after_silence = inner.silent.swap(false, Ordering::Relaxed);
-        let mut asking = Asking::new(inner, &speaking.answered);
+        let mut asking = Asking::new(inner, &speaking.replies);
         let copies = &speaking.copies;
         if after_silence {
             copies.fetch_max(1, Ordering::Relaxed);
@@ -895,6 +895,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
             again = true;
             asking.alone = (inner.config.batchers.is_empty() && !every).then_some(target);
             let copy = copies.fetch_add(1, Ordering::Relaxed) + 1;
+            let replies = speaking.replies.load(Ordering::Relaxed);
             let batcher = self
                 .send_copy(
                     request,
@@ -960,15 +961,10 @@ impl<N: Network, C: Clock> Handle<N, C> {
                         .await;
                 }
                 // No reply: a batcher or its leader may be down. The next
-                // copy goes to a batcher drawn again. The rest of a call
-                // that is shorter than half a period says nothing about the
-                // batcher.
+                // copy goes to a batcher drawn again.
                 First::Right(()) if !inner.config.batchers.is_empty() => {
-                    if let Some(batcher) = batcher
-                        && wait >= tunables.resend / 2
-                    {
-                        let now = inner.clock.now();
-                        inner.silent_batchers().insert(batcher, now);
+                    if let Some(batcher) = batcher {
+                        speaking.heard_nothing(batcher, wait, replies);
                     }
                 }
                 // No reply: the node may be down or gone, or the leader
@@ -1136,17 +1132,17 @@ struct Asking<'a, N, C> {
     inner: &'a Inner<N, C>,
     /// The node that got the last copy, when it went to one node only.
     alone: Option<NodeId>,
-    /// The request got its reply, in this wait or in another one on the
-    /// same ticket ([`Speaking::answered`]).
-    answered: &'a AtomicBool,
+    /// How many replies the request got, in this wait or in another one on
+    /// the same ticket ([`Speaking::replies`]).
+    replies: &'a AtomicU32,
 }
 
 impl<'a, N, C> Asking<'a, N, C> {
-    fn new(inner: &'a Inner<N, C>, answered: &'a AtomicBool) -> Self {
+    fn new(inner: &'a Inner<N, C>, replies: &'a AtomicU32) -> Self {
         Self {
             inner,
             alone: None,
-            answered,
+            replies,
         }
     }
 
@@ -1165,13 +1161,13 @@ impl<'a, N, C> Asking<'a, N, C> {
     }
 
     fn answered(&self) {
-        self.answered.store(true, Ordering::Relaxed);
+        self.replies.fetch_add(1, Ordering::Relaxed);
     }
 }
 
 impl<N, C> Drop for Asking<'_, N, C> {
     fn drop(&mut self) {
-        let answered = self.answered.load(Ordering::Relaxed);
+        let answered = self.replies.load(Ordering::Relaxed) > 0;
         if !answered {
             self.leave_silent_node();
         }
@@ -1295,9 +1291,28 @@ struct Speaking<N, C> {
     /// wait of its ticket. A request after silence counts from 1: its first
     /// copy is copy 2.
     copies: AtomicU32,
-    /// A wait of the ticket got the reply: another wait on it that ends
-    /// with none is no silence.
-    answered: AtomicBool,
+    /// How many replies the waits of the ticket got. Each reply wakes one
+    /// wait only. So a wait that ends with none is no silence of the journal
+    /// once another wait got one ([`Asking`]), and no silence of a batcher
+    /// when the reply came after its copy left ([`Speaking::heard_nothing`]).
+    replies: AtomicU32,
+}
+
+impl<N, C: Clock> Speaking<N, C> {
+    /// A copy to `batcher` had no reply in `wait`: the batcher is silent.
+    /// A wait shorter than half a re-send period (the rest of a call) says
+    /// nothing about the batcher. `replies` is the count of
+    /// [`Speaking::replies`] when the copy left: a reply that another wait
+    /// got since then can be the reply of this batcher.
+    fn heard_nothing(&self, batcher: usize, wait: Duration, replies: u32) {
+        let inner = &self.inner;
+        if wait >= inner.config.tunables.resend / 2
+            && self.replies.load(Ordering::Relaxed) == replies
+        {
+            let now = inner.clock.now();
+            inner.silent_batchers().insert(batcher, now);
+        }
+    }
 }
 
 impl<N, C> Speaking<N, C> {
@@ -1307,7 +1322,7 @@ impl<N, C> Speaking<N, C> {
         let Heard::Reply(outcome) = self.mailbox.try_take()? else {
             return None;
         };
-        self.answered.store(true, Ordering::Relaxed);
+        self.replies.fetch_add(1, Ordering::Relaxed);
         mark_outcome(&outcome);
         Some(outcome)
     }
@@ -1328,7 +1343,7 @@ impl<N, C> Speaking<N, C> {
             id: pseudonym.next,
             mailbox,
             copies: AtomicU32::new(0),
-            answered: AtomicBool::new(false),
+            replies: AtomicU32::new(0),
         }
     }
 
@@ -1793,8 +1808,9 @@ impl<N, C> Inner<N, C> {
     /// The batcher for the next copy of a request: one drawn at random
     /// (Compartmentalized Paxos §4.1) among the ones that are not silent. A
     /// batcher is silent for [`SILENT_RESENDS`] re-send periods after a copy
-    /// with no reply. The silence can also come from the tasks after it, so
-    /// when every batcher is silent, the handle draws among all of them.
+    /// with no reply ([`Speaking::heard_nothing`]). The silence can also come
+    /// from the tasks after it, so when every batcher is silent, the handle
+    /// draws among all of them.
     fn batcher(&self, now: Duration) -> usize {
         let count = self.config.batchers.len();
         let mut silent = self.silent_batchers();
@@ -2336,7 +2352,7 @@ mod tests {
     }
 
     /// A clock whose sleeps end at once and move it on by their length,
-    /// or, once frozen, never end.
+    /// or do not end while it is frozen.
     #[derive(Default)]
     struct Ticking {
         now: Mutex<Duration>,
@@ -2349,9 +2365,14 @@ mod tests {
         }
 
         async fn sleep(&self, duration: Duration) {
-            if self.frozen.load(Ordering::Relaxed) {
-                std::future::pending::<()>().await;
-            }
+            std::future::poll_fn(|_| {
+                if self.frozen.load(Ordering::Relaxed) {
+                    Poll::Pending
+                } else {
+                    Poll::Ready(())
+                }
+            })
+            .await;
             *self.now.lock().unwrap() += duration;
         }
     }
@@ -2475,6 +2496,15 @@ mod tests {
         close(&handle);
     }
 
+    /// The batchers answer the copies of a request that `answers` takes.
+    fn copies_get_replies(answers: impl Fn(u32) -> bool + Send + Sync + 'static) -> Respond {
+        let batcher = batchers_reply(&[]);
+        Box::new(move |to, packet| match packet {
+            Packet::Submit { copy, .. } if !answers(*copy) => None,
+            _ => batcher(to, packet),
+        })
+    }
+
     /// Every batcher but the ones of `down` answers.
     fn batchers_reply(down: &'static [&'static str]) -> Respond {
         Box::new(move |to, packet| match packet {
@@ -2584,6 +2614,54 @@ mod tests {
         assert!(matches!(answer, Poll::Ready(Ok(_))), "{answer:?}");
         assert_eq!(trail(&handle).len(), 1, "the first copy only");
         assert!(handle.inner.silent_batchers().is_empty());
+        close(&handle);
+    }
+
+    #[test]
+    fn a_reply_that_another_wait_got_is_no_silence_of_the_batcher() {
+        let handle = path(3, copies_get_replies(|copy| copy > 2));
+        handle.inner.clock.frozen.store(true, Ordering::Relaxed);
+        let ticket = handle
+            .write_ticket(LeaderUuid(1), Seq(0), one_write())
+            .expect("a write with a value");
+        let mut one = pin!(ticket.wait());
+        let mut two = pin!(ticket.wait());
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(one.as_mut().poll(&mut context).is_pending());
+        assert!(two.as_mut().poll(&mut context).is_pending());
+        let request = &ticket.held.request;
+        handle
+            .inner
+            .deliver(Packet::Reply(paros_consensus::contract::reply::Reply {
+                client: request.client,
+                id: request.id,
+                reply_to: request.reply_to.clone(),
+                slot: paros_consensus::Slot(0),
+                outcome: Outcome::Accepted {
+                    seq: Seq(0),
+                    count: 1,
+                },
+            }));
+        assert!(two.as_mut().poll(&mut context).is_ready());
+        // The first wait hears nothing, and sends the request again.
+        handle.inner.clock.frozen.store(false, Ordering::Relaxed);
+        assert!(one.as_mut().poll(&mut context).is_ready());
+        assert_eq!(trail(&handle).len(), 3);
+        assert!(handle.inner.silent_batchers().is_empty());
+        close(&handle);
+    }
+
+    #[test]
+    fn a_reply_before_a_copy_does_not_hide_the_silence_after_it() {
+        let handle = path(2, copies_get_replies(|copy| copy == 1));
+        let ticket = handle
+            .write_ticket(LeaderUuid(1), Seq(0), one_write())
+            .expect("a write with a value");
+        assert!(poll_once(ticket.wait()).is_ready());
+        assert!(handle.inner.silent_batchers().is_empty());
+        let again = poll_once(ticket.clone().wait());
+        assert_eq!(again, Poll::Ready(Err(CallError::Unknown)));
+        assert_eq!(handle.inner.silent_batchers().len(), 2);
         close(&handle);
     }
 
@@ -2816,8 +2894,8 @@ mod tests {
         let handle = path(1, Box::new(|_, _| None));
         handle.inner.clock.frozen.store(true, Ordering::Relaxed);
         let speaking = Speaking::new(&handle.inner);
-        let one = Asking::new(&handle.inner, &speaking.answered);
-        let two = Asking::new(&handle.inner, &speaking.answered);
+        let one = Asking::new(&handle.inner, &speaking.replies);
+        let two = Asking::new(&handle.inner, &speaking.replies);
         one.answered();
         drop(one);
         drop(two);

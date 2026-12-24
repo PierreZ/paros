@@ -10,9 +10,9 @@ use paros_consensus::membership::MatchmakerId;
 use paros_control::cell::placement::Fault;
 use paros_control::cell::state::Missing;
 use paros_control::cell::{
-    Booking, Cell, CellIds, Command, Creation, Description, Done, Entry, JournalName, MachineId,
-    Manifest, Plan, Refusal, RequestId, Shape, Start, TenantId, TenantName, WriteLimits, lost,
-    work,
+    Booking, Cell, CellIds, Command, Creation, Description, Done, Entry, IndexSeat, JournalName,
+    MachineId, Manifest, Plan, Refusal, RequestId, Shape, Start, Task, TenantId, TenantName,
+    WriteLimits, lost, work,
 };
 use paros_journal::config::Role;
 use paros_replicated_state_machine::StateMachine;
@@ -529,7 +529,9 @@ fn a_replacement_starts_its_new_tasks() {
     replace(&mut cell, 5, 50);
     let mut manifest = Manifest::new(MachineId(50), socket(5));
     manifest.take(plan(5)).expect("no plan before");
-    assert!(work(&manifest, Some(&cell)).is_empty());
+    // Before it has a seat, it runs only what keeps nothing on disk.
+    let before = work(&manifest, Some(&cell));
+    assert!(before.values().all(|work| work.start == Start::Inherited));
     seat_all(&mut cell);
     let work = work(&manifest, Some(&cell));
     let booked = cell
@@ -542,6 +544,93 @@ fn a_replacement_starts_its_new_tasks() {
     for (task, work) in work {
         assert!(work.config().address(task.role).is_some());
     }
+}
+
+/// The tasks with an index of each journal at the address of machine `n`.
+fn index_tasks(cell: &Cell, n: u64) -> BTreeSet<Task> {
+    let of = |booking: &Booking| {
+        let (tenant, journal) = (booking.tenant, booking.journal);
+        let seats = booking.places.iter();
+        let here = seats.filter(|(_, on)| on[0] == MachineId(n));
+        let task = |(seat, _): (&IndexSeat, _)| Task {
+            tenant,
+            journal,
+            role: seat.task(),
+        };
+        here.map(task).collect::<Vec<_>>()
+    };
+    cell.bookings().flat_map(of).collect()
+}
+
+/// The tasks of [`index_tasks`] that keep nothing on disk. A replica has a
+/// store, so only a machine with its seat runs it.
+fn diskless(cell: &Cell, n: u64) -> BTreeSet<Task> {
+    let mut tasks = index_tasks(cell, n);
+    tasks.retain(|task| !matches!(task.role, Role::Replica(_)));
+    tasks
+}
+
+/// The tasks that the machine of `manifest` runs, all with no seat.
+fn inherits(manifest: &Manifest, cell: &Cell) -> BTreeSet<Task> {
+    let work = work(manifest, Some(cell));
+    for (task, work) in &work {
+        assert_eq!(work.start, Start::Inherited, "{task:?}");
+        let config = work.config();
+        let at = config.address(task.role).expect("a task of the journal");
+        assert!(at.0.starts_with(&manifest.socket().to_string()), "{at:?}");
+    }
+    work.into_keys().collect()
+}
+
+/// Machine 50 is empty, at the address of machine 5. It has the plan and
+/// nothing else, then the control journal, then its seats.
+#[test]
+fn an_empty_machine_runs_the_tasks_with_no_disk_of_its_address() {
+    let mut cell = cell(5, 3);
+    let mut manifest = Manifest::new(MachineId(50), socket(5));
+    assert!(work(&manifest, None).is_empty(), "it knows no cell");
+    manifest.take(plan(5)).expect("no plan before");
+
+    // No node, no matchmaker and no controller of a journal.
+    let formed = Cell::formed(&plan(5));
+    assert_eq!(work(&manifest, None), work(&manifest, Some(&formed)));
+    assert_eq!(inherits(&manifest, &formed), diskless(&formed, 5));
+    let all = diskless(&cell, 5);
+    assert_eq!(inherits(&manifest, &cell), all);
+    // The controller took it, and gave no seat.
+    replace(&mut cell, 5, 50);
+    assert_eq!(inherits(&manifest, &cell), all);
+
+    seat_all(&mut cell);
+    let seated = work(&manifest, Some(&cell));
+    let seats = index_tasks(&cell, 5);
+    assert!(seats.len() > all.len(), "a replica waits for its seat");
+    for task in &seats {
+        assert_eq!(seated[task].start, Start::First, "{task:?}");
+    }
+    // A cell that it read before the seats takes nothing away.
+    for (task, work) in seated {
+        manifest.formatted(task.role, work.journal);
+    }
+    let old = Cell::formed(&plan(5));
+    let again = work(&manifest, Some(&old));
+    assert!(all.iter().all(|task| again[task].start == Start::Again));
+}
+
+/// A machine runs no task of another address, and a task that another machine
+/// at its own address had runs one time.
+#[test]
+fn a_machine_that_lost_two_disks_inherits_each_task_one_time() {
+    let mut cell = cell(5, 1);
+    replace(&mut cell, 5, 50);
+    seat_all(&mut cell);
+    replace(&mut cell, 5, 51);
+    let mut manifest = Manifest::new(MachineId(51), socket(5));
+    manifest.take(plan(5)).expect("no plan before");
+    assert_eq!(inherits(&manifest, &cell), diskless(&cell, 5));
+    let mut stranger = Manifest::new(MachineId(9), socket(9));
+    stranger.take(plan(5)).expect("no plan before");
+    assert!(inherits(&stranger, &cell).is_empty());
 }
 
 /// Each machine of a cell of five loses its disk, one after the other, and its

@@ -22,6 +22,8 @@
 //! - [`ledger`]: what somebody wrote to a journal, and its judge.
 //! - [`planted`]: the breaks that a judge must turn red.
 //! - `status`: the judge of `parosctl status`.
+//! - [`seats`]: the judge of the seats of the lost machines.
+//! - [`replacements`]: every first machine loses its disk, in turn.
 //! - [`rot`]: ruins one store, where the fault engine allows it.
 //! - [`campaign`]: many seeds at one level.
 
@@ -35,7 +37,9 @@ pub mod planted;
 pub mod program;
 pub mod record;
 pub mod reigns;
+pub mod replacements;
 pub mod rot;
+pub mod seats;
 pub mod shape;
 mod status;
 pub mod watch;

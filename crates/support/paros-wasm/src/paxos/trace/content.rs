@@ -427,21 +427,21 @@ fn other_message(message: &Message) -> Content {
 
 fn reconfigure(request: &ReconfigureRequest) -> Content {
     match &request.purpose {
-        ReconfigurePurpose::Stop { generation } => Content {
+        ReconfigurePurpose::Stop { generation, .. } => Content {
             fields: vec![field("generation", generation.0.to_string())],
             voice: format!(
                 "Stop serving generation {}, and give me what you hold.",
                 generation.0
             ),
         },
-        ReconfigurePurpose::Bootstrap { bootstrap, .. } => Content {
+        ReconfigurePurpose::Bootstrap { set, .. } => Content {
             fields: vec![
-                field("generation", bootstrap.set.generation.0.to_string()),
-                field("matchmakers", show_set(bootstrap.set.members())),
+                field("generation", set.generation.0.to_string()),
+                field("matchmakers", show_set(set.members())),
             ],
             voice: format!(
                 "Hold generation {} as the next one. Do not serve it yet.",
-                bootstrap.set.generation.0
+                set.generation.0
             ),
         },
         ReconfigurePurpose::DecreePrepare { ballot, .. } => Content {
@@ -490,6 +490,10 @@ fn reconfigure_reply(answer: &ReconfigureReply) -> Content {
         ReconfigureOutcome::Bootstrapped { set, .. } => Content {
             fields: vec![field("generation", set.generation.0.to_string())],
             voice: format!("I hold generation {} as the next one.", set.generation.0),
+        },
+        ReconfigureOutcome::BootstrapPaged { set, .. } => Content {
+            fields: vec![field("generation", set.generation.0.to_string())],
+            voice: format!("Send me the next page of generation {}.", set.generation.0),
         },
         ReconfigureOutcome::Promised { ballot, vote, .. } => {
             let mut fields = vec![field("ballot", ballot_text(*ballot))];
@@ -630,7 +634,7 @@ mod tests {
     use paros_consensus::Value;
     use paros_consensus::journal::{Entry, LeaderUuid, Op, Request, Seq};
     use paros_consensus::matchmaker::{
-        JournalRegistry, MatchRefusal, MatchmakerPhase, PendingBootstrap, Registration,
+        JournalRegistry, MatchRefusal, MatchmakerPhase, Registration,
     };
     use paros_consensus::membership::{
         AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, QuorumSystem,
@@ -736,6 +740,7 @@ mod tests {
             from,
             purpose: ReconfigurePurpose::Stop {
                 generation: MatchmakerGeneration(3),
+                from_ballot: None,
             },
         });
         assert_eq!(stop.fields, vec![field("generation", "3")]);
@@ -746,10 +751,8 @@ mod tests {
         let bootstrap = reconfigure(&ReconfigureRequest {
             from,
             purpose: ReconfigurePurpose::Bootstrap {
-                bootstrap: PendingBootstrap {
-                    set: set(4, &[2, 1]),
-                    registry: JournalRegistry::default(),
-                },
+                set: set(4, &[2, 1]),
+                page: JournalRegistry::default().page(None, 1),
             },
         });
         assert_eq!(
@@ -826,7 +829,7 @@ mod tests {
         };
         let stopped = answer(ReconfigureOutcome::Stopped {
             generation,
-            registry: JournalRegistry::default(),
+            page: JournalRegistry::default().page(None, 1),
             successor: None,
             decree_promised: ballot(0, 0),
         });
