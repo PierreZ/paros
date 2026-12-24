@@ -81,7 +81,7 @@ use crate::follow::follow;
 use crate::join::{JoinError, Known};
 use crate::tasks::{Job, Runner};
 use crate::watch::Watch;
-use crate::{answer, join};
+use crate::{answer, copies, join};
 
 /// How a machine runs.
 #[derive(Clone, Debug)]
@@ -557,6 +557,11 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             self.fits(plan)?;
             forming::took(plan, manifest.socket());
         }
+        // Before a new task runs at the address of a lost one.
+        let lost = lost(self.disk.manifest(), self.cell.as_ref());
+        for (task, journal) in &lost {
+            copies::lost(*task, journal);
+        }
         let mut started = std::mem::take(&mut self.unnamed);
         for (task, work) in work(self.disk.manifest(), self.cell.as_ref()) {
             // An inherited task can run already when its seat comes.
@@ -570,6 +575,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             if self.running.contains_key(&task) {
                 continue;
             }
+            copies::runs(task, &work.journal);
             self.run(task, work.journal, false);
             started.push(task);
         }
@@ -579,7 +585,9 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             forming::formatted(journal, manifest.socket());
         }
         let mut answered = Vec::new();
-        for (task, journal) in lost(self.disk.manifest(), self.cell.as_ref()) {
+        let nodes = lost.into_iter();
+        let nodes = nodes.filter(|(task, _)| matches!(task.role, Role::Node(_)));
+        for (task, journal) in nodes {
             if !self.running.contains_key(&task) {
                 self.run(task, journal, true);
                 answered.push(task);

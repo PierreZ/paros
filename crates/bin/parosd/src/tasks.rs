@@ -18,6 +18,7 @@ use paros_journal_moonpool::{
     JournalRpc, MatchmakerStore, MoonpoolClock, MoonpoolRandom, NodeStore,
 };
 
+use crate::copies;
 use crate::disk::store_dir;
 use crate::events::Ended;
 use crate::machine::MachineError;
@@ -88,7 +89,7 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
                     let kept = self.watch.node(task, kept);
                     let node = run_node(&config, id, kept, network()?, clock, random);
                     let ended = Box::pin(node).await;
-                    if !self.is_lost(task, &dir, &ended).await? {
+                    if !self.is_lost(task, &journal, &dir, &ended).await? {
                         ended?;
                         self.tell(task, Ended::Retired);
                         return Ok(());
@@ -103,7 +104,7 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
                 let matchmaker = run_matchmaker(&config, id, kept, network()?, clock);
                 let ended = Box::pin(matchmaker).await;
                 // It never serves again, and the journal replaces it.
-                if self.is_lost(task, &dir, &ended).await? {
+                if self.is_lost(task, &journal, &dir, &ended).await? {
                     return Ok(());
                 }
                 Ok(ended?)
@@ -135,6 +136,7 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
     async fn is_lost(
         &self,
         task: Task,
+        journal: &Description,
         dir: &str,
         ended: &Result<(), TaskError>,
     ) -> Result<bool, MachineError> {
@@ -153,6 +155,7 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
             }
             _ => return Ok(false),
         };
+        copies::lost(task, journal);
         self.tell(task, why);
         Ok(true)
     }

@@ -328,6 +328,8 @@ fn a_cell_outlives_every_first_machine() {
         "controller stopped after it gave seats",
         "register of a replaced machine",
         "whole cell restarted with no first machine",
+        "two machines lost at one address",
+        "machine crashed while a journal healed",
     ];
     // Two seeds: such a seed is long.
     reaches(|| Campaign::new(Level::Calm, 2).replaces(), &wanted);

@@ -28,6 +28,7 @@ use super::{Controller, Policy};
 use crate::config::{Address, JournalConfig, endpoint_of};
 use crate::ports::{Network, Random};
 use crate::shard;
+use crate::shard::tests::ClearSink;
 use crate::wire::{ChangeRefusal, ClientAnswer, Feedback, Packet};
 
 /// The packets in flight, shared by every controller of a test.
@@ -99,26 +100,16 @@ impl moonpool_buggify::shard::Sink for Recording {
     }
 }
 
-/// Clears the shard sink of the test thread when a test ends.
-struct SinkGuard;
-
-impl Drop for SinkGuard {
-    fn drop(&mut self) {
-        moonpool_buggify::shard::clear_sink();
-    }
-}
-
 /// Installs a [`Recording`] sink, and declares what the handle declares
 /// before the first handover: the first set and its pool.
-fn record_shards(config: &JournalConfig) -> (Rc<RefCell<Ledger>>, SinkGuard) {
+fn record_shards(config: &JournalConfig) -> (Rc<RefCell<Ledger>>, ClearSink) {
     let ledger = Rc::new(RefCell::new(Ledger::default()));
-    moonpool_buggify::shard::set_sink(Box::new(Recording(Rc::clone(&ledger))));
+    let sink = ClearSink::install(Box::new(Recording(Rc::clone(&ledger))));
     let host = |address: &Address| address.0.clone();
     let set = MatchmakerSet::new(MatchmakerGeneration(0), config.matchmaker_members.clone());
-    let first = shard::matchmaker_hosts(config, set.members(), &host);
-    shard::declare_matchmakers(config, &set, &first);
-    shard::declare_matchmaker_pool(config, first.len(), &host);
-    (ledger, SinkGuard)
+    shard::declare_matchmakers(config, &set, set.members(), &host);
+    shard::declare_matchmaker_pool(config, set.members().len(), &host);
+    (ledger, sink)
 }
 
 impl Ledger {
@@ -221,7 +212,7 @@ struct World<'a> {
     /// and each beat when a test records them.
     ledger: Option<Rc<RefCell<Ledger>>>,
     /// Clears the sink of [`Self::ledger`] when the test ends.
-    _sink: Option<SinkGuard>,
+    _sink: Option<ClearSink>,
 }
 
 impl<'a> World<'a> {
@@ -271,8 +262,9 @@ impl<'a> World<'a> {
             "every owner booking ends: {:?}",
             ledger.0
         );
-        let host = |address: &Address| address.0.clone();
-        let members = shard::matchmaker_hosts(self.config, set.members(), &host);
+        let members = set.members().iter();
+        let members = members.map(|id| self.config.matchmakers[id].0.clone());
+        let members: Vec<String> = members.collect();
         let sets = shard::matchmaker_sets(self.config.journal);
         let standing: Vec<_> = ledger
             .0

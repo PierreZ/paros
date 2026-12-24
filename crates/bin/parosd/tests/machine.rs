@@ -24,6 +24,7 @@ use paros_client::{CallError, Calls, Client, Formed, InitError, Patience, rpc_co
 use paros_control::cell::health::TaskHealth;
 use paros_control::cell::{MachineId, Plan, Task, WriteLimits};
 use paros_journal::config::Role;
+use paros_journal::shard;
 use paros_journal_moonpool::JournalRpc;
 use paros_protocol::{ListRequest, ListTenantsRequest, OpenRequest, Status};
 use parosctl::Cli;
@@ -455,6 +456,14 @@ async fn reports(
     }
 }
 
+/// Whether the simulation counts `machine` as a copy of the shard `name`.
+fn is_copy(ctx: &SimContext, name: &str, machine: SocketAddr) -> bool {
+    let state = ctx.shards().get(name).expect("a declared shard");
+    let machine = machine.to_string();
+    let mut copies = state.sets.iter().flatten();
+    copies.any(|copy| copy.address() == machine)
+}
+
 async fn lost_disks(
     ctx: &SimContext,
     machines: &Machines,
@@ -476,6 +485,12 @@ async fn lost_disks(
     let runs = runs.map(|task| (task, TaskHealth::Runs)).collect();
     reports(ctx, calls, one, old, runs).await?;
 
+    let control = plan.control().journal;
+    let shards = [shard::nodes(control), shard::node_pool(control)];
+    for name in &shards {
+        assert!(is_copy(ctx, name, one), "{one} has a copy of {name}");
+    }
+
     machines.start(ctx, one, new_disk).await?;
     let (new, _) = machines.found(ctx, one).await?;
     // Before its seats: the nodes are lost, and it runs what keeps nothing on
@@ -490,6 +505,10 @@ async fn lost_disks(
     });
     let index = index.map(|task| (task, TaskHealth::Runs));
     reports(ctx, calls, one, new, lost.chain(index).collect()).await?;
+    // The simulation does not take a new store at the address for the lost node.
+    for name in &shards {
+        assert!(!is_copy(ctx, name, one), "{one} lost its copy of {name}");
+    }
     let formed = client.init(WriteLimits::DEFAULT).await.map_err(failed)?;
     for (machine, state) in formed {
         assert_eq!(state == Formed::LostItsDisk, machine == one, "{machine}");
@@ -528,6 +547,22 @@ async fn old_disk(
     while join::register(calls, old, one).await != Err(JoinError::Replaced) {
         assert!(ctx.time().now() < end, "the new machine did not register");
         ctx.time().sleep(POLL).await.map_err(failed)?;
+    }
+
+    // The simulation counts the new matchmakers and nodes of the machine once
+    // the controller gave it the seats of the lost ones.
+    for booking in [plan.control(), plan.election()] {
+        for (role, _) in booking.tasks().filter(|(_, on)| *on == old) {
+            let pool = match role {
+                Role::Node(_) => shard::node_pool(booking.journal),
+                Role::Matchmaker(_) => shard::matchmaker_pool(booking.journal),
+                _ => continue,
+            };
+            while !is_copy(ctx, &pool, one) {
+                assert!(ctx.time().now() < end, "{pool} does not count {one}");
+                ctx.time().sleep(POLL).await.map_err(failed)?;
+            }
+        }
     }
 
     // The late call of an id that nobody has does not replace the machine.
@@ -632,6 +667,13 @@ async fn cut_deletion(ctx: &SimContext, machines: &Machines, plan: &Plan) -> Sim
     };
     machines.start(ctx, machine, left).await?;
     assert_eq!(held(), whole, "a part of each store is left");
+    // Its lost matchmaker is no copy, while the machine runs.
+    let pool = shard::matchmaker_pool(plan.control().journal);
+    let end = ctx.time().now() + LONG;
+    while is_copy(ctx, &pool, machine) {
+        assert!(ctx.time().now() < end, "{pool} counts a lost store");
+        ctx.time().sleep(POLL).await.map_err(failed)?;
+    }
     assert_eq!(machines.end(ctx, machine).await?, None, "the machine runs");
     // It deleted the rest of each lost store, and starts again without it.
     machines.start(ctx, machine, FIRST).await?;

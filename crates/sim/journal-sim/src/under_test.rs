@@ -50,8 +50,7 @@
 //! clean copies as the set that the owner chose last, so a lost member
 //! always has a spare (`paros_journal::shard`). The machine of a lost
 //! matchmaker then runs a new matchmaker under a new id
-//! (`run_matchmaker_machine`, #1869 (pool refills)), once no shard of the
-//! matchmakers names the lost one ([`freed`]); it records
+//! (`run_matchmaker_machine`, #1869 (pool refills)); it records
 //! [`Event::MatchmakerJoined`](crate::event::Event::MatchmakerJoined), and the controllers offer it as a spare.
 //!
 //! **Wipes** (step 5 of the plan). A seed that wipes disks ([`wipes_on`])
@@ -510,6 +509,8 @@ impl ParosJournal {
                 ),
                 shards: ctx.shards(),
                 hosts: Self::declared_hosts(config),
+                undeclared: Undeclared::of(ctx.state(), self.journal),
+                asked: Asked::of(ctx.state(), self.journal, &config.members),
                 keep: paros_journal::shard::keep_of(config),
                 edge: self.edge,
             },
@@ -875,66 +876,6 @@ async fn serve_matchmaker(
     beside(driver, matchmaker).await
 }
 
-/// How often a machine checks whether the journal still names its lost
-/// node ([`freed`]).
-const FREED_POLL: Duration = Duration::from_millis(500);
-
-/// Waits until no shard of `family` (the nodes or the matchmakers of the
-/// journal) names a task of `lost`, the earlier nodes or matchmakers of
-/// this machine whose stores are lost.
-/// moonpool counts the copies of a shard by machine: a new node on the
-/// machine of a lost member would count as that member's copy, and the
-/// fault engine would take one copy past what the configuration can lose.
-/// So the machine joins again only once the journal healed away from its
-/// lost nodes, as an operator hands a repaired machine back once the
-/// journal no longer needs it. A booking or a registration that keeps
-/// naming a lost node keeps the machine out until the iteration ends: the
-/// node pool still keeps a spare for each lost member. A registration that
-/// comes later names no lost node (`paros_journal::shard::lose_node`), so a
-/// machine that joined and restarts does not wait for its own. A lost
-/// matchmaker leaves the shards of the matchmakers once the owner replaced
-/// it: the set that names it ends, and the pool that the next handover
-/// declares names it no more (`paros_journal::shard::lose_matchmaker`).
-/// Returns `false` when the iteration ends first. A machine waits only
-/// before the first boot of a new node or matchmaker ([`Joined`]): after a
-/// restart, the shards name the task that joined, on the same machine.
-async fn freed(ctx: &SimContext, journal: JournalId, lost: &[Task], family: Family) -> bool {
-    let hosts: Vec<String> = lost
-        .iter()
-        .map(|task| paros_journal_moonpool::address::host(&task_address(task)))
-        .collect();
-    let prefix = format!("journal {} ", journal.0);
-    let matchmakers = paros_journal::shard::matchmaker_family(journal);
-    loop {
-        let shards = ctx.shards();
-        let named = shards.names().into_iter().any(|name| {
-            name.starts_with(&prefix)
-                && name.starts_with(&matchmakers) == (family == Family::Matchmakers)
-                && shards.get(&name).is_some_and(|state| {
-                    state
-                        .sets
-                        .iter()
-                        .flatten()
-                        .any(|replica| hosts.iter().any(|host| replica.address() == host))
-                })
-        });
-        if !named {
-            return true;
-        }
-        if ctx.time().sleep(FREED_POLL).await.is_err() {
-            return false;
-        }
-    }
-}
-
-/// The shards that [`freed`] reads: those of the nodes, or those of the
-/// matchmakers ([`paros_journal::shard::matchmaker_family`]).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Family {
-    Nodes,
-    Matchmakers,
-}
-
 /// The key of [`Joined`] in the state of the iteration.
 const JOINED: &str = "journal-sim joined";
 
@@ -952,6 +893,69 @@ impl Joined {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeSet<TaskId>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The key of [`Undeclared`] in the state of the iteration.
+const UNDECLARED: &str = "journal-sim undeclared";
+
+/// Each node whose loss its machine told the journal
+/// (`paros_journal::shard::lose_node`), with the number of declarations of the
+/// run before that call. From that one on, no declaration names the node, and
+/// each one before it does: the judges of the declarations read both.
+#[derive(Clone, Default)]
+struct Undeclared(Arc<Mutex<std::collections::BTreeMap<NodeId, usize>>>);
+
+impl Undeclared {
+    fn of(state: &moonpool_sim::StateHandle, journal: JournalRef) -> Self {
+        of_journal(state, UNDECLARED, journal)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::BTreeMap<NodeId, usize>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The hosts of `members` that declaration `at` of the run names, sorted:
+    /// `hosts` gives the host of each node.
+    fn declared<'a>(
+        &self,
+        members: &[NodeId],
+        at: usize,
+        hosts: &'a std::collections::BTreeMap<NodeId, String>,
+    ) -> Vec<&'a str> {
+        let undeclared = self.lock();
+        let named = members
+            .iter()
+            .filter(|id| undeclared.get(id).is_none_or(|since| at < *since));
+        let named = named.filter_map(|id| hosts.get(id)).map(String::as_str);
+        let named: BTreeSet<&str> = named.collect();
+        named.into_iter().collect()
+    }
+}
+
+/// The key of [`Asked`] in the state of the iteration.
+const ASKED: &str = "journal-sim asked configurations";
+
+/// The members of each configuration that a run can have: the first one, and
+/// the target of each move that reached a node, in order of the ids.
+#[derive(Clone, Default)]
+struct Asked(Arc<Mutex<BTreeSet<Vec<NodeId>>>>);
+
+impl Asked {
+    fn of(state: &moonpool_sim::StateHandle, journal: JournalRef, first: &[NodeId]) -> Self {
+        let asked: Self = of_journal(state, ASKED, journal);
+        asked.add(first);
+        asked
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeSet<Vec<NodeId>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn add(&self, members: &[NodeId]) {
+        // A call can name a node twice; its target has it once.
+        let members: BTreeSet<NodeId> = members.iter().copied().collect();
+        self.lock().insert(members.into_iter().collect());
     }
 }
 
@@ -1734,12 +1738,7 @@ impl Tasks for ParosJournal {
             return self.run_task(task, topology, ctx, recorder).await;
         }
         let served = pin!(self.run_task(task, topology, ctx, recorder));
-        let past_the_edge = pin!(planted::past_the_edge(
-            ctx,
-            self.id(),
-            self.edge,
-            quorum_of(ctx, self.journal),
-        ));
+        let past_the_edge = pin!(planted::past_the_edge(ctx, self.id(), self.edge));
         match future::select(served, past_the_edge).await {
             Either::Left((ended, _)) => ended,
             Either::Right(((), served)) => served.await,
@@ -2025,10 +2024,6 @@ impl ParosJournal {
             let ended = {
                 let run = std::pin::pin!(async {
                     if n > 0 && !joined.lock().contains(&node.id) {
-                        if !freed(ctx, self.id(), &previous, Family::Nodes).await {
-                            ctx.shutdown().cancelled().await;
-                            return Ok(Ended::Rests);
-                        }
                         let disks = Disks::of(ctx.state(), self.journal);
                         for lost in &previous {
                             disks.clear_node(ctx, lost.id).await.map_err(disk)?;
@@ -2058,9 +2053,13 @@ impl ParosJournal {
             };
             match ended {
                 Ended::Lost if !self.rebook_wiped => {
-                    // Before the machine can join again: from now on no
-                    // registration and no pool counts a copy of this node.
+                    // Before the machine joins again: from now on no shard
+                    // counts a copy of this node.
                     let host = paros_journal_moonpool::address::host;
+                    Undeclared::of(ctx.state(), self.journal)
+                        .lock()
+                        .entry(node_id(node.id))
+                        .or_insert_with(|| ctx.shards().events().len());
                     paros_journal::shard::lose_node(&config, node_id(node.id), host);
                     lost.push(serve_lost(ctx, config, node));
                 }
@@ -2097,6 +2096,7 @@ impl ParosJournal {
         ctx: &SimContext,
         recorder: &Recorder,
     ) -> Result<(), Stop> {
+        let host = paros_journal_moonpool::address::host;
         let base = self.config(ctx, topology);
         let joined = Joined::of(ctx.state(), self.journal);
         for n in 0.. {
@@ -2114,9 +2114,6 @@ impl ParosJournal {
                 config.matchmakers.insert(id, task_address(&matchmaker));
                 if !joined.lock().contains(&matchmaker.id) {
                     let previous: Vec<Task> = (0..n).map(|m| incarnation(task, m)).collect();
-                    if !freed(ctx, self.id(), &previous, Family::Matchmakers).await {
-                        break;
-                    }
                     let disks = Disks::of(ctx.state(), self.journal);
                     for lost in &previous {
                         disks.clear_matchmaker(ctx, lost.id).await.map_err(disk)?;
@@ -2128,7 +2125,8 @@ impl ParosJournal {
                     joined.lock().insert(matchmaker.id);
                     recorder.matchmaker_joined();
                 }
-                paros_journal::shard::join_matchmaker(&config, id, task_address(&matchmaker));
+                let address = task_address(&matchmaker);
+                paros_journal::shard::join_matchmaker(&config, id, address, host);
             }
             match self
                 .run_one(&matchmaker, topology, ctx, recorder, &config)
@@ -2496,6 +2494,7 @@ impl System for ParosJournal {
             random: ctx.random().clone(),
             shards: ctx.shards(),
             hosts,
+            undeclared: Undeclared::of(ctx.state(), self.journal),
             tickets: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             waits,
         };
@@ -2537,6 +2536,8 @@ struct ParosClient {
     shards: Shards,
     /// The host of each node, as the journal declares it.
     hosts: std::collections::BTreeMap<NodeId, String>,
+    /// The nodes that no declaration names any more.
+    undeclared: Undeclared,
     /// The ticket of each write under the unset uuid that ended unknown, by
     /// its records: the workload sends the same write again under it, so the
     /// journal runs it once. A ticket stays until its write has an outcome
@@ -2777,7 +2778,8 @@ impl ParosClient {
     /// answered as started: some declaration made after the call left
     /// (event `from` of the run on) and that the simulation did not drop
     /// names `members` as its last set: the target of a move, or the
-    /// configuration in force once the move is done. A later declaration
+    /// configuration in force once the move is done, without the members
+    /// whose loss came before ([`Undeclared`]). A later declaration
     /// may replace it before the answer arrives (a later move of the
     /// leader, or a later leader), so the judge reads the history of the
     /// declarations, not only the last one.
@@ -2787,20 +2789,14 @@ impl ParosClient {
     /// When no declaration names the target: a bug of the journal, which
     /// fails the seed.
     fn assert_declared(&self, members: &[NodeId], from: usize) {
-        let mut target: Vec<&str> = members
-            .iter()
-            .filter_map(|id| self.hosts.get(id))
-            .map(String::as_str)
-            .collect();
-        target.sort_unstable();
-        target.dedup();
         let name = paros_journal::shard::nodes(self.journal);
         let events = self.shards.events();
         let declared = events
             .iter()
+            .enumerate()
             .skip(from)
-            .filter(|event| event.name == name)
-            .any(|event| {
+            .filter(|(_, event)| event.name == name)
+            .any(|(at, event)| {
                 // The target is the set the declaration names next, or its
                 // members once the move is done.
                 let Some(sets) = &event.sets else {
@@ -2815,7 +2811,7 @@ impl ParosClient {
                 let mut set: Vec<&str> = last.iter().map(Replica::address).collect();
                 set.sort_unstable();
                 set.dedup();
-                set == target
+                set == self.undeclared.declared(members, at, &self.hosts)
             });
         assert!(
             declared,
@@ -2823,6 +2819,58 @@ impl ParosClient {
             &events[from.min(events.len())..]
         );
     }
+}
+
+/// The rules that the journal may give the shard of the nodes with the sets
+/// `declared`: `keep`, its own rule, when no configuration misses a member,
+/// and else the number of copies that the largest whole configuration asks.
+///
+/// Each declared set is matched with the configurations that name these hosts
+/// without the members `lost` (`named`): one of `in_force`, the view of the
+/// leader, for as many sets as that view has, and for a further set one of
+/// `asked`, those that the run asked for. Two of `asked` that differ only in
+/// lost members give the same hosts, so a further set can have two sizes.
+///
+/// # Panics
+///
+/// When the run asked for no configuration that names a declared set: a bug
+/// of the journal, which fails the seed.
+fn rules_due(
+    keep: Keep,
+    in_force: &[Vec<NodeId>],
+    asked: &BTreeSet<Vec<NodeId>>,
+    declared: &[Vec<String>],
+    lost: &BTreeSet<NodeId>,
+    named: impl Fn(&[NodeId]) -> Vec<String>,
+) -> Vec<Keep> {
+    let is_whole = |config: &[NodeId]| !config.iter().any(|id| lost.contains(id));
+    let needs = |config: &[NodeId]| keep.needs(config.len());
+    let mut least = in_force.iter().map(|one| needs(one)).max().unwrap_or(0);
+    // Whether every set can be whole, and whether one can miss a member.
+    let mut all_whole = in_force.iter().all(|one| is_whole(one));
+    let mut some_lost = !all_whole;
+    let mut copies = BTreeSet::from([least]);
+    let mut seen: BTreeSet<&[NodeId]> = in_force.iter().map(Vec::as_slice).collect();
+    for set in declared {
+        let of_leader = seen.iter().copied().find(|one| named(one) == *set);
+        if let Some(of_leader) = of_leader {
+            seen.remove(of_leader);
+            continue;
+        }
+        let further = asked.iter().map(Vec::as_slice);
+        let further: Vec<&[NodeId]> = further.filter(|one| named(one) == *set).collect();
+        let sizes: BTreeSet<usize> = further.iter().map(|one| needs(one)).collect();
+        let smallest = sizes.first().unwrap_or_else(|| {
+            panic!("the journal declares {set:?}, and the run asked for {asked:?}")
+        });
+        least = least.max(*smallest);
+        copies.extend(&sizes);
+        all_whole &= further.iter().any(|one| is_whole(one));
+        some_lost |= !further.iter().all(|one| is_whole(one));
+    }
+    let copies = copies.into_iter().filter(|n| some_lost && *n >= least);
+    let whole = all_whole.then_some(keep);
+    whole.into_iter().chain(copies.map(Keep::AtLeast)).collect()
 }
 
 /// The network of a node, checked: each configuration that the node, as
@@ -2855,6 +2903,10 @@ struct Declared<N> {
     shards: Shards,
     /// The host of each node, as the journal declares it.
     hosts: std::collections::BTreeMap<NodeId, String>,
+    /// The nodes that no declaration names any more.
+    undeclared: Undeclared,
+    /// The configurations that the run asked for.
+    asked: Asked,
     /// The rule of the shard of the nodes ([`paros_journal::shard::keep_of`]).
     keep: Keep,
     /// The planted break of a fault rule past the edge, which declares the
@@ -2863,9 +2915,46 @@ struct Declared<N> {
 }
 
 impl<N> Declared<N> {
+    /// The hosts of `members`, without the ones that are lost, sorted.
+    fn named(&self, members: &[NodeId]) -> Vec<String> {
+        let named = self.undeclared.declared(members, usize::MAX, &self.hosts);
+        named.into_iter().map(str::to_owned).collect()
+    }
+
+    /// Asserts that `keep`, the rule of the shard of the nodes over the sets
+    /// `declared` of at most `members` copies, is the one of the journal, or
+    /// what the planted break makes of it. With a lost member, the rule is a
+    /// number of copies: what the largest whole configuration asks. The view
+    /// of the leader, `in_force`, leaves out the target of a move and what it
+    /// cut off its prior configurations ([`rules_due`]).
+    fn assert_rule(
+        &self,
+        in_force: &[Vec<NodeId>],
+        declared: &[Vec<String>],
+        keep: Keep,
+        members: usize,
+    ) {
+        let lost: BTreeSet<NodeId> = self.undeclared.lock().keys().copied().collect();
+        let asked = self.asked.lock().clone();
+        let named = |config: &[NodeId]| self.named(config);
+        let rules = rules_due(self.keep, in_force, &asked, declared, &lost, named);
+        let mut rules = rules.into_iter();
+        assert!(
+            rules.any(|rule| keep == rule || self.edge.declares(rule, members, keep)),
+            "the journal declares its nodes with the rule {keep:?} over sets of at most \
+             {members} copies, its own rule (`keep_of`) is {:?}, its configurations in force are \
+             {in_force:?}, and the lost nodes are {lost:?}",
+            self.keep
+        );
+    }
+
     /// Asserts that each configuration in force in `feedback` of a leader is
-    /// a set of the shard of the nodes, with the rule of the journal
-    /// ([`paros_journal::shard::keep_of`]).
+    /// a set of the shard of the nodes, without the members that are lost
+    /// ([`Undeclared`]), and that the shard has the rule of the journal
+    /// ([`paros_journal::shard::keep_of`]): with a lost member, the number of
+    /// copies that it asks of the largest whole configuration. A set that the
+    /// view of the leader does not have is one that the run asked for
+    /// ([`Asked`]).
     ///
     /// # Panics
     ///
@@ -2889,15 +2978,7 @@ impl<N> Declared<N> {
             leading.prior.len() + leading.prior_cut > 1,
             "journal-sim: a leader holds two prior configurations"
         );
-        let hosts = |members: &[NodeId]| {
-            let mut hosts: Vec<String> = members
-                .iter()
-                .filter_map(|id| self.hosts.get(id).cloned())
-                .collect();
-            hosts.sort_unstable();
-            hosts.dedup();
-            hosts
-        };
+        let hosts = |members: &[NodeId]| self.named(members);
         // The sets of `shard` (sorted hosts), and whether its rule is the one
         // that the journal gives, or that the planted break put there.
         let sets = |shard: &str| {
@@ -2923,12 +3004,9 @@ impl<N> Declared<N> {
             self.recorder.journal().0,
         )));
         if let Some((keep, members)) = rule {
-            assert!(
-                keep == self.keep || self.edge.declares(self.keep, members, keep),
-                "the journal declares its nodes with the rule {keep:?} over sets of at most \
-                 {members} copies, and its own rule (`keep_of`) is {:?}",
-                self.keep
-            );
+            let in_force = leading.prior.iter().chain([&feedback.acceptors]);
+            let in_force: Vec<_> = in_force.map(|config| config.members().to_vec()).collect();
+            self.assert_rule(&in_force, &declared, keep, members);
         }
         let config = hosts(feedback.acceptors.members());
         assert!(
@@ -2969,7 +3047,15 @@ impl<N: paros_journal::ports::Network> paros_journal::ports::Network for Declare
     }
 
     async fn receive(&self) -> io::Result<paros_journal::wire::Packet> {
-        self.inner.receive().await
+        let packet = self.inner.receive().await?;
+        if let Packet::Call {
+            call: ClientCall::Reconfigure { members, .. },
+            ..
+        } = &packet
+        {
+            self.asked.add(members);
+        }
+        Ok(packet)
     }
 
     fn host(&self, address: &Address) -> String {
