@@ -180,6 +180,13 @@ pub struct Tunables {
     /// ([`Tunables::election_doublings`]). Floor: the lower end is
     /// above zero and not above the upper end.
     pub election_ticks: (u64, u64),
+    /// How many times a leader repeats its last beat at most, one time for
+    /// each tick, while it waits for one call of its storage. On a slow disk
+    /// one write or one scrub outlasts [`Tunables::election_ticks`], and the
+    /// followers would elect another node each time. A larger value keeps a
+    /// leader whose disk hangs for longer, and the journal takes no write
+    /// then. Floor: none. With zero a leader is silent while it waits.
+    pub repeated_beats: u64,
     /// How many times a node doubles [`Tunables::election_ticks`] at most.
     /// A campaign over a long log needs the other nodes to stay quiet until
     /// it ends, and a node that waits longer also finds a quorum later once
@@ -299,8 +306,9 @@ pub struct Tunables {
 
 impl Tunables {
     /// The default tunables: a beat every 50 ms, an election timeout of
-    /// 10 to 20 beats, at most 32 times longer after lost campaigns, a call timeout of 3 s, a handover that may stall
-    /// for 100 beats of its controller (25 s), at most 64 beats (3.2 s) between two re-sends
+    /// 10 to 20 beats, at most 32 times longer after lost campaigns, a leader
+    /// that repeats its beat at most 60 times (3 s) while it waits for its
+    /// disk, a call timeout of 3 s, a handover that may stall for 100 beats of its controller (25 s), at most 64 beats (3.2 s) between two re-sends
     /// of the open rounds, a controller that beats every 250 ms, a write
     /// of at most 1,024 records and 10 MB (10,000,000 bytes, the size limit
     /// of a `FoundationDB` transaction), batches of at most 16 requests
@@ -311,6 +319,7 @@ impl Tunables {
     pub const DEFAULT: Self = Self {
         tick: Duration::from_millis(50),
         election_ticks: (10, 20),
+        repeated_beats: 60,
         election_doublings: 5,
         call_timeout: Duration::from_secs(3),
         pending_ticks: 200,
@@ -327,6 +336,12 @@ impl Tunables {
         scrub_rest_most: Duration::from_secs(10),
         scrub_pass_rest: Duration::from_secs(2),
     };
+
+    /// How a leader repeats its beat while it waits for its storage: the time
+    /// between two of them, and how many.
+    pub(crate) fn repeats(&self) -> (Duration, u64) {
+        (self.tick, self.repeated_beats)
+    }
 
     /// Whether a write of `records` is inside the write limits
     /// ([`Tunables::write_records`], [`Tunables::write_bytes`]).

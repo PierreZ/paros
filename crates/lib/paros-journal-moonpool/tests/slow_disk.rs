@@ -1,0 +1,305 @@
+//! A leader on a hard disk beats while it waits for the disk, under moonpool-sim.
+//!
+//! A hard disk makes about 120 operations each second, and one call of a store
+//! is many of them: a commit, or a scrub that reads one small batch after the
+//! other. Such a call outlasts the election timeout of the followers, and the
+//! node is one task, which waits for it. So the leader repeats its beat meanwhile
+//! (`Tunables::repeated_beats`).
+//!
+//! The run has no fault: only the disks are slow. A program writes one record
+//! after the other for a minute. The judge stands at the network of each node:
+//! the time between two beats at one ballot must stay below half of the shortest
+//! election timeout. It judges that time at the next beat of the ballot, which
+//! says that the node led all the time: the last beat of a ballot can leave
+//! late, in the batch that opens the next round of the node. The
+//! control is a leader that repeats no beat: the judge is red on every seed.
+//!
+//! The judge does not count the leaders. A leader can open a new round for a
+//! slot that stalls, and it has no beat at the new ballot to repeat before the
+//! first batch of that round is durable: another node may win then.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::net::SocketAddr;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures::future::{self, Either};
+use moonpool_rpc::{RpcConfig, RpcDriver};
+use moonpool_sim::{
+    Chaos, ChaosMode, Process, SimContext, SimProviders, SimTimeProvider, SimulationBuilder,
+    SimulationError, SimulationReport, SimulationResult, StorageConfiguration, TimeProvider,
+    Workload,
+};
+use paros_consensus::contract::message::Message;
+use paros_consensus::journal::{JournalId, LeaderUuid, Seq};
+use paros_consensus::membership::MatchmakerId;
+use paros_consensus::{Ballot, NodeId, Value};
+use paros_journal::config::{Address, JournalConfig, Tunables};
+use paros_journal::handle::{CallError, Handle};
+use paros_journal::ports::Network;
+use paros_journal::task::{run_matchmaker, run_node};
+use paros_journal::wire::Packet;
+use paros_journal_moonpool::storage::{JournalConfig as StoreConfig, StoreKind, journal_id};
+use paros_journal_moonpool::{
+    Bounded, JournalRpc, MatchmakerStore, MoonpoolClock, MoonpoolRandom, NodeStore, address,
+    rpc_config,
+};
+
+const JOURNAL: JournalId = JournalId(1);
+
+/// The machines of the journal, each with one node and one matchmaker.
+const MACHINES: u64 = 3;
+
+/// The operations that a hard disk makes in one second.
+const HARD_DISK: u64 = 120;
+
+/// The time that the program writes.
+const WRITES: Duration = Duration::from_mins(1);
+
+/// The writer of the journal.
+const WRITER: LeaderUuid = LeaderUuid(41);
+
+fn socket(n: u64) -> SocketAddr {
+    format!("10.0.1.{n}:4500")
+        .parse()
+        .expect("a socket address")
+}
+
+fn failed(error: impl std::fmt::Display) -> SimulationError {
+    SimulationError::InvalidState(error.to_string())
+}
+
+/// The journal, whose leader repeats a beat `repeated` times at most.
+fn config(repeated: u64) -> JournalConfig {
+    let node = |n| (NodeId(n), address(socket(n), &format!("node-{n}")));
+    let matchmaker = |n| {
+        let at = address(socket(n), &format!("matchmaker-{n}"));
+        (MatchmakerId(n), at)
+    };
+    let machines = 1..=MACHINES;
+    let mut config = JournalConfig::new(
+        JOURNAL,
+        machines.clone().map(node),
+        machines.map(matchmaker),
+    );
+    config.tunables.repeated_beats = repeated;
+    config
+}
+
+/// The network of a node, with the judge of its beats.
+struct Judged<N> {
+    network: N,
+    time: SimTimeProvider,
+    longest: Duration,
+    /// The last beat of the node to each address: its ballot, when it left,
+    /// and the silence before it.
+    beats: Mutex<BTreeMap<Address, (Ballot, Duration, Duration)>>,
+}
+
+impl<N: Network> Network for Judged<N> {
+    async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
+        if let Packet::Peer {
+            message: Message::Heartbeat { ballot, .. },
+            ..
+        } = &packet
+        {
+            let now = self.time.now();
+            let mut beats = self.beats.lock().expect("no beat panics but this one");
+            let last = beats.get(to).filter(|(last, ..)| last == ballot);
+            let silent = last.map_or(Duration::ZERO, |(_, at, silent)| {
+                assert!(
+                    *silent < self.longest,
+                    "a leader was silent for {silent:?} at {ballot:?}"
+                );
+                now.saturating_sub(*at)
+            });
+            beats.insert(to.clone(), (*ballot, now, silent));
+        }
+        self.network.send(to, packet).await
+    }
+
+    async fn receive(&self) -> io::Result<Packet> {
+        self.network.receive().await
+    }
+
+    fn host(&self, address: &Address) -> String {
+        self.network.host(address)
+    }
+}
+
+/// One machine: one slow disk, with a node and a matchmaker.
+struct Machine {
+    repeated: u64,
+}
+
+impl Machine {
+    async fn tasks(
+        &self,
+        ctx: &SimContext,
+        rpc: &JournalRpc<SimProviders>,
+        n: u64,
+    ) -> io::Result<()> {
+        let config = config(self.repeated);
+        let limit = config.tunables.storage_timeout;
+        let disk = Bounded::new(ctx.storage().clone(), ctx.time().clone(), limit);
+        let clock = || MoonpoolClock(ctx.time().clone());
+        let store = StoreConfig::small();
+        let id = journal_id(JOURNAL, StoreKind::Node, n);
+        let first = config.node_config(NodeId(n));
+        NodeStore::format(disk.clone(), "node", id, store.clone(), first).await?;
+        let shortest = u32::try_from(config.tunables.election_ticks.0).expect("a few ticks");
+        let node = run_node(
+            &config,
+            NodeId(n),
+            NodeStore::new(disk.clone(), "node", id, store.clone()),
+            Judged {
+                network: rpc.network(&config, &config.nodes[&NodeId(n)])?,
+                time: ctx.time().clone(),
+                longest: config.tunables.tick * shortest / 2,
+                beats: Mutex::default(),
+            },
+            clock(),
+            MoonpoolRandom(ctx.random().clone()),
+        );
+        let id = journal_id(JOURNAL, StoreKind::Matchmaker, n);
+        MatchmakerStore::format(disk.clone(), "matchmaker", id, store.clone()).await?;
+        let matchmaker = run_matchmaker(
+            &config,
+            MatchmakerId(n),
+            MatchmakerStore::new(disk, "matchmaker", id, store),
+            rpc.network(&config, &config.matchmakers[&MatchmakerId(n)])?,
+            clock(),
+        );
+        moonpool_sim::select! {
+            stopped = Box::pin(node) => stopped,
+            stopped = Box::pin(matchmaker) => stopped,
+        }
+        .map_err(io::Error::other)
+    }
+}
+
+#[async_trait]
+impl Process for Machine {
+    fn name(&self) -> &'static str {
+        "machine"
+    }
+
+    async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
+        let n = (1..=MACHINES).find(|n| socket(*n).ip().to_string() == ctx.my_ip());
+        let n = n.expect("a machine of the journal");
+        let runtime = rpc_config(&config(self.repeated), RpcConfig::default());
+        let at = socket(n).to_string();
+        let listening = RpcDriver::listen(ctx.providers().clone(), &at, runtime.clone());
+        let (driver, rpc) = listening.await.map_err(failed)?;
+        let rpc = JournalRpc::register(&rpc, &runtime).map_err(failed)?;
+        moonpool_sim::select! {
+            () = ctx.shutdown().cancelled() => Ok(()),
+            error = driver.run() => panic!("the runtime of machine {n} stopped: {error}"),
+            stopped = self.tasks(ctx, &rpc, n) => panic!("machine {n} stopped: {stopped:?}"),
+        }
+    }
+}
+
+/// Writes to the journal.
+struct Program {
+    repeated: u64,
+}
+
+impl Program {
+    /// Writes one record after the other, and never ends.
+    async fn writes(&self, ctx: &SimContext, rpc: &JournalRpc<SimProviders>) -> io::Error {
+        let config = config(self.repeated);
+        let me = address(socket_of(ctx), "writer");
+        let network = match rpc.network(&config, &me) {
+            Ok(network) => network,
+            Err(error) => return error,
+        };
+        let clock = MoonpoolClock(ctx.time().clone());
+        let random = MoonpoolRandom(ctx.random().clone());
+        let (handle, receiver) = Handle::new(config, me, network, clock, &random);
+        let calls = async {
+            while let Err(error) = handle.set_leader(WRITER, None).await {
+                match error {
+                    CallError::Unknown => {}
+                    CallError::LeaderRefused(view) if view.leader == Some(WRITER) => break,
+                    other => return io::Error::other(format!("no writer: {other:?}")),
+                }
+            }
+            let mut seq = 0;
+            loop {
+                let record = vec![Value::from(b"a record".to_vec())];
+                match handle.write(WRITER, Seq(seq), record).await {
+                    Ok(_) => seq += 1,
+                    Err(CallError::Unknown) => {}
+                    Err(other) => return io::Error::other(format!("write {seq}: {other:?}")),
+                }
+            }
+        };
+        match future::select(std::pin::pin!(calls), std::pin::pin!(receiver.run())).await {
+            Either::Left((error, _)) => error,
+            Either::Right((error, _)) => io::Error::other(error),
+        }
+    }
+}
+
+/// The address of the program.
+fn socket_of(ctx: &SimContext) -> SocketAddr {
+    let at = format!("{}:6000", ctx.my_ip());
+    at.parse().expect("a socket address")
+}
+
+#[async_trait]
+impl Workload for Program {
+    fn name(&self) -> &'static str {
+        "program"
+    }
+
+    async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
+        let runtime = rpc_config(&config(self.repeated), RpcConfig::default());
+        let at = socket_of(ctx).to_string();
+        let listening = RpcDriver::listen(ctx.providers().clone(), &at, runtime.clone());
+        let (driver, rpc) = listening.await.map_err(failed)?;
+        let rpc = JournalRpc::register(&rpc, &runtime).map_err(failed)?;
+        moonpool_sim::select! {
+            _ = ctx.time().sleep(WRITES) => Ok(()),
+            error = self.writes(ctx, &rpc) => Err(failed(error)),
+            error = driver.run() => Err(failed(error)),
+        }
+    }
+}
+
+/// Runs the journal on hard disks that never fail.
+fn run(repeated: u64, seeds: usize) -> SimulationReport {
+    SimulationBuilder::new()
+        .processes(3, move || Box::new(Machine { repeated }))
+        .workload(Program { repeated })
+        .enable_chaos([Chaos::Storage(ChaosMode::Random)])
+        .tune_storage_chaos(|disk| {
+            *disk = StorageConfiguration {
+                iops: HARD_DISK,
+                ..StorageConfiguration::default()
+            };
+        })
+        .set_iterations(seeds)
+        .run()
+        .expect("the simulation is configured")
+}
+
+#[test]
+fn a_leader_beats_while_it_waits_for_a_hard_disk() {
+    let report = run(Tunables::DEFAULT.repeated_beats, 10);
+    let red = &report.failure_causes;
+    assert!(report.seeds_failing.is_empty(), "{red:?}");
+}
+
+/// The control: a leader that is silent while it waits for its disk.
+#[test]
+fn a_leader_that_repeats_no_beat_is_silent() {
+    let report = run(0, 5);
+    assert_eq!(report.seeds_failing.len(), 5, "every seed is red");
+    for (seed, cause) in &report.failure_causes {
+        assert!(cause.contains("a leader was silent"), "{seed}: {cause}");
+    }
+}

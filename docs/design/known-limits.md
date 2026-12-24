@@ -313,3 +313,8 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   What would decide each point: its rule, with a simulation judge and a red control. How the
   address of a new proxy leader, batcher, unbatcher or replica reaches the leader and the clients
   is not designed.
+- **L37. A slow disk can still cost a leader its next round** (#2144 (a slow disk ends the
+  leader)). A leader repeats its beat while it waits for its disk, but only at a ballot at which it
+  beat before. A leader that opens a new round for a stalled slot has no such beat until the first
+  batch of that round is durable. When that write outlasts the election timeout, another node
+  leads next. It needs a store that rolls to new files on a disk of about 120 operations each second.

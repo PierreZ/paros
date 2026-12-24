@@ -1,0 +1,239 @@
+//! The beat that a leader repeats while it waits for its disk.
+//!
+//! A node is one task: while its storage writes a batch or scrubs, it takes
+//! no packet and beats not. On a slow disk one such call outlasts the election
+//! timeout of the followers, and a leader that works would lose its journal
+//! at each of them. So the node sends its last beat again, each time that a tick
+//! went by since it left. The time runs from the beat and not from the call: many
+//! short calls in a row keep a leader as silent as a long one.
+//!
+//! A repeated beat promises nothing new: its ballot is the one that the node
+//! leads at, and the log positions in it only grow, so it says what an
+//! older beat that comes late says. The followers answer it as they
+//! answer each beat, and the leader counts the answers once its disk answers.
+//!
+//! A leader whose disk hangs must lose its journal, so the node repeats a beat
+//! [`Tunables::repeated_beats`](crate::config::Tunables::repeated_beats) times
+//! at most for one call of its storage.
+
+use std::future::Future;
+use std::pin::pin;
+use std::time::Duration;
+
+use paros_consensus::{Ballot, ColocatedNode};
+
+use crate::config::Address;
+use crate::ports::{Clock, Network};
+use crate::race::{First, first};
+use crate::wire::Packet;
+
+/// The last beat that a node sent as a leader.
+#[derive(Debug, Default)]
+pub(super) struct LastBeat {
+    ballot: Ballot,
+    packets: Vec<(Address, Packet)>,
+    /// When it left, the last time.
+    at: Duration,
+}
+
+impl LastBeat {
+    /// The beat of `ballot`, as the node sent it at `at`. A node can send the
+    /// beat of a ballot that it left since: a campaign began in the same batch.
+    pub(super) fn new(ballot: Ballot, packets: Vec<(Address, Packet)>, at: Duration) -> Self {
+        Self {
+            ballot,
+            packets,
+            at,
+        }
+    }
+
+    /// Whether `core` may repeat the beat now: it still leads, at the ballot
+    /// of the beat.
+    fn holds(&self, core: &ColocatedNode) -> bool {
+        core.is_leader() && core.ballot() == self.ballot
+    }
+
+    /// Runs `work`, a call of the storage of `core`, and sends the beat again
+    /// each time that a `tick` went by since it left, `most` times at most.
+    pub(super) async fn repeated_in<T>(
+        &mut self,
+        core: &ColocatedNode,
+        (network, clock): (&impl Network, &impl Clock),
+        (tick, most): (Duration, u64),
+        work: impl Future<Output = T>,
+    ) -> T {
+        let mut work = pin!(work);
+        if self.holds(core) {
+            for _ in 0..most {
+                let next = self.at.saturating_add(tick);
+                let wait = clock.sleep(next.saturating_sub(clock.now()));
+                if let First::Left(done) = first(work.as_mut(), wait).await {
+                    return done;
+                }
+                probe!(
+                    reachable,
+                    "paros-journal: a leader repeats its beat while it waits for its disk"
+                );
+                self.at = clock.now();
+                for (to, packet) in &self.packets {
+                    // A beat that does not leave is lost, as any packet can be.
+                    let _ = network.send(to, packet.clone()).await;
+                }
+            }
+        }
+        work.await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::io;
+    use std::task::{Context, Poll, Waker};
+
+    use paros_consensus::NodeId;
+    use paros_consensus::contract::MemStorage;
+    use paros_consensus::journal::JournalId;
+    use paros_consensus::membership::MatchmakerId;
+
+    use super::*;
+    use crate::config::JournalConfig;
+
+    const TICK: Duration = Duration::from_millis(50);
+
+    /// The time, and when each packet left. A wait passes at once, unless a
+    /// `work` ends before it.
+    #[derive(Default)]
+    struct World {
+        now: Cell<Duration>,
+        ends: Cell<Duration>,
+        sent: RefCell<Vec<Duration>>,
+    }
+
+    impl Clock for &World {
+        fn now(&self) -> Duration {
+            self.now.get()
+        }
+
+        async fn sleep(&self, duration: Duration) {
+            let until = self.now.get() + duration;
+            self.now.set(until.min(self.ends.get()));
+            if self.now.get() < until {
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+
+    impl Network for &World {
+        fn send(&self, _to: &Address, _packet: Packet) -> impl Future<Output = io::Result<()>> {
+            self.sent.borrow_mut().push(self.now.get());
+            std::future::ready(Ok(()))
+        }
+
+        fn receive(&self) -> impl Future<Output = io::Result<Packet>> {
+            std::future::pending()
+        }
+
+        fn host(&self, address: &Address) -> String {
+            address.0.clone()
+        }
+    }
+
+    /// The one node of a journal: it leads as soon as it campaigned.
+    fn leader() -> ColocatedNode {
+        let config = JournalConfig::new(
+            JournalId(1),
+            [(NodeId(1), Address("node-1".into()))],
+            [(MatchmakerId(1), Address("mm-1".into()))],
+        );
+        let mut node = config.node_config(NodeId(1));
+        node.matchmakers.clear();
+        let mut core = ColocatedNode::new(&MemStorage::new(node), config.core_limits());
+        core.campaign();
+        while !core.ready().is_empty() {
+            core.ready().advance();
+        }
+        assert!(core.is_leader(), "the only node leads");
+        core
+    }
+
+    /// Runs one call of a storage that takes `takes`.
+    fn call(world: &World, beat: &mut LastBeat, core: &ColocatedNode, takes: Duration, most: u64) {
+        world.ends.set(world.now.get() + takes);
+        let work = std::future::poll_fn(|_| {
+            if world.now.get() == world.ends.get() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        });
+        let mut run = pin!(beat.repeated_in(core, (&world, &world), (TICK, most), work));
+        for _ in 0..1000 {
+            if run
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_ready()
+            {
+                return;
+            }
+            // Nothing is left to repeat: the call goes on alone.
+            world.now.set(world.ends.get());
+        }
+        panic!("the call never ended");
+    }
+
+    fn beat(ballot: Ballot) -> LastBeat {
+        let packet = Packet::AskFeedback {
+            reply_to: Address("node-1".into()),
+            ask: 1,
+        };
+        LastBeat::new(
+            ballot,
+            vec![(Address("node-2".into()), packet)],
+            Duration::ZERO,
+        )
+    }
+
+    /// The times, in ticks, at which the beat left again.
+    fn ticks(world: &World) -> Vec<u32> {
+        let sent = world.sent.borrow();
+        let ticks = sent.iter().map(|at| at.as_millis() / TICK.as_millis());
+        ticks.map(|tick| u32::try_from(tick).unwrap()).collect()
+    }
+
+    #[test]
+    fn a_leader_repeats_its_beat_at_each_tick_of_a_long_call() {
+        let (world, core) = (World::default(), leader());
+        call(&world, &mut beat(core.ballot()), &core, TICK * 9 / 2, 60);
+        assert_eq!(ticks(&world), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn many_short_calls_are_one_silence() {
+        let (world, core) = (World::default(), leader());
+        let mut beat = beat(core.ballot());
+        for _ in 0..9 {
+            call(&world, &mut beat, &core, TICK / 2 + TICK / 10, 60);
+        }
+        assert_eq!(ticks(&world), [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn a_leader_whose_disk_hangs_goes_silent() {
+        let (world, core) = (World::default(), leader());
+        call(&world, &mut beat(core.ballot()), &core, TICK * 100, 3);
+        assert_eq!(ticks(&world), [1, 2, 3]);
+    }
+
+    #[test]
+    fn a_node_repeats_no_beat_of_a_ballot_that_it_does_not_lead() {
+        let (world, mut core) = (World::default(), leader());
+        let mut older = core.ballot();
+        older.round -= 1;
+        call(&world, &mut beat(older), &core, TICK * 5, 60);
+        let led = core.ballot();
+        core.step_down();
+        call(&world, &mut beat(led), &core, TICK * 5, 60);
+        assert_eq!(ticks(&world), [0; 0]);
+    }
+}

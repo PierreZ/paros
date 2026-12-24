@@ -414,6 +414,10 @@ pub const MUST_REACH: &[Must] = &[
         "a node whose store a pass found whole waits before the next pass \
          (`Tunables::scrub_pass_rest`)",
     ),
+    mark(
+        "paros-journal: a leader repeats its beat while it waits for its disk",
+        "a call of the storage of a leader outlasts a tick (`Tunables::repeated_beats`)",
+    ),
     // Each step of a matchmaker handover (MMP §5).
     mark(
         "paros-journal: handover: the operator starts one",
