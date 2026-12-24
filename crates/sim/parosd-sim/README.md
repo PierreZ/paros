@@ -42,7 +42,9 @@ journal must read it. Every machine is then in service, under the id
 that it has, and the cell has a created journal. Every machine must give the same
 tenants and the same journals. One controller must stay: for two timeouts of the election nobody
 else takes the control journal, and it creates a tenant at the start and at the
-end.
+end. After these judges one machine stops and starts again. It then reads a
+control journal that starts at a checkpoint, and the cell must come back to the same
+state.
 
 ## What turns a seed red
 
