@@ -323,7 +323,7 @@ node).
 | mark | `paros-journal: controller: a quorum of the target answers` | a controller calls a move only once all but the failures that its target tolerates answered |
 | mark | `paros-journal: a lost node answers it is lost` | a node whose store is lost answers the controller that it is lost |
 | mark | `paros-journal: a floor ends the shard of a registration` | the protection of a registration ends once a floor passes its ballot |
-| mark | `paros-journal: handover: a node learns the set it is told` | a steady leader learns a set that it never met (#1762) |
+| mark | `paros-journal: handover: a node learns the set it is told` | a node learns a set that no refusal named to it, a steady leader too (#1762) |
 | mark | `paros-journal: handover: a reply of another phase is ignored` | a late reply changes nothing |
 | mark | `paros-journal: handover: a stalled handover is given up` | a handover with no progress is given up |
 | mark | `paros-journal: handover: a stale member learns the set` | a member that missed a publication learns the set when it refuses a stop, so the stop can close |
@@ -341,6 +341,7 @@ node).
 | mark | `paros-journal: controller: order a retirement` | rule 6: a node that left retires |
 | mark | `paros-journal: controller: order a step down` | rule 2: the leader steps down above a ballot outside (#1711) |
 | mark | `paros-journal: controller: run a matchmaker handover` | items M1 and M2: a stopped set is finished, a stuck member is replaced (#1766) |
+| mark | `paros-journal: controller: replace a stuck matchmaker with no leader` | rule 1: item M2 runs with no leader, which a stuck member can be the cause of |
 | mark | `paros-journal: controller: publish the set to a matchmaker` | item M3: a matchmaker that missed the publication is told the set (#1727) |
 | mark | `paros-journal: controller: publish the set to a node` | item M3: a node that believes an older set is told the set (#1762) |
 | mark | `paros-journal: controller: hold, no leader` | rule 1: no fresh leader, no order |

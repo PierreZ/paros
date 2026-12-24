@@ -582,7 +582,7 @@ pub const MUST_REACH: &[Must] = &[
     ),
     mark(
         "paros-journal: handover: a node learns the set it is told",
-        "a steady leader learns a set that it never met (#1762)",
+        "a node learns a set that no refusal named to it, a steady leader too (#1762)",
     ),
     mark(
         "paros-journal: handover: a reply of another phase is ignored",
@@ -632,6 +632,10 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "paros-journal: controller: run a matchmaker handover",
         "items M1 and M2: a stopped set is finished, a stuck member is replaced (#1766)",
+    ),
+    mark(
+        "paros-journal: controller: replace a stuck matchmaker with no leader",
+        "rule 1: item M2 runs with no leader, which a stuck member can be the cause of",
     ),
     mark(
         "paros-journal: controller: publish the set to a matchmaker",
