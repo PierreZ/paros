@@ -1,5 +1,5 @@
 //! The judges of the shape of a journal: where a cell books its nodes, and
-//! whether the tasks that keep nothing on disk run again.
+//! whether the replicas and the tasks that keep nothing on disk run again.
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;

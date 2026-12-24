@@ -224,8 +224,8 @@ fn a_cell_of_six_goes_on_without_two_machines() {
     );
 }
 
-/// The smallest cell. A journal has no spare node, so the fault engine takes no
-/// store of it. The machines restart, the network and the disks fail, and one
+/// The smallest cell. A journal has no spare node, so no fault takes the store
+/// of a node: only one of a matchmaker or of a replica. The machines restart, the network and the disks fail, and one
 /// machine is down at the end: the journals go on short of a node, and settle
 /// when it comes back.
 #[test]

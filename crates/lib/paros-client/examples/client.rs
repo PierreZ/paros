@@ -27,7 +27,7 @@ use paros_client::{
 use paros_control::cell::{Cell, CellIds, MachineId, Plan, TenantId};
 use paros_journal::config::{Address, JournalConfig};
 use paros_journal::task::{
-    TaskError, run_batcher, run_matchmaker, run_node, run_proxy_leader, run_unbatcher,
+    TaskError, run_batcher, run_matchmaker, run_node, run_proxy_leader, run_replica, run_unbatcher,
 };
 use paros_journal_moonpool::address::host;
 use paros_journal_moonpool::storage::{JournalConfig as StoreConfig, StoreKind, journal_id};
@@ -286,7 +286,7 @@ async fn run_tasks(
     let id = journal_id(journal.journal, StoreKind::Matchmaker, matchmaker.0);
     let formatted = MatchmakerStore::format(disk.clone(), "matchmaker", id, files.clone());
     formatted.await.map_err(failed)?;
-    let matchmaker_store = MatchmakerStore::new(disk, "matchmaker", id, files);
+    let matchmaker_store = MatchmakerStore::new(disk.clone(), "matchmaker", id, files.clone());
 
     let clock = MoonpoolClock(ctx.time().clone());
     let random = MoonpoolRandom(ctx.random().clone());
@@ -310,20 +310,28 @@ async fn run_tasks(
         tasks.filter(|(_, at)| is_here(at)).collect()
     };
     let to = |at: &Address| network.network(journal, at).map_err(failed);
-    let mut diskless: Vec<BoxFuture<'_, Result<(), TaskError>>> = Vec::new();
+    let mut others: Vec<BoxFuture<'_, Result<(), TaskError>>> = Vec::new();
+    for (index, at) in here(&journal.replicas) {
+        let id = journal_id(journal.journal, StoreKind::Replica, index as u64);
+        let first = journal.replica_config(index);
+        let formatted = NodeStore::format(disk.clone(), "replica", id, files.clone(), first);
+        formatted.await.map_err(failed)?;
+        let store = NodeStore::new(disk.clone(), "replica", id, files.clone());
+        others.push(run_replica(journal, index, store, to(&at)?, clock.clone()).boxed());
+    }
     for (index, at) in here(&journal.proxy_leaders) {
-        diskless.push(run_proxy_leader(journal, index, to(&at)?).boxed());
+        others.push(run_proxy_leader(journal, index, to(&at)?).boxed());
     }
     for (index, at) in here(&journal.batchers) {
-        diskless.push(run_batcher(journal, index, to(&at)?, clock.clone()).boxed());
+        others.push(run_batcher(journal, index, to(&at)?, clock.clone()).boxed());
     }
     for (index, at) in here(&journal.unbatchers) {
-        diskless.push(run_unbatcher(journal, index, to(&at)?).boxed());
+        others.push(run_unbatcher(journal, index, to(&at)?).boxed());
     }
     let ended = Box::pin(future::join3(
         node,
         matchmaker,
-        future::try_join_all(diskless),
+        future::try_join_all(others),
     ))
     .await;
     Err(failed(format!("the tasks stopped: {ended:?}")))

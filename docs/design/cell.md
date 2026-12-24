@@ -296,8 +296,16 @@ library in its own machine, and the journal of the election is the only server.
   spares), inside the MVP.
 - The fault tolerance of `parosctl status` counts only the nodes and the
   matchmakers of a journal, until #1987 adds the other roles. After the loss of
-  two machines, a journal can have one proxy leader left, and `status` does not
-  say that its machine must not stop.
+  two machines, a journal can have one proxy leader or one replica left, and
+  `status` does not say that its machine must not stop.
+- While the machine of one replica is down, a client waits for its own re-send,
+  0.5 s or more, on about every second write, and on each write when it takes the
+  lead every time, as `parosctl write` does. No write is lost
+  (#2090 (a silent replica slows writes)).
+- A second machine that is gone for good can take the second of the three
+  replicas of a journal. The journal still takes writes, but its next move does
+  not end, because `f + 1` replicas must hold the log. It ends when a machine
+  comes back at one of the two addresses.
 - A client draws a batcher at random for each copy of a write, and the leader
   takes the unbatchers in turn. Neither one skips a lost one: only the proxy
   leaders have that rule. With one of three gone in each role, about four copies

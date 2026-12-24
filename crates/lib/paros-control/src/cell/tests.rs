@@ -107,6 +107,25 @@ fn a_grid_on_four_machines_has_no_spare_node() {
     assert_eq!(table(&booking), expected);
 }
 
+/// The replicas of the first journal go on the machines that are the last ones
+/// of the team, each on its own.
+#[test]
+fn the_replicas_go_on_three_machines() {
+    for (machines, on) in [(4, [4, 3, 2]), (5, [5, 4, 3]), (6, [6, 5, 4])] {
+        let booking = placed(Shape::CELL, machines, &[], &[]).expect("enough machines");
+        let replicas = booking.tasks().filter_map(|(role, on)| match role {
+            Role::Replica(index) => Some((index, on.0)),
+            _ => None,
+        });
+        let replicas: BTreeMap<usize, u64> = replicas.collect();
+        assert_eq!(
+            replicas.into_values().collect::<Vec<_>>(),
+            on,
+            "{machines} machines"
+        );
+    }
+}
+
 /// Machine 6 has no matchmaker, so it has one task with data and gets the first
 /// task without data.
 #[test]
