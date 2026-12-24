@@ -297,9 +297,19 @@ async fn two_tenants(
     }
     // Another program asks for a name under a request id of its own.
     for (words, error) in [
-        (&["create", "acme/orders"][..], ClientError::NameTaken),
-        (&["show", "beta/bills"], ClientError::NotFound),
-        (&["list", "nobody"], ClientError::UnknownTenant),
+        (
+            &["create", "acme/orders"][..],
+            "the journal `acme/orders' exists already",
+        ),
+        (
+            &["tenant", "create", "acme"],
+            "the tenant `acme' exists already",
+        ),
+        (
+            &["show", "beta/bills"],
+            "the cell has no journal `beta/bills'",
+        ),
+        (&["list", "nobody"], "the cell has no tenant `nobody'"),
     ] {
         assert_eq!(parosctl(ctx, words).await?, Err(error.to_string()));
     }

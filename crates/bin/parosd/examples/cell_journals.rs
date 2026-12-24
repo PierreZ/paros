@@ -82,7 +82,10 @@ impl Network {
 async fn run(reach: Reach) -> Result<(), Box<dyn Error>> {
     let providers = TokioProviders::new();
     let config = rpc_config(WriteLimits::DEFAULT, RpcConfig::default());
-    let at = reach.listen.to_string();
+    // A cell of this host: the script gives no other one.
+    let at = reach
+        .listen
+        .map_or_else(|| "127.0.0.1:0".to_owned(), |at| at.to_string());
     let (driver, rpc) = RpcDriver::listen(providers.clone(), &at, config.clone()).await?;
     let network = Network {
         providers: providers.clone(),
