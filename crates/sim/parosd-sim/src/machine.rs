@@ -154,11 +154,11 @@ impl Process for Machine {
             }
             let watch = Watched::new(ctx, &record, self.level, self.planted);
             Err::<(), _>(
-                parosd::run(
+                Box::pin(parosd::run(
                     ctx.providers().clone(),
                     &settings(ctx, &record, self.planted),
                     &watch,
-                )
+                ))
                 .await,
             )
         };

@@ -22,7 +22,7 @@ const ROUND: usize = 6;
 const ROUNDS: usize = 10;
 
 /// What every level must do.
-const ALWAYS: [&str; 22] = [
+const ALWAYS: [&str; 23] = [
     "cell formed",
     "journal created",
     "task of a created journal",
@@ -45,6 +45,7 @@ const ALWAYS: [&str; 22] = [
     "status showed a machine that is down",
     "status showed a whole cell",
     "status with no controller",
+    "late register of a lost machine",
 ];
 
 /// What `status` must say of a journal with a member that is down, in a cell of
@@ -131,10 +132,15 @@ fn turns_red(level: Level, planted: Break, rules: &[&str]) {
 
 /// [`turns_red`], in a cell of `machines` machines.
 fn turns_red_with(machines: usize, level: Level, planted: Break, rules: &[&str]) {
+    let campaign = || Campaign::new(level, ROUND).machines(machines);
+    turn_red(campaign, planted, rules);
+}
+
+/// [`turns_red`] with rounds of `campaign`.
+fn turn_red(campaign: impl Fn() -> Campaign, planted: Break, rules: &[&str]) {
     let mut red = Vec::new();
     for _ in 0..ROUNDS {
-        let campaign = Campaign::new(level, ROUND).machines(machines);
-        let report = campaign.plant(planted).run();
+        let report = campaign().plant(planted).run();
         println!("{}", report.text());
         red.extend(report.red);
         let named = |rule: &&str| red.iter().any(|(_, cause)| cause.contains(*rule));
@@ -142,7 +148,7 @@ fn turns_red_with(machines: usize, level: Level, planted: Break, rules: &[&str])
             return;
         }
     }
-    panic!("{planted:?} at {level:?} did not turn {rules:?} red: {red:?}");
+    panic!("{planted:?} did not turn {rules:?} red: {red:?}");
 }
 
 #[test]
@@ -153,6 +159,7 @@ fn a_cell_holds_on_a_calm_network() {
             "init stopped in the middle",
             "reign goes on in the same term",
             "takeover that outlives its lease",
+            "late register refused while faults ran",
         ],
     );
 }
@@ -199,8 +206,13 @@ fn a_cell_heals_from_a_lost_disk() {
             "lost node of a created journal answers",
             "journals went on without one machine",
             "journals went on without two machines",
-            "health showed a lost machine and one that is down",
-            "status showed a new machine and one that is down",
+            "health of a machine that did not register",
+            "status showed a machine that did not register",
+            "health showed a replaced machine and one that is down",
+            "status showed a replaced machine and one that is down",
+            "machine registered",
+            "register of a replaced machine",
+            "late register refused while faults ran",
             "machine with a matchmaker in force held down",
             "cell settled with its machine back",
         ],
@@ -216,10 +228,11 @@ fn a_cell_of_six_goes_on_without_two_machines() {
         Level::Wipe,
         &[
             "machine lost its disk",
-            "health showed a lost machine and one that is down",
-            "status showed a new machine and one that is down",
             "journals went on without two machines",
             "journal went on with one proxy leader",
+            "health showed a replaced machine and one that is down",
+            "status showed a replaced machine and one that is down",
+            "machine registered",
         ],
     );
 }
@@ -409,6 +422,17 @@ fn a_controller_that_hides_a_task_turns_red() {
 }
 
 #[test]
+fn a_controller_that_trusts_an_address_turns_red() {
+    // In waves a controller serves for longer, so it sees such a machine more
+    // often.
+    turn_red(
+        || Campaign::new(Level::Wipe, 4).in_waves(),
+        Break::HealthTrustsAddress,
+        &["and its disk is lost"],
+    );
+}
+
+#[test]
 fn a_status_that_trusts_silence_turns_red() {
     turns_red(Level::Reboot, Break::StatusTrustsSilence, &["status:"]);
 }
@@ -445,4 +469,9 @@ fn a_status_with_no_time_limit_turns_red() {
 #[test]
 fn a_creation_under_a_new_request_id_turns_red() {
     turns_red(Level::Calm, Break::NewIdOnRepeat, &["create:"]);
+}
+
+#[test]
+fn a_controller_that_registers_a_lost_machine_turns_red() {
+    turns_red(Level::Calm, Break::RegistersUnasked, &["service:"]);
 }

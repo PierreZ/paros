@@ -101,8 +101,9 @@ order.
   higher answers its catch-up with a `TrimmedTo` that carries the state
   ([catch-up](catch-up.md)). That peer can lag, and its state can be below the floor that the
   node lost. The node runs from such a state, but the slots between the two floors still have one
-  copy less. So the store keeps the damaged entry, writes the older state beside it, and is not
-  whole until it writes a state at or above the lost floor.
+  copy less. So the store keeps the damaged entry and writes the older state beside it. It is whole
+  again when it writes a state at or above the lost floor, or when it holds each slot from the
+  older state up to the lost floor as a learned record.
 - **A leader that cannot finish.** A repair probe that stays blocked for
   `REPAIR_TIMEOUT_ELECTIONS` election timeouts makes the leader resign, so another node, perhaps
   the holder of the missing copy, can try ([PAR §4], LogCabin's recovery timeout).

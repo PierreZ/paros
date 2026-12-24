@@ -26,7 +26,7 @@ Design, research and notes behind paros. No code here.
 - `references/talks/<name>.md` and `references/articles/<name>.md`: a transcript of a talk or
   a digest of a blog post, headed by its source URL.
 - `analysis/`: our own notes, drawn from the papers and other implementations.
-- `demo.md`: a cell of five `parosd` on your machine, command by command.
+- `demo.md`: a cell of five `parosd` on your machine (`nix run .#compose` with Docker, `nix run .#cell` without), command by command.
 - `dev-setup.md`: Nix, and the setup of Claude Code on the web.
 
 When you add a paper, keep the `paper.pdf` and `transcript.md` pair. When you add an

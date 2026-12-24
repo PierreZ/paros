@@ -73,7 +73,7 @@ const TRY_MS: u64 = 250;
 const RECENT: usize = 40;
 
 /// The entry of one record: its slot, its file and its bytes there.
-type Entry<'a> = (u64, &'a String, &'a Range<u64>);
+pub(super) type Entry<'a> = (u64, &'a String, &'a Range<u64>);
 
 /// The nemesis ([module docs](self)).
 pub struct AimedRot {
@@ -151,9 +151,9 @@ impl FaultInjector for AimedRot {
 
 /// A live node, and the entry of each record of the shard of the nodes on
 /// its disk.
-struct Node<'a> {
-    task: &'a Task,
-    records: Vec<(NodeRecord, String, Range<u64>)>,
+pub(super) struct Node<'a> {
+    pub task: &'a Task,
+    pub records: Vec<(NodeRecord, String, Range<u64>)>,
 }
 
 impl Node<'_> {
@@ -174,7 +174,7 @@ impl Node<'_> {
     }
 
     /// The entry of the sealed state on its disk, if the node has one.
-    fn sealed(&self) -> Option<Entry<'_>> {
+    pub fn sealed(&self) -> Option<Entry<'_>> {
         self.of_kind(|record| (record == NodeRecord::Sealed).then_some(0))
             .pop()
     }
@@ -191,7 +191,7 @@ impl Node<'_> {
 }
 
 /// Each live node and spare node with a record on its disk.
-fn live_nodes<'a>(
+pub(super) fn live_nodes<'a>(
     ctx: &FaultContext,
     journal: JournalRef,
     topology: &'a Topology,
@@ -504,7 +504,12 @@ async fn helix(
 /// whether the damage landed. The fault engine refuses it where this copy may not be lost,
 /// and an error says that the record moved (a merge removed its file, or
 /// its bytes are past the durable end of the file).
-fn rot(ctx: &FaultContext, topology: &Topology, task: &Task, entries: &[Entry<'_>]) -> bool {
+pub(super) fn rot(
+    ctx: &FaultContext,
+    topology: &Topology,
+    task: &Task,
+    entries: &[Entry<'_>],
+) -> bool {
     if entries.is_empty() || ctx.chaos_shutdown().is_cancelled() {
         return false;
     }
@@ -519,7 +524,7 @@ fn rot(ctx: &FaultContext, topology: &Topology, task: &Task, entries: &[Entry<'_
 /// Crashes the process of `task` for a time drawn in `down`, so that its
 /// nodes load their records again: the time in milliseconds, or `None`
 /// when the crash did not happen.
-fn crash_short(
+pub(super) fn crash_short(
     ctx: &FaultContext,
     topology: &Topology,
     task: &Task,
@@ -561,6 +566,6 @@ async fn stop_long(
 }
 
 /// The task of the node that reported last that it leads.
-fn last_leader(ctx: &FaultContext, journal: JournalRef) -> Option<TaskId> {
+pub(super) fn last_leader(ctx: &FaultContext, journal: JournalRef) -> Option<TaskId> {
     last_leading(ctx, journal).map(|(leader, _)| leader)
 }

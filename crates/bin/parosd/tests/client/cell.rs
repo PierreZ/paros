@@ -1,10 +1,13 @@
 //! Five real machines, the faults that a test asks for, and the clients.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::pending;
+use std::io;
 use std::net::SocketAddr;
 use std::pin::pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -22,12 +25,13 @@ use paros_client::{
 use paros_consensus::WriteOp;
 use paros_consensus::journal::{JournalView, WriterMode};
 use paros_consensus::matchmaker::{MatchmakerWriteOp, RegistryStorage};
-use paros_control::cell::{Cell, Command, Description, MachineId, Step, Task};
+use paros_control::cell::{Cell, Command, Description, MachineId, Step, Task, View};
 use paros_journal::ports::{Network, Storage};
 use paros_journal_moonpool::JournalRpc;
 use paros_journal_moonpool::storage::NodeImage;
 use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written};
 use paros_replicated_state_machine::{StateMachine, record::Record};
+use parosctl::terminal::Terminal;
 use parosctl::{Cli, CommandError, program};
 use parosd::{Found, Settings, Watch};
 
@@ -266,6 +270,10 @@ impl<'a> Watch for Watched<'a> {
     }
 
     fn step(&self, _: Step) {}
+
+    fn late(&self, _: MachineId) {}
+
+    fn round(&self, _: &View) {}
 }
 
 /// A journal of the cell, as one machine calls it.
@@ -405,23 +413,118 @@ pub async fn on_journal<T>(
     }
 }
 
-/// Runs the program `parosctl` with `words`, as a person types them.
-pub async fn parosctl(
+/// The streams of a person who runs `parosctl`.
+#[derive(Default)]
+pub struct Person {
+    /// The input that the program did not take. [`Poll::Pending`] is a moment
+    /// with no record there.
+    pub input: Mutex<VecDeque<Poll<io::Result<Vec<u8>>>>>,
+    /// The person types more later: the end of `input` is not the end.
+    types_on: Mutex<bool>,
+    /// The program that waits for more.
+    waits: Mutex<Option<Waker>>,
+    /// What the program printed.
+    pub printed: Mutex<String>,
+    /// How many times it printed.
+    pub prints: AtomicUsize,
+    /// What it said beside its answer.
+    pub notes: Mutex<String>,
+}
+
+impl Person {
+    /// A person who gives `records` in the input, all at the same time.
+    pub fn with<R: AsRef<[u8]>>(records: impl IntoIterator<Item = R>) -> Self {
+        let records = records.into_iter();
+        let input = records.map(|record| Poll::Ready(Ok(record.as_ref().to_vec())));
+        Self {
+            input: Mutex::new(input.collect()),
+            ..Self::default()
+        }
+    }
+
+    /// The same person, who does not end the input yet.
+    #[must_use]
+    pub fn and_more(self) -> Self {
+        *self.types_on.lock().expect("no panic") = true;
+        self
+    }
+
+    /// Types `record` as the last one.
+    pub fn types_last(&self, record: &str) {
+        let record = Poll::Ready(Ok(record.as_bytes().to_vec()));
+        self.input.lock().expect("no panic").push_back(record);
+        *self.types_on.lock().expect("no panic") = false;
+        if let Some(waits) = self.waits.lock().expect("no panic").take() {
+            waits.wake();
+        }
+    }
+
+    /// What the program printed.
+    pub fn printed(&self) -> String {
+        self.printed.lock().expect("no panic").clone()
+    }
+
+    /// What it said beside its answer.
+    pub fn notes(&self) -> String {
+        self.notes.lock().expect("no panic").clone()
+    }
+}
+
+impl Terminal for Person {
+    fn print(&self, text: &str) -> io::Result<()> {
+        self.printed.lock().expect("no panic").push_str(text);
+        self.prints.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn note(&self, text: &str) {
+        self.notes.lock().expect("no panic").push_str(text);
+    }
+
+    fn poll_record(&self, context: &mut Context<'_>) -> Poll<Option<io::Result<Vec<u8>>>> {
+        match self.input.lock().expect("no panic").pop_front() {
+            Some(Poll::Pending) => {
+                context.waker().wake_by_ref();
+                Poll::Pending
+            }
+            Some(Poll::Ready(record)) => Poll::Ready(Some(record)),
+            None if *self.types_on.lock().expect("no panic") => {
+                *self.waits.lock().expect("no panic") = Some(context.waker().clone());
+                Poll::Pending
+            }
+            None => Poll::Ready(None),
+        }
+    }
+}
+
+/// Runs the program `parosctl` with `words`, as `person` types them.
+pub async fn types(
     ctx: &SimContext,
+    person: &Person,
     words: &[&str],
-) -> SimulationResult<Result<String, String>> {
+) -> SimulationResult<Result<(), String>> {
     let cell: Vec<String> = (1..=MACHINES).map(|n| socket(n).to_string()).collect();
     let (cell, listen) = (cell.join(","), format!("{}:0", ctx.my_ip()));
     let line = ["parosctl", "--cell", &cell, "--listen", &listen];
     let line = line.iter().chain(words);
     let cli = Cli::try_parse_from(line).map_err(failed)?;
-    let ended = program::run(ctx.providers().clone(), &cli).await;
+    let ended = program::run(ctx.providers().clone(), &cli, person).await;
     if let Err(program::Error::Command(CommandError::Journal(JournalError::Unexpected(error)))) =
         &ended
     {
         return Err(failed(format!("parosctl {words:?}: {error:?}")));
     }
     Ok(ended.map_err(|error| error.to_string()))
+}
+
+/// What the program `parosctl` prints for `words`, with no input.
+pub async fn parosctl(
+    ctx: &SimContext,
+    words: &[&str],
+) -> SimulationResult<Result<String, String>> {
+    let person = Person::default();
+    let ended = types(ctx, &person, words).await?;
+    Ok(ended.map(|()| person.printed()))
 }
 
 /// Runs one new seed of `machines` with the workloads that `clients` adds.
