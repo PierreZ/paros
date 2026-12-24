@@ -383,7 +383,8 @@ node).
 | mark | `paros-journal: a task that hears no node asks the matchmakers` | a client or a batcher that hears no node asks the matchmakers where the members are |
 | mark | `paros-journal: a matchmaker tells a task where a member is` | a client or a batcher learns a member that joined later from a matchmaker |
 | mark | `paros-journal: a node that knows no leader asks the matchmakers` | a node that knows no leader asks the matchmakers where the members are |
-| mark | `paros-journal: a matchmaker tells a node where a member is` | a node with no leader learns a member that joined later from a matchmaker |
+| mark | `paros-journal: a matchmaker tells a node where a member is` | a node that asked learns a member that joined later from a matchmaker |
+| mark | `paros-journal: a matchmaker tells a node where a matchmaker is` | a node that asked admits a matchmaker that joined later to its pool |
 | mark | `journal-sim: a lost matchmaker's machine joins under a new id` | the machine of a lost matchmaker joins the journal again as a new matchmaker under a new id |
 | count | `matchmaker joined` | a new matchmaker joins the matchmaker pool of the journal |
 | mark | `paros-journal: a controller learns a new matchmaker` | a matchmaker that joined under a new id announces itself, and a controller learns where it is |

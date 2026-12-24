@@ -110,11 +110,12 @@ configuration of a message before the core steps it, and a hint names the addres
 A new machine can come when every node of its `JournalConfig` is lost: its announcements then
 reach no live node. A node that knows no leader therefore asks the matchmakers for their
 feedback, which names the newest registration and the newest reconfiguration that each one keeps,
-learns where the members of both are, and announces itself to them. The refusal of its campaign is
-not enough: `Released` and `Retired` name a configuration, but `BelowWatermark` names none, and a
-floor that rises with each new leader can refuse one campaign after the other. A handle or a
-batcher that gets no answer in time asks the matchmakers the same way. It needs both: a late campaign can register an old configuration above the
-reconfiguration that names the live members.
+learns where the members of both are, and announces itself to them. A handle or a batcher that gets
+no answer in time asks the matchmakers the same way. Each needs both: a late campaign can register
+an old configuration above the reconfiguration that names the live members. The refusal of a
+campaign is not enough for a node: `Released` and `Retired` name a configuration, but
+`BelowWatermark` names none, and a floor that rises with each new leader can refuse one campaign
+after the other.
 A matchmaker set carries addresses the same way (Pierre's choice, #1869 step 4: the address
 in the set, like a configuration). A handover names the address of each member of its target
 (`MatchmakerReconfigurer::start_naming`), the decree chooses the set with them, and each member
@@ -125,7 +126,7 @@ controller that did not ask it for feedback for two controller beats where it is
 (`Feedback::MatchmakerAnnounce`), so the controller asks it from then on, offers it as a spare
 matchmaker and names its address in a handover onto it. A handle, a batcher or a node that asks
 the matchmakers for their feedback learns the set in force and its successor with their
-addresses, so a task that knows only lost matchmakers finds the live ones.
+addresses, so a task that reaches one matchmaker finds the set in force.
 The controller keeps no durable state for it: a controller that restarts learns the new node from
 its next announcement, or from the configurations in the feedback of the nodes.
 

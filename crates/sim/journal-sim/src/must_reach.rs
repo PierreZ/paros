@@ -772,7 +772,11 @@ pub const MUST_REACH: &[Must] = &[
     ),
     mark(
         "paros-journal: a matchmaker tells a node where a member is",
-        "a node with no leader learns a member that joined later from a matchmaker",
+        "a node that asked learns a member that joined later from a matchmaker",
+    ),
+    mark(
+        "paros-journal: a matchmaker tells a node where a matchmaker is",
+        "a node that asked admits a matchmaker that joined later to its pool",
     ),
     mark(
         "journal-sim: a lost matchmaker's machine joins under a new id",

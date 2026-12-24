@@ -14,7 +14,9 @@
 //! - admits to the core's matchmaker pool each member of a later set that
 //!   an answer names (a `Publish`, a frozen generation's successor, the
 //!   generation in force, a GC answer's newer set) whose address it learned:
-//!   a matchmaker that joined under a new id is in no `JournalConfig`.
+//!   a matchmaker that joined under a new id is in no `JournalConfig`. The
+//!   feedback that a node with no leader asks a matchmaker for names the set
+//!   that it serves and the successor, and their members are admitted too.
 //!
 //! [`ClientCall::Publish`]: crate::wire::ClientCall::Publish
 
@@ -46,7 +48,7 @@ where
         // a new id is in no `JournalConfig`, and the core ignores a set
         // that names a matchmaker outside its pool.
         if let Some(set) = later_set(&reply) {
-            self.admit_matchmakers(&set);
+            self.admit_later_set(&set);
         }
         if let FromMatchmaker::Match(MatchReply { outcome, .. }) = &reply {
             match outcome {
@@ -90,7 +92,7 @@ where
     /// is later than the set it believes; the answer is the generation that
     /// the node believes after the call.
     pub(super) fn learn(&mut self, set: &MatchmakerSet) -> ClientAnswer {
-        self.admit_matchmakers(set);
+        self.admit_later_set(set);
         if self.core.learn_matchmakers(set) {
             probe!(
                 reachable,
@@ -109,7 +111,7 @@ where
     /// that joined under a new id is in no `JournalConfig` (#1869 (pool
     /// refills)), and the core ignores a set that names a matchmaker
     /// outside its pool.
-    pub(super) fn admit_matchmakers(&mut self, set: &MatchmakerSet) {
+    pub(super) fn admit_matchmakers(&mut self, set: &MatchmakerSet) -> bool {
         self.book.learn_matchmakers(set);
         let known: Vec<_> = set
             .members()
@@ -117,7 +119,13 @@ where
             .copied()
             .filter(|id| self.book.matchmaker(*id).is_some())
             .collect();
-        if self.core.extend_matchmaker_pool(&known) {
+        self.core.extend_matchmaker_pool(&known)
+    }
+
+    /// Admits the members of a later set that a controller or an answer
+    /// names ([`Node::admit_matchmakers`]).
+    fn admit_later_set(&mut self, set: &MatchmakerSet) {
+        if self.admit_matchmakers(set) {
             probe!(
                 reachable,
                 "paros-journal: a node admits a matchmaker that joined later"
