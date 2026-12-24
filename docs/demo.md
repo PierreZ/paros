@@ -33,6 +33,14 @@ parosctl status                          # The cell is available.
 `status` names the machine that is the controller of the cell, and `show` gives
 the machines of the journal.
 
+`write` also takes each line of a file or a pipe, and `read --follow` prints each
+new record. Open a second shell (`nix run .#cell`) and leave this one running while
+you do the next steps:
+
+```sh
+parosctl read acme/orders --follow       # every record, until Ctrl-C
+```
+
 ## Kill one machine
 
 ```sh
@@ -72,10 +80,7 @@ the controller.
 A machine whose directory is gone joins again as a new machine:
 
 ```sh
-pkill -9 -f 'parosd --listen 127.0.0.1:4504'
-rm -r ./cell/4
-machine 4 &
-parosctl status details                  # 127.0.0.1:4504 answers, and its old disk is lost
+cell wipe 4                              # its directory is gone, and it starts again
 parosctl status                          # Health - Healthy
 parosctl create acme/refunds             # The journal `acme/refunds' has been created
 parosctl write acme/refunds "on a new disk"
@@ -86,7 +91,7 @@ The controller takes the new machine in a few seconds, and new journals can use
 it. The journals that the machine had move to their spares. When the machine was
 the controller, all this takes ten to fifteen seconds more.
 
-A journal has two spares, and this step used one. **Delete one directory at a
+A journal has two spares, and this step used one. **Wipe one machine at a
 time, and only when `parosctl status` says `Healthy`.** Two at once can delete the
 records of a journal for ever.
 

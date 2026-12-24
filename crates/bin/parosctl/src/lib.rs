@@ -10,12 +10,14 @@
 //! `fdbcli`: short sections, one `name - value` on each line, and addresses
 //! and names in place of ids. [`data`] writes a journal and reads it.
 //! [`show`] prints the roles of a journal. [`status`] holds the calls, the
-//! rules and the text of `status`.
+//! rules and the text of `status`. [`terminal`] is what a command reads and
+//! where it prints.
 
 pub mod data;
 pub mod program;
 pub mod show;
 pub mod status;
+pub mod terminal;
 
 use std::fmt::{self, Write as _};
 use std::io;
@@ -28,15 +30,19 @@ use moonpool_rpc::RpcProviders;
 use paros_client::{
     Client, ClientError, Formed, InitError, JournalError, JournalName, TenantName, WriteLimits,
 };
+use paros_control::cell::Shape;
+
+use crate::terminal::Terminal;
 
 /// Works with the journals of a parosd cell.
 #[derive(Clone, Debug, PartialEq, Eq, Parser)]
-#[command(name = "parosctl", disable_help_subcommand = true)]
+#[command(name = "parosctl", version)]
 pub struct Cli {
     /// How to reach the cell.
     #[command(flatten)]
     pub reach: Reach,
-    /// How long the command goes on, in seconds, before it gives up.
+    /// How long the command waits for the cell, in seconds, before it gives
+    /// up.
     #[arg(
         long,
         env = "PAROS_TIMEOUT",
@@ -60,13 +66,15 @@ pub struct Reach {
         env = "PAROS_CELL",
         value_name = "IP:PORT",
         value_delimiter = ',',
-        required = true
+        required = true,
+        value_parser = address
     )]
     pub machines: Vec<SocketAddr>,
     /// The address where the machines reach this command: a journal sends
-    /// its answers there. Port 0 takes a free port.
-    #[arg(long, value_name = "IP:PORT", default_value = "127.0.0.1:0")]
-    pub listen: SocketAddr,
+    /// its answers there. The default is the address of this host on the
+    /// network of the first machine, with a free port.
+    #[arg(long, value_name = "IP:PORT", value_parser = address)]
+    pub listen: Option<SocketAddr>,
 }
 
 /// The name of a journal as a person types it: `tenant/journal`.
@@ -124,7 +132,12 @@ pub enum Command {
         #[arg(value_name = "TENANT/JOURNAL")]
         journal: JournalPath,
     },
-    /// Write records at the end of a journal, all of them or none.
+    /// Write records at the end of a journal.
+    ///
+    /// The records of the command line go in one write: all of them, or none.
+    /// With none there, each line of the input is a record, as in
+    /// `parosctl write acme/orders < FILE`: the lines that are there at the
+    /// same time go in one write.
     ///
     /// The command takes the place of the writer of the journal: a program
     /// that wrote it before is refused at its next write.
@@ -133,19 +146,20 @@ pub enum Command {
         #[arg(value_name = "TENANT/JOURNAL")]
         journal: JournalPath,
         /// The records, in order. Put `--` before one that starts with `-`.
-        #[arg(value_name = "RECORD", required = true)]
+        #[arg(value_name = "RECORD")]
         records: Vec<String>,
     },
-    /// Print the records of a journal, one on each line. A byte that is not
-    /// printable ASCII is `\xNN`, and a backslash is `\\`.
+    /// Print the records of a journal, one on each line.
+    ///
+    /// A control character or a byte that is no UTF-8 is `\xNN`, and a
+    /// backslash is `\\`.
     Read {
         /// The journal, as in `acme/orders`.
         #[arg(value_name = "TENANT/JOURNAL")]
         journal: JournalPath,
-        /// The position of the first record to print. The first record of a
-        /// new journal is at position 0.
-        #[arg(long, value_name = "POSITION")]
-        from: Option<u64>,
+        /// Which records.
+        #[command(flatten)]
+        range: Range,
     },
     /// Print the state of the cell: its machines, its controller and its
     /// journals.
@@ -154,6 +168,21 @@ pub enum Command {
         #[arg(value_enum)]
         details: Option<Details>,
     },
+}
+
+/// The records that [`Command::Read`] prints.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Args)]
+pub struct Range {
+    /// The position of the first record to print. The first record of a new
+    /// journal is at position 0.
+    #[arg(long, value_name = "POSITION")]
+    pub from: Option<u64>,
+    /// Print at most this many records.
+    #[arg(long, value_name = "COUNT", value_parser = clap::value_parser!(u64).range(1..))]
+    pub limit: Option<u64>,
+    /// Print each new record when it comes, until Ctrl-C.
+    #[arg(long, short)]
+    pub follow: bool,
 }
 
 /// The word after [`Command::Status`].
@@ -183,10 +212,63 @@ pub enum CommandError {
     Client(ClientError),
     /// A call of a journal failed.
     Journal(JournalError),
+    /// The tenant to create is there already.
+    TenantExists(TenantName),
+    /// The journal to create is there already.
+    JournalExists(JournalPath),
+    /// The cell has no such tenant.
+    NoTenant(TenantName),
+    /// The tenant has no such journal.
+    NoJournal(JournalPath),
     /// The write of [`Command::Write`] has no answer.
     MaybeWritten,
+    /// This line of the input is larger than one write.
+    LineTooLarge(u64),
     /// The network of the program failed.
     Network(io::Error),
+    /// The output takes no more text, or the input failed.
+    Terminal(io::Error),
+}
+
+impl CommandError {
+    /// The error of a call on the journal `path`, with its names.
+    pub(crate) fn of(error: ClientError, path: &JournalPath) -> Self {
+        match error {
+            ClientError::NameTaken => Self::JournalExists(path.clone()),
+            ClientError::NotFound => Self::NoJournal(path.clone()),
+            error => Self::of_tenant(error, &path.tenant),
+        }
+    }
+
+    /// The error of a call on `tenant`, with its name.
+    fn of_tenant(error: ClientError, tenant: &TenantName) -> Self {
+        match error {
+            ClientError::NameTaken => Self::TenantExists(tenant.clone()),
+            ClientError::UnknownTenant => Self::NoTenant(tenant.clone()),
+            error => Self::Client(error),
+        }
+    }
+
+    /// What the person can do now.
+    #[must_use]
+    pub fn hint(&self) -> Option<String> {
+        const STATUS: &str = "`parosctl status' says what is wrong.";
+        match self {
+            Self::NoTenant(tenant) => {
+                Some(format!("`parosctl tenant create {tenant}' creates it."))
+            }
+            Self::NoJournal(path) => Some(format!("`parosctl create {path}' creates it.")),
+            Self::Client(ClientError::NotReady) => Some(format!(
+                "{STATUS} A new journal needs {} machines that answer.",
+                Shape::CELL.least_machines()
+            )),
+            Self::Journal(JournalError::NoAnswer) => Some(STATUS.to_owned()),
+            Self::MaybeWritten => Some(format!(
+                "{STATUS} A `parosctl read' that shows the records ends the doubt."
+            )),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for CommandError {
@@ -194,10 +276,21 @@ impl fmt::Display for CommandError {
         match self {
             Self::Client(error) => error.fmt(f),
             Self::Journal(error) => error.fmt(f),
+            Self::TenantExists(tenant) => write!(f, "the tenant `{tenant}' exists already"),
+            Self::JournalExists(path) => write!(f, "the journal `{path}' exists already"),
+            Self::NoTenant(tenant) => write!(f, "the cell has no tenant `{tenant}'"),
+            Self::NoJournal(path) => write!(f, "the cell has no journal `{path}'"),
             Self::MaybeWritten => f.write_str(
                 "the journal did not say that it took the records: they can be in it, now or later",
             ),
+            Self::LineTooLarge(line) => write!(
+                f,
+                "line {line} of the input is larger than one write ({} bytes): \
+                 it is not written, and no line after it",
+                WriteLimits::DEFAULT.bytes
+            ),
             Self::Network(error) => write!(f, "the network failed: {error}"),
+            Self::Terminal(error) => write!(f, "the input or the output failed: {error}"),
         }
     }
 }
@@ -207,8 +300,13 @@ impl std::error::Error for CommandError {
         match self {
             Self::Client(error) => Some(error),
             Self::Journal(error) => Some(error),
-            Self::MaybeWritten => None,
-            Self::Network(error) => Some(error),
+            Self::TenantExists(_)
+            | Self::JournalExists(_)
+            | Self::NoTenant(_)
+            | Self::NoJournal(_)
+            | Self::LineTooLarge(_)
+            | Self::MaybeWritten => None,
+            Self::Network(error) | Self::Terminal(error) => Some(error),
         }
     }
 }
@@ -248,32 +346,45 @@ impl Command {
         }
     }
 
-    /// Runs the command, and answers the text to print.
+    /// Runs the command, and prints its answer on `terminal`.
     ///
     /// # Errors
     ///
     /// [`CommandError`]
-    pub async fn run<P: RpcProviders>(&self, client: &Client<P>) -> Result<String, CommandError> {
-        Ok(match self {
+    pub async fn run<P: RpcProviders>(
+        &self,
+        client: &Client<P>,
+        terminal: &impl Terminal,
+    ) -> Result<(), CommandError> {
+        let text = match self {
             Self::Init => formed(&client.init(WriteLimits::DEFAULT).await?),
             Self::Tenant(TenantCommand::Create { name }) => {
-                client.create_tenant(name).await?;
+                let created = client.create_tenant(name).await;
+                created.map_err(|error| CommandError::of_tenant(error, name))?;
                 format!("The tenant `{name}' has been created\n")
             }
             Self::Tenant(TenantCommand::List) => {
                 let tenants = client.tenants().await?;
-                numbered(tenants.iter().map(|(name, _)| name))
-                    .unwrap_or_else(|| "The cell has no tenants\n".to_owned())
+                let names = numbered(tenants.iter().map(|(name, _)| name));
+                names.unwrap_or_else(|| {
+                    terminal.note("The cell has no tenants\n");
+                    String::new()
+                })
             }
             Self::Create { journal } => {
                 let tenant = client.tenant(journal.tenant.clone());
-                tenant.create(&journal.journal).await?;
+                let created = tenant.create(&journal.journal).await;
+                created.map_err(|error| CommandError::of(error, journal))?;
                 format!("The journal `{journal}' has been created\n")
             }
             Self::List { tenant } => {
-                let journals = client.tenant(tenant.clone()).list().await?;
-                numbered(journals.iter().map(|(name, _)| format!("{tenant}/{name}")))
-                    .unwrap_or_else(|| format!("The tenant `{tenant}' has no journals\n"))
+                let journals = client.tenant(tenant.clone()).list().await;
+                let journals = journals.map_err(|error| CommandError::of_tenant(error, tenant))?;
+                let names = journals.iter().map(|(name, _)| format!("{tenant}/{name}"));
+                numbered(names).unwrap_or_else(|| {
+                    terminal.note(&format!("The tenant `{tenant}' has no journals\n"));
+                    String::new()
+                })
             }
             Self::Status { details } => {
                 let report = status::report(&status::gather(client, status::FACTS).await);
@@ -284,14 +395,23 @@ impl Command {
             }
             Self::Show { journal } => {
                 let tenant = client.tenant(journal.tenant.clone());
-                let described = tenant.describe(&journal.journal).await?;
+                let described = tenant.describe(&journal.journal).await;
+                let described = described.map_err(|error| CommandError::of(error, journal))?;
                 let machines = described.machines().values().copied();
                 let asked = status::who(client, machines).await;
                 show::show(journal, &described, &asked)
             }
-            Self::Write { journal, records } => data::write(client, journal, records).await?,
-            Self::Read { journal, from } => data::read(client, journal, *from).await?,
-        })
+            Self::Write { journal, records } if records.is_empty() => {
+                return data::write_input(client, terminal, journal).await;
+            }
+            Self::Write { journal, records } => {
+                return data::write(client, terminal, journal, records).await;
+            }
+            Self::Read { journal, range } => {
+                return data::read(client, terminal, journal, range).await;
+            }
+        };
+        terminal.print(&text).map_err(CommandError::Terminal)
     }
 }
 
@@ -347,6 +467,12 @@ fn seconds(text: &str) -> Result<Duration, String> {
         Ok(seconds @ 1..=86_400) => Ok(Duration::from_secs(seconds)),
         _ => Err("a time limit is 1 to 86400 seconds".to_owned()),
     }
+}
+
+/// An address of a machine.
+fn address(text: &str) -> Result<SocketAddr, String> {
+    let bad = |_| "an address is IP:PORT, as in 127.0.0.1:4501".to_owned();
+    text.parse().map_err(bad)
 }
 
 fn tenant_name(text: &str) -> Result<TenantName, BadName> {

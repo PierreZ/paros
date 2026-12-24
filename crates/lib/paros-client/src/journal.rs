@@ -254,23 +254,32 @@ impl<'a, P: RpcProviders> Journal<'a, P> {
         let mut records = Vec::new();
         let mut at = from;
         while at < to {
-            let max = usize::try_from(to.0 - at.0).unwrap_or(usize::MAX);
-            let read = |journal: JournalHandle<P>| async move { journal.read(at, max).await };
-            let page = match self.call(read).await? {
-                Ok(page) => page,
-                Err(CallError::Truncated(view)) => {
-                    return Err(JournalError::Trimmed(view.first_seq));
-                }
-                Err(error) => return Err(JournalError::Unexpected(error)),
-            };
+            let page = self.read_page(at, to).await?;
             // A page is short when it is full. Only an empty one is the end.
-            if page.records.is_empty() {
+            if page.is_empty() {
                 break;
             }
-            at = Seq(at.0 + page.records.len() as u64);
-            records.extend(page.records);
+            at = Seq(at.0 + page.len() as u64);
+            records.extend(page);
         }
         Ok(records)
+    }
+
+    /// The records from `from` that one answer of the journal carries, at
+    /// most up to `to`, without `to`. None is there when `from` is the end of
+    /// the journal. A program that reads much holds only one page at a time.
+    ///
+    /// # Errors
+    ///
+    /// The ones of [`read`](Self::read).
+    pub async fn read_page(&mut self, from: Seq, to: Seq) -> Result<Vec<Value>, JournalError> {
+        let max = usize::try_from(to.0.saturating_sub(from.0)).unwrap_or(usize::MAX);
+        let read = |journal: JournalHandle<P>| async move { journal.read(from, max).await };
+        match self.call(read).await? {
+            Ok(page) => Ok(page.records),
+            Err(CallError::Truncated(view)) => Err(JournalError::Trimmed(view.first_seq)),
+            Err(error) => Err(JournalError::Unexpected(error)),
+        }
     }
 
     /// Makes `call` until it has an answer, as long as the patience of the
