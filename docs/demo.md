@@ -70,12 +70,10 @@ the controller.
 
 ## Lose a disk
 
-A machine whose directory is gone joins again as a new machine:
+A machine that lost its disk joins again as a new machine:
 
 ```sh
-pkill -9 -f 'parosd --listen 127.0.0.1:4504'
-rm -r ./cell/4
-machine 4 &
+cell wipe 4                              # a new machine, on an empty disk
 parosctl status details                  # 127.0.0.1:4504 answers, and its old disk is lost
 parosctl status                          # Health - Healthy
 parosctl create acme/refunds             # The journal `acme/refunds' has been created
@@ -88,7 +86,7 @@ it. The journals that the machine had move to their spares. When the machine was
 the controller, all this takes ten to fifteen seconds more.
 
 In a cell of five machines a journal has one spare node, and this step used it.
-**Do not delete a second directory.** The journal goes on with three nodes, and
+**Do not wipe a second machine.** The journal goes on with three nodes, and
 `parosctl status` says `Cannot heal`. A third one can delete its records for ever.
 
 ## Kill all five

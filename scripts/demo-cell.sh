@@ -392,8 +392,11 @@ start 4
 # `status details' shows the old machine as lost once the new one has its place.
 says "^  $(socket_of 4)  *lost its disk" parosctl status details
 echo "the cell took the new machine $(since "$began") after its start"
-says "^  Health  *- Healthy$" parosctl status
-echo "every journal is healthy $(since "$began") after its start"
+# It is the second lost disk, and the first one took the one spare node of each
+# journal: the journals go on with three nodes of their grids.
+says "^  Health  *- Cannot heal (.*)$" parosctl status
+says "^The cell is available\.$" parosctl status
+wrote parosctl write acme/orders "two disks are lost"
 parosctl create acme/refunds
 parosctl write acme/refunds "on a new disk"
 [ "$(parosctl read acme/refunds)" = "on a new disk" ] || fail "the new journal lost its record"

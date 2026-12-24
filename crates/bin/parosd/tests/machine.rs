@@ -513,6 +513,48 @@ async fn old_disk(
     Ok(())
 }
 
+async fn old_disk(
+    ctx: &SimContext,
+    machines: &Machines,
+    calls: &Calls<SimProviders>,
+    hasty: &Calls<SimProviders>,
+    plan: &Plan,
+) -> SimulationResult<()> {
+    let one = socket(1);
+    let old = plan.machines().iter().find(|(_, at)| **at == one);
+    let old = *old.expect("a machine of the plan").0;
+    assert_eq!(join::register(calls, old, one).await, Ok(()));
+    assert_eq!(
+        join::register(calls, old, socket(2)).await,
+        Err(JoinError::Moved)
+    );
+
+    // The new machine registers itself, and the old one is out of service.
+    let new_disk = Life {
+        dir: "second",
+        ..FIRST
+    };
+    machines.start(ctx, one, new_disk).await?;
+    let (new, _) = machines.found(ctx, one).await?;
+    let end = ctx.time().now() + LONG;
+    while join::register(calls, old, one).await != Err(JoinError::Replaced) {
+        assert!(ctx.time().now() < end, "the new machine did not register");
+        ctx.time().sleep(POLL).await.map_err(failed)?;
+    }
+
+    // The late call of an id that nobody has does not replace the machine.
+    let late = join::register(hasty, MachineId(new.0 ^ 1), one).await;
+    assert!(matches!(late, Err(JoinError::Call(_))), "{late:?}");
+    assert_eq!(join::register(calls, new, one).await, Ok(()));
+
+    // The old disk comes back. Its machine stops for good.
+    machines.start(ctx, one, FIRST).await?;
+    assert_eq!(machines.found(ctx, one).await?, (old, Found::Manifest));
+    let why = JoinError::Replaced.to_string();
+    assert_eq!(machines.end(ctx, one).await?, Some(why));
+    Ok(())
+}
+
 async fn other_limits(ctx: &SimContext, machines: &Machines) -> SimulationResult<()> {
     let refused = Some("the machine runs with other write limits than its cell".to_owned());
     // It holds the plan already.
