@@ -21,7 +21,12 @@ up() {
 \`nix run .#cell' runs a cell with no Docker"
   [ "$(uname -s)" = Linux ] || fail "nix builds the image on Linux only. \`nix run .#cell' runs a cell with no Docker"
   echo "Building the image"
-  image=$(nix build .#image --no-link --print-out-paths) || fail "the image does not build"
+  image=$(nix build .#image --no-link --print-out-paths) || {
+    # nix reads the files that git knows, and no other.
+    git ls-files --others --exclude-standard -- '*.rs' '*.toml' |
+      sed 's/^/compose: nix does not see this file before `git add'"'"': /' >&2
+    fail "the image does not build"
+  }
   "$image" 2>/dev/null | docker load
   # A machine whose image changed starts again, on the same disk.
   docker compose up --detach || fail "not every container started (see above)"

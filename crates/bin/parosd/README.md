@@ -18,6 +18,11 @@ which journals it runs tasks for, a task that ended, when it becomes the
 controller, and the error that ends it. It warns before it deletes the stores of
 an older machine. `--log`, or `PAROSD_LOG`, sets the level.
 
+A variable `PAROS_*`, `PAROSD_*` or `PAROSCTL_*` that no program of paros reads
+ends the program with code 70, so a typing error does not run with a default. The
+list is `paros_client::variables`. Kubernetes adds such variables for a service
+with the name `paros`: `enableServiceLinks: false` in the pod stops that.
+
 SIGINT and SIGTERM end the program at once with code 0. A start waits up to ten
 seconds for the lock, because the process before it can still end. The other
 exit codes:
@@ -25,7 +30,7 @@ exit codes:
 | Code | Meaning |
 |---|---|
 | 75 | the disk or the network failed: start the same command again. An address that the host does not have now counts here too, because it can come back |
-| 70 | a wrong flag or a bug: the same command fails again |
+| 70 | a wrong flag, a wrong variable or a bug: the same command fails again |
 
 The program raises its soft limit of open files to the hard one: each store
 holds about four files.

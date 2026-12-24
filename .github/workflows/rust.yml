@@ -187,7 +187,7 @@ jobs:
         run: |
           nix develop --command cargo build -p parosd -p parosctl --bins --example cell_journals
           nix develop --command scripts/demo-cell.sh target/debug
-          if PAROS_DEMO_BREAK=forget nix develop --command scripts/demo-cell.sh target/debug 2>forget.log; then
+          if DEMO_BREAK=forget nix develop --command scripts/demo-cell.sh target/debug 2>forget.log; then
             echo "the demo is green with two disks lost"; exit 1
           fi
           tail -1 forget.log; grep -q "^demo-cell: the journal does not give its records" forget.log

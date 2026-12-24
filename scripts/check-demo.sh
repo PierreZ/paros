@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Fails when docs/demo.md shows a parosctl command that scripts/demo-cell.sh
-# does not run. So CI runs what the page tells a person to type.
+# Fails when docs/demo.md shows a parosctl command that scripts/demo-cell.sh or
+# scripts/demo-compose.sh does not run, with the steps that they share. So CI runs
+# what the page tells a person to type, on processes.
 # It compares the commands only: not what they print, their order, or the
 # lines of the page that start and kill the machines.
 #
@@ -8,11 +9,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# missing PAGE SCRIPT: prints each parosctl command of the sh blocks of PAGE
-# that no line of SCRIPT runs.
+# missing PAGE SCRIPT..: prints each parosctl command of the sh blocks of PAGE
+# that no line of a SCRIPT runs.
 missing() {
-  local command runs line found
-  runs=$(sed 's/\(^\| \)#.*//' "$2")
+  local page=$1 command runs line found
+  shift
+  runs=$(sed 's/\(^\| \)#.*//' "$@")
   while IFS= read -r command; do
     found=
     while IFS= read -r line; do
@@ -20,7 +22,7 @@ missing() {
     done <<<"$runs"
     [ -n "$found" ] || echo "$command"
   done < <(awk '/^```/ { inside = ($0 == "```sh"); next }
-    inside && /^ *parosctl / { sub(/^ */, ""); sub(/ +#.*/, ""); print }' "$1")
+    inside && /^ *parosctl / { sub(/^ */, ""); sub(/ +#.*/, ""); print }' "$page")
 }
 
 if [ "${1:-}" = --self-test ]; then
@@ -36,9 +38,10 @@ if [ "${1:-}" = --self-test ]; then
   exit 0
 fi
 
-found=$(missing docs/demo.md scripts/demo-cell.sh)
-if [ -n "$found" ]; then
-  echo "docs/demo.md shows these commands, and scripts/demo-cell.sh does not run them:" >&2
+for script in scripts/demo-cell.sh scripts/demo-compose.sh; do
+  found=$(missing docs/demo.md "$script" scripts/lib/demo-steps.sh)
+  [ -n "$found" ] || continue
+  echo "docs/demo.md shows these commands, and $script does not run them:" >&2
   echo "$found" >&2
   exit 1
-fi
+done

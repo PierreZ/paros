@@ -1,0 +1,172 @@
+# shellcheck shell=bash
+# The steps of docs/demo.md, and the checks of each one. scripts/demo-cell.sh runs
+# them on five processes, and scripts/demo-compose.sh on five containers.
+#
+# After each step the journal must hold every record, one time. Each wait looks
+# again until it sees the text, and fails after LIMIT seconds.
+#
+# The script that reads this file gives:
+#   MACHINES LIMIT         the numbers of the machines, and the limit of a wait
+#   parosctl               on PATH, with the cell and PAROS_TIMEOUT=$LIMIT set
+#   socket_of N            the address of machine N
+#   kill_machines N..      ends them at once, as a crash does
+#   start_machine N        starts it again on its disk
+#   wipe_machine N         ends it, and starts it on an empty disk
+
+fail() {
+  local script=${0##*/}
+  echo "${script%.sh}: $*" >&2
+  exit 1
+}
+
+# Seconds since the start of the script, with a tenth.
+now() { awk '{ print $1 }' /proc/uptime 2>/dev/null || date +%s; }
+since() { awk -v a="$1" -v b="$(now)" 'BEGIN { printf "%.1f s", b - a }'; }
+
+# wait_until COMMAND TEXT LIMIT: runs COMMAND until a line matches TEXT.
+wait_until() {
+  local command=$1 text=$2 end=$((SECONDS + $3)) printed=
+  while [ "$SECONDS" -lt "$end" ]; do
+    printed=$(timeout $((end - SECONDS)) bash -c "$command" 2>&1) || true
+    if grep -q -- "$text" <<<"$printed"; then
+      return 0
+    fi
+    # Only the pace of the asking: the limit ends the wait.
+    sleep 0.1
+  done
+  echo "$printed" >&2
+  fail "\`$command' did not print \`$text' in $3 seconds"
+}
+
+# says TEXT COMMAND..: COMMAND prints a line that matches TEXT.
+says() {
+  local text=$1 command
+  shift
+  printf -v command '%q ' "$@"
+  wait_until "$command" "$text" "$LIMIT"
+}
+
+# wrote parosctl write JOURNAL RECORD: adds one record to the journal.
+written=()
+wrote() {
+  local said
+  # One time: a write with no answer can still land, and then a second
+  # one writes the record two times.
+  said=$("$@") || fail "the write of \`${*: -1}' failed"
+  echo "$said"
+  [ "$said" = "Committed (position ${#written[@]})" ] || fail "the write is at another position"
+  written+=("${*: -1}")
+}
+
+# The journal holds each record that was written, one time, in order.
+read_all() {
+  local held
+  local wrong="the journal does not give its records"
+  held=$(parosctl read acme/orders) || fail "$wrong"
+  [ "$held" = "$(printf '%s\n' "${written[@]}")" ] || fail "$wrong, but: $held"
+  echo "the journal holds its ${#written[@]} records"
+}
+
+# The number of the machine that `status' names as the controller.
+controller() {
+  local at n
+  says "^  Controller  *- [0-9][0-9.:]*$" parosctl status
+  at=$(parosctl status | sed -n 's/^  Controller  *- //p')
+  for n in $MACHINES; do [ "$(socket_of "$n")" != "$at" ] || echo "$n"; done
+}
+
+# `status' names a controller, and it is not machine N.
+controller_is_not() {
+  local command="parosctl status | grep '^  Controller  ' | grep -v -- '- $(socket_of "$1")\$'"
+  wait_until "$command" "- [0-9][0-9.:]*$" "$LIMIT"
+}
+
+# A tenant, a journal and its first records.
+step_first_record() {
+  local began followed
+  echo "== a tenant, a journal, a record"
+  began=$(now)
+  parosctl tenant create acme
+  parosctl create acme/orders
+  wrote parosctl write acme/orders hello
+  read_all
+  echo "the first record is back $(since "$began") after the creation of the tenant"
+  # The input, and a reader that ends when it has every record.
+  seq 1 3 | parosctl write acme/orders || fail "the write of the input failed"
+  written+=(1 2 3)
+  followed=$(parosctl read acme/orders --follow --limit 4) || fail "the reader failed"
+  [ "$followed" = "$(printf '%s\n' "${written[@]}")" ] || fail "the reader has: $followed"
+  says "^  1. acme$" parosctl tenant list
+  says "^  1. acme/orders$" parosctl list acme
+  parosctl show acme/orders
+  says "^The cell is available\.$" parosctl status
+  parosctl status
+}
+
+# The control: with these disks the records are gone, so the script fails here.
+step_forget() {
+  local nodes lost n
+  echo "== the control: two nodes of the journal lose their disks at once"
+  # The first command after this one must not wait for long.
+  export PAROS_TIMEOUT=20
+  nodes=$(parosctl show acme/orders | sed -n 's/^  Nodes  *- //p' | tr -d ,)
+  lost=
+  for n in $MACHINES; do
+    [[ " ${nodes% *} " != *" $(socket_of "$n") "* ]] || lost="$lost $n"
+  done
+  # shellcheck disable=SC2086
+  kill_machines $lost
+  for n in $lost; do wipe_machine "$n"; done
+  read_all
+}
+
+# The journal goes on.
+step_a_machine_dies() {
+  local leads other
+  echo "== one machine dies: the journal goes on"
+  leads=$(controller)
+  other=$((leads % 5 + 1))
+  kill_machines "$other"
+  says "$(socket_of "$other") does not answer" parosctl status
+  says "$(socket_of "$other")  *- .* (does not answer)$" parosctl show acme/orders
+  wrote parosctl write acme/orders "one machine is dead"
+  read_all
+  start_machine "$other"
+  says "^The cell is available\.$" parosctl status
+}
+
+# Another machine takes its place.
+step_the_controller_dies() {
+  local began leads
+  echo "== the controller dies: another machine takes its place"
+  leads=$(controller)
+  kill_machines "$leads"
+  began=$(now)
+  controller_is_not "$leads"
+  echo "another machine is the controller $(since "$began") after it died"
+  parosctl create acme/bills
+  wrote parosctl write acme/orders "the controller is dead"
+  read_all
+  start_machine "$leads"
+  says "^The cell is available\.$" parosctl status
+}
+
+# It joins again as a new machine.
+step_a_machine_loses_its_disk() {
+  local began
+  echo "== a machine loses its disk: it joins again as a new machine"
+  # The journals must heal between two losses.
+  says "^  Health  *- Healthy$" parosctl status
+  began=$(now)
+  wipe_machine 4
+  # `status details' says that the address answers once the cell holds the new
+  # machine there.
+  says "^  $(socket_of 4)  *answers" parosctl status details
+  echo "the cell took the new machine $(since "$began") after its disk was gone"
+  says "^  Health  *- Healthy$" parosctl status
+  echo "every journal is healthy $(since "$began") after its disk was gone"
+  parosctl create acme/refunds
+  parosctl write acme/refunds "on a new disk"
+  [ "$(parosctl read acme/refunds)" = "on a new disk" ] || fail "the new journal lost its record"
+  read_all
+}
