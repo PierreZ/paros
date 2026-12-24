@@ -298,10 +298,12 @@ library in its own machine, and the journal of the election is the only server.
 - The placement knows only what its caller says about the machines that
   answer. A machine that dies right after that can be a member of the new
   journal, and the spares then heal it.
-- When a journal lost more first members with their disks than its quorums can
-  lose before `cell init` ended, it ends with an error that says so, never with "ready".
-  The journals can still run, if they moved to their spares in time. Else the
-  operator empties the machines and starts again.
+- When a journal of the cell lost more first members with their disks than its
+  quorums can lose, `cell init` asks the two journals of the cell whether they
+  moved to their spares in time. It says "ready" when each one answers a read,
+  is in no move, and enough of its nodes and matchmakers in force run for a new
+  leader. Else it ends with an error that says so. A cell with no leader at that moment gets the error too, so
+  the operator tries again, and empties the machines only if it stays so.
 - A journal heals only on the spares that it got at its birth, two at most. The
   rule that gives it new ones exists, pure (`Cell::missing` in
   `paros-control`). The controller that writes them comes with #1912 (new

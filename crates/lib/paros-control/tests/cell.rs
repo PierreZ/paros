@@ -4,9 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
 
-use paros_consensus::NodeId;
 use paros_consensus::journal::{JournalId, Seq, WriterMode};
-use paros_consensus::membership::MatchmakerId;
+use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
+use paros_consensus::{Ballot, NodeId};
+use paros_control::cell::health::{Report, TaskHealth};
 use paros_control::cell::placement::Fault;
 use paros_control::cell::plan::PlanError;
 use paros_control::cell::team::TEAMS_PER_MACHINE;
@@ -16,6 +17,7 @@ use paros_control::cell::{
     Task, TenantId, TenantName, WriteLimits, lost, work,
 };
 use paros_journal::config::Role;
+use paros_journal::wire::Members;
 use paros_replicated_state_machine::StateMachine;
 
 fn socket(n: u8) -> SocketAddr {
@@ -226,6 +228,76 @@ fn a_cell_that_lost_two_first_members_of_a_journal_keeps_no_quorum() {
         let one = MachineId(n);
         assert!(plan.keeps_quorums(|id| id != one), "one loss is healed");
     }
+}
+
+#[test]
+fn a_journal_healed_when_its_move_ended_and_its_quorums_run() {
+    let plan = plan(5);
+    let control = plan.control();
+    let seats = &control.matchmakers;
+    let first: Vec<_> = seats.members.iter().map(|(id, on)| (*id, *on)).collect();
+    let (spare, on) = seats.spares.iter().next().expect("a spare");
+    let members = |set: &[(MatchmakerId, MachineId)], moving| Members {
+        since: Ballot::zero(),
+        members: control.nodes.members.keys().copied().collect(),
+        pool: Vec::new(),
+        moving,
+        matchmakers: MatchmakerSet::new(
+            MatchmakerGeneration(0),
+            set.iter().map(|(id, _)| *id).collect(),
+        ),
+        addresses: BTreeMap::new(),
+    };
+    // Each machine answers, and the tasks of `lost` lost their stores.
+    let reports = |lost: &[Role]| -> Vec<Report> {
+        let report = |machine: &MachineId| Report {
+            machine: *machine,
+            position: None,
+            tasks: control
+                .tasks()
+                .filter(|(_, on)| on == machine)
+                .map(|(role, _)| {
+                    let health = if lost.contains(&role) {
+                        TaskHealth::Lost
+                    } else {
+                        TaskHealth::Runs
+                    };
+                    let task = Task {
+                        tenant: control.tenant,
+                        journal: control.journal,
+                        role,
+                    };
+                    (task.name(), health)
+                })
+                .collect(),
+        };
+        plan.machines().keys().map(report).collect()
+    };
+    let healed = |set: &[_], lost: &[Role]| control.healed(&members(set, false), &reports(lost));
+    let one = Role::Matchmaker(first[0].0);
+    let two = [one, Role::Matchmaker(first[1].0)];
+    assert!(healed(&first, &[one]), "one loss");
+    let moving = control.healed(&members(&first, true), &reports(&[]));
+    assert!(!moving, "a move goes on");
+    assert!(!healed(&first, &two), "two losses before a handover");
+    // The set that took the place of the first one names the spare.
+    let next = [(*spare, *on), first[1], first[2]];
+    assert!(healed(&next, &two));
+    let three = [two[0], two[1], Role::Matchmaker(first[2].0)];
+    assert!(!healed(&next, &three));
+    // A matchmaker that this booking does not name proves nothing.
+    let unknown = (MatchmakerId(u64::MAX), first[2].1);
+    assert!(!healed(&[unknown, first[1], first[2]], &two));
+    // Two nodes of a 2 x 2 grid can be a row: the leader still answers, and no
+    // other node can take its place.
+    let nodes: Vec<Role> = control
+        .nodes
+        .members
+        .keys()
+        .map(|id| Role::Node(*id))
+        .collect();
+    assert!(healed(&first, &nodes[..1]));
+    assert!(!healed(&first, &nodes[..2]));
 }
 
 #[test]

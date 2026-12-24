@@ -1423,13 +1423,12 @@ impl Runtime {
                 }
             }
         }
-        let formed = match self.client.init(LIMITS).await {
-            Err(InitError::LostQuorum) if self.record.lost_quorum(plan) => return Ok(()),
-            Ok(_) if self.record.lost_quorum(plan) => {
-                return Err(failed("cell init: ready, but a journal lost its quorum"));
-            }
-            formed => formed.map_err(failed)?,
-        };
+        // The journals of the cell answer now, also when they lost more
+        // first machines than a quorum can.
+        let formed = self.client.init(LIMITS).await.map_err(failed)?;
+        if self.record.lost_quorum(plan) {
+            self.record.count("init found a cell that healed");
+        }
         let sockets: Vec<SocketAddr> = formed.iter().map(|(at, _)| *at).collect();
         let mut machines = self.machines();
         machines.sort_unstable();

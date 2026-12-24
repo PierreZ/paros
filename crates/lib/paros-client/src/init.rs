@@ -30,16 +30,22 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::net::SocketAddr;
+use std::pin::pin;
+use std::time::Duration;
 
-use moonpool_core::RandomProvider;
+use futures::future::{Either, join_all, select};
+use moonpool_core::{LocalTimeProvider, RandomProvider};
 use moonpool_rpc::RpcProviders;
-use paros_consensus::journal::JournalId;
+use paros_consensus::journal::{JournalId, Seq};
 use paros_control::cell::plan::PlanError;
-use paros_control::cell::{CellIds, MachineId, Plan, TenantId, WriteLimits};
+use paros_control::cell::{CellIds, Description, MachineId, Plan, TenantId, WriteLimits};
+use paros_journal::handle::CallError;
 use paros_protocol::{FormRequest, IdentifyRequest, Status};
 
-use crate::calls::Calls;
+use crate::calls::{self, Calls};
+use crate::client::Client;
 use crate::forming;
+use crate::known::known;
 
 /// What `cell init` found at a machine of the plan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +56,10 @@ pub enum Formed {
     /// machine, which the plan does not name.
     LostItsDisk,
 }
+
+/// How long a machine has to say what it runs. A machine that is late counts as
+/// lost in this round, and the next round asks it again.
+const REPORT: Duration = Duration::from_secs(1);
 
 /// Why a cell is not formed. A run that stopped can have given the plan to
 /// some machines: the next run goes on with it.
@@ -67,8 +77,9 @@ pub enum InitError {
     Refused(SocketAddr),
     /// Too many first machines lost their disks after they took the plan: a
     /// journal of the cell lost more of its first nodes, or of its first
-    /// matchmakers, than its quorum system tolerates. It works only if it moved to its spares before that,
-    /// and this run cannot tell.
+    /// matchmakers, than its quorum system tolerates. The journals of the cell
+    /// did not show in time that they moved to their spares before that. It is
+    /// no proof that they never did.
     LostQuorum,
     /// The machines changed in each round, or another run is active.
     Busy,
@@ -87,8 +98,9 @@ impl fmt::Display for InitError {
             Self::Plan(error) => error.fmt(f),
             Self::Refused(machine) => write!(f, "{machine} runs with other write limits"),
             Self::LostQuorum => f.write_str(
-                "too many first machines of a journal lost their disks: the cell works only if the \
-                 journal moved to other machines before",
+                "too many first machines of a journal lost their disks, and the cell did not show in \
+                 time that it healed: try again, and only if it stays so, empty the machines and \
+                 start again",
             ),
             Self::Busy => f.write_str("the machines changed meanwhile, try again"),
             Self::Version => f.write_str("this program and the cell have different versions"),
@@ -114,9 +126,10 @@ struct Known {
 ///
 /// [`InitError`]
 pub(crate) async fn init<P: RpcProviders>(
-    calls: &Calls<P>,
+    client: &Client<P>,
     limits: WriteLimits,
 ) -> Result<Vec<(SocketAddr, Formed)>, InitError> {
+    let calls = client.calls();
     let mut drawn: Option<Plan> = None;
     let end = calls.end();
     loop {
@@ -157,15 +170,73 @@ pub(crate) async fn init<P: RpcProviders>(
                 .map(|(socket, _)| *socket)
                 .collect();
             let keeps = |id| kept.contains(&plan.machines()[&id]);
-            if !plan.keeps_quorums(keeps) {
-                return Err(InitError::LostQuorum);
+            if plan.keeps_quorums(keeps) || healed(client).await? {
+                return Ok(formed);
             }
-            return Ok(formed);
+            return Err(InitError::LostQuorum);
         }
         // Another run asked the machines, or one of them started again.
         if !calls.pause(end).await {
             return Err(InitError::Busy);
         }
+    }
+}
+
+/// Whether the two journals of the cell go on without the lost disks, as they
+/// show within the patience of a call: they moved to their spares in time.
+async fn healed<P: RpcProviders>(client: &Client<P>) -> Result<bool, InitError> {
+    let calls = client.calls();
+    let end = calls.end();
+    let rounds = async {
+        loop {
+            match known(calls).await {
+                Ok(known) => {
+                    let journals = known.journals.iter();
+                    let go_on = join_all(journals.map(|one| goes_on(client, one))).await;
+                    if go_on.iter().all(|goes_on| *goes_on) {
+                        return Ok(true);
+                    }
+                }
+                Err(calls::CallError::Version) => return Err(InitError::Version),
+                Err(_) => {}
+            }
+            if !calls.pause(end).await {
+                return Ok(false);
+            }
+        }
+    };
+    let time = calls.providers().time();
+    let over = time.sleep(end.saturating_sub(time.now()));
+    match select(pin!(rounds), pin!(over)).await {
+        Either::Left((healed, _)) => healed,
+        Either::Right(_) => Ok(false),
+    }
+}
+
+/// Whether `journal` has what it needs to go on: it answers a read, which needs
+/// a quorum of the nodes in force, and it healed ([`Booking::healed`]).
+///
+/// [`Booking::healed`]: paros_control::cell::Booking::healed
+async fn goes_on<P: RpcProviders>(client: &Client<P>, journal: &Description) -> bool {
+    let Ok((handle, receiver)) = client.handle(journal.config()) else {
+        return false;
+    };
+    let asked = async {
+        let read = handle.read(Seq(0), 1).await;
+        if !matches!(read, Ok(_) | Err(CallError::Truncated(_))) {
+            return false;
+        }
+        let Ok(members) = handle.members().await else {
+            return false;
+        };
+        let calls = client.calls();
+        let reports = calls.machines().iter().map(|at| calls.report(*at, REPORT));
+        let reports: Vec<_> = join_all(reports).await.into_iter().flatten().collect();
+        journal.booking().healed(&members, &reports)
+    };
+    match select(pin!(asked), pin!(receiver.run())).await {
+        Either::Left((goes_on, _)) => goes_on,
+        Either::Right(_) => false,
     }
 }
 
