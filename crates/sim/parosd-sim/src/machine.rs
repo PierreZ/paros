@@ -17,7 +17,7 @@ use paros_journal_moonpool::storage::{JournalConfig, clear};
 use parosd::{MachineError, Settings};
 
 use crate::planted::Break;
-use crate::record::Record;
+use crate::record::{Record, disk_explains_restart, disk_faults};
 use crate::watch::Watched;
 use crate::{GROUP, LIMITS, socket};
 
@@ -155,6 +155,7 @@ impl Process for Machine {
                 () = until_held(ctx, &record, false) => {}
             }
         }
+        let faults = disk_faults(ctx);
         let life = async {
             if let Some(planted) = self.planted {
                 planted.before_start(ctx, &record).await?;
@@ -165,14 +166,19 @@ impl Process for Machine {
                 record.lose(task, ctx);
             }
             let watch = Watched::new(ctx, &record, self.level, self.planted);
-            Err::<(), _>(
-                Box::pin(parosd::run(
-                    ctx.providers().clone(),
-                    &settings(ctx, &record, self.planted),
-                    &watch,
-                ))
-                .await,
-            )
+            let settings = settings(ctx, &record, self.planted);
+            let run = Box::pin(parosd::run(ctx.providers().clone(), &settings, &watch));
+            if self.planted != Some(Break::StopsWithNoFault) {
+                return Err::<(), _>(run.await);
+            }
+            let moment = Duration::from_millis(ctx.random().random_range(500..20_000));
+            moonpool_sim::select! {
+                error = run => Err(error),
+                _ = ctx.time().sleep(moment) => {
+                    record.count("planted break");
+                    Err(MachineError::Failed(std::io::Error::other("a planted stop")))
+                }
+            }
         };
         let ended = moonpool_sim::select! {
             () = ctx.shutdown().cancelled() => return Ok(()),
@@ -197,7 +203,9 @@ impl Process for Machine {
             {
                 panic!("an I/O of {me} passed its time limit on a disk that works: {error}")
             }
-            Err(MachineError::Failed(_)) if self.level.damages_disks() => {
+            Err(MachineError::Failed(_))
+                if self.level.damages_disks() && disk_explains_restart(ctx, faults) =>
+            {
                 record.count("machine asked for a restart");
                 ctx.crash_self(RebootKind::Crash, Some(restart_delay(ctx)))
                     .expect("a machine crashes itself");

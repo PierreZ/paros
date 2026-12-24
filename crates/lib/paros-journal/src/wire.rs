@@ -21,7 +21,8 @@
 //!   that tells a node the matchmaker set in force. A network may carry
 //!   them as one call;
 //! - the feedback of a node, a matchmaker or a proxy leader to a journal
-//!   controller:
+//!   controller, and of a matchmaker to a handle, a batcher or a node that
+//!   looks for the members:
 //!   [`Packet::AskFeedback`], answered by [`Packet::Feedback`];
 //! - the request path of Compartmentalized Paxos (§3.3, §4.1, §4.2), for
 //!   a write, a set leader and a truncate of a handle: the handle sends a
@@ -105,7 +106,8 @@ pub enum Packet {
         answer: ClientAnswer,
     },
     /// A journal controller asks a node, a matchmaker or a proxy leader for
-    /// its feedback.
+    /// its feedback. A handle, a batcher or a node that looks for the members
+    /// asks a matchmaker.
     AskFeedback {
         /// Where the feedback goes.
         reply_to: Address,
@@ -113,8 +115,8 @@ pub enum Packet {
         /// tells an answer to this ask from a late answer to an earlier one.
         ask: u64,
     },
-    /// The feedback of a node or a matchmaker, to the controller that
-    /// asked.
+    /// The feedback of a node, a matchmaker or a proxy leader, to the task
+    /// that asked.
     Feedback {
         /// The number of the ask that this feedback answers.
         ask: u64,

@@ -19,7 +19,8 @@
 //!   `status-trusts-silence`, `status-trusts-address`,
 //!   `status-keeps-controller`, `status-keeps-members`, `status-forgets-lost`,
 //!   `status-has-no-limit`, `registers-unasked`, `chain-keeps-its-end`,
-//!   `chain-trusts-silence`, `never-truncates`, `truncates-at-once`.
+//!   `chain-trusts-silence`, `never-truncates`, `truncates-at-once`,
+//!   `stops-with-no-fault`.
 
 use std::process::ExitCode;
 
@@ -49,7 +50,7 @@ fn main() -> ExitCode {
              |status-trusts-silence|status-trusts-address|status-keeps-controller\
              |status-keeps-members|status-forgets-lost|status-has-no-limit\
              |registers-unasked|chain-keeps-its-end|chain-trusts-silence\
-             |never-truncates|truncates-at-once \
+             |never-truncates|truncates-at-once|stops-with-no-fault \
              <level> <seeds> [<machines>] \
              | cell replay|replay-waves <level> <seed> [<machines>]"
         );
@@ -112,6 +113,7 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "chain-trusts-silence" => Break::ChainTrustsSilence,
                 "never-truncates" => Break::NeverTruncates,
                 "truncates-at-once" => Break::TruncatesAtOnce,
+                "stops-with-no-fault" => Break::StopsWithNoFault,
                 _ => return None,
             };
             Some(Campaign::new(level, seeds).plant(planted))
