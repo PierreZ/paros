@@ -7,8 +7,8 @@
 //! went by since it left. The time runs from the beat and not from the call: many
 //! short calls in a row keep a leader as silent as a long one.
 //!
-//! A repeated beat promises nothing new: its ballot is the one that the node
-//! leads at, and the log positions in it only grow, so it says what an
+//! A repeated beat promises nothing new: the node led at its ballot when it sent
+//! it, and the log positions in it only grow, so it says what an
 //! older beat that comes late says. The followers answer it as they
 //! answer each beat, and the leader counts the answers once its disk answers.
 //!
@@ -50,23 +50,22 @@ impl LastBeat {
         }
     }
 
-    /// Whether `core` may repeat the beat now: it still leads at the ballot of
-    /// the beat, or it just left that ballot for a new round of its own. Until
-    /// its first batch of that round is durable, the followers know nothing of
-    /// the round, and would campaign against it.
+    /// Whether there is a beat that `core` may repeat now: one of its own, while it
+    /// still leads or opens a new round itself. A leader can leave the ballot of
+    /// its beat in the batch that it writes, for a new round or for the next
+    /// step of a move. Until that batch is durable, the followers know nothing
+    /// of the new ballot, and would campaign against it.
     fn holds(&self, core: &ColocatedNode) -> bool {
-        match core.role() {
-            NodeRole::Leader => core.ballot() == self.ballot,
-            NodeRole::Candidate => core.ballot().node == self.ballot.node,
-            NodeRole::Follower => false,
-        }
+        !self.packets.is_empty()
+            && core.role() != NodeRole::Follower
+            && core.ballot().node == self.ballot.node
     }
 
     /// Drops the beat at the first tick at which `core` does not lead: a later
     /// campaign has nothing to do with that leadership.
     pub(super) fn age(&mut self, core: &ColocatedNode) {
         if !core.is_leader() {
-            self.packets.clear();
+            *self = Self::default();
         }
     }
 
@@ -247,15 +246,26 @@ mod tests {
     }
 
     #[test]
-    fn a_node_repeats_no_beat_of_a_ballot_that_it_does_not_lead() {
+    fn a_node_repeats_no_beat_once_it_follows() {
         let (world, mut core) = (World::default(), leader());
-        let mut older = core.ballot();
-        older.round -= 1;
-        call(&world, &mut beat(older), &core, TICK * 5, 60);
+        let mut other = core.ballot();
+        other.node = NodeId(2);
+        call(&world, &mut beat(other), &core, TICK * 5, 60);
         let led = core.ballot();
         core.step_down();
         call(&world, &mut beat(led), &core, TICK * 5, 60);
         assert_eq!(ticks(&world), [0; 0]);
+    }
+
+    /// A move of a leader that bypasses Phase 1 takes the next step of its
+    /// ballot, and its first batch there registers the move.
+    #[test]
+    fn a_leader_repeats_the_beat_of_the_step_before() {
+        let (world, core) = (World::default(), leader());
+        let mut before = core.ballot();
+        before.round -= 1;
+        call(&world, &mut beat(before), &core, TICK * 5 / 2, 60);
+        assert_eq!(ticks(&world), [1, 2]);
     }
 
     #[test]
@@ -270,5 +280,6 @@ mod tests {
         beat.age(&core);
         call(&world, &mut beat, &core, TICK * 5, 60);
         assert_eq!(ticks(&world), [1, 2], "the beat is gone");
+        assert!(!beat.holds(&core), "nothing is left to repeat");
     }
 }

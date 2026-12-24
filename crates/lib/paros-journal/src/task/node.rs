@@ -924,6 +924,8 @@ where
     async fn beat_and_scrub(&mut self) -> Result<Flow, TaskError> {
         self.beat();
         self.announce().await;
+        // The beat leaves before the node waits for its scrub.
+        self.drain().await?;
         self.scrub().await?;
         if self.retires_on_its_own().await {
             return Ok(Flow::Retired);

@@ -16,7 +16,8 @@
 //!
 //! The judge does not count the leaders: a node that just won has no beat to
 //! repeat yet, and another node may win then (L37 of
-//! `docs/design/known-limits.md`).
+//! `docs/design/known-limits.md`). It is strict for a leader that resigns: no
+//! packet says so, and its silence is red.
 
 use std::io;
 use std::net::SocketAddr;
@@ -110,7 +111,10 @@ impl<N> Judged<N> {
         let now = self.time.now();
         let mut seen = self.seen.lock().expect("no judge panics but this one");
         let (led, at) = *seen;
-        if ballot < led || (ballot == led && !beats) {
+        // A move of a leader asks at the next step of its ballot, and the
+        // leader beats at the step before until then.
+        let same = (ballot.round, ballot.node) == (led.round, led.node);
+        if ballot < led || (same && !beats) {
             return;
         }
         if let Some(at) = at {

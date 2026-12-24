@@ -315,13 +315,13 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   is not designed.
 - **L37. A leader is silent until it beats at a new ballot** (#2144 (a slow disk ends the leader)).
   A leader repeats its beat while it waits for its disk, but only a beat that it sent before. A
-  node that just won, and a leader that moves to the next step of its ballot, have none until
-  their first batch is durable. On a slow disk that write can outlast the election timeout, and
-  another node campaigns. Seen with a store that rolls to new files on a disk of about
+  node that just won has none until its first batch is durable. On a slow disk that write can
+  outlast the election timeout, and another node campaigns. Seen with a store that rolls to new files on a disk of about
   120 operations each second.
 - **L38. A disk that answers each call late keeps its leader** (#2144 (a slow disk ends the leader)).
   A leader repeats its beat for 3 s of one storage call (`Tunables::repeated_beats`), and each
   call starts the count again. So a leader whose disk hangs falls after 3.5 to 4 s, not 0.5 to
   1 s, and one whose disk answers each call after just less than 3 s stays, while calls of the clients time
-  out and two healthy nodes wait. What would decide it: a rule that compares the disks of the
+  out and two healthy nodes wait. A follower behind such a leader also asks the whole pool later,
+  since it counts the beats and not their copies. What would decide it: a rule that compares the disks of the
   members, with a simulation judge and a red control.
