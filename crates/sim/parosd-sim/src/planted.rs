@@ -8,8 +8,9 @@
 //! journal can lose (`program.rs`). [`Break::MatchmakersStay`] loses what the
 //! controllers of a journal send (`watch.rs`). The breaks of `status` change what
 //! `parosctl` read, and [`Break::HealthHidesTask`] what the judge of the health
-//! read (`status.rs`). The other ones change the calls of the control journal
-//! ([`crate::line`]). The machine itself runs
+//! read (`status.rs`). The breaks of the chain are in its clients (`chain.rs`).
+//! The other ones change the calls of the control journal ([`crate::line`]). The
+//! machine itself runs
 //! unchanged.
 
 use std::io;
@@ -86,6 +87,12 @@ pub enum Break {
     StatusForgetsLostTasks,
     /// `parosctl status` has no time limit for its facts.
     StatusHasNoLimit,
+    /// A client of a created journal that takes the place again links to the
+    /// last block that it wrote, not to the end of the chain.
+    ChainKeepsItsEnd,
+    /// A client of a created journal takes a write with no answer for one that
+    /// landed.
+    ChainTrustsSilence,
     /// The controller registers an id that no machine has, at the address of
     /// a machine. It shows that the judge sees such a record; the check at the
     /// address itself has the test
@@ -126,6 +133,8 @@ impl Break {
             | Self::StatusKeepsMembers
             | Self::StatusForgetsLostTasks
             | Self::StatusHasNoLimit
+            | Self::ChainKeepsItsEnd
+            | Self::ChainTrustsSilence
             | Self::RegistersUnasked
             | Self::NeverTruncates
             | Self::TruncatesAtOnce => false,
