@@ -1,7 +1,7 @@
 //! The description of a journal: what `open` answers, and the
 //! configuration that each of its tasks runs with.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 
 use paros_journal::config::{Address, JournalConfig, Role};
@@ -19,6 +19,8 @@ use super::shape::IndexRole;
 pub struct Description {
     booking: Booking,
     sockets: BTreeMap<MachineId, SocketAddr>,
+    /// The machines that lost their disk: another one has their address.
+    gone: BTreeSet<MachineId>,
     limits: WriteLimits,
 }
 
@@ -43,8 +45,22 @@ impl Description {
         limits.valid().then_some(Self {
             booking,
             sockets,
+            gone: BTreeSet::new(),
             limits,
         })
+    }
+
+    /// The same description, with the machines that are out of service.
+    pub(super) fn with_gone(mut self, gone: impl IntoIterator<Item = MachineId>) -> Self {
+        self.gone = gone.into_iter().collect();
+        self
+    }
+
+    /// Whether this describes the same journal as `other` at a later time: a
+    /// booking only grows.
+    #[must_use]
+    pub fn is_newer(&self, other: &Self) -> bool {
+        self.booking.tasks().count() > other.booking.tasks().count()
     }
 
     /// The ids of the journal and the machines that carry it.
@@ -65,17 +81,21 @@ impl Description {
     /// The address of a task is `ip:port/task`, on the one runtime of its
     /// machine (the form of `address` in paros-journal-moonpool), with
     /// [`Task::name`].
+    ///
+    /// It names the first members, and each other seat on a machine that is in
+    /// service. The machine of a seat that it leaves out lost its disk, so the
+    /// task never runs again. So the configuration does not grow with each
+    /// loss, as the booking does: it has at most [`Shape::most_nodes`] nodes and
+    /// [`Shape::MOST_MATCHMAKERS`] matchmakers, and the frame of the network has
+    /// room for that number.
+    ///
+    /// [`Shape::most_nodes`]: super::Shape::most_nodes
+    /// [`Shape::MOST_MATCHMAKERS`]: super::Shape::MOST_MATCHMAKERS
     #[must_use]
     pub fn config(&self) -> JournalConfig {
         let booking = &self.booking;
-        let at = |role: Role, machine: MachineId| {
-            let task = Task {
-                tenant: booking.tenant,
-                journal: booking.journal,
-                role,
-            };
-            Address(format!("{}/{}", self.sockets[&machine], task.name()))
-        };
+        let at = |role, machine| self.address(role, machine);
+        let runs = |machine: MachineId| !self.gone.contains(&machine);
         // Each machine of a task with an index has the same address, so the last
         // one names the task as well as the others.
         let places = |wanted: IndexRole| {
@@ -84,8 +104,11 @@ impl Description {
             places.filter_map(|(seat, on)| Some(at(seat.task(), *on.last()?)))
         };
         let nodes = booking.nodes.all();
+        let nodes = nodes.filter(|(id, on)| runs(*on) || booking.nodes.members.contains_key(id));
         let matchmakers = booking.matchmakers.all();
-        let controllers = booking.controllers.iter();
+        let matchmakers = matchmakers
+            .filter(|(id, on)| runs(*on) || booking.matchmakers.members.contains_key(id));
+        let controllers = booking.controllers.iter().filter(|(_, on)| runs(**on));
         let mut config = JournalConfig::new(
             booking.journal,
             nodes.map(|(id, on)| (id, at(Role::Node(id), on))),
@@ -102,6 +125,40 @@ impl Description {
         config
     }
 
+    /// The configuration that the task `role` runs with: [`Self::config`], and
+    /// the task itself when that leaves it out. A machine answers for the nodes
+    /// that an earlier life of it lost, and a machine that was replaced runs its
+    /// tasks until it knows.
+    ///
+    /// `None` when the journal has no such task.
+    #[must_use]
+    pub fn config_of(&self, role: Role) -> Option<JournalConfig> {
+        let mut config = self.config();
+        if config.address(role).is_none() {
+            let (_, on) = self.booking.tasks().find(|(one, _)| *one == role)?;
+            let at = self.address(role, on);
+            match role {
+                Role::Node(id) => drop(config.nodes.insert(id, at)),
+                Role::Matchmaker(id) => drop(config.matchmakers.insert(id, at)),
+                Role::Controller(id) => drop(config.controllers.insert(id, at)),
+                // `config` names each task with an index that a cell books.
+                Role::Batcher(_) | Role::Unbatcher(_) | Role::ProxyLeader(_) | Role::Replica(_) => {
+                    return None;
+                }
+            }
+        }
+        Some(config)
+    }
+
+    fn address(&self, role: Role, machine: MachineId) -> Address {
+        let task = Task {
+            tenant: self.booking.tenant,
+            journal: self.booking.journal,
+            role,
+        };
+        Address(format!("{}/{}", self.sockets[&machine], task.name()))
+    }
+
     /// The description in bytes.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -109,6 +166,7 @@ impl Description {
         out.limits(self.limits);
         out.booking(&self.booking);
         out.sockets(&self.sockets);
+        out.machines(&self.gone);
         out.finish()
     }
 
@@ -118,7 +176,11 @@ impl Description {
         let mut input = Reader::new(bytes)?;
         let limits = input.limits()?;
         let (booking, sockets) = (input.booking()?, input.sockets()?);
+        let gone = input.machines()?;
         input.end()?;
-        Self::new(booking, sockets, limits)
+        if !gone.iter().all(|machine| sockets.contains_key(machine)) {
+            return None;
+        }
+        Some(Self::new(booking, sockets, limits)?.with_gone(gone))
     }
 }
