@@ -732,7 +732,12 @@ impl Record {
         let matchmakers = booking.matchmakers.all();
         let matchmakers = matchmakers.map(|(id, at)| (Role::Matchmaker(id), at));
         let matchmakers = left(matchmakers.collect(), booking.matchmakers.members.len());
-        let here = nodes.into_iter().chain(matchmakers);
+        let replicas = booking.tasks();
+        let replicas = replicas.filter(|(role, _)| matches!(role, Role::Replica(_)));
+        let replicas: Vec<_> = replicas.collect();
+        let most = replicas.len() / 2 + 1;
+        let replicas = left(replicas, most);
+        let here = nodes.into_iter().chain(matchmakers).chain(replicas);
         here.filter(|(_, at)| *at == on)
             .map(|(role, _)| Task {
                 tenant: booking.tenant,

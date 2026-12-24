@@ -15,10 +15,10 @@ use journal_sim::under_test::whole::WholeReports;
 use moonpool_sim::SimContext;
 use paros_consensus::journal::{JournalId, WriterMode};
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry, RegistryStorage, ToMatchmaker};
-use paros_consensus::{Slot, Storage as _, WriteOp};
+use paros_consensus::WriteOp;
 use paros_control::cell::{Description, MachineId, Step, Task};
 use paros_journal::config::{Address, Role};
-use paros_journal::ports::{Network, Scrub, Storage};
+use paros_journal::ports::{Network, ReplicaImage, Scrub, Storage};
 use paros_journal::wire::Packet;
 use paros_journal_moonpool::storage::{self, NodeImage};
 use paros_replicated_state_machine::journal::Journal;
@@ -154,9 +154,7 @@ impl Watch for Watched {
         S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
     {
         self.losing(task, store, Option::is_none, |image| {
-            image.as_ref().is_some_and(|image| {
-                image.learned_last().is_none() && image.learned_first() == Slot(0)
-            })
+            image.as_ref().is_some_and(ReplicaImage::is_new)
         })
     }
 

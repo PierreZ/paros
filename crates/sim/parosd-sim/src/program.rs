@@ -1387,6 +1387,7 @@ impl Runtime {
         }
         self.record.count(match task.role {
             Role::Node(_) => "machine came back without the store of a node",
+            Role::Replica(_) => "machine came back without the store of a replica",
             _ => "machine came back without the store of a matchmaker",
         });
         Ok(true)

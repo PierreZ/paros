@@ -399,10 +399,9 @@ fn an_id_is_used_once_in_the_life_of_the_cell() {
                 Role::Node(id) | Role::Controller(id) => id.0,
                 Role::Matchmaker(id) => id.0,
                 // An index is no id: it names the task of one journal.
-                Role::Replica(_)
-                | Role::ProxyLeader(_)
-                | Role::Batcher(_)
-                | Role::Unbatcher(_) => continue,
+                Role::Replica(_) | Role::ProxyLeader(_) | Role::Batcher(_) | Role::Unbatcher(_) => {
+                    continue;
+                }
             };
             assert!(seen.insert(id), "a task id is new");
         }
