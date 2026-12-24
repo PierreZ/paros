@@ -2829,7 +2829,8 @@ impl ParosClient {
 /// without the members `lost` (`named`): one of `in_force`, the view of the
 /// leader, for as many sets as that view has, and for a further set one of
 /// `asked`, those that the run asked for. Two of `asked` that differ only in
-/// lost members give the same hosts, so a further set can have two sizes.
+/// lost members give the same hosts, so the rule of each passes for a further
+/// set, `keep` too when one of them is whole.
 ///
 /// # Panics
 ///

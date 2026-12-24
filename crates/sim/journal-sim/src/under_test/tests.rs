@@ -97,6 +97,23 @@ fn a_whole_configuration_in_force_has_the_rule_of_the_journal() {
 }
 
 #[test]
+fn a_lost_member_in_force_keeps_the_need_of_the_largest_configuration() {
+    let three: &[u64] = &[0, 1, 7];
+    let five: &[u64] = &[0, 1, 2, 3, 7];
+    assert_eq!(due(&[three], &[three], &[three]), [Keep::AtLeast(2)]);
+    let both = [three, five];
+    assert_eq!(due(&both, &both, &both), [Keep::AtLeast(3)]);
+}
+
+#[test]
+fn a_second_set_with_the_hosts_in_force_is_a_target() {
+    let (first, target): (&[u64], &[u64]) = (&[0, 1, 2], &[0, 1, 2, 3, 7]);
+    let other: &[u64] = &[0, 1, 2, 7];
+    let rules = due(&[first], &[first, target, other], &[first, first]);
+    assert_eq!(rules, [Keep::Majority, Keep::AtLeast(2), Keep::AtLeast(3)]);
+}
+
+#[test]
 #[should_panic(expected = "the run asked for")]
 fn a_set_that_nobody_asked_for_is_a_fault() {
     due(&[&[0, 1, 2]], &[&[0, 1, 2]], &[&[0, 1, 2], &[3, 4, 5]]);
