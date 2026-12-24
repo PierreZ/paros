@@ -2003,6 +2003,19 @@ fn two_transfers_of_one_set_do_not_mix_their_pages() {
     assert_eq!(mm.hard_state().pending, vec![b]);
 }
 
+/// M16: a page of exactly `REGISTRY_PAGE` registrations is taken whole.
+#[test]
+fn a_bootstrap_page_at_the_page_ceiling_is_taken() {
+    use crate::contract::limits::REGISTRY_PAGE;
+    let full = paged_bootstrap(u64::try_from(REGISTRY_PAGE).expect("small"));
+    let mut mm = fresh(0);
+    let page = full.registry.page(None, usize::MAX);
+    assert_eq!(page.history.len(), REGISTRY_PAGE);
+    let held = feed(&mut mm, &full, page);
+    assert!(matches!(held, ReconfigureOutcome::Bootstrapped { .. }));
+    assert_eq!(mm.hard_state().pending, vec![full]);
+}
+
 /// M16: a page above `REGISTRY_PAGE` registrations is not taken.
 #[test]
 fn a_bootstrap_page_above_the_page_ceiling_is_not_taken() {

@@ -408,10 +408,17 @@ struct BootCursor {
     set: MatchmakerSet,
     digest: u64,
     heard: Option<Ballot>,
-    /// Whether a page went to the member yet.
-    sent_any: bool,
-    /// Where the page last sent starts, once one went.
-    sent: Option<Ballot>,
+    /// The page last sent to the member.
+    sent: Sent,
+}
+
+/// The page that a reconfigurer last sent to a member, by where it starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sent {
+    /// No page went to the member yet.
+    Nothing,
+    /// The page that starts at this cursor (`None`: the first page).
+    Page(Option<Ballot>),
 }
 
 impl MatchmakerReconfigurer {
@@ -533,20 +540,16 @@ impl MatchmakerReconfigurer {
             set: set.clone(),
             digest,
             heard: None,
-            sent_any: false,
-            sent: None,
+            sent: Sent::Nothing,
         };
-        let mut cursor = self
-            .boot
-            .get(&from)
-            .filter(|c| c.set == *set && c.digest == digest)
-            .cloned()
-            .unwrap_or(fresh);
-        if cursor.heard == next && cursor.sent_any {
+        // A cursor names the bootstrap in flight (`assert_invariants`), and
+        // the answer named it too (the check above).
+        let mut cursor = self.boot.get(&from).cloned().unwrap_or(fresh);
+        if cursor.heard == next && cursor.sent != Sent::Nothing {
             return ReconfigurerStep::Ignored;
         }
         cursor.heard = next;
-        if !cursor.sent_any || cursor.sent != next {
+        if cursor.sent != Sent::Page(next) {
             if next.is_some() {
                 probe!(
                     reachable,
@@ -558,8 +561,7 @@ impl MatchmakerReconfigurer {
                     "reconfigurer: a member asks a bootstrap again from the start"
                 );
             }
-            cursor.sent_any = true;
-            cursor.sent = next;
+            cursor.sent = Sent::Page(next);
             self.pending.push((
                 from,
                 ReconfigureRequest {
@@ -1172,11 +1174,9 @@ impl MatchmakerReconfigurer {
                     set: set.clone(),
                     digest: page.digest,
                     heard: None,
-                    sent_any: false,
-                    sent: None,
+                    sent: Sent::Nothing,
                 });
-                cursor.sent_any = true;
-                cursor.sent = page.from_ballot;
+                cursor.sent = Sent::Page(page.from_ballot);
             }
         }
     }
@@ -1202,9 +1202,7 @@ impl MatchmakerReconfigurer {
                         from: me,
                         purpose: ReconfigurePurpose::Bootstrap {
                             set: bootstrap.set.clone(),
-                            page: bootstrap
-                                .registry
-                                .page(self.heard(*m), self.registry_page),
+                            page: bootstrap.registry.page(self.heard(*m), self.registry_page),
                         },
                     },
                 ));
