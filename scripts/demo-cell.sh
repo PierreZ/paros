@@ -382,6 +382,24 @@ says "$(socket_of 1)  *- .* (new machine, not registered)$" parosctl show acme/o
 journals_work
 read_all
 
+echo "== a machine loses its disk: it joins again as a new machine"
+# The journals must heal between two losses.
+says "^  Health  *- Healthy$" parosctl status
+stop KILL 4
+rm -r ./cell/4
+began=$(now)
+start 4
+# `status details' says that the address answers once the cell holds the new
+# machine there.
+says "^  $(socket_of 4)  *answers" parosctl status details
+echo "the cell took the new machine $(since "$began") after its start"
+says "^  Health  *- Healthy$" parosctl status
+echo "every journal is healthy $(since "$began") after its start"
+parosctl create acme/refunds
+parosctl write acme/refunds "on a new disk"
+[ "$(parosctl read acme/refunds)" = "on a new disk" ] || fail "the new journal lost its record"
+read_all
+
 echo "== SIGTERM ends each parosd with code 0"
 # shellcheck disable=SC2086
 stop TERM $MACHINES

@@ -75,6 +75,26 @@ Another machine takes its place in ten to fifteen seconds, and `create` waits fo
 it. Until then `status` names the dead one, or none. Writes and reads do not need
 the controller.
 
+## Lose a disk
+
+A machine whose directory is gone joins again as a new machine:
+
+```sh
+cell wipe 4                              # its directory is gone, and it starts again
+parosctl status                          # Health - Healthy
+parosctl create acme/refunds             # The journal `acme/refunds' has been created
+parosctl write acme/refunds "on a new disk"
+parosctl read acme/orders                # every record
+```
+
+The controller takes the new machine in a few seconds, and new journals can use
+it. The journals that the machine had move to their spares. When the machine was
+the controller, all this takes ten to fifteen seconds more.
+
+A journal has two spares, and this step used one. **Wipe one machine at a
+time, and only when `parosctl status` says `Healthy`.** Two at once can delete the
+records of a journal for ever.
+
 ## Kill all five
 
 ```sh
@@ -128,12 +148,10 @@ starts it again. `parosctl init` forms the cell one time. The README of `parosd`
 
 ## Not yet
 
-- A machine that lost its directory joins again as a new machine, and `init`
-  says that the old one lost its disk. The cell does not register it yet, so
-  the journals do not get their spares back
-  ([#1898](https://github.com/PierreZ/paros/issues/1898),
-  [#1912](https://github.com/PierreZ/paros/issues/1912)). Do not delete the
-  directory of a second machine.
+- An old journal does not get its spares back after a machine lost its
+  directory ([#1912](https://github.com/PierreZ/paros/issues/1912)). It has two
+  spares, so it does not survive the loss of many directories, one after the
+  other.
 - The journal has no grids and separate replicas yet
   ([#1987](https://github.com/PierreZ/paros/issues/1987)).
 

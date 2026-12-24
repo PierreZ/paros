@@ -12,12 +12,11 @@
 //! - `cell <break> <level> <seeds>`: machines that break a rule. A red seed is
 //!   expected. The breaks: `format-again`, `older-manifest`, `loses-manifest`,
 //!   `loses-store`, `no-diskless`, `two-proxy-leaders`, `stops-reading`,
-//!   `leads-without-term`,
-//!   `leads-late`, `stops-on-refusal`, `new-id-on-repeat`,
-//!   `never-silent`, `health-hides-task`,
+//!   `leads-without-term`, `leads-late`, `stops-on-refusal`, `new-id-on-repeat`,
+//!   `never-silent`, `health-hides-task`, `health-trusts-address`,
 //!   `status-trusts-silence`, `status-trusts-address`,
 //!   `status-keeps-controller`, `status-keeps-members`,
-//!   `status-has-no-limit`.
+//!   `status-has-no-limit`, `registers-unasked`.
 
 use std::process::ExitCode;
 
@@ -37,9 +36,9 @@ fn main() -> ExitCode {
             "usage: cell run|waves|canary|canary-waves|format-again|older-manifest|loses-manifest|loses-store\
              |no-diskless|two-proxy-leaders|stops-reading|leads-without-term|leads-late\
              |stops-on-refusal|new-id-on-repeat|never-silent\
-             |health-hides-task\
+             |health-hides-task|health-trusts-address\
              |status-trusts-silence|status-trusts-address|status-keeps-controller\
-             |status-keeps-members|status-has-no-limit \
+             |status-keeps-members|status-has-no-limit|registers-unasked \
              <level> <seeds> \
              | cell replay|replay-waves <level> <seed>"
         );
@@ -86,11 +85,13 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "new-id-on-repeat" => Break::NewIdOnRepeat,
                 "never-silent" => Break::NeverSilent,
                 "health-hides-task" => Break::HealthHidesTask,
+                "health-trusts-address" => Break::HealthTrustsAddress,
                 "status-trusts-silence" => Break::StatusTrustsSilence,
                 "status-trusts-address" => Break::StatusTrustsAddress,
                 "status-keeps-controller" => Break::StatusKeepsController,
                 "status-keeps-members" => Break::StatusKeepsMembers,
                 "status-has-no-limit" => Break::StatusHasNoLimit,
+                "registers-unasked" => Break::RegistersUnasked,
                 _ => return None,
             };
             Some(Campaign::new(level, seeds).plant(planted))

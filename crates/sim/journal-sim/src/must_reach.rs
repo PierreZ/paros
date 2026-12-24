@@ -249,6 +249,10 @@ pub const MUST_REACH: &[Must] = &[
         "a client with no reply sends the same request again, to another batcher or node",
     ),
     mark(
+        "paros-journal: a client passes over a silent batcher",
+        "a client sends no copy to a batcher that left one with no reply, while another one is not silent",
+    ),
+    mark(
         "paros-journal: a client asks every node on a resend",
         "a client with no batcher and no reply sends the request again to every node",
     ),

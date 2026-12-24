@@ -402,8 +402,8 @@ fn disks_failed(report: &Report) {
 const STALE_SEEDS: usize = 60;
 
 /// The planted break of a stale accept: a node holds back one accept in two
-/// from its core, and takes it late, once its durable promise is above it:
-/// it writes the vote and answers it. The reboot level gives the elections
+/// from its core, at most one of each slot, and takes it late, once its durable
+/// promise is above it: it writes the vote and answers it. The reboot level gives the elections
 /// that raise the promise. The judge of votes turns red at the write, and
 /// for no other reason.
 #[test]
@@ -876,6 +876,41 @@ fn two_requests_in_flight_turn_red() {
     assert!(
         report.red.iter().any(|red| red.cause.contains(rule)),
         "no seed turned red on two requests of one client in flight: {:?}",
+        report.red
+    );
+    for red in &report.red {
+        assert!(
+            red.cause.contains(rule),
+            "red for another reason, seed {}: {}",
+            red.seed,
+            red.cause
+        );
+    }
+}
+
+/// The seeds of the control of a handle that forgets a silent batcher: about
+/// one seed in six is red (14 of 80 measured), so all of these are green in
+/// about one run of five million.
+const SILENT_SEEDS: usize = 80;
+
+/// The planted break of a handle that forgets which batchers are silent: each
+/// copy goes to the next batcher in turn. A machine that stays down then
+/// costs a re-send period on every second write. The judge of the
+/// silent batchers turns red, and no other judge does: the break costs time
+/// only.
+#[test]
+fn a_handle_that_forgets_a_silent_batcher_turns_red() {
+    let report = Campaign::new(
+        ParosJournal::writer_break(WriterBreak::ForgetsSilence),
+        Level::LongDown,
+    )
+    .seeds(SILENT_SEEDS)
+    .run();
+    let rule = "judge silent batchers:";
+    let ruled = report.red.iter().any(|red| red.cause.contains(rule));
+    assert!(
+        ruled,
+        "no seed turned red on a copy to a silent batcher: {:?}",
         report.red
     );
     for red in &report.red {

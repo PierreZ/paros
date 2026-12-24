@@ -6,7 +6,7 @@
 //! (settle rule 8). From
 //! the first poll that finds it settled, and while it stays settled in that
 //! leadership, nothing stops a write: a handle sends it to a batcher drawn
-//! at random (to the leader it believes when the journal has no batcher),
+//! at random among the ones that are not silent (to the leader it believes when the journal has no batcher),
 //! a batcher that does not know the leader asks every node, and the leader
 //! answers. A read with no page asks one more node each re-send period, the
 //! members that its handle heard of first, until a node that serves gives

@@ -422,7 +422,7 @@ pub fn formed(machines: &[(SocketAddr, Formed)]) -> String {
     for (socket, formed) in machines {
         let state = match formed {
             Formed::Ready => "ready",
-            Formed::LostItsDisk => "lost its disk, not in the cell",
+            Formed::LostItsDisk => "lost its disk, joins as a new machine",
         };
         let socket = socket.to_string();
         writeln!(text, "  {socket:<22} - {state}").expect("a String takes every text");

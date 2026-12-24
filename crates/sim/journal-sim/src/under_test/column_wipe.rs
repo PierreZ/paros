@@ -10,7 +10,8 @@
 //! The fault engine of moonpool judges each wipe on what the journal
 //! declares. With the rule of the journal it refuses the last wipes of the
 //! column, and the journal heals the others. With the planted break
-//! [`Edge::OneMore`](super::planted::Edge::OneMore) it can allow them all. Wipes
+//! [`Edge::OneMore`](super::planted::Edge::OneMore) it can allow them all on
+//! a grid of two rows; a column of three rows keeps one node. Wipes
 //! at random moments seldom meet in one column before the journal heals, so
 //! without this strike few seeds show the break.
 
@@ -21,9 +22,9 @@ use moonpool_sim::{FaultContext, FaultInjector, RandomProvider, RebootKind, Simu
 use paros_consensus::membership::QuorumSystem;
 
 use super::aimed_rot::last_leading;
-use super::{QUORUM, journal_key};
+use super::{QUORUM, journal_key, machine_task};
 use crate::event::JournalRef;
-use crate::topology::{TaskId, Topology};
+use crate::topology::Topology;
 
 /// The nemesis ([module docs](self)).
 pub struct ColumnWipe {
@@ -38,8 +39,8 @@ impl FaultInjector for ColumnWipe {
     }
 
     async fn inject(&mut self, ctx: &FaultContext) -> SimulationResult<()> {
-        // The first strikes come early: the node pool still holds its spares
-        // then, and it refuses a wipe that no spare can heal.
+        // The waits are short, so that strikes land while the node pool still
+        // holds spares: it refuses a wipe that no spare can heal.
         let mut strikes = ctx.random().random_range(4..9usize);
         while strikes > 0 {
             let wait = ctx.random().random_range(500..5_000u64);
@@ -68,12 +69,11 @@ fn strike(ctx: &FaultContext, journal: JournalRef) -> SimulationResult<bool> {
     // The grid lays the sorted members out row by row.
     members.sort_unstable();
     let column = ctx.random().random_range(0..cols);
-    let of_column = |id: &TaskId| topology.tasks.iter().find(|task| task.id == *id);
     let processes: Vec<&String> = members
         .iter()
         .skip(column)
         .step_by(cols)
-        .filter_map(of_column)
+        .filter_map(|id| machine_task(&topology, *id))
         .map(|task| &topology.processes[task.process])
         .collect();
     if processes.iter().any(|ip| ctx.is_dead(ip)) {
