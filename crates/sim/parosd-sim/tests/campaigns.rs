@@ -221,6 +221,7 @@ fn a_cell_heals_from_a_lost_disk() {
         &[
             "machine lost its disk",
             "journal got the seats of a lost machine",
+            "empty machine ran a task of the machine before it",
             "lost node answers",
             "lost node of a created journal answers",
             "journals went on without one machine",
@@ -370,6 +371,15 @@ fn a_machine_that_loses_a_matchmaker_store_with_no_fault_turns_red() {
 #[test]
 fn a_machine_that_starts_no_diskless_task_again_turns_red() {
     turns_red(Level::Reboot, Break::NoDiskless, &["whole again:"]);
+}
+
+#[test]
+fn an_empty_machine_that_waits_for_its_seats_turns_red() {
+    turns_red(
+        Level::Wipe,
+        Break::WaitsForSeat,
+        &["in the cell with no seat"],
+    );
 }
 
 #[test]

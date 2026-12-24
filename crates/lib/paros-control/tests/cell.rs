@@ -908,8 +908,14 @@ fn only_a_machine_of_the_plan_forms_the_control_journal() {
     let mut blank = Manifest::new(MachineId(10), socket(1));
     assert!(work(&blank, None).is_empty());
     blank.take(plan.clone()).expect("no plan before");
-    assert!(work(&blank, None).is_empty());
-    assert!(work(&blank, Some(&cell)).is_empty());
+    // It formats no store, and runs only what keeps nothing on disk.
+    for known in [None, Some(&cell)] {
+        for (task, work) in work(&blank, known) {
+            assert_eq!(work.start, Start::Inherited);
+            let index = [Role::ProxyLeader(0), Role::Batcher(0), Role::Unbatcher(0)];
+            assert!(index.iter().any(|one| one.name() == task.role.name()));
+        }
+    }
 }
 
 #[test]

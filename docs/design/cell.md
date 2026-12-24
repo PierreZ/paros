@@ -77,6 +77,17 @@ test them.
   machine, reads the control journal itself, finds its old id at its own
   address, and answers that the nodes of that id are lost. The journals
   replace them with no controller.
+- **It runs at once what needs no seat.** The proxy leaders, the batchers and
+  the unbatchers of the old id keep nothing on disk, and their journals call them
+  at this address. So the new machine runs them as soon as it has the plan, with
+  no controller, and writes nothing in its manifest. When the seat comes, it
+  writes the task in its manifest, and the one that runs goes on. Without this
+  rule a journal of the cell misses one unbatcher in three until a controller
+  gives the seat, and the slots that this one owes get no answer. On slow disks
+  the journal of the election then loses each controller before it gives a seat
+  (#2149 (a cell with no controller on slow disks)). A node, a matchmaker and a controller of a journal wait for the
+  seat, which gives them a new id: a store that is empty never answers for a
+  lost one.
 - **It then registers its new id.** Before the controller writes that, it asks
   the address of the machine for its id. So the late first call of an id that
   lost its disk replaces nobody. A machine that reads that its own id was
