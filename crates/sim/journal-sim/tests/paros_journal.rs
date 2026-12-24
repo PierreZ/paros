@@ -1058,3 +1058,42 @@ fn a_journal_that_no_workload_judges_turns_red() {
         );
     }
 }
+
+/// The seeds of a run in waves. Each seed runs three windows of faults and
+/// two quiet gaps, so it costs about four seeds of one window.
+const WAVES_SEEDS: usize = 16;
+
+/// A run in waves at the top level: three windows of every fault, and the
+/// journal settles in each quiet gap between two, by the judge of the
+/// quiet tail. Each later window strikes the journal that the last gap
+/// healed.
+#[test]
+fn the_journal_settles_between_waves_of_faults() {
+    let report = Campaign::new(ParosJournal::default(), Level::Top)
+        .waves()
+        .seeds(WAVES_SEEDS)
+        .run();
+    assert!(report.is_green(), "{}\n{report:#?}", report.red_lines());
+    let settled = "journal-sim: the journal settles in a quiet gap";
+    assert!(report.reached(settled), "no seed reached {settled:?}");
+}
+
+/// The control of the judge of a quiet gap: with a move that never ends
+/// ([`Break::StuckMove`]), a seed in waves that draws a move in its first
+/// window turns red in the gap after it, before the quiet tail.
+#[test]
+fn a_move_that_never_ends_turns_red_in_a_quiet_gap() {
+    let report = Campaign::new(ParosJournal::planted(Break::StuckMove), Level::Calm)
+        .waves()
+        .seeds(WAVES_SEEDS)
+        .run();
+    assert!(
+        report
+            .red
+            .iter()
+            .any(|red| red.cause.contains("in the quiet gap after window")
+                && red.cause.contains("a move did not end")),
+        "no seed turned red in a quiet gap: {:?}",
+        report.red
+    );
+}

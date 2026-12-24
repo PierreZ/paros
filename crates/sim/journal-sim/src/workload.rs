@@ -91,7 +91,9 @@
 //! write again until it is answered ([`writers_answered`]).
 //!
 //! The clients run while the faults run ([`Workload::run`]). Then, in the
-//! quiet tail ([`Workload::check`]), the workload records [`Event::Quiet`],
+//! quiet tail ([`Workload::check`], or the end of [`Workload::run`] in a run
+//! in waves, whose processes moonpool stops before `check()`), the
+//! workload records [`Event::Quiet`],
 //! waits until the journal settled ([`Settle`]: every change of members
 //! that started ended, one leader, one configuration, one matchmaker set
 //! that serves) and stayed so, in one leadership, for
@@ -120,11 +122,13 @@ use std::time::Duration;
 use async_trait::async_trait;
 use moonpool_sim::{
     RandomProvider, SIM_FAULT_EVENT_NAME, SimContext, SimulationError, SimulationResult,
-    TimeProvider, TraceQuery, Workload, assert_sometimes, swarm_op_enabled,
+    TimeProvider, TraceQuery, Workload, assert_sometimes, in_chaos, swarm_op_enabled,
 };
 
 use crate::edges::{Edge, Edges};
-use crate::event::{AcceptorId, CallId, ClientId, Event, Registry, Stamped, journal_key};
+use crate::event::{
+    AcceptorId, CallId, ClientId, Event, JournalRef, Registry, Stamped, journal_key,
+};
 use crate::inputs;
 use crate::judge;
 use crate::judge::settle::Settle;
@@ -140,6 +144,53 @@ use gate::{Gate, stays_settled};
 
 /// How long the clients make calls while the faults run.
 pub const RUN_FOR: Duration = Duration::from_secs(30);
+
+/// The shape of a run in waves ([`crate::campaign::Campaign::waves`]):
+/// [`COUNT`](waves::COUNT) windows of faults of [`RUN_FOR`] each, with a
+/// quiet gap between two. In each gap the faults stop, the operator stops,
+/// and the journal must settle as it does in the quiet tail, by the same
+/// judge; the clients go on with their calls. Each later window starts from
+/// the journal that the last one healed: used spares, retired nodes, a
+/// matchmaker set handed over, a floor that moved.
+pub mod waves {
+    use std::time::Duration;
+
+    /// How many windows of faults there are.
+    pub const COUNT: u32 = 3;
+    /// The least and the most time with no fault between two windows. The
+    /// journal has the least of them to settle, as long as the quiet tail
+    /// gives it ([`super::QUIET_FOR`]).
+    pub const GAP: [Duration; 2] = [Duration::from_secs(120), Duration::from_secs(150)];
+
+    // The error of a gap that does not settle names `QUIET_FOR` as its time.
+    const _: () = assert!(GAP[0].as_secs() == super::QUIET_FOR.as_secs());
+
+    /// Did the last window start?
+    #[must_use]
+    pub fn is_last() -> bool {
+        moonpool_sim::chaos_window() + 1 >= COUNT
+    }
+}
+
+/// When the calls of the faulty phase end: at a time, or at the end of the
+/// last window of a run in waves.
+#[derive(Clone, Copy, Debug)]
+enum Until {
+    /// At this time, in milliseconds of simulated time.
+    At(u64),
+    /// When the last window of a run in waves ends.
+    LastWindow,
+}
+
+impl Until {
+    /// Is the faulty phase over?
+    fn over(self, ctx: &SimContext) -> bool {
+        match self {
+            Self::At(end) => now_ms(ctx) >= end,
+            Self::LastWindow => waves::is_last() && !in_chaos(),
+        }
+    }
+}
 
 /// How long a client waits for one answer.
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
@@ -198,9 +249,52 @@ pub struct JournalWorkload {
     journals: Vec<Arc<dyn System>>,
     level: Level,
     tally: Tally,
+    /// The run comes in waves ([`waves`]).
+    in_waves: bool,
+    /// In waves, the quiet tails that `run()` ran ([`Tails`]).
+    tails: Option<Tails>,
 }
 
+/// The end of each journal's quiet tail, and the events of every journal.
+///
+/// A run in waves has no chaos at its end, so moonpool stops the processes
+/// before `check()`: its quiet tail runs at the end of `run()`, on the live
+/// processes, and `check()` judges what it left. A run of one window ends
+/// its chaos with the run, and its tail runs in `check()`.
+type Tails = (
+    Vec<SimulationResult<()>>,
+    BTreeMap<JournalRef, Vec<Stamped>>,
+);
+
 impl JournalWorkload {
+    /// Runs the quiet tail of each journal, all at once.
+    async fn tails(&self, ctx: &SimContext) -> Tails {
+        let gate = Gate::new(
+            ctx.state(),
+            self.journals.iter().map(|system| system.journal()),
+        );
+        let tails = self
+            .journals
+            .iter()
+            .map(|system| tail(ctx, system.as_ref(), &gate));
+        let ended = futures::future::join_all(tails).await;
+        (ended, gate.streams())
+    }
+
+    /// The streams of each journal as they are, with no quiet tail: the
+    /// end of a run in waves whose gap failed.
+    fn unended(&self, ctx: &SimContext) -> Tails {
+        let gate = Gate::new(
+            ctx.state(),
+            self.journals.iter().map(|system| system.journal()),
+        );
+        for system in &self.journals {
+            gate.failed(system.journal());
+        }
+        let ended = self.journals.iter().map(|_| Ok(())).collect();
+        (ended, gate.streams())
+    }
+
     /// A workload of `system` at `level`. At the end of each seed it adds
     /// the answers of the seed to `tally`.
     #[must_use]
@@ -217,6 +311,18 @@ impl JournalWorkload {
             journals,
             level,
             tally,
+            in_waves: false,
+            tails: None,
+        }
+    }
+
+    /// The same workload for a run in waves ([`waves`]): its clients run
+    /// until the last window ends, and the journal must settle in each gap.
+    #[must_use]
+    pub(crate) fn in_waves(self) -> Self {
+        Self {
+            in_waves: true,
+            ..self
         }
     }
 }
@@ -953,10 +1059,10 @@ impl Client<'_> {
         })
     }
 
-    /// The calls of the faulty phase, until `end` of simulated time.
-    async fn run(&mut self, end: u64, edges: &Edges, retries: bool) {
+    /// The calls of the faulty phase, until `until`.
+    async fn run(&mut self, until: Until, edges: &Edges, retries: bool) {
         let mut unknown: Option<(CallId, Operation)> = None;
-        while now_ms(self.ctx) < end {
+        while !until.over(self.ctx) {
             let pause = Duration::from_millis(self.ctx.random().random_range(0..200));
             if self.ctx.time().sleep(pause).await.is_err() {
                 return;
@@ -1425,12 +1531,17 @@ impl Operator<'_> {
         answer
     }
 
-    /// The changes of the faulty phase, until `end` of simulated time.
-    async fn run(&mut self, end: u64) {
-        while now_ms(self.ctx) < end {
+    /// The changes of the faulty phase, until `until` is over.
+    async fn run(&mut self, until: Until) {
+        while !until.over(self.ctx) {
             let pause = Duration::from_millis(self.ctx.random().random_range(0..400));
             if self.ctx.time().sleep(pause).await.is_err() {
                 return;
+            }
+            // The operator rests in a quiet gap, as in the quiet tail: the
+            // journal settles there.
+            if !in_chaos() {
+                continue;
             }
             let ChangeAnswer::Members {
                 since,
@@ -1933,21 +2044,25 @@ impl Workload for JournalWorkload {
         let runs = self
             .journals
             .iter()
-            .map(|system| drive(ctx, system.as_ref(), self.level));
-        futures::future::try_join_all(runs).await.map(drop)
+            .map(|system| drive(ctx, system.as_ref(), self.level, self.in_waves));
+        let ran = futures::future::try_join_all(runs).await;
+        if self.in_waves {
+            self.tails = Some(match ran {
+                Ok(_) => self.tails(ctx).await,
+                // A gap failed and the run is red with its error. moonpool
+                // stops the processes before `check()`, so no tail runs:
+                // the judges read the streams as the gap left them.
+                Err(_) => self.unended(ctx),
+            });
+        }
+        ran.map(drop)
     }
 
     async fn check(&mut self, ctx: &SimContext) -> SimulationResult<()> {
-        let gate = Gate::new(
-            ctx.state(),
-            self.journals.iter().map(|system| system.journal()),
-        );
-        let tails = self
-            .journals
-            .iter()
-            .map(|system| tail(ctx, system.as_ref(), &gate));
-        let ended = futures::future::join_all(tails).await;
-        let streams = gate.streams();
+        let (ended, streams) = match self.tails.take() {
+            Some(tails) => tails,
+            None => self.tails(ctx).await,
+        };
         let mut unended = Vec::new();
         for (system, ended) in self.journals.iter().zip(ended) {
             if let Err(error) = ended {
@@ -1980,8 +2095,14 @@ impl Workload for JournalWorkload {
 }
 
 /// Drives the journal of `system` while the faults run: its clients and its
-/// operator, until [`RUN_FOR`] is over.
-async fn drive(ctx: &SimContext, system: &dyn System, level: Level) -> SimulationResult<()> {
+/// operator, until [`RUN_FOR`] is over, or in waves until the last window
+/// ends, with the judge of the quiet tail in each gap ([`gaps`]).
+async fn drive(
+    ctx: &SimContext,
+    system: &dyn System,
+    level: Level,
+    in_waves: bool,
+) -> SimulationResult<()> {
     let registry = Registry::of(ctx.state(), system.journal());
     record_drawn(ctx, system);
     let writers = system.writers(ctx);
@@ -1989,7 +2110,11 @@ async fn drive(ctx: &SimContext, system: &dyn System, level: Level) -> Simulatio
     let calls = AtomicU64::new(0);
     let edges = Edges::draw(ctx.random(), &Kind::enabled());
     let count = ctx.random().random_range(1..4u32);
-    let end = now_ms(ctx) + u64::try_from(RUN_FOR.as_millis()).unwrap_or(u64::MAX);
+    let until = if in_waves {
+        Until::LastWindow
+    } else {
+        Until::At(now_ms(ctx) + millis(RUN_FOR))
+    };
     let retries = level.retries();
     let clients = (0..count).map(|id| {
         let edges = edges.clone();
@@ -2001,13 +2126,13 @@ async fn drive(ctx: &SimContext, system: &dyn System, level: Level) -> Simulatio
             &calls,
             writers,
         );
-        async move { client.run(end, &edges, retries).await }
+        async move { client.run(until, &edges, retries).await }
     });
     let operator = async {
         if let Some(mut operator) =
             Operator::enabled(ctx, &registry, connection.client.as_ref(), system, level)
         {
-            operator.run(end).await;
+            operator.run(until).await;
         }
     };
     let crowd = async {
@@ -2015,14 +2140,21 @@ async fn drive(ctx: &SimContext, system: &dyn System, level: Level) -> Simulatio
             crowd(ctx, &registry, connection.client.as_ref(), &calls, writers).await;
         }
     };
-    let clients = futures::future::join3(futures::future::join_all(clients), operator, crowd);
+    let gaps = async {
+        if in_waves {
+            gaps(ctx, &registry, system, connection.client.as_ref(), &calls).await
+        } else {
+            Ok(())
+        }
+    };
+    let clients = futures::future::join4(futures::future::join_all(clients), operator, crowd, gaps);
     moonpool_sim::select! {
         () = connection.driver => Err(SimulationError::IoError(
             "the network runtime of the client stopped".into(),
         )),
-        _ = clients => {
+        (_, (), (), gaps) = clients => {
             ctx.state().publish(&journal_key(CALLS, system.journal()), calls.load(Ordering::Relaxed));
-            Ok(())
+            gaps
         },
     }
 }
@@ -2187,12 +2319,82 @@ pub fn record_drawn(ctx: &SimContext, system: &dyn System) {
     record(Event::Writers(system.writers(ctx)));
 }
 
+/// The client of the judge of each quiet gap: it makes the one write that
+/// [`settle`] asks for while a spare is not whole. Its id is below the
+/// reader of the quiet tail (`u32::MAX`) and its [`TAIL_WRITERS`], because
+/// the nonce of a block names its client.
+const GAP_CLIENT: u32 = u32::MAX - 1 - TAIL_WRITERS;
+
+/// The quiet gaps of a run in waves: at the end of each window but the
+/// last, it records [`Event::Gap`] and waits until the journal settles, as
+/// the quiet tail does ([`settle`]), within the shortest gap
+/// ([`waves::GAP`]); then it records [`Event::Resume`] when the next window
+/// starts.
+///
+/// # Errors
+///
+/// The journal did not settle in a gap: the error names the window before
+/// the gap and what is still open.
+async fn gaps(
+    ctx: &SimContext,
+    registry: &Registry,
+    system: &dyn System,
+    journal: &dyn JournalClient,
+    calls: &AtomicU64,
+) -> SimulationResult<()> {
+    let mut reader = Client::new(
+        ClientId(GAP_CLIENT),
+        ctx,
+        registry,
+        journal,
+        calls,
+        system.writers(ctx),
+    );
+    reader.classify = false;
+    loop {
+        while in_chaos() {
+            if ctx.time().sleep(PAUSE).await.is_err() {
+                return Ok(());
+            }
+        }
+        if waves::is_last() {
+            return Ok(());
+        }
+        let window = moonpool_sim::chaos_window();
+        record_pause(ctx, system, Event::Gap);
+        let ended = moonpool_sim::chaos_ended_at().map_or_else(|| now_ms(ctx), millis);
+        let end = ended + millis(waves::GAP[0]);
+        let mut tail = Tail::default();
+        settle(ctx, registry, system, journal, &mut reader, &mut tail, end)
+            .await
+            .map_err(|error| {
+                SimulationError::InvalidState(format!(
+                    "in the quiet gap after window {}: {error}",
+                    window + 1
+                ))
+            })?;
+        assert_sometimes!(true, "journal-sim: the journal settles in a quiet gap");
+        while !in_chaos() {
+            if ctx.time().sleep(PAUSE).await.is_err() {
+                return Ok(());
+            }
+        }
+        registry.record(now_ms(ctx), Event::Resume);
+    }
+}
+
 /// Records that the faults stopped: the quiet tail starts.
 pub fn record_quiet(ctx: &SimContext, system: &dyn System) {
+    record_pause(ctx, system, Event::Quiet);
+}
+
+/// Records the pace of the beats of `system`, then `pause`: the quiet tail
+/// ([`Event::Quiet`]) or a quiet gap ([`Event::Gap`]).
+fn record_pause(ctx: &SimContext, system: &dyn System, pause: Event) {
     let registry = Registry::of(ctx.state(), system.journal());
-    let window_ms = u64::try_from(system.window().as_millis()).unwrap_or(u64::MAX);
+    let window_ms = millis(system.window());
     registry.record(now_ms(ctx), Event::Pace { window_ms });
-    registry.record(now_ms(ctx), Event::Quiet);
+    registry.record(now_ms(ctx), pause);
 }
 
 /// The one write that [`settle`] asks for while a spare is not whole.

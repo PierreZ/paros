@@ -1062,7 +1062,8 @@ impl<N: paros_journal::ports::Network> paros_journal::ports::Network for Watched
 /// after a drawn time, from two beats to [`CONTROLLER_LIFETIME_MAX`], or at
 /// the first beat after moonpool wipes a process, apart from the restarts
 /// of its process, until the quiet tail: there the faults stop, and the run
-/// keeps its memory so that the journal can settle. The restart at a wipe
+/// keeps its memory so that the journal can settle. In a quiet gap of a run
+/// in waves, the life stops and goes on in the next window. The restart at a wipe
 /// steers the heal to a run that remembers nothing from before the wipe.
 async fn controller<N: paros_journal::ports::Network>(
     ctx: &SimContext,
@@ -1112,18 +1113,28 @@ async fn controller<N: paros_journal::ports::Network>(
             MoonpoolRandom(ctx.random().clone()),
             policy,
         );
-        if !restarts || registry.quiet() {
+        if !restarts || registry.is_ending() {
             return run.await;
         }
         let lifetime = Duration::from_millis(ctx.random().random_range(lifetimes.clone()));
         let wiped = disks::last_wipe_ms(ctx, u64::MAX);
+        // A life counts only while the faults run: in a quiet gap the task
+        // keeps its memory, and its life goes on in the next window.
         let life = async {
-            let end = ctx.time().now() + lifetime;
-            while let Some(left) = end
-                .checked_sub(ctx.time().now())
-                .filter(|left| !left.is_zero())
-            {
-                let _ = ctx.time().sleep(tick.min(left)).await;
+            let mut left = lifetime;
+            while !left.is_zero() {
+                let before = ctx.time().now();
+                // A sleep fails when the run stops: the task then keeps its
+                // life until its network fails, as no time passes any more.
+                if ctx.time().sleep(tick.min(left)).await.is_err() {
+                    return future::pending().await;
+                }
+                if registry.is_ending() {
+                    return;
+                }
+                if !registry.quiet() {
+                    left = left.saturating_sub(ctx.time().now().saturating_sub(before));
+                }
                 if disks::last_wipe_ms(ctx, u64::MAX) != wiped {
                     assert_sometimes!(true, "journal-sim: a controller task restarts at a wipe");
                     return;
@@ -1134,7 +1145,7 @@ async fn controller<N: paros_journal::ports::Network>(
             Either::Left((ran, _)) => return ran,
             // A life that ends in the quiet tail does not restart: the run
             // goes on with its memory.
-            Either::Right(((), run)) if registry.quiet() => return run.await,
+            Either::Right(((), run)) if registry.is_ending() => return run.await,
             Either::Right(_) => {
                 assert_sometimes!(true, "journal-sim: a controller task restarted");
             }

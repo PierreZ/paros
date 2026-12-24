@@ -35,7 +35,7 @@
 pub mod store;
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -417,6 +417,13 @@ pub enum Event {
     /// The faults stopped and the workload makes its last reads. From here
     /// on, the judges also decide what was left open.
     Quiet,
+    /// A window of faults ended, and another one comes after a quiet gap
+    /// (a run in waves). The workload waits in the gap until the journal
+    /// settles; the judge of the quiet tail starts again at
+    /// [`Event::Resume`] and judges only the last tail.
+    Gap,
+    /// The next window of faults started after a quiet gap.
+    Resume,
     /// The write limits of the journal in this run, and the size of every
     /// block. The workload records it once, before its first call. A
     /// stream without it has no limit.
@@ -573,6 +580,8 @@ impl Event {
             | Event::AppendBlock { .. }
             | Event::Decommissioned { .. }
             | Event::Quiet
+            | Event::Gap
+            | Event::Resume
             | Event::Limits(_)
             | Event::Pool(_)
             | Event::MatchmakerPool(_)
@@ -612,8 +621,14 @@ type MatchmakerSet = (u64, Vec<MatchmakerRef>);
 #[derive(Clone, Debug, Default)]
 pub struct Registry {
     events: Arc<Mutex<Vec<Stamped>>>,
-    /// The registry holds [`Event::Quiet`].
+    /// The faults stopped: the registry holds [`Event::Quiet`], or an
+    /// [`Event::Gap`] with no [`Event::Resume`] after it.
     quiet: Arc<AtomicBool>,
+    /// How many times the faults stopped or started again
+    /// ([`Registry::phase`]).
+    phase: Arc<AtomicU64>,
+    /// The registry holds [`Event::Quiet`] ([`Registry::is_ending`]).
+    ending: Arc<AtomicBool>,
     /// The highest ballot that an acceptor promised durably
     /// ([`Registry::highest_promise`]).
     promised: Arc<Mutex<Option<Ballot>>>,
@@ -663,8 +678,12 @@ impl Registry {
 
     /// Records `event` at `time_ms` of simulated time.
     pub fn record(&self, time_ms: u64, event: Event) {
+        if matches!(event, Event::Quiet | Event::Gap | Event::Resume) {
+            self.quiet.store(event != Event::Resume, Ordering::Relaxed);
+            self.phase.fetch_add(1, Ordering::Relaxed);
+        }
         if event == Event::Quiet {
-            self.quiet.store(true, Ordering::Relaxed);
+            self.ending.store(true, Ordering::Relaxed);
         }
         if let Event::Promise { ballot, .. } = &event {
             let mut promised = self.promised();
@@ -778,10 +797,26 @@ impl Registry {
             })
     }
 
-    /// Does the registry hold [`Event::Quiet`]: did the faults stop?
+    /// Are the faults stopped now: in the quiet tail ([`Event::Quiet`]), or
+    /// in a quiet gap between two windows of faults ([`Event::Gap`])?
     #[must_use]
     pub fn quiet(&self) -> bool {
         self.quiet.load(Ordering::Relaxed)
+    }
+
+    /// Does the registry hold [`Event::Quiet`]: did the last faults stop,
+    /// with no window of faults after them?
+    #[must_use]
+    pub fn is_ending(&self) -> bool {
+        self.ending.load(Ordering::Relaxed)
+    }
+
+    /// How many times the faults stopped or started again: one more at each
+    /// [`Event::Quiet`], [`Event::Gap`] and [`Event::Resume`]. A recorder
+    /// records each report once more in each phase.
+    #[must_use]
+    pub fn phase(&self) -> u64 {
+        self.phase.load(Ordering::Relaxed)
     }
 
     /// How many events the registry holds.
