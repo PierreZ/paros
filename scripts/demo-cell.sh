@@ -394,7 +394,7 @@ says "^  $(socket_of 4)  *lost its disk" parosctl status details
 echo "the cell took the new machine $(since "$began") after its start"
 # It is the second lost disk, and the first one took the one spare node of each
 # journal: the journals go on with three nodes of their grids.
-says "^  Health  *- Cannot heal (.*)$" parosctl status
+says "^  Health  *- Cannot heal (4 journals have " parosctl status
 says "^The cell is available\.$" parosctl status
 wrote parosctl write acme/orders "two disks are lost"
 parosctl create acme/refunds

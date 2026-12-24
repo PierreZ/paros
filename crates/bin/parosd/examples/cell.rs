@@ -162,7 +162,7 @@ async fn use_cell(
     let mut members = one.booking().nodes.members.values();
     let others = &other.booking().nodes.members;
     let both = members.find(|on| others.values().any(|other| other == *on));
-    // Two groups of three among five machines share one.
+    // Two groups of four among five machines share three.
     let machine = one.machines()[both.expect("a machine with both")];
     dead.get().0 = Some(machine);
     dead.until(ctx, |dead| dead.1).await?;
