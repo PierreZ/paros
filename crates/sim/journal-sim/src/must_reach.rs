@@ -634,7 +634,7 @@ pub const MUST_REACH: &[Must] = &[
         "items M1 and M2: a stopped set is finished, a stuck member is replaced (#1766)",
     ),
     mark(
-        "paros-journal: controller: replace a stuck matchmaker with no leader",
+        "paros-journal: controller: heal the matchmakers with no leader",
         "rule 1: item M2 runs with no leader, which a stuck member can be the cause of",
     ),
     mark(

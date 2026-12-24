@@ -539,7 +539,7 @@ impl<'a, N: Network> Controller<'a, N> {
         if replaces_with_no_leader(&self.view, &self.policy, &decision) {
             probe!(
                 reachable,
-                "paros-journal: controller: replace a stuck matchmaker with no leader"
+                "paros-journal: controller: heal the matchmakers with no leader"
             );
         }
         self.pass_leader_fence();
