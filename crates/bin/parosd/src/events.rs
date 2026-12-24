@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::net::SocketAddr;
 
 use paros_control::cell::{Booking, Cell, Manifest, Task};
 
@@ -97,6 +98,21 @@ pub(crate) fn ended(manifest: &Manifest, cell: Option<&Cell>, task: Task, why: E
             tracing::warn!("the {role} of {name} ended: {why}");
         }
     }
+}
+
+/// This machine has a new id, and starts to ask for its place in the cell.
+pub(crate) fn registers() {
+    tracing::info!("asks the controller to take this new machine into the cell");
+}
+
+/// The controller took this new machine.
+pub(crate) fn registered() {
+    tracing::info!("this machine is in the cell now: new journals can use it");
+}
+
+/// This controller took the new machine at `socket`.
+pub(crate) fn took(socket: SocketAddr) {
+    tracing::info!("the new machine at {socket} is in the cell now");
 }
 
 /// Says that this machine is the controller of the cell, and when it stops

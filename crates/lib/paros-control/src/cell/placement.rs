@@ -19,8 +19,8 @@
 //! - The replicas, the controllers and the other tasks with an index go, role
 //!   by role, to the machines of the team that answer and have the fewest
 //!   tasks. Of two such machines, a replica goes to the later one of the team,
-//!   and a spare comes after the members: the replica keeps every record, and
-//!   a spare node keeps none.
+//!   and a spare comes after the members: a member also keeps its votes, and
+//!   a spare node has none.
 //!
 //! A journal lives on one team of machines, as a key range of
 //! `FoundationDB` lives on one server team. A team is a copyset: when enough

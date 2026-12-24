@@ -14,7 +14,7 @@ use moonpool_sim::{GroupFaults, SimulationBuilder};
 
 use crate::machine::Machine;
 use crate::planted::Break;
-use crate::program::{Program, RUN_FOR, waves};
+use crate::program::{FORM_FOR, Program, USE_FOR, waves};
 use crate::rot::StoreRot;
 use crate::{GROUP, MACHINES};
 
@@ -177,7 +177,7 @@ impl Campaign {
                 .chaos_rounds(waves::COUNT..=waves::COUNT, waves::GAP[0]..=waves::GAP[1])
         } else {
             builder
-                .chaos_duration(2 * RUN_FOR + Duration::from_secs(10))
+                .chaos_duration(FORM_FOR + USE_FOR + Duration::from_secs(10))
                 .chaos_until_run_ends()
         };
         let builder = if level >= Level::Rot {

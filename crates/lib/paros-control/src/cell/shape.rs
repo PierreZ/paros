@@ -113,7 +113,7 @@ impl Shape {
         .with(IndexRole::Unbatcher, Self::STATELESS);
 
     /// The replicas: `2f + 1` for one lost machine (Matchmaker Paxos §4.5). The
-    /// nodes drop a record once `f + 1` replicas hold it.
+    /// nodes drop their votes on a record once `f + 1` replicas hold it.
     const REPLICAS: u32 = 3;
 
     /// The tasks of each role that keeps nothing on disk. One is enough to
@@ -159,6 +159,13 @@ impl Shape {
             QuorumSystem::Majority => Self::MAJORITY_MEMBERS,
             QuorumSystem::Grid { rows, cols } => rows.saturating_mul(cols),
         }
+    }
+
+    /// The machines that must answer before the cell books a journal of this
+    /// shape: each member needs a machine of its own.
+    #[must_use]
+    pub fn least_machines(&self) -> usize {
+        self.members().max(Self::MATCHMAKERS)
     }
 
     /// The most machines that carry a journal of this shape at its birth.

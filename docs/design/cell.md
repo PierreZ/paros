@@ -3,8 +3,8 @@
 A **cell** is a group of machines that serves journals by name: a client
 creates the journal `orders` of the tenant `acme`, opens it, and then reads and
 writes it with no help from the cell. This page is the design of the whole
-cell. `scripts/demo-cell.sh` runs a cell of five processes on one host. The
-order in which to read the code is in `crates/lib/paros-control/README.md`.
+cell. `nix run .#compose` runs a cell of five containers on one host
+(`docs/demo.md`). The order in which to read the code is in `crates/lib/paros-control/README.md`.
 
 ## The crates
 
@@ -29,8 +29,9 @@ test them.
   cell books this journal, and the journal of the election, on the first
   machines.
 - **One controller at a time.** The writer of the control journal is the
-  controller. It answers `create_tenant`, `create` and `health`. Every machine
-  that has the plan is a candidate of the election ("The election" below). The
+  controller. It answers `create_tenant`, `create`, `register` and `health`.
+  Every machine that has the plan is a candidate of the election ("The election"
+  below). The
   machine that has the turn takes the control journal, reads it to its end, and
   only then serves (the rules are in `cell/reign.rs` of `paros-control`). When
   its lease runs out, it changes nothing more. It goes on when the election
@@ -60,6 +61,10 @@ test them.
   machine, reads the control journal itself, finds its old id at its own
   address, and answers that the nodes of that id are lost. The journals
   replace them with no controller.
+- **It then registers its new id.** Before the controller writes that, it asks
+  the address of the machine for its id. So the late first call of an id that
+  lost its disk replaces nobody. A machine that reads that its own id was
+  replaced stops for good: its old disk came back.
 - **A booking carries its shape.** The shape is the quorum system of the
   journal and the count of each role. Every new journal has the shape
   `Shape::CELL`: four nodes on an acceptor grid of two rows and two columns,
@@ -129,7 +134,7 @@ test them.
 - The replicas, the controllers, the proxy leaders, the batchers and the
   unbatchers go, role by role, to the machine of the team that answers and has the
   fewest tasks. On a tie, a replica goes to the last one of the team, where the
-  spare node is: it keeps every record, and a spare node keeps none.
+  spare node is: a member also keeps its votes, and a spare node has none.
 - A shape survives the loss of one machine, or the cell refuses it.
 
 A replica, a proxy leader, a batcher and an unbatcher have an index in place of
@@ -140,10 +145,13 @@ enough to work, so three of each live through the loss of two machines, as the
 nodes of a journal with two spares do.
 
 A journal has three replicas, `2f + 1` for the loss of one machine (Matchmaker
-Paxos §4.5). They hold every chosen record, and the nodes drop a record once two
-replicas hold it. A replica makes no promise and casts no vote. So when a replica
+Paxos §4.5). They hold every chosen record and answer the reads and the writes. The nodes
+drop their votes on a record once two replicas hold it. A replica makes no promise and casts no vote. So when a replica
 finds its own store damaged, its machine deletes the store and runs it again with
-an empty one, under the same index, and it takes the records from the others.
+an empty one, under the same index, and it learns the records again from the nodes
+and the other replicas. In a simulation, a majority of the replicas of a journal
+keep the id of their machine for as long as the journal lives
+(`paros_client::forming`).
 
 The four nodes are the grid of Compartmentalized Paxos (§3.2), in the order of
 their ids: two rows of two. A write needs one whole column, and a new leader
@@ -201,8 +209,9 @@ covers the first three of this list, and `machine_reads_an_old_state`,
 `machine_joins_with_no_controller`, `first_machine_loses_its_disk` and
 `open_while_the_journal_heals`. The machines run the real controller, so it
 also covers `create_answer_is_lost`, `controller_dies_after_its_write`,
-`controller_is_slow_not_dead`, `controllers_race_for_the_takeover` and
-`reference_of_a_dead_process`. `crates/bin/parosd/tests/client/scenarios.rs`
+`controller_is_slow_not_dead`, `controllers_race_for_the_takeover`,
+`reference_of_a_dead_process` and `late_register_of_a_lost_machine`. A test of
+`parosd` covers `old_disk_comes_back`. `crates/bin/parosd/tests/client/scenarios.rs`
 has one test for each scenario of a client: `two_tenants_use_one_name`,
 `create_answer_is_lost`, `two_clients_create_one_name`,
 `reference_of_a_dead_process`, `machine_reads_an_old_state`,
@@ -228,7 +237,8 @@ has one test for each scenario of a client: `two_tenants_use_one_name`,
 | `create_right_after_a_takeover` | The new controller knows few machines, and the journal still has its spares |
 | `machine_joins_with_no_controller` | A new machine gets the plan from any machine, and reads the control journal |
 | `first_machine_loses_its_disk` | It never forms an empty copy of the control journal |
-| `late_register_of_a_lost_machine` | A late first call of a lost id does not leave the cell without a stable state |
+| `late_register_of_a_lost_machine` | A late first call of a lost id does not put its replacement out of service |
+| `old_disk_comes_back` | The id was registered and replaced: its machine stops, and the replacement stays in service |
 | `open_while_the_journal_heals` | The client reads and writes from the configuration that `open` gave |
 | `client_knows_one_dead_machine` | The client reaches the cell through another machine |
 | `journal_goes_on_with_no_controller` | The journals take writes and reads. `create` says "not ready", and works again when a controller leads |
@@ -277,8 +287,7 @@ library in its own machine, and the journal of the election is the only server.
 
 ## Limits
 
-- The controller does not answer `register` yet. The next parts of #1898 (the
-  cell controller) do that. It also writes no checkpoint of the
+- The controller writes no checkpoint of the
   control journal yet.
 - After the controller dies, `create` says "not ready" until the election ends
   the silent session and the next controller read the control journal: about 12
@@ -305,11 +314,12 @@ library in its own machine, and the journal of the election is the only server.
   replicas of a journal. The journal still takes writes, but its next move does
   not end, because `f + 1` replicas must hold the log. It ends when one of the
   two machines comes back with its disk. A new machine at the address runs no replica
-  before #1912 (new spares).
-- A client draws a batcher at random for each copy of a write, and the leader
-  takes the unbatchers in turn. Neither one skips a lost one: only the proxy
-  leaders have that rule. With one of three gone in each role, about four copies
-  in nine get an answer, and the client sends a new copy until one does.
+  before #1912 (new spares). No campaign covers this case: it is one loss more than
+  `2f + 1` replicas live through, and the fault engine never makes it.
+- The leader takes the unbatchers in turn and skips no lost one: with one of three
+  gone, one copy of a write in three gets no answer, and the client sends a new copy until one
+  does. A client passes over a batcher that does not answer (D20 of
+  `docs/design/paper-departures.md`), but a new client does not know which one that is.
 - In a cell of four machines, a lost node has no spare: the journal goes on with
   three nodes and does not heal before #1912 (new spares). The campaign of four
   machines covers a machine that is down and comes back. No campaign covers a
@@ -328,11 +338,17 @@ library in its own machine, and the journal of the election is the only server.
   its members in force can differ from the ones of its team, and the journals
   of one team can be on more than one copyset.
 - The address of a machine never changes.
-- A machine that joins and loses its disk before its first call lands can
-  put its replacement out of service: the controller takes the late call for
-  the one of a new machine. It must ask the address for its id first (#1898,
-  the cell controller). The replacement runs what it has, and gets no new
-  journal.
+- A machine that starts at the address of another one takes its place for good
+  when the cell does not know its id: the cell cannot tell it from a machine that
+  lost its disk. That is an empty directory, or an old disk that came and went
+  before its machine could register.
+- A machine that is not registered yet already answers that the nodes of the id
+  in service at its address are lost. So the control journal and the journal of
+  the election heal with no controller. When the disk of that id comes back
+  first, its nodes are whole and can become members again.
+- A machine whose old disk comes back runs the tasks of its manifest until it
+  read the control journal. Only then does it know that it was replaced. Its
+  stores are whole, so these tasks break no promise.
 - One set of write limits holds for the whole cell, from its birth.
 - A tenant is a name space, not a wall: there is no access token, so any
   client reads every tenant. There is no quota either.

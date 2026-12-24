@@ -122,6 +122,11 @@ impl Looker {
                 "status of a journal that cannot heal after the faults",
             );
         }
+        let mut machines = said.machines.iter().flatten();
+        if machines.any(|line| line.state == MachineState::New) {
+            self.record
+                .count("status showed a machine that did not register");
+        }
         if !said.asked.values().any(|answered| *answered) {
             self.record.count("status with no answer");
         }

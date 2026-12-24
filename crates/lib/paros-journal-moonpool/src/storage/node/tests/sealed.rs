@@ -238,6 +238,146 @@ fn an_older_sealed_state_does_not_end_the_damage() {
     }
 }
 
+/// Runs a whole pass of the scrub of `store`: what its last call found.
+async fn scrubbed(store: &mut NodeStore<TokioStorageProvider>) -> Scrubbed {
+    let mut found = Scrubbed::Part;
+    for _ in 0..4 * crate::storage::SCRUB_EVERY {
+        found = store.scrub(true).await.expect("scrub").found;
+        if found == Scrubbed::Pass {
+            break;
+        }
+    }
+    found
+}
+
+/// A node that lost its sealed state at 9 learns it again from a peer with
+/// the floor `base`, and learns the slots from there on as records. The
+/// store is whole once it holds every slot below 9, with no new truncate.
+/// A slot that is missing keeps it waiting. With the base 0 no peer ever
+/// truncated, and no state comes.
+#[test]
+fn an_older_state_and_the_slots_up_to_the_lost_floor_end_the_damage() {
+    for base in [0, 4] {
+        let dir = Dir::new(&format!("node-sealed-rebased-{base}"));
+        run(async {
+            let mut store = lost_at_nine(&dir).await;
+            loaded(&mut store).await;
+            if base > 0 {
+                store.persist(&[jump(base)]).await.expect("persist");
+            }
+            let record = |slot| learn(slot, ballot(1, 1), write(slot, b"again"));
+            let most: Vec<WriteOp> = (base..12).filter(|slot| *slot != 8).map(record).collect();
+            store.persist(&most).await.expect("persist");
+            assert_ne!(scrubbed(&mut store).await, Scrubbed::Pass, "slot 8");
+            store.persist(&[record(8)]).await.expect("persist");
+            assert_eq!(scrubbed(&mut store).await, Scrubbed::Pass);
+            drop(store);
+            let mut store = reopened(&dir);
+            let image = loaded(&mut store).await;
+            assert!(!image.sealed_damaged());
+            assert_eq!(image.sealed_unread(), []);
+            assert_eq!(image.learned_first(), Slot(base));
+            for slot in base..12 {
+                assert!(image.learned(Slot(slot)).is_some(), "slot {slot}");
+            }
+            if base > 0 {
+                assert_eq!(image.sealed_state(), state(3, base));
+            }
+            let (journal, _) = store.open.as_mut().expect("an open store");
+            let entries = journal.replay(INTERIM..).await.expect("replay");
+            assert_eq!(entries.len(), 1, "one state is left");
+        });
+    }
+}
+
+/// A node that lost its sealed state at 9 and holds an older one at 4, with
+/// the slots from there up to 12.
+async fn older_at_four(dir: &Dir) -> Store {
+    let mut store = lost_at_nine(dir).await;
+    loaded(&mut store).await;
+    let mut writes = vec![jump(4)];
+    let marker = |slot: u64| format!("learned-again-{slot}-");
+    writes.extend(
+        (4..=12).map(|slot| learn(slot, ballot(1, 1), write(slot, marker(slot).as_bytes()))),
+    );
+    writes.push(WriteOp::SetChosenIndex(Slot(12)));
+    store.persist(&writes).await.expect("persist");
+    store
+}
+
+/// A slot below the lost floor that reads damaged is not held: the damage of
+/// the sealed state stands until the node writes that slot again.
+#[test]
+fn a_damaged_slot_below_the_lost_floor_keeps_the_damage() {
+    let dir = Dir::new("node-sealed-rebase-damaged-slot");
+    run(async {
+        drop(older_at_four(&dir).await);
+        damage(&dir, b"learned-again-6-");
+        let mut store = reopened(&dir);
+        assert_eq!(loaded(&mut store).await.learned_faulty(), [Slot(6)]);
+        assert_eq!(scrubbed(&mut store).await, Scrubbed::Damage);
+        let image = loaded(&mut store).await;
+        assert_eq!(image.sealed_unread(), [NodeRecord::Sealed]);
+        let again = learn(6, ballot(1, 1), write(6, b"once more"));
+        store.persist(&[again]).await.expect("persist");
+        assert_eq!(scrubbed(&mut store).await, Scrubbed::Pass);
+        assert_eq!(loaded(&mut store).await.sealed_unread(), []);
+    });
+}
+
+/// The interim state rots under a running node, and the scrub is the first
+/// to read it. The task stops, so its next load learns the base again: a
+/// node that ran on would never know that its base is gone.
+#[test]
+fn an_interim_state_that_rots_before_the_rebase_stops_the_task() {
+    let dir = Dir::new("node-sealed-rebase-interim-rots");
+    run(async {
+        let mut store = older_at_four(&dir).await;
+        let payload = postcard::to_allocvec(&(Slot(0), Slot(4), state(3, 4))).expect("encode");
+        damage(&dir, &payload);
+        let mut stopped = None;
+        for _ in 0..4 * crate::storage::SCRUB_EVERY {
+            stopped = store.scrub(true).await.err();
+            if stopped.is_some() {
+                break;
+            }
+        }
+        let error = stopped.expect("the scrub finds the damage");
+        assert!(!crate::storage::refuses(&error), "{error}");
+        let mut store = reopened(&dir);
+        let image = loaded(&mut store).await;
+        assert_eq!(image.learned_first(), Slot(0));
+        store.persist(&[jump(4)]).await.expect("persist");
+        assert_eq!(scrubbed(&mut store).await, Scrubbed::Pass);
+    });
+}
+
+/// A crash keeps the base that the scrub wrote and loses the metainfo of
+/// its batch, which still holds the lost floor. The node boots from the
+/// base with every slot above it.
+#[test]
+fn a_rebase_that_lost_its_metainfo_boots() {
+    let dir = Dir::new("node-sealed-rebase-ahead");
+    run(async {
+        drop(older_at_four(&dir).await);
+        let base = (Slot(0), Slot(4), state(3, 4));
+        let mut batch = Batch::new();
+        let payload = postcard::to_allocvec(&base).expect("encode");
+        batch.put(SEALED, 1, ballot_id(ballot(1, 1)), payload);
+        batch.clear(INTERIM..SEALED, 1);
+        commit(&dir, batch).await;
+        assert_eq!(on_disk(&dir).await.1, Slot(9), "the metainfo of before");
+        let mut store = reopened(&dir);
+        let image = loaded(&mut store).await;
+        assert_eq!(image.sealed_unread(), []);
+        assert_eq!(image.sealed_state(), state(3, 4));
+        assert_eq!(image.learned_first(), Slot(4));
+        assert_eq!(image.initial_state().0.chosen_index, Some(Slot(12)));
+        assert!((4..=12).all(|slot| image.learned(Slot(slot)).is_some()));
+        assert_eq!(scrubbed(&mut store).await, Scrubbed::Pass);
+    });
+}
+
 /// Both sealed states are damaged: the node boots with no base again, and
 /// still waits for the floor that it lost first.
 #[test]

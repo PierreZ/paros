@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use election_sim::event::Life;
 use journal_sim::level::Level;
 use journal_sim::under_test::agreement::Agreement;
+use journal_sim::under_test::lossy::LostBase;
 use journal_sim::under_test::recorded::{
     RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage,
 };
@@ -16,7 +17,7 @@ use moonpool_sim::SimContext;
 use paros_consensus::journal::{JournalId, WriterMode};
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry, RegistryStorage, ToMatchmaker};
 use paros_consensus::{Slot, WriteOp};
-use paros_control::cell::{Description, MachineId, Step, Task};
+use paros_control::cell::{Description, MachineId, Step, Task, View};
 use paros_journal::config::{Address, Role};
 use paros_journal::ports::{Network, ReplicaImage, Scrub, Storage};
 use paros_journal::wire::Packet;
@@ -27,7 +28,7 @@ use parosd::{Found, Watch};
 use crate::GROUP;
 use crate::line::Line;
 use crate::planted::Break;
-use crate::record::{Record, Run};
+use crate::record::{LATE_REGISTER, Record, Run};
 use crate::shape::diskless;
 
 /// What the harness sees of one start of a machine.
@@ -129,6 +130,11 @@ impl Watch for Watched {
         let what = format_args!("is {:x}, found {found:?}", machine.0);
         self.record.note(&self.ctx, what);
         self.record.finds(&self.ctx, machine, found);
+        if matches!(found, Found::New { .. }) {
+            // The machine is a new one at this address, so every task of the
+            // machine before it is lost.
+            self.record.lose_all(&self.ctx);
+        }
     }
 
     fn node<S>(&self, task: Task, store: S) -> Self::Node<S>
@@ -145,6 +151,7 @@ impl Watch for Watched {
             recorder,
             agreement,
             sealed_damaged: false,
+            base: LostBase::default(),
         };
         self.losing(task, store, Option::is_none, |_| false)
     }
@@ -204,6 +211,18 @@ impl Watch for Watched {
         }
     }
 
+    fn late(&self, _: MachineId) {
+        self.record.count(LATE_REGISTER);
+        if !self.record.is_quiet() {
+            self.record.count("late register refused while faults ran");
+        }
+    }
+
+    fn round(&self, view: &View) {
+        let trusts = self.planted == Some(Break::HealthTrustsAddress);
+        self.record.round(self.ctx.my_ip(), view, trusts);
+    }
+
     fn network<N: Network>(&self, task: Task, network: N) -> Seen<N> {
         let run = self.record.runs(task, &self.ctx);
         if self.mute && diskless(task.role) {
@@ -223,9 +242,7 @@ impl Watch for Watched {
         let store = lock(&self.stores).get(&task).copied();
         if matches!(task.role, Role::Node(_)) && store != Some(true) {
             if store.is_none() {
-                // The machine is a new one at this address, so every task
-                // of the machine before it is lost.
-                self.record.lose_all(&self.ctx);
+                // The task of a machine that was at this address before.
                 self.record.lose_with_disk(task, &self.ctx);
             }
             self.record

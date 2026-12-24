@@ -15,10 +15,10 @@
 //!   `loses-store`, `no-diskless`, `two-proxy-leaders`, `two-replicas`, `replica-formats-again`, `past-the-edge`,
 //!   `matchmakers-stay`, `stops-reading`, `leads-without-term`,
 //!   `leads-late`, `stops-on-refusal`, `new-id-on-repeat`,
-//!   `never-silent`, `health-hides-task`,
+//!   `never-silent`, `health-hides-task`, `health-trusts-address`,
 //!   `status-trusts-silence`, `status-trusts-address`,
 //!   `status-keeps-controller`, `status-keeps-members`, `status-forgets-lost`,
-//!   `status-forgets-roles`, `status-has-no-limit`.
+//!   `status-forgets-roles`, `status-has-no-limit`, `registers-unasked`.
 
 use std::process::ExitCode;
 
@@ -44,10 +44,10 @@ fn main() -> ExitCode {
              |no-diskless|two-proxy-leaders|two-replicas|replica-formats-again|past-the-edge|matchmakers-stay|stops-reading\
              |leads-without-term|leads-late\
              |stops-on-refusal|new-id-on-repeat|never-silent\
-             |health-hides-task\
+             |health-hides-task|health-trusts-address\
              |status-trusts-silence|status-trusts-address|status-keeps-controller\
              |status-keeps-members|status-forgets-lost|status-forgets-roles\
-             |status-has-no-limit \
+             |status-has-no-limit|registers-unasked \
              <level> <seeds> [<machines>] \
              | cell replay|replay-waves <level> <seed> [<machines>]"
         );
@@ -98,6 +98,7 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "new-id-on-repeat" => Break::NewIdOnRepeat,
                 "never-silent" => Break::NeverSilent,
                 "health-hides-task" => Break::HealthHidesTask,
+                "health-trusts-address" => Break::HealthTrustsAddress,
                 "status-trusts-silence" => Break::StatusTrustsSilence,
                 "status-trusts-address" => Break::StatusTrustsAddress,
                 "status-keeps-controller" => Break::StatusKeepsController,
@@ -105,6 +106,7 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "status-forgets-lost" => Break::StatusForgetsLostTasks,
                 "status-forgets-roles" => Break::StatusForgetsRoles,
                 "status-has-no-limit" => Break::StatusHasNoLimit,
+                "registers-unasked" => Break::RegistersUnasked,
                 _ => return None,
             };
             Some(Campaign::new(level, seeds).plant(planted))
