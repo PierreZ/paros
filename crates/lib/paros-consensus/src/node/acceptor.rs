@@ -257,23 +257,30 @@ impl ColocatedNode {
                         "an Accept for a chosen slot carries the chosen command"
                     );
                 }
+                let held = self.holds_record(slot, ballot, &command);
                 self.record_accepted(slot, ballot, command);
                 // The `Accepted` reply's durability claim: the promise sits
-                // exactly at the accepted ballot, and the matching
-                // `AppendAccepted` write is in this same batch
-                // (persist-before-send seals it).
+                // exactly at the accepted ballot, and the record is in this
+                // same batch (persist-before-send seals it), or the log held
+                // it already.
                 assert!(
                     self.acceptor.promised() == ballot,
                     "an accept lands with the promise at its ballot"
                 );
                 assert!(
-                    self.pending_writes.iter().any(|op| matches!(
+                    held || self.pending_writes.iter().any(|op| matches!(
                         op,
                         WriteOp::Acceptor(AcceptorWrite::AppendAccepted { slot: s, .. })
                             if *s == slot
                     )),
-                    "an accepted reply ships with its durable append in the batch"
+                    "an accepted reply ships with its durable append, or the log held the record"
                 );
+                if held {
+                    probe!(
+                        reachable,
+                        "acceptor: an Accept of the record held is answered with no write"
+                    );
+                }
                 self.pending_messages.push((
                     reply_to.audience(),
                     Message::Accepted {

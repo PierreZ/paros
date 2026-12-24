@@ -7,6 +7,7 @@
 //! it broke.
 
 use super::*;
+use crate::contract::AcceptorWrite;
 use crate::contract::message::Audience;
 use crate::journal::command_fingerprint;
 use crate::membership::ProxyId;
@@ -498,4 +499,64 @@ fn a_round_inside_the_leaders_chosen_prefix_runs_colocated() {
         (audience, m),
         (Audience::Proxy(_), Message::Accept { slot: Slot(3), .. })
     )));
+}
+
+/// The leader records the round it delegates, and the proxy then sends the
+/// same round to it as to each acceptor. The leader answers with its vote and
+/// writes nothing: the record is durable since the batch of the delegation. A
+/// write here is one fsync for nothing at each slot.
+#[test]
+fn a_leader_votes_in_its_delegated_round_with_no_second_write() {
+    let mut nodes = proxied_cluster(2);
+    let ballot = nodes[0].ballot();
+    let command = ucmd(1, 1, 1);
+    let proxy = nodes[0]
+        .acceptors()
+        .proxy_of(Slot(0), ballot.round)
+        .expect("a proxy deployment");
+    assert!(matches!(
+        nodes[0].propose_entry(entry(1, 1, 1)),
+        ProposeResult::Accepted(Slot(0))
+    ));
+    let ready = nodes[0].ready();
+    assert!(
+        writes_the_vote(ready.writes()),
+        "the leader records its round before the delegation leaves"
+    );
+    ready.advance();
+
+    let fan_out = Message::Accept {
+        reply_to: Party::Proxy(proxy),
+        leader: NodeId(0),
+        ballot,
+        slot: Slot(0),
+        command: command.clone(),
+        config: None,
+        chosen: Slot(0),
+        column: None,
+    };
+    // Its first write at an acceptor that does not hold the record.
+    for (node, writes) in [(0, false), (1, true), (1, false)] {
+        nodes[node].step(fan_out.clone());
+        let ready = nodes[node].ready();
+        assert_eq!(writes_the_vote(ready.writes()), writes, "node {node}");
+        assert!(
+            ready.messages().iter().any(|(audience, message)| {
+                *audience == Audience::Proxy(proxy)
+                    && matches!(message, Message::Accepted { vhash, .. }
+                        if *vhash == command_fingerprint(&command))
+            }),
+            "node {node} answers the proxy with its vote"
+        );
+        ready.advance();
+    }
+}
+
+fn writes_the_vote(writes: &[WriteOp]) -> bool {
+    writes.iter().any(|write| {
+        matches!(
+            write,
+            WriteOp::Acceptor(AcceptorWrite::AppendAccepted { .. })
+        )
+    })
 }

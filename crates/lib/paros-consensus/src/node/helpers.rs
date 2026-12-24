@@ -12,6 +12,14 @@ impl ColocatedNode {
     /// Record `(ballot, command)` in the acceptor's log. The one path the
     /// wiring takes to [`crate::acceptor::Acceptor::record_accepted`] (which
     /// tallies an in-place repair of a faulty entry itself).
+    ///
+    /// A record that the log holds already is not written again: each write
+    /// is a `MustSync` that the driver would fsync for nothing. The held one
+    /// is durable before this batch's messages leave, because an earlier
+    /// batch persisted it or this batch carries it. A leader whose proxy
+    /// sends its own round back to it is one case, and an `Accept` that the
+    /// network delivers again is another. A faulty entry holds no record, so
+    /// its repair is always written.
     pub(super) fn record_accepted(&mut self, slot: Slot, ballot: Ballot, command: Command) {
         // Agreement on every write path (P2c): every ballot at or above the
         // choosing one proposes the chosen command, so a vote at a slot
@@ -27,6 +35,9 @@ impl ColocatedNode {
                 .is_none_or(|(at, chosen)| ballot < at || *chosen == command),
             "a write at a chosen slot carries the chosen command"
         );
+        if self.holds_record(slot, ballot, &command) {
+            return;
+        }
         let writes = self.pending_writes.len();
         self.acceptor
             .record_accepted(slot, ballot, command, &mut self.pending_writes);
@@ -41,6 +52,13 @@ impl ColocatedNode {
                 .is_some_and(|(b, _)| *b == ballot),
             "a record lands at its ballot"
         );
+    }
+
+    /// Whether the acceptor's log holds exactly this record.
+    pub(super) fn holds_record(&self, slot: Slot, ballot: Ballot, command: &Command) -> bool {
+        self.acceptor
+            .record(slot)
+            .is_some_and(|(held, recorded)| *held == ballot && recorded == command)
     }
 
     /// Whether `node` is in the addressable pool — the wire-hygiene boundary
