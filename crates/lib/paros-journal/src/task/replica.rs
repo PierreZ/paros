@@ -21,7 +21,7 @@ use paros_consensus::membership::{ReaderId, ReplicaId};
 use paros_consensus::{Message, ReplicaNode, WriteOp};
 
 use crate::config::{AddressBook, JournalConfig, Role, replica_node_id};
-use crate::ports::{Clock, Network, Storage};
+use crate::ports::{Clock, Network, ReplicaImage, Storage};
 use crate::race::{First, first};
 use crate::task::counted::Counted;
 use crate::task::reads::{Reads, Taken, page};
@@ -54,7 +54,7 @@ pub async fn run_replica<S, I, N, C>(
 ) -> Result<(), TaskError>
 where
     S: Storage<Image = Option<I>, Write = WriteOp>,
-    I: paros_consensus::Storage,
+    I: ReplicaImage,
     N: Network,
     C: Clock,
 {
@@ -90,11 +90,10 @@ where
         replica_count: config.replicas.len(),
     };
     let core = ReplicaNode::new(rank, &counted, config.core_limits());
-    // A new store holds no record, not even a damaged one, and no floor.
-    let empty = image.learned_last().is_none() && image.learned_first() == paros_consensus::Slot(0);
+    let new = image.is_new();
     drop(image);
     assert!(
-        !crate::shard::replica_lost_unsaid(config, index, empty),
+        !crate::shard::replica_lost_unsaid(config, index, new),
         "a program says that the store of a replica is lost before it formats a new one"
     );
     let mut replica = Replica {
