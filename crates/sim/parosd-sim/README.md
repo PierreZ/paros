@@ -12,14 +12,21 @@ journals, with real calls. The controller is the one of `parosd`: every machine
 is a candidate, and the one that has the turn serves. The program sends some
 requests again, also after their answer, and leaves some calls just before their
 answer. Each machine reads the control journal
-and runs its tasks. The program opens each journal by its name, as a client
-does, and writes to it.
+and runs its tasks.
 
-`src/line.rs` brings three faults more. The call of a controller that takes the
+One to three clients then write one hash chain on each journal, through
+`paros_client::Journal` (`src/chain.rs`). They take the place of the writer from
+each other, read ranges, truncate below the last block, and leave in the middle
+of a write. About half of them have no patience: after one call with
+no answer they open the journal again and make the call one time more.
+
+`src/line.rs` brings four faults more. The call of a controller that takes the
 control journal gets no answer, comes late, and lands just before the call of
 the next controller. So a machine that has the turn is refused. A controller
 stops just after a write that it owes an answer for. And a controller hears
 nothing from the two journals until just after its lease ran out.
+On some seeds, the control journal answers no truncate while faults run, and in
+the quiet tail until a creation landed.
 
 The faults come in one long window, or in waves: two windows with a pause
 between them. A machine restarts every few seconds in most windows, and a
@@ -74,8 +81,14 @@ end.
 - **Votes** (the judge of journal-sim): a node forgets a vote.
 - **Ledger**: a journal gives a record more times than it was sent, gives one
   that nobody sent, or loses an acknowledged one.
+- **Chain**: a block of a created journal does not carry its position, or does
+  not link to the block before it. Or a write that ended with "another program
+  took the journal" is there, or a client lost its place and no other client
+  tried to take it. Or a write with no answer changes its end after a client took
+  the place of the writer: from then on all its blocks are there, or none for ever.
 - **Liveness**: the cell or a journal does not settle after the faults stop, or
-  no controller stays, or a machine does not come in service.
+  no controller stays, a machine does not come in service, or the control
+  journal does not get shorter.
 - **Health**: a controller still says that a machine answers whose disk is lost,
   two rounds of the check after the one that ran at the loss. It holds from the
   first round of a run to the last one. After the faults stop, the controller
@@ -152,10 +165,13 @@ the machine that had its address before.
 The names in `Status` are a `parosctl status` that takes no answer for an answer
 (`StatusTrustsSilence`), does not look which machine has an address
 (`StatusTrustsAddress`), believes the first controller or the first members of a
-journal for ever (`StatusKeepsController`, `StatusKeepsMembers`), does not know which tasks lost
-their store (`StatusForgetsLostTasks`), does not look at the roles with an
-index (`StatusForgetsRoles`), and has no time limit
-(`StatusHasNoLimit`). `RegistersUnasked` writes the registration of an id that no machine has. A judge
+journal for ever (`StatusKeepsController`, `StatusKeepsMembers`), does not know which
+tasks lost their store (`StatusForgetsLostTasks`), does not look at the roles with
+an index (`StatusForgetsRoles`), and has no time limit (`StatusHasNoLimit`). `ChainKeepsItsEnd` is a client that takes the place
+again and links to the last block that it wrote. `ChainTrustsSilence` is one that
+takes a write with no answer for one that landed. `RegistersUnasked` writes the
+registration of an id that no machine has. `NeverTruncates` writes no checkpoint.
+`TruncatesAtOnce` tries a truncate with no answer again before it takes a request. A judge
 must turn each one red.
 
 ## Run it
@@ -175,3 +191,6 @@ target/campaigns/cell older-manifest reboot 8
 ## Limits
 
 - The disk of a machine never gets full here. journal-sim does that.
+- The state of a cell is small here, so one write holds a whole checkpoint. A
+  controller never stops between two parts of one. `replicated-state-machine-sim`
+  splits its checkpoints.

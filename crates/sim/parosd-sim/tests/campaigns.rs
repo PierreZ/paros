@@ -22,7 +22,13 @@ const ROUND: usize = 6;
 const ROUNDS: usize = 10;
 
 /// What every level must do.
-const ALWAYS: [&str; 24] = [
+const ALWAYS: [&str; 33] = [
+    "chain: a client lost its place",
+    "chain: a client left in a write",
+    "chain: a write with no answer was there",
+    "chain: a write with no answer was not there",
+    "chain: range read",
+    "chain: truncate",
     "cell formed",
     "journal created",
     "task of a created journal",
@@ -47,6 +53,9 @@ const ALWAYS: [&str; 24] = [
     "status with no controller",
     "status of a journal short of a role after the faults",
     "late register of a lost machine",
+    "control journal truncated",
+    "read starts at a checkpoint",
+    "creation while the truncate waits",
 ];
 
 /// What `status` must say of a journal with a member that is down, in a cell of
@@ -67,8 +76,9 @@ fn with_a_member_down(machines: usize) -> [&'static str; 2] {
 }
 
 /// Runs green rounds at `level` until each of [`ALWAYS`], of `wanted` and of
-/// [`with_a_member_down`] happened. A calm level has no faults, so it needs only
-/// the second one of these. Where machines restart, a controller seldom serves
+/// [`with_a_member_down`] happened, and a write of a chain while the faults run. A
+/// calm level has no faults, so it needs only the second one of
+/// [`with_a_member_down`]. Where machines restart, a controller seldom serves
 /// under faults that never pause, so few journals are created before the quiet
 /// tail. There, two more seeds of each round have their faults in waves.
 fn holds(level: Level, wanted: &[&'static str]) {
@@ -80,7 +90,7 @@ fn holds_with(machines: usize, level: Level, wanted: &[&'static str]) {
     let [under_faults, after] = with_a_member_down(machines);
     let mut must = [&ALWAYS[..], &[after], wanted].concat();
     if level != Level::Calm {
-        must.push(under_faults);
+        must.extend([under_faults, "chain: write while the faults run"]);
     }
     let mut seen = BTreeMap::new();
     for _ in 0..ROUNDS {
@@ -172,6 +182,7 @@ fn a_cell_comes_back_when_every_machine_restarts() {
         &[
             "whole cell restarted",
             "controller stopped before its answer",
+            "truncate to the checkpoint of another controller",
         ],
     );
 }
@@ -212,6 +223,7 @@ fn a_cell_heals_from_a_lost_disk() {
             "health showed a replaced machine and one that is down",
             "status showed a replaced machine and one that is down",
             "machine registered",
+            "machine with a new id starts at a checkpoint",
             "register of a replaced machine",
             "late register refused while faults ran",
             "machine with a matchmaker in force held down",
@@ -251,7 +263,6 @@ fn a_cell_of_four_holds_under_every_fault() {
             "machine asked for a restart",
             "status with no answer",
             "journal went on short of a node",
-            "write with no answer landed late",
             "machine with a matchmaker in force held down",
             "cell settled with its machine back",
         ],
@@ -483,4 +494,36 @@ fn a_creation_under_a_new_request_id_turns_red() {
 #[test]
 fn a_controller_that_registers_a_lost_machine_turns_red() {
     turns_red(Level::Calm, Break::RegistersUnasked, &["service:"]);
+}
+
+#[test]
+fn a_client_that_links_to_an_old_block_turns_red() {
+    turns_red(Level::Calm, Break::ChainKeepsItsEnd, &["does not link"]);
+}
+
+#[test]
+fn a_client_that_takes_silence_for_an_answer_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::ChainTrustsSilence,
+        &["ledger: position"],
+    );
+}
+
+#[test]
+fn a_control_journal_that_never_gets_shorter_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::NeverTruncates,
+        &["the control journal stays long"],
+    );
+}
+
+#[test]
+fn a_controller_that_truncates_again_at_once_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::TruncatesAtOnce,
+        &["no creation lands while the truncate has no answer"],
+    );
 }

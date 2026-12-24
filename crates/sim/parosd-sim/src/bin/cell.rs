@@ -18,7 +18,9 @@
 //!   `never-silent`, `health-hides-task`, `health-trusts-address`,
 //!   `status-trusts-silence`, `status-trusts-address`,
 //!   `status-keeps-controller`, `status-keeps-members`, `status-forgets-lost`,
-//!   `status-forgets-roles`, `status-has-no-limit`, `registers-unasked`.
+//!   `status-forgets-roles`,
+//!   `status-has-no-limit`, `registers-unasked`, `chain-keeps-its-end`,
+//!   `chain-trusts-silence`, `never-truncates`, `truncates-at-once`.
 
 use std::process::ExitCode;
 
@@ -47,7 +49,9 @@ fn main() -> ExitCode {
              |health-hides-task|health-trusts-address\
              |status-trusts-silence|status-trusts-address|status-keeps-controller\
              |status-keeps-members|status-forgets-lost|status-forgets-roles\
-             |status-has-no-limit|registers-unasked \
+             |status-has-no-limit\
+             |registers-unasked|chain-keeps-its-end|chain-trusts-silence\
+             |never-truncates|truncates-at-once \
              <level> <seeds> [<machines>] \
              | cell replay|replay-waves <level> <seed> [<machines>]"
         );
@@ -107,6 +111,10 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "status-forgets-roles" => Break::StatusForgetsRoles,
                 "status-has-no-limit" => Break::StatusHasNoLimit,
                 "registers-unasked" => Break::RegistersUnasked,
+                "chain-keeps-its-end" => Break::ChainKeepsItsEnd,
+                "chain-trusts-silence" => Break::ChainTrustsSilence,
+                "never-truncates" => Break::NeverTruncates,
+                "truncates-at-once" => Break::TruncatesAtOnce,
                 _ => return None,
             };
             Some(Campaign::new(level, seeds).plant(planted))
