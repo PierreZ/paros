@@ -372,8 +372,8 @@ refusal counts as no answer), Phase 1 over every configuration of `H_b`, GC with
 of `C_b` that hold the slots below it: the floor is how the leader informs that quorum, MMP §3.5
 and §4.5, #1781 (GC scenario 3), M9), and a configuration chosen
 from outside (§4.2: the journal controller is the owner, `consensus-rules.md`, "The stored
-configuration"). A node also takes a configuration from a matchmaker's refusal: M4, and the
-`Retired` refusal (M11). Region 2 uses scenario 3 too (M9). The departures:
+configuration"). A node also takes a configuration from a matchmaker's `Released` refusal
+(M4). Region 2 uses scenario 3 too (M9). The departures:
 
 - **M1. A removed acceptor stops only after every matchmaker checks it.** MMP §3.4: once f + 1
   matchmakers answered `GarbageB⟨i⟩`, "those acceptors can be shut down" (§4.5: "Old configs shut
@@ -389,7 +389,15 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   (`ask_all_tomb` passes; `fence_none`, `fence_volatile`, `fence_durable`, `ask_quorum` and
   `ask_quorum_tomb` fail). The node counts only an answer that echoes the floor of its own check
   (#1686 (stale probe answer as a retirement agreement)): no control, because every answer that
-  agrees comes with a durable record (`node/tests/retire_fence.rs` pins the guard).
+  agrees comes with a durable record (`node/tests/retire_fence.rs` pins the guard). A node
+  records which matchmaker refused for which node (`RetiredHeard`). A leader refuses a move onto
+  a configuration that those refusals leave with no matchmaker quorum, and a node refuses such an
+  order or adoption (`ReconfigureRefusal::Retired`): that configuration can never register. The
+  node picks no other configuration from the refusal. With no leader, the journal controller gives
+  a node a configuration that a matchmaker keeps registered (rule 1b, `Order::Adopt`,
+  `ColocatedNode::adopt_registered`; #1692 (no leader after a check of a named node), #1875 (the
+  owner orders a node directly)). Check: consensus-sim `retiring-owner` heals the no-leader state
+  of #1692 (`HEALED`); the control `Mutant::NoAdopt` drops each adoption and turns `HEALED` red.
 - **M2. The retirement records cross a matchmaker handover as a meet.** The paper says nothing on
   it, as for M1. paros: the successor set keeps a node retired only when every frozen member of the
   stop quorum holds it retired (`close_stop`), and a member that activates replaces its own records.
@@ -417,7 +425,8 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
 - **M4. A matchmaker refuses a stored configuration that every GC floor passed.** MMP §4.2 lets any
   configuration campaign. paros: a matchmaker refuses a belief bound below its GC floor whose
   configuration it keeps no registration of (`MatchRefusal::Released`), and the refusal names the
-  configuration in force, which the node stores (#1808 (refuse a stale stored configuration)). Why:
+  configuration in force, which the node stores (#1808 (refuse a stale stored configuration)),
+  unless the `Retired` refusals it heard leave that configuration no quorum (M1). Why:
   the faults may have taken the members of that old configuration for good, and its registration
   above the floor would leave every later Phase 1 short. Check: [`specs/tla/owner-config/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/owner-config/) (`stale`
   passes; the control `stale_none` breaks `Electable`).
@@ -532,31 +541,6 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   same. Check: [`specs/tla/abandoned-ballot/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/abandoned-ballot/) (`page` passes, a long check that CI does not run;
   the controls `page_owners`, a page that misses an owner, and `page_newest`, a page that keeps
   only the newest record of a configuration, fail).
-- **M11. A node replaces a configuration that the matchmakers hold dead for a retired node.**
-  MMP §4.2: the owner chooses each configuration, and §3.2 has no retirement record. In paros a
-  matchmaker refuses a registration that names a node it holds retired (`MatchRefusal::Retired`,
-  M1). A node records which matchmaker refused for which node (`RetiredHeard`). When those
-  matchmakers leave its campaign configuration with no quorum, the node stores the configuration
-  of the highest registration that the refusal names, if no quorum refuses it
-  (`store_replacing_retired` in `node/helpers.rs`). The node also does not take a `Released`
-  refusal's configuration (M4) when the refusals heard leave that configuration no quorum. A
-  leader refuses a move onto such a configuration, and a node refuses such an order
-  (`ReconfigureRefusal::Retired`). Why (#1692 (no leader after a check of a named node)): two
-  controllers race. The first orders a reconfiguration that names a node, and only one
-  matchmaker takes it. The second asks the retirement check of that node, and the remaining
-  matchmakers agree and hold the node retired. In paros the owner orders only through a leader,
-  and a node with a stale belief takes that reconfiguration from a `Released` refusal. With no
-  node-side rule, every live node can then campaign on a configuration that no matchmaker quorum
-  takes, and no leader is elected again. Check: [`specs/tla/retire-takeover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-takeover/) shows the problem
-  (`takeover_reach`, with no rule, violates `Takeover`). `takeover_skip` passes an older form of
-  the rule, in which a membership probe gave the fallback; no model checks the fallback to the
-  configuration that the refusal names. [`specs/tla/owner-config/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/owner-config/) shows that an owner that may
-  order at any time always has a configuration that wins (`Orderable`), but no model checks an
-  owner that orders only through a leader. A removal of this rule needs a simulation
-  judge with a red control first. The liveness check of `owner-config/` with per-node stored
-  configurations, beats and `Released` refusals is a question for a later Specular run (#1949).
-  The owner does the same from outside (rule 1b of the journal controller, `Order::Adopt`,
-  `ColocatedNode::adopt_registered`; #1875 (the owner orders a node directly)).
 - **M12. A node is a spare only once a scrub read its whole store.** Neither paper says anything on
   it: both take stable storage that keeps what it wrote. MMP reuses a node that left (M3). paros: a
   node reports in its feedback that its store is whole (`Feedback::Node::whole`) once a scrub read

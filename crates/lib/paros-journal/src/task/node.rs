@@ -3112,9 +3112,10 @@ mod tests {
         )]));
     }
 
-    /// A matchmaker that refuses a campaign names the newest configuration
-    /// it keeps: a node whose `JournalConfig` names no live node learns its
-    /// members there, or nowhere.
+    /// A matchmaker that refuses a released belief names the newest
+    /// configuration it keeps: a node whose `JournalConfig` names no live
+    /// node learns its members there. (A refusal for a retired node names
+    /// none: the controller's adoption carries the members then.)
     #[test]
     fn a_node_learns_the_members_that_a_refusal_names() {
         let refused = |refusal| {
@@ -3140,25 +3141,24 @@ mod tests {
         ));
         let released = MatchRefusal::Released {
             watermark: Ballot::default(),
-            newest: newest.clone(),
-        };
-        let retired = MatchRefusal::Retired {
-            node: NodeId(3),
             newest,
         };
-        for refusal in [released, retired] {
+        assert!(
+            promises_to_node_9(vec![refused(released), prepare_of_node_9(bare_config())]),
+            "node 9 is a stranger after a released refusal"
+        );
+        for refusal in [
+            MatchRefusal::Inactive,
+            MatchRefusal::Retired { node: NodeId(3) },
+        ] {
             assert!(
-                promises_to_node_9(vec![
+                !promises_to_node_9(vec![
                     refused(refusal.clone()),
                     prepare_of_node_9(bare_config())
                 ]),
-                "node 9 is a stranger after {refusal:?}"
+                "node 9 is known after {refusal:?}"
             );
         }
-        assert!(!promises_to_node_9(vec![
-            refused(MatchRefusal::Inactive),
-            prepare_of_node_9(bare_config())
-        ]));
     }
 
     #[test]

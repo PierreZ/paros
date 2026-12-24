@@ -254,8 +254,9 @@ A node that stopped at the release instead left every later campaign short of a 
 
 The departures from Matchmaker Paxos that this card touches are entries of
 [`paper-departures.md`](../../design/paper-departures.md): M1 (every matchmaker checks a removed
-acceptor), M2 (the records cross a handover as a meet), M3 (a node that left is a spare again), M11 (a node replaces a
-configuration held dead for a retired node) and M13 (a candidate passes a GC floor on).
+acceptor; a node refuses a configuration held dead for a retired node), M2 (the records cross a
+handover as a meet), M3 (a node that left is a spare again) and M13 (a candidate passes a GC floor
+on).
 
 ## 10. Pitfalls
 

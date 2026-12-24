@@ -1285,11 +1285,8 @@ fn a_retirement_check_ignores_a_naming_registration_below_its_floor() {
     let (_, replies) = drain(&mut mm);
     assert_eq!(
         replies[0].outcome,
-        MatchOutcome::Refused(MatchRefusal::Retired {
-            node: NodeId(5),
-            newest: Some((ballot(2, 1), config(&[6, 7, 8])))
-        }),
-        "the refusal names the highest registration the matchmaker keeps"
+        MatchOutcome::Refused(MatchRefusal::Retired { node: NodeId(5) }),
+        "the refusal names the retired node"
     );
 }
 

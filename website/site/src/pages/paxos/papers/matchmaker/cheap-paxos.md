@@ -44,7 +44,8 @@ A majority configuration that declares `f` needs `2f+1` acceptors
 ([`try_with_failures`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/membership/acceptor_config.rs)). The core does not replace a
 silent acceptor by itself: the [journal controller](https://github.com/PierreZ/paros/blob/main/docs/design/journal-controller.md) or an operator orders it.
 
-A node does change the configuration of its next campaign by itself, when that configuration names a
-retired node and no matchmaker quorum can take it ([departure M11](https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md#matchmaker-paxos)).
+A node whose configuration names a retired node, so that no matchmaker quorum can take it, does not
+pick another one by itself: the journal controller gives it a configuration that the matchmakers keep
+([departure M1](https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md#matchmaker-paxos)).
 
 </aside>

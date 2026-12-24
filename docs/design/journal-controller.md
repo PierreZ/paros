@@ -75,11 +75,9 @@ The rule today (#1779 (remove the membership probe)): a node records from each `
 refusal which matchmaker holds which node retired (`RetiredHeard`). A matchmaker never drops
 that record, so a configuration is dead when the matchmakers that hold a node of it retired
 leave no quorum. One refusal is not enough: the other matchmakers may still take the
-configuration. A `Retired` refusal names the newest registration the matchmaker keeps whose
-configuration names no retired node; once the refusals heard leave no quorum for the stored
-configuration, the node stores that registration's configuration for its next campaign, if no
-quorum refuses it either and it lies in the pool. A leader refuses a reconfiguration onto a dead
-configuration (`ReconfigureRefusal::Retired`). The registration stays in the history, and Phase
+configuration. A leader refuses a reconfiguration onto a dead configuration, and a node refuses
+an order or an adoption of one (`ReconfigureRefusal::Retired`). The node picks no other
+configuration itself: rule 1b below gives it one. The registration stays in the history, and Phase
 1 covers it. [`specs/tla/retire-takeover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-takeover/) and [`specs/tla/retire-fence/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-fence/) hold the earlier rules
 (`Fix = "skip"`, `"report"`), which a membership probe carried.
 
@@ -112,7 +110,8 @@ target tolerates. An adoption books no shard: it starts no move, and it names a 
 that the matchmakers keep registered, which the Phase 1 of every campaign must already reach a
 quorum of. Its ballot is that of an old registration, not of a leader, so a leader fence read
 above it does not end it. The answer of the node ends it, and so does a fresh leader in the view.
-The node's own rule (M11 of `paper-departures.md`) stands beside rule 1b.
+Rule 1b is the only rule that heals this state: a node picks no configuration from a refusal
+that names a retired node (M1 of `paper-departures.md`).
 
 ## Zones: none in version 1
 

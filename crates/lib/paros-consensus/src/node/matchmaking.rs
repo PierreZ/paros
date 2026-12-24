@@ -999,7 +999,9 @@ impl ColocatedNode {
     /// answer like any other: a retirement is final, and a removed node id
     /// is never booked again (`301b57d:specs/tla/retire-fence`, `Rebook = FALSE`).
     /// A belief that still names a retired node is stale, and the campaign
-    /// on it ends once no quorum of the matchmakers can take it.
+    /// on it ends once no quorum of the matchmakers can take it. The node
+    /// picks no other configuration itself: the journal controller orders a
+    /// registered one (`adopt_registered`, rule 1b of `paros-controller`).
     fn fold_campaign_refusal(
         &mut self,
         matchmaker: MatchmakerId,
@@ -1023,16 +1025,6 @@ impl ColocatedNode {
             // The refusal teaches the configuration in use above the floor
             // (Pierre, 2026-12-15): the next campaign registers it.
             self.store_released(*ballot, config.clone());
-        }
-        if let MatchRefusal::Retired {
-            node,
-            newest: Some((ballot, config)),
-        } = &refusal
-        {
-            // The stored configuration names a node the matchmaker holds
-            // retired for good: it can never register again. The node
-            // stores the configuration in use instead.
-            self.store_replacing_retired(*node, *ballot, config.clone());
         }
         let Some(matchmakers) = self.matchmakers.as_ref() else {
             return MatchStep::Ignored;
@@ -1079,20 +1071,10 @@ impl ColocatedNode {
                     .map_or(Ballot::zero(), |(ballot, _)| *ballot);
                 self.round_floor = self.round_floor.max(watermark.round).max(newest.round);
             }
-            MatchRefusal::Retired {
-                newest: Some((newest, _)),
-                ..
-            } => {
-                // The next campaign may register the kept configuration
-                // (`store_replacing_retired`): it opens above that
-                // registration, as `Belief` of `301b57d:specs/tla/owner-config`
-                // binds a configuration below the campaign.
-                self.round_floor = self.round_floor.max(newest.round);
-            }
             MatchRefusal::Stopped { .. }
             | MatchRefusal::Generation { .. }
             | MatchRefusal::Inactive
-            | MatchRefusal::Retired { newest: None, .. } => {}
+            | MatchRefusal::Retired { .. } => {}
         }
     }
 

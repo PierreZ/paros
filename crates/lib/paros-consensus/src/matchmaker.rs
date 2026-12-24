@@ -693,10 +693,7 @@ impl Matchmaker {
                 reachable,
                 "matchmaker: a registration naming a retired node is refused"
             );
-            MatchOutcome::Refused(MatchRefusal::Retired {
-                node,
-                newest: self.newest_registration(),
-            })
+            MatchOutcome::Refused(MatchRefusal::Retired { node })
         } else if ballot < self.hard_state.gc_watermark() {
             MatchOutcome::Refused(MatchRefusal::BelowWatermark {
                 watermark: self.hard_state.gc_watermark(),
