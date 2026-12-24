@@ -98,6 +98,13 @@ impl Looker {
                 "status of a healing journal after the faults",
             );
         }
+        let cannot = |line: &JournalLine| line.state == JournalState::CannotHeal;
+        if said.journals.iter().any(cannot) {
+            count(
+                "status of a journal that cannot heal",
+                "status of a journal that cannot heal after the faults",
+            );
+        }
         if !said.asked.values().any(|answered| *answered) {
             self.record.count("status with no answer");
         }

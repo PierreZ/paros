@@ -22,7 +22,7 @@ const ROUND: usize = 6;
 const ROUNDS: usize = 10;
 
 /// What every level must do.
-const ALWAYS: [&str; 23] = [
+const ALWAYS: [&str; 22] = [
     "cell formed",
     "journal created",
     "task of a created journal",
@@ -45,29 +45,41 @@ const ALWAYS: [&str; 23] = [
     "status showed a machine that is down",
     "status showed a whole cell",
     "status with no controller",
-    "status of a healing journal after the faults",
 ];
 
-/// Counts that a level with faults must reach while the faults run.
-const UNDER_FAULTS: &[&str] = &["status of a healing journal"];
+/// What `status` must say of a journal with a member that is down, in a cell of
+/// `machines` machines: while the faults run, and after them. With four, a
+/// journal has no spare node.
+fn with_a_member_down(machines: usize) -> [&'static str; 2] {
+    if machines == 4 {
+        [
+            "status of a journal that cannot heal",
+            "status of a journal that cannot heal after the faults",
+        ]
+    } else {
+        [
+            "status of a healing journal",
+            "status of a healing journal after the faults",
+        ]
+    }
+}
 
-/// Runs green rounds at `level` until each of [`ALWAYS`] and of `wanted`
-/// happened, and of [`UNDER_FAULTS`] when the level has faults. Where machines
-/// restart, a controller seldom serves under faults that never pause, so few
-/// journals are created before the quiet tail. There, two more seeds of each
-/// round have their faults in waves.
+/// Runs green rounds at `level` until each of [`ALWAYS`], of `wanted` and of
+/// [`with_a_member_down`] happened. A calm level has no faults, so it needs only
+/// the second one of these. Where machines restart, a controller seldom serves
+/// under faults that never pause, so few journals are created before the quiet
+/// tail. There, two more seeds of each round have their faults in waves.
 fn holds(level: Level, wanted: &[&'static str]) {
     holds_with(MACHINES, level, wanted);
 }
 
 /// [`holds`], in a cell of `machines` machines.
 fn holds_with(machines: usize, level: Level, wanted: &[&'static str]) {
-    let faults = if level == Level::Calm {
-        &[]
-    } else {
-        UNDER_FAULTS
-    };
-    let must = [&ALWAYS[..], wanted, faults].concat();
+    let [under_faults, after] = with_a_member_down(machines);
+    let mut must = [&ALWAYS[..], &[after], wanted].concat();
+    if level != Level::Calm {
+        must.push(under_faults);
+    }
     let mut seen = BTreeMap::new();
     for _ in 0..ROUNDS {
         let seeds = |count| Campaign::new(level, count).machines(machines);
