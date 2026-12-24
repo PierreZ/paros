@@ -4,7 +4,8 @@
 //! [`Break::NeverSilent`], [`Break::NeverTruncates`] and
 //! [`Break::TruncatesAtOnce`] change the settings of the machine.
 //! [`Break::NoDiskless`] and [`Break::TwoProxyLeaders`] give a task a network
-//! that carries nothing. [`Break::PastTheEdge`] stops more machines than a
+//! that carries nothing. [`Break::StopsWithNoFault`] ends the machine from
+//! outside. [`Break::PastTheEdge`] stops more machines than a
 //! journal can lose (`program.rs`). [`Break::MatchmakersStay`] loses what the
 //! controllers of a journal send (`watch.rs`). The breaks of `status` change what
 //! `parosctl` read, and [`Break::HealthHidesTask`] what the judge of the health
@@ -104,6 +105,8 @@ pub enum Break {
     /// The controller tries a truncate with no answer again at once, and takes
     /// no request before it lands.
     TruncatesAtOnce,
+    /// A machine stops as if its disk had failed, at a random moment.
+    StopsWithNoFault,
 }
 
 impl Break {
@@ -137,7 +140,8 @@ impl Break {
             | Self::ChainTrustsSilence
             | Self::RegistersUnasked
             | Self::NeverTruncates
-            | Self::TruncatesAtOnce => false,
+            | Self::TruncatesAtOnce
+            | Self::StopsWithNoFault => false,
         }
     }
 

@@ -499,3 +499,13 @@ fn a_controller_that_truncates_again_at_once_turns_red() {
         &["no creation lands while the truncate has no answer"],
     );
 }
+
+#[test]
+fn a_machine_that_stops_with_no_fault_of_its_disk_turns_red() {
+    // The disks fail at this level, so the judge must tell the two apart.
+    turns_red(
+        Level::Rot,
+        Break::StopsWithNoFault,
+        &["stopped with no fault of its disk"],
+    );
+}
