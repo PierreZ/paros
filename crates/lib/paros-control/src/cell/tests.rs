@@ -339,16 +339,19 @@ fn cell() -> Cell {
     cell_of(grid())
 }
 
-/// [`cell`], with `orders` of `shape`.
-fn cell_of(shape: Shape) -> Cell {
+fn plan() -> Plan {
     let ids = CellIds {
         tenant: CELL,
         control: JournalId(0xC0),
         election: JournalId(0xE1),
     };
     let machines = (1..=5).map(|n| (MachineId(n), socket(n)));
-    let plan = Plan::new(ids, machines, WriteLimits::DEFAULT).expect("a plan");
-    let mut cell = Cell::formed(&plan);
+    Plan::new(ids, machines, WriteLimits::DEFAULT).expect("a plan")
+}
+
+/// [`cell`], with `orders` of `shape`.
+fn cell_of(shape: Shape) -> Cell {
+    let mut cell = Cell::formed(&plan());
     let tenant = Command::CreateTenant {
         name: TenantName::new("acme").expect("a name"),
         request: RequestId(1),
@@ -428,7 +431,12 @@ fn a_new_machine_takes_the_index_of_the_lost_one() {
 
     // The new machine starts the task, and its manifest keeps it.
     let machine = MachineId(51);
-    let mut manifest = Manifest::new(machine, socket(5));
+    let new = Entry::New {
+        machine,
+        socket: socket(5),
+    };
+    let mut entries = vec![new, Entry::Plan(plan())];
+    let mut manifest = Manifest::replay(entries.clone()).expect("a machine that joined");
     let started = work(&manifest, Some(&cell));
     let task = Task {
         tenant: ACME,
@@ -436,10 +444,6 @@ fn a_new_machine_takes_the_index_of_the_lost_one() {
         role: Role::Batcher(1),
     };
     assert_eq!(started[&task].start, Start::First);
-    let mut entries = vec![Entry::New {
-        machine,
-        socket: socket(5),
-    }];
     for (task, work) in started {
         let (role, journal) = (task.role, work.journal);
         let entry = Entry::Formatted {
