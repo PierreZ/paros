@@ -367,9 +367,13 @@ fn a_machine_that_lost_its_disk_counts_in_no_number() {
     );
     // One line for each address, however many disks it lost.
     assert!(!text.contains("lost its disk"), "{text}");
-    assert_eq!(ending(&facts), "The cell is available.\n");
+    // The heal takes the one spare node of a journal.
+    let warning = "no spare left (those of the cell count): nothing replaces the next machine that loses its disk.\n";
+    let text = ending(&facts);
+    assert!(text.starts_with("The cell is available.\n"), "{text}");
+    assert!(text.ends_with(warning), "{text}");
 
-    // A second disk is lost, and a journal has no spare left.
+    // A second disk is lost.
     let machines = facts.machines.as_mut().expect("the machines");
     machines.get_mut(&id(5)).expect("machine 5").in_service = false;
     let replacement = MachineFact {
@@ -381,7 +385,6 @@ fn a_machine_that_lost_its_disk_counts_in_no_number() {
     set_health(&mut facts, 7, Health::Answers);
     assert_eq!(line(&report(&facts), "acme/orders").spares, Some(0));
     let text = ending(&facts);
-    let warning = "no spare left (those of the cell count): nothing replaces the next machine that loses its disk.\n";
     assert!(text.ends_with(warning), "{text}");
     // A dead machine that holds no spare changes nothing of that.
     facts.asked.insert(socket(5), Asked::Silent);
@@ -389,7 +392,7 @@ fn a_machine_that_lost_its_disk_counts_in_no_number() {
     let text = ending(&facts);
     assert!(text.ends_with(warning), "{text}");
     // One that holds a spare can bring it back.
-    kill(&mut facts, 1);
+    kill(&mut facts, 3);
     assert!(!ending(&facts).contains("no spare left"));
 }
 
@@ -397,10 +400,9 @@ fn a_machine_that_lost_its_disk_counts_in_no_number() {
 fn status_says_that_too_few_machines_answer_for_a_new_journal() {
     let mut facts = well();
     kill(&mut facts, 4);
-    kill(&mut facts, 5);
     assert!(!ending(&facts).contains("a new journal needs"));
-    kill(&mut facts, 3);
-    let waits = " A create waits: 2 machines answer, and a new journal needs 3.";
+    kill(&mut facts, 5);
+    let waits = " A create waits: 3 machines answer, and a new journal needs 4.";
     assert!(ending(&facts).contains(waits), "{}", ending(&facts));
 }
 
@@ -624,7 +626,7 @@ fn a_journal_with_no_quorum_is_unavailable() {
     );
     assert_eq!(
         ending(&facts),
-        "The cell is degraded: 1 journal does not answer. 2 machines need attention:
+        "The cell is degraded: 1 journal does not answer. A create waits: 3 machines answer, and a new journal needs 4. 2 machines need attention:
   10.0.0.4:4500 does not answer
   10.0.0.5:4500 does not answer
 "

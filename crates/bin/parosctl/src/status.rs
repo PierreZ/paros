@@ -758,18 +758,21 @@ fn last_sentences(report: &Report) -> String {
 
 /// The line for the journals that cannot replace one more machine, or nothing.
 fn no_spare_left(report: &Report) -> String {
-    // A spare on a machine that is away comes back with it.
+    // A spare on a machine that is away comes back with it. Without the list of
+    // the machines, nobody knows whether one is.
+    let Some(machines) = &report.machines else {
+        return String::new();
+    };
     let holds_a_spare = |line: &MachineLine| {
         matches!(line.state, MachineState::Silent | MachineState::Unknown)
             && line.journals.is_none_or(|(_, spares)| spares > 0)
     };
-    let mut machines = report.machines.iter().flatten();
     let bare: Vec<_> = report
         .journals
         .iter()
         .filter(|line| line.spares == Some(0))
         .collect();
-    if bare.is_empty() || machines.any(holds_a_spare) {
+    if bare.is_empty() || machines.iter().any(holds_a_spare) {
         return String::new();
     }
     let who = count(bare.len(), "journal has", "journals have");
