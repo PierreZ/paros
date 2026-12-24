@@ -489,24 +489,22 @@ impl MatchmakerReconfigurer {
     /// of the running phase (departure M16).
     #[must_use]
     pub fn boot_cursors(&self) -> Vec<(MatchmakerId, Option<Ballot>)> {
-        let Some((bootstrap, held)) = self.bootstrap_in_flight() else {
+        let Some((_, held)) = self.bootstrap_in_flight() else {
             return Vec::new();
         };
-        let digest = bootstrap.registry.digest();
         self.boot
             .iter()
-            .filter(|(m, c)| !held.contains(m) && c.set == bootstrap.set && c.digest == digest)
+            .filter(|(m, _)| !held.contains(m))
             .map(|(m, c)| (*m, c.heard))
             .collect()
     }
 
-    /// The cursor of `m` for `bootstrap`: where the page it last asked
-    /// starts (`None`: the start, or no answer yet).
-    fn heard(&self, m: MatchmakerId, bootstrap: &PendingBootstrap, digest: u64) -> Option<Ballot> {
-        self.boot
-            .get(&m)
-            .filter(|c| c.set == bootstrap.set && c.digest == digest)
-            .and_then(|c| c.heard)
+    /// The cursor of `m` for the bootstrap in flight: where the page it
+    /// last asked starts (`None`: the start, or no answer yet). Every cursor
+    /// names the bootstrap in flight, because a new bootstrap clears them
+    /// (`assert_invariants`).
+    fn heard(&self, m: MatchmakerId) -> Option<Ballot> {
+        self.boot.get(&m).and_then(|c| c.heard)
     }
 
     /// A member that does not hold the bootstrap asks the page that starts
@@ -663,6 +661,22 @@ impl MatchmakerReconfigurer {
                 old_acks,
                 new_acks,
             } => Self::assert_publishing(old, successor, bootstrap, boot_acks, old_acks, new_acks),
+        }
+        // A new bootstrap clears the cursors (`start`, the close of the
+        // freeze, the publication of an adopted set), so each cursor names
+        // the bootstrap in flight.
+        if let (Some((bootstrap, _)), false) = (self.bootstrap_in_flight(), self.boot.is_empty()) {
+            let digest = bootstrap.registry.digest();
+            for cursor in self.boot.values() {
+                assert!(
+                    cursor.set == bootstrap.set,
+                    "a bootstrap cursor names the set in flight"
+                );
+                assert!(
+                    cursor.digest == digest,
+                    "a bootstrap cursor names the registry in flight"
+                );
+            }
         }
     }
 
@@ -1161,15 +1175,6 @@ impl MatchmakerReconfigurer {
                     sent_any: false,
                     sent: None,
                 });
-                if cursor.set != *set || cursor.digest != page.digest {
-                    *cursor = BootCursor {
-                        set: set.clone(),
-                        digest: page.digest,
-                        heard: None,
-                        sent_any: false,
-                        sent: None,
-                    };
-                }
                 cursor.sent_any = true;
                 cursor.sent = page.from_ballot;
             }
@@ -1190,7 +1195,6 @@ impl MatchmakerReconfigurer {
         let bootstrap_to = |queue: &mut Vec<_>,
                             bootstrap: &PendingBootstrap,
                             held: &dyn Fn(&MatchmakerId) -> bool| {
-            let digest = bootstrap.registry.digest();
             for m in bootstrap.set.members().iter().filter(|m| !held(m)) {
                 queue.push((
                     *m,
@@ -1200,7 +1204,7 @@ impl MatchmakerReconfigurer {
                             set: bootstrap.set.clone(),
                             page: bootstrap
                                 .registry
-                                .page(self.heard(*m, bootstrap, digest), self.registry_page),
+                                .page(self.heard(*m), self.registry_page),
                         },
                     },
                 ));
@@ -1689,6 +1693,11 @@ impl MatchmakerReconfigurer {
         // frozen quorum gives a valid one (#1841 (a later owner
         // cannot bootstrap a chosen set again)).
         let own = bootstrap.set == successor;
+        // A member's cursor names the transfer of this run's own set; the
+        // adopted set is a new transfer, and each member starts it again.
+        if !own {
+            self.boot.clear();
+        }
         self.phase = ReconfigurerPhase::Publishing {
             old: old.clone(),
             successor: successor.clone(),
