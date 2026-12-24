@@ -1,15 +1,19 @@
 //! The line between a machine and a journal of its cell.
 //!
 //! It notes every call for the judges ([`crate::reigns`], [`crate::ledger`]).
-//! It holds four planted breaks. And it brings three faults that are rare
+//! It holds four planted breaks. And it brings four faults that are rare
 //! without help.
 //!
-//! The controller **stops** just after a write that it owes an answer for. The
-//! reboots of a level come every few seconds on some seeds, and then no
-//! controller serves, or they do not come. This stop is a crash of the machine
-//! as any other, on seeds where a controller serves too.
+//! The controller **stops** just after a write that it owes an answer for,
+//! or just after a checkpoint. The reboots of a level come every few seconds on
+//! some seeds, and then no controller serves, or they do not come. This stop is
+//! a crash of the machine as any other, on seeds where a controller serves too.
 //!
-//! The contract of [`Journal::set_leader`] allows the other fault: the call of
+//! On some seeds the control journal answers **no truncate** while faults run,
+//! and then in the quiet tail until a creation landed. The controller must
+//! create all the same.
+//!
+//! The contract of [`Journal::set_leader`] allows the third fault: the call of
 //! a machine that takes the control journal is **late**. That machine gets
 //! no answer, until it gives its turn up. On half of the tries it hears
 //! nothing from the journal of the election either, until it loses its turn.
@@ -55,8 +59,15 @@ const TAKE_STALLS: f64 = 0.5;
 /// The same odds for a controller that serves, which reads all the time.
 const SERVE_STALLS: f64 = 0.05;
 
+/// The swarm id of the truncates of the control journal with no answer.
+pub(crate) const MUTE: u8 = 16;
+
 /// The odds that a controller stops between a write and its answer.
 const HALT_ODDS: f64 = 0.1;
+
+/// The same odds between a checkpoint and its truncate. A controller writes few
+/// checkpoints while faults run.
+const CHECKPOINT_HALT_ODDS: f64 = 0.4;
 
 /// The odds that a call which takes the control journal is late.
 const ODDS: f64 = 0.4;
@@ -202,13 +213,13 @@ impl<J: Journal> Line<J> {
         false
     }
 
-    /// On some tries, stops the machine between a write and its answer.
-    async fn halts(&self) {
+    /// On some tries (`odds`), stops the machine just after a write.
+    async fn halts(&self, odds: f64) {
         let random = self.ctx.random();
         if !self.has_reboots
             || self.record.is_quiet()
             || !swarm_op_enabled(HALT)
-            || !random.random_bool(HALT_ODDS)
+            || !random.random_bool(odds)
         {
             return;
         }
@@ -289,8 +300,15 @@ impl<J: Journal> Journal for Line<J> {
                         self.record.count("machine registered");
                     }
                     self.judge(reigns.wrote(leader, written.seq));
-                    if owes {
-                        self.halts().await;
+                    let is_checkpoint = reigns.checkpoints(leader, &records);
+                    if owes && reigns.is_mute(leader) {
+                        self.record.count("creation while the truncate waits");
+                        reigns.hold_truncates(false);
+                    }
+                    if is_checkpoint {
+                        self.halts(CHECKPOINT_HALT_ODDS).await;
+                    } else if owes {
+                        self.halts(HALT_ODDS).await;
                     }
                 } else {
                     self.record.count("election write");
@@ -306,7 +324,15 @@ impl<J: Journal> Journal for Line<J> {
         if self.is_cut().await || self.stalls().await {
             return Err(CallError::Unknown);
         }
-        let page = self.inner.read(from, max).await?;
+        let page = self.inner.read(from, max).await;
+        if self.is_control && from == Seq(0) && matches!(page, Err(CallError::Truncated(_))) {
+            self.record.count("read starts at a checkpoint");
+            if !self.record.gone(self.ctx.my_ip()).is_empty() {
+                self.record
+                    .count("machine with a new id starts at a checkpoint");
+            }
+        }
+        let page = page?;
         let reigns = self.record.reigns();
         if !self.is_control {
             self.judge(reigns.election(page.from, &page.records));
@@ -367,9 +393,34 @@ impl<J: Journal> Journal for Line<J> {
         seen: Seq,
     ) -> Result<JournalView, CallError> {
         self.changes();
+        let reigns = self.record.reigns();
+        let is_held = reigns.holds_truncates();
+        let is_mute =
+            self.is_control && (is_held || !self.record.is_quiet() && swarm_op_enabled(MUTE));
+        // On some tries it lands, and only the answer is lost.
+        let is_lost = is_mute && (is_held || self.ctx.random().random_bool(0.8));
+        if self.is_control {
+            reigns.mutes(is_lost.then_some(leader));
+        }
+        if is_mute {
+            if !is_lost {
+                self.ledger.truncates(up_to.0);
+                let _ = self.inner.truncate(leader, up_to, seen).await;
+            }
+            self.no_answer().await;
+            return Err(CallError::Unknown);
+        }
         self.ledger.truncates(up_to.0);
         let view = self.inner.truncate(leader, up_to, seen).await?;
-        self.record.count("truncate");
+        if self.is_control && reigns.is_checkpoint_of_another(leader, up_to) {
+            self.record
+                .count("truncate to the checkpoint of another controller");
+        }
+        self.record.count(if self.is_control {
+            "control journal truncated"
+        } else {
+            "truncate"
+        });
         Ok(view)
     }
 }
