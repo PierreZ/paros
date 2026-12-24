@@ -89,7 +89,8 @@ another machine has the address.
 
 `show` asks each machine of the journal who it is. One with no mark answers, and
 is the one that the cell booked. `(new machine, not registered)` has the address
-of a machine that lost its disk, and runs none of these roles. `(unknown)`
+of a machine that lost its disk. It runs the proxy leaders, the batchers and the
+unbatchers of the list, and none of the other roles. `(unknown)`
 answers and does not say who it is. A machine that does not answer adds 2
 seconds: with a `--timeout` of a few seconds, the command can end with the error
 of the timeout.

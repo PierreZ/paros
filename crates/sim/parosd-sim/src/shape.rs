@@ -62,7 +62,8 @@ fn shared(config: &JournalConfig) -> Option<String> {
 
 /// Each diskless task of `cell` that must run and does not. `now` gives the id
 /// of the machine at an address, and whether it runs a task. A task is booked
-/// on an id, so a machine with another id does not run it.
+/// on an id. A machine with another id has no seat for it: [`crate::seats`]
+/// judges what it runs.
 pub fn stopped<'a>(
     cell: &'a Cell,
     now: impl Fn(SocketAddr, &Task) -> Option<(MachineId, bool)> + 'a,

@@ -60,8 +60,8 @@ pub fn show(
     for (socket, roles) in roles {
         let trouble = match asked.get(&socket) {
             Some(Asked::Is(id)) if journal.machines().contains_key(id) => String::new(),
-            // The machine that the cell booked lost its disk, so nothing
-            // there runs these roles.
+            // The machine that the cell booked lost its disk. The new one
+            // there runs only the roles that keep nothing on disk.
             Some(Asked::Is(_)) => format!(" ({NEW})"),
             Some(Asked::Silent) => " (does not answer)".to_owned(),
             Some(Asked::Answers) | None => " (unknown)".to_owned(),
