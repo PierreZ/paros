@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::net::SocketAddr;
 
+use paros_consensus::journal::Seq;
 use paros_control::cell::{Booking, Cell, Manifest, Task};
 
 /// Why a task ended while its machine goes on.
@@ -108,6 +109,15 @@ pub(crate) fn registered() {
 /// This controller took the new machine at `socket`.
 pub(crate) fn took(socket: SocketAddr) {
     tracing::info!("the new machine at {socket} is in the cell now");
+}
+
+/// This controller truncated the control journal to its last checkpoint, at
+/// `first`.
+pub(crate) fn truncated(first: Seq) {
+    tracing::info!(
+        "the control journal starts at its checkpoint now: record {}",
+        first.0
+    );
 }
 
 /// Says that this machine is the controller of the cell, and when it stops
