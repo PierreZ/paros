@@ -16,11 +16,10 @@ impl ColocatedNode {
     /// A record that the log holds already is not written again: each write
     /// is a `MustSync` that the driver would fsync for nothing. The held one
     /// is durable before this batch's messages leave: an earlier batch
-    /// persisted it, the boot read it from the storage, or this batch
-    /// carries it. A leader whose proxy
-    /// sends its own round back to it is one case, and an `Accept` that the
-    /// network delivers again is another. A faulty entry holds no record, so
-    /// its repair is always written.
+    /// persisted it, the boot read it from the storage, or this batch carries
+    /// it. A leader whose proxy sends its own round back to it is one case,
+    /// and an `Accept` that the network delivers again is another. A faulty
+    /// entry holds no record, so its repair is always written.
     pub(super) fn record_accepted(&mut self, slot: Slot, ballot: Ballot, command: Command) {
         // Agreement on every write path (P2c): every ballot at or above the
         // choosing one proposes the chosen command, so a vote at a slot

@@ -9,16 +9,15 @@
 //! its floor point to slots that one replica holds
 //! ([`FLOOR_SEATED`](crate::oracle::seats::FLOOR_SEATED)).
 //!
-//! After half of these losses (one of four on a walk that moves the members)
-//! the leader steps down and campaigns at once,
+//! After half of these losses the leader steps down and campaigns at once,
 //! and the network loses what the new store answers to a later ballot. A
 //! leader that wins again heard the lost store at its earlier ballot only.
 //!
 //! On a walk that moves the members, the journal moves as the steer starts:
 //! GC then waits for `f + 1` replicas past the fence of the move, and one of
 //! them loses its disk
-//! ([`GC_HELD`](crate::oracle::ledger::GC_HELD)). The network
-//! lets the two others learn before the empty store, so GC goes past it.
+//! ([`GC_HELD`](crate::oracle::ledger::GC_HELD)). When the
+//! other two pass the fence before the empty store, GC may go past it.
 
 use moonpool_walk::{Cx, Model, sometimes};
 use paros_consensus::matchmaker::GcRequest;
@@ -33,14 +32,17 @@ const ALONE_TICKS: u64 = 100;
 /// It loses its disk once a leader heard it report this many slots past the
 /// others.
 const AHEAD: u64 = 2;
-/// The ticks for which the empty store learns nothing, and the other replica
-/// that stays behind on a walk that moves no member.
+/// The ticks for which the empty store learns nothing.
 const EMPTY_TICKS: u64 = 40;
-/// The ticks for which the replica that stays behind learns nothing on a walk
-/// that moves the members.
-const BEHIND_TICKS: u64 = 10;
+/// The ticks for which the replica that stays behind learns nothing after a
+/// loss when the leader campaigns again: longer than the empty store.
+const BEHIND_LONG_TICKS: u64 = 70;
+/// The same when the leader stays: shorter than the empty store, so on a walk
+/// that moves the members the leader may ask for GC while the store that it
+/// heard past the fence is empty. The two times are as likely.
+const BEHIND_SHORT_TICKS: u64 = 10;
 /// One loss starts in this many ticks, once the last one healed.
-const LOSS_ODDS: u64 = 4;
+const LOSS_ODDS: u64 = 12;
 /// The ticks between two campaigns of the steer.
 const CAMPAIGN_TICKS: u64 = 12;
 
@@ -77,6 +79,11 @@ struct Unheard {
     ballot: Ballot,
     ticks: u64,
 }
+
+const _: () = assert!(
+    BEHIND_LONG_TICKS + BEHIND_SHORT_TICKS == 2 * EMPTY_TICKS,
+    "the replica that stays behind waits as long as the empty store on average"
+);
 
 impl Cluster {
     /// Whether replica `id` may lose its disk now: the flavor wipes, the
@@ -154,16 +161,16 @@ impl Cluster {
             return;
         };
         self.wipe_replica(loss.replica);
-        // On a walk that moves the members, the one that stays behind learns
-        // before the empty store: `f + 1` replicas are then past the fence
-        // without it, and the leader may ask for GC.
-        let moves = self.flavor.allows(Action::Reconfigure);
-        let behind = if moves { BEHIND_TICKS } else { EMPTY_TICKS };
+        let leads_again = cx.rng().chance(1, 2);
+        let behind = if leads_again {
+            BEHIND_LONG_TICKS
+        } else {
+            BEHIND_SHORT_TICKS
+        };
         self.slow_learners.insert(loss.replica, Some(EMPTY_TICKS));
         self.slow_learners.insert(loss.behind, Some(behind));
         self.restart(&Party::Replica(loss.replica), cx);
-        // A new ballot has a later fence, which the lost store never passed.
-        if cx.rng().chance(1, if moves { 4 } else { 2 }) {
+        if leads_again {
             self.leads_again(leader, loss.replica, cx);
         }
     }
