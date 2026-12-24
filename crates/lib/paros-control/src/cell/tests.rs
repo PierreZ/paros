@@ -1,6 +1,5 @@
-//! The rules of a journal whose shape is not [`Shape::CELL`]: an acceptor
-//! grid, batchers and unbatchers. The files of `tests/` hold the rules that
-//! need no other shape.
+//! The rules of the placement for any shape, not only [`Shape::CELL`]. The
+//! files of `tests/` hold the rules that need no other shape.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
@@ -153,11 +152,23 @@ fn every_journal_of_a_grid_keeps_the_rules_of_the_placement() {
             assert_eq!(nodes.len(), shape.members() + spares);
             assert!(new.tasks().all(|(_, on)| nodes.contains(&on)), "one team");
             let members: Vec<MachineId> = new.nodes.members.values().copied().collect();
-            let matchmakers = new.matchmakers.members.values().copied();
-            assert!(matchmakers.eq(members[..3].iter().copied()));
-            let spares = new.matchmakers.spares.values().copied();
-            let others = members[3..].iter().chain(new.nodes.spares.values());
-            assert!(spares.eq(others.take(Shape::SPARES).copied()));
+            // The members with no matchmaker are the ones that carry the most.
+            let carried = |on: &MachineId| {
+                let seats = booked.iter().flat_map(|one| {
+                    let nodes = one.nodes.members.values();
+                    nodes.chain(one.matchmakers.members.values())
+                });
+                seats.filter(|seat| *seat == on).count()
+            };
+            let with: Vec<&MachineId> = new.matchmakers.members.values().collect();
+            let (with, without): (Vec<&MachineId>, Vec<&MachineId>) =
+                members.iter().partition(|on| with.contains(on));
+            assert_eq!(with.len(), Shape::MATCHMAKERS, "each on a member");
+            let most = with.iter().map(|on| carried(on)).max();
+            assert!(without.iter().all(|on| Some(carried(on)) >= most));
+            let spares = new.matchmakers.spares.values();
+            let others = without.into_iter().chain(new.nodes.spares.values());
+            assert!(spares.eq(others.take(Shape::SPARES)));
             booked.push(new);
         }
         // The journals of one size share few teams.
@@ -170,21 +181,62 @@ fn every_journal_of_a_grid_keeps_the_rules_of_the_placement() {
     }
 }
 
+/// The groups of members of `booked`.
+fn groups(booked: &[Booking]) -> Vec<BTreeSet<MachineId>> {
+    let members = booked.iter().map(|one| one.nodes.members.values());
+    let groups: BTreeSet<_> = members.map(|on| on.copied().collect()).collect();
+    groups.into_iter().collect()
+}
+
+/// The pairs of groups that share two machines or more.
+fn overlaps(groups: &[BTreeSet<MachineId>]) -> usize {
+    let after = |(at, one)| groups[at + 1..].iter().map(move |other| (one, other));
+    let pairs = groups.iter().enumerate().flat_map(after);
+    let shared = pairs.map(|(one, other): (&BTreeSet<_>, _)| one.intersection(other).count());
+    shared.filter(|shared| *shared > 1).count()
+}
+
+/// Three members, and a grid of four.
+fn sizes() -> [Shape; 2] {
+    [Shape::new(QuorumSystem::Majority), grid()]
+}
+
+/// A team of four has six pairs of machines, and one of three has three. So a
+/// grid needs more machines before two teams never share a pair.
 #[test]
-fn teams_of_four_overlap_little() {
-    let mut booked: Vec<Booking> = Vec::new();
-    for _ in 0..40 {
-        booked.push(placed(grid(), 30, &booked, &[]).expect("30 machines"));
-    }
-    let members =
-        |one: &Booking| -> BTreeSet<MachineId> { one.nodes.members.values().copied().collect() };
-    let teams: BTreeSet<_> = booked.iter().map(members).collect();
-    let teams: Vec<_> = teams.into_iter().collect();
-    assert_eq!(teams.len(), (5 * 30_usize).div_ceil(4));
-    for (at, one) in teams.iter().enumerate() {
-        for other in &teams[at + 1..] {
-            assert!(one.intersection(other).count() <= 1, "{one:?} {other:?}");
+fn two_teams_share_one_machine_at_most() {
+    for (shape, enough) in sizes().into_iter().zip([14, 26]) {
+        for machines in enough..=40 {
+            let mut booked: Vec<Booking> = Vec::new();
+            for _ in 0..70 {
+                booked.push(placed(shape, machines, &booked, &[]).expect("enough machines"));
+            }
+            let groups = groups(&booked);
+            let wanted = team::TEAMS_PER_MACHINE * usize::try_from(machines).unwrap();
+            assert_eq!(groups.len(), wanted.div_ceil(shape.members()).min(70));
+            assert_eq!(overlaps(&groups), 0, "{shape:?} on {machines}");
         }
+    }
+}
+
+#[test]
+fn silent_machines_add_few_overlaps() {
+    for (shape, machines) in sizes().into_iter().zip([30, 40]) {
+        let mut booked: Vec<Booking> = Vec::new();
+        for _ in 0..100 {
+            booked.push(placed(shape, machines, &booked, &[]).expect("enough machines"));
+        }
+        let steady = groups(&booked).len();
+        for silent in 1..=machines {
+            for _ in 0..10 {
+                let new = placed(shape, machines, &booked, &[silent]).expect("enough answer");
+                assert!(new.tasks().all(|(_, on)| on != MachineId(silent)));
+                booked.push(new);
+            }
+        }
+        let groups = groups(&booked);
+        assert!(groups.len() <= steady + 15, "{} groups", groups.len());
+        assert_eq!(overlaps(&groups), 0, "{shape:?}");
     }
 }
 

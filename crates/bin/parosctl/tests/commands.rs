@@ -227,30 +227,29 @@ fn a_list_numbers_its_names() {
 
 #[test]
 fn show_prints_the_machines() {
-    let three = "10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500";
-    let expected = format!(
-        "Journal `acme/orders':
+    let expected = "Journal `acme/orders':
   Tolerates              - 1 lost machine
-  Nodes                  - {three}
+  Acceptor grid (2 x 2)  - row 1: 10.0.1.1:4500, 10.0.1.2:4500
+                           row 2: 10.0.1.3:4500, 10.0.1.4:4500
   Spare nodes            - none
-  Matchmakers            - {three}
-  Spare matchmakers      - none
-  Controllers            - {three}
-  Proxy leaders          - {three}
-  Batchers               - {three}
-  Unbatchers             - {three}
+  Matchmakers            - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
+  Spare matchmakers      - 10.0.1.4:4500
+  Controllers            - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
+  Proxy leaders          - 10.0.1.4:4500, 10.0.1.1:4500, 10.0.1.2:4500
+  Batchers               - 10.0.1.3:4500, 10.0.1.4:4500, 10.0.1.1:4500
+  Unbatchers             - 10.0.1.2:4500, 10.0.1.3:4500, 10.0.1.4:4500
 
 By machine:
-  10.0.1.1:4500          - node, matchmaker, controller, proxy leader, batcher, unbatcher
-  10.0.1.2:4500          - node, matchmaker, controller, proxy leader, batcher, unbatcher
-  10.0.1.3:4500          - node, matchmaker, controller, proxy leader, batcher, unbatcher
+  10.0.1.1:4500          - node, matchmaker, controller, proxy leader, batcher
+  10.0.1.2:4500          - node, matchmaker, controller, proxy leader, unbatcher
+  10.0.1.3:4500          - node, matchmaker, controller, batcher, unbatcher
+  10.0.1.4:4500          - node, spare matchmaker, proxy leader, batcher, unbatcher
 
 The cell booked these machines when it created the journal.
 `parosctl status details' prints the nodes that are its members now.
-"
-    );
-    assert_eq!(shown(3), expected);
-    let text = shown(5);
+";
+    assert_eq!(shown(4), expected);
+    let text = shown(6);
     let spares = text.lines().filter(|line| line.starts_with("  Spare"));
     for line in spares {
         assert_eq!(line.matches(":4500").count(), 2, "{line}");
@@ -264,8 +263,6 @@ fn show_prints_a_grid_by_row_and_every_role() {
     let shape = Shape::new(QuorumSystem::grid(2, 2));
     let shape = shape.with(IndexRole::Batcher, 2);
     booking.shape = shape.with(IndexRole::Unbatcher, 2);
-    let (id, on) = booking.nodes.spares.pop_first().expect("a spare");
-    booking.nodes.members.insert(id, on);
     let on = [4, 5, 5, 1].map(|n| vec![MachineId(n)]);
     booking.places = booking.shape.index_seats().zip(on).collect();
     let expected = "Journal `acme/orders':
