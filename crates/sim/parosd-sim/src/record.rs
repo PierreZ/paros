@@ -108,6 +108,8 @@ struct Inner {
     /// Do the faults come in waves?
     waves: bool,
     first_machines: FirstMachines,
+    /// The machine that is gone for good ([`crate::departure`]).
+    left: Option<String>,
     /// The machines that the quiet tail holds down.
     held: BTreeSet<String>,
     /// The task whose store the disk of a machine loses before its next start.
@@ -519,6 +521,24 @@ impl Record {
         !self.lock().held.is_empty()
     }
 
+    /// The machine at `ip` stopped, and never starts again.
+    pub fn leaves(&self, ip: &str) {
+        self.lock().left = Some(ip.to_owned());
+        self.count("machine gone for good");
+    }
+
+    /// Whether the machine at `ip` is gone for good.
+    #[must_use]
+    pub fn has_left(&self, ip: &str) -> bool {
+        self.lock().left.as_deref() == Some(ip)
+    }
+
+    /// Whether a machine is gone for good.
+    #[must_use]
+    pub fn lost_one_for_good(&self) -> bool {
+        self.lock().left.is_some()
+    }
+
     /// Stops the machine at `ip` until [`Record::give_back`].
     pub fn hold(&self, ip: &str) {
         self.lock().held.insert(ip.to_owned());
@@ -921,8 +941,8 @@ impl Record {
         let inner = self.lock();
         let now = |at: SocketAddr, task: &Task| {
             let ip = at.ip().to_string();
-            // A machine that is held down runs nothing.
-            let up = !inner.held.contains(&ip);
+            // A machine that is held down, or gone for good, runs nothing.
+            let up = !inner.held.contains(&ip) && inner.left.as_ref() != Some(&ip);
             let machine = inner.machines.get(&ip).filter(|_| up)?;
             Some((machine.id?, machine.running.contains_key(task)))
         };

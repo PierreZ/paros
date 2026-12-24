@@ -1,0 +1,68 @@
+//! The departure: at the levels with long down times, one machine stops while
+//! the faults run, and never starts again.
+//!
+//! No machine takes its address, so the cell gives its seats to nobody: the
+//! journals go on with the spares that they have. After the faults stop, the cell
+//! must be whole on the machines that are left.
+//!
+//! moonpool's fault engine judges the stop, and refuses it when a journal cannot
+//! lose what the machine carries. Then the machine only restarts, and the next try
+//! takes another one.
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+use moonpool_sim::{FaultContext, FaultInjector, RandomProvider, SimulationResult};
+
+use crate::GROUP;
+use crate::record::{KEY, Record};
+
+/// The time before each try, in milliseconds.
+const WAIT_MS: std::ops::Range<u64> = 5_000..30_000;
+
+fn record_of(ctx: &FaultContext) -> Option<Record> {
+    ctx.state().get::<Record>(KEY)
+}
+
+/// The departure of a run ([module docs](self)).
+pub struct Departure;
+
+#[async_trait]
+impl FaultInjector for Departure {
+    fn name(&self) -> &'static str {
+        "departure"
+    }
+
+    async fn inject(&mut self, ctx: &FaultContext) -> SimulationResult<()> {
+        // Swarm: half of the windows with faults have none.
+        if !ctx.random().random_bool(0.5) {
+            return Ok(());
+        }
+        loop {
+            let wait = ctx.random().random_range(WAIT_MS);
+            ctx.sleep(Duration::from_millis(wait)).await?;
+            if ctx.chaos_shutdown().is_cancelled() {
+                return Ok(());
+            }
+            // With faults in waves, each window has its own injector.
+            if record_of(ctx).is_some_and(|record| record.lost_one_for_good()) {
+                return Ok(());
+            }
+            // `cell init` needs every machine that it names.
+            let Some(record) = record_of(ctx).filter(|one| one.reigns().cell().is_some()) else {
+                continue;
+            };
+            let mut up = ctx.ips_in_group(GROUP);
+            up.retain(|ip| !ctx.is_dead(ip));
+            if up.is_empty() {
+                continue;
+            }
+            let ip = &up[ctx.random().random_range(0..up.len())];
+            ctx.crash(ip)?;
+            if ctx.is_dead(ip) {
+                record.leaves(ip);
+                return Ok(());
+            }
+        }
+    }
+}

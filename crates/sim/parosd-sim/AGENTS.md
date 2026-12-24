@@ -14,6 +14,10 @@ recorders and the judges of journal-sim, and the truth of election-sim.
   second one strikes a controller that serves.
 - `src/chain.rs` → `Chain`, the clients of a created journal, which write one
   hash chain through `paros_client::Journal`, and the judge "chain".
+- `src/whole.rs` → the judge "whole": the six parts of the quiet tail, each with
+  its name in the report and in an error.
+- `src/departure.rs` → a machine that stops while the faults run and never starts
+  again, at the levels with long down times.
 - `src/creator.rs` → the part of the program that asks the controller, and the
   judge "create".
 - `src/line.rs` → `Line`, between a machine and the two journals of the cell: it

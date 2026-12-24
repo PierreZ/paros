@@ -95,6 +95,15 @@ state.
   the controller.
 - **Spares**: a node of a cell gets the call to retire. Nobody asks for it, the
   matchmakers refuse the node for ever, and its machine gets no other one.
+- **Whole** (`src/whole.rs`): after the faults stop, the cell is whole on the
+  machines that run. It has six parts: one controller serves and stays; every
+  journal has its members on machines that run, and takes a write; the cell creates
+  a tenant and a journal; every journal gives each record that a client got an
+  answer for; every machine gives the same plan, tenants and journals; and the
+  controller and `status` say the truth of each machine. The report counts how
+  often each part held, and an error of the quiet tail starts with its part
+  (`whole: one state: ...`), when the machines formed a cell. The
+  names below say how a part is judged.
 - **Shape**: two tasks of one role of a journal are on one machine in service.
 - **Whole again**: after the faults stop, a machine does not run a task that is
   booked on it and that keeps nothing on disk. A task that ended does not run.
@@ -165,6 +174,13 @@ state.
   disk since its start, or damage that is there, explains a stop: the judge does
   not compare it with the error.
 
+At the levels with long down times, in half of the windows with faults,
+`src/departure.rs` stops a machine that never starts again, at most one in a run.
+The fault engine refuses the stop when a journal cannot lose the machine. No
+machine takes its address, so the cell gives its seats to nobody, and must be
+whole with one machine less. A run that replaces every first machine has no
+departure, because it needs each address again.
+
 At the levels with rot, `src/rot.rs` also damages every copy of one record of
 a node. The store of that node then refuses to load, and its machine must
 answer that the node is lost. The fault engine seldom allows it, because a lost
@@ -218,7 +234,9 @@ again and links to the last block that it wrote. `ChainTrustsSilence` is one tha
 takes a write with no answer for one that landed. `RegistersUnasked` writes the
 registration of an id that no machine has. `StopsWithNoFault` is a
 machine that stops as if its disk had failed. `NeverSeats` loses
-each record that gives the seats of a lost machine. `FewSpares` books one new
+each record that gives the seats of a lost machine. `NeverBooks` loses each record
+that creates a journal. `ListsAnOldState` is a machine that lists the tenants
+without the last one. `FewSpares` books one new
 journal in two with no spares. `NeverTruncates` writes no checkpoint.
 `TruncatesAtOnce` tries a truncate with no answer again before it takes a request. A judge
 must turn each one red.

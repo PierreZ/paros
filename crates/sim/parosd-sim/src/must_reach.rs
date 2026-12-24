@@ -12,9 +12,10 @@ use std::collections::BTreeSet;
 use journal_sim::level::Level;
 
 use crate::MACHINES;
+use crate::whole::Part;
 
 /// What every level must do.
-const ALWAYS: [&str; 33] = [
+const ALWAYS: [&str; 39] = [
     "chain: a client lost its place",
     "chain: a client left in a write",
     "chain: a write with no answer was there",
@@ -48,6 +49,12 @@ const ALWAYS: [&str; 33] = [
     "read starts at a checkpoint",
     "creation while the truncate waits",
     "every machine keeps the tenants apart",
+    Part::Controller.line(),
+    Part::Journals.line(),
+    Part::Creation.line(),
+    Part::Records.line(),
+    Part::State.line(),
+    Part::Health.line(),
 ];
 
 /// What `status` must say of a journal with a member that is down, in a cell of
@@ -122,6 +129,7 @@ const WANTED: [Wanted; 11] = [
             "init gave up",
             "init on a formed cell gave up",
             "status in a move",
+            "machine gone for good",
         ],
     },
     Wanted {
@@ -145,6 +153,7 @@ const WANTED: [Wanted; 11] = [
             "late register refused while faults ran",
             "machine with a matchmaker in force held down",
             "cell settled with its machine back",
+            "register of a machine that left before its new id",
         ],
     },
     Wanted {

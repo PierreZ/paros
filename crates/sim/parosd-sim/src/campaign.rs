@@ -10,8 +10,10 @@ use std::time::Duration;
 
 use journal_sim::campaign::spread;
 use journal_sim::level::Level;
+use moonpool_sim::engine::Kind;
 use moonpool_sim::{GroupFaults, SimulationBuilder};
 
+use crate::departure::Departure;
 use crate::machine::Machine;
 use crate::must_reach;
 use crate::planted::Break;
@@ -173,12 +175,17 @@ impl Campaign {
             ..
         } = *self;
         // At every level a machine loses its disk in this mode.
-        let kinds = if replaces {
+        let mut kinds = if replaces {
             level.max(Level::Wipe)
         } else {
             level
         }
         .kinds();
+        // A run that replaces every first machine needs each of them back.
+        let departs = level >= Level::LongDown && !replaces;
+        if departs {
+            kinds.push(Kind::Stop);
+        }
         let use_for = if replaces {
             replacements::USE_FOR
         } else {
@@ -215,6 +222,11 @@ impl Campaign {
         };
         let builder = if replaces {
             builder.fault_factory(|| Box::new(Replacements))
+        } else {
+            builder
+        };
+        let builder = if departs {
+            builder.fault_factory(|| Box::new(Departure))
         } else {
             builder
         };
