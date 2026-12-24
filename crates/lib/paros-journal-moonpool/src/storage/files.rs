@@ -7,12 +7,12 @@ use std::io;
 
 use moonpool_core::LocalStorageProvider;
 use moonpool_journal::{
-    CommitError, Journal, JournalConfig, JournalId, OpenError, ReadError, Recovery, Scrub,
+    Batch, CommitError, Journal, JournalConfig, JournalId, OpenError, ReadError, Recovery, Scrub,
     ScrubError, State,
 };
 use paros_consensus::journal::JournalId as ParosJournal;
 
-use super::{MERGE_ABOVE, MERGE_BUDGET};
+use super::MERGE_BUDGET;
 
 /// The kind of a store, a part of the id of its moonpool journal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -300,11 +300,31 @@ pub async fn clear<P: LocalStorageProvider>(provider: &P, dir: &str) -> io::Resu
         .map_err(|e| device_failed("a store is not deleted", &e, &e))
 }
 
-/// Merges the oldest file pairs of `journal` when it holds more than
-/// [`MERGE_ABOVE`] of them, or damage that only a merge removes (a damaged
-/// entry that no key points at any more,
-/// [`Journal::holds_stale_damage`]). A copy that changed in memory refuses the
-/// merge with nothing written; the next commit tries again.
+/// Commits `batch`, then merges when the journal needs it (see [`merge`]),
+/// with at least the bytes that the batch took: a merge that copies less
+/// than the commits write would never catch up with them.
+///
+/// # Errors
+///
+/// `what`, when the commit failed. Else the errors of [`merge`].
+pub(super) async fn commit<P: LocalStorageProvider>(
+    journal: &mut Journal<P>,
+    batch: Batch,
+    what: &'static str,
+) -> io::Result<()> {
+    let before = journal.written_bytes();
+    let committed = journal.commit(batch).await;
+    committed.map_err(|failed| commit_failed(what, failed))?;
+    // A commit that lets old pairs go can leave fewer bytes than before.
+    merge(journal, journal.written_bytes().saturating_sub(before)).await
+}
+
+/// Merges the oldest file pairs of `journal` when it needs it: most of its
+/// bytes are dead or padding, or it holds damage that only a merge removes
+/// (a damaged entry that no key points at any more,
+/// [`Journal::needs_merge`]). It copies `least` bytes, or [`MERGE_BUDGET`]
+/// when that is more. A copy that changed in memory refuses the merge with
+/// nothing written; the next commit tries again.
 ///
 /// A merge reads every live entry that it copies, so it finds rot as a
 /// scrub does, and it marks the entry corrupt: no later scrub reports it.
@@ -321,12 +341,15 @@ pub async fn clear<P: LocalStorageProvider>(provider: &P, dir: &str) -> io::Resu
 ///   reports a known damaged entry at each call until the node writes it
 ///   again, and that is no news.
 /// - The merge failed after a write: the journal is poisoned.
-pub(super) async fn merge<P: LocalStorageProvider>(journal: &mut Journal<P>) -> io::Result<()> {
-    if journal.pairs().len() <= MERGE_ABOVE && !journal.holds_stale_damage() {
+pub(super) async fn merge<P: LocalStorageProvider>(
+    journal: &mut Journal<P>,
+    least: u64,
+) -> io::Result<()> {
+    if !journal.needs_merge() {
         return Ok(());
     }
     let known = damaged_keys(journal);
-    match journal.merge(MERGE_BUDGET).await {
+    match journal.merge(least.max(MERGE_BUDGET)).await {
         Ok(_) | Err(CommitError::CopyChanged { .. }) => {}
         Err(failed) => return Err(commit_failed("a merge failed", failed)),
     }

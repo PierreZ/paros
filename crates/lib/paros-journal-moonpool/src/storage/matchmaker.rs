@@ -13,7 +13,7 @@ use paros_journal::ports::{Scrub, Storage};
 
 use super::files;
 use super::files::{
-    clear, commit_failed, device_failed, gone, merge, open_failed, read_failed, refused,
+    clear, commit, commit_failed, device_failed, gone, open_failed, read_failed, refused,
 };
 use super::node::{ballot_id, id_ballot};
 
@@ -264,14 +264,8 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
         // damaged, and its loss would be silent. Witnessed, a double fault
         // of it is a refusal at every load.
         batch.set_meta(MARK.to_vec());
-        let committed = match open.journal.commit(batch).await {
-            Ok(()) => merge(&mut open.journal).await,
-            Err(failed) => Err(commit_failed(
-                "a batch of a matchmaker did not commit",
-                failed,
-            )),
-        };
-        match committed {
+        let what = "a batch of a matchmaker did not commit";
+        match commit(&mut open.journal, batch, what).await {
             Ok(()) => {
                 open.registry = registry;
                 open.positions = positions;
