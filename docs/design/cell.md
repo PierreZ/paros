@@ -134,7 +134,7 @@ test them.
 - The replicas, the controllers, the proxy leaders, the batchers and the
   unbatchers go, role by role, to the machine of the team that answers and has the
   fewest tasks. On a tie, a replica goes to the last one of the team, where the
-  spare node is: it keeps every record, and a spare node keeps none.
+  spare node is: a member also keeps its votes, and a spare node has none.
 - A shape survives the loss of one machine, or the cell refuses it.
 
 A replica, a proxy leader, a batcher and an unbatcher have an index in place of
@@ -145,10 +145,13 @@ enough to work, so three of each live through the loss of two machines, as the
 nodes of a journal with two spares do.
 
 A journal has three replicas, `2f + 1` for the loss of one machine (Matchmaker
-Paxos §4.5). They hold every chosen record, and the nodes drop a record once two
-replicas hold it. A replica makes no promise and casts no vote. So when a replica
+Paxos §4.5). They hold every chosen record and answer the reads and the writes. The nodes
+drop their votes on a record once two replicas hold it. A replica makes no promise and casts no vote. So when a replica
 finds its own store damaged, its machine deletes the store and runs it again with
-an empty one, under the same index, and it takes the records from the others.
+an empty one, under the same index, and it learns the records again from the nodes
+and the other replicas. In a simulation, a majority of the replicas of a journal
+keep the id of their machine for as long as the journal lives
+(`paros_client::forming`).
 
 The four nodes are the grid of Compartmentalized Paxos (§3.2), in the order of
 their ids: two rows of two. A write needs one whole column, and a new leader
@@ -312,7 +315,8 @@ library in its own machine, and the journal of the election is the only server.
   replicas of a journal. The journal still takes writes, but its next move does
   not end, because `f + 1` replicas must hold the log. It ends when one of the
   two machines comes back with its disk. A new machine at the address runs no replica
-  before #1912 (new spares).
+  before #1912 (new spares). No campaign covers this case: it is one loss more than
+  `2f + 1` replicas live through, and the fault engine never makes it.
 - The leader takes the unbatchers in turn and skips no lost one: with one of three
   gone, one copy of a write in three gets no answer, and the client sends a new copy until one
   does. A client passes over a batcher that does not answer (D20 of

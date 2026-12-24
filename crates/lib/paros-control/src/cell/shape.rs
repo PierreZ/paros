@@ -102,7 +102,7 @@ impl Shape {
         .with(IndexRole::Unbatcher, Self::STATELESS);
 
     /// The replicas: `2f + 1` for one lost machine (Matchmaker Paxos §4.5). The
-    /// nodes drop a record once `f + 1` replicas hold it.
+    /// nodes drop their votes on a record once `f + 1` replicas hold it.
     const REPLICAS: u32 = 3;
 
     /// The tasks of each role that keeps nothing on disk. One is enough to

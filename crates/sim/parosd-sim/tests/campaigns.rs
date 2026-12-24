@@ -273,6 +273,7 @@ fn a_cell_holds_on_rotting_disks() {
             "machine came back without the store of a node",
             "machine came back without the store of a matchmaker",
             "machine came back without the store of a replica",
+            "replica store refused on damage",
             "lost replica starts empty",
             "lost replica holds again what it reported",
             "status with a lost store on a machine that answers",
