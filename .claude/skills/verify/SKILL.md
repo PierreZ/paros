@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Check a paros change by running it the way a user or the simulation runs it - the examples of the touched crate, consensus-sim walks, journal-sim levels and seeds, and the website build - from a fresh clone in a cloud session. Use before you say a change is done, before a commit, and when asked to show that a change works.
+description: Check a paros change by running it the way a user or the simulation runs it - the examples of the touched crate, consensus-sim walks, journal-sim levels and seeds, the local cell of parosd, and the website build - from a fresh clone in a cloud session. Use before you say a change is done, before a commit, and when asked to show that a change works.
 ---
 
 # Verify a change
@@ -30,6 +30,24 @@ themselves: no step needs a secret, a screen or a network host other than the fl
 | the facade `paros` | `cargo run -p paros --example consensus` |
 | `website/` or `paros-wasm` | the `update-the-site` skill: `scripts/build-wasm.sh`, then `npm ci && npm run build` in `website/site` (`nix develop .#site`), and the 390 px and 1280 px check |
 
+### Use the local cell
+
+A change that can reach a running cell or the output of `parosctl` also runs on a real one.
+This is for the use of paros, not for its correctness: the simulation judges that.
+
+1. `scripts/cell.sh up` builds the checkout, starts five machines and waits until the cell is
+   available (five seconds after the build). `scripts/cell.sh shell` gives `parosctl` and
+   `cell`. In a script, set `PAROS_CELL` as `up` prints it.
+2. Use the changed part as a person who sees it for the first time: the command, its
+   `--help`, a wrong input, and the same command while a machine is gone (`cell kill 2`,
+   `cell kill controller`, `cell pause 3`, `cell wipe 4`). Look at `cell ps` and `cell logs`.
+3. Criticize it: is each word clear, does an error say what to do next, how long does it
+   wait in silence, what is missing? Improve what is small in the same PR, and file an issue
+   for the rest.
+4. `scripts/cell.sh clean`.
+
+A wrong behaviour that you see is reproduced in `parosd-sim`, with a judge that turns red.
+
 A run prints what it checked: the example's assertions, the walk's seeds and oracles, the
 level's red and stalled seeds (the must-reach marks go to the hits file, and `nightly judge`
 reads them over all levels). Read that output; a green exit alone shows only that
@@ -49,7 +67,8 @@ A check that cannot fail proves nothing. Pick the one that fits:
 ## 3. Report
 
 Put in the report, for each run: the command, the last lines it printed (the summary, the
-seeds, the judges), and the exit code. Name what you did not run and why (for example, a
+seeds, the judges), and the exit code. For the local cell: what you used, what felt wrong, and
+what you changed. Name what you did not run and why (for example, a
 level that the change does not touch). A red seed is a finding: replay it alone
 (`target/campaigns/nightly replay <level> <seed>`, or `MOONPOOL_WALK_SEED=<seed>`), never
 run it again until it is green.
