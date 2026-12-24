@@ -104,10 +104,11 @@ reports `Inactive`, or it is silent past `Policy::install_ticks`) with a spare m
 store is not lost, or hands the set over to itself when no spare answers: the set serves one member short, and a
 retirement check needs every member (#1736 (no component replaces a matchmaker that stays
 Inactive in the set in force)); the handover gives the spare the state of the set whole [MMP
-§5]. M3 tells a matchmaker or a node that believes an older set the set in force: the latest set
+§5]. M2 also runs with no leader: the stuck member can be the one whose answer the campaigns
+need. M3 tells a matchmaker or a node that believes an older set the set in force: the latest set
 that a member reports active, or that a member of the set before reports as the successor that
 a decree chose (MMP §5: the `Chosen` goes to the old set too, so the old set can name the new
-one when no member of it serves yet). M3 is read last, but a member of the set is told before a
+one when no member of it serves yet). It runs with no leader too. M3 is read last, but a member of the set is told before a
 `Retire` of rule 6: the retirement check needs every member. FoundationDB has the same answer to a stranded generation: its cluster controller starts
 a recovery when a current tlog is excluded, and the recovery opens above every generation that a
 coordinator read [FDB]. Rule 6 retires a

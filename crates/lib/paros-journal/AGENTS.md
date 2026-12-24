@@ -2,8 +2,8 @@
 
 The journal as a library: a program runs its tasks and calls its handle. Layer 2 of
 `scripts/layers.sh`: pure, no runtime, no I/O. The one crate outside the workspace that it
-always uses is `moonpool-buggify` (`FAULT_MARKS` of `scripts/layers.sh`), for `hint!` and
-`shard!`; the `assertions` feature adds `moonpool-assertions`, which only observes.
+always uses is `moonpool-buggify` (`FAULT_MARKS` of `scripts/layers.sh`), for `hint!`,
+`shard!` and the inline `buggify_*!` sites; the `assertions` feature adds `moonpool-assertions`, which only observes.
 
 ## Where a change goes
 

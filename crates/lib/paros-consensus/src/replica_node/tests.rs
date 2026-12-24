@@ -1484,6 +1484,24 @@ fn a_replica_answers_a_beat_with_its_synced_watermark() {
     );
 }
 
+/// A leader sends copies of one beat while it waits for its disk: a replica
+/// behind it reports to each one, and asks for the page once.
+#[test]
+fn a_replica_asks_for_no_page_again_at_a_copy_of_a_beat() {
+    let mut replica = matchmaker_replica();
+    let mut asks = || {
+        replica.step(heartbeat(1, 1, Some(Slot(1)), None, None));
+        let sent = sent_all(&mut replica);
+        let count = |f: fn(&Message) -> bool| sent.iter().filter(|(_, m)| f(m)).count();
+        (
+            count(|m| matches!(m, Message::ChosenWatermark { .. })),
+            count(|m| matches!(m, Message::CatchUpRequest { .. })),
+        )
+    };
+    assert_eq!(asks(), (1, 1), "the beat");
+    assert_eq!(asks(), (1, 0), "its copy");
+}
+
 /// With a replica tier, the leader's floor point is the lowest watermark of
 /// the `f + 1` replicas that reported highest, and the acceptors drop
 /// their votes below it; the colocated replicas keep their learned logs.

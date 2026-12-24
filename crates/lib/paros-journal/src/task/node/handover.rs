@@ -9,11 +9,14 @@
 //! - learns the set in force when a controller tells it
 //!   ([`ClientCall::Publish`]): a steady leader meets no refusal that names
 //!   a later set (#1762 (a leader never learns the set another node
-//!   finished));
+//!   finished)), and with no leader the members of an old set may know no
+//!   later one;
 //! - admits to the core's matchmaker pool each member of a later set that
 //!   an answer names (a `Publish`, a frozen generation's successor, the
 //!   generation in force, a GC answer's newer set) whose address it learned:
-//!   a matchmaker that joined under a new id is in no `JournalConfig`.
+//!   a matchmaker that joined under a new id is in no `JournalConfig`. The
+//!   feedback that a node with no leader asks a matchmaker for names the set
+//!   that it serves and the successor, and their members are admitted too.
 //!
 //! [`ClientCall::Publish`]: crate::wire::ClientCall::Publish
 
@@ -24,30 +27,29 @@ use paros_consensus::membership::MatchmakerSet;
 use paros_consensus::node::MatchmakerStep;
 
 use super::Node;
-use crate::ports::{Network, Storage};
+use crate::ports::{Clock, Network, Storage};
 use crate::wire::ClientAnswer;
 
-impl<S, N> Node<'_, S, N>
+impl<S, N, C> Node<'_, S, N, C>
 where
     S: Storage<Write = WriteOp>,
     N: Network,
+    C: Clock,
 {
     /// Steps one answer of a matchmaker into the core.
     pub(super) fn take_matchmaker_answer(&mut self, reply: FromMatchmaker) {
         // The registrations of a match answer name the nodes of the prior
         // configurations, which the campaign's Phase 1 addresses. A refusal
         // can carry the newest registration that names no node retired
-        // there: a node that joined after every node of its `JournalConfig` was lost
-        // learns only there whom to announce itself to
-        // ([`Node::announce`]), and the core campaigns with that
-        // configuration only once each member is in its pool.
+        // there: the core campaigns with that configuration only once each
+        // member is in its pool.
         // Every answer that names a later matchmaker set (a frozen
         // generation's successor, the generation in force, a GC answer's
         // newer set) admits its members first: a member that joined under
         // a new id is in no `JournalConfig`, and the core ignores a set
         // that names a matchmaker outside its pool.
         if let Some(set) = later_set(&reply) {
-            self.admit_matchmakers(&set);
+            self.admit_later_set(&set);
         }
         if let FromMatchmaker::Match(MatchReply { outcome, .. }) = &reply {
             match outcome {
@@ -83,7 +85,7 @@ where
     /// is later than the set it believes; the answer is the generation that
     /// the node believes after the call.
     pub(super) fn learn(&mut self, set: &MatchmakerSet) -> ClientAnswer {
-        self.admit_matchmakers(set);
+        self.admit_later_set(set);
         if self.core.learn_matchmakers(set) {
             probe!(
                 reachable,
@@ -102,7 +104,7 @@ where
     /// that joined under a new id is in no `JournalConfig` (#1869 (pool
     /// refills)), and the core ignores a set that names a matchmaker
     /// outside its pool.
-    fn admit_matchmakers(&mut self, set: &MatchmakerSet) {
+    pub(super) fn admit_matchmakers(&mut self, set: &MatchmakerSet) -> bool {
         self.book.learn_matchmakers(set);
         let known: Vec<_> = set
             .members()
@@ -110,7 +112,13 @@ where
             .copied()
             .filter(|id| self.book.matchmaker(*id).is_some())
             .collect();
-        if self.core.extend_matchmaker_pool(&known) {
+        self.core.extend_matchmaker_pool(&known)
+    }
+
+    /// Admits the members of a later set that a controller or an answer
+    /// names ([`Node::admit_matchmakers`]).
+    fn admit_later_set(&mut self, set: &MatchmakerSet) {
+        if self.admit_matchmakers(set) {
             probe!(
                 reachable,
                 "paros-journal: a node admits a matchmaker that joined later"

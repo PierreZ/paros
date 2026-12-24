@@ -135,7 +135,8 @@ pub use self::reconfigurer::{
 };
 pub use self::state::{
     DecreeRecord, JournalRegistry, JournalScalars, MatchmakerConfig, MatchmakerHardState,
-    MatchmakerPhase, PendingBootstrap, Registration, RegistrationKind,
+    MatchmakerPhase, PageTaken, PagedRegistry, PendingBootstrap, Registration, RegistrationKind,
+    RegistryPage,
 };
 pub(crate) use self::state::{resolved_phase, resolved_set};
 pub use self::storage::{MemRegistry, RegistryStorage};
@@ -294,8 +295,25 @@ pub struct Matchmaker {
     pending_gc_acks: Vec<(NodeId, GcAck)>,
     /// The limits this matchmaker runs under, fixed at boot
     /// ([`Matchmaker::new`]): the most registrations one page carries
-    /// (#338), [`Limits::registry_page`].
+    /// (#338), [`Limits::registry_page`], and the bootstrap transfers it
+    /// keeps, [`Limits::bootstrap_transfers`].
     limits: Limits,
+    /// The bootstraps that come in pages here (departure M17), at most
+    /// [`Limits::bootstrap_transfers`], in memory only: a matchmaker that restarts
+    /// holds none and asks each owner for the start again.
+    transfers: Vec<Transfer>,
+    /// The count of pages taken into a transfer, the clock that names the
+    /// transfer fed least recently.
+    fed: u64,
+}
+
+/// One bootstrap that comes in pages to a matchmaker (departure M17): the
+/// proposed set, the walk of its pages, and when it last took a page.
+#[derive(Clone, Debug)]
+struct Transfer {
+    set: MatchmakerSet,
+    walk: PagedRegistry,
+    fed: u64,
 }
 
 impl Matchmaker {
@@ -383,6 +401,8 @@ impl Matchmaker {
             pending_reconfigure_replies: Vec::new(),
             pending_gc_acks: Vec::new(),
             limits,
+            transfers: Vec::new(),
+            fed: 0,
         };
         matchmaker.assert_invariants();
         matchmaker
@@ -406,6 +426,13 @@ impl Matchmaker {
     #[must_use]
     pub fn hard_state(&self) -> &MatchmakerHardState {
         &self.hard_state
+    }
+
+    /// The sets of the bootstraps that come in pages here, in memory only
+    /// (departure M17).
+    #[must_use]
+    pub fn transfer_sets(&self) -> Vec<&MatchmakerSet> {
+        self.transfers.iter().map(|t| &t.set).collect()
     }
 
     /// The registry as it stands, in ballot order (same caveat as

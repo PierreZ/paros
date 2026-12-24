@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{JournalRegistry, MatchmakerPhase, PendingBootstrap, Registration, RegistrationKind};
+use super::{MatchmakerPhase, Registration, RegistrationKind, RegistryPage};
 pub use crate::contract::write::Bound;
 use crate::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use crate::types::{Ballot, NodeId};
@@ -465,17 +465,24 @@ pub struct ReconfigureRequest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ReconfigurePurpose {
-    /// Freeze `generation` and report its registry (`StopA`).
+    /// Freeze `generation` and report the page of its registry that starts
+    /// at `from_ballot` (`StopA`; M17: the report comes in pages).
     Stop {
         /// The generation to freeze. A `Stop` names no target (#1766
         /// (matchmaker failure: one owner), rule 5): each owner brings its
         /// own target to the decree, and the decree picks one (MMP §5).
         generation: MatchmakerGeneration,
+        /// Where the page asked for starts (`None`: the start).
+        from_ballot: Option<Ballot>,
     },
-    /// Hand a proposed successor's initial state to one of its members.
+    /// Hand one page of a proposed successor's initial state to one of its
+    /// members (departure M17): the member holds the bootstrap only once the
+    /// pages, in cursor order, rebuilt a registry with the page's digest.
     Bootstrap {
-        /// The proposed set and the reconstructed registry.
-        bootstrap: PendingBootstrap,
+        /// The proposed set.
+        set: MatchmakerSet,
+        /// One page of the reconstructed registry.
+        page: RegistryPage,
     },
     /// Phase 1a of the successor decree over `generation`'s matchmakers.
     DecreePrepare {
@@ -543,11 +550,12 @@ pub enum ReconfigureOutcome {
     Stopped {
         /// The frozen generation.
         generation: MatchmakerGeneration,
-        /// The journal's durable registry: its watermark, its registrations
-        /// at or above it, and its retired nodes. The reconstruction takes
-        /// the maximum watermark, the union above it and the union of the
-        /// retired nodes over its stop quorum.
-        registry: JournalRegistry,
+        /// One page of the journal's frozen registry: its watermark, its
+        /// registrations at or above it, and its retired nodes. A frozen
+        /// registry never changes, so the pages of one member fold into
+        /// one registry; the reconstruction folds whole registries over its
+        /// stop quorum.
+        page: RegistryPage,
         /// The chosen successor, if learned.
         successor: Option<MatchmakerSet>,
         /// The highest decree ballot this matchmaker has promised for the
@@ -615,6 +623,17 @@ pub enum ReconfigureOutcome {
         phase: MatchmakerPhase,
         /// The successor of `current`, if learned.
         successor: Option<MatchmakerSet>,
+    },
+    /// A bootstrap of `set` comes in pages here, and this member holds
+    /// none yet (departure M17): send the page that starts at
+    /// `next_from_ballot` (`None`: the start).
+    BootstrapPaged {
+        /// The proposed set of the transfer.
+        set: MatchmakerSet,
+        /// The digest of the whole registry of the transfer.
+        digest: u64,
+        /// Where the page that this member asks starts.
+        next_from_ballot: Option<Ballot>,
     },
 }
 

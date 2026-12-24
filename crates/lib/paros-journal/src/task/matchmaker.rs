@@ -9,7 +9,10 @@ use std::collections::BTreeMap;
 
 use moonpool_buggify::hint;
 use paros_consensus::Matchmaker;
-use paros_consensus::matchmaker::{MatchmakerPhase, MatchmakerWriteOp, RegistryStorage};
+use paros_consensus::matchmaker::{
+    FromMatchmaker, MatchmakerPhase, MatchmakerWriteOp, ReconfigureOutcome, ReconfigureReply,
+    RegistryStorage,
+};
 use paros_consensus::membership::MatchmakerId;
 
 use crate::config::{Address, AddressBook, JournalConfig, Role};
@@ -90,7 +93,7 @@ where
             announce(config, id, &me, &network, &mut asked, ticks).await;
             continue;
         };
-        // A request of a node, or a controller that asks for the feedback,
+        // A request of a node, or a task that asks for the feedback,
         // reaches a matchmaker. Anything else is not for it: a correct peer
         // does not send it here.
         let (request, reply_to) = match packet {
@@ -118,6 +121,23 @@ where
         }
         let replies = ready.replies();
         ready.advance();
+        // The matchmaker holds a part of a bootstrap, in memory only: a
+        // restart here loses it, and the next page gets the answer that asks
+        // the first page again (departure M17).
+        if replies.iter().any(|(_, reply)| {
+            matches!(
+                reply,
+                FromMatchmaker::Reconfigure(ReconfigureReply {
+                    outcome: ReconfigureOutcome::BootstrapPaged {
+                        next_from_ballot: Some(_),
+                        ..
+                    },
+                    ..
+                })
+            )
+        }) {
+            hint!("paros-journal: a matchmaker holds a part of a bootstrap").await;
+        }
         report(config, &matchmaker, &network);
         // Each answer of the batch answers the request: it goes to its
         // sender.

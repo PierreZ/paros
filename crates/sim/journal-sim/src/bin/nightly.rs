@@ -16,6 +16,9 @@
 //! - `nightly two <level> <seeds>`: runs `seeds` seeds of two journals on
 //!   the same machines ([`ParosJournals`]) at `level`, and fails when one is
 //!   red or stalled. `nightly replay-two <level> <seed>` replays one.
+//! - `nightly replay-learners <level> <seed>`: replays a seed of a journal
+//!   of five members whose only two learners of a slot lose their disks
+//!   ([`Aim::Learners`]).
 //! - `nightly judge <hits>...`: reads the hits of every run of the night,
 //!   and fails when an entry of the must-reach list held on no seed of any
 //!   run ([`must_reach::unreached`]).
@@ -30,8 +33,8 @@ use journal_sim::campaign::Campaign;
 use journal_sim::inputs::OUTSIDE_THE_CONTRACT;
 use journal_sim::level::Level;
 use journal_sim::must_reach::{self, MUST_REACH, Seen};
-use journal_sim::under_test::ParosJournal;
 use journal_sim::under_test::journals::ParosJournals;
+use journal_sim::under_test::{Aim, ParosJournal};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -44,6 +47,9 @@ fn main() -> ExitCode {
         ["replay", level, seed] => replay(level, seed, |level| {
             Campaign::new(ParosJournal::default(), level)
         }),
+        ["replay-learners", level, seed] => replay(level, seed, |level| {
+            Campaign::new(ParosJournal::default().of_five(Aim::Learners), level)
+        }),
         ["replay-two", level, seed] => {
             replay(level, seed, |level| ParosJournals::two().campaign(level))
         }
@@ -51,7 +57,8 @@ fn main() -> ExitCode {
             eprintln!(
                 "usage: nightly run <level> <seeds> <hits> | nightly judge <hits>... \
                  | nightly replay <level> <seed> | nightly canary <level> <seeds> \
-                 | nightly two <level> <seeds> | nightly replay-two <level> <seed>"
+                 | nightly two <level> <seeds> | nightly replay-two <level> <seed> \
+                 | nightly replay-learners <level> <seed>"
             );
             ExitCode::FAILURE
         }

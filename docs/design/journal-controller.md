@@ -142,12 +142,14 @@ configuration carries the address of each member as an endpoint (`AcceptorConfig
 the matchmakers record it with the configuration, a node learns a new member from the
 configuration of a message before the core steps it, and a hint names the address of the leader.
 A new machine can come when every node of its `JournalConfig` is lost: its announcements then
-reach no live node. A matchmaker that refuses its campaign names the newest configuration it
-keeps, so the node learns where its members are and announces itself to them. A handle or a
-batcher that gets no answer in time asks the matchmakers for their feedback, which names the
-newest registration and the newest reconfiguration that each one keeps, and learns where the
-members of both are. It needs both: a late campaign can register an old configuration above the
-reconfiguration that names the live members.
+reach no live node. A node that knows no leader therefore asks the matchmakers for their
+feedback, which names the newest registration and the newest reconfiguration that each one keeps,
+learns where the members of both are, and announces itself to them. A handle or a batcher that gets
+no answer in time asks the matchmakers the same way. Each needs both: a late campaign can register
+an old configuration above the reconfiguration that names the live members. The refusal of a
+campaign is not enough for a node: `Released` and `Retired` name a configuration, but
+`BelowWatermark` names none, and a floor that rises with each new leader can refuse one campaign
+after the other.
 A matchmaker set carries addresses the same way (Pierre's choice, #1869 step 4: the address
 in the set, like a configuration). A handover names the address of each member of its target
 (`MatchmakerReconfigurer::start_naming`), the decree chooses the set with them, and each member
@@ -158,7 +160,7 @@ controller that did not ask it for feedback for two controller beats where it is
 (`Feedback::MatchmakerAnnounce`), so the controller asks it from then on, offers it as a spare
 matchmaker and names its address in a handover onto it. A handle, a batcher or a node that asks
 the matchmakers for their feedback learns the set in force and its successor with their
-addresses, so a task that knows only lost matchmakers finds the live ones.
+addresses, so a task that reaches one matchmaker finds the set in force.
 The controller keeps no durable state for it: a controller that restarts learns the new node from
 its next announcement, or from the configurations in the feedback of the nodes.
 
@@ -365,7 +367,10 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     `noself`). With no spare and every stuck member silent, the hold is `NoSpareMatchmaker`; the
     simulations never reach it, since the fault engine never takes more matchmakers than the
     spares can replace (Pierre, 2026-12-13). M2 keeps the place of rule 3b: after rules 7 to 14,
-    before rule 6. A lost store never serves under its id again: every matchmaker store holds
+    before rule 6. With no leader, rule 1 reads M2 before M3: a check of a retirement that did not
+    end can leave its record at some matchmakers, which then refuse each campaign on a
+    configuration that names the node. When a quorum then needs the stuck member, no campaign
+    wins until a handover drops the record (departure M2). A lost store never serves under its id again: every matchmaker store holds
     an identity mark, and a store with no mark refuses every bootstrap.
   - **M3, a party that missed the publication** (found by the quiet-tail judge of journal-sim,
     C1 of the stage 1 close-out, 2026-12-12; #1727, #1762). A handover publishes the chosen set
@@ -380,9 +385,11 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     takes the place of a `Steady` or of a hold, so a member that cannot activate never starves
     a heal (the lesson of #1589). It takes the place of one order, a `Retire`, and only to tell a
     member of the set: the check of a retirement needs every member, so it cannot end before
-    that member serves, and M2 replaces a member that never does. With no leader, M3
-    tells only matchmakers (a node needs no set to wait): a member of the set before, and a
-    member of the set in force, which can be what keeps the set from a majority that serves.
+    that member serves, and M2 replaces a member that never does. M3 runs with no leader
+    too. It tells a member of the set before, a member of the set in force, which can be what
+    keeps the set from a majority that serves, and then each node that believes an older set:
+    the matchmakers that such a node asks can know no later set, since M3 tells a frozen member
+    only the set that follows its own.
     The feedback does not say which member holds the bootstrap, so M3 tells the matchmakers
     that lag in turn, one at each tick that the set serves: after an owner reboot, a set can
     serve at one member, with a second that holds the bootstrap and a third that holds none,
