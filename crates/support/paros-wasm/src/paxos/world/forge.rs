@@ -65,6 +65,7 @@ impl World {
                     command: command.clone(),
                     config: None,
                     chosen: Slot(0),
+                    column: None,
                 }),
             );
         }

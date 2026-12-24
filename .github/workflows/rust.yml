@@ -38,7 +38,7 @@ env:
   # debug for the `test` job. They run in the `journal-sim` job, in the
   # `campaigns` profile of Cargo.toml: release code with debug assertions and
   # overflow checks on.
-  CAMPAIGNS: (package(election-sim) & binary(campaigns)) | (package(journal-sim) & binary(paros_journal)) | (package(parosd-sim) & binary(campaigns)) | (package(replicated-state-machine-sim) & binary(campaigns)) | (package(parosd) & binary(journal_calls))
+  CAMPAIGNS: (package(election-sim) & binary(campaigns)) | (package(journal-sim) & binary(paros_journal)) | (package(parosd-sim) & binary(campaigns)) | (package(replicated-state-machine-sim) & binary(campaigns)) | (package(parosd) & binary(client))
 
 jobs:
   # Which jobs a pull request needs (`scripts/ci-plan.py rust`). `rust` is
@@ -174,10 +174,10 @@ jobs:
         run: nix develop --command cargo run -p paros-client --example client
       - name: Run the client example election
         run: nix develop --command cargo run -p paros-client --example election
-      # parosctl against a cell under moonpool-sim: an answer that is lost, a reference of a
-      # dead process (`crates/bin/parosd/examples/`).
-      - name: Run cell_sim
-        run: nix develop --command cargo run -p parosd --example cell_sim
+      # A program that uses a cell of five real machines under moonpool-sim, while one machine
+      # dies (`crates/bin/parosd/examples/`).
+      - name: Run the parosd example cell
+        run: nix develop --command cargo run -p parosd --example cell
       # The programs parosd and parosctl on real sockets and a real disk: five machines form a
       # cell, one dies, the controller dies, and all five die together and come back. No record
       # is lost. It runs each parosctl command of `docs/demo.md` (`scripts/check-demo.sh`).

@@ -709,6 +709,7 @@ mod tests {
             command: write("beta"),
             config: None,
             chosen: Slot(0),
+            column: None,
         };
         let content = node_message(&accept, true);
         assert_eq!(
@@ -1047,6 +1048,7 @@ mod tests {
                 floor: None,
                 watermark: None,
                 chosen_watermark: Slot(0),
+                beat: 0,
             },
             true,
         );
@@ -1299,6 +1301,7 @@ mod tests {
             command: write("beta"),
             config: None,
             chosen: Slot(0),
+            column: None,
         };
         let own = node_message(&accept(0), true);
         assert!(own.fields.iter().all(|field| field.name != "leader"));

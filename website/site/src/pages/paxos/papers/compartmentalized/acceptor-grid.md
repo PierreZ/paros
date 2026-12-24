@@ -41,5 +41,5 @@ majority in its test with batches (section 8.1).
 
 - The same full rows and columns: `QuorumSystem::Grid` ([`quorum_system.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/membership/quorum_system.rs)).
 - [Departure D1](https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md#compartmentalized-paxos): the log entry and the round give the column.
-- [Limit L32](https://github.com/PierreZ/paros/blob/main/docs/design/known-limits.md#the-consensus-core): the leader does not avoid a column with a dead acceptor. The log entry waits
-  for a new round.
+- [Departure D19](https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md#compartmentalized-paxos): the leader skips a column with a dead acceptor. A log entry that
+  waits there gets a new round.

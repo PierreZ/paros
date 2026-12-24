@@ -29,7 +29,9 @@ memory, a small executor and the machines. The `checks` job runs each of them.
 
 - **Every task and the handle reach a node through an `AddressBook`.** Never read
   `JournalConfig::nodes` to reach a node: the pool grows after the journal starts.
-- **Each shard has one caller**, because the last `shard!` call is the whole truth.
+- **Each shard has one caller**, because the last `shard!` call is the whole truth. Several
+  callers are right only when each one declares the shared state of the run (`Ledger`), as for
+  the node pool and the replica tier.
 - **A wrapper of a `Network` forwards `host`.** The method has no default: with a lost `host`,
   `shard!` names addresses that the simulation does not know, and it protects nothing.
 - **A new probe goes on the must-reach list of journal-sim in the same pull request**

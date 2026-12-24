@@ -14,9 +14,12 @@
       url = "git+https://github.com/oxalica/rust-overlay?shallow=1";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # Builds the dependencies of the programs apart, so that a change of paros
+    # builds only paros again.
+    crane.url = "git+https://github.com/ipetkov/crane?shallow=1";
   };
 
-  outputs = { self, nixpkgs, systems, flake-utils, rust-overlay }:
+  outputs = { self, nixpkgs, systems, flake-utils, rust-overlay, crane }:
     flake-utils.lib.eachDefaultSystem (system:
       let
         overlays = [ (import rust-overlay) ];
@@ -57,6 +60,37 @@
         # The tools of a Specular run: Specular, Java 21 and Maven for its jars, git
         # and gh for its code analysis.
         specularTools = [ specular pkgs.jdk21 pkgs.maven pkgs.git pkgs.gh ];
+
+        # parosd and parosctl, built by nix for the image. A document or a script
+        # that changes builds nothing again.
+        craneLib = (crane.mkLib pkgs).overrideToolchain (_: rust-toolchain);
+        programsArgs = {
+          pname = "parosd";
+          version = "0.0.0";
+          src = pkgs.lib.fileset.toSource {
+            root = ./.;
+            fileset = pkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./crates ];
+          };
+          strictDeps = true;
+          doCheck = false;
+          cargoExtraArgs = "--locked -p parosd -p parosctl --bins";
+        };
+        programs = craneLib.buildPackage (programsArgs // {
+          cargoArtifacts = craneLib.buildDepsOnly programsArgs;
+        });
+
+        # One machine of the cell of compose.yaml: the two programs and a small
+        # shell. It is a script that writes the image, for `docker load`.
+        image = pkgs.dockerTools.streamLayeredImage {
+          name = "paros";
+          tag = "local";
+          contents = [ programs pkgs.bashInteractive pkgs.busybox pkgs.dockerTools.fakeNss ];
+          extraCommands = "mkdir -m 1777 tmp";
+          config = {
+            Entrypoint = [ "/bin/parosd" ];
+            WorkingDir = "/";
+          };
+        };
 
       in
       {
@@ -131,7 +165,39 @@
           buildInputs = specularTools;
         };
 
-        packages.specular = specular;
+        # A cell of five parosd on this host (docs/demo.md): `nix run .#cell` builds
+        # the programs of the checkout it is started in, and runs scripts/cell.sh.
+        apps.cell = {
+          type = "app";
+          program = "${pkgs.writeShellApplication {
+            name = "paros-cell";
+            runtimeInputs = [ rust-toolchain pkgs.gcc pkgs.git ];
+            text = ''
+              root=$(git rev-parse --show-toplevel)
+              export IN_NIX_SHELL=''${IN_NIX_SHELL:-impure}
+              exec "$root/scripts/cell.sh" "$@"
+            '';
+          }}/bin/paros-cell";
+        };
+
+        # The cell of compose.yaml, one container for each machine (docs/demo.md):
+        # `nix run .#compose' builds the image, loads it, and starts the cell.
+        apps.compose = {
+          type = "app";
+          program = "${pkgs.writeShellApplication {
+            name = "paros-compose";
+            runtimeInputs = [ pkgs.git ];
+            text = ''
+              root=$(git rev-parse --show-toplevel)
+              exec "$root/scripts/compose.sh" "$@"
+            '';
+          }}/bin/paros-compose";
+        };
+
+        packages = {
+          inherit specular;
+          # The image runs Linux programs, so only Linux builds it.
+        } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux { inherit image; };
 
         apps.specular = {
           type = "app";

@@ -21,6 +21,7 @@ use paros_protocol::HealthReply;
 use super::{Machinery, gone};
 use crate::answer;
 use crate::machine::MachineError;
+use crate::watch::Watch;
 
 /// The view of one reign.
 #[derive(Default)]
@@ -74,7 +75,10 @@ impl Checks {
     }
 
     /// Asks the machines, round after round, until the clock stops.
-    pub(super) async fn run<P: RpcProviders, W>(&self, on: &Machinery<'_, P, W>) -> MachineError {
+    pub(super) async fn run<P: RpcProviders, W: Watch>(
+        &self,
+        on: &Machinery<'_, P, W>,
+    ) -> MachineError {
         let time = on.providers.time();
         loop {
             let began = time.timer();
@@ -85,6 +89,7 @@ impl Checks {
                     let round = ask(on, machines).await;
                     if let Some(seen) = &mut *self.lock() {
                         seen.view.round(round);
+                        on.watch.round(&seen.view);
                     }
                     on.settings.health
                 }

@@ -17,11 +17,12 @@ use paros_journal::config::Role;
 
 /// A role whose tasks have an index in place of an id.
 ///
-/// The order is the one of the tags in the bytes: 3 for a batcher and 4 for
-/// an unbatcher. The tags 1 (replica) and 2 (proxy leader) are kept for the two
-/// other roles of Compartmentalized Paxos.
+/// The order is the one of the tags in the bytes: 2 for a proxy leader, 3 for
+/// a batcher and 4 for an unbatcher. The tag 1 is kept for a replica.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum IndexRole {
+    /// A proxy leader (§3.1).
+    ProxyLeader,
     /// A batcher (§4.1).
     Batcher,
     /// An unbatcher (§4.2).
@@ -30,10 +31,11 @@ pub enum IndexRole {
 
 impl IndexRole {
     /// Every role with an index, in their order.
-    pub const ALL: [Self; 2] = [Self::Batcher, Self::Unbatcher];
+    pub const ALL: [Self; 3] = [Self::ProxyLeader, Self::Batcher, Self::Unbatcher];
 
     pub(super) fn tag(self) -> u8 {
         match self {
+            Self::ProxyLeader => 2,
             Self::Batcher => 3,
             Self::Unbatcher => 4,
         }
@@ -63,6 +65,7 @@ impl IndexSeat {
     pub fn task(self) -> Role {
         let index = usize::try_from(self.index).expect("a u32 fits a usize");
         match self.role {
+            IndexRole::ProxyLeader => Role::ProxyLeader(index),
             IndexRole::Batcher => Role::Batcher(index),
             IndexRole::Unbatcher => Role::Unbatcher(index),
         }
@@ -82,7 +85,15 @@ pub struct Shape {
 impl Shape {
     /// The shape of every new journal of a cell, the two of the cell itself
     /// included.
-    pub const CELL: Self = Self::new(QuorumSystem::Majority);
+    pub const CELL: Self = Self::new(QuorumSystem::Majority)
+        .with(IndexRole::ProxyLeader, Self::STATELESS)
+        .with(IndexRole::Batcher, Self::STATELESS)
+        .with(IndexRole::Unbatcher, Self::STATELESS);
+
+    /// The tasks of each role that keeps nothing on disk. One is enough to
+    /// work, and nothing replaces a lost one before a machine registers at its
+    /// address, so a journal lives through two losses one after the other.
+    const STATELESS: u32 = 3;
 
     /// The matchmakers that are members of the first set.
     pub const MATCHMAKERS: usize = 3;
@@ -108,12 +119,9 @@ impl Shape {
 
     /// The same shape, with `count` tasks of `role`.
     #[must_use]
-    pub fn with(mut self, role: IndexRole, count: u32) -> Self {
-        for (one, known) in IndexRole::ALL.into_iter().zip(&mut self.counts) {
-            if one == role {
-                *known = count;
-            }
-        }
+    pub const fn with(mut self, role: IndexRole, count: u32) -> Self {
+        // `IndexRole::ALL` has the roles in the order of their declaration.
+        self.counts[role as usize] = count;
         self
     }
 
@@ -124,6 +132,13 @@ impl Shape {
             QuorumSystem::Majority => Self::MAJORITY_MEMBERS,
             QuorumSystem::Grid { rows, cols } => rows.saturating_mul(cols),
         }
+    }
+
+    /// The machines that must answer before the cell books a journal of this
+    /// shape: each member needs a machine of its own.
+    #[must_use]
+    pub fn least_machines(&self) -> usize {
+        self.members().max(Self::MATCHMAKERS)
     }
 
     /// The most machines that carry a journal of this shape at its birth.

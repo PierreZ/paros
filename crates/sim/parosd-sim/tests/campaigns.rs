@@ -21,7 +21,7 @@ const ROUND: usize = 6;
 const ROUNDS: usize = 10;
 
 /// What every level must do.
-const ALWAYS: [&str; 23] = [
+const ALWAYS: [&str; 27] = [
     "cell formed",
     "journal created",
     "task of a created journal",
@@ -45,6 +45,10 @@ const ALWAYS: [&str; 23] = [
     "status showed a whole cell",
     "status with no controller",
     "status of a healing journal after the faults",
+    "late register of a lost machine",
+    "control journal truncated",
+    "read starts at a checkpoint",
+    "creation while the truncate waits",
 ];
 
 /// Counts that a level with faults must reach while the faults run.
@@ -107,9 +111,14 @@ fn holds_in_waves(level: Level) {
 /// Runs rounds at `level` with machines that break a rule, until a
 /// seed is red with a cause that names each of `rules`.
 fn turns_red(level: Level, planted: Break, rules: &[&str]) {
+    turn_red(|| Campaign::new(level, ROUND), planted, rules);
+}
+
+/// [`turns_red`] with rounds of `campaign`.
+fn turn_red(campaign: impl Fn() -> Campaign, planted: Break, rules: &[&str]) {
     let mut red = Vec::new();
     for _ in 0..ROUNDS {
-        let report = Campaign::new(level, ROUND).plant(planted).run();
+        let report = campaign().plant(planted).run();
         println!("{}", report.text());
         red.extend(report.red);
         let named = |rule: &&str| red.iter().any(|(_, cause)| cause.contains(*rule));
@@ -117,7 +126,7 @@ fn turns_red(level: Level, planted: Break, rules: &[&str]) {
             return;
         }
     }
-    panic!("{planted:?} at {level:?} did not turn {rules:?} red: {red:?}");
+    panic!("{planted:?} did not turn {rules:?} red: {red:?}");
 }
 
 #[test]
@@ -128,6 +137,7 @@ fn a_cell_holds_on_a_calm_network() {
             "init stopped in the middle",
             "reign goes on in the same term",
             "takeover that outlives its lease",
+            "late register refused while faults ran",
         ],
     );
 }
@@ -139,6 +149,7 @@ fn a_cell_comes_back_when_every_machine_restarts() {
         &[
             "whole cell restarted",
             "controller stopped before its answer",
+            "truncate to the checkpoint of another controller",
         ],
     );
 }
@@ -172,8 +183,16 @@ fn a_cell_heals_from_a_lost_disk() {
             "machine lost its disk",
             "lost node answers",
             "lost node of a created journal answers",
-            "health showed a lost machine and one that is down",
-            "status showed a new machine and one that is down",
+            "journals went on without two machines",
+            "journal went on with one proxy leader",
+            "health of a machine that did not register",
+            "status showed a machine that did not register",
+            "health showed a replaced machine and one that is down",
+            "status showed a replaced machine and one that is down",
+            "machine registered",
+            "machine with a new id starts at a checkpoint",
+            "register of a replaced machine",
+            "late register refused while faults ran",
         ],
     );
 }
@@ -249,6 +268,20 @@ fn a_machine_that_loses_a_matchmaker_store_with_no_fault_turns_red() {
 }
 
 #[test]
+fn a_machine_that_starts_no_diskless_task_again_turns_red() {
+    turns_red(Level::Reboot, Break::NoDiskless, &["whole again:"]);
+}
+
+#[test]
+fn a_journal_with_two_proxy_leaders_turns_red_when_it_loses_both() {
+    turns_red(
+        Level::Wipe,
+        Break::TwoProxyLeaders,
+        &["only proxy leader 0 of"],
+    );
+}
+
+#[test]
 fn a_machine_that_stops_reading_the_control_journal_turns_red() {
     turns_red(Level::Calm, Break::StopsReading, &["liveness:"]);
 }
@@ -284,6 +317,17 @@ fn a_controller_that_hides_a_task_turns_red() {
 }
 
 #[test]
+fn a_controller_that_trusts_an_address_turns_red() {
+    // In waves a controller serves for longer, so it sees such a machine more
+    // often.
+    turn_red(
+        || Campaign::new(Level::Wipe, 4).in_waves(),
+        Break::HealthTrustsAddress,
+        &["and its disk is lost"],
+    );
+}
+
+#[test]
 fn a_status_that_trusts_silence_turns_red() {
     turns_red(Level::Reboot, Break::StatusTrustsSilence, &["status:"]);
 }
@@ -315,4 +359,27 @@ fn a_status_with_no_time_limit_turns_red() {
 #[test]
 fn a_creation_under_a_new_request_id_turns_red() {
     turns_red(Level::Calm, Break::NewIdOnRepeat, &["create:"]);
+}
+
+#[test]
+fn a_controller_that_registers_a_lost_machine_turns_red() {
+    turns_red(Level::Calm, Break::RegistersUnasked, &["service:"]);
+}
+
+#[test]
+fn a_control_journal_that_never_gets_shorter_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::NeverTruncates,
+        &["the control journal stays long"],
+    );
+}
+
+#[test]
+fn a_controller_that_truncates_again_at_once_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::TruncatesAtOnce,
+        &["no creation lands while the truncate has no answer"],
+    );
 }

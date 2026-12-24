@@ -30,9 +30,11 @@ a quorum system where **position**, not count, decides membership in a quorum ([
 | A round's column | recorded in the open `Round` (`Round::column`) | no |
 
 The layout is a pure function of the configuration, so every node derives the same grid. A
-slot's column is a function of the slot and the leader's round, not a draw: D1 of
+slot's column is a function of the slot and the leader's round, not a draw, past a late
+column (D19): D1 of
 [`paper-departures.md`](../../design/paper-departures.md). A new round gives the slot the next
-pair of proxy and column, so a slot meets every column in `p * cols` rounds.
+pair of proxy and column, so a slot meets every column in `p * cols` rounds of the pair rule. With
+no proxy leader the leader skips a late column in every round.
 
 **The quorums** (the `QuorumSystem::Grid` doc):
 
@@ -78,10 +80,14 @@ A `3 × 2` grid: six acceptors, two columns of three.
 
 ## 5. Recovery flow
 
-- **A stuck column.** A column with one acceptor down holds its slots, and the apply walk stalls
-  behind the first. The leader never sends the `Accept` again. One election timeout later a new
-  round opens (`node/recover.rs`, frankenpaxos's `Recover`), and its ballot gives the slot the
-  next column. Its Phase 1 finds the slot's vote in the old column, so the new column proposes the
+- **A lost member.** A column with one acceptor down decides nothing. The leader hears no answer of
+  that acceptor to its beats, so two beats later it gives the slots of the column to the others
+  (`node/columns.rs`, D19 of [`paper-departures.md`](../../design/paper-departures.md)). The
+  column gets slots again once the acceptor answers.
+- **A stuck slot.** A slot that went to the column before the leader knew holds, and the apply walk
+  stalls behind it. The leader never sends the `Accept` again. One election timeout later a new
+  round opens (`node/recover.rs`, frankenpaxos's `Recover`), and its ballot gives the slot another
+  column. Its Phase 1 finds the slot's vote in the old column, so the new column proposes the
   same value ([pipelining and recovery](pipelining-and-resend.md)).
 - **A leader change.** Phase 1 holds a whole row, so it meets the Phase-2 quorum of every
   column at every lower ballot. The P2c merge works unchanged.
@@ -107,8 +113,8 @@ stops at its first fault, and an `n × 1` grid is a write-all.
 
 ## 7. Liveness
 
-- Steady state survives no failure **in a column**: one dead acceptor freezes its column until
-  a new round moves the slot to the next column.
+- A column survives no failure: one dead acceptor stops it. The leader skips the column, and the
+  slots that it already gave to it wait for a new round.
 - An election needs one whole live row. One dead acceptor in each row stops elections, and so
   stops every later reconfiguration: that is past the fault bound of the paper
   ([`specs/tla/reconfig-guards/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/reconfig-guards/), `no_proven`).
@@ -135,6 +141,7 @@ stops at its first fault, and an `n × 1` grid is a write-all.
 |---|---|
 | The quorum system | `paros-consensus/src/membership/quorum_system.rs`: `QuorumSystem::Grid`, `grid`, `column_of`, `row_of`, `is_phase1_quorum_in`, `is_phase2_quorum_in`, `phase2_addressees` |
 | The configuration's view | `paros-consensus/src/membership/acceptor_config.rs`: `has_phase1_quorum_in`, `has_phase2_quorum_in`, `column_of`, `tolerates_silence_of_the_rest` (the proof of a journal controller's move: all but `tolerated_failures` members answered) |
+| Skipping a column | `paros-consensus/src/node/columns.rs`: the members that the leader hears, `pick_column` |
 | Moving a stuck slot | `paros-consensus/src/node/recover.rs`: a new round on a stalled log; `membership/acceptor_config.rs`: `column_of(slot, round)` |
 | The column choice | `ColocatedNode::propose_in`: a driver may name the column (D1 of [`paper-departures.md`](../../design/paper-departures.md)); only consensus-sim and paros-wasm use it |
 | The journal | `paros-journal/src/config.rs`: `JournalConfig::quorum` (fixed for the life of a journal), `JournalConfig::configuration` (every configuration of the journal); `paros-journal/src/shard.rs`: `keep_of`, all but `tolerated_failures` stores of a grid configuration |
@@ -151,7 +158,12 @@ stops at its first fault, and an `n × 1` grid is a write-all.
   small systems.
 - Walk sites "cluster: a round ran on a column the driver named" and "cluster: a leader opened
   a new round on a stalled log"; core probes "recover: a stalled log opens a new round" and
-  "phase2: an Accepted from outside the round's column or configuration is not counted".
+  "phase2: an Accepted from outside the round's column or configuration is not counted" and
+  "phase2: a round skips a late column".
+- The walk `Flavor::lost_member`: a member stays down or slow while a client writes. Its judges are
+  `STEADY_GRID`, `GRID_ADVANCES` and `COLUMN_SERVES`, and its controls `AnswersForTheLost`,
+  `PairColumn`, `SkipsEveryRound` and `DeafToTheReturnedMember`. `Flavor::lost_member_direct` is the
+  walk with no proxy leader; it adds the judge `NO_LOST_COLUMN` and the control `PairRuleInTurns`.
 - The trace rule "a ballot wins on half of its grid" (`cluster/trace/rules.rs`).
 - `journal-sim` runs grid journals (2 × 2, 2 × 3, 3 × 2) at every level, under the judges of
   the journal and the marks "a grid journal chooses writes in every column" and "a grid leader
@@ -159,7 +171,8 @@ stops at its first fault, and an `n × 1` grid is a write-all.
   lets the fault engine take one store of each grid configuration more than the grid tolerates
   (the node pool keeps its rule, and each seed has two spares or more) and turns red, and its
   twin without the break, `a_grid_journal_heals_its_wipes`, is green. In both, a nemesis asks
-  for wipes of a whole column at one instant (`under_test/column_wipe.rs`). The seal of
+  for wipes of a whole column at one instant (`under_test/column_wipe.rs`), beside the
+  wipes of single nodes that come several times a second (`under_fast_wipes`). The seal of
   a row is judged by consensus-sim (`lagging_grid_reads`), not by journal-sim.
 
 **Divergences from the sources:**

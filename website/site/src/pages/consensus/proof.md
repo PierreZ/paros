@@ -27,7 +27,7 @@ Each flavor of `for_each_flavor!` has its row, or the build fails.
 | Flavor | Trace view | Walks |
 |---|---|---|
 | Single decree | `decree` | the decree walk (`src/decree.rs`) |
-| Multi-Paxos on a majority and a grid | `multi_paxos` | `multi_paxos`, `compaction`, `grid` |
+| Multi-Paxos on a majority and a grid | `multi_paxos` | `multi_paxos`, `compaction`, `grid`; `lost_member`, `lost_member_direct` (a member of a grid that is down or slow while a client writes, with and without proxy leaders, oracles only) |
 | Proxy leaders | `proxy_leader` | `proxies`, `compartments`; `lost_proxy` (a proxy leader that is down, slow or cut off while a client writes, oracles only) |
 | Batchers | `batcher` | the batcher walk (`src/batcher.rs`) |
 | Replicas and the read replica | `compartments` | `compartments_compacting`; `seated_again`, `seated_again_moved` (a replica that loses its disk and comes back empty; oracles only) |

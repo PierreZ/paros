@@ -86,12 +86,14 @@ impl World {
 
     /// Queue one message.
     pub(in crate::paxos::world) fn send(&mut self, from: Party, to: Party, envelope: Envelope) {
+        let column = self.column_of_message(from, to, &envelope);
         self.wire.push(InFlight {
             id: self.next_message_id,
             from,
             to,
             envelope,
             sent_at: self.clock,
+            column,
         });
         self.next_message_id += 1;
     }

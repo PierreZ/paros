@@ -30,9 +30,9 @@ exit codes:
 The program raises its soft limit of open files to the hard one: each store
 holds about four files.
 
-Whoever runs the program starts it again after 75. `scripts/demo-cell.sh` has
-the loop, and runs five machines on one host. `docs/demo.md` is that demo, to
-type by hand.
+Whoever runs the program starts it again after 75. `scripts/cell.sh` has the
+loop, and keeps a cell of five machines on one host (`nix run .#cell`).
+`docs/demo.md` is a tour of it.
 
 The library:
 
@@ -60,9 +60,11 @@ returns only on an error.
 - `src/join.rs`: the two calls that bring a machine in the cell. `plan` asks any
   machine for the plan, and `register` asks the controller.
 
-The controller does one thing at a time. A create that has no answer waits
-while the controller finds out whether its record landed. Every call to a
-machine that does not serve gets "not ready", and the client asks again.
+The controller does one thing at a time. When the control journal is long, it
+writes a checkpoint and truncates the journal before the next request. A create
+that has no answer waits while the controller finds out whether its record
+landed. Every call to a machine that does not serve gets "not ready", and the
+client asks again.
 
 The rules of a cell are in `crates/lib/paros-control`, and the design is in
 `docs/design/cell.md`. `crates/sim/parosd-sim` runs five machines under faults.
@@ -83,8 +85,10 @@ The rules of a cell are in `crates/lib/paros-control`, and the design is in
    the machine deletes every store that is left, and tells `Watch::opened`
    first. It gets the plan from another machine and reads the control journal.
    It finds its old id at its own address, and answers that the nodes of that id
-   are lost. The journals heal on their spares. It gets no new journal before it
-   is registered, which needs the next parts of #1898 (the cell controller).
+   are lost. The journals heal on their spares. It registers its new id with the
+   controller, and then it gets new journals.
+6. When its old disk comes back after that, the machine reads that another one
+   took its address, and stops with `MachineError::Broken`.
 
 When the disk fails or does not answer in time, `run` returns
 `MachineError::Failed`. The program must end the whole process and start it
@@ -92,9 +96,9 @@ again: a late write of the old process can still land.
 
 ## Examples
 
-`examples/cell_sim.rs` runs `parosctl` against a cell of three played machines
-under moonpool-sim. The controller dies after it wrote a journal and before it
-answers. Run it with `cargo run -p parosd --example cell_sim`.
+`examples/cell.rs` runs a program against a cell of five real machines under
+moonpool-sim. Two tenants use one journal name. Then one machine dies, and both
+journals go on. Run it with `cargo run -p parosd --example cell`.
 
 `examples/cell_journals.rs` asks the two journals of a running cell for their
 leader and for a read, on real sockets. `scripts/demo-cell.sh` runs it.
@@ -104,10 +108,8 @@ leader and for a read, on real sockets. `scripts/demo-cell.sh` runs it.
 - No credential and no encryption: use `127.0.0.1`, or a network that you trust.
 - Linux is the tested system. On macOS, a flush does not reach the drive, so a
   power cut can lose an acknowledged write.
-- The program says what it found on its disk when it starts, and logs nothing
-  more until its end.
-- The controller answers `register` with "not ready" (the next
-  parts of #1898, the cell controller).
+- A machine that starts with an empty or wrong `--data` directory at the address
+  of another one takes its place for good.
 - A machine that formats or checks its stores does nothing else meanwhile. When
   its disk is so slow that this takes longer than the lease, a controller loses
   its turn, and another machine takes over.

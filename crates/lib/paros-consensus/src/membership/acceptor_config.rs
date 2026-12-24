@@ -548,10 +548,10 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     /// each slot to the next pair, so in `p * cols` rounds a slot meets
     /// every proxy with every column: a slot that a down proxy or a down
     /// acceptor holds reaches a live pair at a later round (`Recover`,
-    /// `node/recover.rs`). Every party that sees the ballot (the leader, a
-    /// proxy, a reader of a trace) derives the same column without carrying
-    /// it. The proxy is the leader's own pick, which can leave this rule for
-    /// `p * cols` rounds at a time (`node/proxies.rs`). The sum `slot + round` wraps at `u64::MAX`; a log and a round
+    /// `node/recover.rs`). The leader can leave this rule: for another proxy,
+    /// for `p * cols` rounds at a time (`node/proxies.rs`), and for another
+    /// column while this one is late (`node/columns.rs`). So the
+    /// delegation of a round carries its column. The sum `slot + round` wraps at `u64::MAX`; a log and a round
     /// counter that both come near `2^63` are out of reach, so the walk
     /// through the pairs holds for every reachable slot and round.
     /// `301b57d:specs/tla/grid-recover/` checks the rule, and its controls that
@@ -578,6 +578,16 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
             );
         }
         column
+    }
+
+    /// Whether a Phase-2 round can name `column` under this configuration:
+    /// one of the columns of a grid, or `None` under a majority.
+    #[must_use]
+    pub(crate) fn has_column(&self, column: Option<usize>) -> bool {
+        match self.quorum_system {
+            QuorumSystem::Grid { cols, .. } => column.is_some_and(|column| column < cols),
+            QuorumSystem::Majority => column.is_none(),
+        }
     }
 
     /// The pairs of a proxy and a column, `p * cols`: a slot meets each of

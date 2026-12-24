@@ -49,6 +49,8 @@ struct Proposed {
     since: u64,
     /// The ballot that this node led at when it proposed the batch.
     ballot: Ballot,
+    /// The grid column that the leader picked for the slot at `ballot`.
+    column: Option<usize>,
 }
 
 /// The requests of `requests` that no slot of `proposed` at or above
@@ -163,9 +165,8 @@ struct Node<'a, S, N> {
     /// The configurations that this node last declared to a simulation as
     /// the leader ([`Declared`]).
     declared: Option<Declared>,
-    /// On a grid journal, the columns whose writes this node learned
-    /// (`AcceptorConfig::column_of` of the configuration in force, under
-    /// the ballot of its record): the probe of a grid that spreads its
+    /// On a grid journal, the columns that this node picked as the leader for
+    /// writes that it then learned chosen: the probe of a grid that spreads its
     /// slots over every column. The probe fires once the count reaches the
     /// number of columns, and every configuration of a grid journal has
     /// the same columns.
@@ -1416,6 +1417,7 @@ where
                         members: self.core.acceptors().members().to_vec(),
                         since: self.core.ticks(),
                         ballot: self.core.ballot(),
+                        column: self.core.round_column(slot),
                     },
                 );
             }
@@ -1629,15 +1631,14 @@ where
             //    and the reads that it served.
             for committed in committed {
                 if let QuorumSystem::Grid { cols, .. } = self.config.quorum
+                    && let Some(proposed) = self.proposed.get(&committed.slot)
+                    && proposed.ballot == committed.ballot
                     && committed
                         .command
                         .requests()
                         .iter()
                         .any(|request| matches!(request.op, Op::Write(_)))
-                    && let Some(column) = self
-                        .core
-                        .acceptors()
-                        .column_of(committed.slot, committed.ballot.round)
+                    && let Some(column) = proposed.column
                     && self.grid_columns.insert(column)
                     && self.grid_columns.len() == cols
                 {
@@ -2497,6 +2498,7 @@ mod tests {
                         floor: None,
                         watermark: None,
                         chosen_watermark: Slot(0),
+                        beat: 0,
                     }
                 }
                 _ => return None,
@@ -3465,6 +3467,7 @@ mod tests {
         proposed.insert(
             Slot(4),
             Proposed {
+                column: None,
                 command: Command::Batch(vec![write(7, 1), anonymous.clone()]),
                 members: nodes(&[1, 2, 3]),
                 since: 0,

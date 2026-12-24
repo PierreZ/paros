@@ -32,13 +32,17 @@ Journal `acme/orders':
   Matchmakers            - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
   Spare matchmakers      - none
   Controllers            - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
+  Proxy leaders          - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
+  Batchers               - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
+  Unbatchers             - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
 
 By machine:
-  10.0.1.1:4500          - node, matchmaker, controller
-  10.0.1.2:4500          - node, matchmaker, controller
-  10.0.1.3:4500          - node, matchmaker, controller
+  10.0.1.1:4500          - node, matchmaker, controller, proxy leader, batcher, unbatcher
+  10.0.1.2:4500          - node, matchmaker, controller, proxy leader, batcher, unbatcher
+  10.0.1.3:4500          - node, matchmaker, controller, proxy leader, batcher, unbatcher (does not answer)
 
 The cell booked these machines when it created the journal.
+`parosctl status details' prints the nodes that are its members now.
 
 $ parosctl --cell 10.0.1.1:4500 write acme/orders first second
 Committed (positions 0 to 1)
@@ -76,12 +80,25 @@ and one for each journal. The command ends in 12 seconds at most: what it did
 not read by then prints as `unknown`. With a `--timeout` below 12 seconds, the
 command can end with the error of the timeout and print no fact.
 
+When journals have no spare left and no silent machine holds one, or when too few
+machines answer for a new journal, a sentence at the end says so. `status details` has no line for a disk that was lost when
+another machine has the address.
+
+`show` asks each machine of the journal who it is. One with no mark answers, and
+is the one that the cell booked. `(new machine, not registered)` has the address
+of a machine that lost its disk, and runs none of these roles. `(unknown)`
+answers and does not say who it is. A machine that does not answer adds 2
+seconds: with a `--timeout` of a few seconds, the command can end with the error
+of the timeout.
+
 `--cell` takes several machines with commas between them. The variable
 `PAROS_CELL` stands for it.
 
 A command gives up after 30 seconds, or after `--timeout SECONDS`. The error
 says what it knows: no machine answered, or the machines answer and the cell is
-not ready, for example because it has no controller now.
+not ready, for example because it has no controller now. A second line says what
+to do. After three seconds with no answer, the command says that it still waits.
+The time that a slow reader of the output takes, such as `less`, does not count.
 
 `init` forms the cell from the machines that `--cell` names, and the operator
 runs it one time. Name every machine. When the command stops in the middle, run
@@ -89,8 +106,21 @@ it again with the same machines: it goes on with the plan that it gave.
 
 A journal is always `tenant/journal`.
 
-`write` writes its records in one write: all of them, or none. It prints the
-position of each one, and the first record of a journal is at position 0. **It
+`write` writes the records of its command line in one write: all of them, or none.
+It prints the position of each one, and the first record of a journal is at
+position 0. With no record there, each line of the input is a record:
+
+```
+$ parosctl write acme/orders < orders.txt
+Committed (positions 2 to 1025)
+Committed (positions 1026 to 1307)
+
+$ tail -f app.log | parosctl write acme/orders
+```
+
+The lines that are there at the same time go in one write, and each write prints
+its line. When one fails, the lines of `Committed` say which records are in the
+journal. **`write`
 takes the place of the writer of the journal.** A program that wrote the
 journal before is refused at its next write. When two `write` run at the same
 time, one can say that another program took the journal: its records are then
@@ -103,30 +133,40 @@ until another `write` took the journal, because a late copy can still land. So
 a second `write` of the same records can put them there two times.
 
 `read` prints the records that the journal has when the command starts, one on
-each line. A byte that is not printable ASCII is `\xNN`, and a backslash is
-`\\`, as in `fdbcli`.
+each line. `--from POSITION` and `--limit COUNT` take a part. `--follow` goes on
+and prints each new record, and it waits for a journal that does not answer. A
+control character or a byte that is no UTF-8 is `\xNN`, and a backslash is `\\`,
+in the way of `fdbcli`. So a file that goes through `write` and `read` comes back
+the same only when it has none of them.
 
-The program prints the text on stdout, or `ERROR:` and the reason on stderr with
-code 1. It listens, because a journal sends its answers to the address of the
-client: with machines on other hosts, give `--listen` an address of this host
-that they can call. The default is a free port of `127.0.0.1`.
+`write` of the input ends when a write has no answer after `--timeout`: the time
+that the input takes does not count. `read --follow` needs a cell that answers when
+it starts. After that it waits as long as it takes, and says when the journal goes
+away and when it is back.
+
+The program prints the answer on stdout. Every other text goes to stderr:
+`ERROR:` and the reason, with code 1, or a note, such as "has no records". It listens, because a journal sends its answers to the address of the client. It
+takes the address of this host on the network of the first machine, and a free
+port. `--listen` gives another one, for example behind a NAT.
 
 The library holds everything but the process: `program::run` takes the
 providers of moonpool from its caller, so a simulation runs the same program.
-The example `cell_sim` of `crates/bin/parosd` runs the commands
-under moonpool-sim.
+The tests of `crates/bin/parosd/tests/client/` run the commands under
+moonpool-sim.
 
 ## Limits
 
-- `show` prints what the cell booked at the birth of the journal. It does not
-  know which spares replaced a member.
+- `show` prints what the cell booked at the birth of the journal, and which of
+  these machines answer now. It does not know which spares replaced a member,
+  nor whether each role of a machine runs.
 - `write` takes the place of the writer before it looks at the size: records
   that do not fit in one write are refused, and the old writer lost its place.
 - `read` ends with "the records below position N are gone" when the writer
   trims the journal while the command runs. Run it again.
-- `write` takes its records from the command line, as text, and at most as many
-  as one write carries. `read` keeps the whole answer in memory before it
-  prints it.
+- A line of a file from Windows keeps its `\r`, which `read` prints as `\x0d`.
+- A `write` of the command line takes at most as many records as one write
+  carries (1,024). The input has no limit of records, but one line fits in one
+  write (10 MB).
 - `status` reads the members in force of a journal, and the two journals of the
   cell from the plan. It does not know the spares that replace a lost machine
   (#1912, new spares).

@@ -33,6 +33,7 @@ pub mod program;
 pub mod record;
 pub mod reigns;
 pub mod rot;
+pub mod shape;
 mod status;
 pub mod watch;
 

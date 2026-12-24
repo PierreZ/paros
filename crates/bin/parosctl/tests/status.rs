@@ -11,7 +11,7 @@ use paros_client::{JournalName, MachineId, TenantId, TenantName, WriteLimits};
 use paros_consensus::journal::{JournalId, WriterMode};
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_consensus::{Ballot, NodeId};
-use paros_control::cell::{Booking, Cell, CellIds, Plan, Seats, Shape};
+use paros_control::cell::{Booking, Cell, CellIds, IndexSeat, Plan, Seats, Shape};
 use paros_journal::wire::Members;
 use paros_protocol::Health;
 use parosctl::status::{
@@ -25,6 +25,13 @@ fn socket(n: u8) -> SocketAddr {
 
 fn id(n: u8) -> MachineId {
     MachineId(u64::from(n))
+}
+
+/// One task of each role with an index on each machine of `members`.
+fn places(members: [u8; 3]) -> BTreeMap<IndexSeat, Vec<MachineId>> {
+    let on = |seat: IndexSeat| members[seat.index as usize];
+    let seats = Shape::CELL.index_seats();
+    seats.map(|seat| (seat, vec![id(on(seat))])).collect()
 }
 
 /// A journal with its members on `members` and its spares on `spares`. The
@@ -46,7 +53,7 @@ fn journal(members: [u8; 3], spares: [u8; 2]) -> JournalFact {
             spares: spares.map(matchmaker).into(),
         },
         controllers: members.map(|n| (NodeId(20 + u64::from(n)), id(n))).into(),
-        places: BTreeMap::new(),
+        places: places(members),
     };
     let ids = CellIds {
         tenant: TenantId(1),
@@ -350,15 +357,46 @@ fn a_machine_that_lost_its_disk_counts_in_no_number() {
     assert_eq!(line(&report(&facts), "acme/orders").spares, Some(1));
     let text = print_details(&report(&facts));
     assert!(
-        text.contains("  10.0.0.4:4500   answers         0 members   0 spares   controller\n"),
+        text.contains("  10.0.0.4:4500   answers   0 members   0 spares   controller\n"),
         "{text}"
     );
-    assert!(text.contains("  10.0.0.4:4500   lost its disk\n"), "{text}");
-    assert!(
-        text.find("4:4500   answers") < text.find("4:4500   lost"),
-        "{text}"
-    );
+    // One line for each address, however many disks it lost.
+    assert!(!text.contains("lost its disk"), "{text}");
     assert_eq!(ending(&facts), "The cell is available.\n");
+
+    // A second disk is lost, and a journal has no spare left.
+    let machines = facts.machines.as_mut().expect("the machines");
+    machines.get_mut(&id(5)).expect("machine 5").in_service = false;
+    let replacement = MachineFact {
+        socket: socket(5),
+        in_service: true,
+    };
+    machines.insert(id(7), replacement);
+    facts.asked.insert(socket(5), Asked::Is(id(7)));
+    set_health(&mut facts, 7, Health::Answers);
+    assert_eq!(line(&report(&facts), "acme/orders").spares, Some(0));
+    let text = ending(&facts);
+    let warning = "no spare left (those of the cell count): nothing replaces the next machine that loses its disk.\n";
+    assert!(text.ends_with(warning), "{text}");
+    // A dead machine that holds no spare changes nothing of that.
+    facts.asked.insert(socket(5), Asked::Silent);
+    set_health(&mut facts, 7, Health::Silent);
+    let text = ending(&facts);
+    assert!(text.ends_with(warning), "{text}");
+    // One that holds a spare can bring it back.
+    kill(&mut facts, 1);
+    assert!(!ending(&facts).contains("no spare left"));
+}
+
+#[test]
+fn status_says_that_too_few_machines_answer_for_a_new_journal() {
+    let mut facts = well();
+    kill(&mut facts, 4);
+    kill(&mut facts, 5);
+    assert!(!ending(&facts).contains("a new journal needs"));
+    kill(&mut facts, 3);
+    let waits = " A create waits: 2 machines answer, and a new journal needs 3.";
+    assert!(ending(&facts).contains(waits), "{}", ending(&facts));
 }
 
 #[test]

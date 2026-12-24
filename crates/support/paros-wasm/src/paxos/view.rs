@@ -423,10 +423,8 @@ pub struct MessageView {
     /// The slot it names.
     pub slot: Option<u64>,
     /// The column an `Accept` (or the `Accepted` that answers it) was
-    /// addressed to, when the sender runs a grid. Every full column is a
-    /// Phase-2 quorum, and the column of a slot at a ballot is
-    /// `(slot + round) % cols` (the worlds that draw columns run no proxy
-    /// leader).
+    /// addressed to, when the sender runs a grid: the column of the acceptor
+    /// at its other end. Every full column is a Phase-2 quorum.
     pub column: Option<u64>,
     /// A one-line description for the wire list.
     pub summary: String,
@@ -926,20 +924,10 @@ pub fn message_view(
     to: u64,
     sent_at: u64,
     message: &paros_consensus::Message,
-    system: QuorumSystem,
+    column: Option<u64>,
 ) -> MessageView {
-    use paros_consensus::Message as M;
     let (kind, phase, ballot, slot, summary) =
         phase_shape(message).unwrap_or_else(|| other_shape(message));
-    // The column is a Phase-2 fact, so only the two Phase-2 messages carry
-    // one, and only under a grid: `QuorumSystem::column_of` answers `None`
-    // for every other system, which is exactly "the whole membership".
-    let column = match message {
-        M::Accept { slot, ballot, .. } | M::Accepted { slot, ballot, .. } => {
-            system.column_of(slot.0.wrapping_add(ballot.round))
-        }
-        _ => None,
-    };
     MessageView {
         id,
         kind: kind.to_string(),
@@ -949,7 +937,7 @@ pub fn message_view(
         to_party: PartyView::Node,
         ballot: ballot.map(show_ballot),
         slot: slot.map(|s| s.0),
-        column: column.map(as_u64),
+        column,
         summary,
         phase: phase.to_string(),
         reply: is_reply(message),

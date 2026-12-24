@@ -19,8 +19,10 @@ paros-client, because a machine finds the controller as a client does.
   each term. It does each `Step` of `Reign` and decides nothing: a rule goes in
   `cell/reign.rs` of paros-control. It asks for the step again just before a
   write. `src/controller/health.rs` → the rounds of the health check, beside the
-  reign. `src/controller/create.rs` → one creation. A declaration of
-  `forming` ends with its `Declared`, unless the write was sent.
+  reign. `src/controller/create.rs` → one request that ends in a
+  record. A declaration of `forming` ends with its `Declared`, unless the write
+  was sent. `src/controller/register.rs` → what a registration checks first.
+  `src/controller/compact.rs` → the checkpoint and the truncate.
 - `src/journal.rs` → `open`, for the reader, the controller and the election.
 - `src/tasks.rs` → one future for each task. `src/watch.rs` → `Watch`, the
   place where a simulation sees the ports of each task, the journals of the
@@ -30,18 +32,23 @@ paros-client, because a machine finds the controller as a client does.
   `is_enough` names the only answers that an old state may give.
   `where_is` takes the controller from its caller: the election knows it.
 - `src/join.rs` → `plan`, `register`, `JoinError`.
-- `examples/cell_sim.rs` → real calls, a real client and real commands, with
-  played machines. The `checks` job runs it.
+- `examples/cell.rs` → a program that uses a cell of five machines under
+  moonpool-sim. The `checks` job runs it.
 - `examples/cell_journals.rs` → the leader and a read of the two journals of a
   running cell. `scripts/demo-cell.sh` runs it.
 - `tests/answers.rs` → one test for each rule of the answers.
 - `tests/flags.rs` → the command line.
+- `scripts/cell.sh` → a cell on this host to use by hand (`docs/demo.md`).
+- `compose.yaml` and `scripts/compose.sh` → the same with Docker, for a person who
+  uses paros. The flake builds the image.
 - `scripts/demo-cell.sh` → the two programs on real sockets. The `checks` job
   runs it.
 - `tests/machine.rs` → real machines with no fault: what a machine and
   `cell init` refuse, and what a machine says of its disk. parosd-sim runs the machine under faults.
-- `tests/journal_calls.rs` → two clients that write and read one journal of a
-  cell of real machines, with cuts. It runs in the campaigns
-  profile. A client that breaks a rule must turn its judge red.
+- `tests/client/` → clients of a cell of five real machines, in the campaigns
+  profile. `cell.rs` has the machines and the faults that a test asks for,
+  `journal_calls.rs` two clients that write and read one journal, and
+  `scenarios.rs` the client scenarios of `docs/design/cell.md`. A client or a
+  machine that breaks a rule must turn its judge red.
 
 Rules: the root `AGENTS.md`.

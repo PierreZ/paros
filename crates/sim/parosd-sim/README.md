@@ -15,11 +15,13 @@ answer. Each machine reads the control journal
 and runs its tasks. The program opens each journal by its name, as a client
 does, and writes to it.
 
-`src/line.rs` brings three faults more. The call of a controller that takes the
+`src/line.rs` brings four faults more. The call of a controller that takes the
 control journal gets no answer, comes late, and lands just before the call of
 the next controller. So a machine that has the turn is refused. A controller
 stops just after a write that it owes an answer for. And a controller hears
 nothing from the two journals until just after its lease ran out.
+On some seeds, the control journal answers no truncate while faults run, and in
+the quiet tail until a creation landed.
 
 The faults come in one long window, or in waves: two windows with a pause
 between them. A machine restarts every few seconds in most windows, and a
@@ -31,8 +33,8 @@ machines as the journals can lose, never more. After the faults stop, the cell
 must form if it did not (or `cell init` must say that the cell lost a
 majority of its first members), each journal must settle, take a write and give back
 every write that it acknowledged. A client that has only the name of a created
-journal must read it. The cell then has a created journal, or fewer
-than three machines still have their first id. Every machine must give the same
+journal must read it. Every machine is then in service, under the id
+that it has, and the cell has a created journal. Every machine must give the same
 tenants and the same journals. One controller must stay: for two timeouts of the election nobody
 else takes the control journal, and it creates a tenant at the start and at the
 end.
@@ -52,6 +54,9 @@ end.
   answer says.
 - **Booked**: a machine runs a task that the control journal does not book
   there.
+- **Shape**: two tasks of one role of a journal are on one machine.
+- **Whole again**: after the faults stop, a machine does not run a task that is
+  booked on it and that keeps nothing on disk. A task that ended does not run.
 - **One state**: a machine that is asked for a created journal says that there is
   none, or gives another booking. The client names the position of the creation,
   or none, as a new client.
@@ -62,18 +67,29 @@ end.
 - **Lost task**: a task runs again after its machine lost its disk.
 - **One id**: a machine has another id than at its last start, and no fault took
   its manifest.
+- **Service**: the cell replaces a machine that still has its disk, or takes the
+  `register` of an id that no machine has. The program sends such calls from the
+  time that the cell is formed, and again in the quiet tail.
 - **Votes** (the judge of journal-sim): a node forgets a vote.
 - **Ledger**: a journal gives a record more times than it was sent, gives one
   that nobody sent, or loses an acknowledged one.
 - **Liveness**: the cell or a journal does not settle after the faults stop, or
-  no controller stays.
-- **Health**: after the faults stop, the controller says of a machine that it
-  answers when it does not, or the reverse. Or it names other tasks of a
-  machine than the cell books on it, or a lost task as one that runs. The harness
+  no controller stays, a machine does not come in service, or the control
+  journal does not get shorter.
+- **Health**: a controller still says that a machine answers whose disk is lost,
+  two rounds of the check after the one that ran at the loss. It holds from the
+  first round of a run to the last one. After the faults stop, the controller
+  says of a machine that it answers when it does not, or the reverse. Or it names
+  other tasks of a machine than the cell books on it, or a lost task as one that
+  runs. The harness
   holds one machine down for this judge: on half of the seeds with a whole cell,
   and always when another machine lost its disk before. It takes only a machine
   that every journal can heal without: a journal has two spares, and a lost
   store uses one.
+- **Lost machines that stay away**: a journal does not settle, or takes no write,
+  while the machine that is down, and one that lost its disk before, stay away to
+  the end. A machine that comes back with an empty disk is a new one: no task of
+  the old one runs on it.
 - **Status**: `parosctl status` shows as one that answers a machine that was
   down for the whole command, or one whose address a new machine has. After the
   faults stop, it does not come to the truth: the machines with their members
@@ -95,6 +111,11 @@ them again.
 it. `FormatAgain` gives a wiped machine its old id. `OlderManifest` loses the
 last "formatted" record. `LosesManifest` loses the whole manifest with no fault.
 `LosesStore` loses the stores of the matchmakers of a machine with no fault.
+`NoDiskless` is one machine that runs no task without a disk (controller, proxy
+leader, batcher, unbatcher) after a restart: the journals still answer on the
+tasks of the other machines, and only the judge "whole again" sees it.
+`TwoProxyLeaders` leaves a journal two proxy leaders of its three, so the loss
+of two machines can end its writes.
 `StopsReading` is a machine that reads the control journal one time after its
 start, and then only when a client asks for something that it does not hold.
 `LeadsWithoutTerm` takes the control journal with no turn. `LeadsLate` takes it
@@ -103,11 +124,16 @@ controller that keeps its turn after a refusal and does nothing more.
 `NewIdOnRepeat` writes another request id than the one of the client.
 `NeverSilent` is a controller that never says that a machine is silent.
 `HealthHidesTask` is one that says nothing of one task of each machine.
+`HealthTrustsAddress` is one that takes the answer of a new machine for the one of
+the machine that had its address before.
 The names in `Status` are a `parosctl status` that takes no answer for an answer
 (`StatusTrustsSilence`), does not look which machine has an address
 (`StatusTrustsAddress`), believes the first controller or the first members of a
 journal for ever (`StatusKeepsController`, `StatusKeepsMembers`), and has no time
-limit (`StatusHasNoLimit`). A judge must turn each one red.
+limit (`StatusHasNoLimit`). `RegistersUnasked` writes the registration of an id that no machine
+has. `NeverTruncates` writes no checkpoint. `TruncatesAtOnce` tries a
+truncate with no answer again before it takes a request. A judge
+must turn each one red.
 
 ## Run it
 
@@ -124,6 +150,7 @@ target/campaigns/cell older-manifest reboot 8
 
 ## Limits
 
-- No machine registers yet (the next parts of #1898, the cell controller): a
-  machine that lost its disk gets no new journal.
 - The disk of a machine never gets full here. journal-sim does that.
+- The state of a cell is small here, so one write holds a whole checkpoint. A
+  controller never stops between two parts of one. `replicated-state-machine-sim`
+  splits its checkpoints.

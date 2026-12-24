@@ -275,6 +275,11 @@ parosctl create acme/orders
 wrote parosctl write acme/orders hello
 read_all
 echo "the first record is back $(since "$began") after the creation of the tenant"
+# The input, and a reader that ends when it has every record.
+seq 1 3 | parosctl write acme/orders || fail "the write of the input failed"
+written+=(1 2 3)
+followed=$(parosctl read acme/orders --follow --limit 4) || fail "the reader failed"
+[ "$followed" = "$(printf '%s\n' "${written[@]}")" ] || fail "the reader has: $followed"
 says "^  1. acme$" parosctl tenant list
 says "^  1. acme/orders$" parosctl list acme
 parosctl show acme/orders
@@ -304,6 +309,7 @@ leads=$(controller)
 other=$((leads % 5 + 1))
 stop KILL "$other"
 says "$(socket_of "$other") does not answer" parosctl status
+says "$(socket_of "$other")  *- .* (does not answer)$" parosctl show acme/orders
 wrote parosctl write acme/orders "one machine is dead"
 read_all
 start "$other"
@@ -372,7 +378,26 @@ rm cell/1/manifest/*.hint
 start 1
 wait_until "cat 1.log" "the manifest is damaged.* that it deletes: [1-9]" "$LIMIT"
 wait_until "parosctl init" "$(socket_of 1) .*lost its disk" "$LIMIT"
+says "$(socket_of 1)  *- .* (new machine, not registered)$" parosctl show acme/orders
 journals_work
+read_all
+
+echo "== a machine loses its disk: it joins again as a new machine"
+# The journals must heal between two losses.
+says "^  Health  *- Healthy$" parosctl status
+stop KILL 4
+rm -r ./cell/4
+began=$(now)
+start 4
+# `status details' says that the address answers once the cell holds the new
+# machine there.
+says "^  $(socket_of 4)  *answers" parosctl status details
+echo "the cell took the new machine $(since "$began") after its start"
+says "^  Health  *- Healthy$" parosctl status
+echo "every journal is healthy $(since "$began") after its start"
+parosctl create acme/refunds
+parosctl write acme/refunds "on a new disk"
+[ "$(parosctl read acme/refunds)" = "on a new disk" ] || fail "the new journal lost its record"
 read_all
 
 echo "== SIGTERM ends each parosd with code 0"

@@ -11,11 +11,13 @@
 //!   `cell replay-waves <level> <seed>` when the report says `waves`.
 //! - `cell <break> <level> <seeds>`: machines that break a rule. A red seed is
 //!   expected. The breaks: `format-again`, `older-manifest`, `loses-manifest`,
-//!   `loses-store`, `stops-reading`, `leads-without-term`, `stops-on-refusal`,
-//!   `new-id-on-repeat`, `never-silent`, `health-hides-task`,
+//!   `loses-store`, `no-diskless`, `two-proxy-leaders`, `stops-reading`,
+//!   `leads-without-term`, `leads-late`, `stops-on-refusal`, `new-id-on-repeat`,
+//!   `never-silent`, `health-hides-task`, `health-trusts-address`,
 //!   `status-trusts-silence`, `status-trusts-address`,
 //!   `status-keeps-controller`, `status-keeps-members`,
-//!   `status-has-no-limit`.
+//!   `status-has-no-limit`, `registers-unasked`, `never-truncates`,
+//!   `truncates-at-once`.
 
 use std::process::ExitCode;
 
@@ -33,10 +35,12 @@ fn main() -> ExitCode {
     let Some(campaign) = campaign else {
         eprintln!(
             "usage: cell run|waves|canary|canary-waves|format-again|older-manifest|loses-manifest|loses-store\
-             |stops-reading|leads-without-term|stops-on-refusal|new-id-on-repeat|never-silent\
-             |health-hides-task\
+             |no-diskless|two-proxy-leaders|stops-reading|leads-without-term|leads-late\
+             |stops-on-refusal|new-id-on-repeat|never-silent\
+             |health-hides-task|health-trusts-address\
              |status-trusts-silence|status-trusts-address|status-keeps-controller\
-             |status-keeps-members|status-has-no-limit \
+             |status-keeps-members|status-has-no-limit|registers-unasked|never-truncates\
+             |truncates-at-once \
              <level> <seeds> \
              | cell replay|replay-waves <level> <seed>"
         );
@@ -74,6 +78,8 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "older-manifest" => Break::OlderManifest,
                 "loses-manifest" => Break::LosesManifest,
                 "loses-store" => Break::LosesStore,
+                "no-diskless" => Break::NoDiskless,
+                "two-proxy-leaders" => Break::TwoProxyLeaders,
                 "stops-reading" => Break::StopsReading,
                 "leads-without-term" => Break::LeadsWithoutTerm,
                 "leads-late" => Break::LeadsLate,
@@ -81,11 +87,15 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "new-id-on-repeat" => Break::NewIdOnRepeat,
                 "never-silent" => Break::NeverSilent,
                 "health-hides-task" => Break::HealthHidesTask,
+                "health-trusts-address" => Break::HealthTrustsAddress,
                 "status-trusts-silence" => Break::StatusTrustsSilence,
                 "status-trusts-address" => Break::StatusTrustsAddress,
                 "status-keeps-controller" => Break::StatusKeepsController,
                 "status-keeps-members" => Break::StatusKeepsMembers,
                 "status-has-no-limit" => Break::StatusHasNoLimit,
+                "registers-unasked" => Break::RegistersUnasked,
+                "never-truncates" => Break::NeverTruncates,
+                "truncates-at-once" => Break::TruncatesAtOnce,
                 _ => return None,
             };
             Some(Campaign::new(level, seeds).plant(planted))

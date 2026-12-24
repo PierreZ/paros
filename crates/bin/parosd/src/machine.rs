@@ -23,6 +23,10 @@
 //! at once. The same holds for the journals that it finds booked on that id
 //! in the control journal.
 //!
+//! It then registers its new id with the controller of the cell, which gives
+//! it new journals from there on. The old id is out of service for ever. When
+//! the old disk comes back, its machine reads that and stops for good.
+//!
 //! **The controller.** Every machine that has the plan is a candidate for the
 //! controller of the cell ([`crate::controller`]). The machine tells its
 //! callers where the controller is, as its candidate read it in the journal
@@ -36,6 +40,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fmt;
 use std::io;
+use std::mem;
 use std::net::SocketAddr;
 use std::pin::pin;
 use std::time::Duration;
@@ -44,6 +49,7 @@ use futures::FutureExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::future::Fuse;
 use futures::stream::{FuturesUnordered, StreamExt};
+use moonpool_buggify::buggify_named;
 use moonpool_core::{LocalStorageProvider, LocalTimeProvider, RandomProvider};
 use moonpool_rpc::{AccessClass, IncomingRequest, RpcConfig, RpcDriver, RpcError, RpcProviders};
 use paros_client::election::{self, Leader};
@@ -65,6 +71,7 @@ use crate::controller::{Machinery, run_cell_controller};
 use crate::disk::Disk;
 use crate::events::{self, Ended};
 use crate::follow::follow;
+use crate::join::JoinError;
 use crate::tasks::{Job, Runner};
 use crate::watch::Watch;
 use crate::{answer, join};
@@ -105,6 +112,15 @@ pub struct Settings {
     pub election: election::Config,
     /// The times of a reign of the controller.
     pub reign: Rules,
+    /// The controller writes a checkpoint of the cell when this many records
+    /// follow the end of the last one, and then truncates the control journal
+    /// to the start of the new one.
+    /// Floor: above zero.
+    pub checkpoint_every: u64,
+    /// After a checkpoint or a truncate that did not end well, the controller
+    /// takes requests for this time before the next try. Floor: above two round
+    /// trips to a machine, so a creation ends in it.
+    pub truncate_again: Duration,
     /// The time between two rounds of the health check of the controller, and
     /// how long a machine has to answer one. Floor: above two round trips to a
     /// machine.
@@ -137,11 +153,17 @@ impl Settings {
             slow_read: Patience::DEFAULT.call / 3,
             election: election::Config::DEFAULT,
             reign: Rules::DEFAULT,
+            checkpoint_every: 256,
+            truncate_again: election::Config::DEFAULT.lease,
             health: Duration::from_secs(1),
             silent_after: SILENT_AFTER,
         }
     }
 }
+
+/// With a fault point on, a new machine waits less than this number of times
+/// [`Settings::follow`] before its first try to register.
+const SLOW_REGISTER: u32 = 20;
 
 /// Why a machine stopped.
 #[derive(Debug)]
@@ -244,6 +266,7 @@ async fn life<P: RpcProviders, W: Watch>(
         running: BTreeMap::new(),
         unnamed: Vec::new(),
         ticket: None,
+        tried: false,
     };
     let (driver, tasks) = (pin!(driver.run().fuse()), pin!(runner.run(started).fuse()));
     let on = Machinery {
@@ -277,6 +300,8 @@ struct Machine<'a, S: LocalStorageProvider> {
     unnamed: Vec<Task>,
     /// The ticket of the last answer to `identify`.
     ticket: Option<u64>,
+    /// It tried to register since its start.
+    tried: bool,
 }
 
 impl<S: LocalStorageProvider> Machine<'_, S> {
@@ -294,6 +319,8 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         let (_, mut asked) = rpc.register_well_known::<WhereIs>(WHERE_IS, public)?;
         let gone = || MachineError::Failed(io::Error::other("the network stopped"));
         let mut learning = FuturesUnordered::new();
+        let mut registering = FuturesUnordered::new();
+        let mut is_registered = false;
         let scrub = self.settings.scrub;
         let mut checked = pin!(providers.time().sleep(scrub).fuse());
         let (tell, mut read) = unbounded();
@@ -314,6 +341,9 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             }
             if self.disk.manifest().plan().is_none() && learning.is_empty() {
                 learning.push(learn(calls, self.ticket));
+            }
+            if self.is_new()? && !is_registered && registering.is_empty() {
+                registering.push(self.register(on));
             }
             // A caller that left does not read its answer.
             futures::select_biased! {
@@ -360,10 +390,8 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                         self.join(ticket, plan).await?;
                     }
                 }
-                cell = read.select_next_some() => {
-                    self.cell = Some(cell);
-                    self.start().await?;
-                }
+                done = registering.select_next_some() => is_registered = is_taken(done)?,
+                cell = read.select_next_some() => self.take(cell).await?,
                 leader = leaders.select_next_some() => {
                     here.controller = leader.as_ref().and_then(controller);
                 }
@@ -422,6 +450,58 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             self.start().await?;
         }
         Ok(())
+    }
+
+    /// The control journal says `cell`. A machine that was replaced starts
+    /// nothing more.
+    async fn take(&mut self, cell: Cell) -> Result<(), MachineError> {
+        self.cell = Some(cell);
+        self.is_new()?;
+        self.start().await
+    }
+
+    /// Whether the cell does not know this machine yet.
+    ///
+    /// # Errors
+    ///
+    /// Another machine took its address, or it runs at another address than
+    /// the one that it registered: another start changes nothing.
+    fn is_new(&self) -> Result<bool, MachineError> {
+        let Some(cell) = &self.cell else {
+            return Ok(false);
+        };
+        let manifest = self.disk.manifest();
+        let joins = cell.join(manifest.machine(), manifest.socket());
+        joins
+            .map(|command| command.is_some())
+            .map_err(|refusal| MachineError::Broken(refusal.to_string()))
+    }
+
+    /// Registers this machine with the controller. After a call with no
+    /// answer to use, it waits before it ends: the machine then tries again.
+    fn register<'c, P: RpcProviders, W>(
+        &mut self,
+        on: &'c Machinery<'_, P, W>,
+    ) -> impl Future<Output = Result<(), JoinError>> + use<'c, P, W, S> {
+        let manifest = self.disk.manifest();
+        let (machine, socket) = (manifest.machine(), manifest.socket());
+        let is_first = !mem::replace(&mut self.tried, true);
+        if is_first {
+            events::registers();
+        }
+        async move {
+            if is_first && buggify_named!("parosd: a new machine is slow to register", 0.5) {
+                let turns = on.providers.random().random_range(1..SLOW_REGISTER);
+                let _ = on.providers.time().sleep(turns * on.settings.follow).await;
+            }
+            let done = join::register(on.calls, machine, socket).await;
+            if matches!(done, Err(JoinError::Call(_))) {
+                // It fails only when the network stopped, which ends the
+                // machine.
+                let _ = on.providers.time().sleep(on.settings.follow).await;
+            }
+            done
+        }
     }
 
     /// The network of the machine carries the writes of a cell with `plan`.
@@ -486,6 +566,23 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             journal,
             lost,
         });
+    }
+}
+
+/// Whether the controller took a registration that ended so.
+///
+/// # Errors
+///
+/// It refused the machine for good.
+fn is_taken(done: Result<(), JoinError>) -> Result<bool, MachineError> {
+    match done {
+        Ok(()) => {
+            events::registered();
+            Ok(true)
+        }
+        // The controller did not take it yet.
+        Err(JoinError::Call(_)) => Ok(false),
+        Err(error) => Err(MachineError::Broken(error.to_string())),
     }
 }
 

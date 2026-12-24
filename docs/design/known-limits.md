@@ -16,24 +16,25 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   (`resize_during` of [`specs/tla/handover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/handover/), at commit `6f74c3e` of main) left the tree with
   the register and the size of that model (#1669 (models judge the code)). It comes back with
   the caller that records the size.
-- **L32. The pair rule does not avoid a column it knows is dead** (#2027 (a dead grid column
-  makes the leader campaign without end)). The column of a round follows its slot and its round
-  (`AcceptorConfig::column_of`, D1 of `docs/design/paper-departures.md`). On a grid with one
-  acceptor down for good, within `f`, about one slot in `cols` of each round lands on its column.
-  Each such slot heals only by a new round: a learner's `Recover`, or the leader's own clock, one
-  election timeout later (`node/recover.rs`). Every slot ends ([`specs/tla/grid-recover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/grid-recover/)),
+- **L32. The leader avoids only the failures that it hears** (#2027 (a dead grid column
+  makes the leader campaign without end)). The leader skips a late column (D19) and a
+  proxy leader that is behind (D14), both by the answers to its own beats. It does not see a member
+  or a proxy leader that answers it and does not reach the other one. Each slot on such a pair heals
+  only by a new round: a learner's `Recover`, or the leader's own clock, one election timeout later
+  (`node/recover.rs`). Every slot ends ([`specs/tla/grid-recover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/grid-recover/)),
   but the leader campaigns again for as long as the clients write, and refuses writes during each
   campaign. Each campaign also starts the GC tally again (`node/gc.rs`), so a floor becomes
   effective, and a node retires, later. The pairs walk one step per round only while one leader
-  campaigns again; a round that jumps (a refusal raises the round floor) can land on the same dead
-  column again. A round that jumps by the same step each time can also keep a slot on a proxy
-  leader that reaches no acceptor and answers first. A controller that replaces the acceptor ends it; a cell with no spare acceptor
-  waits for one. A rule that skips a column needs a simulation judge with a red control and Pierre's
-  go. The leader skips a proxy leader that is down or slow (D14), but not one that answers the
-  leader and does not reach the acceptors. When that one answers before all the others, it takes
-  every slot for `p * cols` rounds, and nothing is chosen in them; in the next `p * cols` rounds the
-  pair rule gives it one slot in `p`, and the journal advances. Each such round lasts one election
-  timeout.
+  campaigns again; a round that jumps (a refusal raises the round floor) can land on the same pair
+  again. When a proxy leader that reaches no acceptor answers before all the others, or when
+  the best column has a member that no proxy leader reaches and each other column is late, every slot goes
+  there for `p * cols` rounds, and nothing is chosen in them; in the next `p * cols` rounds the
+  pair rule gives it one slot in `p`, or the column one in `cols`, and the journal advances. Each such round lasts one election
+  timeout. Before the skip starts, a new leader gives slots to the lost column for two beats, so a
+  lost member costs the first leader that meets it one new round in the rounds that skip, and up to
+  `p * cols` in the others (D19). A leader whose own round trip is
+  longer than its election timeout campaigns again and again, whatever the column: the timeout of a
+  deployment must be above it.
 
 - **L35. A replica tier, once deployed, keeps its size** (#1976 (a learner that leaves the
   replica tier)). The core has no rule for a learner that leaves the tier: a node takes catch-up
@@ -261,11 +262,12 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   table grows with the handles that ever ran. It lives in the sealed state of each node store,
   which each truncation writes whole, and a `TrimmedTo` carries it in pages of at most
   `Limits::table_page` rows (#1874 (bound the client table)), so no frame bounds the whole table.
+  One request brings up to `TABLE_ANSWER` small pages, `TABLE_PAGE` rows in all.
   The learner holds the pages it gathered in memory until it jumps, and a gather ends only if
   the peer's floor stays at one point for its round trips: a journal that truncates more often
   than that keeps a node below the floor of a table larger than one page (4,096 rows by
   default). When no peer serves the point any more, the node starts again at the lower point of
-  the live peers, after `Limits::table_patience` of their pages. The
+  the live peers, after `Limits::table_patience` of their answers. The
   entry has no local twin: a node that loses it to rot needs a peer, and a journal of one node
   does not heal it. Forgetting a client is a rule that the papers do not give (a late copy of a
   forgotten client's request would run again), so it needs a
@@ -288,11 +290,9 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   the longest range can still be restarted by the campaigns of other members (a `Prepare` of a
   node outside the configuration does not restart a member's clock). The first range comes back once a
   leader lasts.
-- **L36. The failure contract is not kept in six places** (`failure-contract.md`, decided by
+- **L36. The failure contract is not kept in five places** (`failure-contract.md`, decided by
   Pierre on 2026-12-23). The contract says what a journal owes when a role stops answering. The
   code differs:
-  - A leader does not skip a column of a grid that has a silent acceptor (L32). A reader does skip a
-    row that has one (D5).
   - Nothing replaces a proxy leader, a batcher or an unbatcher: each is a fixed list of addresses
     of the `JournalConfig`, for the life of the journal. A machine that is lost for good leaves
     one fewer of each.
@@ -304,9 +304,13 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
     its spares with no replacement.
   - The journal controller has a window for the acceptors (`Policy::silent_windows`) and one for
     the matchmakers (`Policy::install_ticks`), and none for the other roles (L15).
-  - Only two rules have a simulation judge tied to their row, both in consensus-sim: the skip of a
-    proxy leader (the walk `lost-proxy`, D14) and the skip of a row by a reader (the walk
-    `silent-grid-reads`, with the controls `AnswersNoRound` and `DeafToTheReturned`, D5).
+  - Only three rules have a simulation judge tied to their row, all in consensus-sim: the skip of a
+    proxy leader (the walk `lost-proxy`, D14), the skip of a column by a leader (the walk
+    `lost-member`, with the controls `AnswersForTheLost`, `PairColumn`,
+    `SkipsEveryRound` and `DeafToTheReturnedMember`, and the walk `lost-member-direct`, with the
+    control `PairRuleInTurns`, D19) and the skip of a row by a reader (the walk
+    `silent-grid-reads`, with the controls `AnswersNoRound`,
+    `ForgetsAtLeadership` and `DeafToTheReturned`, D5).
 
   What would decide each point: its rule, with a simulation judge and a red control. How the
   address of a new proxy leader, batcher, unbatcher or replica reaches the leader and the clients
