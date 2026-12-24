@@ -17,8 +17,9 @@
 //! journal-sim). Every machine is then in service. It writes to each journal and
 //! reads it whole. A client that has only the name of a created journal reads it
 //! too. It creates journals until there are one or two, as the seed draws. One
-//! controller must then stay, and the control journal must get shorter. Each
-//! machine must then give the same plan and the same journals. The health check of the controller must then say which machines
+//! controller must then stay, and the control journal must get shorter. One machine
+//! then stops and starts again, so it reads a journal that starts at a checkpoint.
+//! Each machine must then give the same plan and the same journals. The health check of the controller must then say which machines
 //! answer, with one machine down on some seeds. When that machine stops, the
 //! program runs `status` until it shows the stop. A plan that the quiet tail itself forms gets
 //! no write before the tail, and the same checks.
@@ -972,6 +973,7 @@ impl Runtime {
             self.has_journal(&creator, end).await?;
             self.one_stays(&creator, end).await?;
             self.gets_shorter(&control, &creator, end).await?;
+            self.starts_again(end).await?;
             // The state of the harness then holds every record.
             let (journal, receiver) = self.open(&control)?;
             let read = self.read_whole(&journal, control.journal, end);
@@ -1125,6 +1127,36 @@ impl Runtime {
             }
         };
         receiving(shorter, receiver).await
+    }
+
+    /// One machine stops and starts again after the control journal got shorter:
+    /// its state comes from a checkpoint. The later judges of the quiet tail ask
+    /// every machine for the state of the cell.
+    async fn starts_again(&self, end: Duration) -> SimulationResult<()> {
+        let machines = self.machines();
+        let at = machines[self.ctx.random().random_range(0..machines.len())];
+        let id = self.id_at(at, end).await?;
+        self.stops_and_starts(at, id, end, || {}).await
+    }
+
+    /// Stops the machine `id` at `at` until `status` shows it, does `then`, and
+    /// starts the machine again. It must keep its id.
+    async fn stops_and_starts(
+        &self,
+        at: SocketAddr,
+        id: MachineId,
+        end: Duration,
+        then: impl FnOnce(),
+    ) -> SimulationResult<()> {
+        let ip = at.ip().to_string();
+        self.record.hold(&ip);
+        self.look_until_silent(at, end).await?;
+        then();
+        self.record.give_back();
+        if self.id_at(at, end).await? != id {
+            return Err(failed(format!("one id: {ip} came back as a new machine")));
+        }
+        Ok(())
     }
 
     /// Ends when a truncate of the quiet tail has no answer, and no creation
@@ -1530,13 +1562,8 @@ impl Runtime {
         let at = cell.machines()[&on].socket;
         let ip = at.ip().to_string();
         let end = self.ctx.time().now() + HEALTH_FOR;
-        self.record.hold(&ip);
-        self.look_until_silent(at, end).await?;
-        self.record.doom(&ip, task);
-        self.record.give_back();
-        if self.id_at(at, end).await? != on {
-            return Err(failed(format!("one id: {ip} came back as a new machine")));
-        }
+        self.stops_and_starts(at, on, end, || self.record.doom(&ip, task))
+            .await?;
         self.record.count(match task.role {
             Role::Node(_) => "machine came back without the store of a node",
             _ => "machine came back without the store of a matchmaker",
