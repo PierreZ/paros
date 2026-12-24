@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use election_sim::event::Life;
 use journal_sim::level::Level;
 use journal_sim::under_test::agreement::Agreement;
+use journal_sim::under_test::held::HeldSlots;
 use journal_sim::under_test::lossy::LostBase;
 use journal_sim::under_test::recorded::{
     RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage,
@@ -44,9 +45,9 @@ pub struct Watched {
     life: Life,
     level: Level,
     planted: Option<Break>,
-    /// The judge of the reports of a whole store of each node, which its
+    /// The judges of the reports and of the watermarks of each node, which its
     /// store and its network share.
-    whole: Mutex<BTreeMap<Task, WholeReports>>,
+    judges: Mutex<BTreeMap<Task, (WholeReports, HeldSlots)>>,
 }
 
 /// The stores that a start of a machine opened, by their task: `false`
@@ -73,7 +74,7 @@ impl Watched {
             life: record.reigns().new_life(ctx.my_ip()),
             level,
             planted,
-            whole: Mutex::default(),
+            judges: Mutex::default(),
         }
     }
 
@@ -133,10 +134,12 @@ impl Watch for Watched {
         let recorder = self.record.recorder(task, &self.ctx);
         let agreement = Agreement::node(&self.ctx, &recorder);
         let whole = WholeReports::new(&self.ctx, &recorder);
-        lock(&self.whole).insert(task, whole.clone());
+        let held = HeldSlots::default();
+        lock(&self.judges).insert(task, (whole.clone(), held.clone()));
         let store = RecordedStorage {
             inner: store,
             whole,
+            held,
             recorder,
             agreement,
             sealed_damaged: false,
@@ -236,8 +239,10 @@ impl Watch for Watched {
         let retiring = Arc::new(move || retired.retired());
         let network = RecordedNetwork::new(network, recorder, retiring);
         let inner = if matches!(task.role, Role::Node(_)) {
-            let whole = lock(&self.whole).get(&task).cloned();
-            network.judging(whole.expect("a machine opens the store of a node before its network"))
+            let judges = lock(&self.judges).get(&task).cloned();
+            let (whole, held) =
+                judges.expect("a machine opens the store of a node before its network");
+            network.judging(whole).holding(held)
         } else {
             network
         };

@@ -278,6 +278,16 @@ pub struct Tunables {
     ///
     /// [`Storage`]: crate::ports::Storage
     pub storage_timeout: Duration,
+    /// How long a node or a replica keeps learned slots in memory before it
+    /// writes them on their own. They need no sync: the votes of a quorum hold
+    /// each value, and a crash that takes them makes the task learn them
+    /// again. So they go to the disk in front of the next write that needs a
+    /// sync, and only a journal with no such write comes to this limit. A beat
+    /// reads it, so a task that waits for its disk writes them later. A larger
+    /// value makes a crash of a quiet journal take more slots, and leaves a
+    /// damaged learned record unrepaired for longer. Floor: none; with zero
+    /// each beat writes them.
+    pub learned_wait: Duration,
     /// How many times the time of a scrub a node then rests from it
     /// ([`Storage::scrub`]). The beats alone would give the scrub the same
     /// number of reads on every disk. A machine runs the nodes of many
@@ -315,7 +325,8 @@ impl Tunables {
     /// of a `FoundationDB` transaction), batches of at most 16 requests
     /// that wait 1 ms for more, a re-send of a request after 500 ms with no
     /// reply, a node that holds at most 4,096 calls, reads and readers, a
-    /// storage call that fails after 30 s, and a rest of 15 times the time of
+    /// storage call that fails after 30 s, learned slots that wait 1 s for a
+    /// sync, and a rest of 15 times the time of
     /// a scrub, 10 s at most, and one of 2 s after a whole pass.
     pub const DEFAULT: Self = Self {
         tick: Duration::from_millis(50),
@@ -333,6 +344,7 @@ impl Tunables {
         batch_delay: Duration::from_millis(1),
         resend: Duration::from_millis(500),
         storage_timeout: Duration::from_secs(30),
+        learned_wait: Duration::from_secs(1),
         scrub_rest: 15,
         scrub_rest_most: Duration::from_secs(10),
         scrub_pass_rest: Duration::from_secs(2),

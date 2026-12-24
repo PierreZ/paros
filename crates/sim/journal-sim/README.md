@@ -43,6 +43,11 @@ rule.
   (departure M12): a record under a misdirected, torn or lost write is not
   among them. It judges inside the process of the node, at each report
   (`src/under_test/whole.rs`).
+- **held**: a node or a replica reports its watermark only when each slot
+  below it is on its disk: the garbage collection counts on that report. It
+  judges inside the process of the learner, at each batch with a report (a
+  leader counts its own one) and at each message that carries one
+  (`src/under_test/held.rs`).
 - **silent batchers**: a handle sends no copy of a request to a batcher that
   just left one with no reply for a re-send period, while another batcher
   left no copy of the last periods with no reply (departure D20).
@@ -208,6 +213,9 @@ node).
 | mark | `paros-journal: a matchmaker announces itself to the controllers` | a matchmaker tells each controller that did not ask it for feedback for two controller beats where it is |
 | mark | `paros-journal: a node gives a batch back` | a node that does not lead gives a batch back to its sender, with a hint |
 | mark | `paros-journal: a node persists the packets that wait at once` | a node steps the packets that wait behind its input, and persists them once (group commit) |
+| mark | `paros-journal: learned slots waited their whole time` | a quiet task writes the learned slots that waited for a sync (`Tunables::learned_wait`) |
+| mark | `paros-journal: many learned slots go to the disk with no sync` | a task writes many learned slots before a sync comes (a buggify lowers the number) |
+| mark | `journal-sim: a crash takes learned slots that waited` | a crash takes learned slots that no report named: the task learns them again |
 | mark | `paros-journal: a replica persists the packets that wait at once` | a replica steps the packets that wait behind its input, and persists them once (group commit) |
 | mark | `paros-journal: a lost replica holds again what it reported` | a replica whose store was lost is a whole copy of the tier again (`shard::replicas`) |
 | mark | `paros-journal: a proxy leader runs the Phase 2 of a slot` | a proxy leader sends the `Accept`s of a slot that a leader delegated, or its `Commit` (§3.1) |
