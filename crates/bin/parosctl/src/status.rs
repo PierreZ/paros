@@ -17,8 +17,10 @@
 //!   matchmakers, and from its tasks with an index: the replicas, the proxy
 //!   leaders, the batchers and the unbatchers, each on its machine. A node or a
 //!   matchmaker that lost its store never answers again, also when its machine
-//!   does: it is no spare. A task with an index has no spare: it comes back with
-//!   its machine.
+//!   does: it is no spare. A task with an index has no spare: it comes back when
+//!   its machine is back with its disk. A new machine at the address does not run
+//!   it. A replica that starts again from an empty store counts as whole while it
+//!   catches up, because no call tells it apart.
 //! - **The fault tolerance** is the one of the weakest journal, the two
 //!   journals of the cell included: the machines that can stop with no
 //!   journal that stops, or that can end no move ([`IndexRole::needs`]). It is
@@ -129,7 +131,8 @@ pub enum JournalState {
     /// runs.
     Healthy,
     /// It works, its members are whole, and a task with an index is down
-    /// ([`JournalLine::down`]). It is whole again when the machine comes back.
+    /// ([`JournalLine::down`]). It is whole again when the machine
+    /// comes back with its disk.
     Short,
     /// It works, and it is not whole.
     Healing(Healing),
@@ -357,6 +360,12 @@ impl Seats {
         roles.map(|(role, _)| *role).collect()
     }
 
+    /// How many tasks with an index are outside `up`.
+    fn count_down(&self, up: impl Fn(MachineId) -> bool) -> usize {
+        let every = self.index.values().flatten();
+        every.filter(|seat| seat.lost || !up(seat.on)).count()
+    }
+
     /// Whether too few replicas are in `up` to end a move.
     fn ends_no_move(&self, up: impl Fn(MachineId) -> bool) -> bool {
         let replicas = self.index.get(&IndexRole::Replica);
@@ -543,7 +552,7 @@ impl Facts {
             {
                 JournalState::Healing(Healing::Silent)
             } else if !seats.members().all(|seat| answers(seat.on))
-                || seats.down(answers) != line.down
+                || seats.count_down(answers) != seats.count_down(may_answer)
             {
                 JournalState::Healing(Healing::Unknown)
             } else if now.moving {
@@ -688,7 +697,7 @@ fn health(report: &Report) -> String {
         .map(|why| of(JournalState::Healing(why)));
     if unavailable > 0 {
         let who = count(unavailable, "journal has", "journals have");
-        format!("Unavailable ({who} no quorum that answers)")
+        format!("Unavailable ({who} too few tasks that answer)")
     } else if unknown > 0 {
         let who = count(unknown, "journal", "journals");
         format!("Unknown (the state of {who})")
@@ -712,7 +721,7 @@ fn health(report: &Report) -> String {
         format!("Healing ({who} members)")
     } else if short > 0 {
         let who = count(short, "journal has", "journals have");
-        format!("Short ({who} a task that is down, until its machine is back)")
+        format!("Short ({who} a task that is down, until its machine is back with its disk)")
     } else {
         "Healthy".to_owned()
     }

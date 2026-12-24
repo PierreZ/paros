@@ -602,13 +602,19 @@ fn a_journal_with_a_dead_index_task_is_short() {
     assert_eq!(users_now.tolerance, Some(0));
     assert_eq!(
         value(&facts, "Health"),
-        "Short (1 journal has a task that is down, until its machine is back)"
+        "Short (1 journal has a task that is down, until its machine is back with its disk)"
     );
     let text = print_details(&now);
     assert!(
         text.contains("acme/users        short     members"),
         "{text}"
     );
+
+    // The state of the machine of a second replica is unknown.
+    set_health(&mut facts, 2, Health::Unknown);
+    let unknown = JournalState::Healing(Healing::Unknown);
+    assert_eq!(state(&facts, "acme/users"), unknown);
+    set_health(&mut facts, 2, Health::Answers);
 
     // A move goes on with two replicas.
     users(&mut facts).members.as_mut().expect("members").moving = true;
@@ -680,7 +686,7 @@ fn a_journal_with_no_quorum_is_unavailable() {
     assert_eq!(report.tolerance, Some(0));
     assert_eq!(
         value(&facts, "Health"),
-        "Unavailable (1 journal has no quorum that answers)"
+        "Unavailable (1 journal has too few tasks that answer)"
     );
     assert_eq!(
         ending(&facts),

@@ -95,8 +95,8 @@ end.
 - **Status**: `parosctl status` shows as one that answers a machine that was
   down for the whole command, or one whose address a new machine has. After the
   faults stop, it does not come to the truth: the machines with their members
-  and spares, the controller, and each journal with its members, its spares and
-  its fault tolerance. Or it takes longer than its time limit.
+  and spares, the controller, and each journal with its members, its spares, its
+  roles that are down and its fault tolerance. Or it takes longer than its time limit.
 - A machine stops with no fault of its disk, or an assert fails.
 
 At the levels with rot, `src/rot.rs` also damages every copy of one record of

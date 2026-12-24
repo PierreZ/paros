@@ -75,8 +75,10 @@ impl Looker {
                 line.down.clear();
                 if line.state == JournalState::Short {
                     line.state = JournalState::Healthy;
+                    line.tolerance = Some(Shape::CELL.tolerates());
                 }
             }
+            said.tolerance = said.journals.iter().filter_map(|line| line.tolerance).min();
         }
         self.record.count("status");
         let tenants = facts.tenants.iter().flat_map(BTreeMap::values).flatten();
@@ -224,8 +226,12 @@ fn lies(
     for line in &said.journals {
         let members = line.members.iter().flatten();
         for (member, why) in members.filter_map(|member| Some((member, gone(member)?))) {
-            if line.state == JournalState::Healthy {
-                lies.push(format!("{} is healthy, and {member} {why}", line.name));
+            // Both say that every member answers.
+            if matches!(line.state, JournalState::Healthy | JournalState::Short) {
+                lies.push(format!(
+                    "{} has whole members, and {member} {why}",
+                    line.name
+                ));
             }
         }
     }

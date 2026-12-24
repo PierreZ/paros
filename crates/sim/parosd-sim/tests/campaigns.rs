@@ -22,7 +22,7 @@ const ROUND: usize = 6;
 const ROUNDS: usize = 10;
 
 /// What every level must do.
-const ALWAYS: [&str; 22] = [
+const ALWAYS: [&str; 23] = [
     "cell formed",
     "journal created",
     "task of a created journal",
@@ -45,6 +45,7 @@ const ALWAYS: [&str; 22] = [
     "status showed a machine that is down",
     "status showed a whole cell",
     "status with no controller",
+    "status of a journal short of a role after the faults",
 ];
 
 /// What `status` must say of a journal with a member that is down, in a cell of
@@ -439,7 +440,9 @@ fn a_status_that_forgets_a_lost_store_turns_red() {
 
 #[test]
 fn a_status_that_forgets_the_roles_with_an_index_turns_red() {
-    turns_red(Level::Wipe, Break::StatusForgetsRoles, &["status:"]);
+    // Only the truth says "Short": the planted `status` never does.
+    let rule = "status: the truth is";
+    turns_red(Level::Wipe, Break::StatusForgetsRoles, &[rule, "Short ("]);
 }
 
 #[test]

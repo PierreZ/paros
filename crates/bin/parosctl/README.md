@@ -71,7 +71,7 @@ Cell:
 Journals:
   Tenants                - 1
   Count                  - 1
-  Health                 - Short (3 journals have a task that is down, until its machine is back)
+  Health                 - Short (3 journals have a task that is down, until its machine is back with its disk)
   Fewest spares left     - 0
 
 The cell is available. 1 journal has a replica that is down: some writes are slow. 1 machine needs attention:
@@ -87,13 +87,17 @@ command can end with the error of the timeout and print no fact.
 `Health` is the state of the worst journal, and the fault tolerance is the one of
 the weakest:
 
-- `Healthy`: every task answers.
+- `Healthy`: every member, replica, proxy leader, batcher and unbatcher answers. A
+  spare can be down: see `Fewest spares left`.
 - `Short`: a replica, a proxy leader, a batcher or an unbatcher is down. These
   have no spare: the journal works with the others, and is whole when the
-  machine is back. `status details` names the roles.
-- `Healing`: the journal changes its members, or must.
+  machine is back with its disk. A new machine at the address does not run them
+  yet. `status details` names the roles.
+- `Healing`: the journal changes its members, or must, or the state of a machine is
+  unknown.
 - `Cannot heal`: the journal works, and it has no spare for a member that is
-  down, or fewer than two replicas. Start a machine that is down.
+  down, or fewer than two replicas. Start a machine that is down
+  and still has its disk.
 - `Unavailable`: too many tasks of one role are down. Start the machines.
 
 `show` asks each machine of the journal who it is. One with no mark answers, and

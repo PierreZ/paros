@@ -83,7 +83,8 @@ of two rows and two columns, and it goes on without any one of them.
 `status` needs about three seconds to see that a machine is silent. Then the
 journal can be `Short`: a replica, a proxy leader, a batcher or an unbatcher was
 on that machine, and it has no spare. `parosctl status details` names the roles.
-While a replica is down, some writes take 0.5 s or more, and none is lost
+While a replica is down, each `parosctl write` can take a second or more, and none
+is lost
 ([#2090](https://github.com/PierreZ/paros/issues/2090)). Start the machine
 again:
 
