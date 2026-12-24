@@ -22,11 +22,11 @@ use journal_sim::campaign::{Campaign, RedSeed, Report};
 use journal_sim::inputs::{CLASSES, OUTSIDE_THE_CONTRACT};
 use journal_sim::level::Level;
 use journal_sim::system::System as _;
-use journal_sim::under_test::ParosJournal;
 use journal_sim::under_test::journals::ParosJournals;
 use journal_sim::under_test::lossy::Loss;
 use journal_sim::under_test::planted::Break;
 use journal_sim::under_test::writers::WriterBreak;
+use journal_sim::under_test::{Aim, ParosJournal};
 use journal_sim::workload::JournalWorkload;
 
 /// The seeds of each level.
@@ -555,13 +555,14 @@ fn a_matchmaker_that_loses_its_registrations_turns_red() {
     a_loss_of_a_store_turns_red(Loss::Registrations, Level::Reboot);
 }
 
-/// The planted break of a node store whose scrub reads nothing and says that
-/// it ended a pass: the judge of the reports of a whole store turns red on
-/// each seed where rot stands under such a report. The rot level needs no
-/// aimed rot for it: about 4 seeds of 10 were red when measured, so all the
-/// batches of a red-less run come about once in 10^13.
+/// The planted break of a node store whose scrub knows of no damaged record
+/// and says at each call that it ended a pass: the judge of the reports of a
+/// whole store turns red on each seed where rot stands under such a report.
+/// The rot level needs no aimed rot for it: 55 of 200 seeds were
+/// red when measured, so all the batches of a red-less run come about once in
+/// 10^8.
 #[test]
-fn a_node_whose_scrub_reads_nothing_turns_red() {
+fn a_node_whose_scrub_hides_damage_turns_red() {
     let red = red_until(
         ParosJournal::losing(Loss::Scrub),
         Level::Rot,
@@ -576,6 +577,38 @@ fn a_node_whose_scrub_reads_nothing_turns_red() {
         assert!(
             red.cause
                 .contains("reports whole over damage it never read"),
+            "red without the judge of the reports, seed {}: {}",
+            red.seed,
+            red.cause
+        );
+    }
+}
+
+/// The planted break of a node that lacks the base that damage took from it,
+/// and whose scrub hides that: it reports its store whole below the floor that
+/// it lost. The break needs no older state from a peer. That such a state ends
+/// no loss is the unit test `an_older_state_ends_no_loss` of the judge, since
+/// the break of that rule alone (#2068) is red on 3 seeds of 200. This one
+/// is red on 29 seeds of 200, so nine batches have none less than once in ten
+/// million runs.
+#[test]
+fn a_node_that_hides_its_lost_floor_turns_red() {
+    let judge = "reports whole below the floor it lost";
+    let red = red_until(
+        ParosJournal::losing(Loss::LostFloor),
+        Level::Rot,
+        (9 * BATCH, BATCH),
+        judge,
+    );
+    assert!(
+        red.iter().any(|red| red.cause.contains(judge)),
+        "no seed turned red for a report below the lost floor"
+    );
+    for red in &red {
+        // The scrub also hides the damaged records of a node that lacks its
+        // base: the other rule of the same judge.
+        assert!(
+            red.cause.contains("a node reports whole"),
             "red without the judge of the reports, seed {}: {}",
             red.seed,
             red.cause
@@ -672,7 +705,8 @@ fn a_member_that_never_learns_the_log_turns_red() {
 /// The seeds of the control of the aimed loss and of its green twin, and the
 /// seeds of one batch. 18 of 80 seeds named a lost block when measured, so 60
 /// seeds miss it about one run in four million. In 80 seeds of the twin, 38
-/// strikes took the only two learners of a slot.
+/// strikes took the only two learners of a slot. The green twin of the late
+/// move runs as many seeds: each of them makes its strike.
 const LEARNER_SEEDS: usize = 60;
 const LEARNER_BATCH: usize = 20;
 
@@ -686,7 +720,7 @@ const LEARNER_BATCH: usize = 20;
 #[test]
 fn a_floor_point_of_two_learners_turns_red() {
     let red = red_until(
-        ParosJournal::planted(Break::TwoLearners).of_five(),
+        ParosJournal::planted(Break::TwoLearners).of_five(Aim::Learners),
         Level::Wipe,
         (LEARNER_SEEDS, LEARNER_BATCH),
         "is missing from",
@@ -710,12 +744,63 @@ fn a_floor_point_of_two_learners_turns_red() {
 /// strike wipes the only two learners of a slot, and every seed is green.
 #[test]
 fn a_slot_outlives_its_two_learners() {
-    let report = Campaign::new(ParosJournal::default().of_five(), Level::Wipe)
+    let report = Campaign::new(ParosJournal::default().of_five(Aim::Learners), Level::Wipe)
         .seeds(LEARNER_SEEDS)
         .run();
     assert!(report.red.is_empty(), "{:?}", report.red);
     let mark = "journal-sim: the only two learners of a slot lose their disks";
     assert!(report.reached(mark), "no seed reached {mark:?}");
+}
+
+/// The most seeds of the control of the late move. 9 of 80 seeds named a lost
+/// block when measured, so 160 seeds miss it about one run in a hundred
+/// million. The control stops at the first batch that has one.
+const LATE_SEEDS: usize = 160;
+
+/// The planted break of a leader that takes an acceptor floor for a proof
+/// that the slots below it are learned (#1962 (GC forgets the learners of the
+/// prefix)). The late move makes the journal move onto nodes that lag, so
+/// the move ends too early, and the strike then wipes the nodes that hold
+/// the prefix. Acknowledged blocks are missing, and a later move may never
+/// end. Its twin without the break, [`a_move_waits_for_members_that_lag`],
+/// is green.
+#[test]
+fn a_floor_taken_for_learned_slots_turns_red() {
+    let red = red_until(
+        ParosJournal::planted(Break::FloorIsLearned).of_five(Aim::LateMove),
+        Level::Wipe,
+        (LATE_SEEDS, LEARNER_BATCH),
+        "is missing from",
+    );
+    assert!(
+        red.iter().any(|red| red.cause.contains("is missing from")),
+        "no seed lost an acknowledged block of the prefix: {red:?}"
+    );
+    for red in &red {
+        assert!(
+            red.cause.contains("did not settle") || red.cause.contains("is missing from"),
+            "red for another reason, seed {}: {}",
+            red.seed,
+            red.cause
+        );
+    }
+}
+
+/// A journal of five members under the strike of its control
+/// [`a_floor_taken_for_learned_slots_turns_red`], without the break: each
+/// move waits for its members, and every seed is green.
+#[test]
+fn a_move_waits_for_members_that_lag() {
+    let report = Campaign::new(ParosJournal::default().of_five(Aim::LateMove), Level::Wipe)
+        .seeds(LEARNER_SEEDS)
+        .run();
+    assert!(report.red.is_empty(), "{:?}", report.red);
+    for mark in [
+        "journal-sim: a move waits for members that lag",
+        "journal-sim: the nodes that did not lag lose their disks",
+    ] {
+        assert!(report.reached(mark), "no seed reached {mark:?}");
+    }
 }
 
 /// The seeds of each planted break of a writer rule. Every seed has many
