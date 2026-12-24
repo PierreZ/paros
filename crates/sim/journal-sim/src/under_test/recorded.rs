@@ -220,6 +220,10 @@ where
             "journal-sim: a sealed state is ahead of its metainfo"
         );
         assert_sometimes!(
+            image.sealed_rebased(),
+            "journal-sim: a node boots from a base whose metainfo a crash lost"
+        );
+        assert_sometimes!(
             image.vote_ahead(),
             "journal-sim: a node boots with a vote above its stored promise"
         );
