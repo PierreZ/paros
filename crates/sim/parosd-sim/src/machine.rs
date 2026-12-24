@@ -13,7 +13,7 @@ use paros_client::election::Config;
 use paros_control::cell::health::SILENT_AFTER;
 use paros_control::cell::reign::Rules;
 use paros_journal::config::Tunables;
-use paros_journal_moonpool::storage::JournalConfig;
+use paros_journal_moonpool::storage::{JournalConfig, clear};
 use parosd::{MachineError, Settings};
 
 use crate::planted::Break;
@@ -119,9 +119,9 @@ fn settings(ctx: &SimContext, record: &Record, planted: Option<Break>) -> Settin
     }
 }
 
-/// Waits until the harness holds this machine down.
-async fn held_down(ctx: &SimContext, record: &Record) {
-    while !record.is_held(ctx.my_ip()) {
+/// Waits until the harness holds this machine down (`held`), or gives it back.
+async fn until_held(ctx: &SimContext, record: &Record, held: bool) {
+    while record.is_held(ctx.my_ip()) != held {
         if ctx.time().sleep(Duration::from_millis(100)).await.is_err() {
             std::future::pending::<()>().await;
         }
@@ -136,9 +136,21 @@ impl Process for Machine {
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let record = Record::of(ctx);
+        // A machine that is held down runs no parosd until it comes back.
+        if record.is_held(ctx.my_ip()) {
+            moonpool_sim::select! {
+                () = ctx.shutdown().cancelled() => return Ok(()),
+                () = until_held(ctx, &record, false) => {}
+            }
+        }
         let life = async {
             if let Some(planted) = self.planted {
                 planted.before_start(ctx, &record).await?;
+            }
+            if let Some(task) = record.takes_doomed(ctx.my_ip()) {
+                let dir = format!("{DIR}/tasks/{}", task.name());
+                clear(ctx.storage(), &dir).await?;
+                record.lose(task, ctx);
             }
             let watch = Watched::new(ctx, &record, self.level, self.planted);
             Err::<(), _>(
@@ -153,8 +165,8 @@ impl Process for Machine {
         let ended = moonpool_sim::select! {
             () = ctx.shutdown().cancelled() => return Ok(()),
             ended = life => ended,
-            () = held_down(ctx, &record) => {
-                ctx.crash_self(RebootKind::Crash, Some(NEVER))
+            () = until_held(ctx, &record, true) => {
+                ctx.crash_self(RebootKind::Crash, Some(restart_delay(ctx)))
                     .expect("a machine crashes itself");
                 ctx.shutdown().cancelled().await;
                 return Ok(());

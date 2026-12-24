@@ -78,16 +78,16 @@ fn a_view_is_ready_after_a_whole_round() {
 }
 
 #[test]
-fn a_view_is_ready_with_three_machines_that_answer() {
+fn a_view_is_ready_with_four_machines_that_answer() {
     let mut view = View::new(&cell(), SILENT_AFTER);
     assert!(!view.whole());
-    round(&mut view, &ALL, &[1, 2]);
-    assert!(view.whole() && !view.ready());
     round(&mut view, &ALL, &[1, 2, 3]);
+    assert!(view.whole() && !view.ready());
+    round(&mut view, &ALL, &[1, 2, 3, 4]);
     assert!(view.ready());
     // And no longer when they stop.
     for _ in 0..SILENT_AFTER {
-        round(&mut view, &ALL, &[1, 2]);
+        round(&mut view, &ALL, &[1, 2, 3]);
     }
     assert!(!view.ready());
 }

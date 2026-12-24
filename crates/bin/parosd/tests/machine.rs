@@ -463,7 +463,7 @@ async fn lost_disks(
     plan: &Plan,
 ) -> SimulationResult<()> {
     let mut members = plan.control().nodes.members.values();
-    let mut next = || plan.machines()[members.next().expect("three first nodes")];
+    let mut next = || plan.machines()[members.next().expect("a first node")];
     let new_disk = Life {
         dir: "second",
         ..FIRST
@@ -488,7 +488,7 @@ async fn lost_disks(
 
     machines.start(ctx, next(), new_disk).await?;
     let formed = client.init(WriteLimits::DEFAULT).await;
-    assert_eq!(formed, Err(InitError::LostMajority));
+    assert_eq!(formed, Err(InitError::LostQuorum));
     Ok(())
 }
 
@@ -569,7 +569,7 @@ async fn damaged_manifest(
     plan: &Plan,
 ) -> SimulationResult<()> {
     let member = plan.control().nodes.members.values().next();
-    let first = *member.expect("three first nodes");
+    let first = *member.expect("a first node");
     let machine = plan.machines()[&first];
     let blank = Found::New {
         damaged: false,
@@ -716,7 +716,7 @@ fn run(case: Case) {
 }
 
 #[test]
-fn init_never_says_ready_for_a_cell_that_lost_a_majority() {
+fn init_never_says_ready_for_a_cell_that_lost_a_quorum() {
     run(Case::LostDisks);
 }
 

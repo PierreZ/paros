@@ -103,7 +103,7 @@ pub struct Settings {
     pub follow: Duration,
     /// How long a request waits for one read of the control journal before
     /// the machine answers "not ready". Floor: above the round trip to a
-    /// majority of that journal, else a machine never says that a journal is
+    /// quorum of that journal, else a machine never says that a journal is
     /// not there. A request waits for two reads at most, so two times this
     /// stays below the longest wait of a client ([`Patience::call`]).
     pub slow_read: Duration,

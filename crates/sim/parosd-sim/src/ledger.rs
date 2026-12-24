@@ -51,6 +51,12 @@ impl Ledger {
         record
     }
 
+    /// Whether a writer sent `record`.
+    #[must_use]
+    pub fn sent(&self, record: &[u8]) -> bool {
+        self.lock().sent.contains_key(record)
+    }
+
     /// The one writer of the journal sends `record` now, which no other write
     /// holds. It can send the same write again.
     pub fn sends(&self, record: &[u8]) {
