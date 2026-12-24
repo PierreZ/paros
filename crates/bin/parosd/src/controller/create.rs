@@ -175,23 +175,28 @@ fn draw<I>(
 }
 
 impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
-    /// Does what `asked` asks, and answers it. The request waits when its
-    /// write has no answer.
-    pub(super) async fn carry_out(&mut self, asked: Asked) -> Result<(), MachineError> {
-        // The lease can run out while no request comes.
+    /// Reads the control journal to its end, before a write. `false` when the
+    /// controller may not write now.
+    pub(super) async fn reads(&mut self) -> Result<bool, MachineError> {
+        // The lease can run out while the controller waits.
         if self.step() != Step::Serve {
-            asked.not_ready();
-            return Ok(());
+            return Ok(false);
         }
         let read = self.member.sync().await;
         let view = self.member.view();
         if read.is_ok() && view.and_then(|view| view.leader) != self.member.writer() {
             // Another machine took the journal, and no write told it yet.
             self.rules.ended(Answer::Refused, self.now());
-            asked.not_ready();
-            return self.take_back().await;
+            self.take_back().await?;
+            return Ok(false);
         }
-        if self.ended(&read).await? != Answer::Done {
+        Ok(self.ended(&read).await? == Answer::Done)
+    }
+
+    /// Does what `asked` asks, and answers it. The request waits when its
+    /// write has no answer.
+    pub(super) async fn carry_out(&mut self, asked: Asked) -> Result<(), MachineError> {
+        if !self.reads().await? {
             asked.not_ready();
             return Ok(());
         }

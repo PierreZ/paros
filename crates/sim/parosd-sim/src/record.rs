@@ -51,7 +51,7 @@ use crate::program::waves;
 use crate::reigns::Reigns;
 use crate::{shape, socket};
 
-const KEY: &str = "parosd-sim record";
+pub(crate) const KEY: &str = "parosd-sim record";
 
 /// The count of the calls `register` that a controller refused, because the
 /// address of the machine answers with another id.
@@ -61,6 +61,18 @@ pub(crate) const LATE_REGISTER: &str = "late register of a lost machine";
 #[derive(Clone, Default)]
 pub struct Record {
     inner: Arc<Mutex<Inner>>,
+}
+
+/// What a run does to the first machines of the cell.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum FirstMachines {
+    /// Only what the level does.
+    #[default]
+    Any,
+    /// Each one loses its disk in turn.
+    InTurn,
+    /// Each one lost its disk in turn, and the whole cell restarted after that.
+    Gone,
 }
 
 #[derive(Default)]
@@ -82,6 +94,7 @@ struct Inner {
     quiet: bool,
     /// Do the faults come in waves?
     waves: bool,
+    first_machines: FirstMachines,
     /// The machines that the quiet tail holds down.
     held: BTreeSet<String>,
     /// The task whose store the disk of a machine loses before its next start.
@@ -383,6 +396,32 @@ impl Record {
         self.lock().waves = true;
     }
 
+    /// Each first machine of this run loses its disk in turn.
+    pub fn replaces(&self) {
+        self.lock().first_machines = FirstMachines::InTurn;
+    }
+
+    /// Did each first machine lose its disk, and did the whole cell restart
+    /// after that?
+    #[must_use]
+    pub fn was_replaced(&self) -> bool {
+        self.lock().first_machines == FirstMachines::Gone
+    }
+
+    /// Does each first machine of this run lose its disk in turn?
+    #[must_use]
+    pub fn is_replacing(&self) -> bool {
+        self.lock().first_machines != FirstMachines::Any
+    }
+
+    /// Whether the harness cuts, stalls and delays no controller now: in the
+    /// quiet tail, and in a run that replaces every machine. Such a run needs a
+    /// controller that serves after each loss.
+    #[must_use]
+    pub fn lets_reign(&self) -> bool {
+        self.is_quiet() || self.is_replacing()
+    }
+
     /// Does the run wait between two waves of faults, or after the last one?
     fn in_a_gap(&self) -> bool {
         self.lock().waves && !in_chaos()
@@ -454,9 +493,9 @@ impl Record {
         self.lock().held.insert(ip.to_owned());
     }
 
-    /// Every machine that is held down comes back.
-    pub fn give_back(&self) {
-        self.lock().held.clear();
+    /// The machine at `ip` that is held down comes back.
+    pub fn give_back(&self, ip: &str) {
+        self.lock().held.remove(ip);
     }
 
     /// The disk of the machine at `ip` loses the store of `task` before the
@@ -524,9 +563,23 @@ impl Record {
         let wipes = ctx
             .faults()
             .wipes(ip.parse().expect("moonpool gives each process an ip"));
+        let cell = self.reigns().cell();
+        let is_new = cell.zip(self.plan()).is_some_and(|(cell, plan)| {
+            let machines = cell.machines();
+            let mut first = plan.machines().keys();
+            first.all(|id| machines.get(id).is_some_and(|one| !one.in_service))
+        });
         let mut inner = self.lock();
         if inner.up.is_empty() && inner.ledgers.values().any(Ledger::wrote) {
             *inner.counts.entry("whole cell restarted").or_default() += 1;
+            if is_new {
+                // A run that did not ask for this keeps all its faults.
+                if inner.first_machines == FirstMachines::InTurn {
+                    inner.first_machines = FirstMachines::Gone;
+                }
+                let what = "whole cell restarted with no first machine";
+                *inner.counts.entry(what).or_default() += 1;
+            }
         }
         inner.up.insert(ip.to_owned());
         let machine = inner.machines.entry(ip.to_owned()).or_default();
@@ -654,6 +707,15 @@ impl Record {
             }
         }
         Ok(())
+    }
+
+    /// Whether each machine runs under an id that is in service in `cell`.
+    #[must_use]
+    pub fn all_registered(&self, cell: &Cell) -> bool {
+        let inner = self.lock();
+        let is_in = |id| cell.machines().get(&id).is_some_and(|one| one.in_service);
+        let mut machines = inner.machines.values();
+        machines.all(|one| one.id.is_some_and(is_in))
     }
 
     /// The ids that the machine at `ip` had on the disks that it lost.
@@ -795,7 +857,10 @@ impl Record {
     pub fn stopped(&self, cell: &Cell) -> Vec<Task> {
         let inner = self.lock();
         let now = |at: SocketAddr, task: &Task| {
-            let machine = inner.machines.get(&at.ip().to_string())?;
+            let ip = at.ip().to_string();
+            // A machine that is held down runs nothing.
+            let up = !inner.held.contains(&ip);
+            let machine = inner.machines.get(&ip).filter(|_| up)?;
             Some((machine.id?, machine.running.contains_key(task)))
         };
         shape::stopped(cell, now).collect()
@@ -837,7 +902,7 @@ impl Record {
     /// Whether the journal of `booking` can heal while the machines of `gone` are
     /// down: the other machines still have the stores of as many nodes and
     /// matchmakers as the journal has members. A lost store never comes back, and
-    /// a journal gets no spare after its birth. The pools of
+    /// only a machine that lost its whole disk gets new seats. The pools of
     /// [`paros_journal::shard`] ask the same of the faults of the engine.
     #[must_use]
     pub fn heals_without(&self, booking: &Booking, gone: &BTreeSet<MachineId>) -> bool {
@@ -978,6 +1043,7 @@ mod tests {
     use paros_consensus::matchmaker::MatchmakerHardState;
     use paros_consensus::membership::MatchmakerId;
     use paros_consensus::{Ballot, NodeId};
+    use paros_control::cell::{CellIds, WriteLimits};
 
     use super::*;
 
@@ -997,6 +1063,29 @@ mod tests {
         assert!(runs(), "the new run goes on");
         drop(new);
         assert!(!runs(), "no run is left");
+    }
+
+    #[test]
+    fn a_machine_held_down_runs_nothing_and_must_run_again_after() {
+        let machines = (1..=5).map(|n| (MachineId(n), socket(&format!("10.0.1.{n}"))));
+        let ids = CellIds {
+            tenant: TenantId(7),
+            control: JournalId(1),
+            election: JournalId(2),
+        };
+        let plan = Plan::new(ids, machines, WriteLimits::DEFAULT).expect("a plan");
+        let cell = Cell::formed(&plan);
+        let record = Record::default();
+        let mut inner = record.lock();
+        inner.machines.entry("10.0.1.1".to_owned()).or_default().id = Some(MachineId(1));
+        drop(inner);
+        // The record knows no other machine, so it judges this one alone.
+        let red = || !record.stopped(&cell).is_empty();
+        assert!(red(), "it runs none of its tasks");
+        record.hold("10.0.1.1");
+        assert!(!red(), "it is down");
+        record.give_back("10.0.1.1");
+        assert!(red(), "it is back, and runs none yet");
     }
 
     fn floor(round: u64) -> [MatchmakerWriteOp; 1] {

@@ -7,7 +7,8 @@
 //! that carries nothing. [`Break::StopsWithNoFault`] ends the machine from
 //! outside. [`Break::PastTheEdge`] stops more machines than a
 //! journal can lose (`program.rs`). [`Break::MatchmakersStay`] loses what the
-//! controllers of a journal send (`watch.rs`). The breaks of `status` change what
+//! controllers of a journal send, and [`Break::RetiresNodes`] adds a call to it
+//! (`watch.rs`). The breaks of `status` change what
 //! `parosctl` read, and [`Break::HealthHidesTask`] what the judge of the health
 //! read (`status.rs`). The breaks of the chain are in its clients (`chain.rs`).
 //! The other ones change the calls of the control journal ([`crate::line`]). The
@@ -55,6 +56,9 @@ pub enum Break {
     /// While a machine is held down at the end, the controllers of the journals
     /// say nothing to a matchmaker, so no set of matchmakers moves.
     MatchmakersStay,
+    /// The controllers of the journals ask each node to retire. A member refuses,
+    /// and a spare does it.
+    RetiresNodes,
     /// A machine takes the control journal with no turn.
     LeadsWithoutTerm,
     /// A machine that began to take the control journal goes on after its lease
@@ -100,6 +104,11 @@ pub enum Break {
     /// `a_machine_that_was_replaced_stops_when_its_old_disk_comes_back` of
     /// parosd.
     RegistersUnasked,
+    /// No record of a controller that gives seats lands, and the controller gets
+    /// no answer.
+    NeverSeats,
+    /// The controller books a new journal with no spares, one time in two.
+    FewSpares,
     /// The controller writes no checkpoint of the control journal.
     NeverTruncates,
     /// The controller tries a truncate with no answer again at once, and takes
@@ -123,6 +132,7 @@ impl Break {
             | Self::TwoProxyLeaders
             | Self::PastTheEdge
             | Self::MatchmakersStay
+            | Self::RetiresNodes
             | Self::LeadsWithoutTerm
             | Self::LeadsLate
             | Self::StopsOnRefusal
@@ -139,6 +149,8 @@ impl Break {
             | Self::ChainKeepsItsEnd
             | Self::ChainTrustsSilence
             | Self::RegistersUnasked
+            | Self::NeverSeats
+            | Self::FewSpares
             | Self::NeverTruncates
             | Self::TruncatesAtOnce
             | Self::StopsWithNoFault => false,

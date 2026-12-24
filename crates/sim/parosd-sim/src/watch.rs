@@ -15,12 +15,12 @@ use journal_sim::under_test::recorded::{
 use journal_sim::under_test::whole::WholeReports;
 use moonpool_sim::SimContext;
 use paros_consensus::WriteOp;
-use paros_consensus::journal::{JournalId, WriterMode};
+use paros_consensus::journal::WriterMode;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry, RegistryStorage, ToMatchmaker};
 use paros_control::cell::{Description, MachineId, Step, Task, View};
 use paros_journal::config::{Address, Role};
 use paros_journal::ports::{Network, Scrub, Storage};
-use paros_journal::wire::Packet;
+use paros_journal::wire::{ClientCall, Packet};
 use paros_journal_moonpool::storage::{self, NodeImage};
 use paros_replicated_state_machine::journal::Journal;
 use parosd::{Found, Watch};
@@ -234,11 +234,12 @@ impl Watch for Watched {
         };
         Seen::Runs(Box::new(Running {
             inner,
-            journal: task.journal,
+            task,
             ctx: self.ctx.clone(),
             record: self.record.clone(),
-            stays: self.planted == Some(Break::MatchmakersStay)
-                && matches!(task.role, Role::Controller(_)),
+            planted: self
+                .planted
+                .filter(|_| matches!(task.role, Role::Controller(_))),
             _run: run,
         }))
     }
@@ -248,29 +249,59 @@ impl Watch for Watched {
 /// ([`Record::loses_gc`]), as a network can: the leader sends them again.
 pub struct Running<N> {
     inner: RecordedNetwork<N>,
-    journal: JournalId,
+    task: Task,
     ctx: SimContext,
     record: Record,
-    /// The task is a controller under [`Break::MatchmakersStay`].
-    stays: bool,
+    /// What the task does wrong, when it is a controller.
+    planted: Option<Break>,
     _run: Run,
 }
 
 impl<N: Network> Running<N> {
     async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
-        if self.stays && self.record.holds_one() && matches!(packet, Packet::ToMatchmaker { .. }) {
+        let stays = self.planted == Some(Break::MatchmakersStay);
+        if stays && self.record.holds_one() && matches!(packet, Packet::ToMatchmaker { .. }) {
             self.record.count("planted break");
             return Ok(());
+        }
+        if self.planted == Some(Break::RetiresNodes)
+            && let Packet::AskFeedback { reply_to, ask } = &packet
+        {
+            self.record.count("planted break");
+            let call = Packet::Call {
+                reply_to: reply_to.clone(),
+                id: *ask,
+                call: ClientCall::Retire,
+            };
+            self.inner.send(to, call).await?;
         }
         if let Packet::ToMatchmaker {
             request: ToMatchmaker::Gc(gc),
             ..
         } = &packet
-            && self.record.loses_gc(self.journal, gc.watermark, &self.ctx)
+            && self
+                .record
+                .loses_gc(self.task.journal, gc.watermark, &self.ctx)
         {
             return Ok(());
         }
         self.inner.send(to, packet).await
+    }
+
+    async fn receive(&self) -> io::Result<Packet> {
+        let packet = self.inner.receive().await?;
+        let asks = |packet: &Packet| {
+            let call = ClientCall::Retire;
+            matches!(packet, Packet::Call { call: asked, .. } if *asked == call)
+        };
+        // From the first check on, the matchmakers refuse the node for ever.
+        if matches!(self.task.role, Role::Node(_)) && asks(&packet) {
+            self.record.red(format!(
+                "spares: {} was asked to retire, and its machine gets no other node",
+                self.task.name()
+            ));
+        }
+        Ok(packet)
     }
 }
 
@@ -296,7 +327,7 @@ impl<N: Network> Network for Seen<N> {
 
     async fn receive(&self) -> io::Result<Packet> {
         match self {
-            Self::Runs(network) => network.inner.receive().await,
+            Self::Runs(network) => network.receive().await,
             Self::Lost(network, _) => network.receive().await,
             Self::Mute(..) => std::future::pending().await,
         }

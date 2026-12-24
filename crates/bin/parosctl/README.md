@@ -172,7 +172,4 @@ moonpool-sim.
 - A `write` of the command line takes at most as many records as one write
   carries (1,024). The input has no limit of records, but one line fits in one
   write (10 MB).
-- `status` reads the members in force of a journal, and the two journals of the
-  cell from the plan. It does not know the spares that replace a lost machine
-  (#1912, new spares).
 - `status` prints no metrics.
