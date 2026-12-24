@@ -185,8 +185,8 @@ enum Pen<'a, 'c> {
     Client(&'a Mutex<Writer<'c>>),
 }
 
-/// The machines of `cell` that do not answer in `truth`: the one that is held
-/// down, and each id that a new one replaced.
+/// The machines of `cell` that do not answer in `truth`: each one that is
+/// held down, and each id that a new one replaced.
 fn silent(cell: &Cell, truth: &BTreeMap<u64, Health>) -> BTreeSet<MachineId> {
     let ids = cell.machines().keys();
     ids.filter(|id| truth.get(&id.0) != Some(&Health::Answers))
@@ -1204,7 +1204,7 @@ impl Runtime {
         self.record.hold(&ip);
         self.look_until_silent(at, end).await?;
         then();
-        self.record.give_back();
+        self.record.give_back(&ip);
         if self.id_at(at, end).await? != id {
             return Err(failed(format!("one id: {ip} came back as a new machine")));
         }
@@ -1642,13 +1642,14 @@ impl Runtime {
         bookings: &[Booking],
         truth: BTreeMap<u64, Health>,
     ) -> SimulationResult<()> {
+        let never = BTreeSet::new();
         if self.planted != Some(Break::PastTheEdge) {
-            return self.go_on_without(cell, bookings, truth).await;
+            return self.go_on_without(cell, bookings, truth, &never).await;
         }
         let mut truth = truth;
         let booking = &bookings[self.ctx.random().random_range(0..bookings.len())];
         let cause = self.stop_two_members(cell, booking, &mut truth)?;
-        let ended = self.go_on_without(cell, slice::from_ref(booking), truth);
+        let ended = self.go_on_without(cell, slice::from_ref(booking), truth, &never);
         ended.await.map_err(|error| {
             let error = error.to_string();
             if error.contains("did not settle") {
@@ -1728,13 +1729,34 @@ impl Runtime {
             .collect()
     }
 
+    /// Whether most matchmakers in force of the journal of `booking` have their
+    /// store on a machine that is not in `gone`. With fewer, the set can neither
+    /// answer nor move.
+    fn keeps_set_without(
+        &self,
+        cell: &Cell,
+        booking: &Booking,
+        gone: &BTreeSet<MachineId>,
+    ) -> bool {
+        let settle = self.settle(cell, booking);
+        let set = settle.matchmakers();
+        let left = booking.matchmakers.all().filter(|(id, on)| {
+            let in_force = set
+                .iter()
+                .any(|one| one.0 == u64::from(matchmaker_task(*id).0));
+            let lost = self.record.is_lost(booking, Role::Matchmaker(*id));
+            in_force && !gone.contains(on) && !lost
+        });
+        2 * left.count() > set.len()
+    }
+
     /// Stops one machine that every journal can heal without, or, short of a
-    /// spare node, go on without: on half of the seeds with a whole cell, and
-    /// always when another one is lost or when some journals heal without a machine
-    /// and others do not. Half of the time it is the machine that
-    /// leaves some journal with the fewest proxy leaders. Else it is one that some
-    /// journals heal without and others do not, when there is one. It gives the
-    /// address of the machine.
+    /// spare node, go on without. It stops one on half of the calls while no
+    /// machine was replaced, and always when one was, or when some journals heal
+    /// without a machine and others do not. Half of the time it is the machine
+    /// that leaves some journal with the fewest proxy leaders. Else it is one that
+    /// some journals heal without and others do not, when there is one. It gives
+    /// the address of the machine.
     fn hold_one(
         &self,
         cell: &Cell,
@@ -1748,8 +1770,9 @@ impl Runtime {
                 let mut gone = silent.clone();
                 gone.insert(MachineId(**id));
                 let heals = |booking: &Booking| {
-                    self.record.heals_without(booking, &gone)
-                        || self.goes_on_without(cell, booking, &gone)
+                    let heals = self.record.heals_without(booking, &gone)
+                        || self.goes_on_without(cell, booking, &gone);
+                    heals && self.keeps_set_without(cell, booking, &gone)
                 };
                 **health == Health::Answers && bookings.iter().all(heals)
             })
@@ -1828,17 +1851,20 @@ impl Runtime {
 
     /// Each journal of `bookings` goes on while the machines that are silent in
     /// `truth` stay away. A journal that can heal without them settles, and takes
-    /// a write. A journal that is short of a spare node takes a write, and moves
-    /// its matchmakers off these machines. When every journal can heal, the
-    /// machines stay away to the end, and one that comes back with a new id runs
-    /// no task of the old one. When one is short, the machine that was held down
-    /// then comes back with its disk, and the whole cell settles: the pool of the
-    /// nodes ([`paros_journal::shard`]) wants a copy on each of its machines again.
+    /// a write. A journal that is short of a spare node takes a write. Each one
+    /// moves its matchmakers off these machines. When every journal can heal, the
+    /// machines stay away to the end, a machine with a new id runs no task of the
+    /// old one, and one more machine may stop ([`Runtime::hold_one`]): the journals
+    /// then go on without that one too. The machines of `away` stopped before it.
+    /// When a journal is short, the machine that stopped last comes back with its
+    /// disk, and the whole cell settles: the pool of the nodes
+    /// ([`paros_journal::shard`]) wants a copy on each of its machines again.
     async fn go_on_without(
         &self,
         cell: &Cell,
         bookings: &[Booking],
         mut truth: BTreeMap<u64, Health>,
+        away: &BTreeSet<MachineId>,
     ) -> SimulationResult<()> {
         let gone = silent(cell, &truth);
         if gone.is_empty() {
@@ -1853,7 +1879,7 @@ impl Runtime {
             machine.in_service && self.record.is_held(&machine.socket.ip().to_string())
         };
         let back: BTreeSet<MachineId> = (gone.iter().copied())
-            .filter(|on| !short.is_empty() && is_held(on))
+            .filter(|on| !short.is_empty() && is_held(on) && !away.contains(on))
             .collect();
         for booking in bookings {
             let stores = booking.tasks().filter(|(role, _)| !diskless(*role));
@@ -1874,15 +1900,31 @@ impl Runtime {
         if !self.record.with_one_proxy_leader(cell).is_empty() {
             self.record.count("journal went on with one proxy leader");
         }
-        self.record.count(match gone.len() {
-            1 => "journals went on without one machine",
-            2 => "journals went on without two machines",
-            _ => "journals went on without three machines",
-        });
+        self.record
+            .count(match gone.iter().filter(|on| is_held(on)).count() {
+                0 => "journals went on after a machine was replaced",
+                1 => "journals went on without one machine",
+                2 => "journals went on without two machines",
+                _ => "journals went on without three machines",
+            });
+        self.matchmakers_leave(cell, bookings, &gone).await?;
+        if short.is_empty() {
+            // Each journal healed, so its quorums can lose one more member. The
+            // journals of the cell took records since `cell` was read.
+            let cell = &self.cell();
+            if let Some(at) = self.hold_one(cell, bookings, &mut truth) {
+                let end = self.ctx.time().now() + HEALTH_FOR;
+                self.look_until_silent(at, end).await?;
+                self.true_status(cell, &truth).await?;
+                self.record
+                    .count("one more machine held down after the journals healed");
+                return Box::pin(self.go_on_without(cell, bookings, truth, &gone)).await;
+            }
+        }
         if !short.is_empty() {
-            self.matchmakers_leave(cell, bookings, &gone).await?;
-            self.record.give_back();
             for on in &back {
+                let at = cell.machines()[on].socket;
+                self.record.give_back(&at.ip().to_string());
                 truth.insert(on.0, Health::Answers);
             }
             let none = (BTreeSet::new(), BTreeSet::new());

@@ -495,9 +495,9 @@ impl Record {
         self.lock().held.insert(ip.to_owned());
     }
 
-    /// Every machine that is held down comes back.
-    pub fn give_back(&self) {
-        self.lock().held.clear();
+    /// The machine at `ip` that is held down comes back.
+    pub fn give_back(&self, ip: &str) {
+        self.lock().held.remove(ip);
     }
 
     /// The disk of the machine at `ip` loses the store of `task` before the
@@ -891,7 +891,10 @@ impl Record {
     pub fn stopped(&self, cell: &Cell) -> Vec<Task> {
         let inner = self.lock();
         let now = |at: SocketAddr, task: &Task| {
-            let machine = inner.machines.get(&at.ip().to_string())?;
+            let ip = at.ip().to_string();
+            // A machine that is held down runs nothing.
+            let up = !inner.held.contains(&ip);
+            let machine = inner.machines.get(&ip).filter(|_| up)?;
             Some((machine.id?, machine.running.contains_key(task)))
         };
         shape::stopped(cell, now).collect()
@@ -1074,6 +1077,7 @@ mod tests {
     use paros_consensus::matchmaker::MatchmakerHardState;
     use paros_consensus::membership::MatchmakerId;
     use paros_consensus::{Ballot, NodeId};
+    use paros_control::cell::{CellIds, WriteLimits};
 
     use super::*;
 
@@ -1093,6 +1097,29 @@ mod tests {
         assert!(runs(), "the new run goes on");
         drop(new);
         assert!(!runs(), "no run is left");
+    }
+
+    #[test]
+    fn a_machine_held_down_runs_nothing_and_must_run_again_after() {
+        let machines = (1..=5).map(|n| (MachineId(n), socket(&format!("10.0.1.{n}"))));
+        let ids = CellIds {
+            tenant: TenantId(7),
+            control: JournalId(1),
+            election: JournalId(2),
+        };
+        let plan = Plan::new(ids, machines, WriteLimits::DEFAULT).expect("a plan");
+        let cell = Cell::formed(&plan);
+        let record = Record::default();
+        let mut inner = record.lock();
+        inner.machines.entry("10.0.1.1".to_owned()).or_default().id = Some(MachineId(1));
+        drop(inner);
+        // The record knows no other machine, so it judges this one alone.
+        let red = || !record.stopped(&cell).is_empty();
+        assert!(red(), "it runs none of its tasks");
+        record.hold("10.0.1.1");
+        assert!(!red(), "it is down");
+        record.give_back("10.0.1.1");
+        assert!(red(), "it is back, and runs none yet");
     }
 
     fn floor(round: u64) -> [MatchmakerWriteOp; 1] {
