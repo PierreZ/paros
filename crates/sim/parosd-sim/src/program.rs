@@ -166,6 +166,8 @@ pub struct Program {
     /// Does each first machine lose its disk in turn?
     pub(crate) replaces: bool,
     pub(crate) planted: Option<Break>,
+    /// The rule that broke before the machines restart.
+    pub(crate) early: Option<SimulationError>,
 }
 
 /// One runtime of the program, with what it calls the cell through.
@@ -247,6 +249,11 @@ impl Workload for Program {
         if ctx.random().random_bool(0.25) {
             return Ok(());
         }
+        let record = Record::of(ctx);
+        record.starts_early();
+        if self.replaces {
+            record.replaces();
+        }
         let (driver, runtime) = Runtime::listen(ctx, self.level, 6000, self.planted).await?;
         let end = ctx.time().now() + FORM_FOR;
         let work = async {
@@ -270,10 +277,16 @@ impl Workload for Program {
             }
             Ok(())
         };
-        Box::pin(beside(work, driver)).await
+        // The judges run in `check`, which a run that fails here does not reach.
+        self.early = Box::pin(beside(work, driver)).await.err();
+        record.ends_early();
+        Ok(())
     }
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
+        if self.early.is_some() && !self.waves {
+            return Ok(());
+        }
         if self.waves {
             Record::of(ctx).comes_in_waves();
         }
@@ -349,6 +362,7 @@ impl Program {
         // The judges of safety run also when the cell did not settle: a
         // broken rule must not hide behind it.
         let mut reds = record.reds();
+        reds.extend(self.early.iter().map(ToString::to_string));
         reds.extend(journals::reds(ctx, &record));
         reds.extend(ended.err().map(|error| {
             // Why a journal may have stopped: the reader of a red sees it, and
@@ -844,7 +858,7 @@ impl Runtime {
                 self.ctx.time().sleep(POLL).await.map_err(failed)?;
             }
         }
-        let has_faults = in_chaos();
+        let has_faults = self.record.has_faults();
         let (journal, receiver) = loop {
             if let Some(opened) = seen(of.open(&journal_name()).await)? {
                 break opened;
@@ -853,7 +867,7 @@ impl Runtime {
                 return Ok(());
             }
         };
-        if has_faults && in_chaos() {
+        if has_faults && self.record.has_faults() {
             self.record.count("created journal opened by name");
         }
         let work = async {
@@ -1528,11 +1542,12 @@ impl Runtime {
         if self.lose_one_store(cell, &bookings, &truth).await? {
             self.true_status(cell, &truth).await?;
         }
-        self.says_health(cell, &bookings, &truth).await?;
+        let end = self.ctx.time().now() + HEALTH_FOR;
+        self.says_health(cell, &bookings, &truth, end).await?;
         if let Some(at) = self.hold_one(cell, &bookings, &mut truth) {
             let end = self.ctx.time().now() + HEALTH_FOR;
             self.look_until_silent(at, end).await?;
-            self.says_health(cell, &bookings, &truth).await?;
+            self.says_health(cell, &bookings, &truth, end).await?;
         }
         self.true_status(cell, &truth).await?;
         self.without_the_silent(cell, &bookings, truth).await
@@ -1540,13 +1555,14 @@ impl Runtime {
 
     /// The controller says of each machine in service whether it answers, as in
     /// `truth`, and of each one that answers every task that the cell books on it.
+    /// It says so before `end`.
     async fn says_health(
         &self,
         cell: &Cell,
         bookings: &[Booking],
         truth: &BTreeMap<u64, Health>,
+        end: Duration,
     ) -> SimulationResult<()> {
-        let end = self.ctx.time().now() + HEALTH_FOR;
         let held = truth.values().any(|one| *one == Health::Silent);
         let whole = is_whole(cell);
         let booked = |id: u64, lost: &BTreeSet<String>| -> BTreeMap<String, bool> {

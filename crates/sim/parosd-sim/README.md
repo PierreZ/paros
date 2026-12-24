@@ -27,7 +27,11 @@ stops just after a write that it owes an answer for, or just before it writes a
 new journal, which the fault engine already protects. And a controller hears
 nothing from the two journals until just after its lease ran out.
 On some seeds, the control journal answers no truncate while faults run, and in
-the quiet tail until a creation landed.
+the quiet tail until a creation landed. On the others, one truncate in two gets
+no answer while faults run.
+Each seed draws which of these it has (moonpool's swarm of operations), and a
+silence at the takeover and one while the controller serves are two draws. With
+all of them, a controller seldom serves long enough to change the cell.
 
 The faults come in one long window, or in waves: two windows with a pause
 between them. A machine restarts every few seconds in most windows, and a
@@ -35,17 +39,19 @@ controller needs about 25 seconds to serve. So in a long window few controllers
 serve, and only a seed in waves surely strikes one that does.
 
 So a long window seldom creates a journal. On three seeds of four the program forms
-the cell before the machines restart, waits up to two minutes for a first journal,
-and its clients use that journal for 20 seconds. The network and the machines of
-`src/line.rs` already fail then. On the other seeds the cell forms while the
-machines restart.
+the cell before the machines restart, and creates a first journal. With one long
+window it waits up to two minutes for it, and its clients use it for 20 seconds. The
+network and `src/line.rs` already fail then, but a count of a case under faults
+starts only when machines can restart. On the other seeds the cell forms while they
+restart.
 
 In a third kind of run (`src/replacements.rs`), every first machine loses its
 disk, one after the other, and then the whole cell restarts. After that, no
 machine that the plan names is left. One loss in two goes to the machine whose
 controller serves. `src/line.rs` cuts, stalls and delays no controller there,
-because the cell needs one that serves after each loss. It still stops one just
-after a write or before a new journal, and loses the answers of truncates. The
+because the cell needs one that serves after each loss. On the
+seeds that draw it, it still stops one just after a write or before a new journal,
+and it loses the answers of truncates. The
 fault engine decides whether a machine can lose its disk, so a hard level can
 end before the last first machine is gone. The test at `Calm` requires that it
 gets there (`a_cell_outlives_every_first_machine`).

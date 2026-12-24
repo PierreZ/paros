@@ -427,6 +427,12 @@ impl Reigns {
         true
     }
 
+    /// Was a call that takes the control journal late in this run?
+    #[must_use]
+    pub fn had_a_late_call(&self) -> bool {
+        !self.lock().came_late.is_empty()
+    }
+
     /// The start `life` hears nothing until `past` the start of its lease.
     /// Does nothing when it is so already. Each machine has its own clock, so
     /// this compares times of one start only.

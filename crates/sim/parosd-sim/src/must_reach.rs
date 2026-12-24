@@ -82,6 +82,7 @@ const WANTED: [Wanted; 11] = [
             "init stopped in the middle",
             "reign goes on in the same term",
             "takeover that outlives its lease",
+            "read that outlives the lease",
             "late register refused while faults ran",
         ],
     },

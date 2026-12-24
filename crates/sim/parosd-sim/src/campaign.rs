@@ -187,7 +187,10 @@ impl Campaign {
         let builder = SimulationBuilder::new()
             .processes(self.machines, move || Box::new(Machine { level, planted }))
             .faults(GroupFaults::Dynamic)
-            .only(&kinds);
+            .only(&kinds)
+            // Each seed has some of the moves of `line.rs`. With all of them, a
+            // controller seldom serves long enough to change the cell.
+            .swarm_operations();
         let tally = tally.clone();
         let builder = level
             .apply_to(true, &[GROUP], None, builder)
@@ -198,6 +201,7 @@ impl Campaign {
                     level,
                     replaces,
                     planted,
+                    early: None,
                 })
             });
         let builder = if waves {

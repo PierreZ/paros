@@ -67,6 +67,16 @@ impl Pace {
         // whole run, also after the faults stop.
         let call = Tunables::DEFAULT.call_timeout;
         let lease = heartbeat + 2 * poll + 2 * call + millis(0..2_000);
+        // Above one call with no answer, and the time to take the journal and to
+        // read it. On at least half of the seeds also above the lease: a
+        // controller that loses its lease then has the time to go on in the same
+        // term.
+        let takeover = call + millis(1_000..9_000);
+        let takeover = if random.random_bool(0.5) {
+            takeover.max((lease + millis(1_000..3_000)).min(call + Duration::from_secs(9)))
+        } else {
+            takeover
+        };
         Self {
             election: Config {
                 poll,
@@ -78,9 +88,7 @@ impl Pace {
                 ..Config::DEFAULT
             },
             reign: Rules {
-                // Above one call with no answer, and the time to take the
-                // journal and to read it.
-                takeover: call + millis(1_000..9_000),
+                takeover,
                 ..Rules::DEFAULT
             },
             checkpoint_every: random.random_range(1..16),

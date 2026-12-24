@@ -422,12 +422,13 @@ impl Writer<'_> {
             Ok(at) if at == tail.next => {
                 self.sent = None;
                 chain.ledger.took(&doubt).map_err(failed)?;
-                chain.record.count(if in_chaos() {
-                    "chain: write while the faults run"
-                } else {
-                    "chain: write with no fault"
+                let has_faults = chain.record.has_faults();
+                chain.record.count(match (has_faults, in_chaos()) {
+                    (true, _) => "chain: write while the faults run",
+                    (false, true) => "chain: write before the reboots",
+                    (false, false) => "chain: write with no fault",
                 });
-                if in_chaos() && !had_controller && !chain.record.reigns().serves() {
+                if has_faults && !had_controller && !chain.record.reigns().serves() {
                     chain.record.count("chain: write with no controller");
                 }
                 self.wrote = Some(digest);

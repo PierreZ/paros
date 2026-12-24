@@ -201,7 +201,7 @@ impl Watch for Watched {
 
     fn late(&self, _: MachineId) {
         self.record.count(LATE_REGISTER);
-        if !self.record.is_quiet() {
+        if self.record.has_faults() {
             self.record.count("late register refused while faults ran");
         }
     }
