@@ -5,7 +5,8 @@ The simulation of a cell. Test only.
 Five machines (four and six in one campaign each) run `parosd::run` on the simulated network and disks of
 moonpool-sim, under the nine fault levels of journal-sim. A program forms the
 cell with `Client::init`. It stops `cell init` in the middle and starts it
-again, or runs two at the same time.
+again, or runs two at the same time. At the levels where no disk is lost, it runs
+`cell init` again while the cell is in use.
 
 Then the program asks the controller of the cell for tenants and up to two
 journals, with real calls. The controller is the one of `parosd`: every machine
@@ -31,7 +32,8 @@ the quiet tail until a creation landed. On the others, one truncate in two gets
 no answer while faults run.
 Each seed draws which of these it has (moonpool's swarm of operations), and a
 silence at the takeover and one while the controller serves are two draws. With
-all of them, a controller seldom serves long enough to change the cell.
+all of them, a controller seldom serves long enough to change the cell. One seed
+in eight still has them all.
 
 The faults come in one long window, or in waves: two windows with a pause
 between them. A machine restarts every few seconds in most windows, and a

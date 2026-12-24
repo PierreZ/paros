@@ -49,7 +49,7 @@ use journal_sim::under_test::{matchmaker_task, node_task};
 use moonpool_rpc::{RpcConfig, RpcDriver, RpcHandle};
 use moonpool_sim::{
     RandomProvider, SimContext, SimProviders, SimulationError, SimulationResult, TimeProvider,
-    Workload, in_chaos, swarm_op_enabled,
+    Workload, in_chaos,
 };
 use paros_client::{
     CallError as CallsError, Calls, Client, ClientError, Formed, InitError, JournalHandle,
@@ -73,7 +73,7 @@ use crate::campaign::Tally;
 use crate::chain::{self, Chain, Writer};
 use crate::creator::{Created, Creator, JOURNALS, journal_name, journals};
 use crate::journals;
-use crate::line::MUTE;
+use crate::line;
 use crate::planted::Break;
 use crate::record::{LATE_REGISTER, Record};
 use crate::shape::{self, diskless};
@@ -85,6 +85,9 @@ use crate::{replacements, seats};
 /// The longest time that one late call of `register` goes on: a cell gives
 /// itself a new controller in that time on most seeds.
 const REGISTER_FOR: Duration = Duration::from_secs(15);
+
+/// The longest time between two runs of `cell init` on the formed cell.
+const INIT_AGAIN: Duration = Duration::from_secs(20);
 
 /// How long the program tries to form the cell while the faults run.
 pub const FORM_FOR: Duration = Duration::from_secs(30);
@@ -352,6 +355,9 @@ impl Program {
         let record = Record::of(ctx);
         record.quiet(ctx);
         record.note(ctx, "the faults stopped");
+        if line::has_every_attack() {
+            record.count("seed with every attack on the controller");
+        }
         let (driver, runtime) = Runtime::listen(ctx, self.level, 6002, self.planted).await?;
         // A cell that broke a rule is red already: it does not have to settle.
         let tail = Box::pin(beside(runtime.quiet_tail(), driver));
@@ -552,6 +558,10 @@ impl Runtime {
     async fn learn_plan(&self) {
         if let Ok(plan) = join::plan(&self.calls(self.machines())).await {
             self.record.count("cell formed");
+            if self.record.plan().is_some_and(|held| held != plan) {
+                self.record
+                    .red("one plan: another run of cell init changed it".to_owned());
+            }
             self.record.formed(plan);
         }
     }
@@ -635,10 +645,30 @@ impl Runtime {
         let users = self.use_all(tenants, end);
         let late = Box::pin(self.register_late(end));
         let stranger = self.stranger();
-        let look = Box::pin(future::try_join(self.look_often(end), stranger.work(end)));
+        let look = Box::pin(future::try_join3(
+            self.look_often(end),
+            stranger.work(end),
+            self.init_again(end),
+        ));
         future::try_join5(Box::pin(create), read, users, late, look)
             .await
             .map(|_| ())
+    }
+
+    /// An operator runs `cell init` again on the formed cell, at random moments
+    /// until `end`. It must find the cell formed, or give up when a machine is
+    /// down. Not where machines lose their disks: the plan then names machines
+    /// that are gone.
+    async fn init_again(&self, end: Duration) -> SimulationResult<()> {
+        if self.level >= Level::Wipe || self.record.is_replacing() {
+            return Ok(());
+        }
+        while !self.over(end) {
+            self.sleep_up_to(INIT_AGAIN).await?;
+            self.formed(self.client.init(LIMITS).await).await?;
+            self.record.count("init on a formed cell");
+        }
+        Ok(())
     }
 
     /// Runs `parosctl status` at random moments until `end`, and at the start
@@ -1147,7 +1177,7 @@ impl Runtime {
                 }
             };
             let reigns = self.record.reigns();
-            reigns.hold_truncates(swarm_op_enabled(MUTE));
+            reigns.hold_truncates(line::is_mute());
             // So many creations always make a checkpoint due.
             let mut creations = every + CHECKPOINT;
             loop {

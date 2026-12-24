@@ -235,6 +235,13 @@ pub fn of(level: Level, machines: usize) -> Vec<&'static str> {
 }
 
 /// The last line of a report. A run that was cut does not have it.
+/// What a night must do at some level. One seed in eight has every attack of
+/// `src/line.rs`, and a truncate while faults run needs a checkpoint.
+const NIGHT: [&str; 2] = [
+    "seed with every attack on the controller",
+    "truncate with no answer while faults ran",
+];
+
 pub(crate) const END: &str = "end of the report";
 
 /// The counts that no run of a night reached. `reports` holds the name and the
@@ -254,7 +261,8 @@ pub fn unreached(reports: &[(String, String)]) -> Result<Vec<&'static str>, Stri
     let lines = reports.iter().flat_map(|(_, text)| text.lines());
     let seen: BTreeSet<&str> = lines.filter_map(count).collect();
     let levels = WANTED.iter().flat_map(|one| of(one.level, one.machines));
-    let night: BTreeSet<_> = levels.chain(waves(Level::Top)).chain(REPLACES).collect();
+    let runs = levels.chain(waves(Level::Top)).chain(REPLACES);
+    let night: BTreeSet<_> = runs.chain(NIGHT).collect();
     Ok(night
         .into_iter()
         .filter(|one| !seen.contains(one))
@@ -284,7 +292,7 @@ mod tests {
     #[test]
     fn a_night_that_misses_one_count_names_it() {
         let levels = WANTED.iter().flat_map(|one| of(one.level, one.machines));
-        let all: Vec<_> = levels.chain(WAVES).collect();
+        let all: Vec<_> = levels.chain(WAVES).chain(NIGHT).collect();
         let missed = "whole cell restarted with no first machine";
         let rest = REPLACES.into_iter().filter(|one| *one != missed);
         let mut night = vec![report(all.into_iter()), report(rest)];

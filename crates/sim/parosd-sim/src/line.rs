@@ -71,7 +71,25 @@ const SERVE_STALLS: f64 = 0.05;
 
 /// The swarm id of the truncates of the control journal with no answer: none
 /// gets one while faults run.
-pub(crate) const MUTE: u8 = 16;
+const MUTE: u8 = 16;
+
+/// A seed that draws each of these has every attack at once: one in eight.
+const EVERY: [u8; 3] = [19, 20, 21];
+
+/// Does this seed have every attack at once?
+pub(crate) fn has_every_attack() -> bool {
+    EVERY.into_iter().all(swarm_op_enabled)
+}
+
+/// Does this seed have the attack `id`?
+fn has(id: u8) -> bool {
+    has_every_attack() || swarm_op_enabled(id)
+}
+
+/// Does this seed answer no truncate of the control journal while faults run?
+pub(crate) fn is_mute() -> bool {
+    has(MUTE)
+}
 
 /// The odds of a truncate with no answer on the other seeds.
 const MUTE_ODDS: f64 = 0.5;
@@ -189,7 +207,7 @@ impl<J: Journal> Line<J> {
             FIRST_ODDS
         };
         reigns.is_late(taking)
-            || (swarm_op_enabled(LATE)
+            || (has(LATE)
                 && self.ctx.random().random_bool(odds)
                 && reigns.delay(taking, self.ctx.random().random_bool(0.5)))
     }
@@ -219,8 +237,8 @@ impl<J: Journal> Line<J> {
         let late = self.planted == Some(Break::LeadsLate);
         let odds = match reigns.last_step(self.life) {
             Some(Step::Lead(_)) if late => 1.0,
-            Some(Step::Lead(_)) if swarm_op_enabled(TAKE_STALL) => TAKE_STALLS,
-            Some(Step::Serve) if !late && swarm_op_enabled(SERVE_STALL) => SERVE_STALLS,
+            Some(Step::Lead(_)) if has(TAKE_STALL) => TAKE_STALLS,
+            Some(Step::Serve) if !late && has(SERVE_STALL) => SERVE_STALLS,
             _ => 0.0,
         };
         if random.random_bool(odds) {
@@ -256,7 +274,7 @@ impl<J: Journal> Line<J> {
         } else {
             return;
         };
-        if self.record.is_quiet() || !swarm_op_enabled(HALT) || !random.random_bool(odds) {
+        if self.record.is_quiet() || !has(HALT) || !random.random_bool(odds) {
             return;
         }
         self.record.count(at);
@@ -468,13 +486,17 @@ impl<J: Journal> Journal for Line<J> {
         let is_mute = self.is_control
             && (is_held
                 || !self.record.is_quiet()
-                    && (swarm_op_enabled(MUTE) || self.ctx.random().random_bool(MUTE_ODDS)));
+                    && (is_mute() || self.ctx.random().random_bool(MUTE_ODDS)));
         // On some tries it lands, and only the answer is lost.
         let is_lost = is_mute && (is_held || self.ctx.random().random_bool(0.8));
         if self.is_control {
             reigns.mutes(is_lost.then_some(leader));
         }
         if is_mute {
+            if !is_held {
+                self.record
+                    .count("truncate with no answer while faults ran");
+            }
             if !is_lost {
                 self.ledger.truncates(up_to.0);
                 let _ = self.inner.truncate(leader, up_to, seen).await;
