@@ -46,6 +46,7 @@ use paros_journal_moonpool::PacketTooLarge;
 use paros_journal_moonpool::storage::{NodeImage, NodeRecord};
 
 use super::agreement::Agreement;
+use super::lossy::{Damaged, LostBase};
 use super::translate;
 use super::whole::WholeReports;
 use crate::event::{AcceptorId, Ballot, LeadReport, MatchmakerRef, MatchmakerReport, NodeReport};
@@ -174,6 +175,8 @@ pub struct RecordedStorage<S> {
     /// The node booted with a damaged sealed state and did not write it
     /// again yet.
     pub sealed_damaged: bool,
+    /// The base that damage took from the node.
+    pub base: LostBase,
 }
 
 impl<S> Storage for RecordedStorage<S>
@@ -225,7 +228,10 @@ where
         self.sealed_damaged = image.sealed_damaged();
         self.recorder
             .booted(read.promise, votes, damaged, read.damaged_learned);
-        Ok(Some(image))
+        let image = Some(image);
+        self.base = image.lost_base();
+        self.whole.is_behind(self.base.stands());
+        Ok(image)
     }
 
     async fn persist(&mut self, writes: &[WriteOp]) -> io::Result<()> {
@@ -234,6 +240,24 @@ where
         self.inner.persist(writes).await?;
         self.recorder.persisted();
         self.whole.persisted(writes);
+        let lost = self.base.lost();
+        let sealed = self.base.wrote(writes);
+        self.whole.is_behind(self.base.stands());
+        let learned = !self.base.stands() && lost.is_some_and(|lost| self.base.floor() < lost);
+        assert_sometimes!(
+            learned && self.base.floor() > Slot(0),
+            "journal-sim: learned slots end the loss of a state"
+        );
+        if learned {
+            // No later state heals this damage: the learned slots ended it.
+            self.sealed_damaged = false;
+        }
+        if sealed {
+            assert_sometimes!(
+                self.base.stands(),
+                "journal-sim: an older sealed state ends no damage"
+            );
+        }
         for write in writes {
             match write {
                 WriteOp::Acceptor(AcceptorWrite::SetPromise(promise)) => {
@@ -257,8 +281,10 @@ where
                     );
                     // A node that still holds its learned records folds them
                     // again and truncates alone: only a trim jump is a heal
-                    // from a peer.
-                    let damaged = std::mem::take(&mut self.sealed_damaged);
+                    // from a peer. A state below the lost floor heals
+                    // nothing.
+                    let ends = !self.base.stands();
+                    let damaged = ends && std::mem::take(&mut self.sealed_damaged);
                     assert_sometimes!(
                         damaged && matches!(write, WriteOp::TrimmedTo { .. }),
                         "journal-sim: a peer heals a damaged sealed state"
