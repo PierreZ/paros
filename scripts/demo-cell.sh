@@ -275,6 +275,11 @@ parosctl create acme/orders
 wrote parosctl write acme/orders hello
 read_all
 echo "the first record is back $(since "$began") after the creation of the tenant"
+# The input, and a reader that ends when it has every record.
+seq 1 3 | parosctl write acme/orders || fail "the write of the input failed"
+written+=(1 2 3)
+followed=$(parosctl read acme/orders --follow --limit 4) || fail "the reader failed"
+[ "$followed" = "$(printf '%s\n' "${written[@]}")" ] || fail "the reader has: $followed"
 says "^  1. acme$" parosctl tenant list
 says "^  1. acme/orders$" parosctl list acme
 parosctl show acme/orders
@@ -384,8 +389,9 @@ stop KILL 4
 rm -r ./cell/4
 began=$(now)
 start 4
-# `status details' shows the old machine as lost once the new one has its place.
-says "^  $(socket_of 4)  *lost its disk" parosctl status details
+# `status details' says that the address answers once the cell holds the new
+# machine there.
+says "^  $(socket_of 4)  *answers" parosctl status details
 echo "the cell took the new machine $(since "$began") after its start"
 says "^  Health  *- Healthy$" parosctl status
 echo "every journal is healthy $(since "$began") after its start"

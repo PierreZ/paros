@@ -18,7 +18,7 @@ use crate::machine::Settings;
 /// The exit code says what to do next. 75: the disk or the network failed,
 /// so start the same command again. 70: the same command would fail again.
 #[derive(Clone, Debug, PartialEq, Eq, Parser)]
-#[command(name = "parosd")]
+#[command(name = "parosd", version)]
 pub struct Flags {
     /// The address of the machine, for ever. The other machines and the
     /// clients reach it there.
