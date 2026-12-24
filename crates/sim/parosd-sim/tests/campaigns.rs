@@ -257,6 +257,9 @@ fn a_cell_holds_on_rotting_disks() {
             "machine lost its disk",
             "node store refused on damage",
             "lost node found no store",
+            "machine came back without the store of a node",
+            "machine came back without the store of a matchmaker",
+            "status with a lost store on a machine that answers",
         ],
     );
 }

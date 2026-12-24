@@ -41,6 +41,7 @@ use futures::stream::{FuturesUnordered, StreamExt};
 use journal_sim::event::{AcceptorId, Event, Registry, Stamped};
 use journal_sim::judge::settle::Settle;
 use journal_sim::judge::{self, Judge, Verdict, stores::Stores, votes::Votes};
+use journal_sim::level::Level;
 use journal_sim::under_test::{matchmaker_task, node_task};
 use moonpool_rpc::{RpcConfig, RpcDriver, RpcHandle};
 use moonpool_sim::{
@@ -132,6 +133,7 @@ pub struct Program {
     pub(crate) tally: Tally,
     /// Do the faults come in [`waves`]? Else they run as long as `run` does.
     pub(crate) waves: bool,
+    pub(crate) level: Level,
     pub(crate) planted: Option<Break>,
 }
 
@@ -144,6 +146,7 @@ struct Runtime {
     journals: JournalRpc<SimProviders>,
     client: Client<SimProviders>,
     looker: Looker,
+    level: Level,
     planted: Option<Break>,
 }
 
@@ -209,7 +212,7 @@ impl Workload for Program {
         if ctx.random().random_bool(0.5) {
             return Ok(());
         }
-        let (driver, runtime) = Runtime::listen(ctx, 6000, self.planted).await?;
+        let (driver, runtime) = Runtime::listen(ctx, self.level, 6000, self.planted).await?;
         let end = ctx.time().now() + RUN_FOR;
         let work = async {
             runtime.form(Some(end)).await?;
@@ -232,7 +235,7 @@ impl Workload for Program {
         if self.waves {
             Record::of(ctx).comes_in_waves();
         }
-        let (driver, runtime) = Runtime::listen(ctx, 6001, self.planted).await?;
+        let (driver, runtime) = Runtime::listen(ctx, self.level, 6001, self.planted).await?;
         let work = async {
             // An operator does not leave a cell half formed: only `cell init`
             // heals a cell that a fault stopped in the middle. So the program
@@ -283,7 +286,7 @@ impl Program {
         let record = Record::of(ctx);
         record.quiet(ctx);
         record.note(ctx, "the faults stopped");
-        let (driver, runtime) = Runtime::listen(ctx, 6002, self.planted).await?;
+        let (driver, runtime) = Runtime::listen(ctx, self.level, 6002, self.planted).await?;
         // A cell that broke a rule is red already: it does not have to settle.
         let tail = Box::pin(beside(runtime.quiet_tail(), driver));
         let ended = match future::select(tail, pin!(runtime.broke_a_rule())).await {
@@ -369,6 +372,7 @@ fn configs(plan: &Plan) -> [JournalConfig; 2] {
 impl Runtime {
     async fn listen(
         ctx: &SimContext,
+        level: Level,
         port: u16,
         planted: Option<Break>,
     ) -> SimulationResult<(RpcDriver<SimProviders>, Self)> {
@@ -397,6 +401,7 @@ impl Runtime {
             journals,
             client,
             looker: Looker::new(ctx, planted),
+            level,
             planted,
         };
         Ok((driver, runtime))
@@ -647,11 +652,7 @@ impl Runtime {
     }
 
     /// Whether a machine of `states` that answers lost the store of a task.
-    fn knows_a_lost_store(
-        &self,
-        cell: &Cell,
-        states: &BTreeMap<MachineId, MachineState>,
-    ) -> bool {
+    fn knows_a_lost_store(&self, cell: &Cell, states: &BTreeMap<MachineId, MachineState>) -> bool {
         journals(cell).any(|one| {
             let booking = one.entry.booking;
             let answers = |on: &MachineId| states.get(on) == Some(&MachineState::Answers);
@@ -1273,6 +1274,9 @@ impl Runtime {
                 .flat_map(|plan| [plan.control(), plan.election()])
                 .cloned(),
         );
+        if self.lose_one_store(cell, &bookings, &truth).await? {
+            self.true_status(cell, &truth).await?;
+        }
         let whole = truth.values().all(|health| *health == Health::Answers);
         let stopped = self.hold_one(cell, &bookings, &mut truth);
         let held = stopped.is_some();
@@ -1342,6 +1346,50 @@ impl Runtime {
         }
         self.true_status(cell, &truth).await?;
         self.without_the_silent(cell, &bookings, truth).await
+    }
+
+    /// At the levels with rot, on half of the seeds, one machine that answers
+    /// stops, and comes back without the store of one task that its journal can
+    /// lose. The faults seldom leave a machine so: they take the whole disk more
+    /// often, and then a new machine answers. It gives whether a store is lost.
+    async fn lose_one_store(
+        &self,
+        cell: &Cell,
+        bookings: &[Booking],
+        truth: &BTreeMap<u64, Health>,
+    ) -> SimulationResult<bool> {
+        if self.level < Level::Rot || !self.ctx.random().random_bool(0.5) {
+            return Ok(false);
+        }
+        let gone = silent(truth);
+        let up = truth.keys().map(|id| MachineId(*id));
+        let tasks: Vec<(MachineId, Task)> = up
+            .filter(|on| !gone.contains(on))
+            .flat_map(|on| {
+                let of = bookings.iter();
+                let tasks = of.flat_map(move |one| self.record.can_lose(one, on, &silent(truth)));
+                tasks.map(move |task| (on, task))
+            })
+            .collect();
+        if tasks.is_empty() {
+            return Ok(false);
+        }
+        let (on, task) = tasks[self.ctx.random().random_range(0..tasks.len())];
+        let at = cell.machines()[&on].socket;
+        let ip = at.ip().to_string();
+        let end = self.ctx.time().now() + HEALTH_FOR;
+        self.record.hold(&ip);
+        self.look_until_silent(at, end).await?;
+        self.record.doom(&ip, task);
+        self.record.give_back();
+        if self.id_at(at, end).await? != on {
+            return Err(failed(format!("one id: {ip} came back as a new machine")));
+        }
+        self.record.count(match task.role {
+            Role::Node(_) => "machine came back without the store of a node",
+            _ => "machine came back without the store of a matchmaker",
+        });
+        Ok(true)
     }
 
     /// The journals go on without the machines that are silent in `truth`.

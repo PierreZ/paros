@@ -13,7 +13,7 @@ use paros_client::election::Config;
 use paros_control::cell::health::SILENT_AFTER;
 use paros_control::cell::reign::Rules;
 use paros_journal::config::Tunables;
-use paros_journal_moonpool::storage::JournalConfig;
+use paros_journal_moonpool::storage::{JournalConfig, clear};
 use parosd::{MachineError, Settings};
 
 use crate::planted::Break;
@@ -146,6 +146,11 @@ impl Process for Machine {
         let life = async {
             if let Some(planted) = self.planted {
                 planted.before_start(ctx, &record).await?;
+            }
+            if let Some(task) = record.takes_doomed(ctx.my_ip()) {
+                let dir = format!("{DIR}/tasks/{}", task.name());
+                clear(ctx.storage(), &dir).await?;
+                record.lose(task, ctx);
             }
             let watch = Watched::new(ctx, &record, self.level, self.planted);
             Err::<(), _>(

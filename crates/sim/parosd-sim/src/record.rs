@@ -78,6 +78,8 @@ struct Inner {
     waves: bool,
     /// The machines that the quiet tail holds down.
     held: BTreeSet<String>,
+    /// The task whose store the disk of a machine loses before its next start.
+    doomed: Option<(String, Task)>,
     /// How many runs of a task began.
     runs: u64,
     /// The last move of each journal, by the ballot that ends it, with how
@@ -409,6 +411,18 @@ impl Record {
         self.lock().held.clear();
     }
 
+    /// The disk of the machine at `ip` loses the store of `task` before the
+    /// machine starts again.
+    pub(crate) fn doom(&self, ip: &str, task: Task) {
+        self.lock().doomed = Some((ip.to_owned(), task));
+    }
+
+    /// The task that the machine at `ip` must lose now ([`Record::doom`]).
+    pub(crate) fn takes_doomed(&self, ip: &str) -> Option<Task> {
+        let taken = self.lock().doomed.take_if(|(on, _)| on == ip);
+        taken.map(|(_, task)| task)
+    }
+
     /// Did the last fault of the run end? Between two waves it is `false`, and
     /// [`Self::is_quiet`] is `true`.
     #[must_use]
@@ -682,6 +696,34 @@ impl Record {
         let nodes = nodes.filter(|(id, on)| self.stays(booking, Role::Node(*id), *on, gone));
         nodes.count() >= booking.nodes.members.len()
             && self.keeps_matchmakers_without(booking, gone)
+    }
+
+    /// The tasks of `booking` whose store is on `on` and can be lost: the
+    /// journal then still heals without the machines of `gone`.
+    pub(crate) fn can_lose(
+        &self,
+        booking: &Booking,
+        on: MachineId,
+        gone: &BTreeSet<MachineId>,
+    ) -> Vec<Task> {
+        let left = |all: Vec<(Role, MachineId)>, needs: usize| {
+            let stays = |(role, at): &(Role, MachineId)| self.stays(booking, *role, *at, gone);
+            let left: Vec<_> = all.into_iter().filter(stays).collect();
+            if left.len() > needs { left } else { Vec::new() }
+        };
+        let nodes = booking.nodes.all().map(|(id, at)| (Role::Node(id), at));
+        let nodes = left(nodes.collect(), booking.nodes.members.len());
+        let matchmakers = booking.matchmakers.all();
+        let matchmakers = matchmakers.map(|(id, at)| (Role::Matchmaker(id), at));
+        let matchmakers = left(matchmakers.collect(), booking.matchmakers.members.len());
+        let here = nodes.into_iter().chain(matchmakers);
+        here.filter(|(_, at)| *at == on)
+            .map(|(role, _)| Task {
+                tenant: booking.tenant,
+                journal: booking.journal,
+                role,
+            })
+            .collect()
     }
 
     /// Whether as many matchmakers of the journal of `booking` as its set has
