@@ -29,6 +29,7 @@
 //!
 //! [`Term::lost`]: paros_client::Term::lost
 
+mod compact;
 mod create;
 mod health;
 mod held;
@@ -47,6 +48,7 @@ use moonpool_core::{LocalTimeProvider, RandomProvider, TimeError};
 use moonpool_rpc::{AccessClass, RpcHandle, RpcProviders};
 use paros_client::election::{Error as ElectionError, Leader, Lost};
 use paros_client::{Calls, Election, forming};
+use paros_consensus::journal::Seq;
 use paros_consensus::journal::{JournalId, LeaderUuid, WriterMode};
 use paros_control::cell::{Answer, Cell, Reign, Step};
 use paros_journal_moonpool::JournalRpc;
@@ -88,11 +90,19 @@ pub struct Machinery<'a, P: RpcProviders, W> {
 ///
 /// A lost term, a refusal and a call with no answer are no error: the
 /// controller goes on.
+///
+/// # Panics
+///
+/// When `Settings::checkpoint_every` is zero: a programmer error.
 pub async fn run_cell_controller<P: RpcProviders, W: Watch>(
     on: &Machinery<'_, P, W>,
     formed: Cell,
     leaders: UnboundedSender<Option<Leader>>,
 ) -> MachineError {
+    assert!(
+        on.settings.checkpoint_every > 0,
+        "a checkpoint comes after a record"
+    );
     let opened = |journal| journal::open(on, &formed.describe(journal), "controller");
     let server = CellControllerServer::register(on.rpc, AccessClass::Public);
     let (server, control, election) =
@@ -261,6 +271,11 @@ struct Reigning<'a, P: RpcProviders, W, J> {
     declared: Option<Declared>,
     /// Set from the first time that this reign serves.
     office: Option<Office>,
+    /// The last checkpoint or truncate did not end well: the time of the next
+    /// try.
+    compact_at: Option<Duration>,
+    /// Where the last checkpoint starts, and about how many records it has.
+    last_run: Option<(Seq, u64)>,
 }
 
 impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
@@ -289,6 +304,8 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
             asked: None,
             declared: None,
             office: None,
+            compact_at: None,
+            last_run: None,
         }
     }
 
@@ -396,7 +413,23 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
         }
     }
 
-    /// Does one thing for the cell: the request that waits, or the next one.
+    /// The next request. `None` when none comes before the next try of a
+    /// truncate.
+    async fn request(&mut self) -> Result<Option<CellControllerRequest>, MachineError> {
+        let now = self.now();
+        let next = self.server.next();
+        let Some(at) = self.compact_at else {
+            return next.await.map(Some).ok_or_else(gone);
+        };
+        let pause = self.on.providers.time().sleep(at.saturating_sub(now));
+        match future::select(pin!(next), pin!(pause)).await {
+            Either::Left((request, _)) => request.map(Some).ok_or_else(gone),
+            Either::Right((slept, _)) => slept.map(|()| None).map_err(|_| gone()),
+        }
+    }
+
+    /// Does one thing for the cell: the request that waits, a call that makes
+    /// the control journal shorter, or the next request.
     async fn serve(&mut self) -> Result<(), MachineError> {
         if let Some(cell) = self.member.state() {
             self.checks.follow(cell, self.on.settings.silent_after);
@@ -404,9 +437,12 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
         if let Some(asked) = self.asked.take() {
             return self.carry_out(asked).await;
         }
-        // The other rules of the serve step get their arm here: the checkpoint
-        // of the control journal.
-        let request = self.server.next().await.ok_or_else(gone)?;
+        if self.compact().await? {
+            return Ok(());
+        }
+        let Some(request) = self.request().await? else {
+            return Ok(());
+        };
         let asked = match request {
             CellControllerRequest::Create(asked) => Asked::journal(asked),
             CellControllerRequest::CreateTenant(asked) => Asked::tenant(asked),

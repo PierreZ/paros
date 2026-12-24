@@ -252,7 +252,8 @@ pub(super) fn families_of(id: JournalId) -> Vec<String> {
 /// `config` with the shard of the store of `id` ([`shard_of`]) and its
 /// families ([`families_of`]): moonpool declares each put of a node store as a
 /// record of that shard, the position its identifier, so a simulation
-/// damages one slot of one node, not the whole copy. Every provider but a
+/// damages one slot of one node, not the whole copy (damage in the sealed
+/// state costs each slot that it holds). Every provider but a
 /// simulator ignores both.
 fn with_shard(id: JournalId, mut config: JournalConfig) -> JournalConfig {
     config.shard = shard_of(id);

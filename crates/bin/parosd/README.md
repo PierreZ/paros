@@ -60,9 +60,11 @@ returns only on an error.
 - `src/join.rs`: the two calls that bring a machine in the cell. `plan` asks any
   machine for the plan, and `register` asks the controller.
 
-The controller does one thing at a time. A create that has no answer waits
-while the controller finds out whether its record landed. Every call to a
-machine that does not serve gets "not ready", and the client asks again.
+The controller does one thing at a time. When the control journal is long, it
+writes a checkpoint and truncates the journal before the next request. A create
+that has no answer waits while the controller finds out whether its record
+landed. Every call to a machine that does not serve gets "not ready", and the
+client asks again.
 
 The rules of a cell are in `crates/lib/paros-control`, and the design is in
 `docs/design/cell.md`. `crates/sim/parosd-sim` runs five machines under faults.

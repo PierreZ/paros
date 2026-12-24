@@ -22,7 +22,7 @@ const ROUND: usize = 6;
 const ROUNDS: usize = 10;
 
 /// What every level must do.
-const ALWAYS: [&str; 23] = [
+const ALWAYS: [&str; 26] = [
     "cell formed",
     "journal created",
     "task of a created journal",
@@ -46,6 +46,9 @@ const ALWAYS: [&str; 23] = [
     "status showed a whole cell",
     "status with no controller",
     "late register of a lost machine",
+    "control journal truncated",
+    "read starts at a checkpoint",
+    "creation while the truncate waits",
 ];
 
 /// What `status` must say of a journal with a member that is down, in a cell of
@@ -171,6 +174,7 @@ fn a_cell_comes_back_when_every_machine_restarts() {
         &[
             "whole cell restarted",
             "controller stopped before its answer",
+            "truncate to the checkpoint of another controller",
         ],
     );
 }
@@ -211,6 +215,7 @@ fn a_cell_heals_from_a_lost_disk() {
             "health showed a replaced machine and one that is down",
             "status showed a replaced machine and one that is down",
             "machine registered",
+            "machine with a new id starts at a checkpoint",
             "register of a replaced machine",
             "late register refused while faults ran",
             "machine with a matchmaker in force held down",
@@ -455,4 +460,22 @@ fn a_creation_under_a_new_request_id_turns_red() {
 #[test]
 fn a_controller_that_registers_a_lost_machine_turns_red() {
     turns_red(Level::Calm, Break::RegistersUnasked, &["service:"]);
+}
+
+#[test]
+fn a_control_journal_that_never_gets_shorter_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::NeverTruncates,
+        &["the control journal stays long"],
+    );
+}
+
+#[test]
+fn a_controller_that_truncates_again_at_once_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::TruncatesAtOnce,
+        &["no creation lands while the truncate has no answer"],
+    );
 }

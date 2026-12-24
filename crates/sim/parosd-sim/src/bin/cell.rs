@@ -18,7 +18,8 @@
 //!   `never-silent`, `health-hides-task`, `health-trusts-address`,
 //!   `status-trusts-silence`, `status-trusts-address`,
 //!   `status-keeps-controller`, `status-keeps-members`, `status-forgets-lost`,
-//!   `status-has-no-limit`, `registers-unasked`.
+//!   `status-has-no-limit`, `registers-unasked`, `never-truncates`,
+//!   `truncates-at-once`.
 
 use std::process::ExitCode;
 
@@ -47,7 +48,7 @@ fn main() -> ExitCode {
              |health-hides-task|health-trusts-address\
              |status-trusts-silence|status-trusts-address|status-keeps-controller\
              |status-keeps-members|status-forgets-lost|status-has-no-limit\
-             |registers-unasked \
+             |registers-unasked|never-truncates|truncates-at-once \
              <level> <seeds> [<machines>] \
              | cell replay|replay-waves <level> <seed> [<machines>]"
         );
@@ -104,6 +105,8 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "status-forgets-lost" => Break::StatusForgetsLostTasks,
                 "status-has-no-limit" => Break::StatusHasNoLimit,
                 "registers-unasked" => Break::RegistersUnasked,
+                "never-truncates" => Break::NeverTruncates,
+                "truncates-at-once" => Break::TruncatesAtOnce,
                 _ => return None,
             };
             Some(Campaign::new(level, seeds).plant(planted))
