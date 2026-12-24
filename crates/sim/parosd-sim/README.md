@@ -42,7 +42,9 @@ journal must read it. Every machine is then in service, under the id
 that it has, and the cell has a created journal. Every machine must give the same
 tenants and the same journals. One controller must stay: for two timeouts of the election nobody
 else takes the control journal, and it creates a tenant at the start and at the
-end.
+end. After these judges one machine stops and starts again. It then reads a
+control journal that starts at a checkpoint, and the cell must come back to the same
+state.
 
 ## What turns a seed red
 
@@ -113,7 +115,9 @@ end.
   faults stop, it does not come to the truth: the machines with their members
   and spares, the controller, and each journal with its members, its spares and
   its fault tolerance. Or it takes longer than its time limit.
-- A machine stops with no fault of its disk, or an assert fails.
+- A machine stops with no fault of its disk, or an assert fails. Any fault of its
+  disk since its start, or damage that is there, explains a stop: the judge does
+  not compare it with the error.
 
 At the levels with rot, `src/rot.rs` also damages every copy of one record of
 a node. The store of that node then refuses to load, and its machine must
@@ -159,7 +163,8 @@ tasks lost their store (`StatusForgetsLostTasks`), and has no time limit
 (`StatusHasNoLimit`). `ChainKeepsItsEnd` is a client that takes the place
 again and links to the last block that it wrote. `ChainTrustsSilence` is one that
 takes a write with no answer for one that landed. `RegistersUnasked` writes the
-registration of an id that no machine has. `NeverTruncates` writes no checkpoint.
+registration of an id that no machine has. `StopsWithNoFault` is a
+machine that stops as if its disk had failed. `NeverTruncates` writes no checkpoint.
 `TruncatesAtOnce` tries a truncate with no answer again before it takes a request. A judge
 must turn each one red.
 

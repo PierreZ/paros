@@ -219,13 +219,15 @@ const CONTROLLER_POLICY: Policy = Policy {
 const PAGES: &str = "journal-sim core pages";
 
 /// The pages of the core of this seed, drawn on the first call: half of
-/// the seeds run the default pages (each at its ceiling), the others draw
-/// small pages of the recovery, the promises, the apply walk, the client
-/// table of a trim point and the registry, one to eight entries, so that
-/// each walks its continuation: a recovery over many batches, a `Promise`
-/// over many pages, an apply walk that yields, a trim point over many
-/// pages, a matchmaker answer over many pages, and a leader feedback that
-/// leaves out its older prior configurations.
+/// the seeds run the default pages (each at its ceiling, but the registry
+/// page), the others draw
+/// small pages of the recovery, the promises, the apply walk and the client
+/// table of a trim point, one to eight entries, so that each walks its
+/// continuation: a recovery over many batches, a `Promise` over many
+/// pages, an apply walk that yields and a trim point over many pages. The
+/// registry page is drawn alone, one, two or the default, so that a
+/// matchmaker answer, a stop answer and a bootstrap come in many pages,
+/// and a leader feedback leaves out its older prior configurations.
 fn core_pages(ctx: &SimContext) -> Limits {
     let (recovery_page, promise_page, apply_page, table_page, registry_page) = if let Some(pages) =
         ctx.state()
@@ -234,14 +236,15 @@ fn core_pages(ctx: &SimContext) -> Limits {
         pages
     } else {
         let random = ctx.random();
+        let d = Limits::DEFAULT;
+        let registry_page = [1, 2, d.registry_page][random.random_range(0..3usize)];
         let pages = if random.random_bool(0.5) {
-            let d = Limits::DEFAULT;
             (
                 d.recovery_page,
                 d.promise_page,
                 d.apply_page,
                 d.table_page,
-                d.registry_page,
+                registry_page,
             )
         } else {
             (
@@ -249,7 +252,7 @@ fn core_pages(ctx: &SimContext) -> Limits {
                 random.random_range(1..9usize),
                 random.random_range(1..9usize),
                 random.random_range(1..9usize),
-                random.random_range(1..9usize),
+                registry_page,
             )
         };
         ctx.state().publish(PAGES, pages);
@@ -658,6 +661,10 @@ impl ParosJournal {
             .with_replicas(replicas);
         let floor = usize::try_from(self.record_floor).expect("a record of a few bytes");
         config.tunables.write_bytes = config.tunables.write_bytes.max(floor);
+        // The break of a lost page needs a bootstrap of more than one page.
+        if self.planted == Some(Break::LostPage) {
+            config.limits.registry_page = 1;
+        }
         config
     }
 

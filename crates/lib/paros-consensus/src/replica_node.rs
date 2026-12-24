@@ -546,7 +546,7 @@ impl ReplicaNode {
             self.learn_read_basis(config, ballot, fence);
         }
         self.learn_config(ballot, config);
-        if commit > self.replica.chosen_index() {
+        if self.catch_up.first_of(ballot, beat) && commit > self.replica.chosen_index() {
             self.request_catch_up(from, self.replica.first_unchosen());
         }
         // The replica's report answers the beat (frankenpaxos's

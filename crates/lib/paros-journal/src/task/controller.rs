@@ -35,7 +35,9 @@ use paros_consensus::contract::write::Bound;
 use paros_consensus::matchmaker::{FromMatchmaker, MatchmakerReconfigurer};
 use paros_consensus::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId};
 use paros_consensus::{Ballot, NodeId};
-use paros_controller::{Decision, HoldReason, Learner, Order, Policy, Spares, View, evaluate};
+use paros_controller::{
+    Decision, HoldReason, Learner, Order, Policy, Spares, View, evaluate, matchmakers_in_force,
+};
 
 use crate::config::{Address, AddressBook, JournalConfig, Role};
 use crate::ports::{Clock, Network, Random};
@@ -330,7 +332,10 @@ impl<'a, N: Network> Controller<'a, N> {
             ordered: None,
             booked: BTreeMap::new(),
             called: BTreeMap::new(),
-            handover: MatchmakerReconfigurer::new(id, random.between(1, u64::MAX)),
+            // The bootstrap goes in the pages that the matchmakers of the
+            // journal use for their own answers.
+            handover: MatchmakerReconfigurer::new(id, random.between(1, u64::MAX))
+                .with_registry_page(config.core_limits().registry_page),
             resend_in: 0,
             lost_rounds: 0,
             lost_round: false,
@@ -553,6 +558,12 @@ impl<'a, N: Network> Controller<'a, N> {
         }
         let decision = evaluate(&self.view, &spares, &self.policy);
         mark_decision(&decision);
+        if replaces_with_no_leader(&self.view, &self.policy, &decision) {
+            probe!(
+                reachable,
+                "paros-journal: controller: heal the matchmakers with no leader"
+            );
+        }
         self.pass_leader_fence();
         self.follow(decision).await;
     }
@@ -1160,6 +1171,24 @@ enum Sender {
     Matchmaker(MatchmakerId),
 }
 
+/// Whether `decision` is an order of item M2 of the rules with no leader:
+/// the handover of the set in force while no node reports that it leads. The
+/// handover that finishes a stopped set (item M1) is another order: it can
+/// name the set in force too, while a majority still serves it.
+fn replaces_with_no_leader(view: &View, policy: &Policy, decision: &Decision) -> bool {
+    let Decision::Order(Order::RunHandover { set, .. }) = decision else {
+        return false;
+    };
+    let leads = view
+        .nodes()
+        .values()
+        .any(|aged| aged.age <= policy.max_age && aged.feedback.leading.is_some());
+    let stopped = view.matchmakers().values().any(|aged| {
+        aged.age <= policy.max_age && aged.feedback.stopped && aged.feedback.set == *set
+    });
+    !leads && !stopped && matchmakers_in_force(view, policy).as_ref() == Some(set)
+}
+
 /// Marks each decision of the rules of the controller (`paros-controller`):
 /// the simulation must reach every order and every hold.
 fn mark_decision(decision: &Decision) {
@@ -1272,7 +1301,7 @@ mod tests {
     use std::time::Duration;
 
     use paros_consensus::contract::MemStorage;
-    use paros_consensus::contract::feedback::{LeaderFeedback, NodeFeedback};
+    use paros_consensus::contract::feedback::{LeaderFeedback, MatchmakerFeedback, NodeFeedback};
     use paros_consensus::journal::JournalId;
     use paros_consensus::membership::{AcceptorConfig, MatchmakerId, MatchmakerSet, QuorumSystem};
     use paros_consensus::{Ballot, ColocatedNode};
@@ -2036,6 +2065,42 @@ mod tests {
                 addresses: addresses(&[1, 2, 5]),
             }
         );
+    }
+
+    /// The mark of item M2 with no leader does not count item M1, which
+    /// names the set in force too while a majority still serves it.
+    #[test]
+    fn a_handover_that_finishes_a_stopped_set_replaces_no_stuck_member() {
+        let set = MatchmakerSet::new(
+            MatchmakerGeneration(0),
+            [0, 1, 2].map(MatchmakerId).to_vec(),
+        );
+        let order = Decision::Order(Order::RunHandover {
+            set: set.clone(),
+            target: [0, 1, 3].map(MatchmakerId).to_vec(),
+        });
+        let serves = |id: u64, active: bool| MatchmakerFeedback {
+            id: MatchmakerId(id),
+            set: set.clone(),
+            active,
+            stopped: !active,
+            successor: None,
+            lost: false,
+            retired: Vec::new(),
+            reconfigured: None,
+            registered: None,
+            unretired: None,
+        };
+        let mut view = View::new();
+        view.observe_matchmaker(serves(0, true));
+        view.observe_matchmaker(serves(1, true));
+        assert!(replaces_with_no_leader(&view, &POLICY, &order), "item M2");
+        let mut led = view.clone();
+        led.observe_node(leader(&journal(), 1, [1, 2, 3]));
+        assert!(!replaces_with_no_leader(&led, &POLICY, &order), "a leader");
+        assert!(!replaces_with_no_leader(&view, &POLICY, &Decision::Steady));
+        view.observe_matchmaker(serves(2, false));
+        assert!(!replaces_with_no_leader(&view, &POLICY, &order), "item M1");
     }
 
     /// The decision that orders the move onto `members`, as [`order`] does.

@@ -278,6 +278,8 @@ node).
 | mark | `paros-journal: a node at its call bound refuses a call` | a node that remembers `held_calls` calls answers a new one busy (L27) |
 | mark | `paros-journal: a node at its read bound refuses a read` | a node that holds `held_calls` reads or readers answers a new read busy (L27) |
 | mark | `paros-journal: a node rests from its scrub` | a member leaves its disk to the journal after a scrub (`Tunables::scrub_rest`) |
+| mark | `paros-journal: a node rests after a whole scrub` | a node whose store a pass found whole waits before the next pass (`Tunables::scrub_pass_rest`) |
+| mark | `paros-journal: a leader repeats its beat during a disk wait` | a call of the storage of a leader outlasts a tick (`Tunables::repeated_beats`) |
 
 ### Each step of a matchmaker handover (MMP §5)
 
@@ -287,6 +289,9 @@ node).
 | mark | `paros-journal: handover: a controller runs one on its rules` | a controller runs a handover on item M1 or M2 of its rules (#1766) |
 | mark | `paros-journal: handover: a matchmaker stops` | a matchmaker of the old set freezes |
 | mark | `paros-journal: handover: the stop closes at a majority` | the stop closes at f + 1 answers |
+| mark | `paros-journal: handover: a stop answer comes in pages` | a frozen registry larger than `Limits::registry_page` comes in pages (M17) |
+| mark | `paros-journal: handover: a bootstrap goes in pages` | a target asks the next page of a bootstrap, and it goes (M17) |
+| mark | `paros-journal: handover: a target restarts the bootstrap` | a target that restarted or dropped a transfer asks its first page again (M17) |
 | mark | `paros-journal: handover: a target takes the bootstrap` | a target takes the reconstructed state |
 | mark | `paros-journal: handover: a target majority holds the bootstrap` | the decree opens once a majority of the target holds the bootstrap |
 | mark | `paros-journal: handover: a target promises the decree` | the decree runs Phase 1 |
@@ -325,7 +330,7 @@ node).
 | mark | `paros-journal: controller: a quorum of the target answers` | a controller calls a move only once all but the failures that its target tolerates answered |
 | mark | `paros-journal: a lost node answers it is lost` | a node whose store is lost answers the controller that it is lost |
 | mark | `paros-journal: a floor ends the shard of a registration` | the protection of a registration ends once a floor passes its ballot |
-| mark | `paros-journal: handover: a node learns the set it is told` | a steady leader learns a set that it never met (#1762) |
+| mark | `paros-journal: handover: a node learns the set it is told` | a node learns a set that no refusal named to it, a steady leader too (#1762) |
 | mark | `paros-journal: handover: a reply of another phase is ignored` | a late reply changes nothing |
 | mark | `paros-journal: handover: a stalled handover is given up` | a handover with no progress is given up |
 | mark | `paros-journal: handover: a stale member learns the set` | a member that missed a publication learns the set when it refuses a stop, so the stop can close |
@@ -343,6 +348,7 @@ node).
 | mark | `paros-journal: controller: order a retirement` | rule 6: a node that left retires |
 | mark | `paros-journal: controller: order a step down` | rule 2: the leader steps down above a ballot outside (#1711) |
 | mark | `paros-journal: controller: run a matchmaker handover` | items M1 and M2: a stopped set is finished, a stuck member is replaced (#1766) |
+| mark | `paros-journal: controller: heal the matchmakers with no leader` | rule 1: item M2 runs with no leader, which a stuck member can be the cause of |
 | mark | `paros-journal: controller: publish the set to a matchmaker` | item M3: a matchmaker that missed the publication is told the set (#1727) |
 | mark | `paros-journal: controller: publish the set to a node` | item M3: a node that believes an older set is told the set (#1762) |
 | mark | `paros-journal: controller: hold, no leader` | rule 1: no fresh leader, no order |
@@ -381,6 +387,9 @@ node).
 | mark | `paros-journal: a node passes an announcement on to the leader` | a node that does not lead passes a new node's announcement on to the leader it knows |
 | mark | `paros-journal: a task that hears no node asks the matchmakers` | a client or a batcher that hears no node asks the matchmakers where the members are |
 | mark | `paros-journal: a matchmaker tells a task where a member is` | a client or a batcher learns a member that joined later from a matchmaker |
+| mark | `paros-journal: a node that knows no leader asks the matchmakers` | a node that knows no leader asks the matchmakers where the members are |
+| mark | `paros-journal: a matchmaker tells a node where a member is` | a node that asked learns a member that joined later from a matchmaker |
+| mark | `paros-journal: a matchmaker tells a node where a matchmaker is` | a node that asked admits a matchmaker that joined later to its pool |
 | mark | `journal-sim: a lost matchmaker's machine joins under a new id` | the machine of a lost matchmaker joins the journal again as a new matchmaker under a new id |
 | count | `matchmaker joined` | a new matchmaker joins the matchmaker pool of the journal |
 | mark | `paros-journal: a controller learns a new matchmaker` | a matchmaker that joined under a new id announces itself, and a controller learns where it is |

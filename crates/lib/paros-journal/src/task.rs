@@ -188,6 +188,16 @@ pub(crate) async fn ask_matchmakers<N: Network>(
         reachable,
         "paros-journal: a task that hears no node asks the matchmakers"
     );
+    ask_for_members(network, matchmakers, me).await;
+}
+
+/// Asks each matchmaker at `matchmakers` for its feedback, for the task at
+/// `me`.
+pub(crate) async fn ask_for_members<N: Network>(
+    network: &N,
+    matchmakers: Vec<Address>,
+    me: &Address,
+) {
     let ask = Packet::AskFeedback {
         reply_to: me.clone(),
         ask: 0,

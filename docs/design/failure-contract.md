@@ -109,8 +109,9 @@ of it. The GC waits for the durable reports of the learners (D7 and M9 of
 `paper-departures.md`), and the controller holds the next move until GC is effective (rule 9 of
 the table in `crates/lib/paros-controller/src/rules.rs`). So the classes are linked: a learner
 that is down stops no write, but when fewer than `f + 1` learners report, GC waits, and with it
-the retirement of the old node and the next move. No journal has a replica tier today, so the
-nodes of the configuration are the learners. A tier of `f + 1` replicas waits for each of them;
+the retirement of the old node and the next move. A journal with no replica tier has only the
+nodes of the configuration as learners; a journal with a tier (D15 of `paper-departures.md`) has
+the replicas as learners too. A tier of `f + 1` replicas waits for each of them;
 a tier of `2f + 1` does not.
 
 ## How each write completes

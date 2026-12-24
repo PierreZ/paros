@@ -157,6 +157,8 @@ and in the comments of `on_heartbeat`.
 
 - `"catch-up: a follower replays the decided prefix to a leader that advertises a lower commit"`.
 - `"catch-up: a stalled pull asks the whole pool"`.
+- `"catch-up: a copy of a beat asks for nothing"`: a node reconciles its chosen prefix once with
+  each numbered beat, because a leader sends copies of its last beat while it waits for its disk.
 - `"catch-up: a replay stops at the server's own faulty chosen record"`.
 - `"catch-up: a trim-point jump resolves a repair probe's blocked slot"`.
 - `"catch-up: a trim point crosses in several pages of the client table"`.

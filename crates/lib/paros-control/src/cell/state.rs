@@ -383,8 +383,11 @@ impl Cell {
     pub fn describe(&self, booking: &Booking) -> Description {
         let tasks = booking.tasks();
         let sockets = tasks.map(|(_, on)| (on, self.machines[&on].socket));
+        let gone = booking.tasks().map(|(_, on)| on);
+        let gone = gone.filter(|on| !self.machines[on].in_service);
         Description::new(booking.clone(), sockets.collect(), self.limits)
             .expect("the cell knows each machine of a booking")
+            .with_gone(gone)
     }
 
     /// Whether `machine` can get a booking.

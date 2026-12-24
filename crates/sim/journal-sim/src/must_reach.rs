@@ -409,6 +409,15 @@ pub const MUST_REACH: &[Must] = &[
         "paros-journal: a node rests from its scrub",
         "a member leaves its disk to the journal after a scrub (`Tunables::scrub_rest`)",
     ),
+    mark(
+        "paros-journal: a node rests after a whole scrub",
+        "a node whose store a pass found whole waits before the next pass \
+         (`Tunables::scrub_pass_rest`)",
+    ),
+    mark(
+        "paros-journal: a leader repeats its beat during a disk wait",
+        "a call of the storage of a leader outlasts a tick (`Tunables::repeated_beats`)",
+    ),
     // Each step of a matchmaker handover (MMP §5).
     mark(
         "paros-journal: handover: the operator starts one",
@@ -425,6 +434,18 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "paros-journal: handover: the stop closes at a majority",
         "the stop closes at f + 1 answers",
+    ),
+    mark(
+        "paros-journal: handover: a stop answer comes in pages",
+        "a frozen registry larger than `Limits::registry_page` comes in pages (M17)",
+    ),
+    mark(
+        "paros-journal: handover: a bootstrap goes in pages",
+        "a target asks the next page of a bootstrap, and it goes (M17)",
+    ),
+    mark(
+        "paros-journal: handover: a target restarts the bootstrap",
+        "a target that restarted or dropped a transfer asks its first page again (M17)",
     ),
     mark(
         "paros-journal: handover: a target takes the bootstrap",
@@ -582,7 +603,7 @@ pub const MUST_REACH: &[Must] = &[
     ),
     mark(
         "paros-journal: handover: a node learns the set it is told",
-        "a steady leader learns a set that it never met (#1762)",
+        "a node learns a set that no refusal named to it, a steady leader too (#1762)",
     ),
     mark(
         "paros-journal: handover: a reply of another phase is ignored",
@@ -632,6 +653,10 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "paros-journal: controller: run a matchmaker handover",
         "items M1 and M2: a stopped set is finished, a stuck member is replaced (#1766)",
+    ),
+    mark(
+        "paros-journal: controller: heal the matchmakers with no leader",
+        "rule 1: item M2 runs with no leader, which a stuck member can be the cause of",
     ),
     mark(
         "paros-journal: controller: publish the set to a matchmaker",
@@ -761,6 +786,18 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "paros-journal: a matchmaker tells a task where a member is",
         "a client or a batcher learns a member that joined later from a matchmaker",
+    ),
+    mark(
+        "paros-journal: a node that knows no leader asks the matchmakers",
+        "a node that knows no leader asks the matchmakers where the members are",
+    ),
+    mark(
+        "paros-journal: a matchmaker tells a node where a member is",
+        "a node that asked learns a member that joined later from a matchmaker",
+    ),
+    mark(
+        "paros-journal: a matchmaker tells a node where a matchmaker is",
+        "a node that asked admits a matchmaker that joined later to its pool",
     ),
     mark(
         "journal-sim: a lost matchmaker's machine joins under a new id",

@@ -1230,7 +1230,9 @@ impl Flavor {
     /// recovery, an apply walk, a registry answer and the client table of
     /// a trim point each carry one item before a continuation (`paros_consensus::contract::limits`).
     /// The paging branches of the core run only when a page is full. A
-    /// learner gives up a trim point after two pages of a lower one.
+    /// learner gives up a trim point after two pages of a lower one. A
+    /// matchmaker keeps two bootstrap transfers, one for each owner of a
+    /// quiet journal, so a third takes the place of the oldest.
     #[must_use]
     pub fn paged(self) -> Self {
         Self {
@@ -1241,6 +1243,7 @@ impl Flavor {
                 registry_page: 1,
                 table_page: 1,
                 table_patience: 2,
+                bootstrap_transfers: 2,
                 ..Limits::DEFAULT
             },
             ..self
