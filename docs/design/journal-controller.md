@@ -83,7 +83,10 @@ configuration itself: rule 1b below gives it one. The registration stays in the 
 
 **Rule 1b (#1875 (the owner orders a node directly)).** MMP §4.2 gives the choice of each
 configuration to the owner, and frankenpaxos gives a leader its configuration from outside; no
-node takes one from a refusal. With no leader, the controller heals the state of #1692 itself. A configuration is **blocked** when the members of the matchmaker set in force that do
+node takes one from a refusal. With no leader, the controller heals the state of #1692 itself.
+It does the same where rule 2 would hold on `LeadershipMoves`: a member whose campaign promised a
+ballot above the leader refuses the leader's beats, and with a blocked campaign configuration it
+campaigns for good and never wins (consensus-sim `retiring-owner`, seed 150, once M11 was gone). A configuration is **blocked** when the members of the matchmaker set in force that do
 not report a node of it retired (`MatchmakerFeedback::retired`) are not a quorum of the set; a
 member with no fresh feedback counts as one that does not refuse. The rule takes the lowest
 fresh node that does not lead, whose retire mark is not checked, and whose campaign
@@ -109,7 +112,8 @@ configurations for equality) only once the members that answered leave silent no
 target tolerates. An adoption books no shard: it starts no move, and it names a configuration
 that the matchmakers keep registered, which the Phase 1 of every campaign must already reach a
 quorum of. Its ballot is that of an old registration, not of a leader, so a leader fence read
-above it does not end it. The answer of the node ends it, and so does a fresh leader in the view.
+above it does not end it. The answer of the node ends it, and so does a fresh leader in the view
+that no fresh node is above.
 Rule 1b is the only rule that heals this state: a node picks no configuration from a refusal
 that names a retired node (M1 of `paper-departures.md`).
 

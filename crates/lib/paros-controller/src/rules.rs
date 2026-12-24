@@ -10,7 +10,7 @@
 //! | M1 | A fresh matchmaker of the latest generation that the fresh matchmakers report, a member of its set, reports its set stopped with no successor; read first | Order: [`Order::RunHandover`] of that set toward the controller's own target (below) |
 //! | M1b | `S` is the chosen set of item M3 (below), no majority of its members sends a fresh feedback that it serves `S`, `S` was first reported at least [`Policy::install_ticks`] ticks ago ([`View::known_for`]), and a fresh member of the set before `S` reports that set stopped; read after item M1 | Order: [`Order::RunHandover`] of the set before `S` toward `S` |
 //! | 1 | No fresh feedback of a leader | Hold: [`HoldReason::NoLeader`], unless item M3 or rule 1b gives an order |
-//! | 1b | Rule 1 holds, item M3 gives no order, rule 3 gives a set in force `S`, a fresh node that does not lead and whose retire mark is not checked has a **blocked** campaign configuration (below), and a fresh active member of `S` keeps a registration `(at, c)` that names no node it holds retired ([`MatchmakerFeedback::unretired`]) where `c` is not blocked, is drawn from the pool of that node, is not its campaign configuration, and the fresh nodes are a Phase-1 quorum of `c` that holds a Phase-2 quorum of each column | Order: [`Order::Adopt`] to the lowest such node, of the candidate with the highest `at` |
+//! | 1b | Rule 1 holds and item M3 gives no order, or rule 2 would hold on [`HoldReason::LeadershipMoves`]; rule 3 gives a set in force `S`, a fresh node that does not lead and whose retire mark is not checked has a **blocked** campaign configuration (below), and a fresh active member of `S` keeps a registration `(at, c)` that names no node it holds retired ([`MatchmakerFeedback::unretired`]) where `c` is not blocked, is drawn from the pool of that node, is not its campaign configuration, and the fresh nodes are a Phase-1 quorum of `c` that holds a Phase-2 quorum of each column | Order: [`Order::Adopt`] to the lowest such node, of the candidate with the highest `at` |
 //! | 2 | A fresh node or proxy reports a ballot above the ballot of `L`, or a fresh, active member of the matchmaker set in force keeps a registration above it ([`MatchmakerFeedback::registered`]; a later step of the round of `L` is its own move and does not count) while a campaign above it can win: the fresh nodes hold a Phase 1 quorum of the configuration of `L` and of the newest reconfiguration above `L` that each such member reports ([`MatchmakerFeedback::reconfigured`]) | Order: [`Order::StepDown`] of `L` when each such node is **stranded** above `L` and no such proxy reports (the controller takes a registration with no node above `L` as stranded), with the highest such registration as `above`, when a matchmaker set is in force and the fresh nodes hold that Phase 1 quorum (else rule 2 gives nothing: rules 3 to 14); else hold: [`HoldReason::LeadershipMoves`] |
 //! | 3 | No set of the latest generation that the fresh, active matchmakers report has a majority of its own members that report it, or one of them reports a configuration in force above the one `L` believes | Hold: [`HoldReason::Matchmakers`] |
 //! | M2 | A member of the set in force `S` of rule 3 sends a fresh feedback that it does not serve `S`, or sent no feedback for more than [`Policy::install_ticks`] ticks (silent), and `S` served for at least [`Policy::install_ticks`] ticks ([`View::serving_for`]); read after rules 7 to 14, before rule 6 | Order: [`Order::RunHandover`] of `S` to `S` with the first spare matchmaker outside `S` that answers and whose store is not lost, in place of the lowest such member; else, when a member that does not serve `S` sends a fresh feedback and its store is not lost ([`MatchmakerFeedback::lost`]), [`Order::RunHandover`] of `S` to `S` itself; else the order of rule 6, if any; else the hold of rules 7 to 13, if any; else hold: [`HoldReason::NoSpareMatchmaker`] |
@@ -90,7 +90,12 @@
 //! blocked node, whose campaign then registers at the matchmakers that keep
 //! it. One order for each evaluation: the next one sees that node with
 //! another campaign configuration and takes the next blocked node, until a
-//! leader's beat replaces each stored configuration. The rule needs no
+//! leader's beat replaces each stored configuration. A leader can stand
+//! while a blocked node campaigns: a member whose campaign promised a
+//! ballot above the leader's refuses its beats, keeps rule 2 on
+//! [`HoldReason::LeadershipMoves`] for good, and never wins. So rule 1b
+//! also runs where rule 2 holds; the adopted campaign then registers and
+//! moves the leadership once. The rule needs no
 //! timer: "blocked" is a fact about the registries, not a delay. An
 //! adoption is bound to the ballot of its registration, never an order
 //! (`docs/design/journal-controller.md`, rule 1b).
@@ -888,7 +893,15 @@ pub fn evaluate(view: &View, spares: &Spares, policy: &Policy) -> Decision {
                 above,
             });
         }
-        Some(Moves::Live) => return Decision::Hold(HoldReason::LeadershipMoves),
+        Some(Moves::Live) => {
+            // A node above the leader whose campaign configuration is
+            // blocked campaigns for good and never wins, and the leader's
+            // beats are below its promise: only an adoption ends that hold.
+            if let Some(adopt) = adoption(view, policy) {
+                return Decision::Order(adopt);
+            }
+            return Decision::Hold(HoldReason::LeadershipMoves);
+        }
     }
     // Rules 3 to 14, then item M3: a `Publish` takes the place of a
     // `Steady` or of a hold. It takes the place of one order only: a
@@ -934,8 +947,9 @@ fn blocked(config: &AcceptorConfig, set: &MatchmakerSet, voters: &[&MatchmakerFe
     !set.has_quorum(&taking)
 }
 
-/// Rule 1b: with no leader, the adoption of a registered configuration by
-/// the lowest fresh node whose campaign configuration is blocked. `None`
+/// Rule 1b: with no leader, or while rule 2 holds on a node above the
+/// leader, the adoption of a registered configuration by the lowest fresh
+/// node whose campaign configuration is blocked. `None`
 /// when no set is in force, no such node exists, or no registration of a
 /// fresh, active member of the set in force passes the rule.
 fn adoption(view: &View, policy: &Policy) -> Option<Order> {

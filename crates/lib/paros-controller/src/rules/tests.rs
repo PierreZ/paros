@@ -2723,6 +2723,44 @@ fn rule_1b_gives_nothing_while_a_leader_stands() {
     );
 }
 
+/// A member whose campaign promised a ballot above the leader refuses the
+/// leader's beats. With a blocked campaign configuration it campaigns for
+/// good and never wins, so rule 2 alone would hold on `LeadershipMoves`
+/// for good: rule 1b gives it a registered configuration.
+#[test]
+fn rule_1b_unblocks_a_member_that_campaigns_above_the_leader() {
+    let live = majority(&[2, 3, 4]);
+    let kept = Some((ballot(3, 2), live.clone()));
+    let with = |campaign: AcceptorConfig| {
+        let mut view = blocked_view(&[kept.clone(), kept.clone(), None]);
+        view.observe_node(NodeFeedback {
+            leading: leader(&live, &[]).leading,
+            ..follower(2, &live)
+        });
+        view.observe_node(follower(4, &live));
+        view.observe_node(NodeFeedback {
+            ballot: Ballot {
+                round: LEADS.round + 10,
+                node: NodeId(3),
+                step: 0,
+            },
+            campaign,
+            ..follower(3, &live)
+        });
+        view
+    };
+    assert_eq!(
+        decide(&with(majority(&[1, 2, 3]))),
+        adopt(3, ballot(3, 2), live.clone()),
+        "the blocked member above the leader gets the registered configuration"
+    );
+    assert_eq!(
+        decide(&with(live.clone())),
+        Decision::Hold(HoldReason::LeadershipMoves),
+        "a member above the leader that can win still moves the leadership"
+    );
+}
+
 #[test]
 fn rule_1b_gives_nothing_when_one_matchmaker_refuses_alone() {
     let kept = Some((ballot(3, 2), majority(&[2, 3, 4])));
