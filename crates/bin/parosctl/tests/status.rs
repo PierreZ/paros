@@ -197,7 +197,7 @@ Journals:
   Health                 - Healing (1 journal has a member that is down)
   Fewest spares left     - 0
 
-The cell is available. 1 journal has a replica that is down: some writes are slow. 1 machine needs attention:
+The cell is available. 1 journal has a replica or an unbatcher that is down: some writes are slow. 1 machine needs attention:
   10.0.0.4:4500 does not answer
 ";
     assert_eq!(print(&report(&facts)), expected);
@@ -377,7 +377,7 @@ fn a_machine_that_lost_its_disk_counts_in_no_number() {
     );
     assert_eq!(
         ending(&facts),
-        "The cell is available. 1 journal has a replica that is down: some writes are slow.\n"
+        "The cell is available. 1 journal has a replica or an unbatcher that is down: some writes are slow.\n"
     );
 }
 
@@ -389,7 +389,7 @@ fn with_no_list_of_machines_the_silent_addresses_still_show() {
     assert_eq!(value(&facts, "Machines"), "unknown");
     assert_eq!(
         ending(&facts),
-        "The cell is available. 1 journal has a replica that is down: some writes are slow. The list of its machines is unknown. 1 machine needs attention:
+        "The cell is available. 1 journal has a replica or an unbatcher that is down: some writes are slow. The list of its machines is unknown. 1 machine needs attention:
   10.0.0.4:4500 does not answer
 "
     );
@@ -690,7 +690,7 @@ fn a_journal_with_no_quorum_is_unavailable() {
     );
     assert_eq!(
         ending(&facts),
-        "The cell is degraded: 1 journal does not answer. 1 journal has a replica that is down: some writes are slow. 2 machines need attention:
+        "The cell is degraded: 1 journal does not answer. 1 journal has a replica or an unbatcher that is down: some writes are slow. 2 machines need attention:
   10.0.0.4:4500 does not answer
   10.0.0.5:4500 does not answer
 "

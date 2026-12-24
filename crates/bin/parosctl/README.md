@@ -74,7 +74,7 @@ Journals:
   Health                 - Short (3 journals have a task that is down, until its machine is back with its disk)
   Fewest spares left     - 0
 
-The cell is available. 1 journal has a replica that is down: some writes are slow. 1 machine needs attention:
+The cell is available. 1 journal has a replica or an unbatcher that is down: some writes are slow. 1 machine needs attention:
   10.0.2.4:4500 does not answer
 ```
 

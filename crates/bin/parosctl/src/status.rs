@@ -776,13 +776,19 @@ fn last_sentences(report: &Report) -> String {
     if let Controller::Silent(_) = report.controller {
         text.push_str(" The controller does not answer: a create can wait.");
     }
+    // Nobody passes over a silent replica or a silent unbatcher: the client
+    // waits for its own re-send.
     let slow = |line: &&JournalLine| {
-        line.state != JournalState::Unavailable && line.down.contains(&IndexRole::Replica)
+        let waits = [IndexRole::Replica, IndexRole::Unbatcher];
+        line.state != JournalState::Unavailable && waits.iter().any(|role| line.down.contains(role))
     };
     if let slow @ 1.. = report.journals.iter().filter(slow).count() {
         let who = count(slow, "journal has", "journals have");
-        write!(text, " {who} a replica that is down: some writes are slow.")
-            .expect("a String takes every text");
+        write!(
+            text,
+            " {who} a replica or an unbatcher that is down: some writes are slow."
+        )
+        .expect("a String takes every text");
     }
     let silent = |socket: &SocketAddr| format!("{socket} does not answer");
     let attention: Vec<String> = if let Some(machines) = &report.machines {
