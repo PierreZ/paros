@@ -371,6 +371,7 @@ enum Case {
     NoAnswer,
     CommandWithoutAnswer,
     DeposedCommand,
+    SilentMachine,
     TimeLimit,
     /// The first client fails before the journal exists.
     NoJournal,
@@ -415,6 +416,7 @@ impl First {
             Case::NoAnswer => no_answer(ctx, run).await,
             Case::CommandWithoutAnswer => command_without_answer(ctx, run).await,
             Case::DeposedCommand => deposed_command(ctx).await,
+            Case::SilentMachine => silent_machine(ctx, run).await,
             Case::TimeLimit => time_limit(ctx, run).await,
             Case::NoJournal => unreachable!("it ended before the journal"),
         }
@@ -882,6 +884,24 @@ async fn deposed_command(ctx: &SimContext) -> SimulationResult<()> {
     Err(failed(format!("no command was deposed: {typed:?}")))
 }
 
+/// A command does not wait for the first machine that it names when that one is
+/// silent: the others answer.
+async fn silent_machine(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
+    let first = (ctx.my_ip().to_owned(), cell::socket(1).ip().to_string());
+    let long = Duration::from_hours(1);
+    run.machines.cut(ctx, [first], long).await?;
+    for _ in 0..5 {
+        let began = ctx.time().now();
+        let printed = parosctl(ctx, &["tenant", "list"]).await?;
+        assert_eq!(printed, Ok(format!("  1. {TENANT}\n")));
+        let took = ctx.time().now().saturating_sub(began);
+        if took >= Patience::DEFAULT.call {
+            return Err(failed(format!("silent: the command took {took:?}")));
+        }
+    }
+    heal(ctx, &run.machines).await
+}
+
 /// A command ends in the time of `--timeout`, and says what it knows.
 async fn time_limit(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     const LIMIT: Duration = Duration::from_secs(20);
@@ -1034,6 +1054,11 @@ fn a_write_with_no_answer_goes_again_and_lands_once() {
 #[test]
 fn a_command_with_no_answer_says_that_the_records_can_be_there() {
     holds(Case::CommandWithoutAnswer, 2);
+}
+
+#[test]
+fn a_command_does_not_wait_for_a_silent_machine() {
+    holds(Case::SilentMachine, 4);
 }
 
 #[test]

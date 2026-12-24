@@ -3,8 +3,12 @@
 
 use std::fmt;
 use std::net::SocketAddr;
+use std::pin::pin;
 use std::time::Duration;
 
+use futures::StreamExt as _;
+use futures::future::{Either, select};
+use futures::stream::FuturesUnordered;
 use moonpool_core::{LocalTimeProvider, RandomProvider};
 use moonpool_rpc::{
     AccessClass, BootstrapAddress, ErrorReason, RpcHandle, RpcMethod, RpcProviders, ServiceClient,
@@ -43,6 +47,11 @@ impl Patience {
         total: Duration::from_secs(30),
     };
 }
+
+/// How long a call waits for one machine before it also asks the next one where
+/// the services are. A machine that is up answers sooner, so a silent one costs
+/// this time and not [`Patience::call`].
+const NEXT: Duration = Duration::from_millis(200);
 
 /// The text of [`CallError::NotReady`].
 pub(crate) const NOT_READY: &str =
@@ -438,7 +447,18 @@ impl<P: RpcProviders> Calls<P> {
         route: impl Fn(&WhereReply) -> Option<ServiceClient<P, M>>,
         request: &M::Request,
     ) -> Once<M::Reply> {
-        let at = match self.locate(machine).await {
+        self.at(self.locate(machine).await, route, request).await
+    }
+
+    /// Sends `request` one time to the service that `route` picks from what a
+    /// machine `said`.
+    async fn at<M: RpcMethod>(
+        &self,
+        said: Result<WhereReply, ErrorReason>,
+        route: impl Fn(&WhereReply) -> Option<ServiceClient<P, M>>,
+        request: &M::Request,
+    ) -> Once<M::Reply> {
+        let at = match said {
             Ok(at) => at,
             Err(reason) => return Once::without_answer(&reason),
         };
@@ -451,7 +471,9 @@ impl<P: RpcProviders> Calls<P> {
 
     /// Sends `request` to the service that `route` picks, until an answer
     /// says more than "ask again". Every machine is asked in turn, each
-    /// with a new look at where the services are.
+    /// with a new look at where the services are. A machine that is silent for
+    /// [`NEXT`] does not hold up the ones after it, and `request` itself goes to
+    /// one service at a time.
     async fn ask<M>(
         &self,
         route: impl Fn(&WhereReply) -> Option<ServiceClient<P, M>>,
@@ -466,13 +488,29 @@ impl<P: RpcProviders> Calls<P> {
         let mut heard = Heard::default();
         'rounds: loop {
             let began = now();
-            for machine in &self.machines {
+            let mut machines = self.machines.iter();
+            let mut asked = FuturesUnordered::new();
+            loop {
                 if heard.round.is_some() && self.over(end) {
                     break 'rounds;
                 }
+                let next = machines.next();
+                asked.extend(next.map(|machine| self.locate(*machine)));
+                let said = if next.is_some() {
+                    let wait = pin!(self.providers.time().sleep(NEXT));
+                    match select(asked.next(), wait).await {
+                        Either::Left((said, _)) => said,
+                        Either::Right(_) => continue,
+                    }
+                } else {
+                    asked.next().await
+                };
+                let Some(said) = said else {
+                    break;
+                };
                 // Every failure asks again: a call that did run is safe to
                 // repeat.
-                let reply = match self.once(*machine, &route, request).await {
+                let reply = match self.at(said, &route, request).await {
                     Once::Reply(reply) => reply,
                     Once::NoService => {
                         heard.last = Some(now());
