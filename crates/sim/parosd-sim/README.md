@@ -145,7 +145,8 @@ The names in `Status` are a `parosctl status` that takes no answer for an answer
 (`StatusTrustsSilence`), does not look which machine has an address
 (`StatusTrustsAddress`), believes the first controller or the first members of a
 journal for ever (`StatusKeepsController`, `StatusKeepsMembers`), does not know which tasks lost
-their store (`StatusForgetsLostTasks`), and has no time limit
+their store (`StatusForgetsLostTasks`), does not look at the roles with an
+index (`StatusForgetsRoles`), and has no time limit
 (`StatusHasNoLimit`). A judge must turn each one red.
 
 ## Run it

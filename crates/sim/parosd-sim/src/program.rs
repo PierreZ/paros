@@ -627,8 +627,13 @@ impl Runtime {
             let lost_nodes = lost(&mut all.map(|(id, on)| (Role::Node(id), on)));
             let all = booking.matchmakers.all();
             let lost_matchmakers = lost(&mut all.map(|(id, on)| (Role::Matchmaker(id), on)));
+            let index = booking.places.iter().map(|(seat, on)| {
+                let on = *on.last().expect("a machine");
+                (seat.role, on, self.record.is_lost(booking, seat.task()))
+            });
             InForce {
                 name,
+                index: index.collect(),
                 nodes,
                 matchmakers,
                 spare_nodes,
@@ -656,9 +661,7 @@ impl Runtime {
         journals(cell).any(|one| {
             let booking = one.entry.booking;
             let answers = |on: &MachineId| states.get(on) == Some(&MachineState::Answers);
-            // `status` says nothing of a replica.
-            let seat = |role: &Role| matches!(role, Role::Node(_) | Role::Matchmaker(_));
-            let mut tasks = (booking.tasks()).filter(|(role, on)| seat(role) && answers(on));
+            let mut tasks = booking.tasks().filter(|(_, on)| answers(on));
             tasks.any(|(role, _)| self.record.is_lost(&booking, role))
         })
     }

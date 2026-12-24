@@ -83,6 +83,9 @@ pub enum Break {
     StatusKeepsMembers,
     /// `status` does not know which tasks lost their store.
     StatusForgetsLostTasks,
+    /// `parosctl status` does not look at the replicas, the proxy leaders, the
+    /// batchers and the unbatchers.
+    StatusForgetsRoles,
     /// `parosctl status` has no time limit for its facts.
     StatusHasNoLimit,
 }
@@ -115,6 +118,7 @@ impl Break {
             | Self::StatusKeepsController
             | Self::StatusKeepsMembers
             | Self::StatusForgetsLostTasks
+            | Self::StatusForgetsRoles
             | Self::StatusHasNoLimit => false,
         }
     }

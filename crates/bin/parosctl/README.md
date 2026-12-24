@@ -66,15 +66,15 @@ Configuration:
 Cell:
   Machines               - 5 (1 does not answer)
   Controller             - 10.0.2.3:4500
-  Fault tolerance        - 1 machine
+  Fault tolerance        - 0 machines
 
 Journals:
   Tenants                - 1
   Count                  - 1
-  Health                 - Healthy
+  Health                 - Short (3 journals have a task that is down, until its machine is back)
   Fewest spares left     - 0
 
-The cell is available. 1 machine needs attention:
+The cell is available. 1 journal has a replica that is down: some writes are slow. 1 machine needs attention:
   10.0.2.4:4500 does not answer
 ```
 
@@ -83,6 +83,18 @@ not read prints as `unknown`. `status details` adds one line for each machine
 and one for each journal. The command ends in 12 seconds at most: what it did
 not read by then prints as `unknown`. With a `--timeout` below 12 seconds, the
 command can end with the error of the timeout and print no fact.
+
+`Health` is the state of the worst journal, and the fault tolerance is the one of
+the weakest:
+
+- `Healthy`: every task answers.
+- `Short`: a replica, a proxy leader, a batcher or an unbatcher is down. These
+  have no spare: the journal works with the others, and is whole when the
+  machine is back. `status details` names the roles.
+- `Healing`: the journal changes its members, or must.
+- `Cannot heal`: the journal works, and it has no spare for a member that is
+  down, or fewer than two replicas. Start a machine that is down.
+- `Unavailable`: too many tasks of one role are down. Start the machines.
 
 `show` asks each machine of the journal who it is. One with no mark answers, and
 is the one that the cell booked. `(new machine, not registered)` has the address

@@ -41,6 +41,17 @@ impl IndexRole {
         Self::Unbatcher,
     ];
 
+    /// How many of the `count` tasks of the role a journal needs to do all its
+    /// work: a majority of the replicas, because a move ends when that many hold
+    /// the log, and one task of each other role.
+    #[must_use]
+    pub fn needs(self, count: usize) -> usize {
+        match self {
+            Self::Replica => count / 2 + 1,
+            Self::ProxyLeader | Self::Batcher | Self::Unbatcher => 1,
+        }
+    }
+
     pub(super) fn tag(self) -> u8 {
         match self {
             Self::Replica => 1,
@@ -163,15 +174,11 @@ impl Shape {
     pub fn tolerates(&self) -> usize {
         let nodes = self.quorum.tolerated_failures(self.members());
         let matchmakers = QuorumSystem::Majority.tolerated_failures(Self::MATCHMAKERS);
-        let with_index = self.counts().map(|(role, count)| match role {
-            IndexRole::Replica => (count - 1) / 2,
-            // One is enough.
-            IndexRole::ProxyLeader | IndexRole::Batcher | IndexRole::Unbatcher => count - 1,
+        let with_index = self.counts().map(|(role, count)| {
+            let count = usize::try_from(count).unwrap_or(usize::MAX);
+            count - role.needs(count)
         });
-        let with_index = with_index.min().map_or(usize::MAX, |least| {
-            usize::try_from(least).unwrap_or(usize::MAX)
-        });
-        nodes.min(matchmakers).min(with_index)
+        with_index.fold(nodes.min(matchmakers), usize::min)
     }
 
     /// Each role with an index that the journal has, with its count.

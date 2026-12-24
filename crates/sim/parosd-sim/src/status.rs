@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use moonpool_sim::{LocalTimeProvider, SimContext, SimProviders};
 use paros_client::{Client, MachineId};
-use paros_control::cell::{Cell, Machine, Shape};
+use paros_control::cell::{Cell, IndexRole, Machine, Shape};
 use paros_protocol::{Health, MachineHealth};
 use parosctl::status::{
     Asked, Controller, ControllerFact, FACTS, Facts, JournalFact, JournalLine, JournalState,
@@ -69,7 +69,15 @@ impl Looker {
             self.record.red(why);
         }
         self.change(&mut facts);
-        let said = report(&facts);
+        let mut said = report(&facts);
+        if self.planted == Some(Break::StatusForgetsRoles) {
+            for line in &mut said.journals {
+                line.down.clear();
+                if line.state == JournalState::Short {
+                    line.state = JournalState::Healthy;
+                }
+            }
+        }
         self.record.count("status");
         let tenants = facts.tenants.iter().flat_map(BTreeMap::values).flatten();
         let journals = tenants.flat_map(BTreeMap::values);
@@ -96,6 +104,13 @@ impl Looker {
             count(
                 "status of a healing journal",
                 "status of a healing journal after the faults",
+            );
+        }
+        let short = |line: &JournalLine| !line.down.is_empty();
+        if said.journals.iter().any(short) {
+            count(
+                "status of a journal short of a role",
+                "status of a journal short of a role after the faults",
             );
         }
         let cannot = |line: &JournalLine| line.state == JournalState::CannotHeal;
@@ -234,10 +249,14 @@ pub(crate) struct InForce {
     pub(crate) lost_nodes: BTreeSet<MachineId>,
     /// The machines whose matchmaker of this journal lost its store.
     pub(crate) lost_matchmakers: BTreeSet<MachineId>,
+    /// The machine of each task with an index, now, and whether the task lost
+    /// its store.
+    pub(crate) index: Vec<(IndexRole, MachineId, bool)>,
 }
 
 /// The report of a cell that is `cell`, whose machines are in `states` and
-/// whose `journals` are healthy, or short of a node that no spare can replace:
+/// whose `journals` are healthy, short of a node that no spare can replace, or
+/// short of a task with an index:
 /// the two of the cell, then the ones of the tenants. `controller` has the turn.
 pub(crate) fn truth(
     cell: &Cell,
@@ -286,16 +305,38 @@ pub(crate) fn truth(
         let down = (one.nodes.iter()).filter(|id| !runs(id, &one.lost_nodes));
         let spares = ready(&one.spare_nodes, &one.lost_nodes);
         let short = if spares == 0 { down.count() } else { 0 };
+        let (mut index_down, mut left) = (BTreeSet::new(), BTreeMap::new());
+        for (role, on, lost) in &one.index {
+            let up = !lost && state(on) == MachineState::Answers;
+            *left.entry(*role).or_insert(0_usize) += usize::from(up);
+            if !up {
+                index_down.insert(*role);
+            }
+        }
+        // Three tasks of each role: a move needs two replicas, and one task of
+        // each other role is enough.
+        let spare_tasks = left.iter().map(|(role, left)| match role {
+            IndexRole::Replica => left.saturating_sub(2),
+            IndexRole::ProxyLeader | IndexRole::Batcher | IndexRole::Unbatcher => {
+                left.saturating_sub(1)
+            }
+        });
+        let spare_tasks = spare_tasks.min();
+        let ends_moves = left.get(&IndexRole::Replica).is_none_or(|left| *left >= 2);
+        let tolerance = Shape::CELL.tolerates().checked_sub(short);
         JournalLine {
             name: one.name.clone(),
-            state: if short == 0 {
+            state: if short > 0 || !ends_moves {
+                JournalState::CannotHeal
+            } else if index_down.is_empty() {
                 JournalState::Healthy
             } else {
-                JournalState::CannotHeal
+                JournalState::Short
             },
             members: Some(members),
+            down: index_down,
             spares: Some(spares.min(ready(&one.spare_matchmakers, &one.lost_matchmakers))),
-            tolerance: Shape::CELL.tolerates().checked_sub(short),
+            tolerance: tolerance.map(|nodes| spare_tasks.map_or(nodes, |tasks| nodes.min(tasks))),
         }
     };
     let lines: Vec<JournalLine> = journals.iter().map(line).collect();
