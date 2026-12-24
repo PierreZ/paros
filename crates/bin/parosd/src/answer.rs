@@ -15,7 +15,7 @@ use moonpool_rpc::IncomingRequest;
 use paros_consensus::journal::Seq;
 use paros_control::cell::health::TaskHealth;
 use paros_control::cell::{
-    self, Cell, Done, JournalName, MachineId, Plan, Refusal, RequestId, Task, TenantName, View,
+    self, Cell, Done, JournalName, MachineId, Manifest, Refusal, RequestId, Task, TenantName, View,
 };
 use paros_protocol::{
     CatalogRef, CatalogRequest, CellControllerRef, CreateReply, CreateRequest, CreateTenantRequest,
@@ -99,11 +99,19 @@ pub fn health(seen: Option<(&View, &BTreeMap<MachineId, SocketAddr>)>) -> Health
 
 /// The answer to `plan`, from the manifest of the machine.
 #[must_use]
-pub fn plan(plan: Option<&Plan>) -> PlanReply {
-    let status = plan.map_or(Status::NotReady, |_| Status::Done);
+pub fn plan(manifest: Option<&Manifest>) -> PlanReply {
+    let held = manifest.and_then(|held| held.plan().zip(held.cell_journals()));
+    let Some((plan, [control, election])) = held else {
+        return PlanReply {
+            status: Status::NotReady.into(),
+            ..PlanReply::default()
+        };
+    };
     PlanReply {
-        status: status.into(),
-        plan: plan.map_or_default(Plan::to_bytes),
+        status: Status::Done.into(),
+        plan: plan.to_bytes(),
+        control: control.to_bytes(),
+        election: election.to_bytes(),
     }
 }
 
@@ -193,7 +201,7 @@ pub fn machines(cell: Option<&Cell>) -> MachinesReply {
 }
 
 /// The answer to `request` from `cell`.
-pub(crate) fn catalog(cell: Option<&Cell>, held: Option<&Plan>, request: CatalogRequest) {
+pub(crate) fn catalog(cell: Option<&Cell>, held: Option<&Manifest>, request: CatalogRequest) {
     // A caller that left does not read its answer.
     let _ = match request {
         CatalogRequest::Plan(IncomingRequest { reply, .. }) => reply.send(&plan(held)),
