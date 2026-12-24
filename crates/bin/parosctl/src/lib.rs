@@ -472,6 +472,9 @@ fn seconds(text: &str) -> Result<Duration, String> {
 
 /// An address of a machine.
 fn address(text: &str) -> Result<SocketAddr, String> {
+    if text.is_empty() {
+        return Err("no address is there: name a machine, as in 127.0.0.1:4501".to_owned());
+    }
     let bad = |_| "an address is IP:PORT, as in 127.0.0.1:4501".to_owned();
     text.parse().map_err(bad)
 }
