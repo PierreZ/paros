@@ -2,7 +2,8 @@
 //! in silence, and says that its batch is durable.
 //!
 //! A break is a thin wrapper between the recorder and the store
-//! ([`Lossy`]): it takes the writes of its kind out of each batch. The task
+//! ([`Lossy`]): it takes the writes of its kind out of each batch, but not a
+//! trim that repairs damage ([`Loss::Trimmed`]). The task
 //! does not know it until it boots and reads less than it wrote. The judge
 //! of the stores ([`crate::judge::stores`]) must turn red at that boot, also
 //! when nothing that a client sees goes wrong.
@@ -242,7 +243,8 @@ impl Losable for MatchmakerWriteOp {
     }
 }
 
-/// A store that loses each write of one kind.
+/// A store that loses each write of one kind, but not a repair
+/// ([`Loss::Trimmed`]).
 pub struct Lossy<S> {
     /// The store.
     pub inner: S,
@@ -269,9 +271,22 @@ impl<S> Lossy<S> {
     /// Whether the store loses `write` now.
     fn loses<W: Losable>(&self, write: &W) -> bool {
         let passes = |floor| self.records.range(..floor).next().is_some();
-        let repairs = self.loss == Some(Loss::Trimmed)
-            && (self.base.stands() || write.sealed_floor().is_some_and(passes));
-        self.loss.is_some_and(|loss| write.is_of(loss)) && !repairs
+        let repairs = || self.base.stands() || write.sealed_floor().is_some_and(passes);
+        self.loss.is_some_and(|loss| write.is_of(loss))
+            && !(self.loss == Some(Loss::Trimmed) && repairs())
+    }
+
+    /// The store wrote the batch `kept`: what it repaired waits no more.
+    fn wrote<W: Losable>(&mut self, kept: &[W]) {
+        self.base.wrote(kept);
+        for write in kept {
+            if let Some(floor) = write.sealed_floor() {
+                self.records = self.records.split_off(&floor);
+            }
+            if let Some(slot) = write.learned_slot() {
+                self.records.remove(&slot);
+            }
+        }
     }
 
     /// Whether a scrub hides what it knows now.
@@ -305,15 +320,7 @@ impl<S: Storage<Image: Damaged, Write: Losable>> Storage for Lossy<S> {
             .cloned()
             .collect();
         self.inner.persist(&kept).await?;
-        self.base.wrote(&kept);
-        for write in &kept {
-            if let Some(floor) = write.sealed_floor() {
-                self.records = self.records.split_off(&floor);
-            }
-            if let Some(slot) = write.learned_slot() {
-                self.records.remove(&slot);
-            }
-        }
+        self.wrote(&kept);
         Ok(())
     }
 
@@ -391,6 +398,19 @@ mod tests {
         assert!(!store.loses(&trimmed_to(5)));
         store.loss = Some(Loss::Learned);
         assert!(store.loses(&learned(5)), "another loss has no repair");
+    }
+
+    /// A repair ends once: the trim after it is lost again.
+    #[test]
+    fn a_repair_ends_the_wait() {
+        let mut store = Lossy::new((), Some(Loss::Trimmed));
+        store.records.extend([Slot(5), Slot(6), Slot(8)]);
+        store.wrote(&[trimmed_to(6)]);
+        assert_eq!(store.records, [Slot(6), Slot(8)].into());
+        store.wrote(&[learned(6)]);
+        assert!(store.loses(&trimmed_to(8)), "slot 8 still waits");
+        store.wrote(&[trimmed_to(9)]);
+        assert!(store.loses(&trimmed_to(12)));
     }
 
     /// The older state at 5 and the records of the slots 5 to 9 end the
