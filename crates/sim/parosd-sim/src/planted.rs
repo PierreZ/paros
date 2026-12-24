@@ -1,14 +1,16 @@
 //! The breaks that a judge must turn red. A break of the format rule changes
 //! the manifest or the stores of a machine before it starts, as a wrong machine
-//! would leave them. [`Break::StopsReading`], [`Break::StopsOnRefusal`] and
-//! [`Break::NeverSilent`] change the settings of the machine. [`Break::NoDiskless`]
-//! and [`Break::TwoProxyLeaders`] give a task a network that carries nothing. [`Break::PastTheEdge`]
-//! stops more machines than a journal can lose (`program.rs`).
-//! [`Break::MatchmakersStay`] loses what the controllers of a journal send
-//! (`watch.rs`). The breaks of
-//! `status` change what `parosctl` read, and [`Break::HealthHidesTask`] what the
-//! judge of the health read (`status.rs`). The other ones change the
-//! calls of the control journal ([`crate::line`]). The machine itself runs
+//! would leave them. [`Break::StopsReading`], [`Break::StopsOnRefusal`],
+//! [`Break::NeverSilent`], [`Break::NeverTruncates`] and
+//! [`Break::TruncatesAtOnce`] change the settings of the machine.
+//! [`Break::NoDiskless`] and [`Break::TwoProxyLeaders`] give a task a network
+//! that carries nothing. [`Break::PastTheEdge`] stops more machines than a
+//! journal can lose (`program.rs`). [`Break::MatchmakersStay`] loses what the
+//! controllers of a journal send (`watch.rs`). The breaks of `status` change what
+//! `parosctl` read, and [`Break::HealthHidesTask`] what the judge of the health
+//! read (`status.rs`). The breaks of the chain are in its clients (`chain.rs`).
+//! The other ones change the calls of the control journal ([`crate::line`]). The
+//! machine itself runs
 //! unchanged.
 
 use std::io;
@@ -85,12 +87,23 @@ pub enum Break {
     StatusForgetsLostTasks,
     /// `parosctl status` has no time limit for its facts.
     StatusHasNoLimit,
+    /// A client of a created journal that takes the place again links to the
+    /// last block that it wrote, not to the end of the chain.
+    ChainKeepsItsEnd,
+    /// A client of a created journal takes a write with no answer for one that
+    /// landed.
+    ChainTrustsSilence,
     /// The controller registers an id that no machine has, at the address of
     /// a machine. It shows that the judge sees such a record; the check at the
     /// address itself has the test
     /// `a_machine_that_was_replaced_stops_when_its_old_disk_comes_back` of
     /// parosd.
     RegistersUnasked,
+    /// The controller writes no checkpoint of the control journal.
+    NeverTruncates,
+    /// The controller tries a truncate with no answer again at once, and takes
+    /// no request before it lands.
+    TruncatesAtOnce,
 }
 
 impl Break {
@@ -120,7 +133,11 @@ impl Break {
             | Self::StatusKeepsMembers
             | Self::StatusForgetsLostTasks
             | Self::StatusHasNoLimit
-            | Self::RegistersUnasked => false,
+            | Self::ChainKeepsItsEnd
+            | Self::ChainTrustsSilence
+            | Self::RegistersUnasked
+            | Self::NeverTruncates
+            | Self::TruncatesAtOnce => false,
         }
     }
 

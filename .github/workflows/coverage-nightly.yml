@@ -1,10 +1,14 @@
 # The coverage gate of consensus-sim (`tests/coverage.rs`) every night, on
 # new seeds. The `coverage` job of `rust.yml` runs the same root seeds once
-# for each state of its inputs. Here the first seed moves with the date, and
+# for each state of its inputs. Here the first seed moves with the run, and
 # each walk runs three times as many root seeds, so the gate also says whether
 # a probe is reached on seeds it was never steered for. A red night is a
 # finding: a probe that only the CI seeds reach needs a better steer, and a
 # failed walk prints the seed or the timeline that replays it.
+#
+# The walks are split over three shards, as in `rust.yml`: a shard there takes
+# up to 25 minutes, so about 70 minutes here. The `coverage` job judges the
+# union of the three. In one job the walks do not fit in 2 hours.
 name: Coverage nightly
 
 on:
@@ -16,9 +20,13 @@ permissions:
   contents: read
 
 jobs:
-  coverage:
+  coverage-shard:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/nix
@@ -27,15 +35,41 @@ jobs:
           key: sancov
           workspaces: ". -> target/sancov"
           cache-on-failure: true
-      # The day since the epoch, times a million: no two nights share a seed.
-      - name: Pick the first seed of the night
-        run: echo "MOONPOOL_WALK_FROM=$(( $(date +%s) / 86400 * 1000000 ))" >> "$GITHUB_ENV"
-      - name: Run the coverage gate on new seeds
+      - name: Walk one shard of the coverage gate on new seeds
         env:
           SANCOV_CRATES: paros_consensus
+          # The number of the run times a million: no two nights share a seed.
+          MOONPOOL_WALK_FROM: ${{ github.run_number }}000000
           MOONPOOL_WALK_SEEDS: '900'
+          COVERAGE_SHARD: ${{ matrix.shard }}/3
+          COVERAGE_SAVE: ${{ github.workspace }}/coverage-walks
         run: >-
           echo "first seed: $MOONPOOL_WALK_FROM" &&
           RUSTC_WRAPPER="$PWD/scripts/sancov-rustc.sh"
           nix develop --command cargo nextest run --profile ci --release
           --target-dir target/sancov -p consensus-sim --test coverage --no-capture
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-walks-${{ matrix.shard }}
+          path: coverage-walks/
+          if-no-files-found: error
+
+  coverage:
+    needs: coverage-shard
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/nix
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-walks-*
+          path: coverage-walks/
+          merge-multiple: true
+      - name: Judge the union of the shards
+        env:
+          COVERAGE_FROM: ${{ github.workspace }}/coverage-walks
+        run: >-
+          nix develop --command cargo nextest run --profile ci --release
+          -p consensus-sim --test coverage --no-capture
