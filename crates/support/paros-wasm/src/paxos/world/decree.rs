@@ -29,6 +29,7 @@ use crate::paxos::narration::{
     NarrationEvent, NarrationKind, list_nodes, phase1_note, phase2_note, say,
 };
 use crate::paxos::view::{show_ballot, show_command};
+use crate::paxos::world::render::grid_cell;
 use crate::paxos::world::{Envelope, InFlight, Party};
 
 mod render;
@@ -658,7 +659,7 @@ impl DecreeWorld {
     pub fn deliver(&mut self, id: u64) -> Result<(), ActionError> {
         let position = self.position_of(id)?;
         let entry = self.wire.remove(position);
-        let summary = entry.view(self.config.quorum_system()).summary;
+        let summary = entry.view().summary;
         // The single-decree world runs bare roles: every entry on its wire is
         // a node message, and it has no matchmaker plane at all.
         let (Party::Node(to), Envelope::Node(message)) = (entry.to, entry.envelope) else {
@@ -689,9 +690,7 @@ impl DecreeWorld {
     /// [`ActionErrorCode`].
     pub fn drop_message(&mut self, id: u64) -> Result<(), ActionError> {
         let position = self.position_of(id)?;
-        let summary = self.wire[position]
-            .view(self.config.quorum_system())
-            .summary;
+        let summary = self.wire[position].view().summary;
         self.wire.remove(position);
         self.narrate(
             NarrationKind::Info,
@@ -723,7 +722,7 @@ impl DecreeWorld {
             }
             copy.to = Party::Node(to);
         }
-        let summary = copy.view(self.config.quorum_system()).summary;
+        let summary = copy.view().summary;
         self.next_message_id += 1;
         self.wire.push(copy);
         self.narrate(
@@ -1123,6 +1122,7 @@ impl DecreeWorld {
                     command: candidate.clone(),
                     config: None,
                     chosen: Slot(0),
+                    column: None,
                 },
             );
         }
@@ -1274,12 +1274,21 @@ impl DecreeWorld {
     // ---- helpers -----------------------------------------------------------
 
     fn send(&mut self, from: NodeId, to: NodeId, message: Message) {
+        let acceptor = match &message {
+            Message::Accept { .. } => Some(to),
+            Message::Accepted { from, .. } => Some(*from),
+            _ => None,
+        };
+        let column = acceptor
+            .and_then(|id| grid_cell(self.config.members(), self.config.quorum_system(), id))
+            .map(|cell| cell.column);
         self.wire.push(InFlight {
             id: self.next_message_id,
             from: Party::Node(from),
             to: Party::Node(to),
             envelope: Envelope::Node(message),
             sent_at: 0,
+            column,
         });
         self.next_message_id += 1;
     }

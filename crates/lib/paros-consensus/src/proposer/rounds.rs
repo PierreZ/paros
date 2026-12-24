@@ -69,8 +69,7 @@ pub struct Round<Id, V> {
     command: V,
     /// Who folds this round's `Accepted`s ([`Custody`]).
     custody: Custody<Id>,
-    /// The **column** this round was opened against
-    /// ([`AcceptorConfig::column_of`] for the slot): the grid column its
+    /// The **column** this round was opened against, the leader's pick: the grid column its
     /// `Accept` was addressed to, and the column its decision is judged
     /// by. `None` under a majority, which names no column.
     column: Option<usize>,
@@ -220,8 +219,8 @@ impl<Id: Copy + Ord, V: Clone + Fingerprint> Rounds<Id, V> {
     /// Open the round for `slot` at `ballot` against `column`, with
     /// `own_vote` as its first accept when the opener is itself an
     /// addressee of that column and its promise allows the self-accept.
-    /// `column` is what the configuration derived for the slot
-    /// ([`AcceptorConfig::column_of`]) — `None` under a majority; the round
+    /// `column` is the one that the leader picked for the slot
+    /// — `None` under a majority; the round
     /// remembers it so the decision judges the column the `Accept` went to.
     ///
     /// # Panics

@@ -41,6 +41,9 @@ rule.
   (departure M12): a record under a misdirected, torn or lost write is not
   among them. It judges inside the process of the node, at each report
   (`src/under_test/whole.rs`).
+- **silent batchers**: a handle sends no copy of a request to a batcher that
+  just left one with no reply for a re-send period, while another batcher
+  left no copy of the last periods with no reply (departure D20).
 - **writers**: on a journal with many writers, each write lands once and
   whole, at the position that its answer names, and after every write that
   was acknowledged before it was sent; a refused write never shows; no
@@ -191,7 +194,7 @@ node).
 | mark | `paros-journal: a node answers a read truncated` | a read below the first position is refused |
 | mark | `paros-journal: a node answers not leader` | a node that does not lead names the leader it knows |
 | mark | `paros-journal: a write is applied across a move` | a write proposed before a move is acknowledged after it |
-| mark | `paros-journal: a grid journal chooses writes in every column` | a node of a journal on an acceptor grid learns writes chosen in each column of the grid |
+| mark | `paros-journal: a grid journal chooses writes in every column` | a leader of a journal on an acceptor grid learns its writes chosen in each column of the grid |
 | mark | `paros-journal: a grid leader leads with a prior configuration` | a leader of a grid journal leads while a configuration before its own is in force: its Phase 1 sealed a row of it |
 | mark | `paros-journal: a leader proposes a batch` | a leader proposes a batch of requests as one slot (§4.1) |
 | mark | `paros-journal: a leader drops a copy of a request in flight` | a leader proposes no copy of a request that a slot it proposed at its ballot holds |
@@ -203,6 +206,7 @@ node).
 | mark | `paros-journal: a node gives a batch back` | a node that does not lead gives a batch back to its sender, with a hint |
 | mark | `paros-journal: a node persists the packets that wait at once` | a node steps the packets that wait behind its input, and persists them once (group commit) |
 | mark | `paros-journal: a replica persists the packets that wait at once` | a replica steps the packets that wait behind its input, and persists them once (group commit) |
+| mark | `paros-journal: a lost replica holds again what it reported` | a replica whose store was lost is a whole copy of the tier again (`shard::replicas`) |
 | mark | `paros-journal: a proxy leader runs the Phase 2 of a slot` | a proxy leader sends the `Accept`s of a slot that a leader delegated, or its `Commit` (§3.1) |
 | mark | `paros-journal: a batcher sends a batch` | a batcher sends a lane to the node it believes leads (§4.1) |
 | mark | `paros-journal: a batcher moves to the hinted leader` | a batcher follows the hint of a node that does not lead |
@@ -213,6 +217,7 @@ node).
 | mark | `paros-journal: a client ignores a stale refusal` | a client follows only the refusal of the node it sent its last copy to |
 | mark | `paros-journal: an unbatcher scatters the results of a slot` | an unbatcher sends each result of a slot to its client (§4.2) |
 | mark | `paros-journal: a client sends a request again` | a client with no reply sends the same request again, to another batcher or node |
+| mark | `paros-journal: a client passes over a silent batcher` | a client sends no copy to a batcher that left one with no reply, while another one is not silent |
 | mark | `paros-journal: a client asks every node on a resend` | a client with no batcher and no reply sends the request again to every node |
 | mark | `paros-journal: a client reads again at the next node` | a client with no page within a read window reads at the next node |
 | mark | `journal: a client's last request is answered from the table` | a copy of a request that ran is answered from the client table, and runs no second time |
@@ -353,6 +358,10 @@ node).
 | mark | `journal-sim: the operator moves the journal` | the operator moves the journal onto spares |
 | mark | `journal-sim: the operator names no lost node` | the operator gives up a move that would name a lost node |
 | mark | `journal-sim: a wipe is seen during a move` | the fault engine wipes a node while the journal declares a move |
+| mark | `journal-sim: every learner of a slot loses its disk` | each node that learned a slot loses its disk, and the journal keeps the slot from its votes |
+| mark | `journal-sim: the only two learners of a slot lose their disks` | a configuration that outlives two failures keeps a slot that two lost nodes alone learned (#1968 (the floor point uses f = 1)) |
+| mark | `journal-sim: a move waits for members that lag` | a move does not end while too few of its members learned the log (#1962 (GC forgets the learners of the prefix)) |
+| mark | `journal-sim: the nodes that did not lag lose their disks` | after a move onto nodes that lagged, the nodes that did not lag lose their disks, and the journal keeps every slot |
 | mark | `journal-sim: a call is sent again` | a client sends a call again |
 | mark | `journal-sim: a many-writer write waits on its ticket again` | a many-writer write sent again after Unknown under its ticket lands once |
 | mark | `journal-sim: every writer of the quiet tail is answered` | many writers write at once after the faults stop, and each one sees its writes acknowledged |
@@ -399,6 +408,8 @@ node).
 | mark | `journal-sim: a sealed state is ahead of its metainfo` | the sealed state holds a floor that the metainfo does not, as after a crash that kept the entry of a batch and lost its metainfo: the node takes the floors that the entry proves |
 | mark | `journal-sim: a node boots with a vote above its stored promise` | a crash keeps a vote of the last batch and loses its metainfo: the vote proves its promise |
 | mark | `journal-sim: a peer heals a damaged sealed state` | a node that lost its sealed state takes it again from the trim point of a peer |
+| mark | `journal-sim: an older sealed state ends no damage` | a node that lost its sealed state took an older one from a peer that lags: the state goes beside the damaged entry, and the node does not report its store whole (#2068 (an older state ends the damage)) |
+| mark | `journal-sim: learned slots end the loss of a state` | a node that lost its sealed state holds an older one, and learned every slot from there up to the lost floor: its store is whole again with no new truncate |
 | mark | `journal-sim: the journal healed after a damage` | the journal settles after rot lost the state of a node |
 | count | `damaged` | a node that lost its state to rot never runs again under its id |
 

@@ -254,6 +254,7 @@ async fn run(
         handle,
         config,
         driver,
+        ..
     } = opened;
     let limits = Limits {
         records: config.tunables.write_records,

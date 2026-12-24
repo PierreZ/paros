@@ -5,12 +5,14 @@ use std::collections::BTreeMap;
 use std::io;
 
 use moonpool_core::LocalStorageProvider;
-use moonpool_journal::{Batch, Entry, ID_SIZE, Id, Journal, JournalConfig, JournalId, ReadError};
+use moonpool_journal::{
+    Batch, Entry, ID_SIZE, Id, Journal, JournalConfig, JournalId, ReadError, State,
+};
 use paros_consensus::contract::{AcceptorWrite, RetireMark, StoredConfig};
 use paros_consensus::journal::Command;
 use paros_consensus::journal::state::JournalState;
 use paros_consensus::{Ballot, Config, HardState, NodeId, Slot, Storage as CoreStorage, WriteOp};
-use paros_journal::ports::{Scrub, Scrubbed, Storage};
+use paros_journal::ports::{ReplicaImage, Scrub, Scrubbed, Storage};
 use serde::{Deserialize, Serialize};
 
 use super::files;
@@ -92,7 +94,8 @@ const SEALED: u64 = u64::MAX;
 /// between the two floors have one copy less. So the store keeps the
 /// damaged entry, and writes each state below the lost floor here. The first
 /// state at or above the lost floor goes to `SEALED`, and this key is
-/// cleared.
+/// cleared. So does the state here, once the learned log holds every slot
+/// from it up to the lost floor ([`rebase`]).
 const INTERIM: u64 = SEALED - 1;
 
 /// The key of the learned record at `slot`.
@@ -113,8 +116,8 @@ pub enum NodeRecord {
     /// The replica's floor, with the state that the slots below it folded
     /// to.
     Sealed,
-    /// The same below a floor that the replica lost, until it has that floor
-    /// again.
+    /// The same below a floor that the replica lost, until it holds every
+    /// slot below that floor again.
     Interim,
 }
 
@@ -192,8 +195,8 @@ struct Sealed {
     damaged: bool,
     /// The entry holds a floor that the metainfo does not.
     ahead: bool,
-    /// The floor of the damaged entry at [`SEALED`], until the replica has a
-    /// state at or above it.
+    /// The floor of the damaged entry at [`SEALED`], until the replica holds
+    /// every slot below it again.
     lost: Option<Slot>,
     /// The journal holds an entry at [`INTERIM`].
     interim: bool,
@@ -358,6 +361,13 @@ impl NodeImage {
         &self.sealed.unread
     }
 
+    /// The floor of the damaged entry of the sealed state, while the store
+    /// waits until it holds every slot below that floor again.
+    #[must_use]
+    pub fn lost_floor(&self) -> Option<Slot> {
+        self.sealed.lost
+    }
+
     /// The promise the image boots with: the promise of the metainfo, raised
     /// to the ballot of each vote and to the promise of the sealed state (a
     /// damaged one too). The metainfo lands after the records of its batch,
@@ -374,6 +384,12 @@ impl NodeImage {
         let promise = &mut self.meta.hard.max_promised_ballot;
         self.vote_ahead = highest > *promise;
         *promise = highest.max(*promise).max(self.sealed.promise);
+    }
+}
+
+impl ReplicaImage for NodeImage {
+    fn base_damaged(&self) -> bool {
+        self.sealed_damaged()
     }
 }
 
@@ -532,8 +548,8 @@ pub struct NodeStore<P: LocalStorageProvider> {
     /// raised the replica's floor above it is durable: a load reads the
     /// learned log from that floor and never sees the keys left below it.
     cleared: Slot,
-    /// The floor that the damaged entry at [`SEALED`] held, while it waits
-    /// for a state at or above it.
+    /// The floor that the damaged entry at [`SEALED`] held, while the
+    /// replica does not hold every slot below it again.
     lost: Option<Slot>,
     /// The journal holds an entry at [`INTERIM`].
     interim: bool,
@@ -621,6 +637,60 @@ async fn restate<P: LocalStorageProvider>(
     batch.set_meta(encode_meta(meta, lost)?);
     let committed = journal.commit(batch).await;
     committed.map_err(|failed| commit_failed("a node did not restate its scalars", failed))
+}
+
+/// Writes the base of the replica at [`SEALED`] when the replica holds again
+/// every slot below the floor `lost`, which a damaged entry held: the slots
+/// below its floor in its base, and the others as learned records. Returns
+/// whether it did.
+///
+/// Without this, a node that learned the slots from a peer with a lower
+/// floor keeps the damaged entry until the journal truncates again, and a
+/// journal with no truncate would never have a whole store there.
+///
+/// The base is the state at [`INTERIM`], or no state when the learned log
+/// starts at slot 0.
+///
+/// # Errors
+///
+/// - The interim state is damaged: an operating failure ([`files::failed`]).
+/// - The read or the commit failed.
+async fn rebase<P: LocalStorageProvider>(
+    journal: &mut Journal<P>,
+    meta: &NodeMeta,
+    lost: Slot,
+) -> io::Result<bool> {
+    let floor = meta.learned_first;
+    let held = |slot| {
+        let state = journal.state(learned_key(Slot(slot)));
+        matches!(state, State::Live { .. })
+    };
+    if !(floor.0..lost.0).all(held) {
+        return Ok(false);
+    }
+    let promise = meta.hard.max_promised_ballot;
+    let payload = if floor == Slot(0) {
+        postcard::to_allocvec(&(meta.first, floor, JournalState::default()))
+            .map_err(|e| refused("an empty sealed state does not encode", e))?
+    } else {
+        match journal.read(INTERIM).await {
+            Ok(entry) => entry.payload,
+            // The running task holds this state, so the damage is new. No
+            // later scrub reports the entry again, so the task stops here,
+            // and its next load learns the base from slot 0 or from a peer.
+            Err(error @ ReadError::Damaged { .. }) => {
+                return Err(files::failed("an interim state is damaged", error));
+            }
+            Err(error) => return Err(read_failed("an interim state does not read", error)),
+        }
+    };
+    let mut batch = Batch::new();
+    batch.put(SEALED, promise.round, ballot_id(promise), payload);
+    batch.clear(INTERIM..SEALED, promise.round);
+    batch.set_meta(encode_meta(meta, None)?);
+    let committed = journal.commit(batch).await;
+    committed.map_err(|failed| commit_failed("a node did not write its base again", failed))?;
+    Ok(true)
 }
 
 impl<P: LocalStorageProvider> Storage for NodeStore<P> {
@@ -843,13 +913,20 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         // the journal: a load never reads them, so their damage is none of
         // the store's (an idle store writes no batch that drops them).
         let floor = meta.learned_first;
-        // The interim state too, once a load took the entry at `SEALED`.
-        let left = self.interim && self.lost.is_none();
         let mut cleared = Ok(());
         if self.restates {
             cleared = restate(journal, meta, self.lost).await;
             self.restates = cleared.is_err();
         }
+        if let (Ok(()), Some(lost)) = (&cleared, self.lost) {
+            match rebase(journal, meta, lost).await {
+                Ok(true) => (self.lost, self.interim) = (None, false),
+                Ok(false) => {}
+                Err(failed) => cleared = Err(failed),
+            }
+        }
+        // The interim state too, once a load took the entry at `SEALED`.
+        let left = self.interim && self.lost.is_none();
         let drops = floor > self.cleared || meta.first.0 > *journal.floor() || left;
         if cleared.is_ok() && drops {
             let mut batch = Batch::new();

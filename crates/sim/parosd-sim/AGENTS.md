@@ -21,6 +21,8 @@ recorders and the judges of journal-sim, and the truth of election-sim.
   holds four planted breaks.
   `src/reigns.rs` → `Reigns`: every record of the two journals that somebody
   read, the state of the cell folded from them, and the judge "reign".
+- `src/shape.rs` → the judges "shape" and "whole again": where the cell books the
+  tasks of a journal, and whether the ones with no store run.
 - `src/rot.rs` → the fault that ruins the store of one node, at the levels
   with rot.
 - `src/ledger.rs` → what the program wrote, and its judge.

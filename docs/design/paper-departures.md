@@ -31,11 +31,11 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   `proxy_of`). A driver may name another proxy, no proxy (`Delegation`, D10) or another column
   (`ColocatedNode::propose_in`). Why: the core has no random source, and each new round moves a
   stalled slot to the next pair, so the slot meets every pair, in the rounds in which the leader
-  skips no proxy leader (D14). Check: [`specs/tla/grid-recover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/grid-recover/)
+  skips no proxy leader (D14) and no column (D19). Check: [`specs/tla/grid-recover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/grid-recover/)
   (`live`, `live_three`, `live_wide` pass; the controls `live_counter`, a counter that moves one
   step for each `Phase2a`, `live_lockstep` and `live_fixed` fail). Decided in #1787
-  (Compartmentalized C1). The leader skips a proxy leader that is behind (D14). It
-  does not avoid a column it knows is dead: `known-limits.md` L32.
+  (Compartmentalized C1). The leader skips a proxy leader that is behind (D14) and
+  a late column (D19).
 - **D2. Below the leader's chosen watermark, a replica learns from a peer.** Paper-silent. As in
   frankenpaxos, a new round proposes nothing below the leader's chosen watermark. paros adds two
   rules: the leader ignores a `Recover` below that watermark (frankenpaxos does not read the
@@ -260,20 +260,102 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   for the life of a journal, and every configuration names that many replicas (L35 of
   `known-limits.md`). A replica whose store is lost is formatted again under the same index
   (`JournalConfig::replica_config`) and catches up from the nodes of its pool; it holds no
-  promise and no vote. The shard of the tier (`shard::replicas`) keeps all its replicas but
-  `f`, so the fault engine never takes the stores of `f + 1` of them. Open: the leader keeps the
-  highest report of each replica (`node/watermark.rs`), so the old watermark of a lost replica
-  counts in the floor point until the replica reports past it again, or a leader with no
-  reports takes over. No judge sees this case today: every node keeps its learned log, so a
-  slot that only lost replicas held is still on the nodes. #1949 holds the question for
-  Specular. Each node keeps its
+  promise and no vote. The leader may count the lost store until the replica answers a later
+  beat (D7). The shard of the tier (`shard::replicas`) keeps all its replicas but `f`. A lost
+  replica that reported is no copy of it, from before its new store exists (`shard::lose_replica`) until it
+  durably reports again as much as it ever reported. So the fault engine never takes the stores
+  of `f + 1` replicas that stand behind a floor point, also when one of them started again. The
+  nodes do not make up for such a loss: a node that missed the `Commit`s of a slot below the
+  floor point holds neither the slot nor its vote. Control: the unit test
+  `a_lost_replica_is_no_copy_until_it_holds_what_it_reported`; without the rule, the engine
+  takes a second replica before the first one learned again, and acknowledged slots are gone
+  (#2078). #1949 holds the question of the lost store for Specular. Each node keeps its
   learned log beside the tier (the module doc of `replica_node.rs` says why a node stays a
   learner). Why: a replica is named by its index (`ReplicaId::replier_of`, the rows of a read),
   so the tier keeps its indexes. Check: journal-sim runs a tier of two or three replicas on most
   seeds, on machines of their own that take every fault of the level, and its judges hold; the
   mark `journal-sim: a replica with a lost store learned again` shows a lost replica that learns
-  from the nodes (liveness, not the open case above). The example `replicas` of paros-journal
-  runs a tier with no fault.
+  from the nodes, and the mark `paros-journal: a lost replica holds again what it reported` one
+  that is a whole copy again. The example `replicas` of paros-journal runs a tier with no fault.
+- **D19. A leader skips a late grid column.** SRSM §3.2 makes every column a write
+  quorum and needs one whole column to be left; it does not say how the work reaches that column.
+  frankenpaxos draws the column at random for each `Phase2a` and avoids none. paros: a member
+  answers each beat of the leader (`HeartbeatAck`) with the number of the beat. A column counts as
+  its slowest member, and it is late when that member is two beats or more behind the one of
+  the best column. The leader gives no round to a late column. The slots of that column go round the
+  others, and it gets them again once its member answers. With one member down and one slow in the
+  other column, the slow column gets every slot (`node/columns.rs`). The delegation of a round names its column (`Message::Accept`), so a
+  proxy leader fans out to that column and counts its votes only; it derives none. Why: a column
+  decides only with every member, so with one member down, one slot in `cols` waits for a new
+  round, and the leader campaigns again for as long as the clients write.
+  The choice changes no safety rule. The round of a slot at a ballot has one column, which
+  the leader records, and a decision still needs every member of it. Each column of `C_b` meets each
+  row of `C_b`, and a later Phase 1 needs a row of every configuration that its history holds. So it
+  meets the column that decided, whichever one the leader picked, also after a change of members. A member
+  that joins counts from the first beat that it is sent.
+  With proxy leaders the rounds alternate as for D14 (with none the leader skips in each one): the leader skips in `proxies * cols` rounds, and the pair rule
+  stands in the next `proxies * cols`. An answer to a beat does not show that a proxy leader reaches the
+  member. A column with such a member decides nothing, and it would take every slot when the
+  other column has a member that is only slow; the pair rule moves each slot past it. The cost: a
+  member whose answers come two beats late or more gives its column no slot in the rounds that
+  skip, also when it is fast enough for a round, and a leader that starts in the other rounds
+  campaigns up to `proxies * cols` times before it skips. Check: the walks `lost-member` and
+  `lost-member-direct` (no proxy leader) of `consensus-sim`, with the controls `AnswersForTheLost` (the leader never knows that the member is
+  late), `PairColumn` (a proxy leader derives the column), `SkipsEveryRound` (the pair rule never
+  stands), `PairRuleInTurns` (on `lost-member-direct`: the leader skips only in turns) and `DeafToTheReturnedMember` (the column of a member that comes back gets no slot). No
+  Specular run checked it yet (#1949 (questions for Specular)).
+
+- **D16. Under a majority, Phase 2 asks every acceptor.** SRSM §3.1: the leader must "send at
+  least f + 1 Phase2a messages to the acceptors", and its `3f + 4` messages for each command
+  count `f + 1` of them; frankenpaxos draws a thrifty quorum of `f + 1`. paros: under
+  `QuorumSystem::Majority` the `Accept` of a round goes to every member of the configuration,
+  and the round is decided on a majority of the answers (`phase2_addressees`,
+  `membership/quorum_system.rs`: "any subset large enough may answer"). A grid asks one column
+  only (D1). This is inside the "at least" of the paper, and it is not the count of the paper.
+  A proxy leader sends `2f + 1` `Accept`s and gets up to `2f + 1` answers. A leader that runs
+  the round itself and is a member sends `2f` and counts its own vote (`node/phase2.rs`). Our
+  reading of why: a proxy leader has no timer and sends nothing again, so with `f + 1`
+  addressees one silent acceptor stalls the slot until a new round. The entry records a rule
+  that is older than this page. No control: whom a round asks changes no safety rule, a decision
+  is still a Phase-2 quorum of votes at one ballot.
+- **D17. A proxy leader tells every node, the leader included.** SRSM §3.1: the proxy leader
+  "notifies the replicas", and the leader handles two messages for each command. paros: the
+  `Commit` of a proxy leader goes to `Audience::Learners`, which is every node of the pool: the
+  members, the spares and the removed nodes (`proxy_leader.rs`, `contract/message.rs`). A
+  driver with a replica tier sends it to the replicas too: `ReplicaNode::step` takes it, and
+  paros-journal does so (`task/proxy_leader.rs`, `task/node.rs`; D15). The leader counts no vote of a round that it delegated, so this
+  `Commit` is how it learns the decision, as any learner does (`node/phase2.rs`,
+  `node/learn.rs`). So the leader handles three messages for each command as proposer and
+  learner, not two: the command, the delegated `Accept` and the `Commit`. Its node has other
+  roles, which add messages. As an acceptor of the round's addressees it gets the `Accept` of
+  the proxy leader and answers it. With no replica tier it sends the results too
+  (`answer_clients`, `node/learn.rs`). Why: every node of the pool is a learner, "so every
+  replica keeps the chosen log" (`Audience::Learners`). The entry records a rule that is older
+  than this page. No control: a `Commit` carries a value that a Phase-2 quorum already holds.
+- **D18. A read result does not go through an unbatcher.** SRSM §4.2: "Read unbatching is
+  identical to write unbatching. After executing a batch of reads, a replica forms the
+  corresponding batch of results and sends it to a randomly selected unbatcher." paros: a
+  replica holds a `Read` until it executed the index of the read, then surfaces it as a
+  `ReadState`, and its driver answers the client (`quorum_read.rs`, `replica_node.rs`,
+  `reader.rs`). Only the results of writes go to an unbatcher (D11). The code records no
+  reason. The cost in the journal: a node sends one answer for each read
+  (`paros-journal/src/task/node.rs`), so the unbatchers take no read load off it. The entry
+  records a rule that is older than this page. No control: who carries an answer does not
+  change the answer.
+- **D20. A handle passes over a silent batcher.** SRSM §4.1: clients "send commands to a random
+  batcher". The paper does not say what a client does when that batcher is down. paros: a batcher is
+  silent when a copy of a request that it got has no reply after a re-send period (or after the last wait of
+  the call, when that is half a period or more), and for ten periods after that (`SILENT_RESENDS`, `paros-journal/src/handle.rs`). The handle draws each
+  batcher at random among the ones that are not silent. A reply to the last copy of a request ends
+  the silence of its batcher. The silence can also come from the leader or an unbatcher, so when
+  every batcher is silent, the handle draws among all of them. Why: with one machine of a cell
+  down, one batcher in three is down, and each request that draws it waits for a re-send period, for as
+  long as the machine is away. With the rule, only the requests that draw it when its silence ends wait. A
+  handle that sends one request and ends (one `parosctl write`) remembers no silence, and
+  a caller that drops each call before half a period teaches the handle none. The choice
+  changes no safety rule: a batcher orders nothing, and the client table runs each request once
+  (D9). Check: the judge `silent batchers` of journal-sim, red with the control
+  `WriterBreak::ForgetsSilence`.
 
 ## Matchmaker Paxos
 
@@ -487,8 +569,10 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   learned record can be left with 1 clean copy of 3. A member's scrub finds rot while its peers
   still hold the record; a spare's scrub must end before a move counts on it. Check: no model (the
   models take stable storage). journal-sim compares each report of a whole store with the records
-  that the simulated disk surely reads wrong (`under_test/whole.rs`), and a scrub that reads
-  nothing turns it red (`a_node_whose_scrub_reads_nothing_turns_red`). Settle rule 5 asks every
+  that the simulated disk surely reads wrong (`under_test/whole.rs`), and a scrub that hides
+  damage turns it red (`a_node_whose_scrub_hides_damage_turns_red`). A report is false too while
+  the node misses a slot below the floor that damage took with its sealed state
+  (`a_node_that_hides_its_lost_floor_turns_red`). Settle rule 5 asks every
   spare to report a whole store. A spare that still owes this pass scrubs at every beat with a
   larger budget (`SCRUB_EVERY` in `paros-journal-moonpool`), since it serves no traffic: at the
   pace of a member, a pass over a busy store took longer than the quiet tail of journal-sim. After

@@ -56,8 +56,9 @@
 //! too, and nothing of the acceptor with it: the node boots with no floor
 //! and no chosen index, folds the learned records it still holds, and takes
 //! the rest from the trim point of a peer. The damaged entry stays until
-//! the node has the floor of that entry again: a state below it is written
-//! at a second key. Every other damage loses the
+//! the node holds every slot below the floor of that entry again, in a state
+//! or as learned records: a state below that floor is written at a second
+//! key. Every other damage loses the
 //! state of the task: a damaged record of a matchmaker, and any evidence
 //! that moonpool refuses to open on (both copies of a header or of the
 //! metainfo, a lost batch, a hint and its entry both damaged). The store

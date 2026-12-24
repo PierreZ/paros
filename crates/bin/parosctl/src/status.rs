@@ -17,10 +17,12 @@
 //!   matchmakers, each on its machine.
 //! - **The fault tolerance** is the one of the weakest journal, the two
 //!   journals of the cell included: the machines that can stop with no
-//!   journal that stops. While a journal moves, the configuration before the
-//!   move is still in force and [`Members`] does not name it, so the fault
-//!   tolerance is unknown. A journal that is unavailable has none left, in a
-//!   move too.
+//!   journal that stops. It counts the nodes and the matchmakers only. A
+//!   journal with one proxy leader, one batcher or one unbatcher left stops
+//!   with the machine of that one, and the tolerance does not show it.
+//!   While a journal moves, the configuration before the move is still in force
+//!   and [`Members`] does not name it, so the fault tolerance is unknown. A
+//!   journal that is unavailable has none left, in a move too.
 
 pub mod gather;
 
@@ -34,7 +36,7 @@ use paros_control::cell::Shape;
 use paros_journal::wire::Members;
 use paros_protocol::Health;
 
-pub use gather::{FACTS, LONGEST, gather};
+pub use gather::{FACTS, LONGEST, gather, who};
 
 /// What the calls answered.
 #[derive(Clone, Debug)]
@@ -426,7 +428,7 @@ impl Facts {
 }
 
 /// The text of [`MachineState::New`].
-const NEW: &str = "new machine, not registered";
+pub(crate) const NEW: &str = "new machine, not registered";
 
 /// What `parosctl status` prints.
 #[must_use]

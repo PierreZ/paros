@@ -19,18 +19,25 @@
 //!   and nobody answers it. The judge of the writers sees the two requests
 //!   in flight on the wire.
 //!
+//! A third break is about the batchers: [`WriterBreak::ForgetsSilence`] sends
+//! each copy to the next batcher in turn, also to one that does not answer.
+//! The judge of the silent batchers turns red
+//! ([`crate::judge::silent_batchers`]).
+//!
 //! The wrapper maps the answers back to the request that the handle sent,
 //! so the handle does not know. With a break or without, it records each
-//! request on the wire and each reply ([`Event::Sent`],
-//! [`Event::Replied`]).
+//! request on the wire, each copy to a batcher and each reply
+//! ([`Event::Sent`], [`Event::Copy`], [`Event::Replied`]).
 
 use std::collections::BTreeMap;
 use std::io;
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use moonpool_sim::{RandomProvider, SimContext, SimTimeProvider, TimeProvider};
 use paros_consensus::journal::{ClientId, Request, RequestId};
-use paros_journal::config::Address;
+use paros_journal::config::{Address, JournalConfig};
 use paros_journal::ports::Network;
 use paros_journal::wire::Packet;
 
@@ -69,6 +76,9 @@ pub enum WriterBreak {
     /// A copy of a request goes under a new client of the table: the
     /// journal runs it as a new request.
     ResendNewId,
+    /// The handle forgets which batchers are silent: each copy goes to the
+    /// next batcher in turn, whether it answers or not.
+    ForgetsSilence,
     /// Every request of the handle speaks as one client of the table: two
     /// requests at once are two requests of one client in flight.
     Pipeline,
@@ -99,6 +109,14 @@ pub struct Writers<N> {
     /// Where the wrapper records each request on the wire, and each reply.
     registry: Registry,
     time: SimTimeProvider,
+    /// The batchers of the journal.
+    batchers: Vec<Address>,
+    /// The re-send period of the handle.
+    resend: Duration,
+    /// How many copies went to a batcher.
+    copies: AtomicUsize,
+    /// How many times the workload waited again on a ticket of the handle.
+    pub waits: Arc<AtomicU64>,
 }
 
 /// The high bits of the clients that a break makes up: a handle draws its
@@ -114,6 +132,7 @@ impl<N> Writers<N> {
         connection: u64,
         ctx: &SimContext,
         journal: JournalRef,
+        config: &JournalConfig,
     ) -> Self {
         Self {
             inner,
@@ -122,7 +141,35 @@ impl<N> Writers<N> {
             ids: Mutex::new(Ids::default()),
             registry: Registry::of(ctx.state(), journal),
             time: ctx.time().clone(),
+            batchers: config.batchers.clone(),
+            resend: config.tunables.resend,
+            copies: AtomicUsize::new(0),
+            waits: Arc::default(),
         }
+    }
+
+    /// The batcher that gets a copy that the handle sends to `to`, recorded
+    /// ([`Event::Copy`]).
+    fn batcher(&self, to: &Address, request: &Request) -> Address {
+        let batchers = self.batchers.len();
+        let turn = self.copies.fetch_add(1, Ordering::Relaxed);
+        let index = match self.planted {
+            Some(WriterBreak::ForgetsSilence) => Some(turn % batchers),
+            _ => self.batchers.iter().position(|batcher| batcher == to),
+        };
+        let Some(batcher) = index else {
+            return to.clone();
+        };
+        self.record(Event::Copy {
+            connection: self.connection,
+            wire: (request.client.0, request.id.0),
+            batcher,
+            batchers,
+            resend: self.resend,
+            at: self.time.now(),
+            waits: self.waits.load(Ordering::Relaxed),
+        });
+        self.batchers[batcher].clone()
     }
 
     fn record(&self, event: Event) {
@@ -138,7 +185,8 @@ impl<N> Writers<N> {
         let key = (request.client, request.id);
         let made_up = |next: u64| ClientId(MADE_UP | (self.connection << 32) | next);
         let wire = match (self.planted, ids.wire.get(&key).copied()) {
-            (None, _) | (Some(WriterBreak::ResendNewId), None) => key,
+            (None | Some(WriterBreak::ForgetsSilence), _)
+            | (Some(WriterBreak::ResendNewId), None) => key,
             // A copy after the first: a new client of the table.
             (Some(WriterBreak::ResendNewId), Some(_)) => {
                 ids.next += 1;
@@ -175,10 +223,12 @@ impl<N> Writers<N> {
 impl<N: Network> Network for Writers<N> {
     async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
         let packet = match packet {
-            Packet::Submit { request, copy } => Packet::Submit {
-                request: self.out(request),
-                copy,
-            },
+            Packet::Submit { request, copy } => {
+                let request = self.out(request);
+                let to = self.batcher(to, &request);
+                let packet = Packet::Submit { request, copy };
+                return self.inner.send(&to, packet).await;
+            }
             Packet::Propose { reply_to, requests } => Packet::Propose {
                 reply_to,
                 requests: requests

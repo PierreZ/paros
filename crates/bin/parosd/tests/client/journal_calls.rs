@@ -8,8 +8,7 @@
 //! control is a client that breaks one rule, and the judge must name it.
 //! Every run draws a new seed, and a red run prints it.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::net::SocketAddr;
+use std::collections::BTreeSet;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -17,34 +16,24 @@ use std::time::Duration;
 use async_trait::async_trait;
 use clap::Parser;
 use futures::future::{Either, FutureExt as _, join, select};
-use moonpool_rpc::{RpcConfig, RpcDriver};
 use moonpool_sim::{
-    FaultContext, FaultInjector, Process, RandomProvider, SimContext, SimProviders,
-    SimulationBuilder, SimulationError, SimulationResult, TimeProvider, Workload,
+    RandomProvider, SimContext, SimProviders, SimulationError, SimulationResult, TimeProvider,
+    Workload,
 };
 use paros_client::{
-    Client, ClientError, Journal, JournalError, JournalName, LeaderUuid, Patience, Seq, TenantName,
-    Value, WriteLimits, rpc_config,
+    ClientError, Journal, JournalError, JournalName, LeaderUuid, Patience, Seq, TenantName, Value,
+    WriteLimits,
 };
 use paros_journal::handle::CallError;
-use paros_journal_moonpool::JournalRpc;
 use parosctl::{Cli, CommandError, data, program};
-use parosd::{Reports, Settings};
 
-/// The machines of the cell: the processes `10.0.1.1` to `10.0.1.5`.
-const MACHINES: u8 = 5;
+use crate::cell::{self, Machines, POLL, cut, failed, heal, on_journal, parosctl, with_client};
 
 /// The journal of every test.
 const ORDERS: &str = "acme/orders";
 
 /// Its tenant.
 const TENANT: &str = "acme";
-
-/// The time between two looks at what the tests share.
-const POLL: Duration = Duration::from_millis(50);
-
-/// The time between two looks at the cuts that a client asks for.
-const CUT: Duration = Duration::from_millis(1);
 
 /// How many commands each of two clients runs in [`Case::TwoClients`].
 const COMMANDS: usize = 8;
@@ -55,21 +44,6 @@ const CUT_COMMANDS: usize = 300;
 
 /// The most commands that [`Case::DeposedCommand`] runs.
 const DEPOSED_COMMANDS: usize = 1000;
-
-/// The seeds of one round of a control.
-const ROUND: usize = 4;
-
-/// The most rounds of a control. At least one seed in four is red, so 40
-/// seeds miss it about one run in a hundred thousand.
-const ROUNDS: usize = 10;
-
-fn socket(n: u8) -> SocketAddr {
-    SocketAddr::from(([10, 0, 1, n], 4500))
-}
-
-fn failed(error: impl std::fmt::Display) -> SimulationError {
-    SimulationError::InvalidState(error.to_string())
-}
 
 fn acme() -> TenantName {
     TenantName::new(TENANT).expect("a name")
@@ -167,11 +141,9 @@ enum Pen {
     TakesNoPlace,
 }
 
-/// What the machines and the clients of a run share.
+/// What the clients of a run share.
 #[derive(Default)]
 struct Shared {
-    /// The machines that the test holds down.
-    down: BTreeSet<String>,
     /// The journal exists: the second client starts.
     created: bool,
     /// The first client ended, also with an error.
@@ -179,16 +151,17 @@ struct Shared {
     /// How many clients have no more commands to run.
     ended: usize,
     typed: Typed,
-    /// The clients with no network, and until when.
-    cuts: BTreeMap<String, Duration>,
 }
 
 #[derive(Clone, Default)]
-struct Run(Arc<Mutex<Shared>>);
+struct Run {
+    machines: Machines,
+    shared: Arc<Mutex<Shared>>,
+}
 
 impl Run {
     fn lock(&self) -> MutexGuard<'_, Shared> {
-        self.0.lock().expect("no test thread panicked")
+        self.shared.lock().expect("no test thread panicked")
     }
 
     async fn until(
@@ -201,88 +174,6 @@ impl Run {
         }
         Ok(())
     }
-}
-
-/// One machine: [`parosd::run`], while the test does not hold it down.
-struct Machine(Run);
-
-#[async_trait]
-impl Process for Machine {
-    fn name(&self) -> &'static str {
-        "machine"
-    }
-
-    async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
-        let me = ctx.my_ip();
-        let at: SocketAddr = format!("{me}:4500").parse().map_err(failed)?;
-        let others = (1..=MACHINES).map(socket).filter(|other| *other != at);
-        let settings = Settings::new(at, "parosd", others.collect());
-        let lives = async {
-            loop {
-                self.0.until(ctx, |run| !run.down.contains(me)).await?;
-                let life = parosd::run(ctx.providers().clone(), &settings, &Reports(|_, _| {}));
-                let killed = self.0.until(ctx, |run| run.down.contains(me));
-                match select(pin!(life), pin!(killed)).await {
-                    Either::Left((error, _)) => return Err(failed(error)),
-                    Either::Right((killed, _)) => killed?,
-                }
-            }
-        };
-        match select(pin!(lives), pin!(ctx.shutdown().cancelled())).await {
-            Either::Left((ended, _)) => ended,
-            Either::Right(((), _)) => Ok(()),
-        }
-    }
-}
-
-/// Runs `work` with a client of the cell on a runtime of its own.
-async fn with_client<T>(
-    ctx: &SimContext,
-    patience: Patience,
-    work: impl AsyncFnOnce(&Client<SimProviders>) -> SimulationResult<T>,
-) -> SimulationResult<T> {
-    let config = rpc_config(WriteLimits::DEFAULT, RpcConfig::default());
-    let providers = ctx.providers().clone();
-    let at = format!("{}:0", ctx.my_ip());
-    let listening = RpcDriver::listen(providers.clone(), &at, config.clone());
-    let (driver, rpc) = listening.await.map_err(failed)?;
-    let me = rpc.address().expect("the runtime listens");
-    let journals = JournalRpc::register(&rpc, &config).map_err(failed)?;
-    let machines = (1..=MACHINES).map(socket).collect();
-    let client = Client::new(providers, rpc, journals, me, machines, patience);
-    match select(pin!(work(&client)), pin!(driver.run())).await {
-        Either::Left((done, _)) => done,
-        Either::Right((error, _)) => Err(failed(error)),
-    }
-}
-
-/// Runs `work` on the journal, opened by `client`.
-async fn on_journal<T>(
-    client: &Client<SimProviders>,
-    work: impl AsyncFnOnce(&mut Journal<'_, SimProviders>) -> SimulationResult<T>,
-) -> SimulationResult<T> {
-    let opened = client.tenant(acme()).journal(&orders()).await;
-    let (mut journal, receiving) = opened.map_err(failed)?;
-    match select(pin!(work(&mut journal)), pin!(receiving.run())).await {
-        Either::Left((done, _)) => done,
-        Either::Right((error, _)) => Err(failed(error)),
-    }
-}
-
-/// Runs the program `parosctl` with `words`, as a person types them.
-async fn parosctl(ctx: &SimContext, words: &[&str]) -> SimulationResult<Result<String, String>> {
-    let cell: Vec<String> = (1..=MACHINES).map(|n| socket(n).to_string()).collect();
-    let (cell, listen) = (cell.join(","), format!("{}:0", ctx.my_ip()));
-    let line = ["parosctl", "--cell", &cell, "--listen", &listen];
-    let line = line.iter().chain(words);
-    let cli = Cli::try_parse_from(line).map_err(failed)?;
-    let ended = program::run(ctx.providers().clone(), &cli).await;
-    if let Err(program::Error::Command(CommandError::Journal(JournalError::Unexpected(error)))) =
-        &ended
-    {
-        return Err(failed(format!("parosctl {words:?}: {error:?}")));
-    }
-    Ok(ended.map_err(|error| error.to_string()))
 }
 
 /// The whole journal, as `parosctl read` prints it.
@@ -346,7 +237,7 @@ async fn write_with(
 ) -> SimulationResult<Said> {
     let values: Vec<Value> = records.iter().map(|record| value(record)).collect();
     with_client(ctx, Patience::DEFAULT, async |client| {
-        on_journal(client, async |journal| {
+        on_journal(&client.tenant(acme()), &orders(), async |journal| {
             let view = journal.view().await.map_err(failed)?;
             let place = match view.leader {
                 Some(writer) if pen == Pen::TakesNoPlace => (writer, view.next_seq),
@@ -401,19 +292,6 @@ async fn break_a_rule(
     }
 }
 
-/// Cuts this client from every machine for `long`, and returns once the cut
-/// is in force.
-async fn cut(ctx: &SimContext, run: &Run, long: Duration) -> SimulationResult<()> {
-    let until = ctx.time().now() + long;
-    run.lock().cuts.insert(ctx.my_ip().to_owned(), until);
-    ctx.time().sleep(2 * CUT).await.map_err(failed)
-}
-
-/// Ends the cut of this client.
-async fn heal(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
-    cut(ctx, run, Duration::ZERO).await
-}
-
 /// Cuts this client with the probability `share`, at most `within_ms` from
 /// now, for longer than a call of a journal waits.
 async fn cut_at_random(
@@ -430,45 +308,10 @@ async fn cut_at_random(
     ctx.time().sleep(wait).await.map_err(failed)?;
     cut(
         ctx,
-        run,
+        &run.machines,
         Duration::from_millis(random.random_range(3_200..5_000)),
     )
     .await
-}
-
-/// Makes the cuts that the clients ask for with [`cut`].
-struct Cuts(Run);
-
-#[async_trait]
-impl FaultInjector for Cuts {
-    fn name(&self) -> &'static str {
-        "cuts"
-    }
-
-    async fn inject(&mut self, ctx: &FaultContext) -> SimulationResult<()> {
-        let mut in_force = BTreeSet::new();
-        while !ctx.chaos_shutdown().is_cancelled() {
-            let cuts = self.0.lock().cuts.clone();
-            for (client, until) in cuts {
-                let is_over = ctx.time().now() >= until;
-                for machine in (1..=MACHINES).map(|n| socket(n).ip().to_string()) {
-                    if is_over {
-                        ctx.heal_partition(&client, &machine)?;
-                    } else if !in_force.contains(&client) {
-                        ctx.partition(&client, &machine)?;
-                    }
-                }
-                if is_over {
-                    in_force.remove(&client);
-                    self.0.lock().cuts.remove(&client);
-                } else {
-                    in_force.insert(client);
-                }
-            }
-            ctx.sleep(CUT).await?;
-        }
-        Ok(())
-    }
 }
 
 /// One of the two clients of [`Case::TwoClients`]: it runs its commands one
@@ -617,7 +460,7 @@ async fn many_pages(ctx: &SimContext) -> SimulationResult<()> {
 
     // The control: a client that stops at the first page.
     let page = with_client(ctx, Patience::DEFAULT, async |client| {
-        on_journal(client, async |journal| {
+        on_journal(&client.tenant(acme()), &orders(), async |journal| {
             let page = journal.handle().read(Seq(0), usize::MAX).await;
             page.map_err(|error| failed(format!("{error:?}")))
         })
@@ -644,7 +487,7 @@ async fn many_pages(ctx: &SimContext) -> SimulationResult<()> {
     // cut at the records.
     let bytes = usize::try_from(WriteLimits::DEFAULT.bytes).expect("a small limit");
     with_client(ctx, Patience::DEFAULT, async |client| {
-        on_journal(client, async |journal| {
+        on_journal(&client.tenant(acme()), &orders(), async |journal| {
             let start = journal.take_over().await.map_err(failed)?.next_seq;
             let large = |byte: u8| Value::from(vec![byte; bytes / 2 + 1]);
             let refused = journal.write(vec![large(0), large(1)]).await;
@@ -686,7 +529,7 @@ async fn deposed(ctx: &SimContext, again: bool) -> SimulationResult<()> {
     let mut typed = Typed::default();
     let record = |name: &str| vec![name.to_owned()];
     with_client(ctx, Patience::DEFAULT, async |client| {
-        on_journal(client, async |journal| {
+        on_journal(&client.tenant(acme()), &orders(), async |journal| {
             let early = journal.write(vec![value("early")]).await;
             assert!(matches!(early, Err(JournalError::NotWriter)));
             journal.take_over().await.map_err(failed)?;
@@ -732,7 +575,7 @@ async fn one_machine_dies(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
         let kill = async {
             let wait = Duration::from_millis(ctx.random().random_range(0..300));
             ctx.time().sleep(wait).await.map_err(failed)?;
-            run.lock().down.insert(machine.clone());
+            run.machines.lock().down.insert(machine.clone());
             Ok::<_, SimulationError>(())
         };
         let commands = async {
@@ -751,7 +594,7 @@ async fn one_machine_dies(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
         let (commands, kill) = join(commands, kill).await;
         commands?;
         kill?;
-        run.lock().down.remove(&machine);
+        run.machines.lock().down.remove(&machine);
         // It catches up before the next one dies.
         ctx.time().sleep(call).await.map_err(failed)?;
     }
@@ -767,13 +610,13 @@ async fn no_answer(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
         ..Patience::DEFAULT
     };
     with_client(ctx, once, async |client| {
-        on_journal(client, async |journal| {
+        on_journal(&client.tenant(acme()), &orders(), async |journal| {
             journal.take_over().await.map_err(failed)?;
             // The one round ends before the cut does. The journal opens
             // again, and the write goes again.
             let old = journal.handle().clone();
             let handle_waits = WriteLimits::DEFAULT.tunables().call_timeout;
-            cut(ctx, run, handle_waits + once.pause * 3).await?;
+            cut(ctx, &run.machines, handle_waits + once.pause * 3).await?;
             let at = journal.write(vec![value("one")]).await.map_err(failed)?;
             assert_eq!(at, Seq(0));
             // Nobody receives for the old handle any more.
@@ -785,7 +628,7 @@ async fn no_answer(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
             // Nothing answers for longer than the patience: the program does
             // not know, and it is no writer.
             let long = Duration::from_secs(20);
-            cut(ctx, run, long).await?;
+            cut(ctx, &run.machines, long).await?;
             let unknown = journal.write(vec![value("three")]).await;
             assert!(matches!(unknown, Err(JournalError::NoAnswer)));
             let next = journal.write(vec![value("four")]).await;
@@ -856,11 +699,11 @@ async fn command_without_answer(ctx: &SimContext, run: &Run) -> SimulationResult
         let wait = whole.mul_f64(ctx.random().random_range(0.0..1.0));
         let cuts = async {
             ctx.time().sleep(wait).await.map_err(failed)?;
-            cut(ctx, run, Duration::from_hours(1)).await
+            cut(ctx, &run.machines, Duration::from_hours(1)).await
         };
         let (printed, cuts) = join(command, cuts).await;
         cuts?;
-        heal(ctx, run).await?;
+        heal(ctx, &run.machines).await?;
         let printed = printed?.map_err(|error| error.to_string());
         let said = what_it_said(&records, printed)?;
         typed.0.push((records, said));
@@ -887,7 +730,7 @@ async fn deposed_command(ctx: &SimContext) -> SimulationResult<()> {
         let records = vec![format!("a-{n}")];
         let command = type_records(ctx, &records);
         let other = with_client(ctx, Patience::DEFAULT, async |client| {
-            on_journal(client, async |journal| {
+            on_journal(&client.tenant(acme()), &orders(), async |journal| {
                 loop {
                     match journal.take_over().await {
                         Ok(_) | Err(JournalError::Busy) => {}
@@ -929,7 +772,7 @@ async fn time_limit(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
         assert!(took <= limit + POLL, "{words:?}: {took:?}");
         Ok::<_, SimulationError>(printed)
     };
-    cut(ctx, run, Duration::from_hours(1)).await?;
+    cut(ctx, &run.machines, Duration::from_hours(1)).await?;
     let silent = Err(ClientError::NoAnswer.to_string());
     assert_eq!(timed(LIMIT, &["tenant", "create", "beta"]).await?, silent);
     assert_eq!(timed(LIMIT, &["read", ORDERS]).await?, silent);
@@ -945,7 +788,7 @@ async fn time_limit(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     assert_eq!(timed(short, &["read", ORDERS]).await?, ended(false));
     let maybe = Err(CommandError::MaybeWritten.to_string());
     assert_eq!(timed(short, &["write", ORDERS, "one"]).await?, maybe);
-    heal(ctx, run).await?;
+    heal(ctx, &run.machines).await?;
 
     // Four machines with a node of the journal are down, and the other one
     // answers: a command makes several calls, and the limit is for all of them.
@@ -957,7 +800,7 @@ async fn time_limit(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     let nodes = &of.booking().nodes;
     for node in nodes.members.values().chain(nodes.spares.values()).take(4) {
         let machine = of.machines()[node].ip().to_string();
-        run.lock().down.insert(machine);
+        run.machines.lock().down.insert(machine);
     }
     ctx.time().sleep(LIMIT).await.map_err(failed)?;
     let read = timed(LIMIT, &["read", ORDERS]).await?;
@@ -965,7 +808,7 @@ async fn time_limit(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     // A machine answers, and no controller can lead without the others.
     let create = timed(LIMIT, &["tenant", "create", "beta"]).await?;
     assert_eq!(create, Err(ClientError::NotReady.to_string()));
-    run.lock().down.clear();
+    run.machines.lock().down.clear();
     ctx.time().sleep(LIMIT).await.map_err(failed)?;
     let wrote = timed(LIMIT, &["write", ORDERS, "one"]).await?;
     assert_eq!(wrote, Ok(data::committed(Seq(0), 1)));
@@ -976,55 +819,20 @@ async fn time_limit(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
 /// cause.
 fn red(case: Case) -> Option<(u64, String)> {
     let run = Run::default();
-    let (machines, cuts) = (run.clone(), run.clone());
-    let report = SimulationBuilder::new()
-        .processes(usize::from(MACHINES), move || {
-            Box::new(Machine(machines.clone()))
-        })
-        .workload(First(run.clone(), case))
-        .workload(Second(run, case))
-        .fault_factory(move || Box::new(Cuts(cuts.clone())))
-        .chaos_duration(Duration::from_hours(1))
-        .chaos_until_run_ends()
-        .set_iterations(1)
-        .run()
-        .expect("the simulation is configured");
-    let stalled = &report.seeds_stalled;
-    assert!(stalled.is_empty(), "{case:?}: stalled: {stalled:?}");
-    let seed = *report.seeds_failing.first()?;
-    let why = report.failure_causes.get(&seed).cloned();
-    Some((seed, why.unwrap_or_default()))
-}
-
-/// Runs `seeds` new seeds of `case` at the same time, and gives the red ones.
-fn reds(case: Case, seeds: usize) -> Vec<(u64, String)> {
-    std::thread::scope(|scope| {
-        let runs: Vec<_> = (0..seeds).map(|_| scope.spawn(|| red(case))).collect();
-        let ended = runs.into_iter().map(|run| run.join().expect("a run ends"));
-        ended.flatten().collect()
+    let machines = run.machines.clone();
+    cell::red(&machines, |simulation| {
+        simulation
+            .workload(First(run.clone(), case))
+            .workload(Second(run, case))
     })
 }
 
 fn holds(case: Case, seeds: usize) {
-    let red = reds(case, seeds);
-    assert!(red.is_empty(), "{case:?}: {red:?}");
+    cell::holds(&format!("{case:?}"), || red(case), seeds);
 }
 
-/// Runs seeds of `case` until one is red by `rule`. A seed can also be red
-/// by a rule of `others`, which the same break breaks.
 fn turns_red(case: Case, rule: &str, others: &[&str]) {
-    for _ in 0..ROUNDS {
-        let red = reds(case, ROUND);
-        println!("{case:?}: {red:?}");
-        for (seed, cause) in &red {
-            let named = |rule: &&str| cause.contains(rule);
-            assert!(named(&rule) || others.iter().any(named), "{seed}: {cause}");
-        }
-        if red.iter().any(|(_, cause)| cause.contains(rule)) {
-            return;
-        }
-    }
-    panic!("{case:?}: no seed of {ROUNDS} times {ROUND} is red by {rule}");
+    cell::turns_red(&format!("{case:?}"), || red(case), rule, others);
 }
 
 #[test]

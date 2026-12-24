@@ -117,8 +117,8 @@ pub enum Command {
         #[arg(value_parser = tenant_name)]
         tenant: TenantName,
     },
-    /// Print the roles of a journal, and the machines that the cell booked for
-    /// each one.
+    /// Print the roles of a journal, the machines that the cell booked for
+    /// each one, and which of these machines do not answer.
     Show {
         /// The journal, as in `acme/orders`.
         #[arg(value_name = "TENANT/JOURNAL")]
@@ -284,7 +284,10 @@ impl Command {
             }
             Self::Show { journal } => {
                 let tenant = client.tenant(journal.tenant.clone());
-                show::show(journal, &tenant.describe(&journal.journal).await?)
+                let described = tenant.describe(&journal.journal).await?;
+                let machines = described.machines().values().copied();
+                let asked = status::who(client, machines).await;
+                show::show(journal, &described, &asked)
             }
             Self::Write { journal, records } => data::write(client, journal, records).await?,
             Self::Read { journal, from } => data::read(client, journal, *from).await?,
@@ -299,7 +302,7 @@ pub fn formed(machines: &[(SocketAddr, Formed)]) -> String {
     for (socket, formed) in machines {
         let state = match formed {
             Formed::Ready => "ready",
-            Formed::LostItsDisk => "lost its disk, not in the cell",
+            Formed::LostItsDisk => "lost its disk, joins as a new machine",
         };
         let socket = socket.to_string();
         writeln!(text, "  {socket:<22} - {state}").expect("a String takes every text");

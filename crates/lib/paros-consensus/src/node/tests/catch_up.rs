@@ -371,12 +371,15 @@ fn below_floor_catchup_request_is_answered_with_the_trim_point() {
 }
 
 /// A client table larger than one page crosses in several `TrimmedTo` of
-/// one point: the node asks for each next page from its cursor, and jumps
-/// only with the last one, holding the whole table.
+/// one point: after a full page, which is a whole answer, the node asks for
+/// the next one from its cursor, and jumps only with the last one, holding
+/// the whole table.
 #[test]
 fn a_trim_point_jump_waits_for_every_page_of_the_client_table() {
+    use crate::contract::limits::TABLE_PAGE;
     use crate::journal::state::{Executed, JournalState, Outcome};
     use crate::journal::{ClientId, RequestId};
+    let full = TABLE_PAGE as u64;
     let row = |c: u64| Executed {
         id: RequestId(c),
         outcome: Outcome::Accepted {
@@ -392,9 +395,11 @@ fn a_trim_point_jump_waits_for_every_page_of_the_client_table() {
         clients: std::collections::BTreeMap::default(),
     };
     let mut first = scalars.clone();
-    first.clients.insert(ClientId(1), row(1));
+    first
+        .clients
+        .extend((1..=full).map(|c| (ClientId(c), row(c))));
     let mut second = scalars.clone();
-    second.clients.insert(ClientId(2), row(2));
+    second.clients.insert(ClientId(full + 1), row(full + 1));
 
     let mut n = node(1, &[0, 1, 2]);
     let _ = n.catch_up_request(Slot(0));
@@ -404,7 +409,7 @@ fn a_trim_point_jump_waits_for_every_page_of_the_client_table() {
         point: Slot(6),
         state: first,
         start: None,
-        next: Some(ClientId(2)),
+        next: Some(ClientId(full + 1)),
     });
     assert_eq!(
         n.hard_state().chosen_index,
@@ -417,9 +422,9 @@ fn a_trim_point_jump_waits_for_every_page_of_the_client_table() {
             && matches!(
                 m,
                 Message::CatchUpRequest {
-                    table_from: Some(ClientId(2)),
+                    table_from: Some(ClientId(from)),
                     ..
-                }
+                } if *from == full + 1
             )),
         "the node asks the same peer for the next page"
     );
@@ -427,7 +432,7 @@ fn a_trim_point_jump_waits_for_every_page_of_the_client_table() {
         from: NodeId(0),
         point: Slot(6),
         state: second,
-        start: Some(ClientId(2)),
+        start: Some(ClientId(full + 1)),
         next: None,
     });
     assert_eq!(
@@ -439,17 +444,17 @@ fn a_trim_point_jump_waits_for_every_page_of_the_client_table() {
         n.replica()
             .journal()
             .clients
-            .keys()
-            .copied()
+            .into_keys()
             .collect::<Vec<_>>(),
-        [ClientId(1), ClientId(2)],
+        (1..=full + 1).map(ClientId).collect::<Vec<_>>(),
         "the jump holds the whole table"
     );
 }
 
 /// A node below the floor of a peer gets the client table of the trim point
 /// in pages: each `TrimmedTo` holds at most `Limits::table_page` rows from
-/// the cursor it was asked from, and names the first client of the next.
+/// the cursor before it, and names the first client of the next. One request
+/// brings them all when they are few.
 #[test]
 fn a_trim_point_is_served_in_pages_of_the_client_table() {
     use crate::journal::{ClientAddress, ClientId, Op, Request, RequestId};
@@ -479,34 +484,24 @@ fn a_trim_point_is_served_in_pages_of_the_client_table() {
     n.compact(slot);
     let _ = drain(n);
 
+    n.step(Message::CatchUpRequest {
+        from: NodeId(1),
+        from_slot: Slot(0),
+        table_from: None,
+    });
     let mut table_from = None;
     let mut rows = Vec::new();
-    for _ in 0..4 {
-        n.step(Message::CatchUpRequest {
-            from: NodeId(1),
-            from_slot: Slot(0),
-            table_from,
-        });
-        let out = drain(n);
-        let pages: Vec<_> = out
-            .iter()
-            .filter_map(|(_, m)| match m {
-                Message::TrimmedTo {
-                    state, start, next, ..
-                } => Some((state.clone(), *start, *next)),
-                _ => None,
-            })
-            .collect();
-        let [(state, start, next)] = pages.as_slice() else {
-            panic!("one trim point answers the request: {out:?}")
+    for (_, message) in drain(n) {
+        let Message::TrimmedTo {
+            state, start, next, ..
+        } = message
+        else {
+            panic!("trim points answer the request: {message:?}")
         };
-        assert_eq!(*start, table_from, "the page starts at the cursor asked");
-        assert!(state.clients.len() <= 1, "a page holds at most one row");
-        rows.extend(state.clients.keys().copied());
-        table_from = *next;
-        if next.is_none() {
-            break;
-        }
+        assert_eq!(start, table_from, "each page starts where the last ended");
+        assert_eq!(state.clients.len(), 1, "a page holds one row");
+        rows.extend(state.clients.into_keys());
+        table_from = next;
     }
     assert_eq!(
         rows,
@@ -514,6 +509,61 @@ fn a_trim_point_is_served_in_pages_of_the_client_table() {
         "the pages hold the table"
     );
     assert_eq!(table_from, None, "the last page names no next one");
+
+    // A request with a cursor is answered from there.
+    n.step(Message::CatchUpRequest {
+        from: NodeId(1),
+        from_slot: Slot(0),
+        table_from: Some(ClientId(8)),
+    });
+    assert_eq!(
+        page_starts(drain(n)),
+        [Some(ClientId(8)), Some(ClientId(9))]
+    );
+}
+
+/// The first client of each page of a trim point in `messages`.
+fn page_starts(messages: Vec<(NodeId, Message)>) -> Vec<Option<crate::journal::ClientId>> {
+    messages
+        .into_iter()
+        .map(|(_, message)| match message {
+            Message::TrimmedTo { start, .. } => start,
+            other => panic!("trim points answer the request: {other:?}"),
+        })
+        .collect()
+}
+
+/// A node that learns the slots below a trim point by other means, in the
+/// middle of an answer, asks nothing for the rest of the answer.
+#[test]
+fn a_node_past_a_trim_point_asks_nothing_for_its_pages() {
+    use crate::journal::{ClientId, JournalState};
+    let page = |client: u64| Message::TrimmedTo {
+        from: NodeId(0),
+        point: Slot(4),
+        state: JournalState::default(),
+        start: (client > 1).then_some(ClientId(client)),
+        next: Some(ClientId(client + 1)),
+    };
+    // The learner needs the point itself, or the slot after it.
+    for last in [3, 4] {
+        let mut n = node(1, &[0, 1, 2]);
+        let _ = n.catch_up_request(Slot(0));
+        n.step(page(1));
+        for slot in 0..=last {
+            n.step(commit(2, ballot(1, 2), slot, ucmd(1, slot, 0xAA)));
+        }
+        assert_eq!(n.hard_state().chosen_index, Some(Slot(last)));
+        let _ = drain(&mut n);
+        for client in 2..20 {
+            n.step(page(client));
+        }
+        let asked = drain(&mut n);
+        assert!(asked.is_empty(), "the pages teach nothing: {asked:?}");
+        // The first page of the table asks for the slots that follow, once.
+        n.step(page(1));
+        assert_eq!(drain(&mut n).len(), 1);
+    }
 }
 
 /// The node holds the first page of the trim point 9 of node 0, and follows
@@ -524,7 +574,7 @@ fn a_trim_point_is_served_in_pages_of_the_client_table() {
 fn a_node_leaves_a_trim_point_whose_only_peer_is_lost() {
     use crate::journal::state::{Executed, JournalState, Outcome};
     use crate::journal::{ClientId, RequestId};
-    use crate::replica::catch_up::serve::page_of_table;
+    use crate::replica::catch_up::serve::pages_of_table;
     let mut table = JournalState::default();
     for c in 1..=5 {
         table.clients.insert(
@@ -539,13 +589,13 @@ fn a_node_leaves_a_trim_point_whose_only_peer_is_lost() {
         );
     }
     let trimmed = |from: u64, point: u64, start: Option<ClientId>| {
-        let (state, next) = page_of_table(table.clone(), start, 2);
+        let page = pages_of_table(table.clone(), start, 2).swap_remove(0);
         Message::TrimmedTo {
             from: NodeId(from),
             point: Slot(point),
-            state,
+            state: page.state,
             start,
-            next,
+            next: page.next,
         }
     };
     for lost in [false, true] {

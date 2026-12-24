@@ -12,12 +12,13 @@ one instance of Paxos for each log entry: instance `i` chooses the command of en
 `f` is the number of machines that can fail. MultiPaxos has any number of clients, at least `f + 1`
 proposers, `2f + 1` acceptors and at least `f + 1` replicas.
 
-One proposer is elected as the **leader**. Phase 1 runs once for each new leader, for every log
+One proposer is elected as the **leader**. [Phase 1 runs once](../../multi-paxos/phase-1-once/) for each new leader, for every log
 entry: it reads the [old votes](../paxos-recap/).
 
 <div data-scene="multipaxos-command"><p class="aside">The animation needs JavaScript.</p></div>
 
 **After that one Phase 1, each command needs only Phase 2, and the leader starts and ends it.**
+Part 2 shows this [normal case](../../multi-paxos/normal-case/) step by step.
 
 1. The client sends `x` to the leader.
 2. The leader gives `x` the next log entry `i`, and sends `Phase2a⟨i, x⟩` to the acceptors.

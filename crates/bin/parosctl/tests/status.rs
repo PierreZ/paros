@@ -11,7 +11,7 @@ use paros_client::{JournalName, MachineId, TenantId, TenantName, WriteLimits};
 use paros_consensus::journal::{JournalId, WriterMode};
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_consensus::{Ballot, NodeId};
-use paros_control::cell::{Booking, Cell, CellIds, Plan, Seats, Shape};
+use paros_control::cell::{Booking, Cell, CellIds, IndexSeat, Plan, Seats, Shape};
 use paros_journal::wire::Members;
 use paros_protocol::Health;
 use parosctl::status::{
@@ -25,6 +25,13 @@ fn socket(n: u8) -> SocketAddr {
 
 fn id(n: u8) -> MachineId {
     MachineId(u64::from(n))
+}
+
+/// One task of each role with an index on each machine of `members`.
+fn places(members: [u8; 3]) -> BTreeMap<IndexSeat, Vec<MachineId>> {
+    let on = |seat: IndexSeat| members[seat.index as usize];
+    let seats = Shape::CELL.index_seats();
+    seats.map(|seat| (seat, vec![id(on(seat))])).collect()
 }
 
 /// A journal with its members on `members` and its spares on `spares`. The
@@ -46,7 +53,7 @@ fn journal(members: [u8; 3], spares: [u8; 2]) -> JournalFact {
             spares: spares.map(matchmaker).into(),
         },
         controllers: members.map(|n| (NodeId(20 + u64::from(n)), id(n))).into(),
-        places: BTreeMap::new(),
+        places: places(members),
     };
     let ids = CellIds {
         tenant: TenantId(1),

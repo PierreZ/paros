@@ -1,0 +1,308 @@
+//! The starvation: nodes of a journal that hear nothing of what was chosen,
+//! for as long as a strike of a nemesis needs them to lag, and what the
+//! disks of the nodes hold ([`super::aimed_loss`], [`super::late_move`],
+//! [`super::older_state`]).
+//!
+//! A starved node votes and follows its leader like any other. Only the
+//! messages that teach a slot ([`teaches`]) are lost on their way to it. A
+//! strike can also keep the journal quiet ([`Hunger::quiet`]): then every
+//! node loses the writes on their way to it. A lost message is a fault of the
+//! network, and the starvation ends with the strike ([`Hunger`]), so the node
+//! then learns the log.
+
+use std::collections::BTreeSet;
+use std::io;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use moonpool_sim::shard::Replica;
+use moonpool_sim::{FaultContext, SimulationResult, StateHandle};
+use paros_consensus::Message;
+use paros_consensus::journal::JournalId;
+use paros_consensus::membership::QuorumSystem;
+use paros_journal::config::Address;
+use paros_journal::ports::Network;
+use paros_journal::wire::Packet;
+use paros_journal_moonpool::storage::NodeRecord;
+
+use super::aimed_rot::last_leading;
+use super::disks::node_dir;
+use super::{Joined, NODE, QUORUM, SPARE, STRIDE};
+use crate::event::{JournalRef, journal_key, of_journal};
+use crate::topology::{TaskId, Topology};
+
+/// How many times a strike looks at the records of its members, one look for
+/// each [`TRY_MS`], before it gives up. The next strike picks other members.
+const LOOKS: usize = 25;
+
+/// The time between two looks of a strike, in milliseconds.
+pub(super) const TRY_MS: u64 = 100;
+
+/// The key of the starved nodes of a journal.
+const HUNGER: &str = "journal-sim hunger";
+
+/// What a strike does to the messages of a journal now.
+struct Diet {
+    /// The members that learn. Every other node of the journal starves.
+    fed: BTreeSet<TaskId>,
+    /// No node gets a write ([`Hunger::quiet`]).
+    quiet: bool,
+}
+
+/// The diet of a journal, while a strike runs.
+type Shared = Arc<Mutex<Option<Diet>>>;
+
+fn shared(state: &StateHandle, journal: JournalRef) -> Shared {
+    of_journal::<Shared>(state, HUNGER, journal)
+}
+
+/// The network of a node that loses each message that teaches a slot, while
+/// a strike starves the node, and each write, while a strike keeps the
+/// journal quiet.
+pub struct Starving<N> {
+    inner: N,
+    diet: Shared,
+    task: TaskId,
+}
+
+impl<N> Starving<N> {
+    /// The network `inner` of node `task` of `journal`.
+    pub fn new(inner: N, state: &StateHandle, journal: JournalRef, task: TaskId) -> Self {
+        Self {
+            inner,
+            diet: shared(state, journal),
+            task,
+        }
+    }
+
+    fn loses(&self, packet: &Packet) -> bool {
+        let diet = self.diet.lock().unwrap_or_else(PoisonError::into_inner);
+        diet.as_ref().is_some_and(|diet| {
+            (teaches(packet) && !diet.fed.contains(&self.task))
+                || (diet.quiet && matches!(packet, Packet::Propose { .. }))
+        })
+    }
+}
+
+/// Does `packet` teach a slot to the node that receives it? The leader, a
+/// proxy leader and a peer that is ahead can each teach one.
+pub(super) fn teaches(packet: &Packet) -> bool {
+    matches!(
+        packet,
+        Packet::Peer {
+            message: Message::Commit { .. }
+                | Message::CatchUpResponse { .. }
+                | Message::TrimmedTo { .. },
+            ..
+        } | Packet::FromProxy {
+            message: Message::Commit { .. },
+            ..
+        }
+    )
+}
+
+impl<N: Network> Network for Starving<N> {
+    async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
+        self.inner.send(to, packet).await
+    }
+
+    async fn receive(&self) -> io::Result<Packet> {
+        loop {
+            let packet = self.inner.receive().await?;
+            if !self.loses(&packet) {
+                return Ok(packet);
+            }
+        }
+    }
+
+    fn host(&self, address: &Address) -> String {
+        self.inner.host(address)
+    }
+}
+
+/// The hunger of a strike. It ends when the strike does.
+pub(super) struct Hunger(Shared);
+
+impl Hunger {
+    /// Does a strike starve `journal` now?
+    pub fn runs(ctx: &FaultContext, journal: JournalRef) -> bool {
+        let diet = shared(ctx.state(), journal);
+        let now = diet.lock().unwrap_or_else(PoisonError::into_inner);
+        now.is_some()
+    }
+
+    /// Starves every node of `journal` but `picked`, unless another strike
+    /// starves the journal now.
+    pub fn start(
+        ctx: &FaultContext,
+        journal: JournalRef,
+        picked: &BTreeSet<TaskId>,
+    ) -> Option<Self> {
+        let diet = shared(ctx.state(), journal);
+        let mut now = diet.lock().unwrap_or_else(PoisonError::into_inner);
+        if now.is_some() {
+            return None;
+        }
+        *now = Some(Diet {
+            fed: picked.clone(),
+            quiet: false,
+        });
+        drop(now);
+        Some(Self(diet))
+    }
+
+    /// Loses every write on its way to a node, or stops that. In a quiet
+    /// journal the acceptor floors reach the last slot that the fed members
+    /// learned.
+    pub fn quiet(&self, quiet: bool) {
+        let mut now = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(diet) = now.as_mut() {
+            diet.quiet = quiet;
+        }
+    }
+}
+
+impl Drop for Hunger {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
+/// Waits `ms` milliseconds, or until the faults stop.
+pub(super) async fn pause(ctx: &FaultContext, ms: u64) -> SimulationResult<()> {
+    let mut left = ms;
+    while left > 0 && !ctx.chaos_shutdown().is_cancelled() {
+        let step = left.min(TRY_MS);
+        ctx.sleep(Duration::from_millis(step)).await?;
+        left -= step;
+    }
+    Ok(())
+}
+
+/// The nodes of one journal, and what their disks hold.
+pub(super) struct Nodes<'a> {
+    pub ctx: &'a FaultContext,
+    pub journal: JournalRef,
+    pub topology: &'a Topology,
+}
+
+impl Nodes<'_> {
+    /// The machine of node `task`. A later node of a machine runs where its
+    /// first one ran.
+    pub fn ip(&self, task: TaskId) -> Option<&str> {
+        let first = TaskId(task.0 % STRIDE);
+        let task = self.topology.tasks.iter().find(|other| other.id == first)?;
+        Some(&self.topology.processes[task.process])
+    }
+
+    /// Waits until the `picked` members, and no other node, hold a slot,
+    /// while every shard has room for the loss of the machines `aimed`: the
+    /// slots that they alone hold. Empty when the moment did not come, when
+    /// no picked member leads any more, or when the faults stopped.
+    pub async fn await_learned_alone(
+        &self,
+        picked: &BTreeSet<TaskId>,
+        aimed: &[&str],
+    ) -> SimulationResult<BTreeSet<u64>> {
+        for _ in 0..LOOKS {
+            let leads = last_leading(self.ctx, self.journal)
+                .is_some_and(|(leader, _)| picked.contains(&leader));
+            if !leads || self.ctx.chaos_shutdown().is_cancelled() {
+                break;
+            }
+            let alone = self.learned_alone(picked)?;
+            if !alone.is_empty() && has_room(self.ctx, aimed) {
+                return Ok(alone);
+            }
+            self.ctx.sleep(Duration::from_millis(TRY_MS)).await?;
+        }
+        Ok(BTreeSet::new())
+    }
+
+    /// The learned slots that each `picked` member holds on disk, and that
+    /// no other node of the journal holds.
+    fn learned_alone(&self, picked: &BTreeSet<TaskId>) -> SimulationResult<BTreeSet<u64>> {
+        let mut alone: Option<BTreeSet<u64>> = None;
+        for task in picked {
+            let held = self.learned(*task)?;
+            alone = Some(match alone {
+                Some(slots) => slots.intersection(&held).copied().collect(),
+                None => held,
+            });
+        }
+        let kept = self.learned_by_others(picked)?;
+        let mut alone = alone.unwrap_or_default();
+        alone.retain(|slot| !kept.contains(slot));
+        Ok(alone)
+    }
+
+    /// The learned slots on the disks of every node of the journal that is
+    /// not `picked`: the members, the spares, the nodes that left, and the
+    /// later nodes of a machine.
+    pub fn learned_by_others(&self, picked: &BTreeSet<TaskId>) -> SimulationResult<BTreeSet<u64>> {
+        let mut nodes: BTreeSet<TaskId> = self
+            .topology
+            .tasks
+            .iter()
+            .filter(|task| task.role == NODE || task.role == SPARE)
+            .map(|task| task.id)
+            .collect();
+        nodes.extend(Joined::of(self.ctx.state(), self.journal).lock().iter());
+        let mut slots = BTreeSet::new();
+        for task in nodes.difference(picked) {
+            slots.append(&mut self.learned(*task)?);
+        }
+        Ok(slots)
+    }
+
+    /// The learned slots on the disk of node `task`.
+    pub fn learned(&self, task: TaskId) -> SimulationResult<BTreeSet<u64>> {
+        let Some(ip) = self.ip(task) else {
+            return Ok(BTreeSet::new());
+        };
+        let shard = paros_journal::shard::nodes(JournalId(self.journal.0));
+        let store = format!("{}/", node_dir(self.journal, task));
+        let copies = self.ctx.record_copies(ip)?.into_iter();
+        Ok(copies
+            .filter(|copy| copy.shard == shard)
+            .filter(|copy| {
+                let mut paths = copy.locations.iter().map(|(path, _)| path);
+                paths.all(|path| path.starts_with(&store))
+            })
+            .filter_map(|copy| match NodeRecord::of(copy.id) {
+                NodeRecord::Learned(slot) => Some(slot.0),
+                NodeRecord::Vote(_) | NodeRecord::Sealed | NodeRecord::Interim => None,
+            })
+            .collect())
+    }
+}
+
+/// Has every shard room for the loss of its copies on all the machines
+/// `aimed`? The fault engine refuses the wipes that a shard has no room for.
+pub(super) fn has_room(ctx: &FaultContext, aimed: &[&str]) -> bool {
+    let shards = ctx.shards();
+    shards.names().iter().all(|name| {
+        let Some(state) = shards.get(name) else {
+            return true;
+        };
+        let holds = |ip: &&&str| {
+            let on = |replica: &Replica| replica.address().split(':').next() == Some(**ip);
+            state.sets.iter().flatten().any(on)
+        };
+        let copies = aimed.iter().filter(holds).count();
+        copies == 0 || shards.slack(name).is_some_and(|room| room >= copies)
+    })
+}
+
+/// How many of `members` nodes of `journal` a configuration outlives: the
+/// `f` of its size and its quorums.
+pub(super) fn outlives(ctx: &FaultContext, journal: JournalRef, members: usize) -> usize {
+    let quorum = ctx
+        .state()
+        .get::<QuorumSystem>(&journal_key(QUORUM, journal));
+    match quorum {
+        Some(QuorumSystem::Majority) => members.saturating_sub(1) / 2,
+        Some(QuorumSystem::Grid { rows, cols }) => rows.min(cols).saturating_sub(1),
+        None => 0,
+    }
+}

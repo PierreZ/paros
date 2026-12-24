@@ -413,6 +413,7 @@ impl ReadyLab {
                 to: Party::Node(to),
                 envelope: Envelope::Node(message),
                 sent_at: self.clock,
+                column: None,
             };
             self.next_id += 1;
             sent.push(view_of(&entry));
@@ -443,14 +444,8 @@ fn view_of(entry: &InFlight) -> WireView {
     let Some(message) = entry.message() else {
         unreachable!("the lab carries node messages only");
     };
-    let view = crate::paxos::view::message_view(
-        entry.id,
-        from.0,
-        to.0,
-        entry.sent_at,
-        message,
-        QuorumSystem::Majority,
-    );
+    let view =
+        crate::paxos::view::message_view(entry.id, from.0, to.0, entry.sent_at, message, None);
     WireView {
         id: entry.id,
         from: from.0,

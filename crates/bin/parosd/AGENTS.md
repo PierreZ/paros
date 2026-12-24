@@ -31,18 +31,21 @@ paros-client, because a machine finds the controller as a client does.
   `is_enough` names the only answers that an old state may give.
   `where_is` takes the controller from its caller: the election knows it.
 - `src/join.rs` → `plan`, `register`, `JoinError`.
-- `examples/cell_sim.rs` → real calls, a real client and real commands, with
-  played machines. The `checks` job runs it.
+- `examples/cell.rs` → a program that uses a cell of five machines under
+  moonpool-sim. The `checks` job runs it.
 - `examples/cell_journals.rs` → the leader and a read of the two journals of a
   running cell. `scripts/demo-cell.sh` runs it.
 - `tests/answers.rs` → one test for each rule of the answers.
 - `tests/flags.rs` → the command line.
+- `scripts/cell.sh` → a cell on this host to use by hand (`docs/demo.md`).
 - `scripts/demo-cell.sh` → the two programs on real sockets. The `checks` job
   runs it.
 - `tests/machine.rs` → real machines with no fault: what a machine and
   `cell init` refuse, and what a machine says of its disk. parosd-sim runs the machine under faults.
-- `tests/journal_calls.rs` → two clients that write and read one journal of a
-  cell of real machines, with cuts. It runs in the campaigns
-  profile. A client that breaks a rule must turn its judge red.
+- `tests/client/` → clients of a cell of five real machines, in the campaigns
+  profile. `cell.rs` has the machines and the faults that a test asks for,
+  `journal_calls.rs` two clients that write and read one journal, and
+  `scenarios.rs` the client scenarios of `docs/design/cell.md`. A client or a
+  machine that breaks a rule must turn its judge red.
 
 Rules: the root `AGENTS.md`.

@@ -2,7 +2,7 @@
 
 use paros_consensus::WriteOp;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, RegistryStorage};
-use paros_control::cell::{Description, MachineId, Step, Task};
+use paros_control::cell::{Description, MachineId, Step, Task, View};
 use paros_journal::ports::{Network, Storage};
 use paros_journal_moonpool::storage::NodeImage;
 use paros_replicated_state_machine::journal::Journal;
@@ -77,6 +77,10 @@ pub trait Watch {
     /// The controller of this machine does not register `machine`: its
     /// address answers with another id.
     fn late(&self, machine: MachineId);
+
+    /// The controller of this machine ended a round of the health check, and
+    /// `view` is what it says of each machine now.
+    fn round(&self, view: &View);
 }
 
 /// Calls a function with what the machine found on its disk, and watches
@@ -129,4 +133,6 @@ impl<F: Fn(MachineId, Found)> Watch for Reports<F> {
     fn step(&self, _: Step) {}
 
     fn late(&self, _: MachineId) {}
+
+    fn round(&self, _: &View) {}
 }

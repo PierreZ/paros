@@ -26,8 +26,8 @@
 //!   each slot past it. Without such a fault, a leadership whose node
 //!   already heard the answers lasts at a round that skips.
 //! - The choice changes no decision: a proxy leader contributes nothing to
-//!   it ([`crate::proxy_leader`]). The column of the round stays the one of
-//!   its slot and ballot, which the proxy leader derives by itself.
+//!   it ([`crate::proxy_leader`]). The column of the round is the pick of the
+//!   leader too (`node/columns.rs`), and the delegation names it.
 //!
 //! The cost: a proxy leader whose answers come a beat after the first ones gets
 //! no slot in the rounds that skip, also when it is fast enough for a round
@@ -59,6 +59,14 @@ impl ColocatedNode {
         *newest = beat.max(*newest);
     }
 
+    /// Whether the rounds of this ballot skip a proxy leader that is behind and
+    /// a late column. Else the pair rule stands. A leader with no proxy leader
+    /// skips in each one: what it hears is what it reaches.
+    pub(super) fn round_skips(&self) -> bool {
+        let config = self.belief.config();
+        config.proxy_count() == 0 || (self.ballot.round / config.pairs()).is_multiple_of(2)
+    }
+
     /// The proxy leader that this leader hands the round of `slot` to: the
     /// one of the pair rule, or another one when that one is behind. `None`
     /// on a deployment without proxies.
@@ -67,7 +75,7 @@ impl ColocatedNode {
         let count = config.proxy_count();
         let round = self.ballot.round;
         let proxy = config.proxy_of(slot, round)?;
-        if (round / config.pairs()) % 2 == 1 {
+        if !self.round_skips() {
             return Some(proxy);
         }
         let answered = |id: ProxyId| self.answered.0.get(&id).copied().unwrap_or(0);

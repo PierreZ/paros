@@ -8,6 +8,7 @@
 //! cannot refuse a broken history judges nothing.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use journal_sim::event::store::NodeWrite;
 use journal_sim::event::{
@@ -4621,4 +4622,144 @@ fn a_journal_that_forgets_its_leader_is_red() {
         },
     );
     h.assert_red("views", at, "sees no leader");
+}
+
+/// The re-send period of the handle in the histories of the batchers.
+const RESEND_MS: u64 = 500;
+
+impl History {
+    /// Adds `event` at `time_ms`, and returns its place in the stream.
+    fn push_at(&mut self, time_ms: u64, event: Event) -> u64 {
+        let seq = self.push(event);
+        if let Some(last) = self.events.last_mut() {
+            last.time_ms = time_ms;
+        }
+        seq
+    }
+
+    /// At `time_ms`, the handle sends a copy of `request` to `batcher`, one
+    /// of two.
+    fn copy(&mut self, time_ms: u64, request: u64, batcher: usize) -> u64 {
+        self.copy_of_wait(time_ms, request, batcher, 0)
+    }
+
+    /// [`History::copy`], after `waits` waits on a ticket again.
+    fn copy_of_wait(&mut self, time_ms: u64, request: u64, batcher: usize, waits: u64) -> u64 {
+        self.push_at(
+            time_ms,
+            Event::Copy {
+                connection: 0,
+                wire: (request, 0),
+                batcher,
+                batchers: 2,
+                resend: Duration::from_millis(RESEND_MS),
+                at: Duration::from_millis(time_ms),
+                waits,
+            },
+        )
+    }
+
+    /// At `time_ms`, the reply of `request` reaches the handle.
+    fn replied(&mut self, time_ms: u64, request: u64) {
+        self.push_at(time_ms, Event::Replied { wire: (request, 0) });
+    }
+}
+
+/// Batcher 0 leaves request 1 with no reply, and batcher 1 answers its next
+/// copy.
+fn silent_batcher() -> History {
+    let mut h = History::default();
+    h.copy(1000, 1, 0);
+    h.copy(1500, 1, 1);
+    h.replied(1510, 1);
+    h
+}
+
+#[test]
+fn a_copy_to_a_silent_batcher_is_red() {
+    let mut h = silent_batcher();
+    let at = h.copy(1600, 2, 0);
+    h.assert_red("silent batchers", at, "had no reply, and batcher 1 answers");
+}
+
+#[test]
+fn a_silent_batcher_gets_a_copy_again_after_its_silence() {
+    let mut h = silent_batcher();
+    h.copy(1500 + 5 * RESEND_MS, 2, 0);
+    h.assert_green();
+}
+
+#[test]
+fn a_silent_batcher_that_brings_a_reply_is_live() {
+    let mut h = silent_batcher();
+    // Every batcher was silent, so the handle tried batcher 0 again.
+    h.copy(1520, 2, 1);
+    h.copy(2020, 2, 0);
+    h.replied(2030, 2);
+    h.copy(2040, 3, 0);
+    h.assert_green();
+}
+
+#[test]
+fn a_copy_when_every_batcher_is_silent_is_green() {
+    let mut h = History::default();
+    h.copy(1000, 1, 0);
+    h.copy(1500, 1, 1);
+    h.copy(2000, 1, 0);
+    h.assert_green();
+}
+
+#[test]
+fn a_batcher_with_a_late_reply_is_not_live() {
+    let mut h = History::default();
+    h.copy(1000, 1, 0);
+    h.copy(1500, 1, 1);
+    // The handle no longer waits when the reply comes.
+    h.replied(2100, 1);
+    h.copy(2110, 2, 0);
+    h.assert_green();
+}
+
+#[test]
+fn a_request_sent_again_before_its_period_ends_shows_no_silence() {
+    let mut h = History::default();
+    h.copy(1000, 1, 0);
+    h.copy(1200, 1, 1);
+    h.replied(1210, 1);
+    h.copy(1220, 2, 0);
+    h.assert_green();
+}
+
+#[test]
+fn a_ticket_that_waits_again_shows_no_silence() {
+    let mut h = History::default();
+    h.copy(1000, 1, 0);
+    // The caller dropped the first wait at once, and waits again later.
+    h.copy_of_wait(1900, 1, 1, 1);
+    h.replied(1910, 1);
+    h.copy_of_wait(1920, 2, 0, 1);
+    h.assert_green();
+}
+
+#[test]
+fn two_waits_on_one_ticket_show_no_silence() {
+    let mut h = History::default();
+    // Each wait sends its own copy: the second one replaces nothing.
+    h.copy(1000, 1, 1);
+    h.copy(1000, 1, 0);
+    h.copy(1500, 1, 1);
+    h.replied(1510, 1);
+    h.copy(1520, 2, 0);
+    h.assert_green();
+}
+
+#[test]
+fn a_batcher_with_a_slow_reply_is_not_live() {
+    let mut h = History::default();
+    h.copy(1000, 1, 0);
+    h.copy(1500, 1, 1);
+    // The clock of the handle can count half a period here already.
+    h.replied(1700, 1);
+    h.copy(1710, 2, 0);
+    h.assert_green();
 }

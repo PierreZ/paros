@@ -75,6 +75,12 @@ A change is done when `scripts/check.sh` passes and the `verify` skill has run t
 changed, with one case that must fail. Put the output of both in the report or the PR
 description, because the reader did not watch you work.
 
+- **Use what you built.** The simulation proves that parosd is correct. The local cell
+  shows if it is useful and easy to use. Before each PR that can change what a cell does or
+  what `parosctl` prints, start one with `scripts/cell.sh up` (or `nix run .#cell`,
+  `docs/demo.md`), use the changed part as a person who sees it for the first time, criticize
+  it, and improve it. The PR description says what you ran and what you changed after it. A
+  wrong behaviour that you see there gets a judge in the simulation that turns red.
 - `scripts/check.sh` runs cargo fmt, clippy, the `scripts/check-*` checks, the doc checks and
   the unit tests of the pure crates, in under a minute once built. The `checks` job of CI
   runs the same script.
