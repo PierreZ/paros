@@ -88,7 +88,7 @@ impl LastBeat {
                 }
                 probe!(
                     reachable,
-                    "paros-journal: a leader repeats its beat while it waits for its disk"
+                    "paros-journal: a leader repeats its beat during a disk wait"
                 );
                 self.at = clock.now();
                 for (to, packet) in &self.packets {

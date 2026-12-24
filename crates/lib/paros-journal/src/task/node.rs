@@ -564,10 +564,7 @@ where
             return Ok(());
         }
         if !self.passes.owes() && start < self.next_pass {
-            probe!(
-                reachable,
-                "paros-journal: a node waits before it scrubs a whole store again"
-            );
+            probe!(reachable, "paros-journal: a node rests after a whole scrub");
             return Ok(());
         }
         let scrub = self
