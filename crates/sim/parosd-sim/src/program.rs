@@ -16,10 +16,9 @@
 //! waits until each journal settles (the judge of the quiet tail of
 //! journal-sim). Every machine is then in service. It writes to each journal and
 //! reads it whole. A client that has only the name of a created journal reads it
-//! too. It creates
-//! journals until there are one or two, as the seed draws. One controller must
-//! then stay. Each machine must then give the same plan and the same
-//! journals. The health check of the controller must then say which machines
+//! too. It creates journals until there are one or two, as the seed draws. One
+//! controller must then stay, and the control journal must get shorter. Each
+//! machine must then give the same plan and the same journals. The health check of the controller must then say which machines
 //! answer, with one machine down on some seeds. When that machine stops, the
 //! program runs `status` until it shows the stop. A plan that the quiet tail itself forms gets
 //! no write before the tail, and the same checks.
@@ -45,7 +44,7 @@ use journal_sim::under_test::{matchmaker_task, node_task};
 use moonpool_rpc::{RpcConfig, RpcDriver, RpcHandle};
 use moonpool_sim::{
     RandomProvider, SimContext, SimProviders, SimulationError, SimulationResult, TimeProvider,
-    Workload, in_chaos,
+    Workload, in_chaos, swarm_op_enabled,
 };
 use paros_client::{
     CallError as CallsError, Calls, Client, ClientError, Formed, InitError, JournalHandle,
@@ -66,6 +65,7 @@ use parosd::join::{self, JoinError};
 use crate::campaign::Tally;
 use crate::creator::{Created, Creator, JOURNALS, journal_name, journals};
 use crate::ledger::Ledger;
+use crate::line::MUTE;
 use crate::planted::Break;
 use crate::record::{LATE_REGISTER, Record};
 use crate::shape::{self, diskless};
@@ -121,13 +121,17 @@ const DIES_BEFORE_ITS_ANSWER: &str =
 /// The point of parosd where the answer of a creation is lost.
 const LOSES_ITS_ANSWER: &str = "parosd: the answer of the cell controller is lost";
 
-/// How long the controller has to see which machines answer. A new controller
-/// can come first.
+/// How long the controller has to see which machines answer, and to create
+/// while the control journal answers no truncate. A new controller can come
+/// first.
 const HEALTH_FOR: Duration = Duration::from_secs(60);
 
 /// How long the controller must say the same truth about the machines: more
 /// rounds of its health check than a silent machine needs.
 const SAME_FOR: Duration = Duration::from_secs(5);
+
+/// More records than a checkpoint of the cell of a run has.
+const CHECKPOINT: u64 = 6;
 
 /// The time between two looks of the quiet tail.
 const POLL: Duration = Duration::from_millis(500);
@@ -938,6 +942,7 @@ impl Runtime {
             self.refuses_old_ids(end).await?;
             self.has_journal(&creator, end).await?;
             self.one_stays(&creator, end).await?;
+            self.gets_shorter(&control, &creator, end).await?;
             // The state of the harness then holds every record.
             let (journal, receiver) = self.open(&control)?;
             let read = self.read_whole(&journal, control.journal, end);
@@ -1032,6 +1037,80 @@ impl Runtime {
             }
             if self.over(end) {
                 return Err(failed("liveness: no controller stays"));
+            }
+        }
+    }
+
+    /// The control journal gets shorter while the controller creates: its
+    /// floor moves, and it holds at most the records between two checkpoints,
+    /// with these two checkpoints. On some seeds it answers no truncate at
+    /// first, until a creation lands all the same.
+    async fn gets_shorter(
+        &self,
+        control: &JournalConfig,
+        creator: &Creator,
+        end: Duration,
+    ) -> SimulationResult<()> {
+        let every = self.record.pace(&self.ctx).checkpoint_every;
+        let (journal, receiver) = self.open(control)?;
+        let shorter = async {
+            let before = loop {
+                if let Some(view) = view(&journal).await? {
+                    break view.first_seq;
+                }
+                if self.over(end) {
+                    return Err(failed("liveness: the control journal does not answer"));
+                }
+            };
+            let reigns = self.record.reigns();
+            reigns.hold_truncates(swarm_op_enabled(MUTE));
+            // So many creations always make a checkpoint due.
+            let mut creations = every + CHECKPOINT;
+            loop {
+                if creations > 0 || reigns.waits_for_a_creation() {
+                    creations = creations.saturating_sub(1);
+                    if !creator.create_tenant(end).await? {
+                        return Err(failed("liveness: no controller creates a tenant"));
+                    }
+                } else {
+                    self.ctx.time().sleep(POLL).await.map_err(failed)?;
+                }
+                let view = view(&journal).await?;
+                if let Some(view) = &view
+                    && !reigns.holds_truncates()
+                    && view.first_seq > before
+                    && view.next_seq.0 - view.first_seq.0 < every + 2 * CHECKPOINT
+                {
+                    return Ok(());
+                }
+                if self.over(end) {
+                    let why = format!("liveness: the control journal stays long: {view:?}");
+                    return Err(failed(why));
+                }
+            }
+        };
+        let shorter = async {
+            match future::select(pin!(shorter), pin!(self.creates_all_the_same())).await {
+                Either::Left((ended, _)) => ended,
+                Either::Right((stuck, _)) => Err(stuck),
+            }
+        };
+        receiving(shorter, receiver).await
+    }
+
+    /// Ends when a truncate of the quiet tail has no answer, and no creation
+    /// lands in [`HEALTH_FOR`] after it.
+    async fn creates_all_the_same(&self) -> SimulationError {
+        let mut ends_at = None;
+        loop {
+            let now = self.ctx.time().now();
+            if !self.record.reigns().waits_for_a_creation() {
+                ends_at = None;
+            } else if now > *ends_at.get_or_insert(now + HEALTH_FOR) {
+                return failed("liveness: no creation lands while the truncate has no answer");
+            }
+            if let Err(error) = self.ctx.time().sleep(POLL).await {
+                return failed(error);
             }
         }
     }

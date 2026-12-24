@@ -112,6 +112,15 @@ pub struct Settings {
     pub election: election::Config,
     /// The times of a reign of the controller.
     pub reign: Rules,
+    /// The controller writes a checkpoint of the cell when this many records
+    /// follow the end of the last one, and then truncates the control journal
+    /// to the start of the new one.
+    /// Floor: above zero.
+    pub checkpoint_every: u64,
+    /// After a checkpoint or a truncate that did not end well, the controller
+    /// takes requests for this time before the next try. Floor: above two round
+    /// trips to a machine, so a creation ends in it.
+    pub truncate_again: Duration,
     /// The time between two rounds of the health check of the controller, and
     /// how long a machine has to answer one. Floor: above two round trips to a
     /// machine.
@@ -144,6 +153,8 @@ impl Settings {
             slow_read: Patience::DEFAULT.call / 3,
             election: election::Config::DEFAULT,
             reign: Rules::DEFAULT,
+            checkpoint_every: 256,
+            truncate_again: election::Config::DEFAULT.lease,
             health: Duration::from_secs(1),
             silent_after: SILENT_AFTER,
         }
