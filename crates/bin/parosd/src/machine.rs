@@ -23,6 +23,12 @@
 //! at once. The same holds for the journals that it finds booked on that id
 //! in the control journal.
 //!
+//! It also runs the proxy leaders, the batchers and the unbatchers of that id
+//! at once: they keep nothing on disk, and their journals call them at this
+//! address. It does not wait for a controller, because the journal of the
+//! election can be too slow without them to keep one. A node or a matchmaker
+//! never runs so: the machine formats a store only for its own id.
+//!
 //! It then registers its new id with the controller of the cell, which gives
 //! it new journals from there on. The old id is out of service for ever. When
 //! the old disk comes back, its machine reads that and stops for good.
@@ -57,6 +63,7 @@ use paros_client::{CallError, Calls, Patience, forming, rpc_config};
 use paros_control::cell::health::{SILENT_AFTER, TaskHealth};
 use paros_control::cell::reign::Rules;
 use paros_control::cell::{Cell, Description, Plan, Start, Task, WriteLimits, lost, work};
+use paros_journal::config::Role;
 use paros_journal::task::{Policy, TaskError};
 use paros_journal_moonpool::storage::{self, JournalConfig};
 use paros_journal_moonpool::{Bounded, JournalRpc};
@@ -552,11 +559,16 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         }
         let mut started = std::mem::take(&mut self.unnamed);
         for (task, work) in work(self.disk.manifest(), self.cell.as_ref()) {
+            // An inherited task can run already when its seat comes.
+            if work.start == Start::First {
+                assert!(
+                    !self.running.contains_key(&task) || !has_store(task.role),
+                    "a store is formatted while its task runs"
+                );
+                self.disk.format(task, work.journal.clone()).await?;
+            }
             if self.running.contains_key(&task) {
                 continue;
-            }
-            if work.start == Start::First {
-                self.disk.format(task, work.journal.clone()).await?;
             }
             self.run(task, work.journal, false);
             started.push(task);
@@ -590,6 +602,14 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             journal,
             lost,
         });
+    }
+}
+
+/// Whether a task of `role` keeps a store on the disk of its machine.
+fn has_store(role: Role) -> bool {
+    match role {
+        Role::Node(_) | Role::Matchmaker(_) | Role::Replica(_) => true,
+        Role::Controller(_) | Role::Batcher(_) | Role::Unbatcher(_) | Role::ProxyLeader(_) => false,
     }
 }
 

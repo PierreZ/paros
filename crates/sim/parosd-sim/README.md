@@ -73,7 +73,9 @@ state.
 - **Seats**: a journal is born with fewer spares than the machines in service can
   give. Or, after the faults stop, an address that carried a node, a matchmaker,
   a controller or a task with an index of a journal has no machine in service
-  that carries one. The judge reads the records itself, and does not ask the rule of
+  that carries one. Or a machine that lost its disk is in the cell, and it never
+  ran a proxy leader, a batcher or an unbatcher that the machine before it had in
+  one of the two journals of the cell. The judge reads the records itself, and does not ask the rule of
   the controller.
 - **Spares**: a node of a cell gets the call to retire. Nobody asks for it, the
   matchmakers refuse the node for ever, and its machine gets no other one.
@@ -160,7 +162,8 @@ last "formatted" record. `LosesManifest` loses the whole manifest with no fault.
 `NoDiskless` is one machine that runs no task without a disk (controller, proxy
 leader, batcher, unbatcher) after a restart: the journals still answer on the
 tasks of the other machines, and only the judge "whole again" sees it.
-`TwoProxyLeaders` leaves a journal two proxy leaders of its three, so the loss
+`WaitsForSeat` is a machine that lost its disk and runs no task of the machine
+before it until it starts again with the seat. `TwoProxyLeaders` leaves a journal two proxy leaders of its three, so the loss
 of two machines can end its writes.
 `PastTheEdge` stops two machines that carry members of one grid: that journal
 must not settle.
