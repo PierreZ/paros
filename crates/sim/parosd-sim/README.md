@@ -80,6 +80,10 @@ state.
 - **Shape**: two tasks of one role of a journal are on one machine in service.
 - **Whole again**: after the faults stop, a machine does not run a task that is
   booked on it and that keeps nothing on disk. A task that ended does not run.
+- **Seats**: a machine that lost its disk is in the cell, and it never ran a task
+  with no disk that the machine before it had in a journal of the cell. A new
+  journal has too few spares, or after the faults stop an address has no machine
+  that took the seats of the lost one.
 - **One state**: a machine that is asked for a created journal says that there is
   none, or gives another booking. The client names the position of the creation,
   or none, as a new client.
@@ -155,7 +159,8 @@ last "formatted" record. `LosesManifest` loses the whole manifest with no fault.
 `NoDiskless` is one machine that runs no task without a disk (controller, proxy
 leader, batcher, unbatcher) after a restart: the journals still answer on the
 tasks of the other machines, and only the judge "whole again" sees it.
-`TwoProxyLeaders` leaves a journal two proxy leaders of its three, so the loss
+`WaitsForSeat` is a machine that lost its disk and runs no task of the machine
+before it until it has the seat. `TwoProxyLeaders` leaves a journal two proxy leaders of its three, so the loss
 of two machines can end its writes.
 `PastTheEdge` stops two machines that carry members of one grid: that journal
 must not settle.
