@@ -41,7 +41,11 @@ pub enum Loss {
     Votes,
     /// The floor of an acceptor.
     AcceptorFloor,
-    /// The trimmed state of a node, with the floor of its replica.
+    /// The trimmed state of a node, with the floor of its replica. The
+    /// store keeps the write when it is the repair of damage that a boot
+    /// read: the base of the node, or a learned record below the floor.
+    /// Without that repair the store says for ever that it is not whole, so
+    /// the loss shows before a boot.
     Trimmed,
     /// The registration fence of a node.
     Fence,
@@ -150,6 +154,9 @@ impl LostBase {
 pub trait Damaged {
     /// The base that damage took from the node.
     fn lost_base(&self) -> LostBase;
+
+    /// The learned records that damage took from the node.
+    fn lost_records(&self) -> BTreeSet<Slot>;
 }
 
 impl Damaged for Option<NodeImage> {
@@ -172,11 +179,22 @@ impl Damaged for Option<NodeImage> {
         base.settle();
         base
     }
+
+    fn lost_records(&self) -> BTreeSet<Slot> {
+        let image = self.as_ref();
+        image.map_or_else(BTreeSet::new, |image| {
+            image.learned_faulty().into_iter().collect()
+        })
+    }
 }
 
 impl Damaged for MemRegistry {
     fn lost_base(&self) -> LostBase {
         LostBase::default()
+    }
+
+    fn lost_records(&self) -> BTreeSet<Slot> {
+        BTreeSet::new()
     }
 }
 
@@ -232,6 +250,9 @@ pub struct Lossy<S> {
     pub loss: Option<Loss>,
     /// The base that damage took from the node.
     base: LostBase,
+    /// The learned records that damage took from the node, until it learns
+    /// them again or its floor passes them.
+    records: BTreeSet<Slot>,
 }
 
 impl<S> Lossy<S> {
@@ -241,7 +262,16 @@ impl<S> Lossy<S> {
             inner,
             loss,
             base: LostBase::default(),
+            records: BTreeSet::new(),
         }
+    }
+
+    /// Whether the store loses `write` now.
+    fn loses<W: Losable>(&self, write: &W) -> bool {
+        let passes = |floor| self.records.range(..floor).next().is_some();
+        let repairs = self.loss == Some(Loss::Trimmed)
+            && (self.base.stands() || write.sealed_floor().is_some_and(passes));
+        self.loss.is_some_and(|loss| write.is_of(loss)) && !repairs
     }
 
     /// Whether a scrub hides what it knows now.
@@ -261,20 +291,29 @@ impl<S: Storage<Image: Damaged, Write: Losable>> Storage for Lossy<S> {
     async fn load(&mut self) -> io::Result<S::Image> {
         let image = self.inner.load().await?;
         self.base = image.lost_base();
+        self.records = image.lost_records();
         Ok(image)
     }
 
     async fn persist(&mut self, writes: &[S::Write]) -> io::Result<()> {
-        let Some(loss) = self.loss else {
+        if self.loss.is_none() {
             return self.inner.persist(writes).await;
-        };
+        }
         let kept: Vec<S::Write> = writes
             .iter()
-            .filter(|write| !write.is_of(loss))
+            .filter(|write| !self.loses(*write))
             .cloned()
             .collect();
         self.inner.persist(&kept).await?;
         self.base.wrote(&kept);
+        for write in &kept {
+            if let Some(floor) = write.sealed_floor() {
+                self.records = self.records.split_off(&floor);
+            }
+            if let Some(slot) = write.learned_slot() {
+                self.records.remove(&slot);
+            }
+        }
         Ok(())
     }
 
@@ -296,7 +335,7 @@ mod tests {
     use paros_consensus::journal::state::JournalState;
     use paros_consensus::{Ballot, Slot, WriteOp};
 
-    use super::LostBase;
+    use super::{Loss, Lossy, LostBase};
 
     fn trimmed_to(point: u64) -> WriteOp {
         WriteOp::TrimmedTo {
@@ -334,6 +373,24 @@ mod tests {
         let mut none = LostBase::default();
         assert!(none.wrote(&[trimmed_to(5)]));
         assert!(!none.stands());
+    }
+
+    /// A store that loses the trimmed state keeps only the write that is a
+    /// repair: any state while the base is lost, and a floor above a lost
+    /// record. A store with no damage loses each of them.
+    #[test]
+    fn a_trim_that_repairs_is_kept() {
+        let mut store = Lossy::new((), Some(Loss::Trimmed));
+        assert!(store.loses(&trimmed_to(5)));
+        assert!(!store.loses(&learned(5)));
+        store.records.insert(Slot(5));
+        assert!(store.loses(&trimmed_to(5)), "slot 5 still waits");
+        assert!(!store.loses(&trimmed_to(6)));
+        store.records.clear();
+        store.base.lost = Some(Slot(10));
+        assert!(!store.loses(&trimmed_to(5)));
+        store.loss = Some(Loss::Learned);
+        assert!(store.loses(&learned(5)), "another loss has no repair");
     }
 
     /// The older state at 5 and the records of the slots 5 to 9 end the
