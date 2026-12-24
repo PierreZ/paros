@@ -128,6 +128,13 @@ The rule costs latency, not liveness. A disk that never syncs blocks the node, t
 crash. paros quarantines a journal on a storage fault and re-opens it later
 (`DriverTunables::quarantine_ticks`), and a full disk makes the journal read-only, not dead.
 
+A slow disk should not cost the leadership. A node of paros-journal is one task: it waits for its
+disk before it sends, so one call that outlasts the election timeout would depose a leader that
+works. The leader repeats the last beat that it sent while it waits (`Tunables::repeated_beats`,
+3 s at most for one call, so a leader whose disk hangs still falls). This breaks no rule of this card: the beat
+left before, after the flush of its own batch, and a copy says nothing about the batch that is in
+flight.
+
 ## 8. Costs
 
 - One fsync per acceptor per batch on the write path, one per promise on Phase 1.

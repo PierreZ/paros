@@ -349,7 +349,8 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   silent when a copy of a request that it got has no reply after a re-send period (or after the last wait of
   the call, when that is half a period or more), and for ten periods after that (`SILENT_RESENDS`, `paros-journal/src/handle.rs`). The handle draws each
   batcher at random among the ones that are not silent. A reply to the last copy of a request ends
-  the silence of its batcher. The silence can also come from the leader or an unbatcher, so when
+  the silence of its batcher. When two waits on one ticket send copies, a reply wakes one of them, and
+  the other one calls no batcher silent for a copy that left before that reply. The silence can also come from the leader or an unbatcher, so when
   every batcher is silent, the handle draws among all of them. Why: with one machine of a cell
   down, one batcher in three is down, and each request that draws it waits for a re-send period, for as
   long as the machine is away. With the rule, only the requests that draw it when its silence ends wait. A
@@ -583,7 +584,14 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   can count before it. So rot that strikes a spare after its pass is found as late as rot that strikes a
   member. At the pace of a member the node also rests after each scrub, 15 times as long as the
   scrub took and 10 s at most, so that a slow disk keeps time for the journal
-  (`Tunables::scrub_rest`). Limit: a spare can hold a faulty vote of a slot past the end of the log (a late vote of a
+  (`Tunables::scrub_rest`). After a whole pass that found no damage, a node that owes no pass waits
+  2 s before the next one (`Tunables::scrub_pass_rest`), so an idle journal does not read its small
+  store without end. The price: rot in such a store is found after about 2.5 s and not 0.5 s, and
+  the space of dead learned entries comes back as much later. The wait is shorter than the 4 s of
+  steady journal that end a run of journal-sim, so a run still reads each small store again after its
+  last fault, when its disk reads a part of the store in less than about 0.25 s. A node that owes a
+  pass does not wait, and a scrub that found damage makes it owe one.
+  Limit: a spare can hold a faulty vote of a slot past the end of the log (a late vote of a
   deposed leader that no quorum took). Only an accept at the slot or an acceptor floor past it
   drops that vote. A spare gets no accept, and the floor (a leader's floor point, carried on its
   beats) moves only when the journal chooses more slots. So such a spare stays not whole while the
