@@ -89,6 +89,14 @@ const REGISTER_FOR: Duration = Duration::from_secs(15);
 /// How long the program tries to form the cell while the faults run.
 pub const FORM_FOR: Duration = Duration::from_secs(30);
 
+/// The longest time for the first journal, before the machines restart. The first
+/// takeover can come late, and a tenant and a journal need one each.
+const CREATE_FOR: Duration = Duration::from_secs(120);
+
+/// How long the clients use the first journal before the machines restart: later,
+/// many of their calls find no machine that serves.
+const USE_FIRST_FOR: Duration = Duration::from_secs(20);
+
 /// How long the program uses a cell that is formed while the faults run. The
 /// first controller of a cell serves after about 25 seconds, because the lease
 /// of the election is above two call timeouts of a journal. So a shorter time
@@ -235,7 +243,8 @@ impl Workload for Program {
             // one that surely loses an answer.
             moonpool_sim::set_activation(LOSES_ITS_ANSWER, true);
         }
-        if ctx.random().random_bool(0.5) {
+        // On the other seeds the cell forms while the machines restart.
+        if ctx.random().random_bool(0.25) {
             return Ok(());
         }
         let (driver, runtime) = Runtime::listen(ctx, self.level, 6000, self.planted).await?;
@@ -246,11 +255,18 @@ impl Workload for Program {
                 return Ok(());
             }
             runtime.record.count("cell formed before the reboots");
-            // A journal to use from the first reboot on.
+            // A journal to use from the first reboot on. Once the machines restart
+            // again and again, a controller seldom serves long enough to create
+            // one, so the program takes its time here.
             let creator = runtime.creator();
-            let end = ctx.time().now() + FORM_FOR;
+            let create_for = if self.waves { FORM_FOR } else { CREATE_FOR };
+            let end = ctx.time().now() + create_for;
             if creator.create_tenant(end).await? && creator.create_journal(end).await?.is_some() {
                 runtime.record.count("journal created before the reboots");
+                if !self.waves {
+                    let end = ctx.time().now() + USE_FIRST_FOR;
+                    Box::pin(runtime.write_all(end)).await?;
+                }
             }
             Ok(())
         };
@@ -1498,10 +1514,9 @@ impl Runtime {
         }
     }
 
-    /// The controller says of each machine in service whether it answers, and
-    /// of each one that answers every task that the cell books on it. One
-    /// machine that answers stops first, if every journal can go on without it:
-    /// see [`Runtime::hold_one`].
+    /// The controller says the health of each machine ([`Runtime::says_health`]).
+    /// Then one machine that answers stops, if every journal can go on without it
+    /// ([`Runtime::hold_one`]), and the controller says the health of that cell too.
     async fn true_health(&self, cell: &Cell) -> SimulationResult<()> {
         // Every machine runs under the id that is in service.
         let in_service = cell.machines().iter().filter(|(_, one)| one.in_service);
@@ -1509,17 +1524,31 @@ impl Runtime {
             in_service.map(|(id, _)| (id.0, Health::Answers)).collect();
         // Before a machine stops, `status` knows the cell as it is.
         self.true_status(cell, &truth).await?;
-        let whole = is_whole(cell);
         let bookings: Vec<Booking> = cell.bookings().cloned().collect();
         if self.lose_one_store(cell, &bookings, &truth).await? {
             self.true_status(cell, &truth).await?;
         }
-        let stopped = self.hold_one(cell, &bookings, &mut truth);
-        let held = stopped.is_some();
-        let end = self.ctx.time().now() + HEALTH_FOR;
-        if let Some(at) = stopped {
+        self.says_health(cell, &bookings, &truth).await?;
+        if let Some(at) = self.hold_one(cell, &bookings, &mut truth) {
+            let end = self.ctx.time().now() + HEALTH_FOR;
             self.look_until_silent(at, end).await?;
+            self.says_health(cell, &bookings, &truth).await?;
         }
+        self.true_status(cell, &truth).await?;
+        self.without_the_silent(cell, &bookings, truth).await
+    }
+
+    /// The controller says of each machine in service whether it answers, as in
+    /// `truth`, and of each one that answers every task that the cell books on it.
+    async fn says_health(
+        &self,
+        cell: &Cell,
+        bookings: &[Booking],
+        truth: &BTreeMap<u64, Health>,
+    ) -> SimulationResult<()> {
+        let end = self.ctx.time().now() + HEALTH_FOR;
+        let held = truth.values().any(|one| *one == Health::Silent);
+        let whole = is_whole(cell);
         let booked = |id: u64, lost: &BTreeSet<String>| -> BTreeMap<String, bool> {
             let name = |booking: &Booking, role| {
                 let task = Task {
@@ -1563,7 +1592,7 @@ impl Runtime {
                         == booked(one.machine, &lost)
             });
             let now = self.ctx.time().now();
-            since = if seen == truth && up.all(|fresh| fresh) {
+            since = if seen == *truth && up.all(|fresh| fresh) {
                 since.or(Some(now))
             } else {
                 None
@@ -1575,7 +1604,7 @@ impl Runtime {
                     (false, true) => "health showed a whole cell",
                     (false, false) => "health showed a replaced machine",
                 });
-                break;
+                return Ok(());
             }
             if self.over(end) {
                 let why = format!(
@@ -1585,8 +1614,6 @@ impl Runtime {
             }
             self.sleep_up_to(POLL).await?;
         }
-        self.true_status(cell, &truth).await?;
-        self.without_the_silent(cell, &bookings, truth).await
     }
 
     /// At the levels with rot, on half of the seeds, one machine that answers

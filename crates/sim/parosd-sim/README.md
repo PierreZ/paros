@@ -34,6 +34,12 @@ between them. A machine restarts every few seconds in most windows, and a
 controller needs about 25 seconds to serve. So in a long window few controllers
 serve, and only a seed in waves surely strikes one that does.
 
+So a long window seldom creates a journal. On three seeds of four the program forms
+the cell before the machines restart, waits up to two minutes for a first journal,
+and its clients use that journal for 20 seconds. The network and the machines of
+`src/line.rs` already fail then. On the other seeds the cell forms while the
+machines restart.
+
 In a third kind of run (`src/replacements.rs`), every first machine loses its
 disk, one after the other, and then the whole cell restarts. After that, no
 machine that the plan names is left. One loss in two goes to the machine whose
@@ -120,8 +126,9 @@ state.
   first round of a run to the last one. After the faults stop, the controller
   says of a machine that it answers when it does not, or the reverse. Or it names
   other tasks of a machine than the cell books on it, or a lost task as one that
-  runs. The harness
-  holds one machine down for this judge: on half of the seeds with a whole cell,
+  runs. The
+  judge looks at the cell as the faults leave it. Then the harness
+  holds one machine down, and the judge looks again: on half of the seeds with a whole cell,
   and always when another machine lost its disk before, or when some journals can
   heal without a machine and others cannot. It takes only a machine that every
   journal can heal without or go on without: the nodes in force that are left are
