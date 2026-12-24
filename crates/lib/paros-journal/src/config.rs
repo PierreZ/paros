@@ -26,6 +26,8 @@
 //! its pool nothing, so the new node would never learn the leader, and
 //! would campaign with no answer; and a controller moves the journal onto
 //! a spare only once the leader and each member have it in their pool.
+//! Each node that it knows may be lost, so a node that knows no leader also
+//! asks the matchmakers where the members are.
 //! Each configuration names its members with their addresses
 //! (`AcceptorConfig::endpoints`), so the matchmakers record them with the
 //! configuration, and each task learns where a new node is from the
