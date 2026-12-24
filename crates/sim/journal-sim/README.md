@@ -35,7 +35,9 @@ rule.
   for, and the last batch whole, not at all, or its records without its
   scalars when a crash came before the store returned. A record that is
   gone is red, unless the boot reports it damaged; the fault engine must
-  then see that damage (`src/under_test/agreement.rs`).
+  then see that damage (`src/under_test/agreement.rs`). A damaged trimmed
+  state can read well again, and it can go away once the store holds each
+  slot that it owes.
 - **whole**: a node reports its store whole only after a scrub read, or the
   node wrote again, each record that the simulated disk surely reads wrong
   (departure M12): a record under a misdirected, torn or lost write is not

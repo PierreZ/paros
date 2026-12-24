@@ -67,6 +67,10 @@ pub struct NodeImage {
     pub state: Option<u64>,
     /// The node reports that state damaged.
     pub state_damaged: bool,
+    /// The floor that the scalars hold, when the node reports the state that
+    /// it wrote at that floor damaged: `state` is then the one below it that
+    /// the node learned again, or damaged too.
+    pub lost: Option<u64>,
     /// The learned records that it read.
     pub learned: Vec<VoteRecord>,
     /// The slots whose learned record it reports damaged.

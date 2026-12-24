@@ -122,6 +122,7 @@ pub(super) fn node_image(image: &storage::NodeImage) -> NodeImage {
         floor: image.learned_first().0,
         state: state(&image.sealed_state()),
         state_damaged: image.sealed_damaged(),
+        lost: image.lost_floor().map(|slot| slot.0),
         learned: records(image.learned_first(), image.learned_last(), |slot| {
             image.learned(slot)
         }),
