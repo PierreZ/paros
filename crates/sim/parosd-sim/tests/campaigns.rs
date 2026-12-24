@@ -118,10 +118,15 @@ fn holds_in_waves(level: Level) {
         "faults take the turn from a controller that served",
         "creation answered in a later wave",
     ];
+    // One seed for each core: such a seed is long.
+    reaches(|| Campaign::new(level, 4).in_waves(), &wanted);
+}
+
+/// Runs green rounds of `campaign` until each of `wanted` happened.
+fn reaches(campaign: impl Fn() -> Campaign, wanted: &[&str]) {
     let mut seen = BTreeMap::new();
     for _ in 0..ROUNDS {
-        // One seed for each core: such a seed is long.
-        let report = Campaign::new(level, 4).in_waves().run();
+        let report = campaign().run();
         println!("{}", report.text());
         assert!(report.is_green(), "{}", report.text());
         for (what, count) in report.counts {
@@ -131,7 +136,7 @@ fn holds_in_waves(level: Level) {
             return;
         }
     }
-    panic!("{level:?}: no wave did all of {wanted:?}: {seen:?}");
+    panic!("the runs did not do all of {wanted:?}: {seen:?}");
 }
 
 /// Runs rounds at `level` with machines that break a rule, until a
@@ -213,6 +218,7 @@ fn a_cell_heals_from_a_lost_disk() {
         Level::Wipe,
         &[
             "machine lost its disk",
+            "journal got the seats of a lost machine",
             "lost node answers",
             "lost node of a created journal answers",
             "journals went on without one machine",
@@ -304,6 +310,22 @@ fn restarts_strike_a_controller_that_serves() {
 #[test]
 fn every_fault_strikes_a_controller_that_serves() {
     holds_in_waves(Level::Top);
+}
+
+/// Every first machine loses its disk, one after the other, and then the whole
+/// cell restarts. A journal loses more machines than it had spares.
+#[test]
+fn a_cell_outlives_every_first_machine() {
+    let wanted = [
+        "journal got the seats of a lost machine",
+        "first member of the control journal lost its disk",
+        "control journal lost more machines than its first spares",
+        "created journal lost more machines than its first spares",
+        "controller stopped after it gave seats",
+        "whole cell restarted with no first machine",
+    ];
+    // Two seeds: such a seed is long.
+    reaches(|| Campaign::new(Level::Calm, 2).replaces(), &wanted);
 }
 
 #[test]
@@ -401,6 +423,16 @@ fn a_takeover_that_goes_on_after_the_lease_turns_red() {
 #[test]
 fn a_controller_that_stops_on_a_refusal_turns_red() {
     turns_red(Level::Calm, Break::StopsOnRefusal, &["liveness:"]);
+}
+
+#[test]
+fn a_controller_that_gives_no_seat_turns_red() {
+    turns_red(Level::Wipe, Break::NeverSeats, &["seats:"]);
+}
+
+#[test]
+fn a_controller_that_books_no_spares_turns_red() {
+    turns_red(Level::Calm, Break::FewSpares, &["spare nodes, and"]);
 }
 
 #[test]

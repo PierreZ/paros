@@ -128,7 +128,8 @@ pub enum JournalState {
     /// It works, and it is not whole.
     Healing(Healing),
     /// It works, a member does not answer, and no spare can take its place. It
-    /// heals only when a machine comes back with the store of one of them.
+    /// heals when the machine of one of them comes back, with its store or as a
+    /// new machine with an empty disk.
     CannotHeal,
     /// Too many members are on machines that do not answer.
     Unavailable,
@@ -782,7 +783,9 @@ fn no_spare_left(report: &Report) -> String {
     } else {
         ""
     };
-    format!("{who} no spare left{cell}: nothing replaces the next machine that loses its disk.\n")
+    format!(
+        "{who} no spare left{cell}: the next machine that loses its disk must join again before they heal.\n"
+    )
 }
 
 fn machine_row(line: &MachineLine) -> Vec<String> {
