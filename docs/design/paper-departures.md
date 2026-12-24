@@ -697,6 +697,6 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   pages and checks that a pending bootstrap is the one the owner folded (claim 10); the unit tests
   of `matchmaker/tests.rs` whose names hold `in_pages`, `restarts_in_a_bootstrap`,
   `another_transfer`, `fifth_transfer`, `held_set` or `do_not_match_their_digest`, and of
-  `matchmaker/reconfigurer/tests.rs` whose names hold `ten_pages`, `repeated_ask` or
+  `matchmaker/reconfigurer/tests.rs` whose names hold `ten_pages`, `repeated_ask`, `first_page_just_sent` or
   `outsider_ack`. No Specular
   run checked it (Specular is postponed): the question is on #1949.

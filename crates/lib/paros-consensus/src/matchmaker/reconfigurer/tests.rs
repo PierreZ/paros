@@ -2058,3 +2058,22 @@ fn a_resend_gives_each_member_the_page_it_asked() {
     assert_eq!(to(1), Some(None), "mm1 asked nothing yet");
     assert_eq!(to(3), Some(None), "mm3 asked nothing yet");
 }
+
+/// M17: the first broadcast of a bootstrap counts as the page sent to each
+/// member, so a member that answers it by asking the start again gets no
+/// second copy of the first page.
+#[test]
+fn an_ask_of_the_first_page_just_sent_sends_nothing() {
+    let registry = registrations(3);
+    let mut r = bootstrapping(&registry, 1);
+    let first = bootstrap_pages(&mut r);
+    assert!(first.iter().any(|(to, _)| *to == MatchmakerId(1)));
+    assert!(matches!(
+        r.on_reply(paged(1, &registry, None)),
+        ReconfigurerStep::Ignored
+    ));
+    assert!(
+        bootstrap_pages(&mut r).is_empty(),
+        "the first page went already"
+    );
+}
