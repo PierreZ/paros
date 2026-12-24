@@ -35,8 +35,9 @@ The journal service that came before (`parosd`, `parosctl`, `paros-bench` and th
 simulation) is at the git tag
 [`v0.2.0-alpha.1`](https://github.com/PierreZ/paros/tree/v0.2.0-alpha.1). A new, small `parosd`
 is being built on the journal:
-[the parosd MVP](https://github.com/PierreZ/paros/milestone/1). `nix run .#cell` runs a cell of
-five machines on your host ([docs/demo.md](docs/demo.md)).
+[the parosd MVP](https://github.com/PierreZ/paros/milestone/1). `nix run .#compose` runs a cell
+of five containers on your host, and `nix run .#cell` one of five processes
+([docs/demo.md](docs/demo.md)).
 
 👉 **[Read the site](https://pierrez.github.io/paros/)**
 
