@@ -296,8 +296,7 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   - Nothing replaces a proxy leader, a batcher or an unbatcher: each is a fixed list of addresses
     of the `JournalConfig`, for the life of the journal. A machine that is lost for good leaves
     one fewer of each.
-  - The core replaces no replica of a tier (L35), and a silent one slows the writes of a client
-    (#2090 (a silent replica slows writes)).
+  - The core replaces no replica of a tier (L35).
   - The cell gives the seats of a lost machine only to a new machine at the same address
     (`cell.md`, decision 4). A machine that is gone for good leaves its journal controllers and
     its spares with no replacement.

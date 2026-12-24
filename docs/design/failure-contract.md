@@ -2,7 +2,9 @@
 
 This page says what a compartmentalized journal owes when one of its roles stops answering. For
 each role it answers three questions: what makes the journal degraded, what triggers a
-reconfiguration, and what heals in the background. Pierre decided the contract on 2026-12-23.
+reconfiguration, and what heals in the background. Pierre decided the contract on 2026-12-23, and
+on 2026-12-24 that one replica answers each slot, as in the paper (#2090 (a silent replica slows
+writes)).
 `main` does not keep every row yet: the column "On `main`" says which, and L36 of
 `known-limits.md` lists the gaps.
 
@@ -45,9 +47,9 @@ a move to a new configuration.
 | Class | Roles | Rule of the class |
 |---|---|---|
 | A. The write generation | Leader, acceptors | A role that does not answer ends the generation: a new leader, or a new configuration without the silent member. The write path has no lasting degraded mode. A skip is only a bridge until the move. |
-| B. Outside the generation | Replicas | A loss never slows a write and never triggers a move. The owner replaces the replica in the background, and the new one counts only once it caught up. |
+| B. Outside the generation | Replicas | A loss loses no write and never triggers a move. One replica answers each slot, so the writes that a silent one should answer wait until the client sends again. The owner replaces the replica in the background, and the new one counts only once it caught up. |
 | C. The base | Matchmakers | A loss within `f` changes nothing in the write path. The owner hands the set over in the background. |
-| D. The edge | Proxy leaders, batchers, unbatchers, journal controllers | No state. The caller goes around a silent one. A replacement is a booking, never a move. |
+| D. The edge | Proxy leaders, batchers, unbatchers, journal controllers | No state. The caller goes around a silent one, but for an unbatcher: nobody skips it, and the writes whose answers it had wait until the client sends again. A replacement is a booking, never a move. |
 
 Three rules hold for every class:
 
@@ -72,18 +74,23 @@ that the journal still does all its work with less margin, and `status` says so.
 | Leader | A | Writes stop until the next leader. | No: a new ballot on the same configuration. | Nothing. | Yes |
 | Acceptor | A | The leader goes around it: another quorum on a majority, another column on a grid. Degraded. | Yes, on a majority as on a grid: after the short window, a move to a configuration with a spare in its place. | The old configuration is collected, then the old node retires. | Majority: yes. Grid: a reader skips a row (D5, judged by the walk `silent-grid-reads`), and a leader skips a column (D19, judged by the walk `lost-member`) |
 | Acceptor grid with several silent members | A | Each part of the work needs one whole line of the grid. Writes use any whole column. An election, a move and a linearizable read use any whole row; an election and a move also need one answer in each other row of an older configuration (the seal, D5 and M6 of `paper-departures.md`). No whole column: writes stop. No whole row: the leader in place goes on writing, with no election and no linearizable read. | Yes, from the first silent member, one move for all of them. The move needs one whole row of the old grid and one answer in each other row. With these it heals a grid with no whole column. With less, the journal holds. | As for one acceptor. | The move, the hold, the skip of a row by a reader and the skip of a column by a leader: yes |
-| Replica | B | Reads and answers go to the other replicas. Degraded. | Never. | The owner books a new replica, it copies the log from a peer, and then it counts for the floor. | A journal of parosd has three replicas. A loss slows writes: the silent replica answers no first send, so a client waits for its own copy (#2090 (a silent replica slows writes)). No handle reads from a replica. A replica that lost its store starts empty at the same place. No replacement of a lost machine in the core (L35, L36) |
+| Replica | B | Some writes wait: a slot has one replica that answers it, and when that one is silent, the client sends again and every replica answers the copy. No write is lost. Reads go to the other replicas. Degraded. | Never. | The owner books a new replica, it copies the log from a peer, and then it counts for the floor. | The wait and the answer to the copy: yes. A journal of parosd has three replicas. No handle reads from a replica. A replica that lost its store starts empty at the same place. No replacement of a lost machine in the core (L35, L36) |
 | Matchmaker | C | Nothing, while `f + 1` of `2f + 1` answer. Degraded. | Never for the acceptors. A handover of the matchmaker set by its owner. | The new member takes the bootstrap of the set. | Yes |
 | Proxy leader | D | The leader hands it no slot. Degraded. | Never. | The owner books a new one. | The skip: D14. No replacement (L36) |
 | Batcher | D | The client sends again to another one. | Never. | The owner books a new one. | No replacement (L36) |
-| Unbatcher | D | The client sends again, and a replica (with no tier, the leader's own) answers the copy through the next unbatcher. | Never. | The owner books a new one. | No replacement (L36) |
+| Unbatcher | D | Some writes wait: a replica (with no tier, the leader's own) takes the unbatchers in turn and skips none, so the client sends again, and the copy is answered through the next one. No write is lost. | Never. | The owner books a new one. | No replacement (L36) |
 | Journal controller | D | Another controller of the journal acts. Two at once are safe. | Never. | The cell books a new one. | Another one acts: yes. No replacement of a lost one (L36) |
 
 What the contract promises for the whole journal:
 
-- **One lost machine never stops a journal and never leaves it slow.** Writes go on at the
-  normal pace during the bridge, and the move ends the degraded state when a spare exists.
-  A lost replica or unbatcher does not meet this yet: #2090 (a silent replica slows writes).
+- **One lost machine never stops a journal and loses no write.** While the machine is down, the
+  leader goes around a silent acceptor and a silent proxy leader, and a client around a silent
+  batcher. The move ends the degraded state when a spare exists.
+- **A silent replica or unbatcher makes some writes wait.** Each of these writes waits until the
+  client sends it again (`Tunables::resend`, 500 ms). This follows the paper: Compartmentalized
+  Paxos §3.3 lets one replica answer each command, and says nothing of one that is down. The wait
+  lasts until the machine is back or its role is replaced. A shorter wait is work for a later
+  optimization (#2090).
 - **With no spare, the journal stays degraded and says so.** It does not hold its writes, it
   moves to no smaller shape, and no shape is refused at creation for this reason.
 - **A machine that returns before the move is taken back** as soon as it answers. A machine that
