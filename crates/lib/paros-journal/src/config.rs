@@ -279,14 +279,17 @@ pub struct Tunables {
     /// below [`Tunables::scrub_rest_most`]. A spare that owes a pass does not
     /// rest, because a move waits for it, unless its store waits for the write
     /// of a damaged record: no pass can count before that write. Floor: none;
-    /// with zero a node never rests.
+    /// with zero a node rests only after a whole pass.
     ///
     /// [`Storage::scrub`]: crate::ports::Storage::scrub
     pub scrub_rest: u32,
-    /// The longest rest after a scrub. It keeps the time of a pass over a
+    /// The longest rest after a scrub, and the rest after a whole pass that
+    /// found no damage, unless the node owes another pass. The second one
+    /// keeps an idle journal, whose store is small, from reading all of its
+    /// store again at each scrub. The first one keeps the time of a pass over a
     /// store bounded on any disk: for each part, this, the beats to the next
     /// scrub of the storage, and the read. A larger value leaves rot on a
-    /// slow disk unread for longer. Floor: none; with zero a node never
+    /// slow disk, or in a small store, unread for longer. Floor: none; with zero a node never
     /// rests.
     pub scrub_rest_most: Duration,
 }

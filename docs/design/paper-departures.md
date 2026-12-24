@@ -583,7 +583,10 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   can count before it. So rot that strikes a spare after its pass is found as late as rot that strikes a
   member. At the pace of a member the node also rests after each scrub, 15 times as long as the
   scrub took and 10 s at most, so that a slow disk keeps time for the journal
-  (`Tunables::scrub_rest`). Limit: a spare can hold a faulty vote of a slot past the end of the log (a late vote of a
+  (`Tunables::scrub_rest`). After a whole pass that found no damage, a node that owes no pass waits
+  10 s before the next one (`Tunables::scrub_rest_most`), so an idle journal does not read its small
+  store without end. A node that owes a pass, or whose store knows of damage, does not wait.
+  Limit: a spare can hold a faulty vote of a slot past the end of the log (a late vote of a
   deposed leader that no quorum took). Only an accept at the slot or an acceptor floor past it
   drops that vote. A spare gets no accept, and the floor (a leader's floor point, carried on its
   beats) moves only when the journal chooses more slots. So such a spare stays not whole while the

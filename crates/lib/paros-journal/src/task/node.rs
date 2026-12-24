@@ -21,7 +21,7 @@ use paros_consensus::{Ballot, ColocatedNode, Message, NodeId, Slot, WriteOp};
 
 use self::patience::Patience;
 use crate::config::{Address, AddressBook, JournalConfig, Replication, Role};
-use crate::ports::{Clock, Network, Random, Storage};
+use crate::ports::{Clock, Network, Random, Scrubbed, Storage};
 use crate::race::{First, first};
 use crate::shard;
 use crate::task::counted::Counted;
@@ -184,6 +184,11 @@ struct Node<'a, S, N> {
     /// The scrub rests until this time
     /// ([`Tunables::scrub_rest`](crate::config::Tunables::scrub_rest)).
     rests_until: Duration,
+    /// The last scrub ended a pass that found no damage, and the node owed no
+    /// other one: the next pass starts at this time
+    /// ([`Tunables::scrub_rest_most`](crate::config::Tunables::scrub_rest_most)),
+    /// or once the node owes a pass.
+    next_pass: Duration,
     /// The storage read nothing at the last scrub, although a pass was due
     /// soon: it waits for a write, and keeps the pace of a member.
     waits: bool,
@@ -331,6 +336,7 @@ where
         retiring: BTreeSet::new(),
         passes: Passes::after_load(spare),
         rests_until: Duration::ZERO,
+        next_pass: Duration::ZERO,
         waits: false,
         asked: BTreeMap::new(),
         learned: None,
@@ -537,11 +543,24 @@ where
     /// After a call that read, the node rests
     /// ([`Tunables::scrub_rest`](crate::config::Tunables::scrub_rest)). Only a
     /// spare that owes a pass does not, unless its store waits for a write.
+    ///
+    /// After a whole pass that found no damage, the node also waits before it
+    /// reads its store again
+    /// ([`Tunables::scrub_rest_most`](crate::config::Tunables::scrub_rest_most)):
+    /// an idle journal has a small store, and would read all of it at each
+    /// scrub, for ever. A node that owes a pass does not wait.
     async fn scrub(&mut self, clock: &impl Clock) -> Result<(), TaskError> {
         let soon = self.passes.begin(!self.core.is_acceptor());
         let start = clock.now();
         if (!soon || self.waits) && start < self.rests_until {
             probe!(reachable, "paros-journal: a node rests from its scrub");
+            return Ok(());
+        }
+        if !self.passes.owes() && start < self.next_pass {
+            probe!(
+                reachable,
+                "paros-journal: a node waits before it scrubs a whole store again"
+            );
             return Ok(());
         }
         let scrub = self.storage.scrub(soon).await;
@@ -555,6 +574,9 @@ where
             let took = end.saturating_sub(start);
             let rest = took.saturating_mul(tunables.scrub_rest);
             self.rests_until = end.saturating_add(rest.min(tunables.scrub_rest_most));
+            if scrub.found == Scrubbed::Pass {
+                self.next_pass = end.saturating_add(tunables.scrub_rest_most);
+            }
         }
         Ok(())
     }
@@ -2451,7 +2473,9 @@ mod tests {
     /// ended, and no more after it. A member never does.
     #[test]
     fn a_spare_scrubs_at_the_pace_of_a_member_once_its_pass_ended() {
-        let config = journal(1).with_members([2, 3].map(NodeId));
+        let mut config = journal(1).with_members([2, 3].map(NodeId));
+        // The passes follow each other: the test looks at several.
+        config.tunables.scrub_rest_most = Duration::ZERO;
         for (node, first) in [(1, true), (2, false)] {
             let node = NodeId(node);
             let soon = Mutex::default();
@@ -2463,7 +2487,11 @@ mod tests {
             let run = run_node(&config, node, storage, Unused, NextPoll, Unused);
             let mut run = pin!(run);
             let mut cx = Context::from_waker(Waker::noop());
-            while soon.lock().unwrap().len() < 6 {
+            for polls in 0.. {
+                if soon.lock().unwrap().len() >= 6 {
+                    break;
+                }
+                assert!(polls < 100_000, "the scrubs stopped");
                 assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
             }
             let soon = soon.lock().unwrap();
@@ -2802,7 +2830,9 @@ mod tests {
     /// move counts on that report (departure M12).
     #[test]
     fn a_node_reports_a_whole_store_once_a_pass_ended() {
-        let config = journal(1).with_members([2, 3].map(NodeId));
+        let mut config = journal(1).with_members([2, 3].map(NodeId));
+        // The passes follow each other: the test looks at several.
+        config.tunables.scrub_rest_most = Duration::ZERO;
         for (node, damage) in [(1, None), (2, None), (1, Some(5)), (2, Some(5))] {
             let node = NodeId(node);
             let scrubs = Mutex::default();
@@ -2819,7 +2849,11 @@ mod tests {
             let run = run_node(&config, node, storage, &network, NextPoll, Unused);
             let mut run = pin!(run);
             let mut cx = Context::from_waker(Waker::noop());
-            while scrubs.lock().unwrap().len() < 6 {
+            for polls in 0.. {
+                if scrubs.lock().unwrap().len() >= 6 {
+                    break;
+                }
+                assert!(polls < 100_000, "the scrubs stopped");
                 assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
             }
             // The storage ends its first pass at the third scrub.
@@ -2931,7 +2965,11 @@ mod tests {
         let run = run_node(&config, node, storage, Unused, &elapsed, Unused);
         let mut run = pin!(run);
         let mut cx = Context::from_waker(Waker::noop());
-        while began.lock().unwrap().len() < 6 {
+        for polls in 0.. {
+            if began.lock().unwrap().len() >= 6 {
+                break;
+            }
+            assert!(polls < 100_000, "the scrubs stopped");
             assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
         }
         let began = began.lock().unwrap();
@@ -2951,7 +2989,13 @@ mod tests {
             // A spare whose store waits for a write rests as a member does.
             let member = between_scrubs(2, takes, idle, false);
             let waits = between_scrubs(1, takes, idle, true);
-            for between in member.into_iter().chain(waits) {
+            // Each second scrub of the member ends a pass: the node reads
+            // its store again after the longest rest.
+            let member = member
+                .into_iter()
+                .zip([rest, scrub_rest_most].into_iter().cycle());
+            let waits = waits.into_iter().map(|between| (between, rest));
+            for (between, rest) in member.chain(waits) {
                 let rested = between.saturating_sub(takes);
                 assert!(rested >= rest, "{takes:?}: it rested {rested:?}");
                 // A pass ends in a bounded time, also on the slowest disk: the
@@ -2969,6 +3013,34 @@ mod tests {
         for between in between_scrubs(1, ms(200), Duration::ZERO, false) {
             assert!(between <= ms(200) + 2 * tick, "a spare rested {between:?}");
         }
+    }
+
+    /// A node whose store a pass found whole reads it again only after a
+    /// while, but at once when it leaves its configuration: a move may name
+    /// it again only once two passes ended.
+    #[test]
+    fn a_node_that_owes_a_pass_does_not_wait_for_it() {
+        let config = journal(1);
+        let scrubs = Mutex::default();
+        let storage = Passes {
+            image: Some(MemStorage::new(config.node_config(NodeId(1)))),
+            soon: &scrubs,
+            damage: None,
+        };
+        let network = OnlyMatchmakers::default();
+        let run = run_node(&config, NodeId(1), storage, &network, NextPoll, Unused);
+        let mut run = pin!(run);
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut follow = |members: &[u64], round| {
+            for _ in 0..50 {
+                let beat = heartbeat_on(members, 2, round);
+                network.inbox.lock().unwrap().push_back(beat);
+                assert!(run.as_mut().poll(&mut cx).is_pending(), "node 1 runs");
+            }
+            scrubs.lock().unwrap().len()
+        };
+        assert_eq!(follow(&[1, 2, 3], 1), 3, "the first pass, and no other");
+        assert_eq!(follow(&[2, 3], 2), 5, "two passes since it left");
     }
 
     /// The decision of `slot`, from node 2 at round 1.
@@ -3204,6 +3276,11 @@ mod tests {
     /// A heartbeat of the node `leader` at `round`, with nodes 1, 2 and 3 in
     /// force.
     fn heartbeat(leader: u64, round: u64) -> Packet {
+        heartbeat_on(&[1, 2, 3], leader, round)
+    }
+
+    /// A heartbeat of the node `leader` at `round`, with `members` in force.
+    fn heartbeat_on(members: &[u64], leader: u64, round: u64) -> Packet {
         Packet::Peer {
             from: NodeId(leader),
             message: Message::Heartbeat {
@@ -3215,10 +3292,7 @@ mod tests {
                 },
                 beat: 1,
                 commit: None,
-                config: Some(AcceptorConfig::new(
-                    nodes(&[1, 2, 3]),
-                    QuorumSystem::Majority,
-                )),
+                config: Some(AcceptorConfig::new(nodes(members), QuorumSystem::Majority)),
                 fence: None,
                 gc_floor: None,
                 floor: Slot(1),

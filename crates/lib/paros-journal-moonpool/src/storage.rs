@@ -116,7 +116,9 @@
 //! beats drive the scrub, not the commits: a quiet journal still repairs
 //! its disk. The node calls at each beat, but not while it rests after a
 //! scrub, so that a slow disk keeps time for the journal
-//! (`paros_journal::config::Tunables::scrub_rest`). A damaged entry that no
+//! (`paros_journal::config::Tunables::scrub_rest`), nor while it waits after
+//! a whole pass that found no damage (`Tunables::scrub_rest_most`), so that
+//! an idle journal does not read its small store without end. A damaged entry that no
 //! key points at any more has no twin and nothing to fetch, but the open
 //! still reads its batch: the store then merges until its file pair is gone
 //! ([`Journal::holds_stale_damage`]).
