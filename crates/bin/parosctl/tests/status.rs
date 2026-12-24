@@ -189,7 +189,7 @@ Cell:
 Journals:
   Tenants                - 2
   Count                  - 3
-  Health                 - Healing (1 journal has a member that does not answer)
+  Health                 - Healing (1 journal has a member that is down)
   Fewest spares left     - 0
 
 The cell is available. 1 machine needs attention:
@@ -488,7 +488,7 @@ fn a_journal_with_no_spare_for_a_dead_member_cannot_heal() {
     let health = value(&facts, "Health");
     assert!(health.starts_with("Cannot heal ("), "{health}");
     assert!(
-        health.ends_with(" a member that does not answer, and no spare for it)"),
+        health.ends_with(" a member that is down, and no spare for it)"),
         "{health}"
     );
     let text = print_details(&report(&facts));
@@ -530,6 +530,31 @@ fn a_spare_that_lost_its_store_is_no_spare() {
 
     kill(&mut facts, 4);
     assert_eq!(state(&facts, "acme/users"), JournalState::CannotHeal);
+}
+
+#[test]
+fn only_a_machine_that_answers_says_that_a_store_is_lost() {
+    let waits = |facts: &Facts| {
+        let machines = report(facts).machines.expect("the machines");
+        let three = machines.iter().find(|line| line.socket == socket(3));
+        three.and_then(|line| line.journals).expect("a count").1
+    };
+    // The last report of machine 3, which is silent now, is an old one.
+    let mut facts = well();
+    kill(&mut facts, 3);
+    let spares = waits(&facts);
+    lose(&mut facts, Role::Node(NodeId(3)));
+    lose(&mut facts, Role::Matchmaker(MatchmakerId(13)));
+    assert_eq!(waits(&facts), spares);
+
+    // Another machine has its address, and reports the tasks of its earlier life.
+    facts.asked.insert(socket(3), Asked::Is(id(9)));
+    assert_eq!(waits(&facts), spares);
+
+    let mut facts = well();
+    lose(&mut facts, Role::Node(NodeId(3)));
+    lose(&mut facts, Role::Matchmaker(MatchmakerId(13)));
+    assert_eq!(waits(&facts) + 1, spares);
 }
 
 #[test]

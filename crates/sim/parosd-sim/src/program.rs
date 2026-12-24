@@ -646,6 +646,20 @@ impl Runtime {
         status::truth(cell, states, &all, holder.map(|ip| socket(&ip)))
     }
 
+    /// Whether a machine of `states` that answers lost the store of a task.
+    fn knows_a_lost_store(
+        &self,
+        cell: &Cell,
+        states: &BTreeMap<MachineId, MachineState>,
+    ) -> bool {
+        journals(cell).any(|one| {
+            let booking = one.entry.booking;
+            let answers = |on: &MachineId| states.get(on) == Some(&MachineState::Answers);
+            let mut tasks = booking.tasks().filter(|(_, on)| answers(on));
+            tasks.any(|(role, _)| self.record.is_lost(&booking, role))
+        })
+    }
+
     /// `status` comes to the truth: `health` says of each machine of `cell` in
     /// service whether it answers. One that does not is held down, or a new
     /// machine has its address.
@@ -671,6 +685,10 @@ impl Runtime {
         loop {
             let said = self.looker.look(&self.client).await;
             let Some(why) = status::untrue(&said, &self.truth(cell, &states)) else {
+                if self.knows_a_lost_store(cell, &states) {
+                    self.record
+                        .count("status with a lost store on a machine that answers");
+                }
                 let any = |state| states.values().any(|one| *one == state);
                 let down = any(MachineState::Silent);
                 self.record.count(match (down, any(MachineState::New)) {
@@ -1819,9 +1837,9 @@ impl Runtime {
             let Some((me, next)) = self.lead(journal, ledger, end).await? else {
                 return Ok(false);
             };
-            if before.contains_key(&next.0) {
+            if let Some((at, _)) = before.range(next.0..).next() {
                 return Err(failed(format!(
-                    "a journal gives {next:?} to its writer, and it holds an acknowledged write"
+                    "a journal gives {next:?} to its writer, and it acknowledged a write at {at}"
                 )));
             }
             if self.ctx.random().random_bool(0.1) {

@@ -128,7 +128,7 @@ pub enum JournalState {
     /// It works, and it is not whole.
     Healing(Healing),
     /// It works, a member does not answer, and no spare can take its place. It
-    /// heals only when a machine comes back with its disk.
+    /// heals only when a machine comes back with the store of one of them.
     CannotHeal,
     /// Too many members are on machines that do not answer.
     Unavailable,
@@ -142,7 +142,7 @@ pub enum JournalState {
 /// Why a journal is not whole.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Healing {
-    /// A member does not answer.
+    /// A member does not answer, or its machine says that it lost its store.
     Silent,
     /// The state of a member is unknown.
     Unknown,
@@ -158,7 +158,9 @@ pub struct MachineLine {
     /// Its state.
     pub state: MachineState,
     /// The journals where it holds a member in force, and those where it
-    /// holds a spare and no member. `None` when one journal is not known.
+    /// holds a spare and no member. `None` when one journal is not known. Only
+    /// a machine that answers says that a spare lost its store: until then, the
+    /// spare counts here.
     pub journals: Option<(usize, usize)>,
     /// Whether it is the controller.
     pub controller: bool,
@@ -644,10 +646,10 @@ fn health(report: &Report) -> String {
         "Unknown".to_owned()
     } else if stuck > 0 {
         let who = count(stuck, "journal has", "journals have");
-        format!("Cannot heal ({who} a member that does not answer, and no spare for it)")
+        format!("Cannot heal ({who} a member that is down, and no spare for it)")
     } else if silent > 0 {
         let who = count(silent, "journal has", "journals have");
-        format!("Healing ({who} a member that does not answer)")
+        format!("Healing ({who} a member that is down)")
     } else if unsure > 0 {
         let who = count(unsure, "journal has", "journals have");
         format!("Healing ({who} a member whose state is unknown)")

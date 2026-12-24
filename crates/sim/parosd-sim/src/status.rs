@@ -242,7 +242,8 @@ pub(crate) fn truth(
     let line = |(id, machine): (&MachineId, &Machine)| {
         let holds = |one: &&InForce| one.nodes.contains(id) || one.matchmakers.contains(id);
         let waits = |one: &&InForce| {
-            // A machine that answers says which stores are gone.
+            // `status` counts a spare until a machine that answers says that its
+            // store is gone (`MachineLine::journals`).
             let whole = |lost: &BTreeSet<MachineId>| {
                 state(id) != MachineState::Answers || !lost.contains(id)
             };
