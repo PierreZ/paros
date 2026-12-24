@@ -73,17 +73,15 @@ state.
 - **Seats**: a journal is born with fewer spares than the machines in service can
   give. Or, after the faults stop, an address that carried a node, a matchmaker,
   a controller or a task with an index of a journal has no machine in service
-  that carries one. The judge reads the records itself, and does not ask the rule of
+  that carries one. Or a machine that lost its disk is in the cell, and it never
+  ran a proxy leader, a batcher or an unbatcher that the machine before it had in
+  one of the two journals of the cell. The judge reads the records itself, and does not ask the rule of
   the controller.
 - **Spares**: a node of a cell gets the call to retire. Nobody asks for it, the
   matchmakers refuse the node for ever, and its machine gets no other one.
 - **Shape**: two tasks of one role of a journal are on one machine in service.
 - **Whole again**: after the faults stop, a machine does not run a task that is
   booked on it and that keeps nothing on disk. A task that ended does not run.
-- **Seats**: a machine that lost its disk is in the cell, and it never ran a task
-  with no disk that the machine before it had in a journal of the cell. A new
-  journal has too few spares, or after the faults stop an address has no machine
-  that took the seats of the lost one.
 - **One state**: a machine that is asked for a created journal says that there is
   none, or gives another booking. The client names the position of the creation,
   or none, as a new client.
@@ -160,7 +158,7 @@ last "formatted" record. `LosesManifest` loses the whole manifest with no fault.
 leader, batcher, unbatcher) after a restart: the journals still answer on the
 tasks of the other machines, and only the judge "whole again" sees it.
 `WaitsForSeat` is a machine that lost its disk and runs no task of the machine
-before it until it has the seat. `TwoProxyLeaders` leaves a journal two proxy leaders of its three, so the loss
+before it until it starts again with the seat. `TwoProxyLeaders` leaves a journal two proxy leaders of its three, so the loss
 of two machines can end its writes.
 `PastTheEdge` stops two machines that carry members of one grid: that journal
 must not settle.

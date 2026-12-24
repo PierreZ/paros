@@ -85,7 +85,7 @@ test them.
   rule a journal of the cell misses one unbatcher in three until a controller
   gives the seat, and the slots that this one owes get no answer. On slow disks
   the journal of the election then loses each controller before it gives a seat
-  (#2149). A node, a matchmaker and a controller of a journal wait for the
+  (#2149 (a cell with no controller on slow disks)). A node, a matchmaker and a controller of a journal wait for the
   seat, which gives them a new id: a store that is empty never answers for a
   lost one.
 - **It then registers its new id.** Before the controller writes that, it asks

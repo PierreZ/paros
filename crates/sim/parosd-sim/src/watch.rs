@@ -321,7 +321,8 @@ pub enum Seen<N> {
     /// The task only answers that its store is lost.
     Lost(N, Run),
     /// The task sends and hears nothing, as if it did not run. With no [`Run`],
-    /// the record counts it as stopped ([`Break::NoDiskless`], [`Break::TwoProxyLeaders`]).
+    /// the record counts it as stopped ([`Break::NoDiskless`], [`Break::WaitsForSeat`]). With
+    /// one, as in [`Break::TwoProxyLeaders`], it runs for the record.
     Mute(N, Option<Run>),
 }
 

@@ -4,8 +4,8 @@
 //! - A journal is born with every spare that the machines in service can give.
 //!   A controller that just took over knows little of the machines, and must
 //!   book them all the same.
-//! - A machine that lost its disk runs the tasks that keep nothing on disk and
-//!   that the machine before it had, with no controller. It asks for its place in
+//! - A machine that lost its disk runs the proxy leaders, the batchers and the
+//!   unbatchers that the machine before it had, with no controller of the cell. It asks for its place in
 //!   the cell after it started them, so each of them ran before the control
 //!   journal names the machine.
 //! - After the faults stop, each address that ever carried a task of a journal

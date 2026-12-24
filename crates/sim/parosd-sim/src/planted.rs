@@ -49,7 +49,7 @@ pub enum Break {
     /// The journals still answer on the tasks of the other machines.
     NoDiskless,
     /// A machine that lost its disk runs no task of the machine before it until
-    /// it has the seat.
+    /// it starts again with the seat.
     WaitsForSeat,
     /// The first proxy leader of each journal hears and sends nothing, so a
     /// journal has two. The loss of the machines of both ends its writes.
