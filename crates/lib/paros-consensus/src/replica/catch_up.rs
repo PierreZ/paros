@@ -66,11 +66,18 @@ impl Pages {
         }
     }
 
-    /// Keeps a page that came before its turn, while there is room.
+    /// Keeps a page that came before its turn, and of more than
+    /// [`TABLE_ANSWER`] of them the nearest ones: the far ones of an older
+    /// answer must not keep out those of the answer that comes now.
     fn keep(&mut self, start: ClientId, page: EarlyPage) {
-        if self.early.len() < TABLE_ANSWER {
-            self.early.insert(start, page);
+        self.early.insert(start, page);
+        if self.early.len() > TABLE_ANSWER {
+            self.early.pop_last();
         }
+        assert!(
+            self.early.len() <= TABLE_ANSWER,
+            "a learner keeps at most one answer of early pages"
+        );
     }
 
     /// Takes the page that the learner waits for, and every early page that

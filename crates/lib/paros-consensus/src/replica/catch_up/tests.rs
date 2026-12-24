@@ -5,7 +5,7 @@ use crate::journal::state::{Executed, JournalState, Outcome};
 use crate::journal::{ClientId, RequestId, Seq};
 use crate::types::Slot;
 
-/// The pages of lower points before a learner gives its point up.
+/// The answers of lower points before a learner gives its point up.
 const PATIENCE: u32 = 4;
 
 /// A trim point is taken only below an open request.
@@ -110,6 +110,31 @@ fn a_learner_asks_once_for_each_answer() {
     assert_eq!(gather(rows, |_| {}), 4, "three full answers and the rest");
     assert_eq!(gather(rows, |answer| answer.reverse()), 4);
     assert_eq!(gather(rows, |answer| answer.rotate_left(5)), 4);
+}
+
+/// The pages that a learner kept of an older answer, far from its cursor,
+/// give way to the nearer ones of the answer that comes now, in every order
+/// of its pages.
+#[test]
+fn far_early_pages_give_way_to_near_ones() {
+    let state = table(3 * TABLE_ANSWER as u64);
+    let mut pull = CatchUp::default();
+    for page in pages_of_table(state.clone(), Some(ClientId(50)), 1) {
+        let took = pull.take_page(Slot(9), page.state, page.start, page.next, PATIENCE);
+        assert_eq!(took, Page::Ignore, "a page before its turn");
+    }
+    let mut answer = pages_of_table(state, None, 1);
+    answer.reverse();
+    let first = answer.pop().expect("an answer holds a page");
+    for page in answer {
+        let took = pull.take_page(Slot(9), page.state, page.start, page.next, PATIENCE);
+        assert_eq!(took, Page::Ignore, "a page before its turn");
+    }
+    assert_eq!(
+        pull.take_page(Slot(9), first.state, first.start, first.next, PATIENCE),
+        Page::Ended(ClientId(TABLE_ANSWER as u64 + 1)),
+        "the whole answer is taken"
+    );
 }
 
 /// A lost page leaves the later ones waiting: the answer to the next pull

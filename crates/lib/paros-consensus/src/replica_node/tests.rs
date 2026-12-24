@@ -1832,6 +1832,57 @@ fn a_replica_gathers_every_page_of_a_trim_point() {
     );
 }
 
+/// A replica answers a request below its floor with the pages of its client
+/// table from the cursor of the request.
+#[test]
+fn a_replica_serves_its_client_table_from_the_cursor_asked() {
+    use crate::journal::state::Executed;
+    use crate::journal::{ClientId, RequestId};
+    let row = |client: u64| Executed {
+        id: RequestId(client),
+        outcome: Outcome::Accepted {
+            seq: Seq(client),
+            count: 1,
+        },
+    };
+    let mut replica = plain_replica(Limits {
+        table_page: 1,
+        ..Limits::DEFAULT
+    });
+    let point = Message::TrimmedTo {
+        from: NodeId(0),
+        point: Slot(4),
+        state: JournalState {
+            clients: (1..=3).map(|c| (ClientId(c), row(c))).collect(),
+            ..JournalState::default()
+        },
+        start: None,
+        next: None,
+    };
+    // The first one is unasked: the replica asks, and takes the second.
+    replica.step(point.clone());
+    replica.step(point);
+    assert_eq!(replica.first_slot(), Slot(4));
+    let _ = sent(&mut replica);
+    let mut starts = |table_from| {
+        replica.step(Message::CatchUpRequest {
+            from: NodeId(1),
+            from_slot: Slot(0),
+            table_from,
+        });
+        sent(&mut replica)
+            .into_iter()
+            .map(|(_, message)| match message {
+                Message::TrimmedTo { start, .. } => start,
+                other => panic!("trim points answer the request: {other:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+    let (second, third) = (Some(ClientId(2)), Some(ClientId(3)));
+    assert_eq!(starts(None), [None, second, third]);
+    assert_eq!(starts(second), [second, third]);
+}
+
 /// A replica that learns the slots below a trim point by other means, in the
 /// middle of an answer, asks nothing for the rest of the answer.
 #[test]

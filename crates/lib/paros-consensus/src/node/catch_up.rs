@@ -171,8 +171,9 @@ impl ColocatedNode {
         // trim point unasked, when it pushes a decided prefix to a node whose
         // beat is behind; such a node asks the peer from the first slot it
         // misses, and takes the answer.
-        // For a point at or below that slot, one page of the answer asks for
-        // the slots that follow, not each of them.
+        // For a point at or below that slot, only the first page of the table
+        // asks for the slots that follow. The later pages ask nothing, and the
+        // next pull does.
         let need = self.catch_up_need();
         if !self.catch_up.takes_trim(need, point) {
             if point > need || page.start.is_none() {

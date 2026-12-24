@@ -723,8 +723,9 @@ impl ReplicaNode {
         }
         let need = self.catch_up_need();
         if !self.catch_up.takes_trim(need, point) {
-            // The slots below the point came by other means: one page of the
-            // answer asks for the slots that follow, not each of them.
+            // The slots below the point came by other means: only the first
+            // page of the table asks for the slots that follow. The later
+            // pages ask nothing, and the pull of the next beat does.
             if point > need || start.is_none() {
                 self.request_catch_up(from, need);
             }

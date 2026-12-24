@@ -509,6 +509,28 @@ fn a_trim_point_is_served_in_pages_of_the_client_table() {
         "the pages hold the table"
     );
     assert_eq!(table_from, None, "the last page names no next one");
+
+    // A request with a cursor is answered from there.
+    n.step(Message::CatchUpRequest {
+        from: NodeId(1),
+        from_slot: Slot(0),
+        table_from: Some(ClientId(8)),
+    });
+    assert_eq!(
+        page_starts(drain(n)),
+        [Some(ClientId(8)), Some(ClientId(9))]
+    );
+}
+
+/// The first client of each page of a trim point in `messages`.
+fn page_starts(messages: Vec<(NodeId, Message)>) -> Vec<Option<crate::journal::ClientId>> {
+    messages
+        .into_iter()
+        .map(|(_, message)| match message {
+            Message::TrimmedTo { start, .. } => start,
+            other => panic!("trim points answer the request: {other:?}"),
+        })
+        .collect()
 }
 
 /// A node that learns the slots below a trim point by other means, in the
