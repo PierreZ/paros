@@ -301,8 +301,9 @@ pub async fn clear<P: LocalStorageProvider>(provider: &P, dir: &str) -> io::Resu
 }
 
 /// Commits `batch`, then merges when the journal needs it (see [`merge`]),
-/// with at least the bytes that the batch took: a merge that copies less
-/// than the commits write would never catch up with them.
+/// with at least the bytes that the batch took: with a smaller budget, large
+/// commits write many times the live bytes before the merges have copied
+/// those out of the old pairs.
 ///
 /// # Errors
 ///
@@ -323,8 +324,10 @@ pub(super) async fn commit<P: LocalStorageProvider>(
 /// bytes are dead or padding, or it holds damage that only a merge removes
 /// (a damaged entry that no key points at any more,
 /// [`Journal::needs_merge`]). It copies `least` bytes, or [`MERGE_BUDGET`]
-/// when that is more. A copy that changed in memory refuses the merge with
-/// nothing written; the next commit tries again.
+/// when that is more. A copy that changed in memory and a full disk each
+/// refuse the merge with nothing written, and the journal takes commits as
+/// before: the next commit tries again, and reports the full disk itself when
+/// its batch does not fit.
 ///
 /// A merge reads every live entry that it copies, so it finds rot as a
 /// scrub does, and it marks the entry corrupt: no later scrub reports it.
@@ -350,7 +353,7 @@ pub(super) async fn merge<P: LocalStorageProvider>(
     }
     let known = damaged_keys(journal);
     match journal.merge(least.max(MERGE_BUDGET)).await {
-        Ok(_) | Err(CommitError::CopyChanged { .. }) => {}
+        Ok(_) | Err(CommitError::CopyChanged { .. } | CommitError::NoSpace { .. }) => {}
         Err(failed) => return Err(commit_failed("a merge failed", failed)),
     }
     // A refused merge reports nothing, and it marked what it found.

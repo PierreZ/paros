@@ -121,13 +121,15 @@
 //! still reads its batch: the store then merges until its file pair is gone
 //! ([`Journal::holds_stale_damage`]).
 //!
-//! **Space.** A store calls [`Journal::merge`] once after a commit while
-//! [`Journal::needs_merge`]: 60 % of what its batches take on the disk is
+//! **Space.** A store calls [`Journal::merge`] once after a commit, and at
+//! the end of a scrub, while [`Journal::needs_merge`]: 60 % of what its batches take on the disk is
 //! dead (overwritten slots, cleared registrations, older scalars) or
 //! padding. A batch of one small record is nearly all padding, because it
 //! takes a block of 4 KiB in each file of the pair, and a merge packs many of
 //! them into one batch. The merge copies at least the bytes of the commit
-//! before it, so the store does not grow while it merges.
+//! before it, so it reaches the end of the live entries before the commits
+//! write as much again. A merge that finds the disk full frees nothing and
+//! stops no task: the next batch that does not fit does.
 
 pub mod bounded;
 mod files;
