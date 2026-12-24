@@ -12,6 +12,8 @@
 //! - [`machine`]: the process of one machine.
 //! - [`program`]: the program that forms the cell and writes to it, and the
 //!   quiet tail.
+//! - `chain`: the clients of a created journal, which write one hash chain,
+//!   and its judge.
 //! - `creator`: the part of the program that asks the controller, and the
 //!   judge of its answers.
 //! - [`reigns`]: what the machines did with the two journals of the cell, and
@@ -24,6 +26,7 @@
 //! - [`campaign`]: many seeds at one level.
 
 pub mod campaign;
+mod chain;
 mod creator;
 pub mod ledger;
 pub mod line;
@@ -42,8 +45,8 @@ use std::net::SocketAddr;
 use moonpool_sim::SimulationError;
 use paros_control::cell::WriteLimits;
 
-/// How many machines form the cell: three members and two spares for each
-/// journal.
+/// How many machines form the cell, if a campaign gives no other number: the
+/// four members of the grid of each journal, and one spare.
 pub const MACHINES: usize = 5;
 
 /// The name of the group of the machines.

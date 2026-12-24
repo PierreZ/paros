@@ -3,11 +3,12 @@
 The command line of a parosd cell. The output has the style of `fdbcli`.
 
 ```
-$ parosctl --cell 10.0.1.1:4500,10.0.1.2:4500,10.0.1.3:4500 init
+$ parosctl --cell 10.0.1.1:4500,10.0.1.2:4500,10.0.1.3:4500,10.0.1.4:4500 init
 Machines:
   10.0.1.1:4500          - ready
   10.0.1.2:4500          - ready
   10.0.1.3:4500          - ready
+  10.0.1.4:4500          - ready
 
 The cell is ready
 
@@ -27,19 +28,21 @@ $ parosctl --cell 10.0.1.1:4500 list acme
 $ parosctl --cell 10.0.1.1:4500 show acme/orders
 Journal `acme/orders':
   Tolerates              - 1 lost machine
-  Nodes                  - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
+  Acceptor grid (2 x 2)  - row 1: 10.0.1.1:4500, 10.0.1.2:4500
+                           row 2: 10.0.1.3:4500, 10.0.1.4:4500
   Spare nodes            - none
   Matchmakers            - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
-  Spare matchmakers      - none
+  Spare matchmakers      - 10.0.1.4:4500
   Controllers            - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
-  Proxy leaders          - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
-  Batchers               - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
-  Unbatchers             - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
+  Proxy leaders          - 10.0.1.4:4500, 10.0.1.1:4500, 10.0.1.2:4500
+  Batchers               - 10.0.1.3:4500, 10.0.1.4:4500, 10.0.1.1:4500
+  Unbatchers             - 10.0.1.2:4500, 10.0.1.3:4500, 10.0.1.4:4500
 
 By machine:
-  10.0.1.1:4500          - node, matchmaker, controller, proxy leader, batcher, unbatcher
-  10.0.1.2:4500          - node, matchmaker, controller, proxy leader, batcher, unbatcher
-  10.0.1.3:4500          - node, matchmaker, controller, proxy leader, batcher, unbatcher (does not answer)
+  10.0.1.1:4500          - node, matchmaker, controller, proxy leader, batcher
+  10.0.1.2:4500          - node, matchmaker, controller, proxy leader, unbatcher
+  10.0.1.3:4500          - node, matchmaker, controller, batcher, unbatcher
+  10.0.1.4:4500          - node, spare matchmaker, proxy leader, batcher, unbatcher (does not answer)
 
 The cell booked these machines when it created the journal.
 `parosctl status details' prints the nodes that are its members now.
@@ -54,24 +57,24 @@ second
 $ parosctl --cell 10.0.1.1:4500 read acme/orders --from 1
 second
 
-$ parosctl --cell 10.0.1.1:4500 status
+$ parosctl --cell 10.0.2.1:4500 status        # another cell, of five machines
 Configuration:
-  Members per journal    - 3
-  Spares per journal     - 2
+  Members per journal    - 4 (grid 2 x 2)
+  Spares per journal     - up to 2
 
 Cell:
   Machines               - 5 (1 does not answer)
-  Controller             - 10.0.1.3:4500
+  Controller             - 10.0.2.3:4500
   Fault tolerance        - 1 machine
 
 Journals:
   Tenants                - 1
   Count                  - 1
   Health                 - Healthy
-  Fewest spares left     - 1
+  Fewest spares left     - 0
 
 The cell is available. 1 machine needs attention:
-  10.0.1.4:4500 does not answer
+  10.0.2.4:4500 does not answer
 ```
 
 `status` needs one machine that answers, and no controller. A fact that it could
@@ -92,7 +95,8 @@ seconds: with a `--timeout` of a few seconds, the command can end with the error
 of the timeout.
 
 `--cell` takes several machines with commas between them. The variable
-`PAROS_CELL` stands for it.
+`PAROS_CELL` stands for it, and `PAROS_TIMEOUT` for `--timeout`. A variable
+`PAROS_*`, `PAROSD_*` or `PAROSCTL_*` that no program of paros reads is an error.
 
 A command gives up after 30 seconds, or after `--timeout SECONDS`. The error
 says what it knows: no machine answered, or the machines answer and the cell is
@@ -101,8 +105,9 @@ to do. After three seconds with no answer, the command says that it still waits.
 The time that a slow reader of the output takes, such as `less`, does not count.
 
 `init` forms the cell from the machines that `--cell` names, and the operator
-runs it one time. Name every machine. When the command stops in the middle, run
-it again with the same machines: it goes on with the plan that it gave.
+runs it one time. Name every machine, four or more. When the command stops in the
+middle, run it again with the same machines: it goes on with the plan that it
+gave.
 
 A journal is always `tenant/journal`.
 

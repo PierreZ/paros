@@ -61,7 +61,8 @@ parosctl write acme/orders "one machine is dead"
 parosctl read acme/orders
 ```
 
-The write and the read work: a journal needs two of its three nodes. `status`
+The write and the read work: the four nodes of the journal are a grid of two
+rows and two columns, and it goes on without any one of them. `status`
 needs two to four seconds when a machine is silent. After some seconds the
 journals that had a member on it use a spare, and `status` says `Healthy` again.
 `docker compose start parosd2` brings it back.
@@ -111,9 +112,10 @@ The controller takes the new machine in a few seconds, and new journals can use
 it. The journals that the machine had move to their spares. When the machine was
 the controller, all this takes ten to fifteen seconds more.
 
-A journal has two spares, and this step used one. **Wipe one machine at a
-time, and only when `parosctl status` says `Healthy`.** Two at once can delete the
-records of a journal for ever.
+In a cell of five machines a journal has one spare node, and this step used it.
+**Do not wipe a second machine.** Two at once can delete the records of a journal
+for ever. When the journals healed from the first one, they go on with three nodes
+after the second, and `parosctl status` says `Cannot heal`.
 
 ## Kill all five
 
@@ -164,16 +166,17 @@ It ends with code 75 when its disk or its network failed, and whoever runs it th
 starts it again. `parosctl init` forms the cell one time. The README of `parosd`
 (`crates/bin/parosd/README.md`) has the flags and the codes.
 
-`scripts/demo-cell.sh` is the test of the two programs in CI. It runs each
-`parosctl` command of this page and checks what it prints.
+`scripts/demo-compose.sh` does this tour by itself, on a cell of its own that it
+deletes at the end. `scripts/demo-cell.sh` does it on processes, with no frozen
+machine and no cut of the network, and CI runs that one. Both run each `parosctl` command of this page and check what it prints.
 
 ## Not yet
 
 - An old journal does not get its spares back after a machine lost its
-  directory ([#1912](https://github.com/PierreZ/paros/issues/1912)). It has two
-  spares, so it does not survive the loss of many directories, one after the
-  other.
-- The journal has no grids and separate replicas yet
+  directory ([#1912](https://github.com/PierreZ/paros/issues/1912)). In a
+  cell of five machines it has one spare node, so it does not survive the loss of
+  many directories, one after the other.
+- The journal has no separate replicas yet
   ([#1987](https://github.com/PierreZ/paros/issues/1987)).
 
 ## Limits

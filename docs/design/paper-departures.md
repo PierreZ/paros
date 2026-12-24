@@ -265,6 +265,8 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   replica that reported is no copy of it, from before its new store exists (`shard::lose_replica`) until it
   durably reports again as much as it ever reported. So the fault engine never takes the stores
   of `f + 1` replicas that stand behind a floor point, also when one of them started again. The
+  sealed state of a store, of a node or of a replica, is its copy of every slot below its floor,
+  so the fault engine counts damage there as the loss of this copy of each of those slots. The
   nodes do not make up for such a loss: a node that missed the `Commit`s of a slot below the
   floor point holds neither the slot nor its vote. Control: the unit test
   `a_lost_replica_is_no_copy_until_it_holds_what_it_reported`; without the rule, the engine

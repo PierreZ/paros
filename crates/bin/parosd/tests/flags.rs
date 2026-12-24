@@ -1,12 +1,15 @@
 //! The command line of `parosd`, and what it refuses.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
+use std::process::Command;
 
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
+use paros_client::variables::VARIABLES;
 use parosd::flags::{BadFlags, Flags};
 
 fn parse(line: &str) -> Result<Flags, ErrorKind> {
@@ -80,5 +83,71 @@ fn a_bad_line_is_refused() {
         ),
     ] {
         assert_eq!(parse(&format!("parosd {line}")), Err(kind), "{line}");
+    }
+}
+
+/// The variables that the command line of `program` reads.
+fn read_by(program: &clap::Command) -> Vec<String> {
+    let variables = program.get_arguments().filter_map(clap::Arg::get_env);
+    let variables = variables.map(|name| name.to_string_lossy().into_owned());
+    let commands = program.get_subcommands().flat_map(read_by);
+    variables.chain(commands).collect()
+}
+
+#[test]
+fn the_list_of_the_variables_is_the_one_that_the_programs_read() {
+    let programs = [Flags::command(), parosctl::Cli::command()];
+    let read: BTreeSet<_> = programs.iter().flat_map(read_by).collect();
+    assert_eq!(read, VARIABLES.map(str::to_owned).into());
+}
+
+/// What `parosd` prints on stderr with `flags` and one more variable, and its
+/// exit code.
+fn start(flags: &[&str], name: &str, value: &str) -> (Option<i32>, String) {
+    let mut parosd = Command::new(env!("CARGO_BIN_EXE_parosd"));
+    for known in VARIABLES {
+        parosd.env_remove(known);
+    }
+    let ended = parosd.args(flags).env(name, value).output();
+    let ended = ended.expect("parosd starts");
+    (
+        ended.status.code(),
+        String::from_utf8_lossy(&ended.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn a_variable_that_no_program_reads_is_refused() {
+    // The port 0 ends the program before it makes a file.
+    let flags = ["--listen", "127.0.0.1:0", "--data", "d"];
+    for name in ["PAROS_CEL", "PAROSD_LOGS", "PAROSCTL_CELL"] {
+        for flags in [&flags[..], &[]] {
+            let (code, printed) = start(flags, name, "x");
+            assert_eq!(code, Some(70), "{printed}");
+            let error = format!("ERROR: unknown variable {name}. ");
+            assert!(printed.starts_with(&error), "{printed}");
+        }
+    }
+    assert_eq!(
+        start(&["--help"], "PAROS_CEL", "x"),
+        (Some(0), String::new())
+    );
+}
+
+#[test]
+fn a_known_variable_with_a_wrong_value_gets_the_error_of_the_value() {
+    let flags = ["--listen", "127.0.0.1:0", "--data", "d"];
+    for (name, value, error) in [
+        ("PAROS_CELL", "machine-2", "invalid value 'machine-2'"),
+        ("PAROSD_LOG", "loud", "invalid value 'loud'"),
+        // The next ones are right: the address is what parosd refuses.
+        ("PAROSD_LOG", "info", "is not an address"),
+        ("PAROS_CELL", "127.0.0.1:4502", "is not an address"),
+        ("PAROS_TIMEOUT", "3", "is not an address"),
+        ("PAROSITE", "3", "is not an address"),
+    ] {
+        let (code, printed) = start(&flags, name, value);
+        assert_eq!(code, Some(70), "{printed}");
+        assert!(printed.contains(error), "{name}: {printed}");
     }
 }
