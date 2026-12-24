@@ -23,7 +23,7 @@ pub const READ_PAST_REFUSAL: &str = "a read is answered while a cut-off node ref
 
 /// The settle rounds the cut lasts: a few read windows, so that a reader
 /// that a refusal stops goes silent within it.
-const CUT_TICKS: u64 = 3 * READ_TTL_TICKS;
+pub(super) const CUT_TICKS: u64 = 3 * READ_TTL_TICKS;
 
 /// The most ticks a reader goes with no answer while the cut is open: one
 /// read window, and the tick that asks the read again.
@@ -37,7 +37,10 @@ pub(super) enum CutOff {
     Waits,
     /// `node` is cut off, for `left` more ticks.
     Open { node: NodeId, left: u64 },
-    /// The network healed.
+    /// The network healed after a silence (`cluster/silent.rs`): the readers ask
+    /// on until each one was served by the row of `node`.
+    Returned { node: NodeId },
+    /// The network healed, and the walk goes on as any other.
     Healed,
 }
 
@@ -46,7 +49,7 @@ impl Cluster {
     pub(super) fn cut_off_node(&self) -> Option<NodeId> {
         match self.cut_off {
             CutOff::Open { node, .. } => Some(node),
-            CutOff::Waits | CutOff::Healed => None,
+            CutOff::Waits | CutOff::Returned { .. } | CutOff::Healed => None,
         }
     }
 
@@ -55,10 +58,11 @@ impl Cluster {
         let Some(node) = self.cut_off_node() else {
             return false;
         };
-        let reads = matches!(
-            envelope.msg,
-            Wire::Paxos(Message::PreRead { .. } | Message::PreReadAck { .. })
-        );
+        let reads = self.flavor.steer == Steer::CutOffNode
+            && matches!(
+                envelope.msg,
+                Wire::Paxos(Message::PreRead { .. } | Message::PreReadAck { .. })
+            );
         (from == node || envelope.to == Party::Node(node)) && !reads
     }
 
@@ -68,7 +72,7 @@ impl Cluster {
             return;
         }
         match self.cut_off {
-            CutOff::Healed => {}
+            CutOff::Returned { .. } | CutOff::Healed => {}
             CutOff::Waits => {
                 let Some((node, above)) = self.follower_to_cut(cx) else {
                     return;
@@ -130,7 +134,7 @@ impl Cluster {
     /// A member to cut off, and the ballot of the only leader: every member
     /// runs and holds the read basis of that leader, and the leader has no
     /// open round.
-    fn follower_to_cut(&self, cx: &mut Cx<'_, Self>) -> Option<(NodeId, Ballot)> {
+    pub(super) fn follower_to_cut(&self, cx: &mut Cx<'_, Self>) -> Option<(NodeId, Ballot)> {
         let leaders = self.leaders();
         let [leader] = leaders.as_slice() else {
             return None;
@@ -153,7 +157,8 @@ impl Cluster {
 
     /// The cut healed, on a walk that has one.
     pub(super) fn cut_healed(&self) -> Result<(), String> {
-        if self.flavor.steer == Steer::CutOffNode && self.cut_off != CutOff::Healed {
+        let cuts = matches!(self.flavor.steer, Steer::CutOffNode | Steer::SilentNode);
+        if cuts && self.cut_off != CutOff::Healed {
             return Err(format!("the cut is not over: {:?}", self.cut_off));
         }
         Ok(())

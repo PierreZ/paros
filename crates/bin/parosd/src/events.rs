@@ -1,0 +1,112 @@
+//! What a machine says in its log: one line for each fact, with names and
+//! addresses. The machine calls these functions, and the program prints the
+//! lines (`src/main.rs`).
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use paros_control::cell::{Booking, Cell, Manifest, Task};
+
+/// Why a task ended while its machine goes on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ended {
+    /// Its journal replaced it.
+    Retired,
+    /// Its store is gone.
+    Lost,
+    /// Its store is damaged, and the machine deleted what was left.
+    Damaged,
+}
+
+impl fmt::Display for Ended {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Retired => "the journal replaced it",
+            Self::Lost => "its store is lost",
+            Self::Damaged => "its store is damaged",
+        })
+    }
+}
+
+/// The name of the journal of `task`. The disk of a machine keeps no name, so
+/// a machine that did not read the control journal yet knows only the two
+/// journals of the cell.
+fn journal(manifest: &Manifest, cell: Option<&Cell>, task: Task) -> Option<String> {
+    let is = |booking: &Booking| booking.tenant == task.tenant && booking.journal == task.journal;
+    if let Some(plan) = manifest.plan() {
+        if is(plan.control()) {
+            return Some("the control journal".to_owned());
+        }
+        if is(plan.election()) {
+            return Some("the election journal".to_owned());
+        }
+    }
+    cell?.tenants().iter().find_map(|(tenant, held)| {
+        let mut journals = held.journals.iter();
+        let (name, _) = journals.find(|(_, entry)| is(&entry.booking))?;
+        Some(format!("{tenant}/{name}"))
+    })
+}
+
+/// The machine starts `tasks`. A `lost` one only answers that the store of an
+/// earlier machine at this address is lost. It gives back the tasks of the
+/// journals that have no name yet: call it again with them after the next read
+/// of the control journal.
+pub(crate) fn starts(
+    manifest: &Manifest,
+    cell: Option<&Cell>,
+    tasks: impl IntoIterator<Item = Task>,
+    lost: bool,
+) -> Vec<Task> {
+    let mut roles: BTreeMap<String, BTreeMap<&str, usize>> = BTreeMap::new();
+    let mut unnamed = Vec::new();
+    for task in tasks {
+        let Some(name) = journal(manifest, cell, task) else {
+            unnamed.push(task);
+            continue;
+        };
+        let of = roles.entry(name).or_default();
+        *of.entry(task.role.name()).or_default() += 1;
+    }
+    for (name, roles) in roles {
+        let roles = roles.into_iter().map(|(role, count)| match count {
+            1 => role.to_owned(),
+            count => format!("{count} {role}s"),
+        });
+        let roles = roles.collect::<Vec<_>>().join(", ");
+        if lost {
+            tracing::info!("tells {name} that an earlier disk of this machine is lost: {roles}");
+        } else {
+            tracing::info!("runs for {name}: {roles}");
+        }
+    }
+    unnamed
+}
+
+/// `task` ended.
+pub(crate) fn ended(manifest: &Manifest, cell: Option<&Cell>, task: Task, why: Ended) {
+    let name = journal(manifest, cell, task);
+    let name = name.unwrap_or_else(|| "a journal whose name it did not read yet".to_owned());
+    let role = task.role.name();
+    match why {
+        Ended::Retired => tracing::info!("the {role} of {name} ended: {why}"),
+        Ended::Lost | Ended::Damaged => tracing::warn!("the {role} of {name} ended: {why}"),
+    }
+}
+
+/// Says that this machine is the controller of the cell, and when it stops
+/// being it: the value goes away with the reign.
+pub(crate) struct Office(());
+
+impl Office {
+    pub(crate) fn take() -> Self {
+        tracing::info!("this machine is now the controller of the cell");
+        Self(())
+    }
+}
+
+impl Drop for Office {
+    fn drop(&mut self) {
+        tracing::info!("this machine is no longer the controller of the cell");
+    }
+}

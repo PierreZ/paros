@@ -1,0 +1,566 @@
+//! What the machines did with the two journals of the cell, and the judge of
+//! the controller.
+//!
+//! The harness keeps every record of the two journals that a read or an
+//! answer showed. From them it folds its own state of the cell, and with the
+//! truth of election-sim it knows who has the turn. Four rules are judged at
+//! the moment that a machine breaks one:
+//!
+//! - **The turn.** Each step of a controller that is not a wait or a
+//!   resignation, and each call of it that changes the control journal, comes
+//!   from the machine that has the turn. The rule holds in the time of the
+//!   world: a lease that ends too late breaks it. Such a call also leaves
+//!   before the lease of the machine runs out.
+//! - **The step.** A machine takes the control journal only as its last step
+//!   says.
+//! - **The fence.** After a writer took the control journal, the journal
+//!   takes no more record of the one before.
+//! - **One journal.** Two reads never show two records at one position.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use election_sim::event::{Act, Life, Turn};
+use election_sim::line::act;
+use election_sim::truth::Truth;
+use paros_consensus::Value;
+use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
+use paros_control::cell::{Cell, Command, Plan, RequestId, Step};
+use paros_replicated_state_machine::StateMachine;
+use paros_replicated_state_machine::record::Record;
+
+/// A call that takes the control journal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Taking {
+    /// The start of the machine that calls.
+    pub life: Life,
+    /// The writer that it brings.
+    pub new: LeaderUuid,
+    /// The writer that it replaces.
+    pub old: Option<LeaderUuid>,
+}
+
+/// What the machines did. A clone shares the same record.
+#[derive(Clone, Default)]
+pub struct Reigns(Arc<Mutex<Inner>>);
+
+#[derive(Default)]
+struct Inner {
+    lives: Life,
+    /// The ip of the machine of each start.
+    ips: BTreeMap<Life, String>,
+    /// The records of the control journal, by their position.
+    control: BTreeMap<u64, Vec<u8>>,
+    /// The records of the journal of the election, by their position.
+    election: BTreeMap<u64, Vec<u8>>,
+    acts: BTreeMap<u64, Act>,
+    /// The start of a machine that sent the join of each candidate.
+    candidates: BTreeMap<u128, Life>,
+    /// Who has the turn after this many records of the election.
+    turn: (usize, Option<Turn>),
+    /// The state of the cell, once the plan is known.
+    cell: Option<Cell>,
+    /// The position after the last record of `cell`.
+    next: u64,
+    /// The last step of each start that ran a controller.
+    steps: BTreeMap<Life, Step>,
+    /// The starts whose reign waits, after another step.
+    waits: BTreeSet<Life>,
+    /// The writer that took the journal from each writer, and where.
+    taken: BTreeMap<Option<LeaderUuid>, (LeaderUuid, u64)>,
+    /// The writers that each writer was sent to replace.
+    sent: BTreeMap<LeaderUuid, BTreeSet<Option<LeaderUuid>>>,
+    /// Every writer that the control journal named.
+    writers: BTreeSet<LeaderUuid>,
+    /// The last position that each writer wrote.
+    wrote: BTreeMap<LeaderUuid, u64>,
+    /// A call that takes the control journal and that is late.
+    late: Option<Taking>,
+    /// The machine of that call hears nothing from the journal of the election
+    /// either.
+    cut: bool,
+    /// When each start sent its last record to the journal of the election.
+    joined: BTreeMap<Life, Duration>,
+    /// A controller that hears nothing, and until when.
+    stall: Option<(Life, Duration)>,
+    /// The writers whose call was late.
+    came_late: BTreeSet<LeaderUuid>,
+    /// The requests that a start of a machine wrote, and that got no answer.
+    open: BTreeMap<RequestId, Life>,
+}
+
+/// The request of a record of the control journal.
+fn request(record: &[u8]) -> Option<RequestId> {
+    match command(record)? {
+        Command::Create { request, .. } | Command::CreateTenant { request, .. } => Some(request),
+        _ => None,
+    }
+}
+
+/// The command of a record of the control journal.
+fn command(record: &[u8]) -> Option<Command> {
+    match Record::decode(record)? {
+        Record::Command(bytes) => Cell::decode(&bytes),
+        _ => None,
+    }
+}
+
+impl Inner {
+    /// Who has the turn, after every record that somebody read.
+    fn turn(&mut self) -> Result<Option<Turn>, String> {
+        if self.turn.0 != self.acts.len() {
+            let truth = Truth::of(&self.acts)?;
+            self.turn = (self.acts.len(), truth.turns.last().copied().flatten());
+        }
+        Ok(self.turn.1)
+    }
+
+    fn has_turn(&mut self, life: Life) -> Result<bool, String> {
+        Ok(self.turn()?.is_some_and(|(_, holder)| holder == life))
+    }
+
+    fn fold(&mut self) {
+        let Some(cell) = &mut self.cell else {
+            return;
+        };
+        while let Some(record) = self.control.get(&self.next) {
+            if let Some(command) = command(record) {
+                // The machines and the program judge what it did.
+                let _ = cell.apply(Seq(self.next), command);
+            }
+            self.next += 1;
+        }
+    }
+
+    /// The journal took a record of `writer` at `at`: it is below the place
+    /// where the next writer took the journal.
+    fn fence(&self, writer: LeaderUuid) -> Result<(), String> {
+        let Some(wrote) = self.wrote.get(&writer) else {
+            return Ok(());
+        };
+        match self.taken.get(&Some(writer)) {
+            Some((next, from)) if wrote >= from => Err(format!(
+                "reign: {writer:?} wrote at {wrote}, after {next:?} took the journal at {from}"
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn keep(records: &mut BTreeMap<u64, Vec<u8>>, at: u64, record: &[u8]) -> Result<(), String> {
+    let first = records.entry(at).or_insert_with(|| record.to_vec());
+    if first == record {
+        Ok(())
+    } else {
+        Err(format!("one journal: two records at position {at}"))
+    }
+}
+
+impl Reigns {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The number of a start of the machine at `ip`.
+    #[must_use]
+    pub fn new_life(&self, ip: &str) -> Life {
+        let mut inner = self.lock();
+        inner.lives += 1;
+        let life = inner.lives;
+        inner.ips.insert(life, ip.to_owned());
+        life
+    }
+
+    /// The ip of the machine that has the turn.
+    #[must_use]
+    pub fn holder(&self) -> Option<String> {
+        let mut inner = self.lock();
+        let (_, life) = inner.turn().ok().flatten()?;
+        inner.ips.get(&life).cloned()
+    }
+
+    /// The cell is formed with `plan`.
+    pub fn formed(&self, plan: &Plan) {
+        self.lock().cell.get_or_insert_with(|| Cell::formed(plan));
+    }
+
+    /// The state of the cell, after every record that somebody read. `None`
+    /// before the cell is formed.
+    #[must_use]
+    pub fn cell(&self) -> Option<Cell> {
+        let mut inner = self.lock();
+        inner.fold();
+        inner.cell.clone()
+    }
+
+    /// The control journal showed `records` from `from`.
+    ///
+    /// # Errors
+    ///
+    /// It showed other ones before.
+    pub fn control(&self, from: Seq, records: &[Value]) -> Result<(), String> {
+        let mut inner = self.lock();
+        for (at, record) in (from.0..).zip(records) {
+            keep(&mut inner.control, at, record.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    /// A read of the journal of the election showed `records` from `from`.
+    ///
+    /// # Errors
+    ///
+    /// Another read showed other ones.
+    pub fn election(&self, from: Seq, records: &[Value]) -> Result<(), String> {
+        let mut inner = self.lock();
+        for (at, record) in (from.0..).zip(records) {
+            let record = record.as_bytes();
+            keep(&mut inner.election, at, record)?;
+            let asked = act(record, |candidate, _| {
+                inner.candidates.get(&candidate).copied().unwrap_or(0)
+            });
+            inner.acts.insert(at, asked);
+        }
+        Ok(())
+    }
+
+    /// The start `life` of a machine sends `record` to the journal of the
+    /// election.
+    pub fn joins(&self, life: Life, record: &[u8]) {
+        act(record, |candidate, _| {
+            self.lock().candidates.insert(candidate, life);
+            life
+        });
+    }
+
+    /// The controller of `life` is about to do `step`.
+    ///
+    /// # Errors
+    ///
+    /// Another machine has the turn, or nobody.
+    pub fn step(&self, life: Life, step: Step) -> Result<(), String> {
+        let mut inner = self.lock();
+        inner.steps.insert(life, step);
+        if matches!(step, Step::Wait | Step::Resign) || inner.has_turn(life)? {
+            return Ok(());
+        }
+        let turn = inner.turn()?;
+        Err(format!(
+            "reign: start {life} does {step:?}, and the turn is {turn:?}"
+        ))
+    }
+
+    /// Does a controller serve now?
+    #[must_use]
+    pub fn serves(&self) -> bool {
+        self.serving().is_some()
+    }
+
+    /// The start whose controller serves now.
+    #[must_use]
+    pub fn serving(&self) -> Option<Life> {
+        let mut inner = self.lock();
+        let holder = inner.turn().ok().flatten().map(|(_, life)| life);
+        holder.filter(|life| inner.steps.get(life) == Some(&Step::Serve))
+    }
+
+    /// Did the controller of `life` give its turn up itself?
+    #[must_use]
+    pub fn resigned(&self, life: Life) -> bool {
+        self.lock().steps.get(&life) == Some(&Step::Resign)
+    }
+
+    /// Does the start `life` have the turn?
+    #[must_use]
+    pub fn has_turn(&self, life: Life) -> bool {
+        self.lock().has_turn(life) == Ok(true)
+    }
+
+    /// Does the reign of `life` go on with `step` after it waited in the same
+    /// term? A new reign, and one that was refused, takes the journal first.
+    #[must_use]
+    pub fn goes_on(&self, life: Life, step: Step) -> bool {
+        let mut inner = self.lock();
+        if step == Step::Wait {
+            inner.waits.insert(life);
+            return false;
+        }
+        inner.waits.remove(&life) && !matches!(step, Step::Lead(_) | Step::Resign)
+    }
+
+    /// The start `life` sends a record to the journal of the election `now`. A
+    /// lease of it begins at such a moment, or before.
+    pub fn joins_at(&self, life: Life, now: Duration) {
+        self.lock().joined.insert(life, now);
+    }
+
+    /// The controller of `life` sends `now` a call that changes the control
+    /// journal, and no lease is longer than `lease`.
+    ///
+    /// # Errors
+    ///
+    /// Another machine has the turn, or nobody, or the lease ran out.
+    pub fn changes(&self, life: Life, now: Duration, lease: Duration) -> Result<(), String> {
+        let mut inner = self.lock();
+        let sent = inner.joined.get(&life).copied().unwrap_or_default();
+        if now > sent + lease {
+            return Err(format!(
+                "reign: start {life} changes the control journal at {now:?}, and its lease of \
+                 {sent:?} ran out"
+            ));
+        }
+        if inner.has_turn(life)? {
+            return Ok(());
+        }
+        let turn = inner.turn()?;
+        Err(format!(
+            "reign: start {life} changes the control journal, and the turn is {turn:?}"
+        ))
+    }
+
+    /// A machine is about to send `taking`.
+    ///
+    /// # Errors
+    ///
+    /// Its last step is not to take the journal with this writer.
+    pub fn takes(&self, taking: Taking) -> Result<(), String> {
+        let step = self.lock().steps.get(&taking.life).copied();
+        if step == Some(Step::Lead(taking.new)) {
+            return Ok(());
+        }
+        Err(format!(
+            "reign: {taking:?} takes the control journal, and its last step is {step:?}"
+        ))
+    }
+
+    /// `taking` goes to the journal now.
+    pub fn sends(&self, taking: Taking) {
+        let mut inner = self.lock();
+        inner.sent.entry(taking.new).or_default().insert(taking.old);
+    }
+
+    /// An answer of the control journal showed `view`. Its writer took the
+    /// journal at the next position of the view or below, also when the answer
+    /// to its own call was lost.
+    ///
+    /// # Errors
+    ///
+    /// Two writers replaced the same one, or the writer before this one wrote
+    /// later.
+    pub fn sees(&self, view: &JournalView) -> Result<(), String> {
+        let Some(new) = view.leader else {
+            return Ok(());
+        };
+        let from = view.next_seq;
+        let mut inner = self.lock();
+        inner.writers.insert(new);
+        // A machine that asked again after a lost answer can name two writers.
+        // Then the one that it replaced is not known.
+        let old = inner.sent.get(&new).filter(|olds| olds.len() == 1);
+        let Some(old) = old.and_then(|olds| olds.first().copied()) else {
+            return Ok(());
+        };
+        let first = inner.taken.entry(old).or_insert((new, from.0));
+        if first.0 != new {
+            return Err(format!("reign: {first:?} and {new:?} replaced {old:?}"));
+        }
+        first.1 = first.1.min(from.0);
+        old.map_or(Ok(()), |old| inner.fence(old))
+    }
+
+    /// The journal took a record of `writer` at `at`.
+    ///
+    /// # Errors
+    ///
+    /// Another writer took the journal before.
+    pub fn wrote(&self, writer: LeaderUuid, at: Seq) -> Result<(), String> {
+        let mut inner = self.lock();
+        let last = inner.wrote.entry(writer).or_default();
+        *last = at.0.max(*last);
+        inner.fence(writer)
+    }
+
+    /// How many writers took the control journal.
+    #[must_use]
+    pub fn wins(&self) -> usize {
+        self.lock().writers.len()
+    }
+
+    /// Makes `taking` late, and also cuts its machine from the journal of the
+    /// election when `cut` says so. `false` when another call is late.
+    #[must_use]
+    pub fn delay(&self, taking: Taking, cut: bool) -> bool {
+        let mut inner = self.lock();
+        if inner.late.is_some() {
+            return false;
+        }
+        inner.late = Some(taking);
+        inner.cut = cut;
+        inner.came_late.insert(taking.new);
+        true
+    }
+
+    /// The start `life` hears nothing until `past` the start of its lease.
+    /// Does nothing when it is so already. Each machine has its own clock, so
+    /// this compares times of one start only.
+    pub fn stall(&self, life: Life, past: Duration) {
+        let mut inner = self.lock();
+        if let Some(sent) = inner.joined.get(&life).copied()
+            && inner
+                .stall
+                .is_none_or(|(one, until)| one != life || until < sent)
+        {
+            inner.stall = Some((life, sent + past));
+        }
+    }
+
+    /// How long the start `life` still hears nothing.
+    #[must_use]
+    pub fn stalled(&self, life: Life, now: Duration) -> Option<Duration> {
+        let (_, until) = self.lock().stall.filter(|(one, _)| *one == life)?;
+        until.checked_sub(now).filter(|left| !left.is_zero())
+    }
+
+    /// The last step of the start `life`.
+    #[must_use]
+    pub fn last_step(&self, life: Life) -> Option<Step> {
+        self.lock().steps.get(&life).copied()
+    }
+
+    /// Whether the start `life` is cut from the journal of the election.
+    #[must_use]
+    pub fn is_cut(&self, life: Life, now: Duration) -> bool {
+        if self.stalled(life, now).is_some() {
+            return true;
+        }
+        let inner = self.lock();
+        inner.cut && inner.late.is_some_and(|late| late.life == life)
+    }
+
+    /// Whether `taking` is the call that is late.
+    #[must_use]
+    pub fn is_late(&self, taking: Taking) -> bool {
+        self.lock().late == Some(taking)
+    }
+
+    /// The late call of another machine, which the network brings just before
+    /// `taking`. It is not late any more.
+    #[must_use]
+    pub fn comes_before(&self, taking: Taking) -> Option<Taking> {
+        let mut inner = self.lock();
+        let late = inner.late.filter(|late| late.life != taking.life)?;
+        inner.late = None;
+        Some(late)
+    }
+
+    /// The call `taking` goes on its way, late or not.
+    pub fn leaves(&self, taking: Taking) {
+        let mut inner = self.lock();
+        if inner.late == Some(taking) {
+            inner.late = None;
+            inner.came_late.remove(&taking.new);
+        }
+    }
+
+    /// Whether the call of `writer` was late.
+    #[must_use]
+    pub fn came_late(&self, writer: Option<LeaderUuid>) -> bool {
+        writer.is_some_and(|writer| self.lock().came_late.contains(&writer))
+    }
+
+    /// The start `life` wrote `record`. Does it answer a caller next?
+    #[must_use]
+    pub fn owes(&self, life: Life, record: &[u8]) -> bool {
+        let asked = request(record);
+        if let Some(request) = asked {
+            self.lock().open.insert(request, life);
+        }
+        asked.is_some()
+    }
+
+    /// The caller of `asked` got its answer.
+    pub fn answered(&self, asked: RequestId) {
+        self.lock().open.remove(&asked);
+    }
+
+    /// The machine of `life` stopped. Did it owe an answer?
+    #[must_use]
+    pub fn stopped(&self, life: Life) -> bool {
+        let mut inner = self.lock();
+        let before = inner.open.len();
+        inner.open.retain(|_, writer| *writer != life);
+        inner.open.len() < before
+    }
+
+    /// Whether the control journal holds the record of `asked`.
+    #[must_use]
+    pub fn holds(&self, asked: RequestId) -> bool {
+        let inner = self.lock();
+        inner
+            .control
+            .values()
+            .any(|one| request(one) == Some(asked))
+    }
+}
+
+/// `record` with another request id, as a controller that draws a new one for
+/// each write would leave it. `None` when it carries no request.
+#[must_use]
+pub fn other_request(record: &[u8]) -> Option<Vec<u8>> {
+    let mut command = command(record)?;
+    match &mut command {
+        Command::Create { request, .. } | Command::CreateTenant { request, .. } => {
+            request.0 = !request.0;
+        }
+        _ => return None,
+    }
+    let record = Record::Command(Cell::encode(&command)).encode();
+    Some(record.as_bytes().to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn view(leader: u128, next: u64) -> JournalView {
+        JournalView {
+            leader: Some(LeaderUuid(leader)),
+            next_seq: Seq(next),
+            first_seq: Seq(0),
+        }
+    }
+
+    fn taking(life: Life, new: u128, old: Option<u128>) -> Taking {
+        Taking {
+            life,
+            new: LeaderUuid(new),
+            old: old.map(LeaderUuid),
+        }
+    }
+
+    /// The answer to the call of the second writer is lost: a later read
+    /// shows that it took the journal.
+    #[test]
+    fn a_write_after_a_takeover_with_a_lost_answer_is_red() {
+        let reigns = Reigns::default();
+        reigns.sends(taking(1, 1, None));
+        assert_eq!(reigns.sees(&view(1, 0)), Ok(()));
+        assert_eq!(reigns.wrote(LeaderUuid(1), Seq(0)), Ok(()));
+        reigns.sends(taking(2, 2, Some(1)));
+        assert_eq!(reigns.wrote(LeaderUuid(1), Seq(1)), Ok(()));
+        assert_eq!(reigns.sees(&view(2, 2)), Ok(()));
+        assert_eq!(reigns.wins(), 2);
+        assert_eq!(reigns.wrote(LeaderUuid(2), Seq(2)), Ok(()));
+        assert!(reigns.wrote(LeaderUuid(1), Seq(3)).is_err());
+    }
+
+    #[test]
+    fn two_writers_that_replace_the_same_one_are_red() {
+        let reigns = Reigns::default();
+        reigns.sends(taking(1, 1, None));
+        reigns.sends(taking(2, 2, None));
+        assert_eq!(reigns.sees(&view(1, 0)), Ok(()));
+        assert!(reigns.sees(&view(2, 0)).is_err());
+    }
+}

@@ -3,16 +3,26 @@
 //! - `cell run <level> <seeds>`: new seeds at one level (`calm`, `reboot`,
 //!   `messages`, `cuts`, `longdown`, `wipe`, `tornwrite`, `rot`, `top`).
 //! - `cell canary <level> <seeds>`: each seed two times, to see that a seed
-//!   replays.
-//! - `cell replay <level> <seed>`: one seed that a report named.
-//! - `cell format-again|older-manifest|loses-manifest|loses-store|stops-reading
-//!   <level> <seeds>`: machines that break a rule. A red seed is expected.
+//!   replays. `cell canary-waves <level> <seeds>` does it in waves.
+//! - `cell waves <level> <seeds>`: seeds whose faults come in waves, so that
+//!   they strike a controller that serves. It fails also when no window of
+//!   faults opened on such a controller.
+//! - `cell replay <level> <seed>`: one seed that a report named, and
+//!   `cell replay-waves <level> <seed>` when the report says `waves`.
+//! - `cell <break> <level> <seeds>`: machines that break a rule. A red seed is
+//!   expected. The breaks: `format-again`, `older-manifest`, `loses-manifest`,
+//!   `loses-store`, `stops-reading`, `leads-without-term`, `stops-on-refusal`,
+//!   `new-id-on-repeat`, `never-silent`, `health-hides-task`,
+//!   `status-trusts-silence`, `status-trusts-address`,
+//!   `status-keeps-controller`, `status-keeps-members`,
+//!   `status-has-no-limit`.
 
 use std::process::ExitCode;
 
 use journal_sim::level::Level;
 use parosd_sim::campaign::Campaign;
 use parosd_sim::planted::Break;
+use parosd_sim::program::STRIKES;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -22,15 +32,24 @@ fn main() -> ExitCode {
     };
     let Some(campaign) = campaign else {
         eprintln!(
-            "usage: cell run|canary|format-again|older-manifest|loses-manifest|loses-store\
-             |stops-reading <level> <seeds> \
-             | cell replay <level> <seed>"
+            "usage: cell run|waves|canary|canary-waves|format-again|older-manifest|loses-manifest|loses-store\
+             |stops-reading|leads-without-term|stops-on-refusal|new-id-on-repeat|never-silent\
+             |health-hides-task\
+             |status-trusts-silence|status-trusts-address|status-keeps-controller\
+             |status-keeps-members|status-has-no-limit \
+             <level> <seeds> \
+             | cell replay|replay-waves <level> <seed>"
         );
         return ExitCode::FAILURE;
     };
     let report = campaign.run();
     print!("{}", report.text());
-    if report.is_green() {
+    let has_struck = report.counts.contains_key(STRIKES);
+    let needs_strike = args[0] == "waves";
+    if needs_strike && !has_struck {
+        println!("no run has: {STRIKES}");
+    }
+    if report.is_green() && (has_struck || !needs_strike) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -44,13 +63,32 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
     let seeds = usize::try_from(number).unwrap_or(usize::MAX);
     match command {
         "run" => Some(Campaign::new(level, seeds)),
+        "waves" => Some(Campaign::new(level, seeds).in_waves()),
         "canary" => Some(Campaign::new(level, seeds).check_determinism()),
+        "canary-waves" => Some(Campaign::new(level, seeds).in_waves().check_determinism()),
         "replay" => Some(Campaign::new(level, 1).replay(number)),
-        "format-again" => Some(Campaign::new(level, seeds).plant(Break::FormatAgain)),
-        "older-manifest" => Some(Campaign::new(level, seeds).plant(Break::OlderManifest)),
-        "loses-manifest" => Some(Campaign::new(level, seeds).plant(Break::LosesManifest)),
-        "loses-store" => Some(Campaign::new(level, seeds).plant(Break::LosesStore)),
-        "stops-reading" => Some(Campaign::new(level, seeds).plant(Break::StopsReading)),
-        _ => None,
+        "replay-waves" => Some(Campaign::new(level, 1).in_waves().replay(number)),
+        _ => {
+            let planted = match command {
+                "format-again" => Break::FormatAgain,
+                "older-manifest" => Break::OlderManifest,
+                "loses-manifest" => Break::LosesManifest,
+                "loses-store" => Break::LosesStore,
+                "stops-reading" => Break::StopsReading,
+                "leads-without-term" => Break::LeadsWithoutTerm,
+                "leads-late" => Break::LeadsLate,
+                "stops-on-refusal" => Break::StopsOnRefusal,
+                "new-id-on-repeat" => Break::NewIdOnRepeat,
+                "never-silent" => Break::NeverSilent,
+                "health-hides-task" => Break::HealthHidesTask,
+                "status-trusts-silence" => Break::StatusTrustsSilence,
+                "status-trusts-address" => Break::StatusTrustsAddress,
+                "status-keeps-controller" => Break::StatusKeepsController,
+                "status-keeps-members" => Break::StatusKeepsMembers,
+                "status-has-no-limit" => Break::StatusHasNoLimit,
+                _ => return None,
+            };
+            Some(Campaign::new(level, seeds).plant(planted))
+        }
     }
 }

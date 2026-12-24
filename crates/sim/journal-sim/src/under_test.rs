@@ -48,7 +48,11 @@
 //! keeps a majority, the set before it too until a majority of the new set
 //! serves (the durable knower), and the pool of matchmakers keeps as many
 //! clean copies as the set that the owner chose last, so a lost member
-//! always has a spare (`paros_journal::shard`).
+//! always has a spare (`paros_journal::shard`). The machine of a lost
+//! matchmaker then runs a new matchmaker under a new id
+//! (`run_matchmaker_machine`, #1869 (pool refills)), once no shard of the
+//! matchmakers names the lost one ([`freed`]); it records
+//! [`Event::MatchmakerJoined`](crate::event::Event::MatchmakerJoined), and the controllers offer it as a spare.
 //!
 //! **Wipes** (step 5 of the plan). A seed that wipes disks ([`wipes_on`])
 //! also draws at least one spare node. moonpool's fault engine decides each
@@ -80,6 +84,7 @@
 
 pub mod agreement;
 pub mod aimed_rot;
+pub mod column_wipe;
 pub mod disks;
 pub mod full_disk;
 pub mod journals;
@@ -88,6 +93,7 @@ pub mod owners;
 pub mod planted;
 pub mod record_rot;
 pub mod recorded;
+pub mod replica;
 pub mod stale;
 mod translate;
 pub mod whole;
@@ -119,7 +125,7 @@ use paros_journal::config::{Address, JournalConfig};
 use paros_journal::handle::{CallError, Handle, Ticket};
 use paros_journal::task::{
     Policy, TaskError, run_batcher, run_controller, run_lost_node, run_matchmaker, run_node,
-    run_proxy_leader, run_unbatcher,
+    run_proxy_leader, run_replica, run_unbatcher,
 };
 use paros_journal::wire::{ChangeRefusal, ClientCall, Packet, RetireWait};
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, RpcNetwork, storage};
@@ -141,6 +147,7 @@ use disks::{Disks, MatchmakerDisk, NodeDisk};
 use lossy::{Loss, Lossy};
 use planted::{Break, Edge, Planted};
 use recorded::{Framed, Ordered, RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage};
+use replica::{Borrowed, Relearned};
 use stale::{SharedStorage, StaleAccepts};
 use whole::WholeReports;
 use writers::WriterBreak;
@@ -182,6 +189,11 @@ const PROXY_LEADER: &str = "proxy leader";
 /// runs the Phase 2 of each slot on its leader, and a journal runs no
 /// proxy leader alone.
 const PROXY_LEADER_COUNTS: [usize; 3] = [0, 2, 3];
+
+/// The role of a replica of the replica tier (Compartmentalized Paxos
+/// §3.3): it learns the chosen log, answers the clients of its slots, and
+/// votes in no configuration.
+const REPLICA: &str = "replica";
 
 /// The most batchers, and the most unbatchers, that a seed draws. A seed
 /// draws each count from zero: a journal with none sends the requests of
@@ -403,6 +415,9 @@ pub struct ParosJournal {
     edge: Edge,
     /// Which seeds run an acceptor grid ([`ParosJournal::on_a_grid`]).
     grids: Grids,
+    /// Whether the wipes follow each other fast
+    /// ([`ParosJournal::under_fast_wipes`]).
+    fast_wipes: bool,
     /// The planted break that keeps the journal from settling ([`planted`]),
     /// if any.
     planted: Option<Break>,
@@ -555,13 +570,24 @@ impl ParosJournal {
     }
 
     /// The same journal, run on an acceptor grid in every seed, and never
-    /// as a single journal: a control aims its planted break at grids. A
-    /// seed whose node processes hold no grid with its spares runs a 2 by
-    /// 2 grid with no spare.
+    /// as a single journal: a control aims its planted break at grids. From
+    /// the wipe level on, a nemesis asks for wipes of a whole column of the
+    /// grid ([`column_wipe`]), with a planted break or without.
     #[must_use]
     pub fn on_a_grid(self) -> Self {
         Self {
             grids: Grids::Always,
+            ..self
+        }
+    }
+
+    /// The same journal, wiped several times a second at a level that wipes
+    /// disks. The fault engine takes each wipe that the rules of the shards
+    /// allow, so it is at the edge of the rules most of the time.
+    #[must_use]
+    pub fn under_fast_wipes(self) -> Self {
+        Self {
+            fast_wipes: true,
             ..self
         }
     }
@@ -609,8 +635,16 @@ impl ParosJournal {
     /// The configuration of the journal that `topology` runs, with the write
     /// limits of the seed raised to the least record.
     fn config(self, ctx: &SimContext, topology: &Topology) -> JournalConfig {
+        // The tier is checked against the quorum system of the journal, so
+        // it comes after it.
+        let replicas = topology
+            .tasks
+            .iter()
+            .filter(|task| task.role == REPLICA)
+            .map(task_address);
         let mut config = journal_config(ctx, self.id(), topology, self.writers(ctx))
-            .with_quorum(quorum_of(ctx, self.journal));
+            .with_quorum(quorum_of(ctx, self.journal))
+            .with_replicas(replicas);
         let floor = usize::try_from(self.record_floor).expect("a record of a few bytes");
         config.tunables.write_bytes = config.tunables.write_bytes.max(floor);
         // The break of a lost page needs a bootstrap of more than one page.
@@ -723,7 +757,8 @@ pub fn node_task(id: NodeId) -> TaskId {
 /// of the topology.
 const STRIDE: u16 = 1024;
 
-/// How many nodes one machine runs at most in one iteration: the port of
+/// How many nodes, or matchmakers, one machine runs at most in one
+/// iteration: the port of
 /// each one (`PORT + id` of the topology) must fit a `u16`.
 const INCARNATIONS: u16 = 50;
 
@@ -741,8 +776,9 @@ fn incarnation_host(host: &str, n: u16) -> String {
     std::net::SocketAddr::new(socket.ip(), port).to_string()
 }
 
-/// Incarnation `n` of the machine of node task `task`: its node after the
-/// stores of `n` nodes of the machine were lost (#1869 (pool refills)). It
+/// Incarnation `n` of the machine of node or matchmaker task `task`: its
+/// node or matchmaker after the stores of `n` of them on the machine were
+/// lost (#1869 (pool refills)). It
 /// is a task of its own, with its own id (so its own node id and acceptor
 /// id), the same role and process, and its own port. Incarnation 0 is the
 /// task itself.
@@ -811,8 +847,9 @@ async fn serve_matchmaker(
 /// node ([`freed`]).
 const FREED_POLL: Duration = Duration::from_millis(500);
 
-/// Waits until no shard of the nodes of the journal names a node of
-/// `lost`, the earlier nodes of this machine whose stores are lost.
+/// Waits until no shard of `family` (the nodes or the matchmakers of the
+/// journal) names a task of `lost`, the earlier nodes or matchmakers of
+/// this machine whose stores are lost.
 /// moonpool counts the copies of a shard by machine: a new node on the
 /// machine of a lost member would count as that member's copy, and the
 /// fault engine would take one copy past what the configuration can lose.
@@ -822,9 +859,14 @@ const FREED_POLL: Duration = Duration::from_millis(500);
 /// naming a lost node keeps the machine out until the iteration ends: the
 /// node pool still keeps a spare for each lost member. A registration that
 /// comes later names no lost node (`paros_journal::shard::lose_node`), so a
-/// machine that joined and restarts does not wait for its own. Returns early when
-/// the iteration ends.
-async fn freed(ctx: &SimContext, journal: JournalId, lost: &[Task]) {
+/// machine that joined and restarts does not wait for its own. A lost
+/// matchmaker leaves the shards of the matchmakers once the owner replaced
+/// it: the set that names it ends, and the pool that the next handover
+/// declares names it no more (`paros_journal::shard::lose_matchmaker`).
+/// Returns `false` when the iteration ends first. A machine waits only
+/// before the first boot of a new node or matchmaker ([`Joined`]): after a
+/// restart, the shards name the task that joined, on the same machine.
+async fn freed(ctx: &SimContext, journal: JournalId, lost: &[Task], family: Family) -> bool {
     let hosts: Vec<String> = lost
         .iter()
         .map(|task| paros_journal_moonpool::address::host(&task_address(task)))
@@ -835,7 +877,7 @@ async fn freed(ctx: &SimContext, journal: JournalId, lost: &[Task]) {
         let shards = ctx.shards();
         let named = shards.names().into_iter().any(|name| {
             name.starts_with(&prefix)
-                && !name.starts_with(&matchmakers)
+                && name.starts_with(&matchmakers) == (family == Family::Matchmakers)
                 && shards.get(&name).is_some_and(|state| {
                     state
                         .sets
@@ -844,17 +886,28 @@ async fn freed(ctx: &SimContext, journal: JournalId, lost: &[Task]) {
                         .any(|replica| hosts.iter().any(|host| replica.address() == host))
                 })
         });
-        if !named || ctx.time().sleep(FREED_POLL).await.is_err() {
-            return;
+        if !named {
+            return true;
+        }
+        if ctx.time().sleep(FREED_POLL).await.is_err() {
+            return false;
         }
     }
+}
+
+/// The shards that [`freed`] reads: those of the nodes, or those of the
+/// matchmakers ([`paros_journal::shard::matchmaker_family`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Family {
+    Nodes,
+    Matchmakers,
 }
 
 /// The key of [`Joined`] in the state of the iteration.
 const JOINED: &str = "journal-sim joined";
 
-/// The later nodes of the machines ([`incarnation`]) that ran in this
-/// iteration, in the state of the iteration: each one is recorded as
+/// The later nodes and matchmakers of the machines ([`incarnation`]) that
+/// ran in this iteration, in the state of the iteration: each one is recorded as
 /// joined once, at its first boot, and not again after a restart of its
 /// process.
 #[derive(Clone, Default)]
@@ -1253,7 +1306,8 @@ fn lost_nodes(ctx: &SimContext, journal: JournalRef) -> BTreeSet<TaskId> {
         .collect()
 }
 
-/// The matchmakers lost for good in this run: wiped (also before the wipe
+/// The matchmakers lost for good in this run, each incarnation of a
+/// machine ([`incarnation`]) on its own: wiped (also before the wipe
 /// reaches their next boot), blank, with a store that refused on damage,
 /// or whose copy of the matchmaker pool moonpool's fault engine counts as
 /// lost (damage that the store reads only at its next boot). Empty before
@@ -1263,6 +1317,7 @@ fn lost_matchmakers(ctx: &SimContext, journal: JournalRef) -> BTreeSet<TaskId> {
         return BTreeSet::new();
     };
     let disks = Disks::of(ctx.state(), journal);
+    let joined = Joined::of(ctx.state(), journal).lock().clone();
     let damaged = ctx
         .shards()
         .lost(&paros_journal::shard::matchmaker_pool(JournalId(journal.0)));
@@ -1270,14 +1325,23 @@ fn lost_matchmakers(ctx: &SimContext, journal: JournalRef) -> BTreeSet<TaskId> {
         .tasks
         .iter()
         .filter(|task| task.role == MATCHMAKER || task.role == SPARE_MATCHMAKER)
-        .filter(|task| {
+        .flat_map(|task| {
             let ip = &topology.processes[task.process];
-            disks.gone(ctx, task.id, ip)
+            let later = joined
+                .iter()
+                .copied()
+                .filter(move |id| id.0 % STRIDE == task.id.0);
+            std::iter::once(task.id)
+                .chain(later)
+                .map(move |id| (id, ip))
+        })
+        .filter(|(id, ip)| {
+            disks.gone(ctx, *id, ip)
                 || ip
                     .parse::<std::net::IpAddr>()
                     .is_ok_and(|ip| damaged.contains(&ip))
         })
-        .map(|task| task.id)
+        .map(|(id, _)| id)
         .collect()
 }
 
@@ -1347,6 +1411,16 @@ const NODE_PROCESSES: std::ops::RangeInclusive<usize> = 4..=8;
 /// ([`ParosJournal::on_a_grid`]): the smallest grid, 2 by 2, and a spare.
 const GRID_NODE_PROCESSES: std::ops::RangeInclusive<usize> = 5..=8;
 
+/// The spare nodes of a run on a grid on every seed that plants
+/// [`Edge::OneMore`], at least. The break leaves the rule of the node pool
+/// alone, and the pool refuses the loss of a node that no spare replaces: with
+/// one spare, the fault engine never takes the one store more.
+const SPARES_PAST_THE_EDGE: usize = 2;
+
+/// The node processes of such a run: the smallest grid and
+/// [`SPARES_PAST_THE_EDGE`].
+const GRID_NODE_PROCESSES_PAST_THE_EDGE: std::ops::RangeInclusive<usize> = 6..=8;
+
 /// How many processes a seed gives the matchmakers and the spare
 /// matchmakers: three matchmakers and a spare at least, five and two
 /// spares at most. Each seed has a spare matchmaker (#1766 (matchmaker
@@ -1358,6 +1432,13 @@ const MATCHMAKER_PROCESSES: std::ops::RangeInclusive<usize> = 4..=7;
 /// each: two or three (#1766 (matchmaker failure: one owner), open point
 /// 4), so that the owner of a handover can change.
 const CONTROLLER_PROCESSES: std::ops::RangeInclusive<usize> = 2..=3;
+
+/// How many processes a seed gives the replicas: two or three, one for each
+/// replica, so each replica, a copy of the shard of the tier, is on its own
+/// machine. A seed runs one replica on each of them, when they are more
+/// than the failures that the first configuration tolerates; otherwise it
+/// runs no tier (two processes and five members), and its nodes learn alone.
+const REPLICA_PROCESSES: std::ops::RangeInclusive<usize> = 2..=3;
 
 /// The share of the seeds that run a single journal: one node, no copy
 /// elsewhere (`paros_journal::config::Replication::Single`).
@@ -1421,7 +1502,9 @@ impl Tasks for ParosJournal {
     /// which hold nothing and take any fault at random (#1766 (matchmaker
     /// failure: one owner), open point 4); and the other stateless tasks
     /// (the batchers, the unbatchers and the proxy leaders), which take
-    /// any fault at random too. The nodes, the matchmakers and the controllers are spread: each
+    /// any fault at random too. The replicas follow the shard of their tier
+    /// (`paros_journal::shard::replicas`), which the leader declares with
+    /// the nodes. The nodes, the matchmakers, the controllers and the replicas are spread: each
     /// runs on a machine of its own, as a placement of a journal puts them,
     /// so each copy of a shard is on its own machine, and the loss of one
     /// machine takes one controller. The batchers, the unbatchers and the
@@ -1431,9 +1514,10 @@ impl Tasks for ParosJournal {
             Group {
                 name: "nodes",
                 roles: &[NODE, SPARE],
-                processes: match self.grids {
-                    Grids::Swarm => NODE_PROCESSES,
-                    Grids::Always => GRID_NODE_PROCESSES,
+                processes: match (self.grids, self.edge) {
+                    (Grids::Swarm, _) => NODE_PROCESSES,
+                    (Grids::Always, Edge::OneMore) => GRID_NODE_PROCESSES_PAST_THE_EDGE,
+                    (Grids::Always, _) => GRID_NODE_PROCESSES,
                 },
                 faults: GroupFaults::Dynamic,
                 spread: true,
@@ -1450,6 +1534,13 @@ impl Tasks for ParosJournal {
                 roles: &[CONTROLLER],
                 processes: CONTROLLER_PROCESSES,
                 faults: GroupFaults::Random,
+                spread: true,
+            },
+            Group {
+                name: "replicas",
+                roles: &[REPLICA],
+                processes: REPLICA_PROCESSES,
+                faults: GroupFaults::Dynamic,
                 spread: true,
             },
             Group {
@@ -1470,14 +1561,18 @@ impl Tasks for ParosJournal {
         // has a spare to move onto: with none, every move it draws names
         // the members in force.
         let node_processes = Topology::processes_in(ctx, "nodes");
-        let least_spares = usize::from(wipes || moves_on(self.level));
+        let least_spares = if self.grids == Grids::Always && self.edge == Edge::OneMore {
+            SPARES_PAST_THE_EDGE
+        } else {
+            usize::from(wipes || moves_on(self.level))
+        };
         let grids: Vec<(usize, usize)> = GRIDS
             .into_iter()
             .filter(|(rows, cols)| rows * cols + least_spares <= node_processes)
             .collect();
         assert!(
             self.grids == Grids::Swarm || !grids.is_empty(),
-            "a run on a grid on every seed has the processes of a 2 by 2 grid and a spare"
+            "a run on a grid on every seed has the processes of a 2 by 2 grid and its spares"
         );
         let grid_odds = match self.grids {
             Grids::Swarm => GRID_ODDS,
@@ -1535,6 +1630,15 @@ impl Tasks for ParosJournal {
             .filter(|count| *count == 0 || *count > failures)
             .collect();
         let proxy_leaders = counts[ctx.random().random_range(0..counts.len())];
+        // A tier of one replica on each process of the group, when it has
+        // more replicas than the failures that the first configuration
+        // tolerates ([`REPLICA_PROCESSES`]).
+        let replica_processes = Topology::processes_in(ctx, "replicas");
+        let replicas = if replica_processes > failures {
+            replica_processes
+        } else {
+            0
+        };
         let mut roles = vec![NODE; nodes];
         roles.extend(vec![SPARE; spares]);
         roles.extend(vec![MATCHMAKER; matchmakers]);
@@ -1543,6 +1647,7 @@ impl Tasks for ParosJournal {
         roles.extend(vec![BATCHER; batchers]);
         roles.extend(vec![UNBATCHER; unbatchers]);
         roles.extend(vec![PROXY_LEADER; proxy_leaders]);
+        roles.extend(vec![REPLICA; replicas]);
         Shape {
             roles,
             // The journal declares its own shards: its leader knows which
@@ -1591,6 +1696,14 @@ impl ParosJournal {
         if task.role == NODE || task.role == SPARE {
             return self.run_machine(task, topology, ctx, &recorder).await;
         }
+        if task.role == REPLICA {
+            return self.run_replica(task, topology, ctx, &recorder).await;
+        }
+        if task.role == MATCHMAKER || task.role == SPARE_MATCHMAKER {
+            return self
+                .run_matchmaker_machine(task, topology, ctx, &recorder)
+                .await;
+        }
         let config = self.config(ctx, topology);
         match self.run_one(task, topology, ctx, recorder, &config).await? {
             Ended::Lost | Ended::Rests => {
@@ -1598,6 +1711,52 @@ impl ParosJournal {
                 Ok(())
             }
         }
+    }
+}
+
+impl ParosJournal {
+    /// Runs replica `task` of the replica tier until the iteration ends.
+    /// A replica whose store refused on damage, at a level that damages
+    /// disks, runs again at once on a new store under the same index, on
+    /// the same runtime, as a replica whose disk a wipe emptied does at its
+    /// next boot ([`Disks::replica`]): it holds no promise and no vote, and
+    /// catches up from the nodes. At a level with honest disks, damage is
+    /// a finding ([`task_stopped`]).
+    async fn run_replica(
+        &self,
+        task: &Task,
+        topology: &Topology,
+        ctx: &SimContext,
+        recorder: &Recorder,
+    ) -> Result<(), Stop> {
+        let config = self.config(ctx, topology);
+        let index = stateless_index(topology, task);
+        let disks = Disks::of(ctx.state(), self.journal);
+        let (driver, network) = runtime(ctx, &config, &task.address, &task_address(task)).await?;
+        let network = RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {}));
+        let _serving = recorder.serves();
+        let replica = async {
+            let mut lost = false;
+            loop {
+                let (inner, again) = disks
+                    .replica(ctx, task.id, index, config.replica_config(index), lost)
+                    .await
+                    .map_err(disk)?;
+                let store = Relearned { inner, again };
+                let clock = MoonpoolClock(ctx.time().clone());
+                match run_replica(&config, index, store, Borrowed(&network), clock).await {
+                    Err(TaskError::Storage(error))
+                        if storage::is_damage(&error) && self.level.damages_disks() =>
+                    {
+                        // A replica is not lost with its store (no event,
+                        // unlike a node): it starts again empty.
+                        lost = true;
+                    }
+                    ran => return ran.map_err(task_stopped),
+                }
+            }
+        };
+        Box::pin(beside(driver, replica)).await.map_err(stopped)?
     }
 }
 
@@ -1609,6 +1768,13 @@ enum Ended {
     /// The task retired, or stops for good in this iteration for another
     /// reason.
     Rests,
+}
+
+impl Ended {
+    /// [`Ended::Lost`] when `lost`, else [`Ended::Rests`].
+    fn lost_if(lost: bool) -> Self {
+        if lost { Self::Lost } else { Self::Rests }
+    }
 }
 
 impl ParosJournal {
@@ -1631,12 +1797,10 @@ impl ParosJournal {
         let node = task.role == NODE || task.role == SPARE;
         let matchmaker = task.role == MATCHMAKER || task.role == SPARE_MATCHMAKER;
         if stays_down(task, ctx, &disks, &retired, &recorder) {
-            // A node whose store refused on damage is lost.
-            return Ok(if node && disks.damaged(task.id) {
-                Ended::Lost
-            } else {
-                Ended::Rests
-            });
+            // A node or a matchmaker whose store refused on damage is lost.
+            return Ok(Ended::lost_if(
+                (node || matchmaker) && disks.damaged(task.id),
+            ));
         }
         // A node with no identity mark never runs under its id: `run_node`
         // refuses its blank disk (below), its machine is a new node now, and
@@ -1663,9 +1827,9 @@ impl ParosJournal {
             let ran = serve_matchmaker(ctx, &config, task, store, driver, network, &recorder).await;
             if lost {
                 // A matchmaker must refuse its blank disk, and nothing else:
-                // then it never runs again in this iteration.
+                // then it never runs again under its id.
                 refused_blank_store(ran.map_err(stopped)?, task)?;
-                return Ok(Ended::Rests);
+                return Ok(Ended::Lost);
             }
             ran
         } else {
@@ -1697,6 +1861,7 @@ impl ParosJournal {
                         me: id,
                         config: config.clone(),
                         kept: Mutex::new(Vec::new()),
+                        held_back: Mutex::default(),
                         accepts: AtomicU64::new(0),
                     };
                     Box::pin(run_node(&config, id, storage, network, clock, random)).await
@@ -1739,7 +1904,7 @@ impl ParosJournal {
         } else {
             return ran.map_err(task_stopped).map(|()| Ended::Rests);
         }
-        Ok(if node { Ended::Lost } else { Ended::Rests })
+        Ok(Ended::lost_if(node || matchmaker))
     }
 
     /// The store of node `task`, recorded, with the planted break of the
@@ -1800,8 +1965,11 @@ impl ParosJournal {
             let previous: Vec<Task> = (0..n).map(|m| incarnation(task, m)).collect();
             let ended = {
                 let run = std::pin::pin!(async {
-                    if n > 0 {
-                        freed(ctx, self.id(), &previous).await;
+                    if n > 0 && !joined.lock().contains(&node.id) {
+                        if !freed(ctx, self.id(), &previous, Family::Nodes).await {
+                            ctx.shutdown().cancelled().await;
+                            return Ok(Ended::Rests);
+                        }
                         let disks = Disks::of(ctx.state(), self.journal);
                         for lost in &previous {
                             disks.clear_node(ctx, lost.id).await.map_err(disk)?;
@@ -1810,9 +1978,8 @@ impl ParosJournal {
                             true,
                             "journal-sim: a lost node's machine joins under a new id"
                         );
-                        if joined.lock().insert(node.id) {
-                            recorder.joined();
-                        }
+                        joined.lock().insert(node.id);
+                        recorder.joined();
                     }
                     self.run_one(&node, topology, ctx, recorder, &config).await
                 });
@@ -1849,6 +2016,67 @@ impl ParosJournal {
         }
         while let Some(served) = lost.next().await {
             served?;
+        }
+        ctx.shutdown().cancelled().await;
+        Ok(())
+    }
+}
+
+impl ParosJournal {
+    /// Runs the machine of matchmaker `task`: its matchmaker, and after
+    /// each loss of the store of a matchmaker, a new matchmaker under a new
+    /// id ([`incarnation`]), as an operator hands the machine to the journal
+    /// again (#1869 (pool refills)). The new matchmaker runs with the
+    /// `JournalConfig` of the journal and its own id and address, and
+    /// announces itself to the controllers, which offer it as a spare
+    /// matchmaker. A matchmaker that lost its store answers nothing.
+    async fn run_matchmaker_machine(
+        &self,
+        task: &Task,
+        topology: &Topology,
+        ctx: &SimContext,
+        recorder: &Recorder,
+    ) -> Result<(), Stop> {
+        let base = self.config(ctx, topology);
+        let joined = Joined::of(ctx.state(), self.journal);
+        for n in 0.. {
+            assert!(
+                n < INCARNATIONS,
+                "the machine of task {} lost the stores of {INCARNATIONS} matchmakers in one \
+                 iteration",
+                task.id.0
+            );
+            let matchmaker = incarnation(task, n);
+            let id = matchmaker_id(matchmaker.id);
+            let mut config = base.clone();
+            let recorder = recorder.incarnation(matchmaker.id);
+            if n > 0 {
+                config.matchmakers.insert(id, task_address(&matchmaker));
+                if !joined.lock().contains(&matchmaker.id) {
+                    let previous: Vec<Task> = (0..n).map(|m| incarnation(task, m)).collect();
+                    if !freed(ctx, self.id(), &previous, Family::Matchmakers).await {
+                        break;
+                    }
+                    let disks = Disks::of(ctx.state(), self.journal);
+                    for lost in &previous {
+                        disks.clear_matchmaker(ctx, lost.id).await.map_err(disk)?;
+                    }
+                    assert_sometimes!(
+                        true,
+                        "journal-sim: a lost matchmaker's machine joins under a new id"
+                    );
+                    joined.lock().insert(matchmaker.id);
+                    recorder.matchmaker_joined();
+                }
+                paros_journal::shard::join_matchmaker(&config, id, task_address(&matchmaker));
+            }
+            match self
+                .run_one(&matchmaker, topology, ctx, recorder, &config)
+                .await?
+            {
+                Ended::Lost => paros_journal::shard::lose_matchmaker(&config, id),
+                Ended::Rests => break,
+            }
         }
         ctx.shutdown().cancelled().await;
         Ok(())
@@ -1967,6 +2195,10 @@ impl System for ParosJournal {
         true
     }
 
+    fn wipe_interval_ms(&self) -> Option<std::ops::Range<usize>> {
+        self.fast_wipes.then_some(100..400)
+    }
+
     fn groups(&self) -> Vec<&'static str> {
         Tasks::groups(self).iter().map(|group| group.name).collect()
     }
@@ -2004,7 +2236,7 @@ impl System for ParosJournal {
             topology
                 .tasks
                 .iter()
-                .filter(|task| [BATCHER, UNBATCHER, PROXY_LEADER].contains(&task.role))
+                .filter(|task| [BATCHER, UNBATCHER, PROXY_LEADER, REPLICA].contains(&task.role))
                 .map(|task| task.id)
                 .collect(),
         )
@@ -2107,24 +2339,30 @@ impl System for ParosJournal {
     }
 
     /// The one size of a grid journal, or 3 or 5 nodes; each a size whose
-    /// configuration the proxy leaders of the journal can serve: none, or
-    /// more than the failures that it tolerates
+    /// configuration the proxy leaders and the replicas of the journal can
+    /// serve: none, or more than the failures that it tolerates
     /// (`JournalConfig::configuration`).
     fn move_sizes(&self, ctx: &SimContext) -> Vec<usize> {
         let quorum = quorum_of(ctx, self.journal);
-        let proxies = runner::topology(ctx, self)
-            .of_journal(self.journal)
-            .tasks
-            .iter()
-            .filter(|task| task.role == PROXY_LEADER)
-            .count();
+        let topology = runner::topology(ctx, self).of_journal(self.journal);
+        let count = |role: &str| {
+            topology
+                .tasks
+                .iter()
+                .filter(|task| task.role == role)
+                .count()
+        };
+        let (proxies, replicas) = (count(PROXY_LEADER), count(REPLICA));
         let sizes = match quorum {
             QuorumSystem::Grid { rows, cols } => vec![rows * cols],
             QuorumSystem::Majority => vec![3, 5],
         };
         sizes
             .into_iter()
-            .filter(|size| proxies == 0 || proxies > quorum.tolerated_failures(*size))
+            .filter(|size| {
+                let failures = quorum.tolerated_failures(*size);
+                (proxies == 0 || proxies > failures) && (replicas == 0 || replicas > failures)
+            })
             .collect()
     }
 
@@ -2139,7 +2377,12 @@ impl System for ParosJournal {
 
     fn processes(&self, builder: SimulationBuilder) -> SimulationBuilder {
         let builder = runner::processes(builder, &Arc::new(*self), self.level);
-        nemeses(builder, self.level, &[self.journal])
+        let builder = nemeses(builder, self.level, &[self.journal]);
+        if self.grids == Grids::Always && self.level >= Level::Wipe {
+            let journal = self.journal;
+            return builder.fault_factory(move || Box::new(column_wipe::ColumnWipe { journal }));
+        }
+        builder
     }
 
     async fn connect(&self, ctx: &SimContext) -> SimulationResult<Connection> {

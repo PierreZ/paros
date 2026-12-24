@@ -39,8 +39,9 @@ use paros_journal_moonpool::JournalRpc;
 use paros_protocol::{
     Catalog, CatalogServer, CellController, CellControllerRef, CellControllerServer, CreateReply,
     CreateRequest, CreateTenantRequest, FormationServer, HealthReply, HealthRequest, ListReply,
-    ListRequest, ListTenantsRequest, OpenReply, OpenRequest, PlanReply, PlanRequest, RegisterReply,
-    RegisterRequest, Status, WHERE_IS, WhereIs, WhereRequest,
+    ListRequest, ListTenantsRequest, MachinesReply, MachinesRequest, OpenReply, OpenRequest,
+    PlanReply, PlanRequest, RegisterReply, RegisterRequest, ReportReply, ReportRequest, Status,
+    WHERE_IS, WhereIs, WhereRequest,
 };
 use paros_replicated_state_machine::StateMachine;
 use parosctl::{Cli, CommandError};
@@ -112,6 +113,14 @@ impl Catalog for Machine {
 
     async fn list(&self, request: ListRequest) -> ListReply {
         answer::list(Some(&self.journals.fold(None).await.0), &request)
+    }
+
+    fn report(&self, _: ReportRequest) -> impl Future<Output = ReportReply> {
+        future::ready(ReportReply::default())
+    }
+
+    async fn machines(&self, _: MachinesRequest) -> MachinesReply {
+        answer::machines(Some(&self.journals.fold(None).await.0))
     }
 
     fn plan(&self, _: PlanRequest) -> impl Future<Output = PlanReply> {

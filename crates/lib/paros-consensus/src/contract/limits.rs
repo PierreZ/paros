@@ -50,12 +50,25 @@ const _: () = assert!(CATCHUP_BATCH > 0);
 /// is why the window is not shorter than an election.
 pub const READ_TTL_TICKS: u64 = 20;
 
+/// The ticks after which a reader takes an acceptor that did not answer a round
+/// of pre-reads for a silent one, and sends its next reads to a row without it
+/// (`crate::reader::Reader`). The round itself stays open for
+/// [`READ_TTL_TICKS`], so a slow answer still counts. The floor is one normal
+/// round trip: below it, an acceptor that answers in time counts as silent. An
+/// answer arrives within one tick on a healthy link, and the round can open just
+/// before a tick, so 3 leaves one tick to spare. An answer to any round excuses
+/// the acceptor for the rounds opened before it, so one that answers each round
+/// late, at a steady rate, is not silent.
+pub const READ_SILENT_TICKS: u64 = 3;
+
 /// The most reads one `Read` carries (`crate::reader::Reader`'s batch):
 /// a replica ignores a larger one.
 pub const READ_BATCH: usize = 64;
 
 // A read must outlive the tick it opened in, or no row could ever answer it.
 const _: () = assert!(READ_TTL_TICKS > 0);
+// The reads after a silent acceptor go elsewhere before the round expires.
+const _: () = assert!(0 < READ_SILENT_TICKS && READ_SILENT_TICKS < READ_TTL_TICKS);
 
 /// The most registrations one `MatchB` page carries
 /// ([`crate::matchmaker::MatchOutcome::Registered`]). A registry retains one record per ballot

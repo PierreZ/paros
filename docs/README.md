@@ -8,6 +8,7 @@ Design, research and notes behind paros. No code here.
   - `cell.md`: the design of a parosd cell: its crates, the controller, tenants, copysets, limits.
   - `consensus-overview.md`: how the roles of the core fit, and the matchmaker set handover.
   - `consensus-rules.md`: matchmaking, reconfiguration, GC, retirement, generations.
+  - `failure-contract.md`: what a journal owes when a role stops answering: degraded, moved or healed.
   - `journal-calls.md`: the calls of `paros-journal` and what each one promises.
   - `journal-controller.md`: the rules and decisions of `paros-controller`.
   - `known-limits.md`: what the code does not do, as numbered entries.
@@ -25,6 +26,7 @@ Design, research and notes behind paros. No code here.
 - `references/talks/<name>.md` and `references/articles/<name>.md`: a transcript of a talk or
   a digest of a blog post, headed by its source URL.
 - `analysis/`: our own notes, drawn from the papers and other implementations.
+- `demo.md`: a cell of five `parosd` on your machine, command by command.
 - `dev-setup.md`: Nix, and the setup of Claude Code on the web.
 
 When you add a paper, keep the `paper.pdf` and `transcript.md` pair. When you add an

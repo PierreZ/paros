@@ -13,18 +13,26 @@ parosd --listen 127.0.0.1:4501 --data ./cell/1 --cell 127.0.0.1:4501,127.0.0.1:4
 - `--cell`, or `PAROS_CELL`, names the machines of the cell. A machine that lost
   its disk asks them for the plan.
 
-The program prints two lines on stderr when it starts, and one when it fails.
-The second line says which machine it is, and warns before it deletes the stores
-of an older one. SIGINT and SIGTERM end it at once with code 0. The other exit
-codes:
+The program logs on stderr, one line for each fact: what it found on its disk,
+which journals it runs tasks for, a task that ended, when it becomes the
+controller, and the error that ends it. It warns before it deletes the stores of
+an older machine. `--log`, or `PAROSD_LOG`, sets the level.
+
+SIGINT and SIGTERM end the program at once with code 0. A start waits up to ten
+seconds for the lock, because the process before it can still end. The other
+exit codes:
 
 | Code | Meaning |
 |---|---|
 | 75 | the disk or the network failed: start the same command again. An address that the host does not have now counts here too, because it can come back |
 | 70 | a wrong flag or a bug: the same command fails again |
 
+The program raises its soft limit of open files to the hard one: each store
+holds about four files.
+
 Whoever runs the program starts it again after 75. `scripts/demo-cell.sh` has
-the loop, and runs five machines on one host.
+the loop, and runs five machines on one host. `docs/demo.md` is that demo, to
+type by hand.
 
 The library:
 
@@ -34,18 +42,27 @@ returns only on an error.
 - `src/machine.rs`: `run`. It opens the disk, starts the tasks that the
   manifest names, and answers the calls of the cell.
 - `src/flags.rs` and `src/main.rs`: the program.
+- `src/events.rs`: the lines of the log.
 - `src/disk.rs`: the manifest and the directory of each store, with the format
   rule.
 - `src/follow.rs`: reads the control journal again and again, and gives the
   state of the cell to the machine. It answers the calls that need a new read.
+- `src/controller.rs`: the candidate for the controller of the cell, and the
+  controller while the machine has the turn. `src/controller/create.rs`: how
+  it creates a tenant or a journal.
+- `src/journal.rs`: opens the two journals of the cell.
 - `src/tasks.rs`: runs the tasks of paros-journal, each on its own store.
-- `src/watch.rs`: what a program sees of the disk that the machine found and of
-  its tasks. A simulation puts its recorders there. A program that wants only
-  what the machine found gives `Reports`.
+- `src/watch.rs`: what a program sees of the disk that the machine found, of
+  its tasks and of the controller. A simulation puts its recorders there. A
+  program that wants only what the machine found gives `Reports`.
 - `src/answer.rs`: the answer to each call of a cell, a pure function of the
   state that the machine holds.
 - `src/join.rs`: the two calls that bring a machine in the cell. `plan` asks any
   machine for the plan, and `register` asks the controller.
+
+The controller does one thing at a time. A create that has no answer waits
+while the controller finds out whether its record landed. Every call to a
+machine that does not serve gets "not ready", and the client asks again.
 
 The rules of a cell are in `crates/lib/paros-control`, and the design is in
 `docs/design/cell.md`. `crates/sim/parosd-sim` runs five machines under faults.
@@ -67,7 +84,7 @@ The rules of a cell are in `crates/lib/paros-control`, and the design is in
    first. It gets the plan from another machine and reads the control journal.
    It finds its old id at its own address, and answers that the nodes of that id
    are lost. The journals heal on their spares. It gets no new journal before it
-   is registered, which needs #1898 (the cell controller).
+   is registered, which needs the next parts of #1898 (the cell controller).
 
 When the disk fails or does not answer in time, `run` returns
 `MachineError::Failed`. The program must end the whole process and start it
@@ -89,8 +106,11 @@ leader and for a read, on real sockets. `scripts/demo-cell.sh` runs it.
   power cut can lose an acknowledged write.
 - The program says what it found on its disk when it starts, and logs nothing
   more until its end.
-- No machine is the controller yet, so `WhereIs` names none (#1898, the cell
-  controller).
+- The controller answers `register` with "not ready" (the next
+  parts of #1898, the cell controller).
+- A machine that formats or checks its stores does nothing else meanwhile. When
+  its disk is so slow that this takes longer than the lease, a controller loses
+  its turn, and another machine takes over.
 - The state of a machine is as old as its last read (`Settings::follow`). It is
   enough to open a journal that it holds. Before the machine says that a journal
   or a tenant is not there, or gives a list, it reads the control journal again.

@@ -29,9 +29,13 @@ test them.
   cell books this journal, and the journal of the election, on the first
   machines.
 - **One controller at a time.** The writer of the control journal is the
-  controller. It answers `create_tenant`, `create` and `register`. The
-  election says which machine it is ("The election" below). The program that
-  joins it comes with #1898 (the cell controller).
+  controller. It answers `create_tenant`, `create` and `health`. Every machine
+  that has the plan is a candidate of the election ("The election" below). The
+  machine that has the turn takes the control journal, reads it to its end, and
+  only then serves (the rules are in `cell/reign.rs` of `paros-control`). When
+  its lease runs out, it changes nothing more. It goes on when the election
+  gives it the same term again, and stops when another machine has the turn.
+  The fence of the control journal keeps the cell safe also when it does not.
 - **Tenants.** Each journal belongs to one tenant, and its name is unique in
   that tenant. A tenant and a journal have a name, a string, and an id, a
   `u64`. The two journals of the cell belong to the **cell tenant**, which has
@@ -85,7 +89,7 @@ test them.
    when another one is there by then.
 5. **Journals share copysets.** See the next section.
 6. **Two services and one fixed call.** Every machine serves `open`, `list`,
-   `list_tenants` and `plan`. Only the controller serves `create_tenant`,
+   `list_tenants`, `plan`, `report` and `machines`. Only the controller serves `create_tenant`,
    `create`, `register` and `health`. The fixed call `WhereIs` gives a
    reference to both. The reference of the controller dies when its machine
    stops being the controller, or restarts.
@@ -100,8 +104,12 @@ test them.
    read of the control journal that began after the call. When that journal does
    not answer, it says "not ready" soon enough for the client to ask another
    machine.
-9. **A new journal goes to machines that answer.** The controller says which
-   ones do, and only they are members. A machine that does not answer is a
+9. **A new journal goes to machines that answer.** The controller asks every
+   machine in service for its id, once a second. A machine that misses two
+   rounds, one after the other, is silent, and so is an address that gives
+   another id. A new controller knows nothing: it creates no journal before one
+   whole round. `health` gives what it knows, for a person to see. Nothing
+   heals because of it. Only machines that answer are members. A machine that does not answer is a
    spare when no other one is left. With fewer than three that answer, `create`
    says "not ready".
 
@@ -171,7 +179,11 @@ cell, creates journals in it and writes to every journal under faults. It
 covers the first three of this list, and `machine_reads_an_old_state`,
 `machine_dies_before_its_manifest`, `machine_loses_its_disk`,
 `machine_joins_with_no_controller`, `first_machine_loses_its_disk` and
-`open_while_the_journal_heals`. The others need the cell controller.
+`open_while_the_journal_heals`. The machines run the real controller, so it
+also covers `create_answer_is_lost`, `controller_dies_after_its_write`,
+`controller_is_slow_not_dead`, `controllers_race_for_the_takeover` and
+`reference_of_a_dead_process`. No judge covers `too_few_machines_answer` and
+`create_right_after_a_takeover` yet.
 
 | Scenario | What must hold |
 |---|---|
@@ -239,10 +251,12 @@ library in its own machine, and the journal of the election is the only server.
 
 ## Limits
 
-- No machine joins the election, and no code checks the health of a machine.
-  The rules exist, pure, in `paros-control`: when the controller may write
-  (`cell/reign.rs`) and which machines answer (`cell/health.rs`). The loop
-  that runs them comes in `parosd` with #1898 (the cell controller).
+- The controller does not answer `register` yet. The next parts of #1898 (the
+  cell controller) do that. It also writes no checkpoint of the
+  control journal yet.
+- After the controller dies, `create` says "not ready" until the election ends
+  the silent session and the next controller read the control journal: about 12
+  seconds with the default times. A client asks for longer than that.
 - The placement knows only what its caller says about the machines that
   answer. A machine that dies right after that can be a member of the new
   journal, and the spares then heal it.

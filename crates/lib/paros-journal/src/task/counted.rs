@@ -1,7 +1,7 @@
 //! The image of a node store, with the counts of the journal: a format
 //! marker records no count (#754 (counts off the format marker)), so the
-//! node task gives the core the count of proxy leaders that the journal
-//! runs now, at each boot.
+//! node task and the replica task give the core the counts of proxy
+//! leaders and replicas that the journal runs now, at each boot.
 
 use paros_consensus::contract::{Config, HardState, RetireMark, StoredConfig};
 use paros_consensus::journal::Command;
@@ -9,16 +9,19 @@ use paros_consensus::journal::JournalState;
 use paros_consensus::{Ballot, Slot};
 
 /// `image` as the core boots on it: its configuration names
-/// `proxy_count` proxy leaders, and everything else is the image's.
-pub(super) struct Counted<'a, I> {
-    pub(super) image: &'a I,
-    pub(super) proxy_count: usize,
+/// `proxy_count` proxy leaders and `replica_count` replicas, and
+/// everything else is the image's.
+pub(crate) struct Counted<'a, I> {
+    pub(crate) image: &'a I,
+    pub(crate) proxy_count: usize,
+    pub(crate) replica_count: usize,
 }
 
 impl<I: paros_consensus::Storage> paros_consensus::Storage for Counted<'_, I> {
     fn initial_state(&self) -> (HardState, Config) {
         let (hard, mut config) = self.image.initial_state();
         config.proxy_count = self.proxy_count;
+        config.replica_count = self.replica_count;
         (hard, config)
     }
 
@@ -92,6 +95,7 @@ mod tests {
         let counted = Counted {
             image: &image,
             proxy_count: 2,
+            replica_count: 0,
         };
         let (_, booted) = counted.initial_state();
         assert_eq!(booted.proxy_count, 2, "the count of the journal now");

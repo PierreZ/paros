@@ -1,11 +1,8 @@
 //! `parosctl write`, `parosctl read` and [`paros_client::Journal`] against
 //! five real machines, on the simulated network and disks of moonpool-sim.
 //!
-//! No machine is the controller of the cell yet. The test plays it one time:
-//! it writes the creation of one tenant and of one journal to the control
-//! journal, and stops. The machines then start the tasks of the journal by
-//! themselves. So every test here also shows that a journal answers with no
-//! controller.
+//! `parosctl` creates one tenant and one journal first, through the controller
+//! that the machines elected.
 //!
 //! [`Typed::judge`] holds a whole read to what the commands said. Each
 //! control is a client that breaks one rule, and the judge must name it.
@@ -26,22 +23,22 @@ use moonpool_sim::{
     SimulationBuilder, SimulationError, SimulationResult, TimeProvider, Workload,
 };
 use paros_client::{
-    Calls, Client, ClientError, Journal, JournalError, JournalName, LeaderUuid, Patience,
-    RequestId, Seq, TenantId, TenantName, Value, WriteLimits, rpc_config,
+    Client, ClientError, Journal, JournalError, JournalName, LeaderUuid, Patience, Seq, TenantName,
+    Value, WriteLimits, rpc_config,
 };
-use paros_consensus::journal::{JournalId, WriterMode};
-use paros_control::cell::{Cell, Creation, Plan};
-use paros_journal::handle::{CallError, Handle};
-use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, address};
-use paros_replicated_state_machine::{Error, Member, Tunables};
+use paros_journal::handle::CallError;
+use paros_journal_moonpool::JournalRpc;
 use parosctl::{Cli, CommandError, data, program};
-use parosd::{Reports, Settings, join as joins};
+use parosd::{Reports, Settings};
 
 /// The machines of the cell: the processes `10.0.1.1` to `10.0.1.5`.
 const MACHINES: u8 = 5;
 
 /// The journal of every test.
 const ORDERS: &str = "acme/orders";
+
+/// Its tenant.
+const TENANT: &str = "acme";
 
 /// The time between two looks at what the tests share.
 const POLL: Duration = Duration::from_millis(50);
@@ -75,7 +72,7 @@ fn failed(error: impl std::fmt::Display) -> SimulationError {
 }
 
 fn acme() -> TenantName {
-    TenantName::new("acme").expect("a name")
+    TenantName::new(TENANT).expect("a name")
 }
 
 fn orders() -> JournalName {
@@ -177,6 +174,8 @@ struct Shared {
     down: BTreeSet<String>,
     /// The journal exists: the second client starts.
     created: bool,
+    /// The first client ended, also with an error.
+    over: bool,
     /// How many clients have no more commands to run.
     ended: usize,
     typed: Typed,
@@ -242,20 +241,6 @@ async fn with_client<T>(
     patience: Patience,
     work: impl AsyncFnOnce(&Client<SimProviders>) -> SimulationResult<T>,
 ) -> SimulationResult<T> {
-    let (driver, _, client) = network(ctx, patience).await?;
-    match select(pin!(work(&client)), pin!(driver.run())).await {
-        Either::Left((done, _)) => done,
-        Either::Right((error, _)) => Err(failed(error)),
-    }
-}
-
-type Network = (
-    RpcDriver<SimProviders>,
-    (Calls<SimProviders>, JournalRpc<SimProviders>, SocketAddr),
-    Client<SimProviders>,
-);
-
-async fn network(ctx: &SimContext, patience: Patience) -> SimulationResult<Network> {
     let config = rpc_config(WriteLimits::DEFAULT, RpcConfig::default());
     let providers = ctx.providers().clone();
     let at = format!("{}:0", ctx.my_ip());
@@ -263,10 +248,12 @@ async fn network(ctx: &SimContext, patience: Patience) -> SimulationResult<Netwo
     let (driver, rpc) = listening.await.map_err(failed)?;
     let me = rpc.address().expect("the runtime listens");
     let journals = JournalRpc::register(&rpc, &config).map_err(failed)?;
-    let machines: Vec<SocketAddr> = (1..=MACHINES).map(socket).collect();
-    let calls = Calls::new(providers.clone(), rpc.clone(), machines.clone(), patience);
-    let client = Client::new(providers, rpc, journals.clone(), me, machines, patience);
-    Ok((driver, (calls, journals, me), client))
+    let machines = (1..=MACHINES).map(socket).collect();
+    let client = Client::new(providers, rpc, journals, me, machines, patience);
+    match select(pin!(work(&client)), pin!(driver.run())).await {
+        Either::Left((done, _)) => done,
+        Either::Right((error, _)) => Err(failed(error)),
+    }
 }
 
 /// Runs `work` on the journal, opened by `client`.
@@ -522,12 +509,16 @@ async fn type_commands(ctx: &SimContext, run: &Run, pen: Pen, who: &str) -> Simu
 enum Case {
     TwoClients(Pen),
     ManyPages,
-    Deposed { again: bool },
+    Deposed {
+        again: bool,
+    },
     OneMachineDies,
     NoAnswer,
     CommandWithoutAnswer,
     DeposedCommand,
     TimeLimit,
+    /// The first client fails before the journal exists.
+    NoJournal,
 }
 
 /// The first client. It forms the cell, and judges at the end.
@@ -540,11 +531,20 @@ impl Workload for First {
     }
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
+        let done = self.commands(ctx).await;
+        // Also after a failure: the second client waits for the journal.
+        self.0.lock().over = true;
+        done
+    }
+}
+
+impl First {
+    async fn commands(&self, ctx: &SimContext) -> SimulationResult<()> {
         let Self(run, case) = self;
-        parosctl(ctx, &["init"]).await?.map_err(failed)?;
-        create(ctx).await?;
-        let empty = format!("The journal `{ORDERS}' has no records\n");
-        assert_eq!(parosctl(ctx, &["read", ORDERS]).await?, Ok(empty));
+        if let Case::NoJournal = case {
+            return Err(failed("setup: no journal"));
+        }
+        form(ctx).await?;
         run.lock().created = true;
         match *case {
             Case::TwoClients(pen) => {
@@ -560,11 +560,13 @@ impl Workload for First {
             Case::CommandWithoutAnswer => command_without_answer(ctx, run).await,
             Case::DeposedCommand => deposed_command(ctx).await,
             Case::TimeLimit => time_limit(ctx, run).await,
+            Case::NoJournal => unreachable!("it ended before the journal"),
         }
     }
 }
 
-/// The second client of [`Case::TwoClients`], with an address of its own.
+/// The second client of [`Case::TwoClients`], with an address of its own. In
+/// every case it waits for the journal, or for the end of the first one.
 struct Second(Run, Case);
 
 #[async_trait]
@@ -575,72 +577,28 @@ impl Workload for Second {
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let Self(run, case) = self;
-        if let Case::TwoClients(pen) = *case {
-            run.until(ctx, |run| run.created).await?;
+        run.until(ctx, |run| run.created || run.over).await?;
+        let created = run.lock().created;
+        if let Case::TwoClients(pen) = *case
+            && created
+        {
             type_all(ctx, run, pen, "second").await?;
         }
         Ok(())
     }
 }
 
-/// Plays the controller: it creates [`ORDERS`] in the control journal.
-async fn create(ctx: &SimContext) -> SimulationResult<()> {
-    let (driver, (calls, journals, me), _) = network(ctx, Patience::DEFAULT).await?;
-    let work = async {
-        let plan = joins::plan(&calls).await.map_err(failed)?;
-        let config = Cell::formed(&plan).describe(plan.control()).config();
-        let me = address(me, "controller");
-        let network = journals.network(&config, &me).map_err(failed)?;
-        let clock = MoonpoolClock(ctx.time().clone());
-        let random = MoonpoolRandom(ctx.random().clone());
-        let (handle, receiver) = Handle::new(config, me, network, clock, &random);
-        let write = write_creation(ctx, &plan, &handle);
-        match select(pin!(write), pin!(receiver.run())).await {
-            Either::Left((done, _)) => done,
-            Either::Right((error, _)) => Err(failed(error)),
-        }
-    };
-    match select(pin!(work), pin!(driver.run())).await {
-        Either::Left((done, _)) => done,
-        Either::Right((error, _)) => Err(failed(error)),
+/// Forms the cell, and creates [`ORDERS`], which is empty.
+async fn form(ctx: &SimContext) -> SimulationResult<()> {
+    for words in [
+        &["init"][..],
+        &["tenant", "create", TENANT],
+        &["create", ORDERS],
+    ] {
+        parosctl(ctx, words).await?.map_err(failed)?;
     }
-}
-
-async fn write_creation<J: paros_replicated_state_machine::journal::Journal>(
-    ctx: &SimContext,
-    plan: &Plan,
-    control: &J,
-) -> SimulationResult<()> {
-    let refused = |error: Error| failed(format!("the control journal: {error:?}"));
-    let mut member = Member::new(
-        control,
-        WriterMode::Single,
-        Cell::formed(plan),
-        Tunables::DEFAULT,
-    );
-    // The first leader of a new journal can need more than one call.
-    let me = LeaderUuid(1);
-    while let Err(error) = member.lead(me).await {
-        if !matches!(
-            error,
-            Error::Journal(paros_replicated_state_machine::journal::CallError::Unknown)
-        ) {
-            return Err(refused(error));
-        }
-    }
-    let cell = |member: &Member<&J, Cell>| member.state().expect("a state").clone();
-    let id = TenantId(ctx.random().random());
-    let tenant = cell(&member).create_tenant(&acme(), RequestId(1), id);
-    let Ok(Creation::Write(tenant)) = tenant else {
-        return Err(failed(format!("create a tenant: {tenant:?}")));
-    };
-    member.propose(&tenant).await.map_err(refused)?;
-    let id = JournalId(ctx.random().random());
-    let journal = cell(&member).create(&acme(), &orders(), RequestId(2), id, |_| true);
-    let Ok(Creation::Write(journal)) = journal else {
-        return Err(failed(format!("create a journal: {journal:?}")));
-    };
-    member.propose(&journal).await.map_err(refused)?;
+    let empty = format!("The journal `{ORDERS}' has no records\n");
+    assert_eq!(parosctl(ctx, &["read", ORDERS]).await?, Ok(empty));
     Ok(())
 }
 
@@ -834,7 +792,13 @@ async fn no_answer(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
             assert!(matches!(next, Err(JournalError::NotWriter)));
             ctx.time().sleep(long).await.map_err(failed)?;
             while let Err(error) = journal.take_over().await {
-                assert!(matches!(error, JournalError::NoAnswer), "{error}");
+                // One machine can refuse a call while the others are still
+                // silent. Both errors say: ask again.
+                let again = matches!(
+                    error,
+                    JournalError::NoAnswer | JournalError::Open(ClientError::NotReady)
+                );
+                assert!(again, "{error}");
             }
             let read = journal.read(Seq(0), Seq(u64::MAX)).await.map_err(failed)?;
             // The third record can be there, one time.
@@ -965,10 +929,6 @@ async fn time_limit(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
         assert!(took <= limit + POLL, "{words:?}: {took:?}");
         Ok::<_, SimulationError>(printed)
     };
-    // Every machine answers, and nobody plays the controller any more.
-    let create = timed(LIMIT, &["tenant", "create", "beta"]).await?;
-    assert_eq!(create, Err(ClientError::NotReady.to_string()));
-
     cut(ctx, run, Duration::from_hours(1)).await?;
     let silent = Err(ClientError::NoAnswer.to_string());
     assert_eq!(timed(LIMIT, &["tenant", "create", "beta"]).await?, silent);
@@ -987,8 +947,8 @@ async fn time_limit(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     assert_eq!(timed(short, &["write", ORDERS, "one"]).await?, maybe);
     heal(ctx, run).await?;
 
-    // The nodes of the journal are down, and the other machines answer: a
-    // command makes several calls, and the limit is for all of them.
+    // Four machines with a node of the journal are down, and the other one
+    // answers: a command makes several calls, and the limit is for all of them.
     let of = with_client(ctx, Patience::DEFAULT, async |client| {
         let tenant = client.tenant(acme());
         tenant.describe(&orders()).await.map_err(failed)
@@ -1002,6 +962,9 @@ async fn time_limit(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     ctx.time().sleep(LIMIT).await.map_err(failed)?;
     let read = timed(LIMIT, &["read", ORDERS]).await?;
     assert!(read.is_err(), "{read:?}");
+    // A machine answers, and no controller can lead without the others.
+    let create = timed(LIMIT, &["tenant", "create", "beta"]).await?;
+    assert_eq!(create, Err(ClientError::NotReady.to_string()));
     run.lock().down.clear();
     ctx.time().sleep(LIMIT).await.map_err(failed)?;
     let wrote = timed(LIMIT, &["write", ORDERS, "one"]).await?;
@@ -1131,4 +1094,12 @@ fn a_command_ends_in_its_time_limit() {
 #[test]
 fn a_command_that_loses_its_place_says_that_it_was_deposed() {
     holds(Case::DeposedCommand, 4);
+}
+
+/// A first client that fails also ends the second one, so the run names the
+/// cause and does not stall.
+#[test]
+fn a_run_whose_first_client_fails_names_the_cause() {
+    let (seed, cause) = red(Case::NoJournal).expect("the first client fails");
+    assert!(cause.contains("setup: no journal"), "{seed}: {cause}");
 }

@@ -7,13 +7,16 @@ use std::time::Duration;
 
 use moonpool_core::{LocalTimeProvider, RandomProvider};
 use moonpool_rpc::{
-    AccessClass, BootstrapAddress, RpcHandle, RpcMethod, RpcProviders, ServiceClient, WellKnownRef,
+    AccessClass, BootstrapAddress, ErrorReason, RpcHandle, RpcMethod, RpcProviders, ServiceClient,
+    WellKnownRef,
 };
-use paros_control::cell::MachineId;
+use paros_consensus::journal::Seq;
+use paros_control::cell::health::TaskHealth;
+use paros_control::cell::{MachineId, Report};
 use paros_protocol::{
-    CatalogClient, CellControllerClient, CreateReply, FormationClient, HealthReply,
-    IdentifyRequest, ListReply, OpenReply, PlanReply, RegisterReply, Status, WHERE_IS, WhereIs,
-    WhereReply, WhereRequest,
+    CatalogClient, CellControllerClient, CreateReply, FormationClient, HealthReply, HealthRequest,
+    IdentifyRequest, ListReply, MachinesReply, OpenReply, PlanReply, RegisterReply, ReportRequest,
+    Status, TaskReport, WHERE_IS, WhereIs, WhereReply, WhereRequest,
 };
 
 /// How long a call is tried.
@@ -45,14 +48,28 @@ impl Patience {
 pub(crate) const NOT_READY: &str =
     "the machines answer, but the cell is not ready: it may have no controller now";
 
+/// The controller that a machine names ([`Calls::health`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Named {
+    /// The machine did not answer in time.
+    Unknown,
+    /// It names none, or one that is no controller now.
+    None,
+    /// The one at this address, which gave no answer in time.
+    Silent(SocketAddr),
+    /// The one at this address, with its answer.
+    At(SocketAddr, HealthReply),
+}
+
 /// Why a call has no answer to use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallError {
     /// No machine answered in time. The call may have an effect.
     NoAnswer,
-    /// Machines answered until the end, and none could serve the call: the
-    /// cell has no controller now, or a machine did not read enough of the
-    /// control journal. The call may have an effect.
+    /// Machines answered in the last round of the call or in its last
+    /// [`Patience::call`], and none could serve the call: the cell has no
+    /// controller now, a machine did not read enough of the control journal,
+    /// or it has too much work. The call may have an effect.
     NotReady,
     /// The cell refused the call.
     Refused(Status),
@@ -95,17 +112,72 @@ answer!(
     CreateReply,
     RegisterReply,
     HealthReply,
-    PlanReply
+    PlanReply,
+    MachinesReply
 );
 
 /// What one try of a call gave.
 enum Once<T> {
     Reply(T),
     /// The machine answers, and the service does not: the machine knows no
-    /// such service, or the reference that it gave is stale.
+    /// such service, the reference that it gave is stale, or the machine has
+    /// too much work to take the call.
     NoService,
     /// The machine does not answer.
     Silent,
+}
+
+impl<T> Once<T> {
+    /// What the machine is when it did not say where its services are, for
+    /// this `reason`.
+    fn without_answer(reason: &ErrorReason) -> Self {
+        match reason {
+            // The machine refused the call, so it is there. A runtime with no
+            // room for its own calls says the same; a client that makes one
+            // call at a time does not come near that limit.
+            ErrorReason::Overloaded => Self::NoService,
+            _ => Self::Silent,
+        }
+    }
+}
+
+/// When the machines answered a call that has no result.
+#[derive(Default)]
+struct Heard {
+    /// When the last whole round of the machines began.
+    round: Option<Duration>,
+    /// When the last try that a machine answered ended.
+    last: Option<Duration>,
+}
+
+impl Heard {
+    /// The error of a call that ends `now`, and that waits for `call` for one
+    /// answer.
+    ///
+    /// The machines answer when one of them did in the last `call`, so one
+    /// lost message does not make them silent. A round that waits for silent
+    /// machines can take longer than that, and then the last whole round
+    /// decides.
+    fn at_the_end(&self, now: Duration, call: Duration) -> CallError {
+        let recent = now.saturating_sub(call);
+        let since = self.round.map_or(recent, |began| began.min(recent));
+        if self.last.is_some_and(|last| last >= since) {
+            CallError::NotReady
+        } else {
+            CallError::NoAnswer
+        }
+    }
+}
+
+/// What answers at an address ([`Calls::who`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Who {
+    /// Nothing.
+    Silent,
+    /// A machine that did not say its id.
+    Answers,
+    /// This machine.
+    Machine(MachineId),
 }
 
 /// The calls of one cell, through any of its machines.
@@ -144,11 +216,20 @@ impl<P: RpcProviders> Calls<P> {
         }
     }
 
-    pub(crate) fn providers(&self) -> &P {
+    pub(crate) fn reaching(&self, machines: Vec<SocketAddr>, patience: Patience) -> Self {
+        let (providers, rpc) = (self.providers.clone(), self.rpc.clone());
+        Self::new(providers, rpc, machines, patience)
+    }
+
+    /// The providers of these calls.
+    #[must_use]
+    pub fn providers(&self) -> &P {
         &self.providers
     }
 
-    pub(crate) fn machines(&self) -> &[SocketAddr] {
+    /// The machines that these calls ask.
+    #[must_use]
+    pub fn machines(&self) -> &[SocketAddr] {
         &self.machines
     }
 
@@ -201,6 +282,101 @@ impl<P: RpcProviders> Calls<P> {
         Some(MachineId(asked.await?.machine))
     }
 
+    /// What the machine at `socket` says about itself, or `None` when it did
+    /// not answer `within` this time. It is asked one time.
+    pub async fn report(&self, socket: SocketAddr, within: Duration) -> Option<Report> {
+        let bind = |at: &WhereReply| CatalogClient::bind(at.catalog.as_ref()?, &self.rpc).ok();
+        let request = ReportRequest {};
+        let asked = self.once(socket, |at| Some(bind(at)?.report()), &request);
+        let Ok(Once::Reply(reply)) = self.providers.time().timeout(within, asked).await else {
+            return None;
+        };
+        let health = |task: &TaskReport| {
+            if task.lost {
+                TaskHealth::Lost
+            } else {
+                TaskHealth::Runs
+            }
+        };
+        let tasks = reply.tasks.iter();
+        Some(Report {
+            machine: MachineId(reply.machine),
+            position: reply.position.map(Seq),
+            tasks: tasks
+                .map(|task| (task.name.clone(), health(task)))
+                .collect(),
+        })
+    }
+
+    /// Who answers at `socket`, asked again and again until a machine says its
+    /// id or `within` is over.
+    pub async fn who(&self, socket: SocketAddr, within: Duration) -> Who {
+        let end = self.providers.time().now() + within;
+        let mut who = Who::Silent;
+        let asks = async {
+            loop {
+                if let Some(at) = self.where_is(socket).await {
+                    who = Who::Answers;
+                    let bound = at.catalog.as_ref();
+                    let bound = bound.and_then(|at| CatalogClient::bind(at, &self.rpc).ok());
+                    if let Some(catalog) = bound {
+                        let service = catalog.report();
+                        let call = self.patience.call;
+                        let asked = service.try_get_reply_within(&ReportRequest {}, call);
+                        if let Ok(reply) = asked.await {
+                            who = Who::Machine(MachineId(reply.machine));
+                            return;
+                        }
+                    }
+                }
+                if !self.pause(end).await {
+                    return;
+                }
+            }
+        };
+        let _ = self.providers.time().timeout(within, asks).await;
+        who
+    }
+
+    /// The controller that the machine at `socket` names, asked for `health`
+    /// again and again until it answers or `within` is over.
+    pub async fn health(&self, socket: SocketAddr, within: Duration) -> Named {
+        let end = self.providers.time().now() + within;
+        let mut said = Named::Unknown;
+        let asks = async {
+            loop {
+                if let Some(at) = self.where_is(socket).await {
+                    said = Named::None;
+                    let Some(named) = at.controller else {
+                        return;
+                    };
+                    let at = named.endpoint().address();
+                    let Ok(service) = CellControllerClient::bind(&named, &self.rpc) else {
+                        return;
+                    };
+                    said = Named::Silent(at);
+                    let service = service.health();
+                    let call = self.patience.call;
+                    let asked = service.try_get_reply_within(&HealthRequest {}, call);
+                    if let Ok(reply) = asked.await {
+                        let done = reply.status == i32::from(Status::Done);
+                        said = if done {
+                            Named::At(at, reply)
+                        } else {
+                            Named::None
+                        };
+                        return;
+                    }
+                }
+                if !self.pause(end).await {
+                    return;
+                }
+            }
+        };
+        let _ = self.providers.time().timeout(within, asks).await;
+        said
+    }
+
     /// Sends `request` to a call of the catalog of a machine.
     ///
     /// # Errors
@@ -241,14 +417,17 @@ impl<P: RpcProviders> Calls<P> {
     /// Where `machine` says that the services are, or `None` without an
     /// answer.
     async fn where_is(&self, machine: SocketAddr) -> Option<WhereReply> {
+        self.locate(machine).await.ok()
+    }
+
+    /// As [`Calls::where_is`], with the reason that there is no answer.
+    async fn locate(&self, machine: SocketAddr) -> Result<WhereReply, ErrorReason> {
         let known = BootstrapAddress::Resolved(machine);
         let target = WellKnownRef::<WhereIs>::new(known, WHERE_IS, AccessClass::Public);
         let calls = target.at(machine).bind(&self.rpc);
         let request = WhereRequest {};
-        calls
-            .try_get_reply_within(&request, self.patience.call)
-            .await
-            .ok()
+        let asked = calls.try_get_reply_within(&request, self.patience.call);
+        asked.await.map_err(|error| error.reason().clone())
     }
 
     /// Sends `request` one time to the service that `route` picks from what
@@ -259,8 +438,9 @@ impl<P: RpcProviders> Calls<P> {
         route: impl Fn(&WhereReply) -> Option<ServiceClient<P, M>>,
         request: &M::Request,
     ) -> Once<M::Reply> {
-        let Some(at) = self.where_is(machine).await else {
-            return Once::Silent;
+        let at = match self.locate(machine).await {
+            Ok(at) => at,
+            Err(reason) => return Once::without_answer(&reason),
         };
         let Some(service) = route(&at) else {
             return Once::NoService;
@@ -282,43 +462,75 @@ impl<P: RpcProviders> Calls<P> {
         M::Reply: Answer,
     {
         let end = self.end();
-        // Whether a machine answered in the last whole round. `None` before
-        // the end of the first one.
-        let mut round: Option<bool> = None;
-        loop {
-            let mut answered = false;
+        let now = || self.providers.time().now();
+        let mut heard = Heard::default();
+        'rounds: loop {
+            let began = now();
             for machine in &self.machines {
-                if let Some(before) = round
-                    && self.over(end)
-                {
-                    answered |= before;
-                    break;
+                if heard.round.is_some() && self.over(end) {
+                    break 'rounds;
                 }
                 // Every failure asks again: a call that did run is safe to
                 // repeat.
                 let reply = match self.once(*machine, &route, request).await {
                     Once::Reply(reply) => reply,
                     Once::NoService => {
-                        answered = true;
+                        heard.last = Some(now());
                         continue;
                     }
                     Once::Silent => continue,
                 };
                 match Status::try_from(reply.status()) {
-                    Ok(Status::NotReady) => answered = true,
+                    Ok(Status::NotReady) => heard.last = Some(now()),
                     Ok(Status::Done) => return Ok(reply),
                     Ok(status) => return Err(CallError::Refused(status)),
                     Err(_) => return Err(CallError::Version),
                 }
             }
-            round = Some(answered);
+            heard.round = Some(began);
             if !self.pause(end).await {
-                return Err(if answered {
-                    CallError::NotReady
-                } else {
-                    CallError::NoAnswer
-                });
+                break;
             }
         }
+        Err(heard.at_the_end(now(), self.patience.call))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CALL: Duration = Duration::from_secs(3);
+
+    fn at_the_end(round: u64, last: Option<u64>) -> CallError {
+        let heard = Heard {
+            round: Some(Duration::from_secs(round)),
+            last: last.map(Duration::from_secs),
+        };
+        heard.at_the_end(Duration::from_secs(20), CALL)
+    }
+
+    #[test]
+    fn one_lost_message_in_the_last_round_does_not_make_a_machine_silent() {
+        assert_eq!(at_the_end(19, Some(18)), CallError::NotReady);
+    }
+
+    #[test]
+    fn a_machine_that_answered_in_a_long_last_round_is_not_silent() {
+        assert_eq!(at_the_end(5, Some(6)), CallError::NotReady);
+    }
+
+    #[test]
+    fn machines_that_stopped_answering_are_silent() {
+        assert_eq!(at_the_end(19, Some(16)), CallError::NoAnswer);
+        assert_eq!(at_the_end(19, None), CallError::NoAnswer);
+    }
+
+    #[test]
+    fn a_machine_that_refuses_a_call_for_its_load_is_there() {
+        let refused = Once::<()>::without_answer(&ErrorReason::Overloaded);
+        assert!(matches!(refused, Once::NoService));
+        let silent = Once::<()>::without_answer(&ErrorReason::Timeout);
+        assert!(matches!(silent, Once::Silent));
     }
 }

@@ -23,11 +23,14 @@ use super::{Address, JournalConfig};
 
 /// Where each known node and matchmaker is: those of a [`JournalConfig`],
 /// and every one learned since. It only grows: a task never changes its
-/// address, and the first address known for a task stays.
+/// address, and the first address known for a task stays. It also knows
+/// where each replica of the tier is ([`JournalConfig::replicas`]), a list
+/// that never changes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AddressBook {
     nodes: BTreeMap<NodeId, Address>,
     matchmakers: BTreeMap<MatchmakerId, Address>,
+    replicas: Vec<Address>,
 }
 
 impl AddressBook {
@@ -37,6 +40,7 @@ impl AddressBook {
         Self {
             nodes: config.nodes.clone(),
             matchmakers: config.matchmakers.clone(),
+            replicas: config.replicas.clone(),
         }
     }
 
@@ -73,10 +77,23 @@ impl AddressBook {
             .collect()
     }
 
-    /// The address of `node`, if the book knows it.
+    /// The address of `node`, if the book knows it: a node, or a replica
+    /// by its id ([`replica_node_id`](super::replica_node_id)).
     #[must_use]
     pub fn get(&self, node: NodeId) -> Option<&Address> {
-        self.nodes.get(&node)
+        match super::replica_index(node) {
+            Some(index) => self.replicas.get(index),
+            None => self.nodes.get(&node),
+        }
+    }
+
+    /// The id and the address of each replica of the tier, in index order:
+    /// the learners that the pool does not name.
+    pub fn replicas(&self) -> impl Iterator<Item = (NodeId, &Address)> {
+        self.replicas
+            .iter()
+            .enumerate()
+            .map(|(index, address)| (super::replica_node_id(index), address))
     }
 
     /// Whether the book knows `node`.

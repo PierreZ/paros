@@ -9,9 +9,13 @@
 //! some members get no answer to any transfer, any truncate or any checkpoint
 //! write of their turn, as when the journal answers more slowly than the
 //! member waits. With many writers, such a checkpoint write can also land only
-//! after some more reads of the member.
+//! after some more reads of the member. In some seeds every member writes one
+//! record of a run at a time and gets no answer to any: the slowest run that
+//! the line can make.
+//! The line also loses one transfer on its way in the turn of some members, and
+//! the first read of the floor after a truncate with no answer.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -45,6 +49,10 @@ const LOSE_FLOOR: f64 = 0.5;
 const LOSE_LEADER: f64 = 0.4;
 const LOSE_FOLD: f64 = 0.7;
 
+/// The odds that the answer of a copy of a write that landed is lost: only a
+/// read then tells the member, which another writer may have replaced.
+const LOSE_COPY: f64 = 0.6;
+
 /// The longest stop of a member after a write. It ends before that when
 /// another member took the writer, wrote a checkpoint and truncated
 /// ([`crate::member`]).
@@ -61,16 +69,41 @@ const STOP_INSIDE: f64 = 0.4;
 const SPLIT: f64 = 0.8;
 const SPLIT_MS: u64 = 400;
 
-/// A checkpoint write that lands late lands after fewer reads than this. A
-/// member reads two times from one checkpoint write to the next.
+/// A checkpoint write that lands late lands after fewer reads than this. The
+/// reads that are under way at once count as one ([`Round`]), and a member
+/// reads two times from one group of checkpoint writes to the next.
 const LATE_READS: u8 = 6;
 
 /// The time between two looks of a stopped member at the event stream.
 const POLL: Duration = Duration::from_millis(100);
 
+/// One read that is under way.
+struct Round<'a> {
+    under_way: &'a AtomicUsize,
+    /// No other read was under way when it began.
+    first: bool,
+}
+
+impl<'a> Round<'a> {
+    fn new(under_way: &'a AtomicUsize) -> Self {
+        Self {
+            under_way,
+            first: under_way.fetch_add(1, Ordering::Relaxed) == 0,
+        }
+    }
+}
+
+impl Drop for Round<'_> {
+    fn drop(&mut self) {
+        self.under_way.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// The journal of a member, behind a line that loses answers.
 pub struct Line<J> {
     inner: J,
+    /// How many reads are under way.
+    reading: AtomicUsize,
     me: MemberId,
     random: SimRandomProvider,
     time: SimTimeProvider,
@@ -90,6 +123,13 @@ pub struct Line<J> {
     /// Whether the line loses the answer of each [`Late`] call in the turn
     /// of the member.
     late: [bool; 3],
+    /// Whether the line still loses the read of the floor after a truncate
+    /// with no answer in the turn of the member. It loses one: the member
+    /// truncates again and reads the floor then.
+    late_floor: AtomicBool,
+    /// Whether the line still loses a transfer on its way in the turn of the
+    /// member. It loses one: the next copy lands.
+    drops_transfer: AtomicBool,
     /// Whether the last write or truncate got no answer.
     silent: AtomicBool,
     /// Whether a checkpoint write in the turn of the member lands only after
@@ -155,8 +195,15 @@ impl<J: Journal> Line<J> {
     /// The journal `inner` of member `me`, behind a line whose odds the seed
     /// draws. Half of the members can write only one or two records of a
     /// checkpoint run at a time, as with a small write limit: the smallest
-    /// run holds three.
-    pub fn new(inner: J, me: MemberId, limits: Limits, ctx: &SimContext) -> Self {
+    /// run holds three. With `slowest_runs`, a member writes one at a time, and
+    /// in its turn none of these writes gets an answer.
+    pub fn new(
+        inner: J,
+        me: MemberId,
+        limits: Limits,
+        slowest_runs: bool,
+        ctx: &SimContext,
+    ) -> Self {
         let random = ctx.random().clone();
         let odds = |id: u8, most: f64| {
             if swarm_op_enabled(id) {
@@ -170,16 +217,23 @@ impl<J: Journal> Line<J> {
         let (lose, stop) = (odds(LOSE, 0.6), 0.05 + odds(HALT, 0.6));
         let drop = odds(DROP, 0.3);
         let lose_read = odds(LOSE_READ, 0.1);
-        let part = random
+        let mut part = random
             .random_bool(0.5)
             .then(|| random.random_range(1..3usize));
-        let late = [(); 3].map(|()| random.random_bool(0.5));
+        let mut late = [(); 3].map(|()| random.random_bool(0.5));
+        if slowest_runs {
+            part = Some(1);
+            late[Late::Checkpoint as usize] = true;
+        }
         Self {
             inner,
+            reading: AtomicUsize::new(0),
             me,
             late,
+            late_floor: AtomicBool::new(true),
+            drops_transfer: AtomicBool::new(random.random_bool(0.5)),
             silent: AtomicBool::new(false),
-            lands_late: random.random_bool(0.5),
+            lands_late: random.random_bool(0.5) || slowest_runs,
             random,
             time: ctx.time().clone(),
             registry: Registry::of(ctx.state()),
@@ -254,10 +308,13 @@ impl<J: Journal> Line<J> {
         answer
     }
 
-    /// The checkpoint writes `landing` reach the journal.
+    /// The checkpoint writes `landing` reach the journal. No one waits for
+    /// another.
     async fn land(&self, landing: Vec<Vec<Value>>) {
-        for records in landing {
-            let landed = self.inner.write(LeaderUuid::UNSET, Seq(0), records).await;
+        let writes = landing
+            .into_iter()
+            .map(|records| self.inner.write(LeaderUuid::UNSET, Seq(0), records));
+        for landed in futures::future::join_all(writes).await {
             if landed.is_ok() {
                 self.registry
                     .record(Event::Count("checkpoint write landed after a read"));
@@ -268,6 +325,12 @@ impl<J: Journal> Line<J> {
     /// Does the member get no answer to this call of its turn?
     fn is_late(&self, call: Late) -> bool {
         self.late[call as usize] && self.registry.phase().turn == Some(self.me)
+    }
+
+    /// Does the fault `once` strike this call of the turn of the member? It
+    /// strikes one call.
+    fn strikes_once(&self, once: &AtomicBool) -> bool {
+        self.registry.phase().turn == Some(self.me) && once.swap(false, Ordering::Relaxed)
     }
 
     /// Did the last write or truncate get no answer?
@@ -324,7 +387,9 @@ impl<J: Journal> Journal for Line<J> {
             // covers and its first record.
             self.wait().await;
         }
-        if self.fits(&records) && self.strikes(self.drop) {
+        let drops = self.fits(&records)
+            && (self.strikes(self.drop) || (is_command && self.strikes_once(&self.drops_transfer)));
+        if drops {
             let mut seen = self.seen();
             seen.cut |= own_run;
             seen.dropped = Some((leader, seq));
@@ -365,6 +430,7 @@ impl<J: Journal> Journal for Line<J> {
         // journal is lost.
         let lost = match &answer {
             Err(CallError::TooLarge) => false,
+            Ok(written) if written.duplicate && self.strikes(LOSE_COPY) => true,
             _ if is_command => self.strikes(self.lose) || self.is_late(Late::Transfer),
             _ => self.strikes(LOSE_CHECKPOINT) || self.is_late(Late::Checkpoint),
         };
@@ -387,15 +453,25 @@ impl<J: Journal> Journal for Line<J> {
     }
 
     async fn read(&self, from: Seq, max: usize) -> Result<Page, CallError> {
+        let round = Round::new(&self.reading);
         let answer = self.inner.read(from, max).await;
-        let landing = self.seen().landing(false);
+        let landing = if round.first {
+            self.seen().landing(false)
+        } else {
+            Vec::new()
+        };
         self.land(landing).await;
-        let (just_won, floor_unknown) = {
+        let is_first = round.first;
+        drop(round);
+        // The loss of a read ahead changes nothing for the member.
+        let (just_won, floor_unknown) = if is_first {
             let mut seen = self.seen();
             (
                 std::mem::take(&mut seen.just_won),
                 std::mem::take(&mut seen.floor_unknown),
             )
+        } else {
+            (false, false)
         };
         let odds = if just_won {
             LOSE_FOLD
@@ -404,6 +480,9 @@ impl<J: Journal> Journal for Line<J> {
         } else {
             self.lose_read
         };
+        if floor_unknown && answer.is_ok() && self.strikes_once(&self.late_floor) {
+            return Err(CallError::Unknown);
+        }
         self.or_lost(answer, odds)
     }
 

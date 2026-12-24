@@ -30,7 +30,7 @@ use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
 use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written};
 use paros_replicated_state_machine::record::Record;
 
-use crate::event::{Act, Event, MemberId, Registry};
+use crate::event::{Act, Event, Life, MemberId, Registry};
 use crate::planted::Break;
 
 /// The swarm ids of the faults of the line, after the ids of journal-sim (0
@@ -78,8 +78,9 @@ pub struct Line<J> {
     last_read: Mutex<Option<(u64, JournalView)>>,
 }
 
-/// What a record asks, in the types of the judges.
-fn act(record: &[u8]) -> Act {
+/// What a record of an election asks, in the types of the judges. `life`
+/// names the candidate that joins, from its random name and its data.
+pub fn act(record: &[u8], life: impl FnOnce(u128, Vec<u8>) -> Life) -> Act {
     let bytes = match Record::decode(record) {
         Some(Record::Command(bytes)) => bytes,
         Some(Record::Begin { covers_up_to }) => {
@@ -97,7 +98,7 @@ fn act(record: &[u8]) -> Act {
     match Command::decode(&bytes) {
         Some(Command::Join { candidate, data }) => Act::Join {
             candidate: candidate.0,
-            life: data.try_into().map_or(0, u64::from_le_bytes),
+            life: life(candidate.0, data),
         },
         Some(Command::Renew { session, number }) => Act::Renew {
             session: session.0.0,
@@ -112,6 +113,14 @@ fn act(record: &[u8]) -> Act {
         },
         None => Act::Other,
     }
+}
+
+/// [`act`] in the journal of this simulation: the data of a candidate is the
+/// number of its life.
+fn own_act(record: &[u8]) -> Act {
+    act(record, |_, data| {
+        data.try_into().map_or(0, u64::from_le_bytes)
+    })
 }
 
 impl<J: Journal> Line<J> {
@@ -214,7 +223,7 @@ impl<J: Journal> Line<J> {
 
     /// Does a planted break stop the write of `records`?
     fn stopped(&self, records: &[Value]) -> bool {
-        match records.first().map(|record| act(record)) {
+        match records.first().map(|record| own_act(record)) {
             Some(Act::Renew { .. }) => self.planted == Some(Break::Mute),
             Some(Act::Expire { .. }) => self.planted == Some(Break::NoExpiry),
             _ => false,
@@ -224,7 +233,7 @@ impl<J: Journal> Line<J> {
     /// Keeps the records of `page` for the judges.
     fn keep(&self, page: &Page) {
         for (at, record) in (page.from.0..).zip(&page.records) {
-            if !self.registry.saw(self.registry.now(), at, act(record)) {
+            if !self.registry.saw(self.registry.now(), at, own_act(record)) {
                 let why = format!("two reads show two records at position {at}");
                 self.registry.record(Event::Broken(self.me, why));
             }
@@ -246,7 +255,7 @@ impl<J: Journal> Line<J> {
             page.view.next_seq = page.from;
         }
         for (at, record) in (page.from.0..).zip(&mut page.records) {
-            let garbage = match (self.planted, act(record)) {
+            let garbage = match (self.planted, own_act(record)) {
                 (Some(Break::LostCommand), Act::Begin { .. } | Act::End { .. } | Act::Other) => {
                     false
                 }
@@ -277,14 +286,16 @@ impl<J: Journal> Line<J> {
         if self.stopped(&records) {
             return Err(CallError::Unknown);
         }
+        let mut spoiled = false;
         let is_checkpoint = records.first().is_some_and(|record| {
             !matches!(Record::decode(record), Some(Record::Command(_)) | None)
         });
         if is_checkpoint {
             if self.planted == Some(Break::NoEnd) {
                 for record in &mut records {
-                    if matches!(act(record), Act::End { .. }) {
+                    if matches!(own_act(record), Act::End { .. }) {
                         *record = Value::from(vec![0]);
+                        spoiled = true;
                     }
                 }
             }
@@ -297,6 +308,9 @@ impl<J: Journal> Line<J> {
             return Err(CallError::Unknown);
         }
         let answer = self.inner.write(leader, seq, records).await;
+        if spoiled && answer.is_ok() {
+            return Err(CallError::Unknown);
+        }
         // A handle refuses a record above its limit itself: no answer of the
         // journal is lost.
         if !matches!(answer, Err(CallError::TooLarge)) && self.strikes(self.lose) {
@@ -314,7 +328,7 @@ impl<J: Journal> Journal for Line<J> {
         seq: Seq,
         records: Vec<Value>,
     ) -> Result<Written, CallError> {
-        if let Some(Act::Renew { .. }) = records.first().map(|record| act(record)) {
+        if let Some(Act::Renew { .. }) = records.first().map(|record| own_act(record)) {
             self.registry.record(Event::Renews {
                 at: self.registry.now(),
                 member: self.me,

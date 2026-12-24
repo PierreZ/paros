@@ -1,0 +1,73 @@
+//! What a replica of the replica tier runs on in the simulation, outside
+//! paros-journal: one network that each store of the replica reuses
+//! ([`Borrowed`]), and the mark of a replica that learns again on a new
+//! store ([`Relearned`]).
+//!
+//! A replica holds no promise and no vote. When its store refuses on damage,
+//! the program formats a new store under the same index and runs the replica
+//! again on the same runtime: it starts empty and catches up from the nodes.
+
+use std::io;
+
+use moonpool_sim::assert_sometimes;
+use paros_consensus::WriteOp;
+use paros_journal::config::Address;
+use paros_journal::ports::{Network, Scrub, Storage};
+use paros_journal::wire::Packet;
+
+/// The network of a runtime, lent to one run of the replica: the next run,
+/// on a new store, takes the same network.
+pub struct Borrowed<'a, N>(pub &'a N);
+
+impl<N: Network> Network for Borrowed<'_, N> {
+    async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
+        self.0.send(to, packet).await
+    }
+
+    async fn receive(&self) -> io::Result<Packet> {
+        self.0.receive().await
+    }
+
+    fn host(&self, address: &Address) -> String {
+        self.0.host(address)
+    }
+}
+
+/// The store of a replica. When it is a new store in place of a lost one
+/// (`again`), the first batch that holds a learned slot marks that the
+/// replica learned again from the nodes.
+pub struct Relearned<S> {
+    /// The store.
+    pub inner: S,
+    /// Is the store new, in place of a store that a wipe or damage took?
+    pub again: bool,
+}
+
+impl<S: Storage<Write = WriteOp>> Storage for Relearned<S> {
+    type Image = S::Image;
+    type Write = WriteOp;
+
+    async fn load(&mut self) -> io::Result<Self::Image> {
+        self.inner.load().await
+    }
+
+    async fn persist(&mut self, writes: &[WriteOp]) -> io::Result<()> {
+        self.inner.persist(writes).await?;
+        if self.again
+            && writes
+                .iter()
+                .any(|write| matches!(write, WriteOp::Learned { .. }))
+        {
+            assert_sometimes!(
+                true,
+                "journal-sim: a replica with a lost store learned again"
+            );
+            self.again = false;
+        }
+        Ok(())
+    }
+
+    async fn scrub(&mut self, soon: bool) -> io::Result<Scrub> {
+        self.inner.scrub(soon).await
+    }
+}

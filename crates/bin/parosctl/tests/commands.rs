@@ -13,7 +13,7 @@ use paros_consensus::membership::QuorumSystem;
 use paros_control::cell::{Cell, CellIds, IndexRole, Plan, Shape};
 use parosctl::data::{committed, escaped, lines};
 use parosctl::show::show;
-use parosctl::{Cli, Command, JournalPath, Reach, TenantCommand, formed, numbered};
+use parosctl::{Cli, Command, Details, JournalPath, Reach, TenantCommand, formed, numbered};
 
 fn parse(line: &str) -> Result<Cli, ErrorKind> {
     Cli::try_parse_from(line.split(' ')).map_err(|error| error.kind())
@@ -84,6 +84,13 @@ fn a_person_types_a_command() {
             Command::Read {
                 journal: journal(),
                 from: Some(4),
+            },
+        ),
+        ("status", Command::Status { details: None }),
+        (
+            "status details",
+            Command::Status {
+                details: Some(Details::Details),
             },
         ),
     ] {

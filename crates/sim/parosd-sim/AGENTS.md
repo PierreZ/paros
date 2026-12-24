@@ -1,7 +1,7 @@
 # parosd-sim
 
-Test only. Layer 11 of `scripts/layers.sh`: it uses the fault levels, the
-recorders and the judges of journal-sim.
+Test only. Layer 12 of `scripts/layers.sh`: it uses the fault levels, the
+recorders and the judges of journal-sim, and the truth of election-sim.
 
 - `src/machine.rs` → the process of a machine: `parosd::run`, and a supervisor
   that crashes the process when it asks for a restart.
@@ -9,9 +9,16 @@ recorders and the judges of journal-sim.
   task does. `src/record.rs` → `Record`, outside the machines: the judges of
   the format rule, of one plan, of a lost task and of one id for one disk.
 - `src/program.rs` → the workload and the quiet tail. A wait while the faults
-  run has a time limit; only the quiet tail asks for progress.
-- `src/controller.rs` → the writer of the control journal: the rules of
-  paros-control, a `Member` on the journal, and the declaration of a new journal.
+  run has a time limit; only the quiet tail asks for progress. In waves
+  (`Campaign::in_waves`) the faults come in two windows with a gap, so that the
+  second one strikes a controller that serves.
+- `src/creator.rs` → the part of the program that asks the controller, and the
+  judge "create".
+- `src/line.rs` → `Line`, between a machine and the two journals of the cell: it
+  records each call, brings the late call and the stop before an answer, and
+  holds three planted breaks.
+  `src/reigns.rs` → `Reigns`: every record of the two journals that somebody
+  read, the state of the cell folded from them, and the judge "reign".
 - `src/rot.rs` → the fault that ruins the store of one node, at the levels
   with rot.
 - `src/ledger.rs` → what the program wrote, and its judge.

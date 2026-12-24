@@ -10,12 +10,20 @@ use replicated_state_machine_sim::unreached;
 /// The seeds of each level and writer mode.
 const SEEDS: usize = 30;
 
-/// The seeds of a planted break.
+/// The seeds that a planted break runs at once.
+const PLANTED_ROUND: usize = 4;
+
+/// The most seeds of a planted break.
 const PLANTED_SEEDS: usize = 12;
 
-/// The seeds of the deaf member: the break strikes every seed, and each one
-/// runs its quiet tail to the last second.
-const DEAF_SEEDS: usize = 4;
+/// The seeds of the deaf member and of the one that forgets its run: the break
+/// strikes nearly every seed, and each one runs its quiet tail to the last
+/// second.
+const STUCK_SEEDS: usize = 4;
+
+/// The most seeds of the member that waits for each part. About one seed in
+/// five turns red, so all of them miss less than once in a million runs.
+const EACH_PART_SEEDS: usize = 64;
 
 /// Runs [`SEEDS`] seeds at `level` in the writer mode `writers`: every seed
 /// is green, and the members did each move on some seed.
@@ -31,20 +39,24 @@ fn green_at(level: Level, writers: Writers) {
 }
 
 /// The judge `judge` turns red on some seed with the break `planted` at
-/// level calm.
+/// level calm. The first round with such a seed is the last one.
 fn red_with(planted: Break, writers: Writers, judge: &str) {
-    let seeds = if planted == Break::Deaf {
-        DEAF_SEEDS
-    } else {
-        PLANTED_SEEDS
+    let most = match planted {
+        Break::Deaf | Break::ForgetsRun => STUCK_SEEDS,
+        Break::WaitsForEachPart => EACH_PART_SEEDS,
+        _ => PLANTED_SEEDS,
     };
-    let report = campaign(Level::Calm, writers, Some(planted))
-        .seeds(seeds)
-        .run();
-    assert!(
-        report.turned_red(judge),
-        "the judge {judge} stayed green with {planted:?}: {report:#?}"
-    );
+    let mut answers = Vec::new();
+    for _ in 0..most / PLANTED_ROUND {
+        let report = campaign(Level::Calm, writers, Some(planted))
+            .seeds(PLANTED_ROUND)
+            .run();
+        if report.turned_red(judge) {
+            return;
+        }
+        answers.push(format!("{report:#?}"));
+    }
+    panic!("the judge {judge} stayed green with {planted:?}: {answers:#?}");
 }
 
 #[test]
@@ -195,6 +207,11 @@ fn a_member_that_leads_again_with_its_uuid_turns_the_contract_red() {
 #[test]
 fn a_member_that_forgets_its_checkpoint_run_turns_converge_red() {
     red_with(Break::ForgetsRun, Writers::Many, "converge");
+}
+
+#[test]
+fn a_member_that_waits_for_each_part_turns_converge_red() {
+    red_with(Break::WaitsForEachPart, Writers::Many, "converge");
 }
 
 #[test]

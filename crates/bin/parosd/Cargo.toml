@@ -26,10 +26,15 @@ paros-journal = { path = "../../lib/paros-journal" }
 paros-journal-moonpool = { path = "../../lib/paros-journal-moonpool" }
 paros-protocol = { path = "../../lib/paros-protocol" }
 paros-replicated-state-machine = { path = "../../lib/paros-replicated-state-machine" }
+moonpool-buggify = "0.9.0"
 moonpool-core = { version = "0.9.0", features = ["tokio-providers"] }
 moonpool-rpc = "0.9.0"
 clap = { version = "4", features = ["derive", "env"] }
 futures = "0.3"
+prost = "0.14"
+rlimit = "0.12"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 tokio = { version = "1", features = ["rt", "signal"] }
 
 [dev-dependencies]

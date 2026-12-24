@@ -21,7 +21,7 @@ const ROUND: usize = 6;
 const ROUNDS: usize = 10;
 
 /// What every level must do.
-const ALWAYS: [&str; 9] = [
+const ALWAYS: [&str; 23] = [
     "cell formed",
     "journal created",
     "task of a created journal",
@@ -31,24 +31,77 @@ const ALWAYS: [&str; 9] = [
     "election write",
     "whole read",
     "two inits at the same time",
+    "truncate",
+    "late call of an old controller",
+    "holder of the turn refused by a late call",
+    "controller gave its turn up",
+    "create during a takeover",
+    "create sent again after a lost answer",
+    "create sent again by a client that left",
+    "created journal read by name after the faults",
+    "health showed a machine that is down",
+    "health showed a whole cell",
+    "status showed a machine that is down",
+    "status showed a whole cell",
+    "status with no controller",
+    "status of a healing journal after the faults",
 ];
 
+/// Counts that a level with faults must reach while the faults run.
+const UNDER_FAULTS: &[&str] = &["status of a healing journal"];
+
 /// Runs green rounds at `level` until each of [`ALWAYS`] and of `wanted`
-/// happened.
+/// happened, and of [`UNDER_FAULTS`] when the level has faults. Where machines
+/// restart, a controller seldom serves under faults that never pause, so few
+/// journals are created before the quiet tail. There, two more seeds of each
+/// round have their faults in waves.
 fn holds(level: Level, wanted: &[&'static str]) {
+    let faults = if level == Level::Calm {
+        &[]
+    } else {
+        UNDER_FAULTS
+    };
+    let must = [&ALWAYS[..], wanted, faults].concat();
     let mut seen = BTreeMap::new();
     for _ in 0..ROUNDS {
-        let report = Campaign::new(level, ROUND).run();
+        let waves = (level != Level::Calm).then(|| Campaign::new(level, 2).in_waves());
+        for round in [Campaign::new(level, ROUND)].into_iter().chain(waves) {
+            let report = round.run();
+            println!("{}", report.text());
+            assert!(report.is_green(), "{}", report.text());
+            for (what, count) in report.counts {
+                *seen.entry(what).or_insert(0) += count;
+            }
+        }
+        if must.iter().all(|w| seen.contains_key(w)) {
+            return;
+        }
+    }
+    panic!("{level:?}: the runs did not do all of {must:?}: {seen:?}");
+}
+
+/// Runs green rounds at `level` with the faults in waves, until a wave took the
+/// turn from a controller that served when it began, and a cell, maybe of
+/// another seed, answered a creation in a later wave.
+fn holds_in_waves(level: Level) {
+    let wanted = [
+        "faults take the turn from a controller that served",
+        "creation answered in a later wave",
+    ];
+    let mut seen = BTreeMap::new();
+    for _ in 0..ROUNDS {
+        // One seed for each core: such a seed is long.
+        let report = Campaign::new(level, 4).in_waves().run();
         println!("{}", report.text());
         assert!(report.is_green(), "{}", report.text());
         for (what, count) in report.counts {
             *seen.entry(what).or_insert(0) += count;
         }
-        if ALWAYS.iter().chain(wanted).all(|w| seen.contains_key(w)) {
+        if wanted.iter().all(|what| seen.contains_key(what)) {
             return;
         }
     }
-    panic!("{level:?}: the runs did not do all of {ALWAYS:?} and {wanted:?}: {seen:?}");
+    panic!("{level:?}: no wave did all of {wanted:?}: {seen:?}");
 }
 
 /// Runs rounds at `level` with machines that break a rule, until a
@@ -69,12 +122,25 @@ fn turns_red(level: Level, planted: Break, rules: &[&str]) {
 
 #[test]
 fn a_cell_holds_on_a_calm_network() {
-    holds(Level::Calm, &["init stopped in the middle"]);
+    holds(
+        Level::Calm,
+        &[
+            "init stopped in the middle",
+            "reign goes on in the same term",
+            "takeover that outlives its lease",
+        ],
+    );
 }
 
 #[test]
 fn a_cell_comes_back_when_every_machine_restarts() {
-    holds(Level::Reboot, &["whole cell restarted"]);
+    holds(
+        Level::Reboot,
+        &[
+            "whole cell restarted",
+            "controller stopped before its answer",
+        ],
+    );
 }
 
 #[test]
@@ -84,12 +150,18 @@ fn a_cell_holds_under_message_faults() {
 
 #[test]
 fn a_cell_holds_under_partitions() {
-    holds(Level::Cuts, &["init stopped in the middle"]);
+    holds(
+        Level::Cuts,
+        &[
+            "init stopped in the middle",
+            "takeover that outlives its lease",
+        ],
+    );
 }
 
 #[test]
 fn a_cell_holds_with_long_down_times() {
-    holds(Level::LongDown, &["init gave up"]);
+    holds(Level::LongDown, &["init gave up", "status in a move"]);
 }
 
 #[test]
@@ -100,6 +172,8 @@ fn a_cell_heals_from_a_lost_disk() {
             "machine lost its disk",
             "lost node answers",
             "lost node of a created journal answers",
+            "health showed a lost machine and one that is down",
+            "status showed a new machine and one that is down",
         ],
     );
 }
@@ -123,7 +197,29 @@ fn a_cell_holds_on_rotting_disks() {
 
 #[test]
 fn a_cell_holds_under_every_fault() {
-    holds(Level::Top, &["machine asked for a restart"]);
+    holds(
+        Level::Top,
+        &["machine asked for a restart", "status with no answer"],
+    );
+}
+
+#[test]
+fn restarts_strike_a_controller_that_serves() {
+    holds_in_waves(Level::Reboot);
+}
+
+#[test]
+fn every_fault_strikes_a_controller_that_serves() {
+    holds_in_waves(Level::Top);
+}
+
+#[test]
+fn a_seed_in_waves_replays() {
+    let report = Campaign::new(Level::Top, 2)
+        .in_waves()
+        .check_determinism()
+        .run();
+    assert!(report.is_green(), "{}", report.text());
 }
 
 #[test]
@@ -155,4 +251,68 @@ fn a_machine_that_loses_a_matchmaker_store_with_no_fault_turns_red() {
 #[test]
 fn a_machine_that_stops_reading_the_control_journal_turns_red() {
     turns_red(Level::Calm, Break::StopsReading, &["liveness:"]);
+}
+
+#[test]
+fn a_machine_that_takes_the_control_journal_with_no_turn_turns_red() {
+    // The turn, and the last step of the machine.
+    turns_red(
+        Level::Calm,
+        Break::LeadsWithoutTerm,
+        &["and the turn is", "its last step is"],
+    );
+}
+
+#[test]
+fn a_takeover_that_goes_on_after_the_lease_turns_red() {
+    turns_red(Level::Calm, Break::LeadsLate, &["ran out"]);
+}
+
+#[test]
+fn a_controller_that_stops_on_a_refusal_turns_red() {
+    turns_red(Level::Calm, Break::StopsOnRefusal, &["liveness:"]);
+}
+
+#[test]
+fn a_controller_that_never_says_silent_turns_red() {
+    turns_red(Level::Calm, Break::NeverSilent, &["health:"]);
+}
+
+#[test]
+fn a_controller_that_hides_a_task_turns_red() {
+    turns_red(Level::Calm, Break::HealthHidesTask, &["health:"]);
+}
+
+#[test]
+fn a_status_that_trusts_silence_turns_red() {
+    turns_red(Level::Reboot, Break::StatusTrustsSilence, &["status:"]);
+}
+
+#[test]
+fn a_status_that_trusts_an_address_turns_red() {
+    turns_red(
+        Level::Wipe,
+        Break::StatusTrustsAddress,
+        &["it was a new machine"],
+    );
+}
+
+#[test]
+fn a_status_that_keeps_an_old_controller_turns_red() {
+    turns_red(Level::Calm, Break::StatusKeepsController, &["status:"]);
+}
+
+#[test]
+fn a_status_that_keeps_old_members_turns_red() {
+    turns_red(Level::Reboot, Break::StatusKeepsMembers, &["status:"]);
+}
+
+#[test]
+fn a_status_with_no_time_limit_turns_red() {
+    turns_red(Level::LongDown, Break::StatusHasNoLimit, &["is the limit"]);
+}
+
+#[test]
+fn a_creation_under_a_new_request_id_turns_red() {
+    turns_red(Level::Calm, Break::NewIdOnRepeat, &["create:"]);
 }

@@ -145,6 +145,8 @@ jobs:
         run: nix develop --command cargo run -p paros-journal --example many_writers
       - name: Run the journal example proxy_leaders
         run: nix develop --command cargo run -p paros-journal --example proxy_leaders
+      - name: Run the journal example replicas
+        run: nix develop --command cargo run -p paros-journal --example replicas
       # One journal on moonpool-rpc under moonpool-sim: three machines, each one runtime with
       # a node and a matchmaker, and a program that makes the four calls
       # (`crates/lib/paros-journal-moonpool/examples/`).
@@ -177,12 +179,18 @@ jobs:
       - name: Run cell_sim
         run: nix develop --command cargo run -p parosd --example cell_sim
       # The programs parosd and parosctl on real sockets and a real disk: five machines form a
-      # cell, die together and come back. Each time, the two journals of the cell get a leader
-      # and answer a read (`crates/bin/parosd/examples/cell_journals.rs`).
+      # cell, one dies, the controller dies, and all five die together and come back. No record
+      # is lost. It runs each parosctl command of `docs/demo.md` (`scripts/check-demo.sh`).
+      # The control deletes the disks of two machines at once, which no cell can heal: the read
+      # after it must fail.
       - name: Run a cell of five processes
         run: |
           nix develop --command cargo build -p parosd -p parosctl --bins --example cell_journals
           nix develop --command scripts/demo-cell.sh target/debug
+          if PAROS_DEMO_BREAK=forget nix develop --command scripts/demo-cell.sh target/debug 2>forget.log; then
+            echo "the demo is green with two disks lost"; exit 1
+          fi
+          tail -1 forget.log; grep -q "^demo-cell: the journal does not give its records" forget.log
       # nextest runs no doc test, so the examples of the rustdoc run here.
       - name: Run the doc examples
         run: nix develop --command cargo test --doc -p paros-consensus -p paros-controller
@@ -239,8 +247,8 @@ jobs:
   # minutes of the `test` job. Its inputs are those of `test` (every crate
   # the journal builds on, the consensus core included), so it runs when
   # `test` runs. A campaign runs its seeds on every core, and the campaigns
-  # split over four shards (`--partition count`): their sum fills four cores
-  # for 40 to 60 minutes, and one shard can take twice as long as
+  # split over seven shards (`--partition count`): their sum fills four cores
+  # for 80 to 100 minutes, and one shard can take twice as long as
   # another. A runner so holds up to cores x cores
   # simulations at once (about 260 MB for one campaign).
   journal-sim:
@@ -251,8 +259,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
-    name: journal-sim (${{ matrix.shard }}/4)
+        shard: [1, 2, 3, 4, 5, 6, 7]
+    name: journal-sim (${{ matrix.shard }}/7)
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/nix
@@ -261,7 +269,7 @@ jobs:
           key: journal-sim
           cache-on-failure: true
       - name: Run the campaigns
-        run: nix develop --command cargo nextest run --profile ci --cargo-profile campaigns -p election-sim -p journal-sim -p parosd -p parosd-sim -p replicated-state-machine-sim -E "$CAMPAIGNS" --partition count:${{ matrix.shard }}/4
+        run: nix develop --command cargo nextest run --profile ci --cargo-profile campaigns -p election-sim -p journal-sim -p parosd -p parosd-sim -p replicated-state-machine-sim -E "$CAMPAIGNS" --partition count:${{ matrix.shard }}/7
 
   # Mutation testing of the pull request's diff (Pierre, 2026-12-10: the only
   # mutation testing; no nightly, no full run). cargo-mutants mutates the
@@ -322,9 +330,9 @@ jobs:
   # inputs (`coverage` of the `scope` job names them).
   #
   # Each job has 30 minutes (Pierre, 2026-11-20), so the walks are split over
-  # two shards (a shard took 6 to 7 minutes when there were four). A shard
-  # walks every second walk and saves what each reached (`COVERAGE_SHARD`,
-  # `COVERAGE_SAVE`). The `coverage` job judges the union of the two shards
+  # three shards (with two, a shard took 14 to 30 minutes). A shard
+  # walks every third walk and saves what each reached (`COVERAGE_SHARD`,
+  # `COVERAGE_SAVE`). The `coverage` job judges the union of the three shards
   # (`COVERAGE_FROM`): every probe reached, every allowed move made, no walk
   # missing.
   coverage-shard:
@@ -335,7 +343,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1]
+        shard: [0, 1, 2]
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/nix
@@ -347,7 +355,7 @@ jobs:
       - name: Walk one shard of the coverage gate on instrumented code
         env:
           SANCOV_CRATES: paros_consensus
-          COVERAGE_SHARD: ${{ matrix.shard }}/2
+          COVERAGE_SHARD: ${{ matrix.shard }}/3
           COVERAGE_SAVE: ${{ github.workspace }}/coverage-walks
         run: >-
           RUSTC_WRAPPER="$PWD/scripts/sancov-rustc.sh"

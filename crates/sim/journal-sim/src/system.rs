@@ -12,6 +12,7 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::ops::Range;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,6 +38,13 @@ pub trait System: Send + Sync + 'static {
     /// Does the system survive a rotted record? A system with one copy of
     /// each record cannot: the levels never rot its disk.
     fn survives_rot(&self) -> bool;
+
+    /// The time between two wipes at a level that wipes disks, in
+    /// milliseconds; `None` for that of moonpool. The fault engine still
+    /// judges each wipe.
+    fn wipe_interval_ms(&self) -> Option<Range<usize>> {
+        None
+    }
 
     /// The system runs at `level`. A campaign calls it once, before it
     /// builds the simulation. A system that does nothing more at a higher
@@ -109,7 +117,8 @@ pub trait System: Send + Sync + 'static {
 
     /// The tasks of the write path that the topology of the seed drew: the
     /// batchers, the unbatchers and the proxy leaders, which hold nothing
-    /// and through which a write goes. The judge of the quiet tail asks each of them to run
+    /// and through which a write goes, and the replicas, which answer the
+    /// writes of their slots. The judge of the quiet tail asks each of them to run
     /// before it calls the journal settled. A system with no such task
     /// gives none.
     fn write_path(&self, ctx: &SimContext) -> Option<Vec<TaskId>> {

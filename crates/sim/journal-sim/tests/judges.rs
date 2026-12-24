@@ -2010,6 +2010,35 @@ fn a_handover_outside_the_pool_that_starts_is_red() {
 }
 
 #[test]
+fn a_handover_to_a_matchmaker_that_joined_is_judged_in_the_pool() {
+    // Matchmaker 9 is outside the pool of the first `Members` answer, and
+    // joins it later: a handover that names it may be refused as stale.
+    let handover = |joined: u64| {
+        let (mut h, _) = start();
+        h.push(Event::Change {
+            change: Change::Members,
+            answer: members(),
+        });
+        h.push(Event::MatchmakerJoined {
+            matchmaker: MatchmakerRef(joined),
+        });
+        let at = h.push(Event::Change {
+            change: Change::HandOver {
+                generation: 0,
+                matchmakers: vec![TaskId(4), TaskId(9)],
+            },
+            answer: ChangeAnswer::Refused("stale"),
+        });
+        (h, at)
+    };
+    let (h, _) = handover(9);
+    assert_eq!(h.verdict("inputs"), Verdict::Green);
+    // Another matchmaker joined: 9 is still outside the pool.
+    let (h, at) = handover(10);
+    h.assert_red("inputs", at, "outside the matchmaker pool");
+}
+
+#[test]
 fn a_move_with_no_member_that_starts_is_red() {
     let (h, at) = change_answered(
         Change::Reconfigure {
@@ -2724,6 +2753,26 @@ fn a_matchmaker_set_outside_the_pool_of_the_topology_is_red() {
         ]));
     })
     .assert_green();
+}
+
+#[test]
+fn a_matchmaker_set_with_a_matchmaker_that_joined_is_green() {
+    // The topology drew matchmakers 10 and 11; matchmaker 12 joined later.
+    quiet(&Journal::new(), &Journal::new(), |h| {
+        h.push(Event::MatchmakerPool(vec![TaskId(10), TaskId(11)]));
+        h.push(Event::MatchmakerJoined {
+            matchmaker: MatchmakerRef(12),
+        });
+    })
+    .assert_green();
+    // Matchmaker 13 joined, not 12: the set still names 12 from nowhere.
+    let h = quiet(&Journal::new(), &Journal::new(), |h| {
+        h.push(Event::MatchmakerPool(vec![TaskId(10), TaskId(11)]));
+        h.push(Event::MatchmakerJoined {
+            matchmaker: MatchmakerRef(13),
+        });
+    });
+    h.assert_unsettled("names matchmakers [12] outside the pool of the topology");
 }
 
 #[test]
@@ -3895,12 +3944,27 @@ fn a_write_with_no_answer_while_the_journal_is_settled_is_red() {
     h.assert_red("answered", at, "got no answer within the call timeout");
 }
 
+fn first_read() -> Operation {
+    Operation::Read {
+        from: Seq(0),
+        max: 1,
+    }
+}
+
 #[test]
-fn a_write_with_no_answer_before_the_journal_settled_is_green() {
-    // The write is sent after the faults stopped, before a poll finds the
+fn a_read_with_no_answer_while_the_journal_is_settled_is_red() {
+    let mut h = settled_with(&Journal::new());
+    let at = h.call(WRITER, first_read(), Answer::Unknown);
+    h.assert_red("answered", at, "got no answer within the call timeout");
+}
+
+#[test]
+fn a_call_with_no_answer_before_the_journal_settled_is_green() {
+    // The calls are sent after the faults stopped, before a poll finds the
     // journal settled: a change of leader may still cost a timeout.
     let h = quiet(&Journal::new(), &Journal::new(), |h| {
         h.call(WRITER, fifth_write(), Answer::Unknown);
+        h.call(WRITER, first_read(), Answer::Unknown);
     });
     assert_eq!(h.verdict("answered"), Verdict::Green);
 }
