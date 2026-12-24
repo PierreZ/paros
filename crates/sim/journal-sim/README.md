@@ -278,6 +278,8 @@ node).
 | mark | `paros-journal: a node at its call bound refuses a call` | a node that remembers `held_calls` calls answers a new one busy (L27) |
 | mark | `paros-journal: a node at its read bound refuses a read` | a node that holds `held_calls` reads or readers answers a new read busy (L27) |
 | mark | `paros-journal: a node rests from its scrub` | a member leaves its disk to the journal after a scrub (`Tunables::scrub_rest`) |
+| mark | `paros-journal: a node rests after a whole scrub` | a node whose store a pass found whole waits before the next pass (`Tunables::scrub_pass_rest`) |
+| mark | `paros-journal: a leader repeats its beat during a disk wait` | a call of the storage of a leader outlasts a tick (`Tunables::repeated_beats`) |
 
 ### Each step of a matchmaker handover (MMP §5)
 
@@ -287,6 +289,9 @@ node).
 | mark | `paros-journal: handover: a controller runs one on its rules` | a controller runs a handover on item M1 or M2 of its rules (#1766) |
 | mark | `paros-journal: handover: a matchmaker stops` | a matchmaker of the old set freezes |
 | mark | `paros-journal: handover: the stop closes at a majority` | the stop closes at f + 1 answers |
+| mark | `paros-journal: handover: a stop answer comes in pages` | a frozen registry larger than `Limits::registry_page` comes in pages (M17) |
+| mark | `paros-journal: handover: a bootstrap goes in pages` | a target asks the next page of a bootstrap, and it goes (M17) |
+| mark | `paros-journal: handover: a target restarts the bootstrap` | a target that restarted or dropped a transfer asks its first page again (M17) |
 | mark | `paros-journal: handover: a target takes the bootstrap` | a target takes the reconstructed state |
 | mark | `paros-journal: handover: a target majority holds the bootstrap` | the decree opens once a majority of the target holds the bootstrap |
 | mark | `paros-journal: handover: a target promises the decree` | the decree runs Phase 1 |

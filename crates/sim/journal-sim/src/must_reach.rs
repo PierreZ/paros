@@ -409,6 +409,15 @@ pub const MUST_REACH: &[Must] = &[
         "paros-journal: a node rests from its scrub",
         "a member leaves its disk to the journal after a scrub (`Tunables::scrub_rest`)",
     ),
+    mark(
+        "paros-journal: a node rests after a whole scrub",
+        "a node whose store a pass found whole waits before the next pass \
+         (`Tunables::scrub_pass_rest`)",
+    ),
+    mark(
+        "paros-journal: a leader repeats its beat during a disk wait",
+        "a call of the storage of a leader outlasts a tick (`Tunables::repeated_beats`)",
+    ),
     // Each step of a matchmaker handover (MMP §5).
     mark(
         "paros-journal: handover: the operator starts one",
@@ -425,6 +434,18 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "paros-journal: handover: the stop closes at a majority",
         "the stop closes at f + 1 answers",
+    ),
+    mark(
+        "paros-journal: handover: a stop answer comes in pages",
+        "a frozen registry larger than `Limits::registry_page` comes in pages (M17)",
+    ),
+    mark(
+        "paros-journal: handover: a bootstrap goes in pages",
+        "a target asks the next page of a bootstrap, and it goes (M17)",
+    ),
+    mark(
+        "paros-journal: handover: a target restarts the bootstrap",
+        "a target that restarted or dropped a transfer asks its first page again (M17)",
     ),
     mark(
         "paros-journal: handover: a target takes the bootstrap",

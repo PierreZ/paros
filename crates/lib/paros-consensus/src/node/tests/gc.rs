@@ -190,6 +190,7 @@ fn stop(mm: &mut Matchmaker, successor: Option<&crate::membership::MatchmakerSet
         from: NodeId(5),
         purpose: ReconfigurePurpose::Stop {
             generation: MatchmakerGeneration(0),
+            from_ballot: None,
         },
     });
     mm.ready().advance();

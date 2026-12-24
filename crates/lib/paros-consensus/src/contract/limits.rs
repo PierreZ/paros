@@ -85,6 +85,15 @@ pub const REGISTRY_PAGE: usize = 64;
 // A registry page that carries nothing could never deliver a history.
 const _: () = assert!(REGISTRY_PAGE > 0);
 
+/// The ceiling of the bootstrap transfers a matchmaker keeps in memory at
+/// once ([`Limits::bootstrap_transfers`], departure M17 of
+/// `docs/design/paper-departures.md`): one for each owner
+/// that bootstraps it in pages. A new transfer past the bound takes the place
+/// of the one that got a page least recently. After the faults stop, a journal
+/// runs at most two owners, below the bound.
+pub const BOOTSTRAP_TRANSFERS: usize = 4;
+const _: () = assert!(BOOTSTRAP_TRANSFERS > 0);
+
 /// The most rows of the client table that one `TrimmedTo` carries: the
 /// ceiling of [`Limits::table_page`]. A table of more rows crosses in
 /// several pages, so no `TrimmedTo` grows with the clients that ever wrote,
@@ -138,6 +147,10 @@ pub struct Limits {
     /// `1..=TABLE_PATIENCE`. The only peer that serves that point can be
     /// lost for good.
     pub table_patience: u32,
+    /// The most bootstrap transfers a matchmaker keeps in memory at once, in
+    /// `1..=BOOTSTRAP_TRANSFERS`. A new transfer past it takes the place of
+    /// the one that got a page least recently.
+    pub bootstrap_transfers: usize,
     /// The most bytes of commands one `Promise` page or one
     /// `CatchUpResponse` carries, by the weight of each command
     /// ([`crate::types::Weigh`]), at least one. A page stops before the entry that
@@ -158,6 +171,7 @@ impl Limits {
         registry_page: REGISTRY_PAGE,
         table_page: TABLE_PAGE,
         table_patience: TABLE_PATIENCE,
+        bootstrap_transfers: BOOTSTRAP_TRANSFERS,
         page_bytes: u64::MAX,
     };
 
@@ -168,6 +182,14 @@ impl Limits {
     /// If a page is zero or above its ceiling: a programmer error, never an
     /// operating condition (a driver clamps an operator's override first).
     pub fn assert_valid(&self) {
+        assert!(
+            self.bootstrap_transfers > 0,
+            "a matchmaker keeps at least one bootstrap transfer"
+        );
+        assert!(
+            self.bootstrap_transfers <= BOOTSTRAP_TRANSFERS,
+            "a matchmaker keeps at most BOOTSTRAP_TRANSFERS bootstrap transfers"
+        );
         assert!(
             self.recovery_page > 0,
             "a recovery page visits at least one slot"

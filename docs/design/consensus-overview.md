@@ -124,5 +124,6 @@ log (no second Paxos kernel). The owner that runs the handover keeps nothing on 
 draws a new run id, and its decree ballots carry it. A `Stopped` reply carries no incarnation, so a reply sent to an
 earlier run can reach a later one, and the floor of the stop quorum alone does not keep the
 ballots apart; the run id does ([`specs/tla/decree-restart/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/decree-restart/), `run`). The decree still opens above
-that floor, which skips rounds that the matchmakers would refuse. A set holds the state of one journal, and one `Matchmaker` serves one journal: a `Stopped` answer carries the whole registry of
-its member, and a `Bootstrap` carries the whole rebuilt registry. The handover pages no journal.
+that floor, which skips rounds that the matchmakers would refuse. A set holds the state of one journal, and one `Matchmaker` serves one journal: a `Stopped` answer carries one page of the
+registry of its member, and a `Bootstrap` one page of the rebuilt registry, each page with a cursor and the digest of the
+whole registry (departure M17 of `docs/design/paper-departures.md`).
