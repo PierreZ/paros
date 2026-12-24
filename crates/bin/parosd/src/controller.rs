@@ -34,6 +34,7 @@ mod create;
 mod health;
 mod held;
 mod register;
+mod seats;
 
 use std::collections::BTreeSet;
 use std::io;
@@ -276,6 +277,13 @@ struct Reigning<'a, P: RpcProviders, W, J> {
     /// The last checkpoint or truncate did not end well: the time of the next
     /// try.
     compact_at: Option<Duration>,
+    /// The state at this position misses no seat.
+    whole_at: Option<Seq>,
+    /// The journals that got the seats that they missed, since the last time
+    /// that none missed any.
+    seated: BTreeSet<JournalId>,
+    /// This reign gave a seat, and no request had its turn since then.
+    gave_a_seat: bool,
     /// Where the last checkpoint starts, and about how many records it has.
     last_run: Option<(Seq, u64)>,
 }
@@ -307,6 +315,9 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
             declared: None,
             office: None,
             compact_at: None,
+            whole_at: None,
+            seated: BTreeSet::new(),
+            gave_a_seat: false,
             last_run: None,
         }
     }
@@ -416,11 +427,12 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
     }
 
     /// The next request. `None` when none comes before the next try of a
-    /// truncate.
+    /// truncate, or when none waits while a journal misses a seat.
     async fn request(&mut self) -> Result<Option<CellControllerRequest>, MachineError> {
         let now = self.now();
+        let at = self.missing().map(|_| now).or(self.compact_at);
         let next = self.server.next();
-        let Some(at) = self.compact_at else {
+        let Some(at) = at else {
             return next.await.map(Some).ok_or_else(gone);
         };
         let pause = self.on.providers.time().sleep(at.saturating_sub(now));
@@ -430,8 +442,10 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
         }
     }
 
-    /// Does one thing for the cell: the request that waits, a call that makes
-    /// the control journal shorter, or the next request.
+    /// Does one thing for the cell: the request that waits, a seat that a
+    /// journal misses, a call that makes the control journal shorter, or the
+    /// next request. After a seat, a request goes first: a machine that comes
+    /// back in a large cell does not stop the creations.
     async fn serve(&mut self) -> Result<(), MachineError> {
         if let Some(cell) = self.member.state() {
             self.checks.follow(cell, self.on.settings.silent_after);
@@ -439,9 +453,15 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
         if let Some(asked) = self.asked.take() {
             return self.carry_out(asked).await;
         }
+        if !self.gave_a_seat && self.seat().await? {
+            self.gave_a_seat = true;
+            return Ok(());
+        }
         if self.compact().await? {
             return Ok(());
         }
+        // The next request has its turn now.
+        self.gave_a_seat = false;
         let Some(request) = self.request().await? else {
             return Ok(());
         };

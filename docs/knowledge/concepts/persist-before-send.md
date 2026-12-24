@@ -128,6 +128,13 @@ The rule costs latency, not liveness. A disk that never syncs blocks the node, t
 crash. paros quarantines a journal on a storage fault and re-opens it later
 (`DriverTunables::quarantine_ticks`), and a full disk makes the journal read-only, not dead.
 
+A slow disk should not cost the leadership. A node of paros-journal is one task: it waits for its
+disk before it sends, so one call that outlasts the election timeout would depose a leader that
+works. The leader repeats the last beat that it sent while it waits (`Tunables::repeated_beats`,
+3 s at most for one call, so a leader whose disk hangs still falls). This breaks no rule of this card: the beat
+left before, after the flush of its own batch, and a copy says nothing about the batch that is in
+flight.
+
 ## 8. Costs
 
 - One fsync per acceptor per batch on the write path, one per promise on Phase 1.
@@ -135,7 +142,11 @@ crash. paros quarantines a journal on a storage fault and re-opens it later
 - Before #578, a write paid two flushes in series: the leader's, then the followers'. After it,
   the two run in parallel. On `parosctl bench --local 3` (at the tag `v0.2.0-alpha.1`) with 5 ms per flush, throughput went
   from 41.5 to 74.8 writes/s and p50 from 23.3 to 11.9 ms (commit `25d00a7`).
-- A batch that only moves the chosen index pays no fsync (`MustSync::Relaxed`).
+- A batch that only learns slots and moves the chosen index pays no fsync (`MustSync::Relaxed`).
+  In paros-journal, where each write to the store is synced, a node and a replica keep such a batch
+  in memory and write it in front of the next batch that needs a sync, once 1,024 writes wait, or at
+  the first beat after `Tunables::learned_wait` (`paros-journal/src/task/relaxed.rs`). A watermark report is a sync, so the
+  learned records that it names are on disk before it leaves.
 
 ## 9. In paros
 
@@ -164,6 +175,10 @@ etcd-raft's.
   its batch was durable", "cluster: a node crashed between persist and send"), and a crash may
   lose a write that no fsync covered ("cluster: a crash lost a write no fsync covered"), with
   `PREFIX_SHRINKS` as the oracle and `Mutant::LoseChosenIndex` as its control.
+- journal-sim's judge "held" (`journal-sim/src/under_test/held.rs`): a watermark that leaves a node
+  or a replica names only slots that its disk holds. Its controls are
+  `a_store_that_holds_a_report_before_its_slots_turns_red` and
+  `a_report_that_leaves_before_its_slots_are_durable_turns_red`.
 - The journal state
   model treats the acceptor's state as memory, a queue of writes and a disk
   ([`specs/tla/journal-state/` at 1c225fd](https://github.com/PierreZ/paros/tree/1c225fd1f3b5ac57846a92bba8f8a375225fb071/specs/tla/journal-state), #1309 (the state is the disk)).

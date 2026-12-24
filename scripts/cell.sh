@@ -54,8 +54,8 @@ A cell of five parosd on this host.
   restart M        kill it, and start it again
   pause M          freeze a machine: it is there, and it does not answer
   resume M         end the pause
-  wipe M           kill a machine, delete its disk, and start it empty. A
-                   journal survives this one time for each spare that it has
+  wipe M           kill a machine, delete its disk, and start it empty. Wait
+                   for `Healthy' before the next one
 
 M is 1 to 5, an address as parosctl prints it, `controller' or `all'.
 TEXT

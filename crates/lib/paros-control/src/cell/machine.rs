@@ -14,6 +14,11 @@
 //! 2. [`Start::Again`]: run the task from its store, never format it. When
 //!    the store is empty or damaged, the disk lost it: a node runs as a
 //!    lost node, which votes no more.
+//! 3. [`Start::Inherited`]: run the task, and write nothing. An earlier
+//!    machine at the address of this one carried it, and the task keeps
+//!    nothing on disk. When the cell gives its seat to this machine, the
+//!    answer becomes [`Start::First`]: the machine then writes the task in the
+//!    manifest, and leaves the one that runs as it is.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -369,6 +374,12 @@ pub enum Start {
     First,
     /// It ran before: use its store as it is.
     Again,
+    /// It is a task with an index, which keeps nothing on disk, and it is
+    /// booked on an earlier machine at the address of this one. Its journal
+    /// calls it at this address, so it runs here before the cell gives the
+    /// seat: the journal of the election can need it to elect the controller
+    /// that gives seats.
+    Inherited,
 }
 
 /// A task that the machine must run.
@@ -396,6 +407,9 @@ impl Work {
 /// names is always in the answer. Each task has the newest description of its
 /// journal: only the pool of a journal grows, so a task that starts again runs
 /// the same journal.
+///
+/// A task with an index stays at its address for ever, so an old `cell` names
+/// no address that a newer one takes back.
 #[must_use]
 pub fn work(manifest: &Manifest, cell: Option<&Cell>) -> BTreeMap<Task, Work> {
     let newest = manifest.newest(cell);
@@ -413,6 +427,15 @@ pub fn work(manifest: &Manifest, cell: Option<&Cell>) -> BTreeMap<Task, Work> {
             };
             let journal = journal.clone();
             work.insert(task, Work { journal, start });
+        }
+        for (seat, machines) in &journal.booking().places {
+            let mut at = machines.iter().map(|on| journal.machines()[on]);
+            if seat.role.keeps_nothing() && at.any(|at| at == manifest.socket) {
+                work.entry(task(journal, seat.task())).or_insert(Work {
+                    journal: journal.clone(),
+                    start: Start::Inherited,
+                });
+            }
         }
     }
     work

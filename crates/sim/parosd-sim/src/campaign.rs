@@ -15,6 +15,7 @@ use moonpool_sim::{GroupFaults, SimulationBuilder};
 use crate::machine::Machine;
 use crate::planted::Break;
 use crate::program::{FORM_FOR, Program, USE_FOR, waves};
+use crate::replacements::{self, Replacements};
 use crate::rot::StoreRot;
 use crate::{GROUP, MACHINES};
 
@@ -48,6 +49,7 @@ pub struct Campaign {
     replay: Option<u64>,
     canary: bool,
     waves: bool,
+    replaces: bool,
     planted: Option<Break>,
 }
 
@@ -58,6 +60,8 @@ pub struct Report {
     pub level: Level,
     /// Did the faults come in waves?
     pub waves: bool,
+    /// Did every first machine lose its disk in turn?
+    pub replaces: bool,
     /// How many seeds ran.
     pub seeds: usize,
     /// Each seed that failed or stalled, with the cause.
@@ -79,6 +83,7 @@ impl Campaign {
             replay: None,
             canary: false,
             waves: false,
+            replaces: false,
             planted: None,
         }
     }
@@ -103,6 +108,14 @@ impl Campaign {
     #[must_use]
     pub fn in_waves(mut self) -> Self {
         self.waves = true;
+        self
+    }
+
+    /// Every first machine loses its disk, one after the other, beside the
+    /// faults of the level ([`replacements`]). Such a seed is long too.
+    #[must_use]
+    pub fn replaces(mut self) -> Self {
+        self.replaces = true;
         self
     }
 
@@ -131,6 +144,7 @@ impl Campaign {
         let mut report = Report {
             level: self.level,
             waves: self.waves,
+            replaces: self.replaces,
             seeds: 0,
             red: Vec::new(),
             counts: Counts::new(),
@@ -154,12 +168,25 @@ impl Campaign {
             level,
             planted,
             waves,
+            replaces,
             ..
         } = *self;
+        // At every level a machine loses its disk in this mode.
+        let kinds = if replaces {
+            level.max(Level::Wipe)
+        } else {
+            level
+        }
+        .kinds();
+        let use_for = if replaces {
+            replacements::USE_FOR
+        } else {
+            USE_FOR
+        };
         let builder = SimulationBuilder::new()
             .processes(self.machines, move || Box::new(Machine { level, planted }))
             .faults(GroupFaults::Dynamic)
-            .only(&level.kinds());
+            .only(&kinds);
         let tally = tally.clone();
         let builder = level
             .apply_to(true, &[GROUP], None, builder)
@@ -168,6 +195,7 @@ impl Campaign {
                     tally: tally.clone(),
                     waves,
                     level,
+                    replaces,
                     planted,
                 })
             });
@@ -177,8 +205,13 @@ impl Campaign {
                 .chaos_rounds(waves::COUNT..=waves::COUNT, waves::GAP[0]..=waves::GAP[1])
         } else {
             builder
-                .chaos_duration(FORM_FOR + USE_FOR + Duration::from_secs(10))
+                .chaos_duration(FORM_FOR + use_for + Duration::from_secs(10))
                 .chaos_until_run_ends()
+        };
+        let builder = if replaces {
+            builder.fault_factory(|| Box::new(Replacements))
+        } else {
+            builder
         };
         let builder = if level >= Level::Rot {
             builder.fault_factory(|| Box::new(StoreRot))
@@ -230,6 +263,9 @@ impl Report {
         let mut level = format!("{:?}", self.level).to_lowercase();
         if self.waves {
             level.insert_str(0, "waves ");
+        }
+        if self.replaces {
+            level.insert_str(0, "replaces ");
         }
         let mut text = String::new();
         for line in &self.story {

@@ -88,6 +88,7 @@ pub mod aimed_rot;
 pub mod column_wipe;
 pub mod disks;
 pub mod full_disk;
+pub mod held;
 pub mod journals;
 pub mod late_move;
 pub mod lossy;
@@ -103,7 +104,7 @@ mod translate;
 pub mod whole;
 pub mod writers;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::pin::pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -148,6 +149,7 @@ use crate::workload::{controller_restarts_on, moves_on, wipes_on};
 use crate::writes::WriteLimits;
 use agreement::Agreement;
 use disks::{Disks, MatchmakerDisk, NodeDisk};
+use held::{HeldBack, HeldSlots, Late};
 use lossy::{Loss, Lossy, LostBase};
 use planted::{Break, Edge, Planted};
 use recorded::{Framed, Ordered, RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage};
@@ -170,6 +172,10 @@ const SPARE: &str = "spare";
 
 /// The key of the nodes that retired, in the state of the iteration.
 const RETIRED: &str = "journal-sim retired nodes";
+
+/// The key of the judges of the watermarks ([`Learners`]), in the state of the
+/// iteration.
+const LEARNERS: &str = "journal-sim learners";
 
 /// The role of a matchmaker task of the first set.
 const MATCHMAKER: &str = "matchmaker";
@@ -219,13 +225,15 @@ const CONTROLLER_POLICY: Policy = Policy {
 const PAGES: &str = "journal-sim core pages";
 
 /// The pages of the core of this seed, drawn on the first call: half of
-/// the seeds run the default pages (each at its ceiling), the others draw
-/// small pages of the recovery, the promises, the apply walk, the client
-/// table of a trim point and the registry, one to eight entries, so that
-/// each walks its continuation: a recovery over many batches, a `Promise`
-/// over many pages, an apply walk that yields, a trim point over many
-/// pages, a matchmaker answer over many pages, and a leader feedback that
-/// leaves out its older prior configurations.
+/// the seeds run the default pages (each at its ceiling, but the registry
+/// page), the others draw
+/// small pages of the recovery, the promises, the apply walk and the client
+/// table of a trim point, one to eight entries, so that each walks its
+/// continuation: a recovery over many batches, a `Promise` over many
+/// pages, an apply walk that yields and a trim point over many pages. The
+/// registry page is drawn alone, one, two or the default, so that a
+/// matchmaker answer, a stop answer and a bootstrap come in many pages,
+/// and a leader feedback leaves out its older prior configurations.
 fn core_pages(ctx: &SimContext) -> Limits {
     let (recovery_page, promise_page, apply_page, table_page, registry_page) = if let Some(pages) =
         ctx.state()
@@ -234,14 +242,15 @@ fn core_pages(ctx: &SimContext) -> Limits {
         pages
     } else {
         let random = ctx.random();
+        let d = Limits::DEFAULT;
+        let registry_page = [1, 2, d.registry_page][random.random_range(0..3usize)];
         let pages = if random.random_bool(0.5) {
-            let d = Limits::DEFAULT;
             (
                 d.recovery_page,
                 d.promise_page,
                 d.apply_page,
                 d.table_page,
-                d.registry_page,
+                registry_page,
             )
         } else {
             (
@@ -249,7 +258,7 @@ fn core_pages(ctx: &SimContext) -> Limits {
                 random.random_range(1..9usize),
                 random.random_range(1..9usize),
                 random.random_range(1..9usize),
-                random.random_range(1..9usize),
+                registry_page,
             )
         };
         ctx.state().publish(PAGES, pages);
@@ -398,6 +407,17 @@ const CONNECTIONS: &str = "journal-sim connections";
 /// (`crate::topology`), which are in processes of their own anyway.
 const CLIENT_PORT: u16 = 6000;
 
+/// A planted break: what a task sends that its disk does not cover.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Early {
+    /// Each node takes an accept below its durable promise, writes the vote
+    /// and answers it (`stale`).
+    StaleAccept,
+    /// The nodes and the replicas report slots before they are durable
+    /// ([`held::HeldBack`]).
+    Report(Late),
+}
+
 /// One journal of `paros-journal` on moonpool-rpc and moonpool-journal.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ParosJournal {
@@ -408,9 +428,8 @@ pub struct ParosJournal {
     /// The planted break: a node whose disk was wiped runs again under its
     /// id, on a disk formatted again.
     rebook_wiped: bool,
-    /// The planted break of a stale accept: each node takes an accept below
-    /// its durable promise, writes the vote and answers it (`stale`).
-    stale_accepts: bool,
+    /// The planted break of what a node sends before it is durable, if any.
+    early: Option<Early>,
     /// The planted break of a fault rule past the edge: the shards of the
     /// nodes need fewer copies than the journal can heal with
     /// ([`planted::past_the_edge`]).
@@ -658,6 +677,10 @@ impl ParosJournal {
             .with_replicas(replicas);
         let floor = usize::try_from(self.record_floor).expect("a record of a few bytes");
         config.tunables.write_bytes = config.tunables.write_bytes.max(floor);
+        // The break of a lost page needs a bootstrap of more than one page.
+        if self.planted == Some(Break::LostPage) {
+            config.limits.registry_page = 1;
+        }
         config
     }
 
@@ -746,7 +769,26 @@ impl ParosJournal {
     #[must_use]
     pub fn stale_accepts() -> Self {
         Self {
-            stale_accepts: true,
+            early: Some(Early::StaleAccept),
+            ..Self::default()
+        }
+    }
+
+    /// The planted break of an early report, if any.
+    fn late(&self) -> Option<Late> {
+        match self.early {
+            Some(Early::Report(late)) => Some(late),
+            _ => None,
+        }
+    }
+
+    /// The journal with the planted break of an early report: the nodes and
+    /// the replicas report slots that their disks do not hold yet. The judge
+    /// of the watermarks ([`held`]) must turn red on it.
+    #[must_use]
+    pub fn reports_early(late: Late) -> Self {
+        Self {
+            early: Some(Early::Report(late)),
             ..Self::default()
         }
     }
@@ -844,6 +886,22 @@ impl Retired {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeSet<TaskId>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The judge of the watermarks of each node and replica, which outlives the
+/// boots of its process.
+#[derive(Clone, Default)]
+struct Learners(Arc<Mutex<BTreeMap<TaskId, HeldSlots>>>);
+
+impl Learners {
+    fn of(state: &moonpool_sim::StateHandle, journal: JournalRef) -> Self {
+        of_journal(state, LEARNERS, journal)
+    }
+
+    fn judge(&self, task: TaskId) -> HeldSlots {
+        let mut judges = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        judges.entry(task).or_default().clone()
     }
 }
 
@@ -1789,7 +1847,9 @@ impl ParosJournal {
         let index = stateless_index(topology, task);
         let disks = Disks::of(ctx.state(), self.journal);
         let (driver, network) = runtime(ctx, &config, &task.address, &task_address(task)).await?;
-        let network = RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {}));
+        let held = Learners::of(ctx.state(), self.journal).judge(task.id);
+        let network =
+            RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {})).holding(held.clone());
         let _serving = recorder.serves();
         let replica = async {
             let mut lost = false;
@@ -1798,7 +1858,12 @@ impl ParosJournal {
                     .replica(ctx, task.id, index, &config, lost)
                     .await
                     .map_err(disk)?;
-                let store = Relearned { inner, again };
+                let store = Relearned {
+                    inner,
+                    again,
+                    held: held.clone(),
+                };
+                let store = HeldBack::new(store, self.late());
                 let clock = MoonpoolClock(ctx.time().clone());
                 match run_replica(&config, index, store, Borrowed(&network), clock).await {
                     Err(TaskError::Storage(error))
@@ -1904,10 +1969,12 @@ impl ParosJournal {
             };
             let network = self
                 .node_network(id, network, ctx, &config, recorder.clone(), retiring)
-                .judging(storage.whole.clone());
+                .judging(storage.whole.clone())
+                .holding(storage.held.clone());
+            let storage = HeldBack::new(storage, self.late());
             let random = MoonpoolRandom(ctx.random().clone());
             let node = async {
-                let ran = if self.stale_accepts {
+                let ran = if self.early == Some(Early::StaleAccept) {
                     let storage = SharedStorage::new(storage);
                     let network = StaleAccepts {
                         inner: network,
@@ -1978,6 +2045,7 @@ impl ParosJournal {
             recorder: recorder.clone(),
             agreement: Agreement::node(ctx, recorder),
             whole: WholeReports::new(ctx, recorder),
+            held: Learners::of(ctx.state(), self.journal).judge(task.id),
             sealed_damaged: false,
             base: LostBase::default(),
         })

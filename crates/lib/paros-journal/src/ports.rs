@@ -94,9 +94,10 @@ pub trait Storage {
     /// The image holds every batch that [`Storage::persist`] returned for.
     /// After a crash or a failed `persist` (the task stopped), the image
     /// holds the last batch whole, not at all, or all its records with the
-    /// scalars of the batch before: nothing of that batch left the task,
-    /// so no peer saw it. Its promise is at or above the ballot of every
-    /// vote it holds.
+    /// scalars of the batch before: no promise, vote or report of that batch
+    /// left the task. What it learned may have left (a `Commit`, a page, an
+    /// answer): the votes of a quorum hold it. Its promise is at or above the
+    /// ballot of every vote it holds.
     ///
     /// # Errors
     ///
@@ -125,13 +126,15 @@ pub trait Storage {
     /// found and repaired with no write to drive it, also in a quiet
     /// journal. After a call that read, a node with no use for `soon` does
     /// not call it for a while ([`Tunables::scrub_rest`]), so a slow disk
-    /// keeps time for the journal. So does one that asks `soon` of a storage
+    /// keeps time for the journal, and a node that owes no pass waits longer
+    /// after a whole one ([`Tunables::scrub_pass_rest`]). So does one that asks `soon` of a storage
     /// that then reads nothing. A storage that checks nothing returns
     /// at once. The method
     /// has no default on purpose: a wrapper around a storage must forward
     /// it, or the scrub of the storage it wraps never runs.
     ///
     /// [`Tunables::scrub_rest`]: crate::config::Tunables::scrub_rest
+    /// [`Tunables::scrub_pass_rest`]: crate::config::Tunables::scrub_pass_rest
     ///
     /// `soon` says that something waits for the end of a pass: the node
     /// serves in no configuration that it knows, and a move may name it only

@@ -349,7 +349,8 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   silent when a copy of a request that it got has no reply after a re-send period (or after the last wait of
   the call, when that is half a period or more), and for ten periods after that (`SILENT_RESENDS`, `paros-journal/src/handle.rs`). The handle draws each
   batcher at random among the ones that are not silent. A reply to the last copy of a request ends
-  the silence of its batcher. The silence can also come from the leader or an unbatcher, so when
+  the silence of its batcher. When two waits on one ticket send copies, a reply wakes one of them, and
+  the other one calls no batcher silent for a copy that left before that reply. The silence can also come from the leader or an unbatcher, so when
   every batcher is silent, the handle draws among all of them. Why: with one machine of a cell
   down, one batcher in three is down, and each request that draws it waits for a re-send period, for as
   long as the machine is away. With the rule, only the requests that draw it when its silence ends wait. A
@@ -405,8 +406,8 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   each registration that names it. Any other node that left, voted or not, can be booked again
   (#1711 (a spare again), #1718 (a spare stays a spare), then strict settle rule 5, #1746:
   `journal-controller.md`, "What a controller and a node remember"). So the journal controller
-  retires a node that left only when it does not offer it (its machine holds a member, a
-  matchmaker holds it retired, or a check marked it); an operator may retire one.
+  retires a node that left only when a matchmaker holds it retired or a check marked it; an operator
+  may retire one. A node on the machine of a member is no spare, and it waits.
   Why: a node that did not retire keeps its promises and its votes and answers each Phase 1 that
   needs it, so a new configuration that names it takes nothing away; only the tomb leg keeps a
   retired node out. Check: [`specs/tla/retire-spare/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-spare/) (`Spare = "unvoted"`: the model has no
@@ -583,7 +584,14 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   can count before it. So rot that strikes a spare after its pass is found as late as rot that strikes a
   member. At the pace of a member the node also rests after each scrub, 15 times as long as the
   scrub took and 10 s at most, so that a slow disk keeps time for the journal
-  (`Tunables::scrub_rest`). Limit: a spare can hold a faulty vote of a slot past the end of the log (a late vote of a
+  (`Tunables::scrub_rest`). A replica rests in the same way. After a whole pass that found no damage, a node that owes no pass waits
+  2 s before the next one (`Tunables::scrub_pass_rest`), so an idle journal does not read its small
+  store without end. The price: rot in such a store is found after about 2.5 s and not 0.5 s, and
+  the space of dead learned entries comes back as much later. The wait is shorter than the 4 s of
+  steady journal that end a run of journal-sim, so a run still reads each small store again after its
+  last fault, when its disk reads a part of the store in less than about 0.25 s. A node that owes a
+  pass does not wait, and a scrub that found damage makes it owe one.
+  Limit: a spare can hold a faulty vote of a slot past the end of the log (a late vote of a
   deposed leader that no quorum took). Only an accept at the slot or an acceptor floor past it
   drops that vote. A spare gets no accept, and the floor (a leader's floor point, carried on its
   beats) moves only when the journal chooses more slots. So such a spare stays not whole while the
@@ -664,3 +672,39 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   `JournalConfig` is lost, a new node knows no live node, and a refusal below the floor names no
   configuration, so the leader and the new node never meet. Check:
   `a_node_that_knows_only_lost_nodes_finds_the_members_through_the_matchmakers` and the journal simulation, whose settle judge turned red without it.
+- **M17. A stop answer comes in pages.** MMP §5: each matchmaker of the old set stops and replies
+  `StopB⟨L_i, w_i⟩` in one message, and the proposer folds `f + 1` of them. paros: a `Stop` names a
+  cursor (`ReconfigurePurpose::Stop { from_ballot }`), and the matchmaker answers one page of its
+  frozen registry (`ReconfigureOutcome::Stopped { page }`, `JournalRegistry::page`). Each page
+  carries the digest of the whole registry (`JournalRegistry::digest`), its watermark and its
+  retired nodes. The reconfigurer takes a page only at the cursor it holds and only when the digest,
+  the watermark and the retired nodes are those of the first page (`PagedRegistry::take`). It asks
+  the next page at once, and a member counts for the stop quorum only once its last page is taken
+  and the rebuilt registry matches the digest. A page taken restarts the stall clock. A walk that
+  does not match its digest starts again. The values and the fold are those of the paper: a frozen
+  registry never changes, so the pages of one member rebuild its `L_i`, and the stop quorum folds
+  whole registries. Why: a registry grows with each campaign above the GC watermark, and one
+  answer would pass the frame of the network (#1708 (packet above the frame limit), #1873 (page
+  the handover registry)). Check: the
+  handover model (`models/handover.rs`) pages each seed (one to three registrations a page),
+  forges pages (a page that claims to be the last, a page that lost a registration), and checks
+  that a counted registry is the one on the disk of its member (claim 11); the unit tests of
+  `matchmaker/reconfigurer/tests.rs` whose names hold `stop_page`, `stop_walk` or
+  `frozen_pages`. Without the cursor check or the digest check, the tests and the model fail.
+
+  The bootstrap travels in pages too. MMP §5: the proposer sends `BootstrapB⟨L⟩` to each new
+  matchmaker in one message. paros: `ReconfigurePurpose::Bootstrap { set, page }` carries one page
+  of the folded registry, and a new matchmaker answers the cursor it asks next
+  (`ReconfigureOutcome::BootstrapPaged`). It keeps the pages in memory, at most
+  `Limits::bootstrap_transfers` transfers at once (`BOOTSTRAP_TRANSFERS` by default; a new one
+  takes the place of the one fed least recently, and the paged walks of `consensus-sim` keep two), and writes the bootstrap only when its last page rebuilt a registry with the digest
+  of the first page. So a pending bootstrap is durable only whole, as in the paper. A matchmaker that
+  restarts asks the start again. A member that holds a bootstrap of the set answers `Bootstrapped`
+  to any page of that set. The reconfigurer sends each member the page at the cursor it asked,
+  and a cursor that moves restarts the stall clock. Check: the handover model forges bootstrap
+  pages and checks that a pending bootstrap is the one the owner folded (claim 10); the unit tests
+  of `matchmaker/tests.rs` whose names hold `in_pages`, `restarts_in_a_bootstrap`,
+  `another_transfer`, `fifth_transfer`, `held_set` or `do_not_match_their_digest`, and of
+  `matchmaker/reconfigurer/tests.rs` whose names hold `ten_pages`, `repeated_ask`, `first_page_just_sent` or
+  `outsider_ack`. No Specular
+  run checked it (Specular is postponed): the question is on #1949.
