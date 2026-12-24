@@ -13,9 +13,9 @@ use journal_sim::under_test::recorded::{
 };
 use journal_sim::under_test::whole::WholeReports;
 use moonpool_sim::SimContext;
+use paros_consensus::WriteOp;
 use paros_consensus::journal::{JournalId, WriterMode};
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry, RegistryStorage, ToMatchmaker};
-use paros_consensus::WriteOp;
 use paros_control::cell::{Description, MachineId, Step, Task};
 use paros_journal::config::{Address, Role};
 use paros_journal::ports::{Network, ReplicaImage, Scrub, Storage};
