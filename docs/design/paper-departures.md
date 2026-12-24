@@ -349,7 +349,8 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   silent when a copy of a request that it got has no reply after a re-send period (or after the last wait of
   the call, when that is half a period or more), and for ten periods after that (`SILENT_RESENDS`, `paros-journal/src/handle.rs`). The handle draws each
   batcher at random among the ones that are not silent. A reply to the last copy of a request ends
-  the silence of its batcher. The silence can also come from the leader or an unbatcher, so when
+  the silence of its batcher. When two waits on one ticket send copies, a reply wakes one of them, and
+  the other one calls no batcher silent for a copy that left before that reply. The silence can also come from the leader or an unbatcher, so when
   every batcher is silent, the handle draws among all of them. Why: with one machine of a cell
   down, one batcher in three is down, and each request that draws it waits for a re-send period, for as
   long as the machine is away. With the rule, only the requests that draw it when its silence ends wait. A
