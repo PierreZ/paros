@@ -58,6 +58,11 @@ pub enum Break {
     NeverSilent,
     /// A controller says nothing of one task of each machine.
     HealthHidesTask,
+    /// A round of the health check takes the answer of a new machine for the
+    /// one of the machine that had its address before. The harness changes what
+    /// the judge reads: it shows that the judge sees such a round. The check of
+    /// the id itself has its tests in paros-control.
+    HealthTrustsAddress,
     /// `parosctl status` takes a machine that does not answer for one that
     /// does.
     StatusTrustsSilence,
@@ -69,6 +74,12 @@ pub enum Break {
     StatusKeepsMembers,
     /// `parosctl status` has no time limit for its facts.
     StatusHasNoLimit,
+    /// The controller registers an id that no machine has, at the address of
+    /// a machine. It shows that the judge sees such a record; the check at the
+    /// address itself has the test
+    /// `a_machine_that_was_replaced_stops_when_its_old_disk_comes_back` of
+    /// parosd.
+    RegistersUnasked,
 }
 
 impl Break {
@@ -88,12 +99,14 @@ impl Break {
             | Self::StopsOnRefusal
             | Self::NewIdOnRepeat
             | Self::NeverSilent
+            | Self::HealthTrustsAddress
             | Self::HealthHidesTask
             | Self::StatusTrustsSilence
             | Self::StatusTrustsAddress
             | Self::StatusKeepsController
             | Self::StatusKeepsMembers
-            | Self::StatusHasNoLimit => false,
+            | Self::StatusHasNoLimit
+            | Self::RegistersUnasked => false,
         }
     }
 
