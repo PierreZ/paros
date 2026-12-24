@@ -143,9 +143,9 @@ starts it again. `parosctl init` forms the cell one time. The README of `parosd`
 ## Not yet
 
 - An old journal does not get its spares back after a machine lost its
-  directory ([#1912](https://github.com/PierreZ/paros/issues/1912)). It has one
-  spare node in a cell of five machines, so it does not survive the loss of many directories, one after the
-  other.
+  directory ([#1912](https://github.com/PierreZ/paros/issues/1912)). In a
+  cell of five machines it has one spare node, so it does not survive the loss of
+  many directories, one after the other.
 - The journal has no separate replicas yet
   ([#1987](https://github.com/PierreZ/paros/issues/1987)).
 
