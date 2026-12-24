@@ -17,7 +17,8 @@ reaches a later process at the same address.
 `identify` and `form` are the calls of `cell init`. A machine takes one plan in
 its life, under the ticket of its last `identify` answer.
 
-`plan` gives a new machine the plan of the cell. `report` says what the machine
+`plan` gives a new machine the plan of the cell, and the newest
+descriptions of the two journals of the cell. `report` says what the machine
 does, and `machines` names the machines of the cell, from the copy that the
 machine has. None of them needs a controller.
 
