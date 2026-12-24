@@ -62,9 +62,6 @@ impl Description {
     /// The configuration of the journal. This is the one place that builds
     /// a configuration from the state of a cell.
     ///
-    /// It carries no quorum system: paros-journal runs each journal on a
-    /// majority, and [`Shape::CELL`](super::Shape::CELL) is one.
-    ///
     /// The address of a task is `ip:port/task`, on the one runtime of its
     /// machine (the form of `address` in paros-journal-moonpool), with
     /// [`Task::name`].
@@ -96,8 +93,10 @@ impl Description {
         )
         .with_writer_mode(booking.writers)
         .with_members(booking.nodes.members.keys().copied())
+        .with_quorum(booking.shape.quorum)
         .with_matchmaker_members(booking.matchmakers.members.keys().copied())
         .with_controllers(controllers.map(|(id, on)| (*id, at(Role::Controller(*id), *on))))
+        .with_proxy_leaders(places(IndexRole::ProxyLeader))
         .with_batchers(places(IndexRole::Batcher), places(IndexRole::Unbatcher));
         config.tunables = self.limits.tunables();
         config

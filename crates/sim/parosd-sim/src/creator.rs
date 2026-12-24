@@ -1,0 +1,316 @@
+//! The part of the program that creates tenants and journals: a client of the
+//! controller of the cell.
+//!
+//! Each creation has one request id. The program sends the request until it
+//! gets the answer, as a client that must know the end does, and it sends
+//! some requests again after that. On some calls it leaves when the record is
+//! written, before the answer comes, and sends the request again. The judge **create** holds the answers to
+//! three rules:
+//!
+//! - the answers to one request name one id and one position;
+//! - no name is taken: each name goes with one request;
+//! - the control journal holds the creation at the position of the answer.
+//!
+//! Each tenant has at most one journal, always with the same name: so two
+//! tenants use one name for two journals.
+
+use std::collections::BTreeSet;
+use std::pin::pin;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use futures::future::{self, Either};
+use moonpool_sim::{
+    RandomProvider, SimContext, SimProviders, SimulationResult, TimeProvider, chaos_window,
+    in_chaos,
+};
+use paros_client::{CallError, Calls};
+use paros_control::cell::{Cell, JournalEntry, JournalName, RequestId, TenantName};
+use paros_protocol::{CreateReply, CreateRequest, CreateTenantRequest};
+
+use crate::failed;
+use crate::record::Record;
+
+/// The most journals that a run creates.
+pub(crate) const JOURNALS: usize = 2;
+
+/// How long the program asks for a journal before it does something else: the
+/// cell can have too few machines for it.
+const JOURNAL_FOR: Duration = Duration::from_secs(20);
+
+/// The odds that the program sends a request again after its answer.
+const AGAIN: f64 = 0.3;
+
+/// The odds that the program stops just before it gets the answer of a
+/// creation, as a client that dies, and sends the request again. A cell with
+/// no fault must hold this too.
+const STOPS: f64 = 0.2;
+
+/// How often the program looks whether the creation is written.
+const LOOK: Duration = Duration::from_millis(1);
+
+/// The name of each created journal.
+pub(crate) fn journal_name() -> JournalName {
+    JournalName::new("orders").expect("a good name")
+}
+
+/// A journal of a tenant.
+#[derive(Clone, Debug)]
+pub(crate) struct Created {
+    pub(crate) tenant: TenantName,
+    pub(crate) entry: JournalEntry,
+}
+
+/// Every journal of the tenants of `cell`.
+pub(crate) fn journals(cell: &Cell) -> impl Iterator<Item = Created> {
+    cell.tenants().iter().flat_map(|(name, tenant)| {
+        let journals = tenant.journals.values();
+        journals.map(move |entry| Created {
+            tenant: name.clone(),
+            entry: entry.clone(),
+        })
+    })
+}
+
+/// What the program asked for and does not know the end of. It outlives the
+/// phases of a run.
+#[derive(Clone, Default)]
+pub(crate) struct Asks(Arc<Mutex<State>>);
+
+#[derive(Default)]
+struct State {
+    /// How many tenants the program named.
+    tenants: usize,
+    /// The journal that it asked for.
+    journal: Option<(TenantName, RequestId)>,
+}
+
+impl Asks {
+    fn with<T>(&self, work: impl FnOnce(&mut State) -> T) -> T {
+        work(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+/// A request to the controller.
+enum Ask {
+    Tenant(CreateTenantRequest),
+    Journal(CreateRequest),
+}
+
+/// The client of the controller.
+pub(crate) struct Creator {
+    ctx: SimContext,
+    record: Record,
+    /// For each machine, the calls that ask it alone, one time. So the
+    /// program sees each try that got no answer.
+    calls: Vec<Calls<SimProviders>>,
+}
+
+impl Creator {
+    pub(crate) fn new(ctx: &SimContext, calls: Vec<Calls<SimProviders>>) -> Self {
+        Self {
+            ctx: ctx.clone(),
+            record: Record::of(ctx),
+            calls,
+        }
+    }
+
+    fn cell(&self) -> Cell {
+        let cell = self.record.reigns().cell();
+        cell.expect("the program creates in a cell that is formed")
+    }
+
+    fn over(&self, end: Duration) -> bool {
+        self.ctx.time().now() >= end
+    }
+
+    fn request(&self) -> RequestId {
+        RequestId(self.ctx.random().random())
+    }
+
+    /// Creates tenants and journals until `end`, and gives `created` each
+    /// journal of the cell, one time: a journal has one writer. The cell can
+    /// hold a journal before the program gets the answer of its creation.
+    pub(crate) async fn work(
+        &self,
+        mut created: impl FnMut(Created),
+        end: Duration,
+    ) -> SimulationResult<()> {
+        let mut given = BTreeSet::new();
+        let mut give = |journal: Created| {
+            if given.insert(journal.entry.booking.journal.0) {
+                created(journal);
+            }
+        };
+        while !self.over(end) {
+            journals(&self.cell()).for_each(&mut give);
+            let few = journals(&self.cell()).count() < JOURNALS;
+            if few && self.ctx.random().random_bool(0.6) {
+                let some = self.ctx.time().now() + JOURNAL_FOR;
+                if let Some(journal) = self.create_journal(some.min(end)).await? {
+                    give(journal);
+                }
+            } else if !self.create_tenant(end).await? {
+                return Ok(());
+            }
+            let pause = self.ctx.random().random_ratio() * 0.3;
+            let slept = self.ctx.time().sleep(Duration::from_secs_f64(pause)).await;
+            slept.map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    /// Creates a tenant. `false` when that did not end before `end`.
+    pub(crate) async fn create_tenant(&self, end: Duration) -> SimulationResult<bool> {
+        let number = self.record.asks().with(|state| {
+            state.tenants += 1;
+            state.tenants
+        });
+        let request = self.request();
+        let ask = Ask::Tenant(CreateTenantRequest {
+            name: format!("tenant-{number}"),
+            request: request.0.to_le_bytes().to_vec(),
+        });
+        let Some(reply) = self.ask(&ask, request, end).await? else {
+            return Ok(false);
+        };
+        let cell = self.cell();
+        let mut tenants = cell.tenants().values();
+        let made = tenants.any(|one| one.id.0 == reply.id && one.at.0 == reply.position);
+        if !made {
+            return Err(failed(format!("create: no tenant at its place: {reply:?}")));
+        }
+        self.record.count("tenant created");
+        Ok(true)
+    }
+
+    /// Creates a journal in a tenant that has none, and answers it. `None`
+    /// when no tenant is free, or when that did not end before `end`: the next
+    /// call goes on with the same request.
+    pub(crate) async fn create_journal(&self, end: Duration) -> SimulationResult<Option<Created>> {
+        let asks = self.record.asks();
+        let asked = asks.with(|state| state.journal.clone()).or_else(|| {
+            let cell = self.cell();
+            let mut tenants = cell.tenants().iter();
+            let (name, _) = tenants.find(|(_, tenant)| tenant.journals.is_empty())?;
+            Some((name.clone(), self.request()))
+        });
+        let Some((tenant, request)) = asked else {
+            return Ok(None);
+        };
+        asks.with(|state| state.journal = Some((tenant.clone(), request)));
+        let ask = Ask::Journal(CreateRequest {
+            tenant: tenant.to_string(),
+            name: journal_name().to_string(),
+            request: request.0.to_le_bytes().to_vec(),
+            position: None,
+        });
+        let Some(reply) = self.ask(&ask, request, end).await? else {
+            return Ok(None);
+        };
+        asks.with(|state| state.journal = None);
+        let cell = self.cell();
+        let created = journals(&cell).find(|one| {
+            let entry = &one.entry;
+            entry.booking.journal.0 == reply.id
+                && entry.at.0 == reply.position
+                && one.tenant == tenant
+        });
+        let Some(created) = created else {
+            let why = format!("create: no journal of {tenant} at its place: {reply:?}");
+            return Err(failed(why));
+        };
+        self.record.count("journal created");
+        let what = format_args!("creates {:x} of {tenant}", reply.id);
+        self.record.note(&self.ctx, what);
+        Ok(Some(created))
+    }
+
+    /// Sends `ask` until it has an answer, and again on a share of the tries.
+    /// `None` without an answer before `end`.
+    async fn ask(
+        &self,
+        ask: &Ask,
+        request: RequestId,
+        end: Duration,
+    ) -> SimulationResult<Option<CreateReply>> {
+        let reigns = self.record.reigns();
+        let waited = !reigns.serves();
+        let Some(first) = self.send(ask, request, end).await? else {
+            return Ok(None);
+        };
+        reigns.answered(request);
+        if in_chaos() && chaos_window() > 0 {
+            self.record.count("creation answered in a later wave");
+        }
+        if waited {
+            self.record.count("create during a takeover");
+        }
+        if self.ctx.random().random_bool(AGAIN) {
+            let Some(second) = self.send(ask, request, end).await? else {
+                return Ok(Some(first));
+            };
+            self.record.count("create sent again after its answer");
+            if second != first {
+                return Err(failed(format!("create: {first:?}, then {second:?}")));
+            }
+        }
+        Ok(Some(first))
+    }
+
+    async fn send(
+        &self,
+        ask: &Ask,
+        request: RequestId,
+        end: Duration,
+    ) -> SimulationResult<Option<CreateReply>> {
+        let (mut lost, mut stopped) = (false, false);
+        for calls in self.calls.iter().cycle() {
+            let held = self.record.reigns().holds(request);
+            let answer = async {
+                match ask {
+                    Ask::Tenant(ask) => calls.controller(|at| at.create_tenant(), ask).await,
+                    Ask::Journal(ask) => calls.controller(|at| at.create(), ask).await,
+                }
+            };
+            let stops = !held && self.ctx.random().random_bool(STOPS);
+            let written = self.is_written(request, stops);
+            let answer = match future::select(pin!(answer), pin!(written)).await {
+                Either::Left((answer, _)) => answer,
+                Either::Right(((), _)) => {
+                    // The record is there, so the next call does not stop.
+                    stopped = true;
+                    continue;
+                }
+            };
+            match answer {
+                Ok(reply) => {
+                    if lost && held {
+                        self.record.count("create sent again after a lost answer");
+                    }
+                    if stopped {
+                        self.record.count("create sent again by a client that left");
+                    }
+                    return Ok(Some(reply));
+                }
+                Err(CallError::NotReady | CallError::NoAnswer) if self.over(end) => {
+                    return Ok(None);
+                }
+                Err(CallError::NotReady | CallError::NoAnswer) => lost = true,
+                Err(error) => return Err(failed(format!("create: {error}"))),
+            }
+        }
+        unreachable!("the cell has machines")
+    }
+
+    /// Ends when the control journal holds the record of `request`: an answer
+    /// can be on its way then. Never ends when the client does not stop.
+    async fn is_written(&self, request: RequestId, stops: bool) {
+        let reigns = self.record.reigns();
+        while !stops || !reigns.holds(request) {
+            if !stops || self.ctx.time().sleep(LOOK).await.is_err() {
+                future::pending::<()>().await;
+            }
+        }
+    }
+}

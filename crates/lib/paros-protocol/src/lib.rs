@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! WhereIs         fixed endpoint, on every machine   -> three references
-//! Catalog         on every machine                   open, list, list_tenants, plan
+//! Catalog         on every machine                   open, list, list_tenants, plan, report
 //! Formation       on every machine                   identify, form
 //! CellController  on the machine of the controller   create, create_tenant, register, health
 //! ```
@@ -15,10 +15,9 @@
 //! - A machine registers [`Catalog`] and [`Formation`] once in the life of
 //!   its process. A call through a reference of an earlier life is refused
 //!   as stale.
-//! - A machine registers [`CellController`] when it asks to become the
-//!   controller, and answers `NotReady` until it is. It drops the service
-//!   when another one takes its place. A call never reaches a
-//!   machine that knows that it stopped being the controller.
+//! - A machine registers [`CellController`] once in the life of its process
+//!   too, when it has a plan. It answers `NotReady` while it is not the
+//!   controller.
 //!
 //! A caller that gets such a refusal asks [`WhereIs`] again. moonpool-rpc
 //! delivers a call at most once and never repeats it. Each call here is
@@ -306,7 +305,8 @@ pub struct FormReply {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
 #[repr(i32)]
 pub enum Health {
-    /// The controller did not check it yet. A new controller knows nothing.
+    /// It never answered this controller, and did not miss enough rounds of
+    /// the health check to be silent. A new controller knows nothing.
     Unknown = 0,
     /// It answers.
     Answers = 1,
@@ -330,6 +330,13 @@ pub struct MachineHealth {
     /// What the controller knows of it.
     #[prost(enumeration = "Health", tag = "3")]
     pub health: i32,
+    /// The position of its last report ([`ReportReply::position`]). It stays
+    /// when the machine is silent.
+    #[prost(uint64, optional, tag = "4")]
+    pub position: Option<u64>,
+    /// The tasks of its last report.
+    #[prost(message, repeated, tag = "5")]
+    pub tasks: Vec<TaskReport>,
 }
 
 /// The answer to [`HealthRequest`].
@@ -341,6 +348,67 @@ pub struct HealthReply {
     /// With `Done`: every machine in service, in the order of the ids.
     #[prost(message, repeated, tag = "2")]
     pub machines: Vec<MachineHealth>,
+}
+
+/// Asks a machine what it does now.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct ReportRequest {}
+
+/// One task of a [`ReportReply`].
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct TaskReport {
+    /// The name of the task, as its address in its journal ends.
+    #[prost(string, tag = "1")]
+    pub name: String,
+    /// Whether the store of the task is gone. A machine that lost its disk
+    /// answers so for the nodes of its earlier life.
+    #[prost(bool, tag = "2")]
+    pub lost: bool,
+}
+
+/// The answer to [`ReportRequest`].
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct ReportReply {
+    /// The id of the machine. A machine that lost its disk has a new one.
+    #[prost(uint64, tag = "1")]
+    pub machine: u64,
+    /// The next position of the control journal that the machine reads, once
+    /// it read the journal to its end.
+    #[prost(uint64, optional, tag = "2")]
+    pub position: Option<u64>,
+    /// The tasks of the machine, in the order of their names.
+    #[prost(message, repeated, tag = "3")]
+    pub tasks: Vec<TaskReport>,
+}
+
+/// Asks for the machines of the cell.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct MachinesRequest {}
+
+/// One machine of a [`MachinesReply`].
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct MachineOf {
+    /// The id of the machine.
+    #[prost(uint64, tag = "1")]
+    pub machine: u64,
+    /// The address of its runtime, `ip:port`.
+    #[prost(string, tag = "2")]
+    pub socket: String,
+    /// `false` once it lost its disk and another machine took its address.
+    #[prost(bool, tag = "3")]
+    pub in_service: bool,
+}
+
+/// The answer to [`MachinesRequest`].
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct MachinesReply {
+    /// `Done` or `NotReady`.
+    #[prost(enumeration = "Status", tag = "1")]
+    pub status: i32,
+    /// With `Done`: every machine that was in the cell, in the order of the
+    /// ids.
+    #[prost(message, repeated, tag = "2")]
+    pub machines: Vec<MachineOf>,
 }
 
 /// What every machine answers from its own copy of the cell.
@@ -359,6 +427,16 @@ pub trait Catalog {
     /// answers, with no controller.
     #[method(id = 4, schema = 1)]
     async fn plan(&self, request: PlanRequest) -> PlanReply;
+    /// What the machine does now. The controller asks every machine again
+    /// and again. Unlike `identify`, it changes nothing on the machine.
+    #[method(id = 5, schema = 1)]
+    async fn report(&self, request: ReportRequest) -> ReportReply;
+    /// The machines of the cell, with those that lost their disks. The
+    /// machine answers from the copy that it has. So once it read the control
+    /// journal after its start, it answers also when that journal does not:
+    /// the newest machine can be missing.
+    #[method(id = 6, schema = 1)]
+    async fn machines(&self, request: MachinesRequest) -> MachinesReply;
 }
 
 /// What every machine answers to `cell init`, which forms a cell.

@@ -25,6 +25,10 @@ pub enum StoreKind {
     /// the owner of the matchmaker set, with no disk (#1766 (matchmaker
     /// failure: one owner), rule 4).
     Matchmaker = 3,
+    /// The store of a replica of the replica tier, by its index: a
+    /// [`NodeStore`](super::node::NodeStore) that holds the learned log
+    /// and no vote.
+    Replica = 4,
 }
 
 /// The id of the moonpool journal of store `kind` of task `task` of
@@ -195,14 +199,16 @@ pub fn is_gone(error: &io::Error) -> bool {
 /// The name of the shard of the simulation whose records the store of
 /// `id` holds (`moonpool_buggify::shard`, `record!`): the store of a node
 /// holds its node's copy of each slot of the shard of the nodes, a record
-/// for each position. The store of a matchmaker names no shard: its
-/// records count for every shard that it claims ([`families_of`]). The id
-/// is the one [`journal_id`] gives. An id that names no node store names
-/// no shard.
+/// for each position, and the store of a replica its copy of each slot of
+/// the shard of the replica tier. The store of a matchmaker names no shard:
+/// its records count for every shard that it claims ([`families_of`]). The
+/// id is the one [`journal_id`] gives. An id that names no node store and no
+/// replica store names no shard.
 pub(super) fn shard_of(id: JournalId) -> Option<String> {
     let journal = ParosJournal(u64::try_from(id.0 >> 64).ok()?);
     match u8::try_from((id.0 >> 56) & 0xff).ok()? {
         k if k == StoreKind::Node as u8 => Some(paros_journal::shard::nodes(journal)),
+        k if k == StoreKind::Replica as u8 => Some(paros_journal::shard::replicas(journal)),
         _ => None,
     }
 }
@@ -217,9 +223,12 @@ pub(super) fn shard_of(id: JournalId) -> Option<String> {
 /// created and each time it opens. So a wiped matchmaker holds no copy
 /// until its store is created again, which never happens under its id
 /// (#1766 (matchmaker failure: one owner), rule 1): a declaration that
-/// names it again does not count it as a copy. A damage that the store
-/// cannot read around (an entry, or both copies of the metainfo or of a file
-/// header) costs every copy. The store of a node is a copy of every shard
+/// names it again does not count it as a copy. Its machine can run a
+/// matchmaker under a new id (#1869 (pool refills)), whose store moonpool
+/// would count for a declaration that names the lost one: so a declaration
+/// names no lost matchmaker (`paros_journal::shard::lose_matchmaker`). A
+/// damage that the store cannot read around (an entry, or both copies of
+/// the metainfo or of a file header) costs every copy. The store of a node is a copy of every shard
 /// of the nodes of its journal that holds no record
 /// ([`paros_journal::shard::node_families`]: the registrations, the
 /// bookings and the node pool): a
@@ -243,7 +252,8 @@ pub(super) fn families_of(id: JournalId) -> Vec<String> {
 /// `config` with the shard of the store of `id` ([`shard_of`]) and its
 /// families ([`families_of`]): moonpool declares each put of a node store as a
 /// record of that shard, the position its identifier, so a simulation
-/// damages one slot of one node, not the whole copy. Every provider but a
+/// damages one slot of one node, not the whole copy (damage in the sealed
+/// state costs each slot that it holds). Every provider but a
 /// simulator ignores both.
 fn with_shard(id: JournalId, mut config: JournalConfig) -> JournalConfig {
     config.shard = shard_of(id);
@@ -471,12 +481,16 @@ mod tests {
     }
 
     #[test]
-    fn a_node_store_names_its_shard() {
+    fn a_node_or_replica_store_names_its_shard() {
         let journal = ParosJournal(7);
         let nodes = paros_journal::shard::nodes(journal);
         assert_eq!(
             shard_of(journal_id(journal, StoreKind::Node, 3)),
             Some(nodes)
+        );
+        assert_eq!(
+            shard_of(journal_id(journal, StoreKind::Replica, 1)),
+            Some(paros_journal::shard::replicas(journal))
         );
         assert_eq!(
             shard_of(journal_id(journal, StoreKind::Matchmaker, 3)),

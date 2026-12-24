@@ -439,7 +439,12 @@ impl<'a, N: Network> Controller<'a, N> {
                 feedback: Feedback::MatchmakerAnnounce { matchmaker, at },
                 ..
             } => {
-                self.addresses.admit_matchmaker(matchmaker, at);
+                if self.addresses.admit_matchmaker(matchmaker, at) {
+                    probe!(
+                        reachable,
+                        "paros-journal: a controller learns a new matchmaker"
+                    );
+                }
             }
             Packet::Feedback {
                 ask,
@@ -872,7 +877,7 @@ impl<'a, N: Network> Controller<'a, N> {
     /// proxy leaders of the journal), and `since` alone fences the call
     /// (the node refuses it when the configuration in force moved). So the
     /// order must ask for that quorum system with those proxy leaders and
-    /// no replica: the journal of this version has none.
+    /// those replicas.
     async fn configure(&mut self, order: Move) {
         let config = &order.config;
         assert_eq!(
@@ -885,7 +890,11 @@ impl<'a, N: Network> Controller<'a, N> {
             self.config.proxy_leaders.len(),
             "every configuration of the journal names its proxy leaders"
         );
-        assert!(!config.has_replicas(), "the journal has no replica");
+        assert_eq!(
+            config.replica_count(),
+            self.config.replicas.len(),
+            "every configuration of the journal names its replicas"
+        );
         let since = order.since;
         let target = (since, config.members().to_vec());
         if let Some(proven) = self.called.get(&target).cloned() {
@@ -1670,6 +1679,7 @@ mod tests {
         leader.leading = Some(paros_consensus::contract::feedback::LeaderFeedback {
             settled: true,
             prior: Vec::new(),
+            prior_cut: 0,
             gc_effective: None,
             missed: Vec::new(),
         });
@@ -2139,6 +2149,7 @@ mod tests {
             leader.leading = Some(LeaderFeedback {
                 settled: true,
                 prior: Vec::new(),
+                prior_cut: 0,
                 gc_effective: Some(Ballot::zero()),
                 missed: vec![(NodeId(3), 9)],
             });
@@ -2270,6 +2281,7 @@ mod tests {
         leader.leading = Some(LeaderFeedback {
             settled: true,
             prior: Vec::new(),
+            prior_cut: 0,
             gc_effective: None,
             missed: Vec::new(),
         });
@@ -2356,6 +2368,7 @@ mod tests {
         leader.leading = Some(LeaderFeedback {
             settled: true,
             prior: Vec::new(),
+            prior_cut: 0,
             gc_effective: None,
             missed: Vec::new(),
         });
@@ -2383,6 +2396,7 @@ mod tests {
         leader.leading = Some(LeaderFeedback {
             settled: true,
             prior: Vec::new(),
+            prior_cut: 0,
             gc_effective: None,
             missed: Vec::new(),
         });

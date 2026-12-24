@@ -1,16 +1,19 @@
-//! What the program wrote to one journal, and the judge of what it reads.
+//! What somebody wrote to one journal, and the judge of what the program
+//! reads.
 //!
 //! The judge holds a read to three rules:
 //!
 //! - a write that the journal acknowledged before the read is there, at the
-//!   position that the answer named;
-//! - each record is one that the program sent;
-//! - no record is there two times: each write has one request id.
+//!   position that the answer named, unless a writer truncated it;
+//! - each record is one that somebody sent, and not one of a write that ended
+//!   outside the journal;
+//! - no record is there two times. Only the journal of the election can hold
+//!   equal records of two writes: there, a record is not there more times
+//!   than it was sent.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-
-use paros_consensus::journal::LeaderUuid;
 
 /// The writes to one journal.
 #[derive(Clone, Default)]
@@ -18,12 +21,61 @@ pub struct Ledger {
     inner: Arc<Mutex<Inner>>,
 }
 
+/// A write that is sent, and that nobody knows the end of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Doubt {
+    /// The position that it names.
+    pub at: u64,
+    /// Its records, which no other write holds.
+    pub records: Vec<Vec<u8>>,
+}
+
+/// The place of the writer, as a client took it or tries to.
+///
+/// A client reads who has the place before it takes it. So one that ended
+/// before this one began never takes the place from it, also when its call
+/// comes late.
+#[derive(Clone, Copy, Debug)]
+pub struct Place {
+    number: u64,
+    /// Did another client try at the moment when this one began?
+    contested: bool,
+}
+
+/// A client that takes the place of the writer, until it is dropped.
+pub struct Taking {
+    ledger: Ledger,
+    place: Place,
+}
+
+impl Taking {
+    /// The place that it takes.
+    #[must_use]
+    pub fn place(&self) -> Place {
+        self.place
+    }
+}
+
+impl Drop for Taking {
+    fn drop(&mut self) {
+        self.ledger.lock().taking.remove(&self.place.number);
+    }
+}
+
 #[derive(Default)]
 struct Inner {
-    sent: BTreeSet<Vec<u8>>,
+    /// How many times each record may be there.
+    sent: BTreeMap<Vec<u8>, usize>,
     /// Each acknowledged record, by its position.
     acknowledged: BTreeMap<u64, Vec<u8>>,
-    leader: Option<LeaderUuid>,
+    /// The writes that nobody knows the end of.
+    doubts: Vec<Doubt>,
+    /// How many times a client began to take the place of the writer.
+    takes: u64,
+    /// The ones that did not end.
+    taking: BTreeSet<u64>,
+    /// The highest floor that a writer asked for.
+    truncated: u64,
 }
 
 impl Ledger {
@@ -31,23 +83,107 @@ impl Ledger {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The writer of the journal: `draw` gives it at the first call.
-    pub fn leader(&self, draw: impl FnOnce() -> LeaderUuid) -> LeaderUuid {
-        *self.lock().leader.get_or_insert_with(draw)
-    }
-
-    /// A new record, which the program sends now.
-    #[must_use]
-    pub fn send(&self) -> Vec<u8> {
-        let mut inner = self.lock();
-        let record = format!("record {}", inner.sent.len()).into_bytes();
-        inner.sent.insert(record.clone());
-        record
-    }
-
-    /// The program sends `record` now, which no other write holds.
+    /// A writer sends `record` now, which no other write
+    /// holds. It can send the same write again.
     pub fn sends(&self, record: &[u8]) {
-        self.lock().sent.insert(record.to_vec());
+        self.lock().sent.insert(record.to_vec(), 1);
+    }
+
+    /// One of many writers sends `record` now. An equal record can be another
+    /// write.
+    pub fn sends_one_more(&self, record: &[u8]) {
+        *self.lock().sent.entry(record.to_vec()).or_default() += 1;
+    }
+
+    /// A writer asks the journal to truncate below `up_to`.
+    pub fn truncates(&self, up_to: u64) {
+        let mut inner = self.lock();
+        inner.truncated = inner.truncated.max(up_to);
+    }
+
+    /// A writer sends `records` now, for the position `at`. No other write
+    /// holds one of them.
+    #[must_use]
+    pub fn sends_at(&self, at: u64, records: Vec<Vec<u8>>) -> Doubt {
+        for record in &records {
+            self.sends(record);
+        }
+        let doubt = Doubt { at, records };
+        self.lock().doubts.push(doubt.clone());
+        doubt
+    }
+
+    /// A client begins to take the place of the writer.
+    #[must_use]
+    pub fn takes(&self) -> Taking {
+        let mut inner = self.lock();
+        inner.takes += 1;
+        let place = Place {
+            number: inner.takes,
+            contested: !inner.taking.is_empty(),
+        };
+        inner.taking.insert(place.number);
+        Taking {
+            ledger: self.clone(),
+            place,
+        }
+    }
+
+    /// Can another client have taken the place from the one of `place`?
+    #[must_use]
+    pub fn has_rival(&self, place: Place) -> bool {
+        place.contested || self.lock().takes > place.number
+    }
+
+    /// Every write that nobody knows the end of.
+    #[must_use]
+    pub fn doubts(&self) -> Vec<Doubt> {
+        self.lock().doubts.clone()
+    }
+
+    /// Nobody asks for the end of `doubt` any more.
+    pub fn ends(&self, doubt: &Doubt) {
+        self.lock().doubts.retain(|one| one != doubt);
+    }
+
+    /// The write of `doubt` is in the journal.
+    ///
+    /// # Errors
+    ///
+    /// Another record is at one of its positions, or the write ended outside
+    /// the journal before.
+    pub fn took(&self, doubt: &Doubt) -> Result<(), String> {
+        self.ends(doubt);
+        for (at, record) in (doubt.at..).zip(&doubt.records) {
+            if self.lock().sent.get(record) == Some(&0) {
+                let record = record.escape_ascii();
+                return Err(format!(
+                    "ledger: position {at} holds {record}, of a write that ended outside the journal"
+                ));
+            }
+            self.acknowledge(at, record)?;
+        }
+        Ok(())
+    }
+
+    /// The write of `doubt` is not in the journal, and never will be.
+    ///
+    /// # Errors
+    ///
+    /// It was in the journal before.
+    pub fn never(&self, doubt: &Doubt) -> Result<(), String> {
+        self.ends(doubt);
+        let mut inner = self.lock();
+        for (at, record) in (doubt.at..).zip(&doubt.records) {
+            if inner.acknowledged.get(&at) == Some(record) {
+                let record = record.escape_ascii();
+                return Err(format!(
+                    "ledger: position {at} held {record}, and its write ends outside the journal"
+                ));
+            }
+            inner.sent.insert(record.clone(), 0);
+        }
+        Ok(())
     }
 
     /// The journal took `record` at `at`.
@@ -64,9 +200,15 @@ impl Ledger {
         if first == record {
             return Ok(());
         }
-        let first = String::from_utf8_lossy(first).into_owned();
-        let record = String::from_utf8_lossy(record);
-        Err(format!("position {at} holds {first:?} and {record:?}"))
+        let first = first.escape_ascii().to_string();
+        let record = record.escape_ascii().to_string();
+        Err(format!("ledger: position {at} holds {first} and {record}"))
+    }
+
+    /// The highest floor that a writer asked for.
+    #[must_use]
+    pub fn truncated(&self) -> u64 {
+        self.lock().truncated
     }
 
     /// Did the journal acknowledge a write?
@@ -81,32 +223,62 @@ impl Ledger {
         self.lock().acknowledged.clone()
     }
 
-    /// Judges the whole journal, as a read gave it. `before` is
+    /// Judges the whole journal from its floor `first`, as a read gave it.
+    /// `before` is [`Ledger::acknowledged`] at the start of that read.
+    ///
+    /// # Errors
+    ///
+    /// The rule that the read breaks.
+    pub fn judge(
+        &self,
+        before: &BTreeMap<u64, Vec<u8>>,
+        first: u64,
+        read: &[Vec<u8>],
+    ) -> Result<(), String> {
+        let truncated = self.truncated();
+        if first > truncated {
+            return Err(format!(
+                "the journal starts at {first}, and no writer truncated above {truncated}"
+            ));
+        }
+        self.judge_range(before, first..u64::MAX, read)
+    }
+
+    /// Judges what a read gave for `range`: its records from the start, up to
+    /// the end of the range or of the journal. `before` is
     /// [`Ledger::acknowledged`] at the start of that read.
     ///
     /// # Errors
     ///
     /// The rule that the read breaks.
-    pub fn judge(&self, before: &BTreeMap<u64, Vec<u8>>, read: &[Vec<u8>]) -> Result<(), String> {
-        for (at, record) in before {
-            let found = usize::try_from(*at).ok().and_then(|at| read.get(at));
+    pub fn judge_range(
+        &self,
+        before: &BTreeMap<u64, Vec<u8>>,
+        range: Range<u64>,
+        read: &[Vec<u8>],
+    ) -> Result<(), String> {
+        let inner = self.lock();
+        let first = range.start;
+        for (at, record) in before.range(range) {
+            let found = usize::try_from(at - first).ok().and_then(|at| read.get(at));
             if found != Some(record) {
-                let record = String::from_utf8_lossy(record);
-                let found = found.map(|found| String::from_utf8_lossy(found));
+                let record = record.escape_ascii().to_string();
+                let found = found.map(|found| found.escape_ascii().to_string());
                 return Err(format!(
-                    "the journal acknowledged {record:?} at {at}, and a read gives {found:?}"
+                    "the journal acknowledged {record} at {at}, and a read gives {found:?}"
                 ));
             }
         }
-        let inner = self.lock();
-        let mut seen = BTreeSet::new();
+        let mut seen: BTreeMap<&[u8], usize> = BTreeMap::new();
         for record in read {
-            let name = String::from_utf8_lossy(record);
-            if !inner.sent.contains(record) {
-                return Err(format!("nobody sent {name:?}"));
-            }
-            if !seen.insert(record) {
-                return Err(format!("{name:?} is there two times"));
+            let name = record.escape_ascii().to_string();
+            let sent = inner.sent.get(record).copied().unwrap_or(0);
+            let count = seen.entry(record).or_default();
+            *count += 1;
+            if *count > sent {
+                return Err(format!(
+                    "{name} may be there {sent} times, and is there again"
+                ));
             }
         }
         Ok(())
@@ -120,20 +292,91 @@ mod tests {
     #[test]
     fn a_read_gives_each_acknowledged_write_once() {
         let ledger = Ledger::default();
-        let (first, second) = (ledger.send(), ledger.send());
+        let [first, second] = [b"first".to_vec(), b"second".to_vec()];
+        for record in [&first, &second] {
+            ledger.sends(record);
+        }
         ledger.acknowledge(1, &second).expect("a free position");
         let before = ledger.acknowledged();
         let read = [first.clone(), second.clone()];
-        assert_eq!(ledger.judge(&before, &read), Ok(()));
+        assert_eq!(ledger.judge(&before, 0, &read), Ok(()));
+        // Nobody truncated the journal.
+        assert!(ledger.judge(&before, 1, &read[1..]).is_err());
 
         for wrong in [
             vec![],
             vec![second.clone(), first.clone()],
             vec![first.clone(), second.clone(), first.clone()],
-            vec![first.clone(), second, b"other".to_vec()],
+            vec![first.clone(), second.clone(), b"other".to_vec()],
         ] {
-            assert!(ledger.judge(&before, &wrong).is_err(), "{wrong:?}");
+            assert!(ledger.judge(&before, 0, &wrong).is_err(), "{wrong:?}");
         }
         assert!(ledger.acknowledge(1, &first).is_err());
+
+        // The one writer sends its write again: it is still one write.
+        let twice = [first.clone(), second, first.clone()];
+        ledger.sends(&first);
+        assert!(ledger.judge(&before, 0, &twice).is_err());
+        ledger.sends_one_more(&first);
+        assert_eq!(ledger.judge(&before, 0, &twice), Ok(()));
+    }
+
+    #[test]
+    fn a_read_starts_where_a_writer_truncated() {
+        let ledger = Ledger::default();
+        let [first, second] = [b"first".to_vec(), b"second".to_vec()];
+        for record in [&first, &second] {
+            ledger.sends(record);
+        }
+        ledger.acknowledge(0, &first).expect("a free position");
+        ledger.acknowledge(1, &second).expect("a free position");
+        let before = ledger.acknowledged();
+        ledger.truncates(1);
+        let rest = [second];
+        assert_eq!(ledger.judge(&before, 1, &rest), Ok(()));
+        assert!(ledger.judge(&before, 1, &[]).is_err());
+        assert!(ledger.judge(&before, 2, &[]).is_err());
+    }
+
+    #[test]
+    fn only_a_rival_takes_the_place() {
+        let ledger = Ledger::default();
+        let first = ledger.takes();
+        let alone = first.place();
+        assert!(!ledger.has_rival(alone));
+        // The second one begins before the first one ends.
+        let second = ledger.takes();
+        assert!(ledger.has_rival(alone));
+        drop(first);
+        assert!(ledger.has_rival(second.place()));
+        drop(second);
+        let last = ledger.takes().place();
+        assert!(!ledger.has_rival(last));
+    }
+
+    #[test]
+    fn a_write_that_is_in_doubt_ends_one_time() {
+        let ledger = Ledger::default();
+        let there = ledger.sends_at(0, vec![b"a".to_vec(), b"b".to_vec()]);
+        let gone = ledger.sends_at(2, vec![b"c".to_vec()]);
+        let all = [&there.records[..], &gone.records].concat();
+        // While it is in doubt, both ends are right.
+        for read in [&all[..], &all[..2]] {
+            assert_eq!(ledger.judge_range(&BTreeMap::new(), 0..3, read), Ok(()));
+        }
+        ledger.took(&there).expect("free positions");
+        ledger.never(&gone).expect("it was never there");
+        assert_eq!(ledger.doubts(), []);
+        let before = ledger.acknowledged();
+        assert_eq!(ledger.judge_range(&before, 1..3, &all[1..2]), Ok(()));
+        assert_eq!(ledger.judge_range(&before, 0..1, &all[..1]), Ok(()));
+        assert!(ledger.judge_range(&before, 0..3, &all[..1]).is_err());
+        assert!(ledger.judge_range(&before, 0..3, &all).is_err());
+
+        // Two clients can learn the same end, and never two ends.
+        assert_eq!(ledger.took(&there), Ok(()));
+        assert_eq!(ledger.never(&gone), Ok(()));
+        assert!(ledger.never(&there).is_err());
+        assert!(ledger.took(&gone).is_err());
     }
 }

@@ -134,7 +134,7 @@ use crate::journal::state::JournalState;
 use crate::journal::{ClientId, Command, Seq};
 use crate::membership::{AcceptorConfig, MAX_ROLE_COUNT, ReaderId, ReplicaId};
 use crate::quorum_read::{HeldReads, ReadBasis};
-use crate::replica::catch_up::serve::{Served, serve};
+use crate::replica::catch_up::serve::{Served, TablePage, serve};
 use crate::replica::catch_up::{CatchUp, Page};
 use crate::replica::learned::{LearnedBoot, LearnedLog};
 use crate::replica::{Answers, Replica, UnbatcherTurn};
@@ -594,21 +594,20 @@ impl ReplicaNode {
             self.limits.page_bytes,
             self.limits.table_page,
         ) {
-            Some(Served::Trimmed {
-                point,
-                state,
-                start,
-                next,
-            }) => self.pending_messages.push((
-                Audience::Node(from),
-                Message::TrimmedTo {
-                    from: me,
-                    point,
-                    state,
-                    start,
-                    next,
-                },
-            )),
+            Some(Served::Trimmed { point, pages }) => {
+                for TablePage { state, start, next } in pages {
+                    self.pending_messages.push((
+                        Audience::Node(from),
+                        Message::TrimmedTo {
+                            from: me,
+                            point,
+                            state,
+                            start,
+                            next,
+                        },
+                    ));
+                }
+            }
             Some(Served::Page(entries)) => self.pending_messages.push((
                 Audience::Node(from),
                 Message::CatchUpResponse { from: me, entries },
@@ -722,8 +721,14 @@ impl ReplicaNode {
             self.counters.ignored += 1;
             return;
         }
-        if !self.catch_up.takes_trim(self.catch_up_need(), point) {
-            self.request_catch_up(from, self.catch_up_need());
+        let need = self.catch_up_need();
+        if !self.catch_up.takes_trim(need, point) {
+            // The slots below the point came by other means: only the first
+            // page of the table asks for the slots that follow. The later
+            // pages ask nothing, and the pull of the next beat does.
+            if point > need || start.is_none() {
+                self.request_catch_up(from, need);
+            }
             return;
         }
         // A client table larger than one page crosses in several pages of
@@ -734,7 +739,8 @@ impl ReplicaNode {
                 .take_page(point, state, start, next, self.limits.table_patience)
             {
                 Page::Whole(state) => state,
-                Page::More(_) | Page::Restart => {
+                Page::More(_) => return,
+                Page::Ended(_) | Page::Restart => {
                     self.request_catch_up(from, self.catch_up_need());
                     return;
                 }

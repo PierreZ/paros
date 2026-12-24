@@ -4,8 +4,9 @@
 
 use consensus_sim::campaign::try_campaign;
 use consensus_sim::cluster::{
-    Cluster, Flavor, Mutant, PROXY_FORGETS, PROXY_SERVES, READ_ANSWERED, READ_PAST_REFUSAL,
-    REMOVED_LEADER_ENDS, REPLIER, STEADY_LEADER, WRITER_ANSWERED, WRITES_ADVANCE, reach,
+    COLUMN_SERVES, Cluster, Flavor, GRID_ADVANCES, Mutant, NO_LOST_COLUMN, PROXY_FORGETS,
+    PROXY_SERVES, READ_ANSWERED, READ_PAST_REFUSAL, READ_PAST_SILENCE, REMOVED_LEADER_ENDS,
+    REPLIER, ROW_SERVES, STEADY_GRID, STEADY_LEADER, WRITER_ANSWERED, WRITES_ADVANCE, reach,
 };
 use consensus_sim::oracle::healed::{HEALED, NO_FALSE_SILENCE};
 use consensus_sim::oracle::journal::{JOURNAL_FOLD, ONCE_IN_JOURNAL};
@@ -166,6 +167,33 @@ fn a_reader_that_one_refusal_stops_is_caught_by_the_judge_of_the_cut() {
 }
 
 #[test]
+fn a_reader_that_forgets_a_silent_node_is_caught_by_the_judge_of_the_silence() {
+    caught(
+        Flavor::silent_grid_reads(),
+        Mutant::AnswersNoRound,
+        READ_PAST_SILENCE,
+    );
+}
+
+#[test]
+fn a_reader_that_forgets_a_silent_node_at_a_new_leader_is_caught_by_the_same_judge() {
+    caught(
+        Flavor::silent_grid_reads(),
+        Mutant::ForgetsAtLeadership,
+        READ_PAST_SILENCE,
+    );
+}
+
+#[test]
+fn a_reader_that_never_takes_a_row_back_is_caught_by_the_judge_of_its_return() {
+    caught(
+        Flavor::silent_grid_reads(),
+        Mutant::DeafToTheReturned,
+        ROW_SERVES,
+    );
+}
+
+#[test]
 fn a_removed_leader_that_never_drains_is_caught_by_the_judge_of_the_move() {
     caught(
         Flavor::removed_leader(),
@@ -192,6 +220,59 @@ fn a_proxy_that_takes_every_slot_and_serves_none_is_caught_by_the_judge_of_the_w
 #[test]
 fn a_leader_that_never_takes_a_proxy_back_is_caught_by_the_judge_of_its_return() {
     caught(Flavor::lost_proxy(), Mutant::DeafToReturned, PROXY_SERVES);
+}
+
+#[test]
+fn a_leader_that_hears_a_lost_member_is_caught_by_the_judge_of_the_steady_grid() {
+    caught(
+        Flavor::lost_member(),
+        Mutant::AnswersForTheLost,
+        STEADY_GRID,
+    );
+}
+
+#[test]
+fn a_proxy_that_picks_its_own_column_is_caught_by_the_judge_of_the_steady_grid() {
+    caught(Flavor::lost_member(), Mutant::PairColumn, STEADY_GRID);
+}
+
+#[test]
+fn a_column_that_takes_every_slot_and_decides_none_is_caught_by_the_judge_of_the_writes() {
+    caught(
+        Flavor::lost_member(),
+        Mutant::SkipsEveryRound,
+        GRID_ADVANCES,
+    );
+}
+
+#[test]
+fn a_leader_that_skips_only_in_turns_is_caught_by_the_judge_of_the_lost_column() {
+    caught(
+        Flavor::lost_member_direct(),
+        Mutant::PairRuleInTurns,
+        NO_LOST_COLUMN,
+    );
+}
+
+#[test]
+fn a_leader_with_no_proxy_leader_that_hears_a_lost_member_is_caught() {
+    let mutant = Mutant::AnswersForTheLost;
+    caught(Flavor::lost_member_direct(), mutant, NO_LOST_COLUMN);
+}
+
+#[test]
+fn a_leader_with_no_proxy_leader_that_never_takes_a_column_back_is_caught() {
+    let mutant = Mutant::DeafToTheReturnedMember;
+    caught(Flavor::lost_member_direct(), mutant, COLUMN_SERVES);
+}
+
+#[test]
+fn a_leader_that_never_takes_a_column_back_is_caught_by_the_judge_of_its_return() {
+    caught(
+        Flavor::lost_member(),
+        Mutant::DeafToTheReturnedMember,
+        COLUMN_SERVES,
+    );
 }
 
 #[test]

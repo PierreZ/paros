@@ -1,7 +1,17 @@
 //! The breaks that a judge must turn red. A break of the format rule changes
 //! the manifest or the stores of a machine before it starts, as a wrong machine
-//! would leave them. [`Break::StopsReading`] changes the settings of the machine. The
-//! machine itself runs unchanged.
+//! would leave them. [`Break::StopsReading`], [`Break::StopsOnRefusal`],
+//! [`Break::NeverSilent`], [`Break::NeverTruncates`] and
+//! [`Break::TruncatesAtOnce`] change the settings of the machine.
+//! [`Break::NoDiskless`] and [`Break::TwoProxyLeaders`] give a task a network
+//! that carries nothing. [`Break::PastTheEdge`] stops more machines than a
+//! journal can lose (`program.rs`). [`Break::MatchmakersStay`] loses what the
+//! controllers of a journal send (`watch.rs`). The breaks of `status` change what
+//! `parosctl` read, and [`Break::HealthHidesTask`] what the judge of the health
+//! read (`status.rs`). The breaks of the chain are in its clients (`chain.rs`).
+//! The other ones change the calls of the control journal ([`crate::line`]). The
+//! machine itself runs
+//! unchanged.
 
 use std::io;
 
@@ -32,9 +42,105 @@ pub enum Break {
     /// A machine reads the control journal one time after it starts, and then
     /// only when a client asks for something that it does not hold.
     StopsReading,
+    /// One machine, when it restarts, runs no task that keeps nothing on disk.
+    /// The journals still answer on the tasks of the other machines.
+    NoDiskless,
+    /// The first proxy leader of each journal hears and sends nothing, so a
+    /// journal has two. The loss of the machines of both ends its writes.
+    TwoProxyLeaders,
+    /// At the end, two machines stop that carry nodes of one journal. A grid of
+    /// 2 x 2 has then no whole row or no whole column.
+    PastTheEdge,
+    /// While a machine is held down at the end, the controllers of the journals
+    /// say nothing to a matchmaker, so no set of matchmakers moves.
+    MatchmakersStay,
+    /// A machine takes the control journal with no turn.
+    LeadsWithoutTerm,
+    /// A machine that began to take the control journal goes on after its lease
+    /// ran out.
+    LeadsLate,
+    /// A controller that is refused keeps its turn, and never takes the
+    /// control journal again.
+    StopsOnRefusal,
+    /// The record of a creation holds another request id than the one of the
+    /// client.
+    NewIdOnRepeat,
+    /// A controller never says that a machine is silent.
+    NeverSilent,
+    /// A controller says nothing of one task of each machine.
+    HealthHidesTask,
+    /// A round of the health check takes the answer of a new machine for the
+    /// one of the machine that had its address before. The harness changes what
+    /// the judge reads: it shows that the judge sees such a round. The check of
+    /// the id itself has its tests in paros-control.
+    HealthTrustsAddress,
+    /// `parosctl status` takes a machine that does not answer for one that
+    /// does.
+    StatusTrustsSilence,
+    /// `parosctl status` does not look which machine answers at an address.
+    StatusTrustsAddress,
+    /// `parosctl status` believes the first controller for ever.
+    StatusKeepsController,
+    /// `parosctl status` believes the first members of a journal for ever.
+    StatusKeepsMembers,
+    /// `status` does not know which tasks lost their store.
+    StatusForgetsLostTasks,
+    /// `parosctl status` has no time limit for its facts.
+    StatusHasNoLimit,
+    /// A client of a created journal that takes the place again links to the
+    /// last block that it wrote, not to the end of the chain.
+    ChainKeepsItsEnd,
+    /// A client of a created journal takes a write with no answer for one that
+    /// landed.
+    ChainTrustsSilence,
+    /// The controller registers an id that no machine has, at the address of
+    /// a machine. It shows that the judge sees such a record; the check at the
+    /// address itself has the test
+    /// `a_machine_that_was_replaced_stops_when_its_old_disk_comes_back` of
+    /// parosd.
+    RegistersUnasked,
+    /// The controller writes no checkpoint of the control journal.
+    NeverTruncates,
+    /// The controller tries a truncate with no answer again at once, and takes
+    /// no request before it lands.
+    TruncatesAtOnce,
 }
 
 impl Break {
+    /// Whether the break changes the disk of a machine before it starts. The
+    /// match names each break, so a new one cannot be left out: a break that
+    /// does nothing shows nothing about its judge.
+    fn changes_the_disk(self) -> bool {
+        match self {
+            Self::FormatAgain | Self::OlderManifest | Self::LosesManifest | Self::LosesStore => {
+                true
+            }
+            Self::StopsReading
+            | Self::NoDiskless
+            | Self::TwoProxyLeaders
+            | Self::PastTheEdge
+            | Self::MatchmakersStay
+            | Self::LeadsWithoutTerm
+            | Self::LeadsLate
+            | Self::StopsOnRefusal
+            | Self::NewIdOnRepeat
+            | Self::NeverSilent
+            | Self::HealthTrustsAddress
+            | Self::HealthHidesTask
+            | Self::StatusTrustsSilence
+            | Self::StatusTrustsAddress
+            | Self::StatusKeepsController
+            | Self::StatusKeepsMembers
+            | Self::StatusForgetsLostTasks
+            | Self::StatusHasNoLimit
+            | Self::ChainKeepsItsEnd
+            | Self::ChainTrustsSilence
+            | Self::RegistersUnasked
+            | Self::NeverTruncates
+            | Self::TruncatesAtOnce => false,
+        }
+    }
+
     /// Changes the disk of the machine of `ctx` before it starts.
     ///
     /// # Errors
@@ -45,7 +151,7 @@ impl Break {
     ///
     /// When the plan names no machine at the address of `ctx`.
     pub async fn before_start(self, ctx: &SimContext, record: &Record) -> io::Result<()> {
-        if self == Self::StopsReading {
+        if !self.changes_the_disk() {
             return Ok(());
         }
         let dir = format!("{DIR}/manifest");

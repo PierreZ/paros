@@ -216,6 +216,12 @@ pub enum Steer {
     /// is cut off from every party but the readers, and every other reader
     /// still gets its answers. Then the cut heals.
     CutOffNode,
+    /// Steered toward a member that is silent for a time, as one that is down
+    /// (`cluster/silent.rs`): in the settle rounds the network loses every
+    /// message to it and from it, and every other reader still gets its answers
+    /// without delay. Then the cut heals, and the row of the member serves reads
+    /// again.
+    SilentNode,
     /// Steered toward a leader that its own reconfiguration removes under a
     /// steady load (`cluster/removed.rs`): in the settle rounds the leader
     /// moves the journal to a configuration without itself, and a client
@@ -225,6 +231,9 @@ pub enum Steer {
     /// Steered toward a proxy leader that stays down or slow after the
     /// faults, while a client keeps writing (`cluster/steady.rs`).
     LostProxy,
+    /// Steered toward a member of a grid that stays down or slow after the
+    /// faults, while a client keeps writing (`cluster/lost_member.rs`).
+    LostMember,
 }
 
 /// The seeds of a flavor's walk in `tests/flavors.rs`: a seed takes a few
@@ -246,6 +255,8 @@ macro_rules! for_each_flavor {
             grid,
             proxies,
             lost_proxy,
+            lost_member,
+            lost_member_direct,
             compartments,
             many_writers,
             seated_again,
@@ -267,6 +278,7 @@ macro_rules! for_each_flavor {
             lagging_reads,
             cut_off_reads,
             cut_off_grid_reads,
+            silent_grid_reads,
             removed_leader,
             lagging_grid_reads,
             handover,
@@ -334,7 +346,8 @@ impl Flavor {
     /// The grid of Compartmentalized Paxos with every Phase 2 colocated: two
     /// rows, three columns, a whole column decides. A column with a node
     /// down holds its rounds until the leader opens a new round, which moves
-    /// each slot to the next column (`node/recover.rs`).
+    /// each slot to another column (`node/recover.rs`), and the leader skips
+    /// that column (`node/columns.rs`).
     #[must_use]
     pub fn grid() -> Self {
         Self {
@@ -396,6 +409,46 @@ impl Flavor {
                 reach::PROXY_FIRST,
             ],
             ..Self::multi_paxos()
+        }
+    }
+
+    /// A `2 × 2` grid with three proxy leaders, and one member stays down,
+    /// slow or cut from the proxy leaders after the faults while a client keeps writing
+    /// ([`Steer::LostMember`]).
+    #[must_use]
+    pub fn lost_member() -> Self {
+        Self {
+            name: "lost-member",
+            acceptors: 4,
+            quorum: QuorumSystem::grid(2, 2),
+            proxies: 3,
+            steer: Steer::LostMember,
+            reach: &[
+                reach::PROXY_COMMIT,
+                reach::MEMBER_DOWN,
+                reach::MEMBER_DOWN_AND_SLOW,
+                reach::MEMBER_TOO_SLOW,
+                reach::MEMBER_CUT,
+                reach::COLUMN_SERVES_AGAIN,
+            ],
+            ..Self::multi_paxos()
+        }
+    }
+
+    /// [`Self::lost_member`] with no proxy leader: the leader reaches the
+    /// acceptors itself, and skips in every round.
+    #[must_use]
+    pub fn lost_member_direct() -> Self {
+        Self {
+            name: "lost-member-direct",
+            proxies: 0,
+            reach: &[
+                reach::MEMBER_DOWN,
+                reach::MEMBER_DOWN_AND_SLOW,
+                reach::MEMBER_TOO_SLOW,
+                reach::COLUMN_SERVES_AGAIN,
+            ],
+            ..Self::lost_member()
         }
     }
 
@@ -896,6 +949,23 @@ impl Flavor {
         }
     }
 
+    /// Leaderless reads on a full grid of two rows while a member is silent,
+    /// and once it is back ([`Steer::SilentNode`]).
+    #[must_use]
+    pub fn silent_grid_reads() -> Self {
+        Self {
+            name: "silent-grid-reads",
+            steer: Steer::SilentNode,
+            reach: &[
+                reach::NODE_READ,
+                reach::SILENT_ROW_ASKED,
+                reach::SILENT_NEW_LEADER,
+                reach::SILENT_ROW_SERVES,
+            ],
+            ..Self::cut_off_grid_reads()
+        }
+    }
+
     /// A leader moves the journal to a configuration without itself while a
     /// client keeps writing ([`Steer::RemovedLeader`]).
     #[must_use]
@@ -1265,6 +1335,19 @@ pub enum Mutant {
     /// stops until it learns a newer basis. Caught by
     /// [`READ_PAST_REFUSAL`](crate::cluster::READ_PAST_REFUSAL).
     RefusalStopsReads,
+    /// A silent node answers only the rounds that do not count its answer, so
+    /// each reader takes it for one that answers and sends reads to its row
+    /// again. Caught by
+    /// [`READ_PAST_SILENCE`](crate::cluster::READ_PAST_SILENCE).
+    AnswersNoRound,
+    /// Each reader forgets the silent node once, when it holds the basis of a
+    /// leader that came in the silence. Caught by
+    /// [`READ_PAST_SILENCE`](crate::cluster::READ_PAST_SILENCE).
+    ForgetsAtLeadership,
+    /// The driver drops each `PreReadAck` of a node that was silent and came
+    /// back, as a reader that never takes its row again. Caught by
+    /// [`ROW_SERVES`](crate::cluster::ROW_SERVES).
+    DeafToTheReturned,
     /// The driver gives a leader that its own reconfiguration removed no
     /// election clock, and the network loses every vote for its rounds, so
     /// they never decide and it never resigns. Caught by
@@ -1287,6 +1370,29 @@ pub enum Mutant {
     /// and hands that slot to the cut one. Caught by
     /// [`WRITES_ADVANCE`](crate::cluster::WRITES_ADVANCE).
     FirstTakesAll,
+    /// Each answer to a beat comes with one in the name of the member that is
+    /// down or slow, so the leader never knows that it is late and gives slots
+    /// to its column. Caught by
+    /// [`STEADY_GRID`](crate::cluster::STEADY_GRID), and with no proxy leader by
+    /// [`NO_LOST_COLUMN`](crate::cluster::NO_LOST_COLUMN).
+    AnswersForTheLost,
+    /// A proxy leader runs a round in the column of the pair rule, as one that
+    /// does not read the column of its delegation. Caught by
+    /// [`STEADY_GRID`](crate::cluster::STEADY_GRID).
+    PairColumn,
+    /// The network loses each `Phase2a` for the column of the slow member, as a
+    /// leader that skips in every round and gives that slot to the column of the
+    /// member that no proxy leader reaches. Caught by
+    /// [`GRID_ADVANCES`](crate::cluster::GRID_ADVANCES).
+    SkipsEveryRound,
+    /// With no proxy leader, a write goes to the column of the pair rule in every
+    /// second run of rounds, as a leader that skips only in turns. Caught by
+    /// [`NO_LOST_COLUMN`](crate::cluster::NO_LOST_COLUMN).
+    PairRuleInTurns,
+    /// The network loses every answer to a beat of a member that came back, as
+    /// a leader that never takes back a column that it skipped. Caught by
+    /// [`COLUMN_SERVES`](crate::cluster::COLUMN_SERVES).
+    DeafToTheReturnedMember,
     /// The driver hides from a proxy leader each floor that does not move its
     /// watermark, as a proxy that forgets rounds only when the watermark
     /// moves. Caught by

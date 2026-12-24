@@ -21,6 +21,10 @@
 //! It is false too, whatever the disk shows, while the store itself knows
 //! of damage ([`Scrubbed::Damage`]): no pass before that answer counts.
 //!
+//! It is false too while the node misses a slot below the floor that damage
+//! took from it with its sealed state: the node does not have its lost base
+//! again yet.
+//!
 //! Only the records that the node still needs count, those at or above its
 //! floors. A record that the store wrote again (the node learned it again, or
 //! the scrub repaired a copy) and that a fault struck again is new damage: the
@@ -55,6 +59,8 @@ struct Standing {
     known: bool,
     /// The last scrub said that the store knows of damage.
     waits: bool,
+    /// The node misses slots below the floor that damage took.
+    behind: bool,
     /// The floors of the acceptor and of the replica.
     floors: (Slot, Slot),
 }
@@ -66,7 +72,7 @@ impl Standing {
         match record {
             NodeRecord::Vote(slot) => slot >= self.floors.0,
             NodeRecord::Learned(slot) => slot >= self.floors.1,
-            NodeRecord::Sealed => true,
+            NodeRecord::Sealed | NodeRecord::Interim => true,
         }
     }
 
@@ -193,6 +199,12 @@ impl WholeReports {
         self.settle(&mut standing);
     }
 
+    /// The node misses slots below the floor that it lost with its sealed
+    /// state, or not any more.
+    pub fn is_behind(&self, behind: bool) {
+        self.standing().behind = behind;
+    }
+
     /// Forgets the damage that ended.
     fn settle(&self, standing: &mut Standing) {
         if standing.any() {
@@ -236,6 +248,11 @@ impl WholeReports {
         assert_always!(
             !(whole && standing.known),
             "journal-sim: a node reports whole over known damage",
+            { "machine" => self.ctx.my_ip(), "spare" => spare }
+        );
+        assert_always!(
+            !(whole && standing.behind),
+            "journal-sim: a node reports whole below the floor it lost",
             { "machine" => self.ctx.my_ip(), "spare" => spare }
         );
         if whole && (standing.any() || standing.unread.is_none()) {

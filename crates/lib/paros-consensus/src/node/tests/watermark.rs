@@ -92,6 +92,7 @@ fn the_leader_carries_the_floor_point_of_f_plus_one_members() {
         floor: None,
         watermark: None,
         chosen_watermark: Slot(2),
+        beat: 0,
     });
     let _ = drain(&mut nodes[0]);
     nodes[0].tick();
@@ -169,6 +170,7 @@ fn a_report_of_a_node_outside_the_configuration_moves_no_point() {
         floor: None,
         watermark: None,
         chosen_watermark: Slot(2),
+        beat: 0,
     });
     let _ = drain(&mut nodes[0]);
     nodes[0].tick();

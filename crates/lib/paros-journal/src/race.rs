@@ -5,7 +5,7 @@
 use std::future::Future;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::task::{Poll, Waker};
+use std::task::{Context, Poll, Waker};
 
 /// Which of two futures finished first.
 pub(crate) enum First<A, B> {
@@ -87,16 +87,24 @@ impl<T> Mailbox<T> {
         }
     }
 
+    /// Takes the value out of the mailbox, if one is there.
+    pub(crate) fn try_take(&self) -> Option<T> {
+        let mut inner = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        inner.value.take()
+    }
+
     /// Waits for the value.
     pub(crate) async fn take(&self) -> T {
-        std::future::poll_fn(|cx| {
-            let mut inner = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(value) = inner.value.take() {
-                return Poll::Ready(value);
-            }
-            inner.waker = Some(cx.waker().clone());
-            Poll::Pending
-        })
-        .await
+        std::future::poll_fn(|cx| self.poll_take(cx)).await
+    }
+
+    /// Takes the value, or wakes the task of `cx` once one is there.
+    pub(crate) fn poll_take(&self, cx: &mut Context<'_>) -> Poll<T> {
+        let mut inner = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(value) = inner.value.take() {
+            return Poll::Ready(value);
+        }
+        inner.waker = Some(cx.waker().clone());
+        Poll::Pending
     }
 }

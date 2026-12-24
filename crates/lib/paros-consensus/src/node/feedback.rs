@@ -66,10 +66,19 @@ impl ColocatedNode {
     /// The part of the feedback that only a leader has.
     fn leader_feedback(&self) -> Option<LeaderFeedback> {
         let (prior, current) = self.configs_in_force()?;
-        let prior: Vec<_> = prior.into_iter().cloned().collect();
+        let prior_cut = prior.len().saturating_sub(self.limits.registry_page);
+        let prior: Vec<_> = prior.into_iter().skip(prior_cut).cloned().collect();
         assert!(
             prior.iter().all(|c| c != current),
             "the configuration in force is never its own prior"
+        );
+        assert!(
+            prior.len() <= self.limits.registry_page,
+            "a feedback reports at most a registry page of prior configurations"
+        );
+        assert!(
+            prior_cut == 0 || prior.len() == self.limits.registry_page,
+            "a feedback cuts only the configurations past a full page"
         );
         let missed = self.missed_windows();
         assert!(
@@ -79,6 +88,7 @@ impl ColocatedNode {
         Some(LeaderFeedback {
             settled: self.is_settled(),
             prior,
+            prior_cut,
             gc_effective: self.gc_effective().map(|(floor, _)| floor),
             missed,
         })

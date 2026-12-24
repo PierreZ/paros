@@ -3,7 +3,7 @@
 //!
 //! The network, the client and the tasks of the journal are the real ones,
 //! under moonpool-sim. The machines are played: the first one answers from a
-//! cell that it keeps in memory, and each of the three runs its tasks of the
+//! cell that it keeps in memory, and each of the four runs its tasks of the
 //! one journal that they know. `parosd` is the real machine.
 //!
 //! Run it with `cargo run -p paros-client --example client`.
@@ -13,7 +13,7 @@ use std::net::SocketAddr;
 use std::pin::pin;
 
 use async_trait::async_trait;
-use futures::future::{self, Either};
+use futures::future::{self, BoxFuture, Either, FutureExt};
 use futures::lock::Mutex;
 use moonpool_rpc::{AccessClass, IncomingRequest, RpcConfig, RpcDriver, RpcHandle};
 use moonpool_sim::{
@@ -26,7 +26,9 @@ use paros_client::{
 };
 use paros_control::cell::{Cell, CellIds, MachineId, Plan, TenantId};
 use paros_journal::config::{Address, JournalConfig};
-use paros_journal::task::{run_matchmaker, run_node};
+use paros_journal::task::{
+    TaskError, run_batcher, run_matchmaker, run_node, run_proxy_leader, run_unbatcher,
+};
 use paros_journal_moonpool::address::host;
 use paros_journal_moonpool::storage::{JournalConfig as StoreConfig, StoreKind, journal_id};
 use paros_journal_moonpool::{
@@ -35,8 +37,9 @@ use paros_journal_moonpool::{
 use paros_protocol::{
     Catalog, CatalogServer, CellController, CellControllerServer, CreateReply, CreateRequest,
     CreateTenantRequest, HealthReply, HealthRequest, ListReply, ListRequest, ListTenantsRequest,
-    Listed, OpenReply, OpenRequest, PlanReply, PlanRequest, RegisterReply, RegisterRequest, Status,
-    WHERE_IS, WhereIs, WhereReply,
+    Listed, MachinesReply, MachinesRequest, OpenReply, OpenRequest, PlanReply, PlanRequest,
+    RegisterReply, RegisterRequest, ReportReply, ReportRequest, Status, WHERE_IS, WhereIs,
+    WhereReply,
 };
 
 fn failed(error: impl std::fmt::Display) -> SimulationError {
@@ -194,6 +197,14 @@ impl Catalog for Machine {
         }
     }
 
+    fn report(&self, _: ReportRequest) -> impl Future<Output = ReportReply> {
+        future::ready(ReportReply::default())
+    }
+
+    fn machines(&self, _: MachinesRequest) -> impl Future<Output = MachinesReply> {
+        future::ready(MachinesReply::default())
+    }
+
     fn plan(&self, _: PlanRequest) -> impl Future<Output = PlanReply> {
         future::ready(PlanReply::default())
     }
@@ -246,8 +257,8 @@ impl CellController for Machine {
     }
 }
 
-/// Runs the node and the matchmaker that `journal` has on the machine at
-/// `me`, each on a new store.
+/// Runs the tasks that `journal` has on the machine at `me`: a node and a
+/// matchmaker, each on a new store, and the ones that keep nothing.
 async fn run_tasks(
     ctx: &SimContext,
     journal: &JournalConfig,
@@ -292,9 +303,29 @@ async fn run_tasks(
         *matchmaker,
         matchmaker_store,
         matchmaker_network,
-        clock,
+        clock.clone(),
     );
-    let ended = Box::pin(future::join(node, matchmaker)).await;
+    let here = |tasks: &[Address]| -> Vec<(usize, Address)> {
+        let tasks = tasks.iter().cloned().enumerate();
+        tasks.filter(|(_, at)| is_here(at)).collect()
+    };
+    let to = |at: &Address| network.network(journal, at).map_err(failed);
+    let mut diskless: Vec<BoxFuture<'_, Result<(), TaskError>>> = Vec::new();
+    for (index, at) in here(&journal.proxy_leaders) {
+        diskless.push(run_proxy_leader(journal, index, to(&at)?).boxed());
+    }
+    for (index, at) in here(&journal.batchers) {
+        diskless.push(run_batcher(journal, index, to(&at)?, clock.clone()).boxed());
+    }
+    for (index, at) in here(&journal.unbatchers) {
+        diskless.push(run_unbatcher(journal, index, to(&at)?).boxed());
+    }
+    let ended = Box::pin(future::join3(
+        node,
+        matchmaker,
+        future::try_join_all(diskless),
+    ))
+    .await;
     Err(failed(format!("the tasks stopped: {ended:?}")))
 }
 
@@ -307,7 +338,7 @@ impl Process for MachineProcess {
     }
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
-        let machines = (1..=3).map(|n| (MachineId(u64::from(n)), socket(n)));
+        let machines = (1..=4).map(|n| (MachineId(u64::from(n)), socket(n)));
         let ids = CellIds {
             tenant: TenantId(1),
             control: JournalId(2),
@@ -359,7 +390,7 @@ impl Process for MachineProcess {
 
 fn main() {
     let report = SimulationBuilder::new()
-        .processes(3, || Box::new(MachineProcess))
+        .processes(4, || Box::new(MachineProcess))
         .workload(Program)
         .set_iterations(1)
         .run()

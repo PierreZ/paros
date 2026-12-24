@@ -66,6 +66,7 @@ impl ColocatedNode {
             );
         }
         self.beats += 1;
+        self.expect_answers();
         let beat = Message::Heartbeat {
             from: self.config.id,
             ballot: self.ballot,
@@ -96,9 +97,9 @@ impl ColocatedNode {
         from: NodeId,
         ballot: Ballot,
         commit: Option<Slot>,
-        config: Option<AcceptorConfig>,
-        fence: Option<Slot>,
+        (config, fence): (Option<AcceptorConfig>, Option<Slot>),
         gc_floor: Option<Ballot>,
+        beat: u64,
     ) {
         let me = self.config.id;
         // Wire hygiene: a beat adopts its sender as leader (and triggers
@@ -127,6 +128,7 @@ impl ColocatedNode {
             } else {
                 self.become_follower(Some(from));
             }
+            self.follow_leadership(ballot);
             // The leader's configuration rides on its beats, so a follower
             // that missed the `Prepare` still learns the latest one.
             self.follow_ballot(ballot, config);
@@ -165,6 +167,7 @@ impl ColocatedNode {
                     floor,
                     watermark: self.acceptor.vote_watermark(),
                     chosen_watermark,
+                    beat,
                 },
             );
         }
@@ -279,9 +282,8 @@ impl ColocatedNode {
         &mut self,
         from: NodeId,
         ballot: Ballot,
-        floor: Option<Slot>,
-        watermark: Option<Slot>,
-        chosen_watermark: Slot,
+        (floor, watermark, chosen_watermark): (Option<Slot>, Option<Slot>, Slot),
+        beat: u64,
     ) {
         // A report is a fact, at any ballot: keep it before the gates of
         // the window below.
@@ -303,6 +305,7 @@ impl ColocatedNode {
             "a leader credits no campaign"
         );
         self.proposer.authority_mut().credit(from);
+        self.hear_answer(from, beat);
         // The GC fence tally (#123): a configured member's acceptor floor.
         self.note_peer_floor(from, floor);
         // A watermark at or past the frontier is an orphan that a read at

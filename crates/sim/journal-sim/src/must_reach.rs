@@ -153,7 +153,7 @@ pub const MUST_REACH: &[Must] = &[
     // Acceptor grids (Compartmentalized Paxos §3.2).
     mark(
         "paros-journal: a grid journal chooses writes in every column",
-        "a node of a journal on an acceptor grid learns writes chosen in each column of the grid",
+        "a leader of a journal on an acceptor grid learns its writes chosen in each column of the grid",
     ),
     mark(
         "paros-journal: a grid leader leads with a prior configuration",
@@ -201,6 +201,14 @@ pub const MUST_REACH: &[Must] = &[
         "a node steps the packets that wait behind its input, and persists them once (group commit)",
     ),
     mark(
+        "paros-journal: a replica persists the packets that wait at once",
+        "a replica steps the packets that wait behind its input, and persists them once (group commit)",
+    ),
+    mark(
+        "paros-journal: a lost replica holds again what it reported",
+        "a replica whose store was lost is a whole copy of the tier again (`shard::replicas`)",
+    ),
+    mark(
         "paros-journal: a proxy leader runs the Phase 2 of a slot",
         "a proxy leader sends the `Accept`s of a slot that a leader delegated, or its `Commit` (§3.1)",
     ),
@@ -241,6 +249,10 @@ pub const MUST_REACH: &[Must] = &[
         "a client with no reply sends the same request again, to another batcher or node",
     ),
     mark(
+        "paros-journal: a client passes over a silent batcher",
+        "a client sends no copy to a batcher that left one with no reply, while another one is not silent",
+    ),
+    mark(
         "paros-journal: a client asks every node on a resend",
         "a client with no batcher and no reply sends the request again to every node",
     ),
@@ -253,6 +265,19 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "journal: a client's last request is answered from the table",
         "a copy of a request that ran is answered from the client table, and runs no second time",
+    ),
+    // The replica tier (#1868 (roles in the journal), step 3).
+    mark(
+        "reply: the replica of a slot answers its clients",
+        "the replica `slot % replicas` answers the clients of the slot (Compartmentalized Paxos §3.3)",
+    ),
+    mark(
+        "reply: a replica answers a copy in a slot of another one",
+        "every replica answers a copy of a request that ran, also in a slot that another replica answers (#1990 (every replica answers a copy))",
+    ),
+    mark(
+        "journal-sim: a replica with a lost store learned again",
+        "a replica whose store a wipe or damage took starts empty under its index and learns the log from the nodes",
     ),
     mark(
         "batcher: a held batch goes to a new leader",
@@ -662,6 +687,22 @@ pub const MUST_REACH: &[Must] = &[
         "the fault engine wipes a node while the journal declares a move",
     ),
     mark(
+        "journal-sim: every learner of a slot loses its disk",
+        "each node that learned a slot loses its disk, and the journal keeps the slot from its votes",
+    ),
+    mark(
+        "journal-sim: the only two learners of a slot lose their disks",
+        "a configuration that outlives two failures keeps a slot that two lost nodes alone learned (#1968 (the floor point uses f = 1))",
+    ),
+    mark(
+        "journal-sim: a move waits for members that lag",
+        "a move does not end while too few of its members learned the log (#1962 (GC forgets the learners of the prefix))",
+    ),
+    mark(
+        "journal-sim: the nodes that did not lag lose their disks",
+        "after a move onto nodes that lagged, the nodes that did not lag lose their disks, and the journal keeps every slot",
+    ),
+    mark(
         "journal-sim: a call is sent again",
         "a client sends a call again",
     ),
@@ -720,6 +761,29 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "paros-journal: a matchmaker tells a task where a member is",
         "a client or a batcher learns a member that joined later from a matchmaker",
+    ),
+    mark(
+        "journal-sim: a lost matchmaker's machine joins under a new id",
+        "the machine of a lost matchmaker joins the journal again as a new matchmaker under a \
+         new id",
+    ),
+    count(
+        "matchmaker joined",
+        "a new matchmaker joins the matchmaker pool of the journal",
+    ),
+    mark(
+        "paros-journal: a controller learns a new matchmaker",
+        "a matchmaker that joined under a new id announces itself, and a controller learns where \
+         it is",
+    ),
+    mark(
+        "paros-journal: a matchmaker tells a task where a matchmaker is",
+        "a task learns where a matchmaker that joined later is from the set that names it",
+    ),
+    mark(
+        "paros-journal: a node admits a matchmaker that joined later",
+        "a node told of a set that names a matchmaker that joined under a new id admits it to \
+         the matchmaker pool of its core",
     ),
     mark(
         "journal-sim: the operator names no lost matchmaker",
@@ -817,6 +881,14 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "journal-sim: a peer heals a damaged sealed state",
         "a node that lost its sealed state takes it again from the trim point of a peer",
+    ),
+    mark(
+        "journal-sim: an older sealed state ends no damage",
+        "a node that lost its sealed state took an older one from a peer that lags: the state goes beside the damaged entry, and the node does not report its store whole (#2068 (an older state ends the damage))",
+    ),
+    mark(
+        "journal-sim: learned slots end the loss of a state",
+        "a node that lost its sealed state holds an older one, and learned every slot from there up to the lost floor: its store is whole again with no new truncate",
     ),
     mark(
         "journal-sim: the journal healed after a damage",

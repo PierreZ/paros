@@ -4,18 +4,19 @@
 //! judges the rules of the election under faults.
 
 use std::future::pending;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::FutureExt;
+use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use moonpool_sim::{
     SimContext, SimProviders, SimulationBuilder, SimulationResult, TimeProvider, Workload,
 };
 use paros_client::election::command::{CandidateId, Command};
 use paros_client::election::{Config, Error, Lost, State};
-use paros_client::{Election, Term};
+use paros_client::{Election, Leader, Term};
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalView, LeaderUuid, Seq, WriterMode};
 use paros_journal_port::mem::MemJournal;
@@ -819,6 +820,79 @@ fn a_candidate_that_waits_renews_less_often_than_the_leader() {
             assert!(led.is_err(), "a leads");
             let renewed = renewals() - before;
             assert!((1..=2).contains(&renewed), "{renewed} renewals in a lease");
+        })
+    });
+}
+
+/// The names in the messages that `told` holds: `None` for no leader.
+fn heard(told: &mut UnboundedReceiver<Option<Leader>>) -> Vec<Option<String>> {
+    let all = std::iter::from_fn(|| told.try_recv().ok());
+    all.map(|leader| leader.map(|leader| String::from_utf8(leader.data).expect("a name")))
+        .collect()
+}
+
+/// The case: each write takes longer than the time between two reads. The
+/// candidate must join, wait and win, and its program hears of each leader
+/// meanwhile.
+#[test]
+fn a_program_hears_of_each_leader_on_a_slow_journal() {
+    run(|journal| {
+        Box::pin(async move {
+            let mut a = journal.election("a");
+            let mut b = journal.election("b");
+            let (tell, mut told) = unbounded();
+            b.tell(tell);
+            let term = a.lead().await.expect("nobody else leads");
+            journal.set(Mode::Slow(Duration::from_secs(1)));
+            let time = journal.ctx.time();
+            {
+                let mut waits = pin!(b.lead());
+                assert!(
+                    time.timeout(Duration::from_secs(3), waits.as_mut())
+                        .await
+                        .is_err()
+                );
+                assert_eq!(heard(&mut told), [Some("a".to_owned())]);
+                term.resign().await.expect("the journal answers");
+                let led = time.timeout(Duration::from_secs(5), waits).await;
+                assert!(led.is_ok(), "the candidate goes on");
+                assert_eq!(heard(&mut told), [Some("b".to_owned())]);
+            }
+            b.resign().await.expect("the journal answers");
+            assert_eq!(heard(&mut told), [None]);
+            // A read that shows no change tells nothing.
+            assert_eq!(b.leader().await, Ok(None));
+            assert_eq!(heard(&mut told), []);
+        })
+    });
+}
+
+#[test]
+fn a_lease_names_the_last_renewal_that_landed() {
+    run(|journal| {
+        Box::pin(async move {
+            let mut a = journal.election("a");
+            let mut term = a.lead().await.expect("nobody else leads");
+            let lease = term.lease();
+            let time = journal.ctx.time().clone();
+            let won = time.timer();
+            assert!(lease.sent() <= won);
+            assert!(
+                time.timeout(Duration::from_secs(1), term.lost())
+                    .await
+                    .is_err()
+            );
+            assert!(lease.sent() > won, "a renewal landed");
+            // Renewals that do not land say nothing.
+            journal.set(Mode::ReadOnly);
+            let last = lease.sent();
+            assert!(
+                time.timeout(Duration::from_secs(1), term.lost())
+                    .await
+                    .is_err()
+            );
+            assert_eq!(lease.sent(), last);
+            assert!(lease.held());
         })
     });
 }

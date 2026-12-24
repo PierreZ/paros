@@ -7,8 +7,8 @@
 //! (`paros_journal::shard`), so this module declares the ids, with `shard!`,
 //! until `cell init` ends:
 //!
-//! - of the first members of each journal, a majority keeps its id, and the
-//!   same for the first matchmakers;
+//! - of the first members of each journal, all but the ones that its quorums can
+//!   lose keep their id, and a majority of the first matchmakers;
 //! - of all the machines of a journal, as many as it has first members, so
 //!   that a spare can replace each member that is lost.
 //!
@@ -37,6 +37,7 @@ use moonpool_buggify::shard::Keep;
 use paros_consensus::journal::JournalId;
 use paros_control::cell::{Cell, Plan};
 use paros_journal::config::{Address, JournalConfig};
+use paros_journal::shard::keep_of;
 use paros_journal_moonpool::address::host;
 
 /// Some machines that a plan needs.
@@ -135,15 +136,21 @@ fn journal_needs(owner: &str, config: &JournalConfig, has_id: impl Fn(&str) -> b
     let first_matchmakers = config.matchmaker_members.iter();
     let first_matchmakers = first_matchmakers.map(|id| &config.matchmakers[id]);
     let sets = [
-        ("nodes", first, config.nodes.values().collect()),
+        (
+            "nodes",
+            keep_of(config),
+            first,
+            config.nodes.values().collect(),
+        ),
         (
             "matchmakers",
+            Keep::Majority,
             first_matchmakers.collect(),
             config.matchmakers.values().collect::<Vec<_>>(),
         ),
     ];
     let mut needs = Needs::new();
-    for (role, first, all) in sets {
+    for (role, keep, first, all) in sets {
         let name = format!("{owner} journal {} {role}", config.journal.0);
         let hosts = |of: &[&Address]| {
             let hosts = of.iter().map(|at| host(at));
@@ -151,7 +158,7 @@ fn journal_needs(owner: &str, config: &JournalConfig, has_id: impl Fn(&str) -> b
         };
         let members = Needed {
             machines: hosts(&first),
-            least: Keep::Majority.needs(first.len()),
+            least: keep.needs(first.len()),
         };
         let pool = Needed {
             machines: hosts(&all),
@@ -293,6 +300,18 @@ pub fn unbook(journal: JournalId) {
             paros_journal::shard::end_first(&booked.config);
         }
     });
+}
+
+/// Calls [`unbook`] for each new journal that the control journal does not
+/// hold: `held` says which ones it does. A controller calls it once it has the
+/// control journal and read it to its end: a controller before it writes
+/// nothing more.
+pub fn unbook_others(held: impl Fn(JournalId) -> bool) {
+    let booked = moonpool_buggify::run::with(|drafts: &mut Drafts| {
+        let booked = drafts.booked.keys().copied();
+        booked.filter(|one| !held(*one)).collect::<Vec<_>>()
+    });
+    booked.into_iter().flatten().for_each(unbook);
 }
 
 /// The machine at `socket` formatted each store that `journal` books on it.

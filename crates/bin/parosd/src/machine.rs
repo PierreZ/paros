@@ -23,38 +23,55 @@
 //! at once. The same holds for the journals that it finds booked on that id
 //! in the control journal.
 //!
+//! It then registers its new id with the controller of the cell, which gives
+//! it new journals from there on. The old id is out of service for ever. When
+//! the old disk comes back, its machine reads that and stops for good.
+//!
+//! **The controller.** Every machine that has the plan is a candidate for the
+//! controller of the cell ([`crate::controller`]). The machine tells its
+//! callers where the controller is, as its candidate read it in the journal
+//! of the election.
+//!
 //! **Nothing stops a task.** A read of the control journal that fails changes
 //! nothing: the machine keeps the state that it has, and reads again
 //! (`src/follow.rs`).
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fmt;
 use std::io;
+use std::mem;
 use std::net::SocketAddr;
 use std::pin::pin;
 use std::time::Duration;
 
 use futures::FutureExt;
-use futures::channel::mpsc::{UnboundedSender, unbounded};
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::future::Fuse;
 use futures::stream::{FuturesUnordered, StreamExt};
+use moonpool_buggify::buggify_named;
 use moonpool_core::{LocalStorageProvider, LocalTimeProvider, RandomProvider};
-use moonpool_rpc::{
-    AccessClass, IncomingRequest, RpcConfig, RpcDriver, RpcError, RpcHandle, RpcProviders,
-};
+use moonpool_rpc::{AccessClass, IncomingRequest, RpcConfig, RpcDriver, RpcError, RpcProviders};
+use paros_client::election::{self, Leader};
 use paros_client::{CallError, Calls, Patience, forming, rpc_config};
+use paros_control::cell::health::{SILENT_AFTER, TaskHealth};
+use paros_control::cell::reign::Rules;
 use paros_control::cell::{Cell, Description, Plan, Start, Task, WriteLimits, lost, work};
 use paros_journal::task::{Policy, TaskError};
 use paros_journal_moonpool::storage::{self, JournalConfig};
 use paros_journal_moonpool::{Bounded, JournalRpc};
 use paros_protocol::{
-    CatalogServer, FormReply, FormRequest, FormationRequest, FormationServer, IdentifyReply,
-    Status, WHERE_IS, WhereIs,
+    CatalogRequest, CatalogServer, CellControllerRef, FormReply, FormRequest, FormationRequest,
+    FormationServer, IdentifyReply, Status, WHERE_IS, WhereIs,
 };
 
+use prost::Message;
+
+use crate::controller::{Machinery, run_cell_controller};
 use crate::disk::Disk;
+use crate::events::{self, Ended};
 use crate::follow::follow;
+use crate::join::JoinError;
 use crate::tasks::{Job, Runner};
 use crate::watch::Watch;
 use crate::{answer, join};
@@ -86,10 +103,31 @@ pub struct Settings {
     pub follow: Duration,
     /// How long a request waits for one read of the control journal before
     /// the machine answers "not ready". Floor: above the round trip to a
-    /// majority of that journal, else a machine never says that a journal is
+    /// quorum of that journal, else a machine never says that a journal is
     /// not there. A request waits for two reads at most, so two times this
     /// stays below the longest wait of a client ([`Patience::call`]).
     pub slow_read: Duration,
+    /// The times and the sizes of the election of the controller. Every
+    /// machine of the cell uses the same ones.
+    pub election: election::Config,
+    /// The times of a reign of the controller.
+    pub reign: Rules,
+    /// The controller writes a checkpoint of the cell when this many records
+    /// follow the end of the last one, and then truncates the control journal
+    /// to the start of the new one.
+    /// Floor: above zero.
+    pub checkpoint_every: u64,
+    /// After a checkpoint or a truncate that did not end well, the controller
+    /// takes requests for this time before the next try. Floor: above two round
+    /// trips to a machine, so a creation ends in it.
+    pub truncate_again: Duration,
+    /// The time between two rounds of the health check of the controller, and
+    /// how long a machine has to answer one. Floor: above two round trips to a
+    /// machine.
+    pub health: Duration,
+    /// A machine is silent after this many rounds with no answer. Floor:
+    /// above zero.
+    pub silent_after: u32,
 }
 
 impl Settings {
@@ -113,9 +151,19 @@ impl Settings {
             scrub: Duration::from_secs(10),
             follow: Duration::from_millis(500),
             slow_read: Patience::DEFAULT.call / 3,
+            election: election::Config::DEFAULT,
+            reign: Rules::DEFAULT,
+            checkpoint_every: 256,
+            truncate_again: election::Config::DEFAULT.lease,
+            health: Duration::from_secs(1),
+            silent_after: SILENT_AFTER,
         }
     }
 }
+
+/// With a fault point on, a new machine waits less than this number of times
+/// [`Settings::follow`] before its first try to register.
+const SLOW_REGISTER: u32 = 20;
 
 /// Why a machine stopped.
 #[derive(Debug)]
@@ -192,6 +240,7 @@ async fn life<P: RpcProviders, W: Watch>(
     let at = settings.socket.to_string();
     let (driver, rpc) = RpcDriver::listen(providers.clone(), &at, config.clone()).await?;
     let journals = JournalRpc::register(&rpc, &config)?;
+    let (tell_ended, ended_tasks) = unbounded();
     let runner = Runner {
         providers: providers.clone(),
         journals: journals.clone(),
@@ -200,6 +249,7 @@ async fn life<P: RpcProviders, W: Watch>(
         store: settings.store.clone(),
         policy: settings.policy,
         watch,
+        ended: tell_ended,
     };
     let (jobs, started) = unbounded();
     let calls = Calls::new(
@@ -213,11 +263,21 @@ async fn life<P: RpcProviders, W: Watch>(
         settings,
         cell: None,
         jobs,
-        running: BTreeSet::new(),
+        running: BTreeMap::new(),
+        unnamed: Vec::new(),
         ticket: None,
+        tried: false,
     };
     let (driver, tasks) = (pin!(driver.run().fuse()), pin!(runner.run(started).fuse()));
-    let served = pin!(machine.serve(&rpc, &calls, &providers, &journals).fuse());
+    let on = Machinery {
+        providers: &providers,
+        rpc: &rpc,
+        journals: &journals,
+        calls: &calls,
+        settings,
+        watch,
+    };
+    let served = pin!(machine.serve(&on, ended_tasks).fuse());
     let (mut driver, mut tasks, mut served) = (driver, tasks, served);
     futures::select_biased! {
         error = driver => Err(MachineError::Failed(error)),
@@ -234,27 +294,33 @@ struct Machine<'a, S: LocalStorageProvider> {
     cell: Option<Cell>,
     jobs: UnboundedSender<Job>,
     /// The tasks that run, and the lost nodes that this machine answers for.
-    running: BTreeSet<Task>,
+    running: BTreeMap<Task, TaskHealth>,
+    /// The tasks that run for a journal whose name the machine did not read
+    /// yet: the log does not have them.
+    unnamed: Vec<Task>,
     /// The ticket of the last answer to `identify`.
     ticket: Option<u64>,
+    /// It tried to register since its start.
+    tried: bool,
 }
 
 impl<S: LocalStorageProvider> Machine<'_, S> {
-    async fn serve<P: RpcProviders>(
+    async fn serve<P: RpcProviders, W: Watch>(
         mut self,
-        rpc: &RpcHandle<P>,
-        calls: &Calls<P>,
-        providers: &P,
-        journals: &JournalRpc<P>,
+        on: &Machinery<'_, P, W>,
+        mut ended_tasks: UnboundedReceiver<(Task, Ended)>,
     ) -> Result<Infallible, MachineError> {
+        let (providers, rpc, calls) = (on.providers, on.rpc, on.calls);
         self.start().await?;
         let public = AccessClass::Public;
         let mut catalog = CatalogServer::register(rpc, public)?;
         let mut formation = FormationServer::register(rpc, public)?;
-        let here = answer::where_is(&catalog.interface_ref(), &formation.interface_ref(), None);
+        let mut here = answer::where_is(&catalog.interface_ref(), &formation.interface_ref(), None);
         let (_, mut asked) = rpc.register_well_known::<WhereIs>(WHERE_IS, public)?;
         let gone = || MachineError::Failed(io::Error::other("the network stopped"));
         let mut learning = FuturesUnordered::new();
+        let mut registering = FuturesUnordered::new();
+        let mut is_registered = false;
         let scrub = self.settings.scrub;
         let mut checked = pin!(providers.time().sleep(scrub).fuse());
         let (tell, mut read) = unbounded();
@@ -262,22 +328,22 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         let (ask, requests) = unbounded();
         let mut to_reader = Some(requests);
         let mut following = Fuse::terminated();
+        let mut controlling = Fuse::terminated();
+        let (lead, mut leaders) = unbounded();
         loop {
             if let Some(plan) = self.disk.manifest().plan()
                 && let Some(requests) = to_reader.take()
             {
-                let follow = follow(
-                    providers,
-                    journals,
-                    Cell::formed(plan),
-                    self.settings,
-                    tell.clone(),
-                    requests,
-                );
+                let cell = Cell::formed(plan);
+                let follow = follow(on, cell.clone(), tell.clone(), requests);
                 following = Box::pin(follow).fuse();
+                controlling = Box::pin(run_cell_controller(on, cell, lead.clone())).fuse();
             }
             if self.disk.manifest().plan().is_none() && learning.is_empty() {
                 learning.push(learn(calls, self.ticket));
+            }
+            if self.is_new()? && !is_registered && registering.is_empty() {
+                registering.push(self.register(on));
             }
             // A caller that left does not read its answer.
             futures::select_biased! {
@@ -305,12 +371,18 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                 },
                 request = catalog.next().fuse() => {
                     let request = request.ok_or_else(gone)?;
-                    match self.cell.as_ref() {
+                    match (self.cell.as_ref(), request) {
+                        (cell, CatalogRequest::Report(IncomingRequest { reply, .. })) => {
+                            let machine = self.disk.manifest().machine();
+                            let _ = reply.send(&answer::report(machine, cell, &self.running));
+                        }
                         // The reader runs as long as the machine.
-                        Some(cell) if !answer::is_enough(cell, &request) => {
+                        (Some(cell), request) if !answer::is_enough(cell, &request) => {
                             let _ = ask.unbounded_send(request);
                         }
-                        cell => answer::catalog(cell, self.disk.manifest().plan(), request),
+                        (cell, request) => {
+                            answer::catalog(cell, self.disk.manifest().plan(), request);
+                        }
                     }
                 }
                 (ticket, plan) = learning.select_next_some() => {
@@ -318,11 +390,19 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                         self.join(ticket, plan).await?;
                     }
                 }
-                cell = read.select_next_some() => {
-                    self.cell = Some(cell);
-                    self.start().await?;
+                done = registering.select_next_some() => is_registered = is_taken(done)?,
+                cell = read.select_next_some() => self.take(cell).await?,
+                leader = leaders.select_next_some() => {
+                    here.controller = leader.as_ref().and_then(controller);
+                }
+                (task, why) = ended_tasks.select_next_some() => {
+                    events::ended(self.disk.manifest(), self.cell.as_ref(), task, why);
+                    if why != Ended::Retired {
+                        self.running.insert(task, TaskHealth::Lost);
+                    }
                 }
                 error = following => return Err(error),
+                error = controlling => return Err(error),
                 _ = checked => {
                     self.disk.scrub().await?;
                     checked.set(providers.time().sleep(scrub).fuse());
@@ -351,6 +431,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             return Ok(Status::NotReady);
         }
         self.disk.take(plan).await?;
+        tracing::info!("took the plan of a new cell from `parosctl init`");
         Ok(Status::Done)
     }
 
@@ -365,9 +446,62 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         if !held && ticket == self.ticket && !self.is_named(&plan) {
             self.fits(&plan)?;
             self.disk.take(plan).await?;
+            tracing::info!("took the plan of the cell from another machine");
             self.start().await?;
         }
         Ok(())
+    }
+
+    /// The control journal says `cell`. A machine that was replaced starts
+    /// nothing more.
+    async fn take(&mut self, cell: Cell) -> Result<(), MachineError> {
+        self.cell = Some(cell);
+        self.is_new()?;
+        self.start().await
+    }
+
+    /// Whether the cell does not know this machine yet.
+    ///
+    /// # Errors
+    ///
+    /// Another machine took its address, or it runs at another address than
+    /// the one that it registered: another start changes nothing.
+    fn is_new(&self) -> Result<bool, MachineError> {
+        let Some(cell) = &self.cell else {
+            return Ok(false);
+        };
+        let manifest = self.disk.manifest();
+        let joins = cell.join(manifest.machine(), manifest.socket());
+        joins
+            .map(|command| command.is_some())
+            .map_err(|refusal| MachineError::Broken(refusal.to_string()))
+    }
+
+    /// Registers this machine with the controller. After a call with no
+    /// answer to use, it waits before it ends: the machine then tries again.
+    fn register<'c, P: RpcProviders, W>(
+        &mut self,
+        on: &'c Machinery<'_, P, W>,
+    ) -> impl Future<Output = Result<(), JoinError>> + use<'c, P, W, S> {
+        let manifest = self.disk.manifest();
+        let (machine, socket) = (manifest.machine(), manifest.socket());
+        let is_first = !mem::replace(&mut self.tried, true);
+        if is_first {
+            events::registers();
+        }
+        async move {
+            if is_first && buggify_named!("parosd: a new machine is slow to register", 0.5) {
+                let turns = on.providers.random().random_range(1..SLOW_REGISTER);
+                let _ = on.providers.time().sleep(turns * on.settings.follow).await;
+            }
+            let done = join::register(on.calls, machine, socket).await;
+            if matches!(done, Err(JoinError::Call(_))) {
+                // It fails only when the network stopped, which ends the
+                // machine.
+                let _ = on.providers.time().sleep(on.settings.follow).await;
+            }
+            done
+        }
     }
 
     /// The network of the machine carries the writes of a cell with `plan`.
@@ -392,29 +526,40 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             self.fits(plan)?;
             forming::took(plan, manifest.socket());
         }
+        let mut started = std::mem::take(&mut self.unnamed);
         for (task, work) in work(self.disk.manifest(), self.cell.as_ref()) {
-            if self.running.contains(&task) {
+            if self.running.contains_key(&task) {
                 continue;
             }
             if work.start == Start::First {
                 self.disk.format(task, work.journal.clone()).await?;
             }
             self.run(task, work.journal, false);
+            started.push(task);
         }
+        self.unnamed = events::starts(self.disk.manifest(), self.cell.as_ref(), started, false);
         let manifest = self.disk.manifest();
         for journal in manifest.whole_journals() {
             forming::formatted(journal, manifest.socket());
         }
+        let mut answered = Vec::new();
         for (task, journal) in lost(self.disk.manifest(), self.cell.as_ref()) {
-            if !self.running.contains(&task) {
+            if !self.running.contains_key(&task) {
                 self.run(task, journal, true);
+                answered.push(task);
             }
         }
+        events::starts(self.disk.manifest(), self.cell.as_ref(), answered, true);
         Ok(())
     }
 
     fn run(&mut self, task: Task, journal: Description, lost: bool) {
-        self.running.insert(task);
+        let health = if lost {
+            TaskHealth::Lost
+        } else {
+            TaskHealth::Runs
+        };
+        self.running.insert(task, health);
         // The tasks end only with the machine.
         let _ = self.jobs.unbounded_send(Job {
             task,
@@ -422,6 +567,28 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             lost,
         });
     }
+}
+
+/// Whether the controller took a registration that ended so.
+///
+/// # Errors
+///
+/// It refused the machine for good.
+fn is_taken(done: Result<(), JoinError>) -> Result<bool, MachineError> {
+    match done {
+        Ok(()) => {
+            events::registered();
+            Ok(true)
+        }
+        // The controller did not take it yet.
+        Err(JoinError::Call(_)) => Ok(false),
+        Err(error) => Err(MachineError::Broken(error.to_string())),
+    }
+}
+
+/// Where `leader` of the election serves the calls of the controller.
+fn controller(leader: &Leader) -> Option<CellControllerRef> {
+    CellControllerRef::decode(leader.data.as_slice()).ok()
 }
 
 /// Asks the other machines for the plan. Answers `ticket` with it.

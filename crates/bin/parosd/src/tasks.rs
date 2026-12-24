@@ -3,14 +3,15 @@
 
 use std::pin::pin;
 
-use futures::channel::mpsc::UnboundedReceiver;
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures::stream::{FuturesUnordered, StreamExt};
 use moonpool_core::LocalStorageProvider;
 use moonpool_rpc::RpcProviders;
 use paros_control::cell::{Description, Task};
 use paros_journal::config::Role;
 use paros_journal::task::{
-    Policy, TaskError, run_controller, run_lost_node, run_matchmaker, run_node,
+    Policy, TaskError, run_batcher, run_controller, run_lost_node, run_matchmaker, run_node,
+    run_proxy_leader, run_unbatcher,
 };
 use paros_journal_moonpool::storage::{self, JournalConfig, StoreKind, journal_id};
 use paros_journal_moonpool::{
@@ -18,6 +19,7 @@ use paros_journal_moonpool::{
 };
 
 use crate::disk::store_dir;
+use crate::events::Ended;
 use crate::machine::MachineError;
 use crate::watch::Watch;
 
@@ -38,6 +40,8 @@ pub(crate) struct Runner<'a, P: RpcProviders, S, W> {
     pub(crate) store: JournalConfig,
     pub(crate) policy: Policy,
     pub(crate) watch: &'a W,
+    /// Gets each task that ended, and why.
+    pub(crate) ended: UnboundedSender<(Task, Ended)>,
 }
 
 impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
@@ -84,8 +88,10 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
                     let kept = self.watch.node(task, kept);
                     let node = run_node(&config, id, kept, network()?, clock, random);
                     let ended = Box::pin(node).await;
-                    if !self.is_lost(&dir, &ended).await? {
-                        return Ok(ended?);
+                    if !self.is_lost(task, &dir, &ended).await? {
+                        ended?;
+                        self.tell(task, Ended::Retired);
+                        return Ok(());
                     }
                 }
                 Ok(run_lost_node(&config, id, network()?).await?)
@@ -97,7 +103,7 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
                 let matchmaker = run_matchmaker(&config, id, kept, network()?, clock);
                 let ended = Box::pin(matchmaker).await;
                 // It never serves again, and the journal replaces it.
-                if self.is_lost(&dir, &ended).await? {
+                if self.is_lost(task, &dir, &ended).await? {
                     return Ok(());
                 }
                 Ok(ended?)
@@ -107,29 +113,47 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
                 let run = run_controller(&config, id, network()?, clock, random, policy);
                 Ok(Box::pin(run).await?)
             }
-            Role::Batcher(_) | Role::Unbatcher(_) | Role::ProxyLeader(_) => {
-                unreachable!("a cell books no stateless task")
+            // These three keep nothing on disk: they end only with the process.
+            Role::Batcher(index) => {
+                Ok(Box::pin(run_batcher(&config, index, network()?, clock)).await?)
             }
+            Role::ProxyLeader(index) => {
+                Ok(Box::pin(run_proxy_leader(&config, index, network()?)).await?)
+            }
+            Role::Unbatcher(index) => Ok(run_unbatcher(&config, index, network()?).await?),
+            Role::Replica(_) => unreachable!("a cell books no replica"),
         }
+    }
+
+    fn tell(&self, task: Task, why: Ended) {
+        // The machine reads it as long as it runs.
+        let _ = self.ended.unbounded_send((task, why));
     }
 
     /// Whether the task `ended` because its store is lost. What is left of
     /// the store is then deleted, so that no later start reads it.
     async fn is_lost(
         &self,
+        task: Task,
         dir: &str,
         ended: &Result<(), TaskError>,
     ) -> Result<bool, MachineError> {
-        match ended {
-            Err(TaskError::Blank(_)) => Ok(true),
+        let why = match ended {
+            Err(TaskError::Blank(_)) => Ended::Lost,
             Err(TaskError::Storage(error))
                 if storage::is_damage(error) || storage::is_gone(error) =>
             {
                 let clear = pin!(storage::clear(&self.storage, dir));
                 clear.await?;
-                Ok(true)
+                if storage::is_gone(error) {
+                    Ended::Lost
+                } else {
+                    Ended::Damaged
+                }
             }
-            _ => Ok(false),
-        }
+            _ => return Ok(false),
+        };
+        self.tell(task, why);
+        Ok(true)
     }
 }

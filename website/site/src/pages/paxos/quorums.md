@@ -47,7 +47,7 @@ acceptor, and two values are chosen.
 
 <aside class="callout" data-tag="What it does not do">
 <ul>
-<li>In a grid a write needs the full column, so a column with a dead node chooses none of its slots at that ballot. The leader never sends an Accept again: when the log stalls, a new round gives the slot the next column (with no proxy leader, the column of slot s is (s + round) mod columns), so a dead node costs one round.</li>
+<li>In a grid a write needs the full column, so a column with a dead node chooses none of its slots. The columns take turns (with no proxy leader, the column of slot s is (s + round) mod columns), and the leader skips one with a node that no longer answers. A slot that was already there moves in a new round, so a dead node costs one round.</li>
 <li>No other shape: a quorum system is a majority or the grid of Compartmentalized Paxos.</li>
 </ul>
 </aside>

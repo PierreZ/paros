@@ -36,6 +36,10 @@
 //!   the one in the entry, every slot below it is chosen, and the acceptor's
 //!   floor is at least the one in the entry. Its id holds the promise of its
 //!   batch, because the votes below its floor are no longer read.
+//! - **A node restates its scalars.** When a load concludes other scalars
+//!   than the metainfo holds, the next `persist` or scrub commits them
+//!   alone, before its batch. So a crash never pairs a later entry with
+//!   scalars that the node did not run on.
 //! - The scalars of a matchmaker are an entry, not the metainfo, so they
 //!   stay whole with the registrations of their batch: an `InstallRegistry`
 //!   replaces the records and the scalars at once, or not at all.
@@ -51,7 +55,10 @@
 //! promises and repairs it from its peers. A damaged sealed state is lost
 //! too, and nothing of the acceptor with it: the node boots with no floor
 //! and no chosen index, folds the learned records it still holds, and takes
-//! the rest from the trim point of a peer. Every other damage loses the
+//! the rest from the trim point of a peer. The damaged entry stays until
+//! the node holds every slot below the floor of that entry again, in a state
+//! or as learned records: a state below that floor is written at a second
+//! key. Every other damage loses the
 //! state of the task: a damaged record of a matchmaker, and any evidence
 //! that moonpool refuses to open on (both copies of a header or of the
 //! metainfo, a lost batch, a hint and its entry both damaged). The store
@@ -77,7 +84,9 @@
 //! `JournalConfig` (`paros_journal::shard`): moonpool-journal then declares
 //! each put as one record of that shard, its slot the identifier
 //! (`moonpool_buggify::record!`), so a simulation may damage one slot of one
-//! node, and the same slot on no majority. The matchmaker store names no
+//! node, and the same slot on no majority. The sealed state also stands for
+//! each slot below its floor (`Batch::put_for`): damage there costs this
+//! store all of them. The matchmaker store names no
 //! shard: it is one whole copy of every shard of the matchmakers of
 //! its journal (the set, the pool, the bookings of a handover:
 //! `paros_journal::shard`), and claims its meta file for that family

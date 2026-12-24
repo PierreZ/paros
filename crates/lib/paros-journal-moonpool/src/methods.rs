@@ -565,6 +565,7 @@ mod tests {
                         QuorumSystem::Grid { rows: 2, cols: 2 },
                     ),
                 ],
+                prior_cut: 0,
                 gc_effective: Some(paros_consensus::Ballot::zero()),
                 missed: vec![(NodeId(4), 3)],
             }),

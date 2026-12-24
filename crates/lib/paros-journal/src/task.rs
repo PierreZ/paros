@@ -38,9 +38,12 @@
 
 mod batcher;
 mod controller;
+mod counted;
 mod matchmaker;
 mod node;
 mod proxy_leader;
+mod reads;
+mod replica;
 mod unbatcher;
 
 pub use batcher::run_batcher;
@@ -49,7 +52,12 @@ pub use matchmaker::run_matchmaker;
 pub use node::{run_lost_node, run_node};
 pub use paros_controller::Policy;
 pub use proxy_leader::run_proxy_leader;
+pub use replica::run_replica;
 pub use unbatcher::run_unbatcher;
+
+/// The most packets that a node or a replica takes between two persists:
+/// the packet that wakes it, and the packets that already wait behind it.
+pub(crate) const TAKE_AT_ONCE: usize = 64;
 
 use std::collections::BTreeMap;
 use std::io;
@@ -57,11 +65,11 @@ use std::time::Duration;
 
 use paros_consensus::NodeId;
 use paros_consensus::contract::feedback::MatchmakerFeedback;
-use paros_consensus::contract::reply::Reply;
+use paros_consensus::contract::reply::{Reply, ResultBatch};
 use paros_consensus::journal::JournalId;
 use paros_consensus::membership::MatchmakerSet;
 
-use crate::config::{Address, AddressBook, Role};
+use crate::config::{Address, AddressBook, JournalConfig, Role};
 use crate::ports::Network;
 use crate::wire::{Feedback, Packet};
 
@@ -74,10 +82,13 @@ pub enum TaskError {
     Network(io::Error),
     /// The journal has no such task.
     NotInJournal(Role),
-    /// The storage of the node holds no identity mark: it was wiped, or
-    /// never formatted. The node does not run under this id again: it
-    /// forgot what it promised and voted. The program gives the machine a
-    /// new id.
+    /// The storage of the task holds no identity mark: it was wiped, or
+    /// never formatted. A node does not run under this id again: it forgot
+    /// what it promised and voted, and the program gives the machine a new
+    /// id. A replica holds no promise and no vote: the program says that the
+    /// store is lost ([`lose_replica`](crate::shard::lose_replica)), then
+    /// formats it again under the same index
+    /// ([`JournalConfig::replica_config`](crate::config::JournalConfig::replica_config)).
     Blank(NodeId),
     /// The storage of node `id` of journal `journal` holds the identity
     /// mark of node `holds` of journal `of`: the program gave a node the
@@ -102,7 +113,8 @@ impl std::fmt::Display for TaskError {
             TaskError::NotInJournal(role) => write!(f, "{role:?} is not a task of the journal"),
             TaskError::Blank(id) => write!(
                 f,
-                "the storage of node {id} holds no identity mark: it was wiped or never formatted"
+                "the storage of {} holds no identity mark: it was wiped or never formatted",
+                task_name(*id)
             ),
             TaskError::NotItsStorage {
                 id,
@@ -111,13 +123,46 @@ impl std::fmt::Display for TaskError {
                 of,
             } => write!(
                 f,
-                "node {id} of journal {journal:?} was given the storage of node {holds} of journal {of:?}"
+                "{} of journal {journal:?} was given the storage of {} of journal {of:?}",
+                task_name(*id),
+                task_name(*holds)
             ),
         }
     }
 }
 
+/// The name of the task whose id in the messages of the core is `id`: a
+/// node, or a replica by its index.
+fn task_name(id: NodeId) -> String {
+    match crate::config::replica_index(id) {
+        Some(index) => format!("replica {index}"),
+        None => format!("node {id}"),
+    }
+}
+
 impl std::error::Error for TaskError {}
+
+/// The results of one slot: to the unbatcher that the core named, or, with
+/// no unbatcher, each to its client.
+pub(crate) async fn send_results<N: Network>(
+    network: &N,
+    config: &JournalConfig,
+    batch: ResultBatch,
+) {
+    match batch.unbatcher {
+        Some(unbatcher) => {
+            let index = usize::try_from(unbatcher.0).unwrap_or(usize::MAX);
+            if let Some(address) = config.unbatchers.get(index) {
+                let _ = network.send(address, Packet::Results(batch)).await;
+            }
+        }
+        None => {
+            for reply in batch.replies {
+                send_reply(network, reply).await;
+            }
+        }
+    }
+}
 
 /// Sends `reply` to the address that its request named. A request whose
 /// address is no address of this network gets no reply: a correct client
@@ -181,7 +226,12 @@ pub(crate) fn learn_matchmaker_sets(
     successor: Option<&MatchmakerSet>,
 ) {
     for set in std::iter::once(set).chain(successor) {
-        book.learn_matchmakers(set);
+        if !book.learn_matchmakers(set).is_empty() {
+            probe!(
+                reachable,
+                "paros-journal: a matchmaker tells a task where a matchmaker is"
+            );
+        }
     }
 }
 

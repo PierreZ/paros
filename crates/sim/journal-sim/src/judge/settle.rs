@@ -53,8 +53,9 @@
 //!    (item M3 of `paros_controller::rules`), so a member that stays frozen
 //!    with no known successor is a publication that did not end (L26,
 //!    closed). Each member of the set in force is in the pool of
-//!    matchmakers that the topology drew ([`Event::MatchmakerPool`]), not
-//!    only in the system's own reports.
+//!    matchmakers that the topology drew ([`Event::MatchmakerPool`]), or
+//!    joined it since under a new id ([`Event::MatchmakerJoined`], #1869
+//!    (pool refills)), not only in the system's own reports.
 //! 7. Each node that a matchmaker holds retired, or that the operator
 //!    asked to retire ([`Event::Decommissioned`]), and that is not a member
 //!    and not wiped is retired: the matchmaker refuses each registration
@@ -70,10 +71,10 @@
 //!    proxy leader, [`Event::WritePath`]) runs: its last event is
 //!    [`Event::Serves`], not [`Event::Stops`]. A client sends each write through one batcher and
 //!    gets each reply through one unbatcher, as the clients of
-//!    Compartmentalized Paxos do, and never around them. The handle draws a
-//!    batcher at random for each copy of a request, so while any batcher is
-//!    down a call can draw it at each copy until its timeout; a reply that
-//!    an unbatcher that is down should carry is lost the same way. The
+//!    Compartmentalized Paxos do, and never around them. The handle passes
+//!    over a silent batcher for some re-send periods only, so while any batcher
+//!    is down a call still waits for it now and then; a reply that
+//!    an unbatcher that is down should carry is lost. The
 //!    leader hands the Phase 2 of each slot to one proxy leader, by slot
 //!    and round, past one that is behind the others: a slot that it handed to a proxy that
 //!    stops waits for a new round. So a
@@ -168,7 +169,8 @@ pub struct Settle {
     /// of the next one does not hide the next one.
     serving: BTreeMap<crate::topology::TaskId, u64>,
     /// The pool of matchmakers of the topology
-    /// ([`Event::MatchmakerPool`]), if the stream holds it.
+    /// ([`Event::MatchmakerPool`]), if the stream holds it, and each
+    /// matchmaker that joined since ([`Event::MatchmakerJoined`]).
     matchmaker_pool: Option<BTreeSet<MatchmakerRef>>,
     /// The window of beats, in milliseconds ([`Event::Pace`]).
     window_ms: Option<u64>,
@@ -253,6 +255,13 @@ impl Settle {
             .map_or_else(|_| Vec::new(), |(_, _, report)| report.members.clone())
     }
 
+    /// The matchmakers of the set in force; empty when none reported.
+    #[must_use]
+    pub fn matchmakers(&self) -> Vec<MatchmakerRef> {
+        self.set_in_force()
+            .map_or_else(Vec::new, |set| set.members.clone())
+    }
+
     /// The leadership of the one live leader, if exactly one leads.
     fn lead(&self) -> Option<Lead> {
         self.leader().ok().map(|(leader, _, report)| {
@@ -296,7 +305,8 @@ impl Settle {
     }
 
     /// Why the journal is not steady, if it is not.
-    fn unsteady(&self) -> Option<String> {
+    #[must_use]
+    pub fn unsteady(&self) -> Option<String> {
         if self.steady() {
             return None;
         }
@@ -568,7 +578,7 @@ impl Settle {
             if !outside.is_empty() {
                 why.push(format!(
                     "the matchmaker set in force (generation {}) names matchmakers {outside:?} \
-                     outside the pool of the topology",
+                     outside the pool of the topology and the matchmakers that joined since",
                     set.generation
                 ));
             }
@@ -589,6 +599,17 @@ impl Settle {
                 ));
             }
         }
+        why.extend(self.matchmakers_not_serving());
+    }
+
+    /// Why a matchmaker of the set in force does not serve it, one text for
+    /// each that does not. Empty also when no matchmaker reported.
+    #[must_use]
+    pub fn matchmakers_not_serving(&self) -> Vec<String> {
+        let mut why = Vec::new();
+        let Some(set) = self.set_in_force() else {
+            return why;
+        };
         for member in &set.members {
             match self.matchmakers.get(member) {
                 Some((at, _)) if !self.fresh(*at) => why.push(format!(
@@ -604,6 +625,7 @@ impl Settle {
                 None => why.push(format!("matchmaker {} never reported", member.0)),
             }
         }
+        why
     }
 
     /// The nodes that the operator asked to retire and that did not retire
@@ -695,6 +717,11 @@ impl Judge for Settle {
                         .map(|task| MatchmakerRef(u64::from(task.0)))
                         .collect(),
                 );
+            }
+            Event::MatchmakerJoined { matchmaker } => {
+                if let Some(pool) = &mut self.matchmaker_pool {
+                    pool.insert(*matchmaker);
+                }
             }
             Event::Wiped { acceptor } | Event::Damaged { acceptor } => {
                 self.wiped.insert(*acceptor);

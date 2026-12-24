@@ -49,6 +49,11 @@ A campaign runs in one of the two writer modes of the journal:
    Some members get no answer to any transfer, some none to any
    truncate, and some none to any write of their checkpoint, as when the journal answers each call
    later than they wait: they learn from a read what landed, and go on.
+   In one seed of four, every member writes its checkpoint one record of 48 bytes
+   at a time and gets no answer to any: the slowest run that a member can meet.
+   The line also loses one transfer on its way in the turn of some members,
+   the first read of the floor after a truncate with no answer, and most
+   answers to a copy of a write that landed.
    With many writers, such a write can also land after some more reads. A new member then
    starts from the checkpoint at the floor, and every member must reach the
    end that it read.
@@ -65,7 +70,7 @@ Each judge is a pure function of one event stream, and uses no paros crate.
 | once | the final history holds each answered transfer once, at its place and with its outcome, and no refused or unknown one | a write with no answer goes again at the end; a checkpoint forgets the last transfer; the ledger does not know a transfer by its id (many writers) |
 | fresh | a read to the end, or a won writer, holds every transfer answered before the call | a read says that the journal ends too early |
 | contract | no call ends in a way that its contract excludes | a truncate goes one record into the checkpoint run; a member whose truncate is refused forgets a write that waits; a member never sends a lost write again; a member leads again with a uuid that it wrote with |
-| converge | after the faults stop, each member does its turn with a transfer proposed inside it, and every member and a new one reach the end | a member gets no answer to its reads; a member forgets its checkpoint when an answer is lost, and writes a new one (many writers) |
+| converge | after the faults stop, each member does its turn with a transfer proposed inside it, and every member and a new one reach the end | a member gets no answer to its reads; a member forgets its checkpoint when an answer is lost, and writes a new one (many writers); a member waits for each part of its checkpoint in turn, so a long run is too slow (many writers) |
 
 The judges of votes, of the stores and of the client table of `journal-sim`
 run on the journal below too.

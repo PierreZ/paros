@@ -1769,7 +1769,7 @@ fn a_floor_is_in_force_only_once_a_matchmaker_quorum_acked_it() {
     let acks: Vec<u64> = world
         .wire()
         .iter()
-        .filter(|entry| world.render(entry).kind == "GcAck")
+        .filter(|entry| entry.view().kind == "GcAck")
         .map(|entry| entry.id)
         .collect();
     assert!(acks.len() >= 2, "every matchmaker answered: {}", acks.len());
@@ -1857,15 +1857,14 @@ fn gc_request_to(world: &World, id: u64) -> Option<u64> {
         .wire()
         .iter()
         .find(|entry| {
-            entry.to == Party::Matchmaker(MatchmakerId(id))
-                && world.render(entry).kind == "GcRequest"
+            entry.to == Party::Matchmaker(MatchmakerId(id)) && entry.view().kind == "GcRequest"
         })
         .map(|entry| entry.id)
 }
 
 /// Deliver every matchmaker-plane entry of one render family.
 fn deliver_where_plane(world: &mut World, family: &str) {
-    deliver_lowest(world, |world, entry| world.render(entry).phase == family);
+    deliver_lowest(world, |_, entry| entry.view().phase == family);
 }
 
 // ---- the clock and the operator's resend verbs -----------------------------

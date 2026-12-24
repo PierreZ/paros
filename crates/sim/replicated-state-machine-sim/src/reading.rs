@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use paros_consensus::journal::Seq;
 use paros_replicated_state_machine::fold::OPEN_RUNS;
 use paros_replicated_state_machine::journal::Page;
+use paros_replicated_state_machine::pieces::Pieces;
 use paros_replicated_state_machine::record::{Record, crc32c};
 
 use crate::foreign::NO_STATE;
@@ -29,7 +30,7 @@ pub const CROWDED: &str = "run dropped by one too many";
 /// What the member read of a run.
 #[derive(Debug, Default)]
 struct Run {
-    bytes: Vec<u8>,
+    bytes: Pieces,
     orders: BTreeSet<&'static str>,
 }
 
@@ -37,17 +38,17 @@ impl Run {
     /// Is the run whole at its end? The run of a program that is no member
     /// holds no state.
     fn is_whole(&self, checksum: u32) -> bool {
-        crc32c(0, &self.bytes) == checksum && !self.is_foreign()
+        crc32c(0, self.bytes.prefix()) == checksum && !self.is_foreign()
     }
 
     fn is_foreign(&self) -> bool {
-        self.bytes.starts_with(NO_STATE)
+        self.bytes.prefix().starts_with(NO_STATE)
     }
 
     /// Does the run hold a part of the state of a member? A `Begin` alone
     /// does not say who wrote it.
     fn is_of_a_member(&self) -> bool {
-        !self.bytes.is_empty() && !self.is_foreign()
+        !self.bytes.prefix().is_empty() && !self.is_foreign()
     }
 }
 
@@ -123,10 +124,8 @@ impl Reading {
                     offset,
                     bytes,
                 }) => {
-                    if let Some(run) = self.run(covers_up_to)
-                        && run.bytes.len() as u64 == offset
-                    {
-                        run.bytes.extend_from_slice(&bytes);
+                    if let Some(run) = self.run(covers_up_to) {
+                        run.bytes.insert(offset, &bytes);
                     }
                 }
                 Some(Record::Command(_)) => self.command(index, &mut seen),
@@ -136,7 +135,7 @@ impl Reading {
                     checksum,
                 }) if self
                     .run(covers_up_to)
-                    .is_some_and(|run| run.bytes.len() as u64 == length) =>
+                    .is_some_and(|run| run.bytes.are_whole(length)) =>
                 {
                     self.end(covers_up_to, checksum, &mut seen);
                 }

@@ -13,8 +13,9 @@
 //! - The same holds for each other role. Tasks of different roles share
 //!   machines.
 //! - Every task is on a machine of the team of the journal.
-//! - The matchmakers are on the first members. The spare matchmakers are on
-//!   the other machines of the team, the spares of the team last.
+//! - The matchmakers are on the members that carry the fewest members of
+//!   other journals. The spare matchmakers are on the other machines of the
+//!   team, the spares of the team last.
 //! - The controllers and the tasks with an index hold no data. Role by role,
 //!   each goes to the machine of the team that answers and has the fewest
 //!   tasks.
@@ -224,7 +225,9 @@ pub(super) fn place<'a>(
 ) -> Option<Booking> {
     let loads = Loads::new(machines, booked.clone(), now);
     let team = choose(&loads, booked, now, wanted.shape.members())?;
-    let (first, others) = team.members().split_at(Shape::MATCHMAKERS);
+    let mut members = team.members().to_vec();
+    members.sort_by_key(|on| (loads.members(*on), *on));
+    let (first, others) = members.split_at(Shape::MATCHMAKERS);
     let others = others.iter().chain(team.spares());
     let mut ids = next..;
     let mut id = || ids.next().expect("a cell never uses every u64");

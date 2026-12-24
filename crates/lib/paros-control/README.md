@@ -27,8 +27,8 @@ above this one.
 10. `crates/lib/paros-client/examples/client.rs`: a program that uses a cell,
     then `crates/lib/paros-client/src/client.rs`.
 11. `crates/bin/parosctl/src/lib.rs`: the commands and what they print.
-12. `crates/bin/parosd/examples/cell_sim.rs`: the commands against a cell
-    whose controller dies.
+12. `crates/bin/parosd/examples/cell.rs`: a program against five real machines,
+    one of which dies.
 
 `src/cell/plan.rs` (what `cell init` gives to each machine), `src/cell/id.rs`
 and `src/cell/bytes.rs` hold small types and the bytes. They can wait.

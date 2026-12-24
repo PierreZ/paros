@@ -14,6 +14,7 @@ readme = "README.md"
 # crate, so they cannot agree with a bug because they share its code.
 [dependencies]
 moonpool-sim = "0.9.0"
+futures = "0.3"
 journal-sim = { path = "../journal-sim" }
 paros-consensus.workspace = true
 paros-journal = { path = "../../lib/paros-journal" }

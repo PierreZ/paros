@@ -6,8 +6,14 @@ use std::time::Duration;
 use async_trait::async_trait;
 use journal_sim::level::Level;
 use journal_sim::runner::disk_failed;
-use moonpool_sim::{Process, RandomProvider, RebootKind, SimContext, SimulationResult};
-use paros_journal_moonpool::storage::JournalConfig;
+use moonpool_sim::{
+    Process, RandomProvider, RebootKind, SimContext, SimulationResult, TimeProvider,
+};
+use paros_client::election::Config;
+use paros_control::cell::health::SILENT_AFTER;
+use paros_control::cell::reign::Rules;
+use paros_journal::config::Tunables;
+use paros_journal_moonpool::storage::{JournalConfig, clear};
 use parosd::{MachineError, Settings};
 
 use crate::planted::Break;
@@ -23,9 +29,17 @@ pub(crate) fn store() -> JournalConfig {
     JournalConfig::small()
 }
 
+/// Longer than a run.
+const NEVER: Duration = Duration::from_hours(24);
+
 /// How long the supervisor waits before it starts a machine again, in
 /// milliseconds.
 const RESTART_MS: std::ops::Range<u64> = 50..1_000;
+
+/// How long this machine stays down after a crash of its own.
+pub(crate) fn restart_delay(ctx: &SimContext) -> Duration {
+    Duration::from_millis(ctx.random().random_range(RESTART_MS))
+}
 
 /// One machine of the cell. moonpool creates a fresh one at each start.
 pub struct Machine {
@@ -33,8 +47,63 @@ pub struct Machine {
     pub(crate) planted: Option<Break>,
 }
 
+/// The times of the controller, which each run draws one time.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Pace {
+    pub(crate) election: Config,
+    reign: Rules,
+    /// See `Settings::checkpoint_every`.
+    pub(crate) checkpoint_every: u64,
+}
+
+impl Pace {
+    pub(crate) fn draw(ctx: &SimContext) -> Self {
+        let random = ctx.random();
+        let millis = |range| Duration::from_millis(random.random_range(range));
+        let (poll, heartbeat) = (millis(100..400), millis(300..1_000));
+        // Two calls with no answer do not end a term, as the docs of
+        // `Config::lease` ask, and the leader has time for the calls of a
+        // checkpoint. On some seeds one call takes about a second for the
+        // whole run, also after the faults stop.
+        let call = Tunables::DEFAULT.call_timeout;
+        let lease = heartbeat + 2 * poll + 2 * call + millis(0..2_000);
+        Self {
+            election: Config {
+                poll,
+                heartbeat,
+                lease,
+                // The clocks of two machines run up to 5 % fast or slow.
+                timeout: lease + lease / 8 + millis(300..1_500),
+                checkpoint_every: random.random_range(16..64),
+                ..Config::DEFAULT
+            },
+            reign: Rules {
+                // Above one call with no answer, and the time to take the
+                // journal and to read it.
+                takeover: call + millis(1_000..9_000),
+                ..Rules::DEFAULT
+            },
+            checkpoint_every: random.random_range(1..16),
+        }
+    }
+}
+
 /// The settings of the machine of `ctx`.
-fn settings(ctx: &SimContext, planted: Option<Break>) -> Settings {
+fn settings(ctx: &SimContext, record: &Record, planted: Option<Break>) -> Settings {
+    let Pace {
+        election,
+        mut reign,
+        mut checkpoint_every,
+    } = record.pace(ctx);
+    if planted == Some(Break::NeverTruncates) {
+        checkpoint_every = u64::MAX;
+    }
+    if planted == Some(Break::StopsOnRefusal) {
+        reign = Rules {
+            takeover: NEVER,
+            pause: NEVER,
+        };
+    }
     let me = ctx.my_ip();
     let machines = ctx.topology().ips_in_group(GROUP);
     let others = machines.iter().filter(|ip| ip.as_str() != me);
@@ -43,11 +112,31 @@ fn settings(ctx: &SimContext, planted: Option<Break>) -> Settings {
         limits: LIMITS,
         store: store(),
         scrub: Duration::from_secs(2),
+        election,
+        reign,
+        checkpoint_every,
+        truncate_again: match planted {
+            Some(Break::TruncatesAtOnce) => Duration::ZERO,
+            _ => election.lease,
+        },
         follow: match planted {
-            Some(Break::StopsReading) => Duration::from_hours(24),
+            Some(Break::StopsReading) => NEVER,
             _ => Settings::new(socket(me), DIR, Vec::new()).follow,
         },
+        silent_after: match planted {
+            Some(Break::NeverSilent) => u32::MAX,
+            _ => SILENT_AFTER,
+        },
         ..Settings::new(socket(me), DIR, others)
+    }
+}
+
+/// Waits until the harness holds this machine down (`held`), or gives it back.
+async fn until_held(ctx: &SimContext, record: &Record, held: bool) {
+    while record.is_held(ctx.my_ip()) != held {
+        if ctx.time().sleep(Duration::from_millis(100)).await.is_err() {
+            std::future::pending::<()>().await;
+        }
     }
 }
 
@@ -59,15 +148,27 @@ impl Process for Machine {
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let record = Record::of(ctx);
+        // A machine that is held down runs no parosd until it comes back.
+        if record.is_held(ctx.my_ip()) {
+            moonpool_sim::select! {
+                () = ctx.shutdown().cancelled() => return Ok(()),
+                () = until_held(ctx, &record, false) => {}
+            }
+        }
         let life = async {
             if let Some(planted) = self.planted {
                 planted.before_start(ctx, &record).await?;
             }
-            let watch = Watched::new(ctx, &record);
+            if let Some(task) = record.takes_doomed(ctx.my_ip()) {
+                let dir = format!("{DIR}/tasks/{}", task.name());
+                clear(ctx.storage(), &dir).await?;
+                record.lose(task, ctx);
+            }
+            let watch = Watched::new(ctx, &record, self.level, self.planted);
             Err::<(), _>(
                 parosd::run(
                     ctx.providers().clone(),
-                    &settings(ctx, self.planted),
+                    &settings(ctx, &record, self.planted),
                     &watch,
                 )
                 .await,
@@ -76,6 +177,12 @@ impl Process for Machine {
         let ended = moonpool_sim::select! {
             () = ctx.shutdown().cancelled() => return Ok(()),
             ended = life => ended,
+            () = until_held(ctx, &record, true) => {
+                ctx.crash_self(RebootKind::Crash, Some(restart_delay(ctx)))
+                    .expect("a machine crashes itself");
+                ctx.shutdown().cancelled().await;
+                return Ok(());
+            }
         };
         let me = ctx.my_ip();
         if let Err(error) = &ended {
@@ -92,8 +199,7 @@ impl Process for Machine {
             }
             Err(MachineError::Failed(_)) if self.level.damages_disks() => {
                 record.count("machine asked for a restart");
-                let down = Duration::from_millis(ctx.random().random_range(RESTART_MS));
-                ctx.crash_self(RebootKind::Crash, Some(down))
+                ctx.crash_self(RebootKind::Crash, Some(restart_delay(ctx)))
                     .expect("a machine crashes itself");
                 // The kill lands at the next tick of the scheduler.
                 ctx.shutdown().cancelled().await;

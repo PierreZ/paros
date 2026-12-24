@@ -28,7 +28,7 @@ use moonpool_sim::{
 use crate::event::{Event, Registry};
 use crate::judge as judges;
 use crate::line::Line;
-use crate::member::{GROUP, Limits, Program, call_timeout};
+use crate::member::{GROUP, Limits, Pace, Program, call_timeout};
 use crate::planted::{Break, Planted};
 
 /// The time between two looks at the event stream in the quiet tail.
@@ -140,13 +140,15 @@ impl MembersWorkload {
             handle,
             config,
             driver,
+            ..
         } = self.journal.open(ctx, call_timeout(ctx)).await?;
         let limits = Limits {
             records: config.tunables.write_records,
             bytes: config.tunables.write_bytes,
         };
+        let slowest_runs = Pace::of(ctx, self.planted).slowest_runs;
         let journal = Planted::new(
-            Line::new(handle, count, limits, ctx),
+            Line::new(handle, count, limits, slowest_runs, ctx),
             self.planted,
             count,
             ctx,

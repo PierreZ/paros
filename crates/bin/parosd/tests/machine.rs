@@ -4,11 +4,12 @@
 
 use std::collections::BTreeMap;
 use std::future::{pending, poll_fn};
+use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::pin::pin;
 use std::sync::{Arc, Mutex};
-use std::task::Poll;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -20,10 +21,14 @@ use moonpool_sim::{
     StorageProvider, TimeProvider, Workload,
 };
 use paros_client::{CallError, Calls, Client, Formed, InitError, Patience, rpc_config};
-use paros_control::cell::{MachineId, Plan, WriteLimits};
+use paros_control::cell::health::TaskHealth;
+use paros_control::cell::{MachineId, Plan, Task, WriteLimits};
+use paros_journal::config::Role;
 use paros_journal_moonpool::JournalRpc;
 use paros_protocol::{ListRequest, ListTenantsRequest, OpenRequest, Status};
 use parosctl::Cli;
+use parosctl::terminal::Terminal;
+use parosd::join::JoinError;
 use parosd::{Found, MachineError, Reports, Settings, join};
 
 /// The machines of the cell: the processes `10.0.1.1` to `10.0.1.5`.
@@ -303,6 +308,8 @@ impl Process for Machine {
 enum Case {
     /// Two first members of a journal get a new disk.
     LostDisks,
+    /// A machine gets a new disk, then its old one again.
+    OldDisk,
     /// A machine starts with other write limits.
     OtherLimits,
     /// A machine starts after its manifest lost a file.
@@ -339,12 +346,19 @@ impl Workload for Operator {
             machines.clone(),
             patience,
         );
-        let calls = Calls::new(providers.clone(), rpc.clone(), machines, patience);
+        let calls = Calls::new(providers.clone(), rpc.clone(), machines.clone(), patience);
+        // For a call that gets no answer to use.
+        let hasty = Patience {
+            total: Duration::from_secs(1),
+            ..patience
+        };
+        let hasty = Calls::new(providers.clone(), rpc.clone(), machines, hasty);
         let case = async {
             self.init(ctx).await?;
             let plan = join::plan(&calls).await.map_err(failed)?;
             match self.1 {
-                Case::LostDisks => lost_disks(ctx, &self.0, &client, &plan).await,
+                Case::LostDisks => lost_disks(ctx, &self.0, &client, &calls, &plan).await,
+                Case::OldDisk => old_disk(ctx, &self.0, &calls, &hasty, &plan).await,
                 Case::OtherLimits => other_limits(ctx, &self.0).await,
                 Case::DamagedManifest => damaged_manifest(ctx, &self.0, &calls, &plan).await,
                 Case::CutDeletion => cut_deletion(ctx, &self.0, &plan).await,
@@ -358,6 +372,23 @@ impl Workload for Operator {
     }
 }
 
+/// What `parosctl` printed.
+#[derive(Default)]
+struct Person(Mutex<String>);
+
+impl Terminal for Person {
+    fn print(&self, text: &str) -> io::Result<()> {
+        self.0.lock().expect("no panic").push_str(text);
+        Ok(())
+    }
+
+    fn note(&self, _: &str) {}
+
+    fn poll_record(&self, _: &mut Context<'_>) -> Poll<Option<io::Result<Vec<u8>>>> {
+        Poll::Ready(None)
+    }
+}
+
 impl Operator {
     /// Forms the cell with the program `parosctl`, as a person does.
     async fn init(&self, ctx: &SimContext) -> SimulationResult<()> {
@@ -365,11 +396,62 @@ impl Operator {
         let (cell, listen) = (cell.join(","), format!("{}:6001", ctx.my_ip()));
         let line = ["parosctl", "--cell", &cell, "--listen", &listen, "init"];
         let cli = Cli::try_parse_from(line).map_err(failed)?;
-        let printed = parosctl::program::run(ctx.providers().clone(), &cli);
-        let printed = printed.await.map_err(failed)?;
+        let person = Person::default();
+        let ended = parosctl::program::run(ctx.providers().clone(), &cli, &person);
+        ended.await.map_err(failed)?;
+        let printed = person.0.into_inner().expect("no panic");
         let ready = (1..=MACHINES).map(|n| (socket(n), Formed::Ready));
         assert_eq!(printed, parosctl::formed(&ready.collect::<Vec<_>>()));
         Ok(())
+    }
+}
+
+/// The names of the tasks that `plan` books on `machine`, with a role that
+/// `wanted` takes.
+fn tasks(
+    plan: &Plan,
+    machine: MachineId,
+    wanted: fn(Role) -> bool,
+) -> impl Iterator<Item = String> {
+    let journals = [plan.control(), plan.election()].into_iter();
+    journals.flat_map(move |booking| {
+        let here = booking.tasks();
+        let here = here.filter(move |(role, on)| *on == machine && wanted(*role));
+        here.map(|(role, _)| {
+            let (tenant, journal) = (booking.tenant, booking.journal);
+            let task = Task {
+                tenant,
+                journal,
+                role,
+            };
+            task.name()
+        })
+    })
+}
+
+/// Waits until `machine` reports the id `id`, a copy of the cell, and
+/// `tasks`.
+async fn reports(
+    ctx: &SimContext,
+    calls: &Calls<SimProviders>,
+    machine: SocketAddr,
+    id: MachineId,
+    tasks: BTreeMap<String, TaskHealth>,
+) -> SimulationResult<()> {
+    let end = ctx.time().now() + LONG;
+    loop {
+        let report = calls.report(machine, LONG).await;
+        if report
+            .as_ref()
+            .is_some_and(|one| one.machine == id && one.position.is_some() && one.tasks == tasks)
+        {
+            return Ok(());
+        }
+        assert!(
+            ctx.time().now() < end,
+            "{machine} reports {report:?}, not {tasks:?} of {id:?}"
+        );
+        ctx.time().sleep(POLL).await.map_err(failed)?;
     }
 }
 
@@ -377,17 +459,28 @@ async fn lost_disks(
     ctx: &SimContext,
     machines: &Machines,
     client: &Client<SimProviders>,
+    calls: &Calls<SimProviders>,
     plan: &Plan,
 ) -> SimulationResult<()> {
     let mut members = plan.control().nodes.members.values();
-    let mut next = || plan.machines()[members.next().expect("three first nodes")];
+    let mut next = || plan.machines()[members.next().expect("a first node")];
     let new_disk = Life {
         dir: "second",
         ..FIRST
     };
 
     let one = next();
+    let old = plan.machines().iter().find(|(_, at)| **at == one);
+    let old = *old.expect("a machine of the plan").0;
+    let runs = tasks(plan, old, |_| true);
+    let runs = runs.map(|task| (task, TaskHealth::Runs)).collect();
+    reports(ctx, calls, one, old, runs).await?;
+
     machines.start(ctx, one, new_disk).await?;
+    let (new, _) = machines.found(ctx, one).await?;
+    let lost = tasks(plan, old, |role| matches!(role, Role::Node(_)));
+    let lost = lost.map(|task| (task, TaskHealth::Lost)).collect();
+    reports(ctx, calls, one, new, lost).await?;
     let formed = client.init(WriteLimits::DEFAULT).await.map_err(failed)?;
     for (machine, state) in formed {
         assert_eq!(state == Formed::LostItsDisk, machine == one, "{machine}");
@@ -395,7 +488,49 @@ async fn lost_disks(
 
     machines.start(ctx, next(), new_disk).await?;
     let formed = client.init(WriteLimits::DEFAULT).await;
-    assert_eq!(formed, Err(InitError::LostMajority));
+    assert_eq!(formed, Err(InitError::LostQuorum));
+    Ok(())
+}
+
+async fn old_disk(
+    ctx: &SimContext,
+    machines: &Machines,
+    calls: &Calls<SimProviders>,
+    hasty: &Calls<SimProviders>,
+    plan: &Plan,
+) -> SimulationResult<()> {
+    let one = socket(1);
+    let old = plan.machines().iter().find(|(_, at)| **at == one);
+    let old = *old.expect("a machine of the plan").0;
+    assert_eq!(join::register(calls, old, one).await, Ok(()));
+    assert_eq!(
+        join::register(calls, old, socket(2)).await,
+        Err(JoinError::Moved)
+    );
+
+    // The new machine registers itself, and the old one is out of service.
+    let new_disk = Life {
+        dir: "second",
+        ..FIRST
+    };
+    machines.start(ctx, one, new_disk).await?;
+    let (new, _) = machines.found(ctx, one).await?;
+    let end = ctx.time().now() + LONG;
+    while join::register(calls, old, one).await != Err(JoinError::Replaced) {
+        assert!(ctx.time().now() < end, "the new machine did not register");
+        ctx.time().sleep(POLL).await.map_err(failed)?;
+    }
+
+    // The late call of an id that nobody has does not replace the machine.
+    let late = join::register(hasty, MachineId(new.0 ^ 1), one).await;
+    assert!(matches!(late, Err(JoinError::Call(_))), "{late:?}");
+    assert_eq!(join::register(calls, new, one).await, Ok(()));
+
+    // The old disk comes back. Its machine stops for good.
+    machines.start(ctx, one, FIRST).await?;
+    assert_eq!(machines.found(ctx, one).await?, (old, Found::Manifest));
+    let why = JoinError::Replaced.to_string();
+    assert_eq!(machines.end(ctx, one).await?, Some(why));
     Ok(())
 }
 
@@ -434,7 +569,7 @@ async fn damaged_manifest(
     plan: &Plan,
 ) -> SimulationResult<()> {
     let member = plan.control().nodes.members.values().next();
-    let first = *member.expect("three first nodes");
+    let first = *member.expect("a first node");
     let machine = plan.machines()[&first];
     let blank = Found::New {
         damaged: false,
@@ -581,8 +716,13 @@ fn run(case: Case) {
 }
 
 #[test]
-fn init_never_says_ready_for_a_cell_that_lost_a_majority() {
+fn init_never_says_ready_for_a_cell_that_lost_a_quorum() {
     run(Case::LostDisks);
+}
+
+#[test]
+fn a_machine_that_was_replaced_stops_when_its_old_disk_comes_back() {
+    run(Case::OldDisk);
 }
 
 #[test]

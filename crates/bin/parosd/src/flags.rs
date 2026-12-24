@@ -9,6 +9,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use clap::Parser;
+use tracing::level_filters::LevelFilter;
 
 use crate::machine::Settings;
 
@@ -17,7 +18,7 @@ use crate::machine::Settings;
 /// The exit code says what to do next. 75: the disk or the network failed,
 /// so start the same command again. 70: the same command would fail again.
 #[derive(Clone, Debug, PartialEq, Eq, Parser)]
-#[command(name = "parosd")]
+#[command(name = "parosd", version)]
 pub struct Flags {
     /// The address of the machine, for ever. The other machines and the
     /// clients reach it there.
@@ -35,6 +36,15 @@ pub struct Flags {
         value_delimiter = ','
     )]
     pub cell: Vec<SocketAddr>,
+    /// How much the machine logs on stderr: off, error, warn, info, debug or
+    /// trace.
+    #[arg(
+        long,
+        env = "PAROSD_LOG",
+        value_name = "LEVEL",
+        default_value_t = LevelFilter::INFO
+    )]
+    pub log: LevelFilter,
 }
 
 /// Why the flags name no machine.

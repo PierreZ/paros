@@ -7,13 +7,18 @@
 # starts them again at once, and waits until the cell is back, three times.
 # "Back" means that each of the two journals of the cell has a leader and
 # answers a read (`crates/bin/parosd/examples/cell_journals.rs`).
+# Between the two, it runs the commands of docs/demo.md: it creates a journal,
+# writes to it, kills one machine and then the controller. After each step the
+# journal must hold every record, one time.
+# Each parosd starts with a low limit of open files, which it must raise.
 # It also checks that a parosd which cannot listen starts again, what a
 # parosd refuses, and how it stops. The `checks` job of
 # rust.yml runs it on a debug build.
 #
-# Each wait looks again until it sees the text, and fails after LIMIT
-# seconds. DEMO_MEASURE=1 also prints the CPU time of one idle parosd,
-# and what it writes to its disk.
+# The steps of the page are in scripts/lib/demo-steps.sh. DEMO_MEASURE=1 also
+# prints the CPU time of one idle parosd, and what it writes to its disk. DEMO_LOGS=DIR keeps the log of each parosd.
+# DEMO_BREAK=forget is the control: it deletes the disks of two nodes of the
+# journal at once, and the script must fail.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -25,8 +30,18 @@ for program in "$parosd" "$parosctl" "$journals"; do
   [ -x "$program" ] || { echo "demo-cell: no program $program: build it first" >&2; exit 1; }
 done
 
+logs=
+if [ -n "${DEMO_LOGS:-}" ]; then
+  mkdir -p "$DEMO_LOGS"
+  logs=$(realpath "$DEMO_LOGS")
+fi
+
 MACHINES="1 2 3 4 5"
 LIMIT=120
+# shellcheck source=scripts/lib/demo-steps.sh
+. scripts/lib/demo-steps.sh
+# The soft limit of open files that each parosd starts with.
+FEW=24
 
 # With no symbolic link: parosd prints its real directory.
 work=$(cd "$(mktemp -d)" && pwd -P)
@@ -63,6 +78,7 @@ finish() {
   local code=$?
   trap - EXIT
   stop_all
+  [ -z "$logs" ] || cp ./*.log "$logs" || true
   if [ "$code" -ne 0 ]; then
     local log
     for log in *.log; do
@@ -79,28 +95,12 @@ finish() {
 trap finish EXIT
 trap 'exit 130' INT TERM
 
-fail() {
-  echo "demo-cell: $*" >&2
-  exit 1
-}
-
-# Seconds since the start of the script, with a tenth.
-now() { awk '{ print $1 }' /proc/uptime 2>/dev/null || date +%s; }
-since() { awk -v a="$1" -v b="$(now)" 'BEGIN { printf "%.1f s", b - a }'; }
-
-# wait_until COMMAND TEXT LIMIT: runs COMMAND until a line matches TEXT.
-wait_until() {
-  local command=$1 text=$2 end=$((SECONDS + $3)) printed=
-  while [ "$SECONDS" -lt "$end" ]; do
-    printed=$(timeout $((end - SECONDS)) bash -c "$command" 2>&1) || true
-    if grep -q -- "$text" <<<"$printed"; then
-      return 0
-    fi
-    # Only the pace of the asking: the limit ends the wait.
-    sleep 0.1
-  done
-  echo "$printed" >&2
-  fail "\`$command' did not print \`$text' in $3 seconds"
+kill_machines() { stop KILL "$@"; }
+start_machine() { start "$1"; }
+wipe_machine() {
+  stop KILL "$1"
+  rm -r "./cell/${1:?}"
+  start "$1"
 }
 
 # Five free ports. They are below the ports that the system gives to a
@@ -119,7 +119,11 @@ print(*(one.getsockname()[1] for one in held))
 ')
 socket_of() { echo "127.0.0.1:$(cut -d' ' -f"$1" <<<"$ports")"; }
 PAROS_CELL=$(for n in $MACHINES; do socket_of "$n"; done | paste -sd,)
-export PAROS_CELL parosctl
+export PAROS_CELL
+# The commands below are the ones of docs/demo.md, as a person types them
+# (scripts/check-demo.sh).
+export PATH="$programs:$PATH"
+export PAROS_TIMEOUT=$LIMIT
 
 # The loop of each machine, by its number.
 declare -A loops
@@ -128,7 +132,8 @@ declare -A loops
 machine() {
   local n=$1 code=0
   while [ ! -e stopping ]; do
-    "$parosd" --listen "$(socket_of "$n")" --data "./cell/$n" 2>>"$n.log" &
+    # FEW files are not enough for a machine: parosd must raise the limit.
+    (ulimit -Sn "$FEW" && exec "$parosd" --listen "$(socket_of "$n")" --data "./cell/$n") 2>>"$n.log" &
     echo $! >"$n.pid"
     code=0
     wait $! || code=$?
@@ -161,7 +166,7 @@ for n in $MACHINES; do start "$n"; done
 
 echo "== parosctl init"
 began=$(now)
-first=$(timeout "$LIMIT" "$parosctl" init) || fail "init failed"
+first=$(timeout "$LIMIT" parosctl init) || fail "init failed"
 echo "$first"
 echo "init took $(since "$began")"
 grep -qx "The cell is ready" <<<"$first" || fail "init did not say that the cell is ready"
@@ -169,7 +174,7 @@ ready=$(grep -E '^  127\.0\.0\.1:[0-9]+ +- ready$' <<<"$first" | sort -u | wc -l
 [ "$ready" -eq 5 ] || fail "$ready different machines are ready, not 5"
 
 echo "== parosctl init again goes on with the plan"
-again=$(timeout "$LIMIT" "$parosctl" init) || fail "the second init failed"
+again=$(timeout "$LIMIT" parosctl init) || fail "the second init failed"
 [ "$again" = "$first" ] || fail "the second init printed: $again"
 
 # The election of the first leaders can take longer than init.
@@ -180,9 +185,14 @@ echo "the journals of the cell work $(since "$began") after the start of init"
 
 if [ -d "/proc/$(cat 1.pid)/fd" ]; then
   echo "== open files after init"
+  most=0
   for n in $MACHINES; do
-    echo "parosd $n: $(find "/proc/$(cat "$n.pid")/fd" -mindepth 1 | wc -l) open files"
+    files=$(find "/proc/$(cat "$n.pid")/fd" -mindepth 1 | wc -l)
+    echo "parosd $n: $files open files"
+    [ "$files" -le "$most" ] || most=$files
   done
+  # Else the low limit shows nothing.
+  [ "$most" -gt "$FEW" ] || fail "no parosd needs more than $FEW open files"
 fi
 
 if [ "${DEMO_MEASURE:-}" = 1 ]; then
@@ -200,18 +210,32 @@ if [ "${DEMO_MEASURE:-}" = 1 ]; then
   done
 fi
 
+step_first_record
+[ "${DEMO_BREAK:-}" != forget ] || step_forget
+step_a_machine_dies
+step_the_controller_dies
+
 for round in 1 2 3; do
   echo "== kill -9 of all five, and a start at once ($round of 3)"
   # shellcheck disable=SC2086
   stop KILL $MACHINES
   for n in $MACHINES; do start "$n"; done
   began=$(now)
-  wait_until "$(printf '%q init' "$parosctl")" "The cell is ready" "$LIMIT"
+  wait_until "parosctl init" "The cell is ready" "$LIMIT"
   journals_work
   echo "all five are back after $(since "$began")"
+  read_all
+  wrote parosctl write acme/orders "restart $round"
 done
-back=$(timeout "$LIMIT" "$parosctl" init) || fail "the last init failed"
+back=$(timeout "$LIMIT" parosctl init) || fail "the last init failed"
 [ "$back" = "$first" ] || fail "the cell came back as: $back"
+
+echo "== the cell that came back has a controller"
+began=$(now)
+controller >/dev/null
+echo "a controller is there $(since "$began") after the last start"
+parosctl tenant create later
+says "^The cell is available\.$" parosctl status
 
 echo "== a parosd whose port is taken starts again until it is free"
 stop TERM 5
@@ -227,7 +251,7 @@ wait_until "cat holder.out" held "$LIMIT"
 start 5
 wait_until "cat 5.log" "ended with 75" "$LIMIT"
 kill "$holder"
-wait_until "$(printf '%q init' "$parosctl")" "The cell is ready" "$LIMIT"
+wait_until "parosctl init" "The cell is ready" "$LIMIT"
 journals_work
 
 echo "== what a parosd refuses"
@@ -241,8 +265,14 @@ stop TERM 1
 rm cell/1/manifest/*.hint
 start 1
 wait_until "cat 1.log" "the manifest is damaged.* that it deletes: [1-9]" "$LIMIT"
-wait_until "$(printf '%q init' "$parosctl")" "$(socket_of 1) .*lost its disk" "$LIMIT"
+wait_until "parosctl init" "$(socket_of 1) .*lost its disk" "$LIMIT"
+says "$(socket_of 1)  *- .* (new machine, not registered)$" parosctl show acme/orders
 journals_work
+read_all
+
+# It is the second lost disk, and the first one took the one spare node of each
+# journal: the journals go on with three nodes of their grids.
+step_a_machine_loses_its_disk "Cannot heal (4 journals have "
 
 echo "== SIGTERM ends each parosd with code 0"
 # shellcheck disable=SC2086

@@ -12,7 +12,7 @@
 //! - the durable batches only;
 //! - for a node: the durable batches and the records of the batch in doubt
 //!   (the votes, the learned records, the trimmed state), with the scalars
-//!   of the batch before.
+//!   of the batch before, as the last boot raised them.
 //!
 //! The records prove a part of the scalars, and a boot raises the scalars
 //! to it. A vote is a promise of its ballot, and the trimmed state holds the
@@ -30,12 +30,20 @@
 //! some time after the trim, so such a boot can still read some of them,
 //! each one as it was.
 //!
-//! What a boot read is durable from then on, also the batch that was in
-//! doubt: the task acts on it. A damaged record shows no value, so two
-//! images can explain one boot. The judge then goes on with both, and turns
-//! red when none is left.
+//! The damaged state stays on the disk, and damage can go away: a later boot
+//! can read it well, and it is then in force again. The store drops it only
+//! when the node holds every slot below the floor that the scalars hold,
+//! each one in a state that reads well or as a learned record that reads
+//! well. A crash can keep a trimmed state and lose the scalars of its batch:
+//! the store then owes the slots below the floor from before.
+//!
+//! What a boot read is what the store holds from then on, also the batch that
+//! was in doubt: the task acts on it. The store writes the scalars that
+//! the boot raised alone, before its next records. A damaged record shows no
+//! value, so two images can explain one boot. The judge then goes on with
+//! both, and turns red when none is left.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 
 use crate::event::store::{
@@ -69,16 +77,30 @@ struct Trimmed {
     state: Option<u64>,
 }
 
-/// What the store of a node holds.
+/// What the store of a node holds, and what the node that runs on it knows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Node {
     scalars: Scalars,
     votes: Records,
     learned: Records,
+    /// The trimmed state.
     trimmed: Option<Trimmed>,
-    /// The floor of the replica in force. It is the floor of `trimmed`,
-    /// and zero after a boot that read `trimmed` damaged.
+    /// The state below the lost floor that the node learned again, beside
+    /// `trimmed` that reads damaged.
+    interim: Option<Trimmed>,
+    /// The floor of the replica that the scalars hold. The store owes each
+    /// slot below it, in a trimmed state or as a learned record.
+    noted: u64,
+    /// The floor of the replica in force: the one of the state that the last
+    /// boot read or that the node wrote since, and zero after a boot that
+    /// read no state well.
     floor: u64,
+    /// The last boot read `trimmed` damaged, and this floor in the scalars.
+    /// The damage ends with a state at or above this floor.
+    lost: Option<u64>,
+    /// The learned records that the last boot read damaged and that the node
+    /// did not write again.
+    unread: BTreeSet<u64>,
     /// The learned records below a floor: the store deletes each one at any
     /// time after the trim that dropped it.
     dropped: Records,
@@ -112,6 +134,7 @@ impl Node {
                 }
                 NodeWrite::Learned(record) => {
                     if record.slot >= kept {
+                        next.unread.remove(&record.slot);
                         next.learned
                             .insert(record.slot, (record.ballot, record.value));
                     }
@@ -137,13 +160,22 @@ impl Node {
         }
         // The state is written with the scalars that the whole batch leaves.
         if let Some(state) = trimmed {
-            next.trimmed = Some(Trimmed {
+            let trimmed = Some(Trimmed {
                 promise: next.scalars.promise,
                 acceptor_floor: next.scalars.acceptor_floor,
                 floor: next.floor,
                 state,
             });
+            next.lost = next.lost.filter(|lost| next.floor < *lost);
+            if next.lost.is_some() {
+                next.interim = trimmed;
+            } else {
+                next.trimmed = trimmed;
+            }
         }
+        // Each batch drops the interim state once the other one is in force.
+        next.interim = next.interim.filter(|_| next.lost.is_some());
+        next.noted = next.floor.max(next.lost.unwrap_or_default());
         next
     }
 
@@ -155,7 +187,40 @@ impl Node {
         store.votes.extend(&whole.votes);
         store.learned.extend(&whole.learned);
         store.trimmed = whole.trimmed;
+        store.interim = whole.interim;
         store
+    }
+
+    /// This store after a scrub that ended the damage of `trimmed`, or `None`
+    /// when the scrub does not do that. The node must hold each slot between
+    /// its base and the lost floor. The base is then the trimmed state: the
+    /// interim one, or no state for a node that holds each slot from zero on.
+    fn rebased(&self) -> Option<Self> {
+        let lost = self.lost?;
+        let held = |slot| self.learned.contains_key(&slot) && !self.unread.contains(&slot);
+        if !(self.floor..lost).all(held) {
+            return None;
+        }
+        // The scalars hold the promise and the acceptor floor by then, so the
+        // empty base proves nothing more.
+        let empty = Trimmed {
+            promise: Ballot::default(),
+            acceptor_floor: 0,
+            floor: 0,
+            state: None,
+        };
+        let base = if self.floor == 0 {
+            empty
+        } else {
+            self.interim?
+        };
+        Some(Self {
+            trimmed: Some(base),
+            interim: None,
+            noted: self.floor,
+            lost: None,
+            ..self.clone()
+        })
     }
 
     /// The state of the node that read `image` from this store, or what
@@ -195,34 +260,52 @@ impl Node {
             }
         }
         node.learned.extend(read);
+        node.unread = damaged.into_keys().collect();
         Ok(node)
     }
 
     /// Reads the trimmed state of `image`, and raises the scalars to what
     /// it proves.
     fn read_trimmed(&mut self, image: &NodeImage) -> Result<(), String> {
-        let held = self.trimmed;
-        let mut floor = 0;
-        if image.state_damaged {
-            if held.is_none() {
-                return Err("the trimmed state reads damaged, and the store held none".to_string());
-            }
-            self.scalars.chosen = None;
-        } else {
-            if image.state != held.and_then(|trimmed| trimmed.state) {
-                return Err(format!(
-                    "the trimmed state reads {:x?}, and the store held {held:x?}",
-                    image.state
-                ));
-            }
-            if let Some(trimmed) = held {
-                floor = trimmed.floor;
-                let scalars = &mut self.scalars;
-                scalars.acceptor_floor = scalars.acceptor_floor.max(trimmed.acceptor_floor);
-                scalars.chosen = scalars.chosen.max(trimmed.floor.checked_sub(1));
-                self.votes = self.votes.split_off(&scalars.acceptor_floor);
-            }
+        if image.lost.is_some() && self.trimmed.is_none() {
+            return Err("the trimmed state reads damaged, and the store held none".to_string());
         }
+        if let Some(lost) = image.lost.filter(|lost| *lost != self.noted) {
+            return Err(format!(
+                "the trimmed state reads damaged with the floor {lost}, and the store held {}",
+                self.noted
+            ));
+        }
+        // The node boots from the interim state while the other one is damaged.
+        let base = if image.lost.is_some() {
+            self.interim
+        } else {
+            self.trimmed
+        };
+        let damaged = image.state_damaged;
+        if damaged && image.lost.is_none() {
+            return Err("a damaged trimmed state has no lost floor".to_string());
+        }
+        let base = base.filter(|_| !damaged);
+        let state = base.and_then(|base| base.state);
+        // With no interim state, the node says that it has no state.
+        let silent = image.lost.is_some() && base.is_none() && !damaged;
+        if image.state != state || silent {
+            return Err(format!(
+                "the trimmed state reads {:x?}, and the store held {:x?} with {:x?} beside it",
+                image.state, self.trimmed, self.interim
+            ));
+        }
+        let scalars = &mut self.scalars;
+        if damaged {
+            scalars.chosen = None;
+        }
+        if let Some(base) = base {
+            scalars.acceptor_floor = scalars.acceptor_floor.max(base.acceptor_floor);
+            scalars.chosen = scalars.chosen.max(base.floor.checked_sub(1));
+            self.votes = self.votes.split_off(&scalars.acceptor_floor);
+        }
+        let floor = base.map_or(0, |base| base.floor);
         self.drop_learned(floor);
         if image.floor != floor {
             return Err(format!(
@@ -230,15 +313,32 @@ impl Node {
                 image.floor
             ));
         }
+        // A state below the floor that the scalars hold is in force only with
+        // each slot between the two.
+        let shown = |slot: &u64| {
+            image.damaged_learned.contains(slot)
+                || image.learned.iter().any(|record| record.slot == *slot)
+        };
+        let gone = (floor..self.noted).find(|slot| !shown(slot));
+        if let Some(slot) = gone.filter(|_| image.lost.is_none()) {
+            return Err(format!(
+                "the trimmed state reads {state:x?} at the floor {floor}, and no record holds \
+                 slot {slot} below the floor {} of the store",
+                self.noted
+            ));
+        }
+        self.lost = image.lost;
+        self.noted = floor.max(self.lost.unwrap_or_default());
         Ok(())
     }
 
-    /// Raises the promise to what the votes and the trimmed state prove, the
+    /// Raises the promise to what the votes and the trimmed states prove, the
     /// damaged ones too: a damaged record keeps its ballot.
     fn raise_promise(&mut self) {
         let votes = self.votes.values().map(|(ballot, _)| *ballot);
-        let trimmed = self.trimmed.map(|trimmed| trimmed.promise);
-        self.scalars.promise = votes.chain(trimmed).fold(self.scalars.promise, Ord::max);
+        let states = self.trimmed.into_iter().chain(self.interim);
+        let states = states.map(|state| state.promise);
+        self.scalars.promise = votes.chain(states).fold(self.scalars.promise, Ord::max);
     }
 }
 
@@ -382,15 +482,28 @@ impl NodeStore {
     fn images(&mut self) -> Vec<(&'static str, Node)> {
         let doubt = self.doubt.take();
         let mut images = Vec::new();
-        for Ran { disk, live } in &self.durable {
+        // A scrub that no event shows can end the damage of the trimmed state
+        // before the batch in doubt, and a crash can cut it.
+        let mut stores = self.durable.clone();
+        for Ran { live, .. } in &self.durable {
+            if let Some(rebased) = live.rebased() {
+                let cut = live.with_records_of(&rebased);
+                images.push(("with the base that a scrub wrote", cut));
+                stores.push(Ran {
+                    disk: rebased.clone(),
+                    live: rebased,
+                });
+            }
+        }
+        for Ran { disk, live } in &stores {
             if let Some(writes) = &doubt {
                 let whole = live.after(writes);
-                for base in [disk, live] {
-                    images.push((
-                        "with the records of the batch in doubt",
-                        base.with_records_of(&whole),
-                    ));
-                }
+                // The store writes the scalars that its boot raised alone,
+                // before the records of the batch.
+                images.push((
+                    "with the records of the batch in doubt",
+                    live.with_records_of(&whole),
+                ));
                 images.push(("with the batch in doubt", whole));
             }
             images.push(("with the durable batches", disk.clone()));
@@ -414,7 +527,8 @@ impl NodeStore {
             let next = ran.live.after(&writes);
             // The store writes its scalars with each record, and with a
             // floor of the acceptor that the boot raised. A batch with none
-            // of these that changes nothing writes nothing.
+            // of these that changes nothing writes nothing, or restates the
+            // scalars that its load concluded.
             let records = writes.iter().any(|write| {
                 matches!(
                     write,
@@ -443,10 +557,9 @@ impl NodeStore {
         for (which, mut disk) in self.images() {
             match disk.read(image) {
                 Ok(live) => {
-                    // The next write of the store deletes the learned records
-                    // below the floor that the node read, and a crash can
-                    // keep that and lose the scalars that came with it.
-                    let kept = disk.learned.split_off(&live.floor);
+                    // The store deletes the learned records below a floor at
+                    // any time, once its scalars hold that floor.
+                    let kept = disk.learned.split_off(&live.floor.min(disk.noted));
                     disk.dropped
                         .extend(std::mem::replace(&mut disk.learned, kept));
                     let ran = Ran { disk, live };

@@ -147,11 +147,12 @@ fn a_name_is_short_ascii() {
 }
 
 #[test]
-fn a_plan_names_three_different_machines() {
+fn a_plan_names_four_different_machines() {
     let of = |machines: &[(u64, u8)]| {
         let machines = machines.iter().map(|(id, n)| (MachineId(*id), socket(*n)));
         Plan::new(IDS, machines, WriteLimits::DEFAULT)
     };
+    let of = |machines: &[(u64, u8)]| of(&[&[(8, 8)], machines].concat());
     assert!(of(&[(1, 1), (2, 2), (3, 3)]).is_ok());
     assert_eq!(of(&[(1, 1), (2, 2)]), Err(PlanError::TooFewMachines));
     assert_eq!(of(&[(1, 1), (2, 2), (2, 3)]), Err(PlanError::Repeated));
@@ -164,7 +165,7 @@ fn a_plan_names_three_different_machines() {
         (1, most.bytes + 1),
     ] {
         let limits = WriteLimits { records, bytes };
-        let machines = (1..=3).map(|n| (MachineId(u64::from(n)), socket(n)));
+        let machines = (1..=4).map(|n| (MachineId(u64::from(n)), socket(n)));
         assert_eq!(
             Plan::new(IDS, machines, limits),
             Err(PlanError::WriteLimits)
@@ -204,26 +205,26 @@ fn a_plan_books_the_two_journals_of_the_cell() {
             ..IDS
         },
     ] {
-        let machines = (1..=3).map(|n| (MachineId(u64::from(n)), socket(n)));
+        let machines = (1..=4).map(|n| (MachineId(u64::from(n)), socket(n)));
         let refused = Plan::new(ids, machines, WriteLimits::DEFAULT);
         assert_eq!(refused, Err(PlanError::BadIds));
     }
 }
 
 #[test]
-fn a_cell_that_lost_two_first_members_of_a_journal_keeps_no_majority() {
+fn a_cell_that_lost_two_first_members_of_a_journal_keeps_no_quorum() {
     let plan = plan(5);
-    assert!(plan.keeps_majorities(|_| true));
+    assert!(plan.keeps_quorums(|_| true));
     for booking in [plan.control(), plan.election()] {
         let nodes: Vec<MachineId> = booking.nodes.members.values().copied().collect();
         let matchmakers: Vec<MachineId> = booking.matchmakers.members.values().copied().collect();
         for members in [nodes, matchmakers] {
-            assert!(!plan.keeps_majorities(|id| !members[..2].contains(&id)));
+            assert!(!plan.keeps_quorums(|id| !members[..2].contains(&id)));
         }
     }
     for n in 1..=5 {
         let one = MachineId(n);
-        assert!(plan.keeps_majorities(|id| id != one), "one loss is healed");
+        assert!(plan.keeps_quorums(|id| id != one), "one loss is healed");
     }
 }
 
@@ -397,9 +398,9 @@ fn an_id_is_used_once_in_the_life_of_the_cell() {
             let id = match role {
                 Role::Node(id) | Role::Controller(id) => id.0,
                 Role::Matchmaker(id) => id.0,
-                Role::Batcher(_) | Role::Unbatcher(_) | Role::ProxyLeader(_) => {
-                    panic!("not booked")
-                }
+                // An index is no id: it names the task of one journal.
+                Role::ProxyLeader(_) | Role::Batcher(_) | Role::Unbatcher(_) => continue,
+                Role::Replica(_) => panic!("not booked"),
             };
             assert!(seen.insert(id), "a task id is new");
         }
@@ -447,30 +448,30 @@ fn a_copy_knows_the_records_that_it_read() {
 
 #[test]
 fn only_machines_that_answer_get_a_journal() {
-    let mut cell = formed(&plan(5));
+    let mut cell = formed(&plan(6));
     create(&mut cell, "before");
     let (acme, orders) = (tenant("acme"), name("orders"));
     let with = |answers: &[u64]| {
         let answers = |id: MachineId| answers.contains(&id.0);
         cell.create(&acme, &orders, RequestId(1), JournalId(7), answers)
     };
-    for few in [&[][..], &[1], &[2, 5], &[1, 2, 99]] {
+    for few in [&[][..], &[1], &[2, 5], &[1, 2, 5], &[1, 2, 3, 99]] {
         assert_eq!(with(few), Err(Refusal::TooFewMachines));
     }
-    let Ok(Creation::Write(Command::Create { booking, .. })) = with(&[1, 3, 4]) else {
-        panic!("three machines carry a journal");
+    let Ok(Creation::Write(Command::Create { booking, .. })) = with(&[1, 3, 4, 6]) else {
+        panic!("four machines carry a journal");
     };
     let on = |seats: Vec<&MachineId>| seats.into_iter().map(|on| on.0).collect::<BTreeSet<u64>>();
-    let answering = BTreeSet::from([1, 3, 4]);
+    let answering = BTreeSet::from([1, 3, 4, 6]);
     assert_eq!(on(booking.nodes.members.values().collect()), answering);
-    assert_eq!(on(booking.controllers.values().collect()), answering);
+    assert!(on(booking.controllers.values().collect()).is_subset(&answering));
     // A booking is for ever, so the journal gets its two spares all the same.
     let silent = BTreeSet::from([2, 5]);
     assert_eq!(on(booking.nodes.spares.values().collect()), silent);
-    assert_eq!(on(booking.matchmakers.spares.values().collect()), silent);
+    assert!(on(booking.matchmakers.members.values().collect()).is_subset(&answering));
     // With one more machine that answers, it is the first spare.
-    let Ok(Creation::Write(Command::Create { booking, .. })) = with(&[1, 2, 3, 4]) else {
-        panic!("four machines carry a journal");
+    let Ok(Creation::Write(Command::Create { booking, .. })) = with(&[1, 2, 3, 4, 6]) else {
+        panic!("five machines carry a journal");
     };
     let spares: Vec<u64> = booking.nodes.spares.values().map(|on| on.0).collect();
     assert_eq!((spares.len(), spares[1]), (2, 5));
@@ -520,15 +521,15 @@ fn a_booking_that_does_not_fit_is_refused() {
 }
 
 #[test]
-fn a_journal_gets_three_members_and_the_spares_that_exist() {
-    for (machines, spares) in [(3, 0), (4, 1), (5, 2), (9, 2)] {
+fn a_journal_gets_a_grid_and_the_spares_that_exist() {
+    for (machines, nodes, matchmakers) in [(4, 0, 1), (5, 1, 2), (6, 2, 2), (9, 2, 2)] {
         let mut cell = formed(&plan(machines));
         create(&mut cell, "orders");
         for booking in cell.bookings() {
-            assert_eq!(booking.nodes.members.len(), 3);
-            assert_eq!(booking.nodes.spares.len(), spares);
+            assert_eq!(booking.nodes.members.len(), 4);
+            assert_eq!(booking.nodes.spares.len(), nodes);
             assert_eq!(booking.matchmakers.members.len(), 3);
-            assert_eq!(booking.matchmakers.spares.len(), spares);
+            assert_eq!(booking.matchmakers.spares.len(), matchmakers);
             assert_eq!(booking.controllers.len(), 3);
         }
     }
@@ -565,9 +566,10 @@ fn a_journal_has_one_copyset() {
     create_many(&mut cell, "journal", 40);
     for booking in cell.bookings() {
         let (nodes, matchmakers) = (&booking.nodes, &booking.matchmakers);
-        assert!(nodes.members.values().eq(matchmakers.members.values()));
-        assert!(nodes.spares.values().eq(matchmakers.spares.values()));
+        let grid: BTreeSet<&MachineId> = nodes.members.values().collect();
+        assert!(matchmakers.members.values().all(|on| grid.contains(on)));
         let team: BTreeSet<MachineId> = nodes.all().map(|(_, on)| on).collect();
+        assert!(matchmakers.all().all(|(_, on)| team.contains(&on)));
         assert!(booking.controllers.values().all(|on| team.contains(on)));
     }
 }
@@ -579,7 +581,7 @@ fn many_journals_share_few_teams() {
         create_many(&mut cell, "journal", 200);
         let all = teams(&cell);
         let distinct: BTreeSet<&Machines> = all.iter().collect();
-        let wanted = (TEAMS_PER_MACHINE * usize::from(machines)).div_ceil(3);
+        let wanted = (TEAMS_PER_MACHINE * usize::from(machines)).div_ceil(4);
         assert_eq!(distinct.len(), wanted, "{machines} machines");
         // The journals of a team have the same spares too.
         let members: BTreeSet<&BTreeSet<MachineId>> = all.iter().map(|(on, _)| on).collect();
@@ -588,36 +590,20 @@ fn many_journals_share_few_teams() {
         for id in cell.machines().keys() {
             let with = members.iter().filter(|team| team.contains(id));
             let near: BTreeSet<&MachineId> = with.copied().flatten().collect();
-            assert!(near.len() - 1 <= (TEAMS_PER_MACHINE + 1) * 2);
-        }
-    }
-}
-
-#[test]
-fn two_teams_share_one_machine_at_most() {
-    for machines in 14..=40 {
-        let mut cell = formed(&plan(machines));
-        create_many(&mut cell, "journal", 100);
-        let members: BTreeSet<BTreeSet<MachineId>> =
-            teams(&cell).into_iter().map(|team| team.0).collect();
-        let members: Vec<_> = members.into_iter().collect();
-        for (at, one) in members.iter().enumerate() {
-            for other in &members[at + 1..] {
-                assert!(one.intersection(other).count() <= 1, "{one:?} {other:?}");
-            }
+            assert!(near.len() - 1 <= (TEAMS_PER_MACHINE + 1) * 3);
         }
     }
 }
 
 #[test]
 fn teams_spread_the_journals_over_the_machines() {
-    for machines in [3, 5, 6, 12, 20] {
+    for machines in [4, 5, 6, 12, 20] {
         let mut cell = formed(&plan(machines));
         create_many(&mut cell, "journal", 199);
         let all = teams(&cell);
         let carried = |id| all.iter().filter(|(on, _)| on.contains(id)).count();
         let counts: Vec<usize> = cell.machines().keys().map(carried).collect();
-        let mean = all.len() * 3 / usize::from(machines);
+        let mean = all.len() * 4 / usize::from(machines);
         for count in &counts {
             assert!(count.abs_diff(mean) <= mean / 4 + 1, "{counts:?}");
         }
@@ -626,9 +612,9 @@ fn teams_spread_the_journals_over_the_machines() {
 
 #[test]
 fn a_new_machine_gets_journals() {
-    let mut cell = formed(&plan(3));
+    let mut cell = formed(&plan(4));
     create_many(&mut cell, "before", 20);
-    for n in 4..=8 {
+    for n in 5..=9 {
         assert!(register(&mut cell, u64::from(n), n).is_ok());
     }
     create_many(&mut cell, "after", 40);
@@ -636,15 +622,15 @@ fn a_new_machine_gets_journals() {
     let all = teams(&cell);
     assert_eq!(all.iter().filter(|team| team.1.len() == 2).count(), 40);
     let healing: BTreeSet<&Machines> = all.iter().filter(|team| team.1.len() == 2).collect();
-    assert_eq!(healing.len(), (TEAMS_PER_MACHINE * 8).div_ceil(3));
-    for n in 4..=8 {
+    assert_eq!(healing.len(), (TEAMS_PER_MACHINE * 9).div_ceil(4));
+    for n in 5..=9 {
         assert!(all.iter().any(|(on, _)| on.contains(&MachineId(n))));
     }
 
     // The cell has all its teams. One more machine is in none of them, so
     // the next journal builds a team with it.
     create_many(&mut cell, "full", 60);
-    assert!(register(&mut cell, 9, 9).is_ok());
+    assert!(register(&mut cell, 10, 10).is_ok());
     create(&mut cell, "next");
     assert!(
         entry(&cell, "next")
@@ -652,7 +638,7 @@ fn a_new_machine_gets_journals() {
             .nodes
             .members
             .values()
-            .any(|on| *on == MachineId(9))
+            .any(|on| *on == MachineId(10))
     );
 }
 
@@ -725,39 +711,6 @@ fn a_new_journal_goes_to_the_replacement_of_a_lost_machine() {
 }
 
 #[test]
-fn silent_machines_add_few_overlaps() {
-    let mut cell = formed(&plan(30));
-    create_many(&mut cell, "steady", 100);
-    for silent in 1..=30 {
-        for n in 0..10 {
-            let text = format!("s{silent}-{n}");
-            let answers = |id| id != MachineId(silent);
-            let (acme, one) = (tenant("acme"), name(&text));
-            let asked = cell.create(&acme, &one, RequestId(1), drawn(&text), answers);
-            let Ok(Creation::Write(record)) = asked else {
-                panic!("29 machines answer");
-            };
-            assert!(apply(&mut cell, record).is_ok());
-            let booking = &entry(&cell, &text).booking;
-            assert!(booking.tasks().all(|(_, on)| on != MachineId(silent)));
-        }
-    }
-    let groups: BTreeSet<BTreeSet<MachineId>> =
-        teams(&cell).into_iter().map(|team| team.0).collect();
-    // The cell wants 50 groups when every machine answers.
-    assert!(groups.len() <= 65, "{} groups", groups.len());
-    let groups: Vec<_> = groups.into_iter().collect();
-    let overlaps = |(at, one): (usize, &BTreeSet<MachineId>)| {
-        let others = groups[at + 1..].iter();
-        others
-            .filter(|other| one.intersection(other).count() > 1)
-            .count()
-    };
-    let overlaps: usize = groups.iter().enumerate().map(overlaps).sum();
-    assert_eq!(overlaps, 0);
-}
-
-#[test]
 fn a_state_that_no_record_builds_is_refused() {
     let cell = full();
     let bytes = cell.checkpoint();
@@ -811,11 +764,11 @@ fn a_state_that_no_record_builds_is_refused() {
 
 #[test]
 fn a_machine_registers_once_at_one_address() {
-    let mut cell = formed(&plan(3));
-    assert_eq!(register(&mut cell, 4, 4), Ok(Done::Registered));
+    let mut cell = formed(&plan(4));
+    assert_eq!(register(&mut cell, 5, 5), Ok(Done::Registered));
     let after = cell.clone();
-    assert_eq!(register(&mut cell, 4, 4), Ok(Done::Registered));
-    assert_eq!(register(&mut cell, 4, 5), Err(Refusal::Moved));
+    assert_eq!(register(&mut cell, 5, 5), Ok(Done::Registered));
+    assert_eq!(register(&mut cell, 5, 6), Err(Refusal::Moved));
     assert_eq!(cell, after);
 }
 
@@ -850,7 +803,7 @@ fn a_record_placed_before_the_loss_of_a_machine_is_refused() {
 #[test]
 fn a_cell_never_has_too_few_machines_for_a_journal() {
     // A machine leaves the service only for its replacement.
-    let mut cell = formed(&plan(3));
+    let mut cell = formed(&plan(4));
     assert_eq!(register(&mut cell, 30, 3), Ok(Done::Registered));
     assert!(ask(&cell, "orders", 1).is_ok());
 }
@@ -864,7 +817,7 @@ fn a_configuration_names_each_task_at_its_machine() {
     let config = opened.config();
     config.tunables.assert_valid();
     assert_eq!(config.journal, entry.booking.journal);
-    assert_eq!((config.members.len(), config.spares().len()), (3, 2));
+    assert_eq!((config.members.len(), config.spares().len()), (4, 1));
     assert_eq!(config.matchmaker_members.len(), 3);
     assert_eq!(config.spare_matchmakers().len(), 2);
     let booked: BTreeSet<(Role, MachineId)> = entry.booking.tasks().collect();
