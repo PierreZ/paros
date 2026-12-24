@@ -430,5 +430,5 @@ fn a_controller_with_a_late_view_is_caught_by_no_false_silence() {
 /// leader after the settle rounds.
 #[test]
 fn a_dropped_adoption_is_caught_by_healed() {
-    caught(Flavor::retiring_owner(), Mutant::NoAdopt, HEALED);
+    caught(Flavor::retiring(), Mutant::NoAdopt, HEALED);
 }

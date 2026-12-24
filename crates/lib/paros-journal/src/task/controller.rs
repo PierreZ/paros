@@ -1293,7 +1293,7 @@ fn mark_decision(decision: &Decision) {
         // member that answers gets the set back from a handover of the set
         // to itself. The journal-sim seeds keep a spare matchmaker, so they
         // never hold there. The tests of paros-controller reach the hold.
-        // consensus-sim judges an adoption (`retiring_owner`): no journal
+        // consensus-sim judges an adoption (`retiring`): no journal
         // walk builds a matchmaker that holds a named node retired.
         Decision::Hold(
             HoldReason::SpareNotAdmitted { .. } | HoldReason::NoSpareMatchmaker { .. },

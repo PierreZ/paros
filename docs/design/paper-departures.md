@@ -397,7 +397,7 @@ configuration"). A node also takes a configuration from a matchmaker's `Released
   node picks no other configuration from the refusal. With no leader, or while rule 2 holds on
   `LeadershipMoves`, the journal controller gives a node a configuration that a matchmaker keeps registered (rule 1b, `Order::Adopt`,
   `ColocatedNode::adopt_registered`; #1692 (no leader after a check of a named node), #1875 (the
-  owner orders a node directly)). Check: consensus-sim `retiring-owner` heals the no-leader state
+  owner orders a node directly)). Check: consensus-sim `retiring` heals the no-leader state
   of #1692 (`HEALED`); the control `Mutant::NoAdopt` drops each adoption and turns `HEALED` red.
 - **M2. The retirement records cross a matchmaker handover as a meet.** The paper says nothing on
   it, as for M1. paros: the successor set keeps a node retired only when every frozen member of the

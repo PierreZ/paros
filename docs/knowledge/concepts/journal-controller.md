@@ -203,7 +203,7 @@ judges:
   `CONTROL_RECONFIGURE` of the walk (an order of rule 6 and of rule 14); the `healing` flavor of `consensus-sim` (`cluster/control.rs`), where a
   member stops for good when the faults stop (in the `healing_grid` flavor two members of a grid,
   with the reach point `CONTROL_HEAL_SEVERAL`; in `healing_grid_handover` the matchmaker set moves
-  during the heal; in `retiring_owner` the operator retires nodes that a move names, so the
+  during the heal; in `retiring` the operator retires nodes that a move names, so the
   matchmakers block a campaign, and the reach point `CONTROL_ADOPTED` marks rule 1b) and two
   controllers (one with a view 8 rounds late)
   heal the journal; the oracles `HEALED` and `NO_FALSE_SILENCE` (`oracle/healed.rs`) with the

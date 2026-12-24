@@ -1883,7 +1883,7 @@ fn mark_answer(answer: &ClientAnswer) {
         // race inside one read window that no steer of the walk aims at. It
         // has no mark. The two places that refuse a call or a read past
         // the bound of a node mark `Busy` themselves. consensus-sim judges
-        // an adoption (`retiring_owner`): no journal walk builds a
+        // an adoption (`retiring`): no journal walk builds a
         // matchmaker that holds a named node retired.
         ClientAnswer::NotServed | ClientAnswer::Busy | ClientAnswer::Adopted => {}
         ClientAnswer::Members(_) => {
