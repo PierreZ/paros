@@ -650,3 +650,17 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   `a_late_nack_of_a_spare_does_not_depose_the_leader`, and the journal simulation, whose settle
   judge turns red without the keep-alive.
   No Specular run checked it.
+- **M16. A node with no leader asks the matchmakers whom to contact.** Neither paper says how a
+  machine that joins finds the live nodes: MMP §4 has an external service that knows them. paros: a
+  node of paros-journal that knows no leader asks the matchmakers for their feedback at each announce
+  period, as a handle and a batcher do after a silence (D9). It learns the addresses of the members of
+  the newest registration and of the newest reconfiguration that each one keeps, and of the
+  matchmakers of its set and successor, and announces itself to those nodes
+  (`paros-journal/src/task/node.rs`, `learn_from_matchmaker`). The answer serves only to know whom to
+  contact: the node takes no configuration, no ballot and no matchmaker set from it, and it counts in
+  no quorum. The pool of the core grows by these names, and the pool decides only with whom a node
+  talks and which names it knows: a configuration still comes from the leader, the owner, or a match
+  answer or a refusal of the node's own campaign (M4, M11). Why: when every node of its
+  `JournalConfig` is lost, a new node knows no live node, and a refusal below the floor names no
+  configuration, so the leader and the new node never meet. Check:
+  `a_node_that_knows_only_lost_nodes_finds_the_members_through_the_matchmakers` and the journal simulation, whose settle judge turned red without it.
