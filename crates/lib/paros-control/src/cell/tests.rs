@@ -426,6 +426,16 @@ fn a_new_machine_takes_the_index_of_the_lost_one() {
     };
     assert_eq!(started[&task].start, Start::First);
     for (task, work) in started {
+        if work.start == Start::Inherited {
+            // The manifest takes no task that is booked on another machine.
+            let wrong = Entry::Formatted {
+                role: task.role,
+                journal: work.journal,
+            };
+            let entries = entries.iter().cloned().chain([wrong]);
+            assert_eq!(Manifest::replay(entries), None);
+            continue;
+        }
         let (role, journal) = (task.role, work.journal);
         let entry = Entry::Formatted {
             role,

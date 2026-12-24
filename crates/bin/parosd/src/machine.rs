@@ -23,6 +23,12 @@
 //! at once. The same holds for the journals that it finds booked on that id
 //! in the control journal.
 //!
+//! It also runs the proxy leaders, the batchers and the unbatchers of that id
+//! at once: they keep nothing on disk, and their journals call them at this
+//! address. It does not wait for a controller, because the journal of the
+//! election can be too slow without them to keep one. A node or a matchmaker
+//! never runs so: the machine formats a store only for its own id.
+//!
 //! It then registers its new id with the controller of the cell, which gives
 //! it new journals from there on. The old id is out of service for ever. When
 //! the old disk comes back, its machine reads that and stops for good.
@@ -552,11 +558,12 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         }
         let mut started = std::mem::take(&mut self.unnamed);
         for (task, work) in work(self.disk.manifest(), self.cell.as_ref()) {
-            if self.running.contains_key(&task) {
-                continue;
-            }
+            // An inherited task can run already when its seat comes.
             if work.start == Start::First {
                 self.disk.format(task, work.journal.clone()).await?;
+            }
+            if self.running.contains_key(&task) {
+                continue;
             }
             self.run(task, work.journal, false);
             started.push(task);

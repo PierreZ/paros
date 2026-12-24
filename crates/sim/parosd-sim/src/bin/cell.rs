@@ -94,6 +94,7 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "loses-manifest" => Break::LosesManifest,
                 "loses-store" => Break::LosesStore,
                 "no-diskless" => Break::NoDiskless,
+                "waits-for-seat" => Break::WaitsForSeat,
                 "two-proxy-leaders" => Break::TwoProxyLeaders,
                 "past-the-edge" => Break::PastTheEdge,
                 "matchmakers-stay" => Break::MatchmakersStay,
