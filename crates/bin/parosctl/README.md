@@ -84,8 +84,10 @@ and one for each journal. The command ends in 12 seconds at most: what it did
 not read by then prints as `unknown`. With a `--timeout` below 12 seconds, the
 command can end with the error of the timeout and print no fact.
 
-`Health` is the state of the worst journal, and the fault tolerance is the one of
-the weakest:
+The fault tolerance is how many machines can stop, whichever they are, while the
+weakest journal takes writes and can still change its members. `status` does not
+judge the controllers of a journal: when one is down, another one acts. `Health` is
+the state of the worst journal:
 
 - `Healthy`: every member, replica, proxy leader, batcher and unbatcher answers. A
   spare can be down: see `Fewest spares left`.
@@ -97,7 +99,9 @@ the weakest:
   unknown.
 - `Cannot heal`: the journal works, and it has no spare for a member that is
   down, or fewer than two replicas. Start a machine that is down
-  and still has its disk.
+  and still has its disk. When every machine answers and their old disks are lost,
+  the journal stays so until it can get new spares
+  ([#1912](https://github.com/PierreZ/paros/issues/1912)).
 - `Unavailable`: too many tasks of one role are down. Start the machines.
 
 When journals have no spare left and no silent machine holds one, or when too few

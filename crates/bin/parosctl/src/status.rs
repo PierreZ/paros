@@ -194,8 +194,8 @@ pub struct JournalLine {
     /// nodes and of the matchmakers. A spare that left the journal for good
     /// still counts, because no call tells it apart.
     pub spares: Option<usize>,
-    /// The machines that can stop, whichever they are, with no stop of the
-    /// journal. `None` while the journal moves (see the module), and zero
+    /// The machines that can stop, whichever they are, while the journal takes
+    /// writes and can still change its members. `None` while the journal moves (see the module), and zero
     /// for a journal that is unavailable.
     pub tolerance: Option<usize>,
 }

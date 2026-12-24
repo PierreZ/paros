@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use moonpool_sim::{LocalTimeProvider, SimContext, SimProviders};
 use paros_client::{Client, MachineId};
-use paros_control::cell::{Cell, IndexRole, Machine, Shape};
+use paros_control::cell::{Booking, Cell, IndexRole, Machine, Shape};
 use paros_protocol::{Health, MachineHealth};
 use parosctl::status::{
     Asked, Controller, ControllerFact, FACTS, Facts, JournalFact, JournalLine, JournalState,
@@ -239,8 +239,38 @@ fn lies(
                 ));
             }
         }
+        // A `Healthy` journal has every task with an index too.
+        let booking = cell.and_then(|cell| Some((cell, booked(cell, &line.name)?)));
+        if let Some((cell, booking)) = booking
+            && line.state == JournalState::Healthy
+        {
+            for (seat, on) in &booking.places {
+                let machine = on.last().and_then(|id| cell.machines().get(id));
+                if let Some(why) = machine.and_then(|machine| gone(&machine.socket)) {
+                    lies.push(format!(
+                        "{} is healthy, and the machine of its {:?} {why}",
+                        line.name, seat.role
+                    ));
+                }
+            }
+        }
     }
     lies
+}
+
+/// The booking of the journal that `status` calls `name`.
+fn booked<'a>(cell: &'a Cell, name: &str) -> Option<&'a Booking> {
+    match name {
+        "(cell)/control" => Some(cell.control()),
+        "(cell)/election" => Some(cell.election()),
+        _ => {
+            let mut of = cell.tenants().iter().flat_map(|(tenant, one)| {
+                let journals = one.journals.iter();
+                journals.map(move |(journal, entry)| (format!("{tenant}/{journal}"), entry))
+            });
+            of.find_map(|(one, entry)| (one == name).then_some(&entry.booking))
+        }
+    }
 }
 
 /// The members of one journal in force, and its spares, as the harness sees
