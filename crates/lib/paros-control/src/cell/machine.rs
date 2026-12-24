@@ -27,6 +27,7 @@ use paros_journal::config::{JournalConfig, Role};
 use super::bytes::{Reader, Writer};
 use super::description::Description;
 use super::id::{MachineId, TenantId};
+use super::placement::Booking;
 use super::plan::Plan;
 use super::state::Cell;
 
@@ -82,6 +83,8 @@ pub enum Entry {
         /// Its journal.
         journal: Description,
     },
+    /// The newest description of a journal: its booking grew.
+    Seats(Description),
 }
 
 impl Entry {
@@ -118,6 +121,10 @@ impl Entry {
                 out.u64(id);
                 out.bytes(&journal.to_bytes());
             }
+            Self::Seats(journal) => {
+                out.u8(3);
+                out.bytes(&journal.to_bytes());
+            }
         }
         out.finish()
     }
@@ -146,6 +153,7 @@ impl Entry {
                 let journal = Description::from_bytes(input.bytes()?)?;
                 Self::Formatted { role, journal }
             }
+            3 => Self::Seats(Description::from_bytes(input.bytes()?)?),
             _ => return None,
         };
         input.end()?;
@@ -161,6 +169,23 @@ pub struct Manifest {
     socket: SocketAddr,
     plan: Option<Plan>,
     tasks: BTreeMap<Task, Description>,
+    /// The newest description of each journal that grew.
+    grown: BTreeMap<Key, Description>,
+}
+
+/// A journal of the cell.
+type Key = (TenantId, JournalId);
+
+fn key(booking: &Booking) -> Key {
+    (booking.tenant, booking.journal)
+}
+
+/// Keeps the newest description of each journal.
+fn keep(newest: &mut BTreeMap<Key, Description>, journal: Description) {
+    let key = key(journal.booking());
+    if newest.get(&key).is_none_or(|held| journal.is_newer(held)) {
+        newest.insert(key, journal);
+    }
 }
 
 /// The machine already holds another plan: it belongs to another cell.
@@ -185,6 +210,7 @@ impl Manifest {
             socket,
             plan: None,
             tasks: BTreeMap::new(),
+            grown: BTreeMap::new(),
         }
     }
 
@@ -208,6 +234,7 @@ impl Manifest {
                     }
                     manifest.formatted(role, journal);
                 }
+                Entry::Seats(journal) => manifest.grew(journal),
             }
         }
         Some(manifest)
@@ -241,6 +268,57 @@ impl Manifest {
             role,
         };
         self.tasks.entry(task).or_insert(journal);
+    }
+
+    /// Records the newest description of a journal. The caller writes
+    /// [`Entry::Seats`] first.
+    pub fn grew(&mut self, journal: Description) {
+        keep(&mut self.grown, journal);
+    }
+
+    /// The descriptions that the machine must write, [`Entry::Seats`], once it
+    /// read `cell`: the ones that grew of the journals that it carries, and of
+    /// the two journals of the cell. Without them, a machine that restarts
+    /// after each first machine was replaced knows only lost tasks.
+    #[must_use]
+    pub fn news(&self, cell: &Cell) -> Vec<Description> {
+        let known = self.newest(None);
+        let grew = cell.bookings().filter_map(|booking| {
+            let held = known.get(&key(booking))?;
+            let journal = cell.describe(booking);
+            journal.is_newer(held).then_some(journal)
+        });
+        grew.collect()
+    }
+
+    /// The newest descriptions of the control journal and of the journal of the
+    /// election. `None` for a machine with no plan.
+    #[must_use]
+    pub fn cell_journals(&self) -> Option<[Description; 2]> {
+        let (plan, mut newest) = (self.plan.as_ref()?, self.newest(None));
+        let mut of = |booking| newest.remove(&key(booking));
+        Some([of(plan.control())?, of(plan.election())?])
+    }
+
+    /// The newest description of each journal that the disk of the machine or
+    /// `cell` names.
+    fn newest(&self, cell: Option<&Cell>) -> BTreeMap<Key, Description> {
+        // A machine that stopped while it joined has descriptions and no plan:
+        // it has no journal before it took the plan.
+        if self.plan.is_none() {
+            return BTreeMap::new();
+        }
+        let mut newest = self.grown.clone();
+        for journal in self.tasks.values() {
+            keep(&mut newest, journal.clone());
+        }
+        let formed = self.plan.as_ref().map(Cell::formed);
+        for cell in formed.iter().chain(cell) {
+            for booking in cell.bookings() {
+                keep(&mut newest, cell.describe(booking));
+            }
+        }
+        newest
     }
 
     /// The id of the machine.
@@ -318,64 +396,56 @@ impl Work {
 /// `cell` is the fold of the control journal, or `None` when the machine
 /// did not read it yet: the machine then runs what its own disk names, so
 /// a cell that restarts as a whole comes back. A task that the manifest
-/// names is always in the answer, with its stored description.
+/// names is always in the answer. Each task has the newest description of its
+/// journal: only the pool of a journal grows, so a task that starts again runs
+/// the same journal.
 #[must_use]
 pub fn work(manifest: &Manifest, cell: Option<&Cell>) -> BTreeMap<Task, Work> {
-    let mut work: BTreeMap<Task, Work> = BTreeMap::new();
-    for (task, journal) in &manifest.tasks {
-        let again = Work {
-            journal: journal.clone(),
-            start: Start::Again,
-        };
-        work.insert(*task, again);
-    }
-    let formed = manifest.plan.as_ref().map(Cell::formed);
-    for cell in formed.iter().chain(cell) {
-        for booking in cell.bookings() {
-            for (role, machine) in booking.tasks() {
-                if machine != manifest.machine {
-                    continue;
-                }
-                let task = Task {
-                    tenant: booking.tenant,
-                    journal: booking.journal,
-                    role,
-                };
-                let first = || Work {
-                    journal: cell.describe(booking),
-                    start: Start::First,
-                };
-                work.entry(task).or_insert_with(first);
+    let newest = manifest.newest(cell);
+    let mut work = BTreeMap::new();
+    for journal in newest.values() {
+        for (role, machine) in journal.booking().tasks() {
+            if machine != manifest.machine {
+                continue;
             }
+            let task = task(journal, role);
+            let start = if manifest.tasks.contains_key(&task) {
+                Start::Again
+            } else {
+                Start::First
+            };
+            let journal = journal.clone();
+            work.insert(task, Work { journal, start });
         }
     }
     work
 }
 
-/// The nodes of the earlier lives of the machine of `manifest`: `cell`, or
-/// the plan when `cell` is `None`, books them on another id at the address
-/// of this machine. That id lost its disk, so its nodes vote no more. The
-/// machine answers that they are lost, and their journals heal at once.
+fn task(journal: &Description, role: Role) -> Task {
+    let (tenant, journal) = key(journal.booking());
+    Task {
+        tenant,
+        journal,
+        role,
+    }
+}
+
+/// The nodes of the earlier lives of the machine of `manifest`: `cell` or the
+/// disk of the machine books them on another id at the address of this
+/// machine. That id lost its disk, so its nodes vote no more. The machine
+/// answers that they are lost, and their journals heal at once.
 ///
 /// A matchmaker of an earlier life has no such answer: it stays silent.
 #[must_use]
 pub fn lost(manifest: &Manifest, cell: Option<&Cell>) -> BTreeMap<Task, Description> {
     let mut lost = BTreeMap::new();
-    let formed = manifest.plan.as_ref().map(Cell::formed);
-    for cell in formed.iter().chain(cell) {
-        for booking in cell.bookings() {
-            let nodes = booking.tasks();
-            let nodes = nodes.filter(|(role, _)| matches!(role, Role::Node(_)));
-            for (role, machine) in nodes {
-                let here = cell.machines()[&machine].socket == manifest.socket;
-                if here && machine != manifest.machine {
-                    let task = Task {
-                        tenant: booking.tenant,
-                        journal: booking.journal,
-                        role,
-                    };
-                    lost.insert(task, cell.describe(booking));
-                }
+    for journal in manifest.newest(cell).values() {
+        let nodes = journal.booking().tasks();
+        let nodes = nodes.filter(|(role, _)| matches!(role, Role::Node(_)));
+        for (role, machine) in nodes {
+            let is_here = journal.machines()[&machine] == manifest.socket;
+            if is_here && machine != manifest.machine {
+                lost.insert(task(journal, role), journal.clone());
             }
         }
     }
