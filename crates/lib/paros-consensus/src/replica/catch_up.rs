@@ -66,11 +66,15 @@ impl Pages {
         }
     }
 
-    /// Keeps a page that came before its turn, and of more than
-    /// [`TABLE_ANSWER`] of them the nearest ones: the far ones of an older
-    /// answer must not keep out those of the answer that comes now.
+    /// Keeps a page that came before its turn, and drops a copy of a page
+    /// taken before. Of more than [`TABLE_ANSWER`] pages it keeps the nearest
+    /// ones: the far ones of an older answer must not keep out those of the
+    /// answer that comes now.
     fn keep(&mut self, start: ClientId, page: EarlyPage) {
         self.early.insert(start, page);
+        if let Some(cursor) = self.next {
+            self.early = self.early.split_off(&cursor);
+        }
         if self.early.len() > TABLE_ANSWER {
             self.early.pop_last();
         }
@@ -266,9 +270,7 @@ impl CatchUp {
             self.table = held;
             return took;
         }
-        if let Some(start) = start
-            && pages.next.is_none_or(|next| start > next)
-        {
+        if let Some(start) = start {
             pages.keep(start, (state, next));
         }
         self.table = Some(pages);

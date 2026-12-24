@@ -545,19 +545,25 @@ fn a_node_past_a_trim_point_asks_nothing_for_its_pages() {
         start: (client > 1).then_some(ClientId(client)),
         next: Some(ClientId(client + 1)),
     };
-    let mut n = node(1, &[0, 1, 2]);
-    let _ = n.catch_up_request(Slot(0));
-    n.step(page(1));
-    for slot in 0..5 {
-        n.step(commit(2, ballot(1, 2), slot, ucmd(1, slot, 0xAA)));
+    // The learner needs the point itself, or the slot after it.
+    for last in [3, 4] {
+        let mut n = node(1, &[0, 1, 2]);
+        let _ = n.catch_up_request(Slot(0));
+        n.step(page(1));
+        for slot in 0..=last {
+            n.step(commit(2, ballot(1, 2), slot, ucmd(1, slot, 0xAA)));
+        }
+        assert_eq!(n.hard_state().chosen_index, Some(Slot(last)));
+        let _ = drain(&mut n);
+        for client in 2..20 {
+            n.step(page(client));
+        }
+        let asked = drain(&mut n);
+        assert!(asked.is_empty(), "the pages teach nothing: {asked:?}");
+        // The first page of the table asks for the slots that follow, once.
+        n.step(page(1));
+        assert_eq!(drain(&mut n).len(), 1);
     }
-    assert_eq!(n.hard_state().chosen_index, Some(Slot(4)));
-    let _ = drain(&mut n);
-    for client in 2..20 {
-        n.step(page(client));
-    }
-    let asked = drain(&mut n);
-    assert!(asked.is_empty(), "the pages teach nothing: {asked:?}");
 }
 
 /// The node holds the first page of the trim point 9 of node 0, and follows

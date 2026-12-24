@@ -137,6 +137,39 @@ fn far_early_pages_give_way_to_near_ones() {
     );
 }
 
+/// A learner has room for every page of one answer that starts far from its
+/// cursor: they follow at once when the pages before them came.
+#[test]
+fn a_whole_answer_of_early_pages_has_room() {
+    let state = table(3 * TABLE_ANSWER as u64);
+    let answer = TABLE_ANSWER as u64;
+    let mut pull = CatchUp::default();
+    let far = pages_of_table(state.clone(), Some(ClientId(answer + 1)), 1);
+    let mut took = Page::Ignore;
+    for page in far.into_iter().chain(pages_of_table(state, None, 1)) {
+        took = pull.take_page(Slot(9), page.state, page.start, page.next, PATIENCE);
+    }
+    assert_eq!(took, Page::Ended(ClientId(2 * answer + 1)));
+}
+
+/// The end of an answer follows the size of its pages.
+#[test]
+fn an_answer_of_larger_pages_ends_after_fewer_of_them() {
+    let rows = TABLE_PAGE / 3;
+    let state = table(7 * rows as u64);
+    let mut pull = CatchUp::default();
+    let mut ended = Vec::new();
+    for place in 1..=7 {
+        let from = pull.table_from(Slot(0));
+        let page = pages_of_table(state.clone(), from, rows).swap_remove(0);
+        let took = pull.take_page(Slot(9), page.state, page.start, page.next, PATIENCE);
+        if matches!(took, Page::Ended(_)) {
+            ended.push(place);
+        }
+    }
+    assert_eq!(ended, [3, 6]);
+}
+
 /// A lost page leaves the later ones waiting: the answer to the next pull
 /// brings it, and the learner then asks for what it does not hold.
 #[test]
