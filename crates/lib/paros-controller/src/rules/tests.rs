@@ -778,6 +778,131 @@ fn item_m2_hands_the_set_over_off_a_member_that_stays_inactive() {
     );
 }
 
+/// The followers 1, 2 and 3 of `config`, which believe the matchmaker set of
+/// `generation`, and the feedback of `matchmakers`, for `ticks` beats.
+fn leaderless_beats(
+    view: &mut View,
+    ticks: u64,
+    config: &AcceptorConfig,
+    generation: u64,
+    matchmakers: &[MatchmakerFeedback],
+) {
+    for _ in 0..ticks {
+        view.tick();
+        for id in 1..4 {
+            view.observe_node(NodeFeedback {
+                matchmakers: Some(MatchmakerGeneration(generation)),
+                ..follower(id, config)
+            });
+        }
+        for feedback in matchmakers {
+            view.observe_matchmaker(feedback.clone());
+        }
+    }
+}
+
+/// Matchmaker 2 lost its disk and says nothing. The campaigns may need it
+/// (another member can hold a node of the configuration retired), so the
+/// controller does not wait for a leader.
+#[test]
+fn item_m2_hands_the_set_over_with_no_leader() {
+    let config = majority(&[1, 2, 3]);
+    let first = set(0, &[0, 1, 2]);
+    let heard = [
+        in_set(0, &first, true, &config),
+        in_set(1, &first, true, &config),
+        in_set(3, &first, false, &config),
+    ];
+    let mut view = View::new();
+    leaderless_beats(&mut view, POLICY.install_ticks, &config, 0, &heard);
+    assert_eq!(
+        evaluate(&view, &offer(&[], &[3]), &POLICY),
+        Decision::Hold(HoldReason::NoLeader),
+        "the member may only restart"
+    );
+    leaderless_beats(&mut view, 1, &config, 0, &heard);
+    assert_eq!(
+        evaluate(&view, &offer(&[], &[3]), &POLICY),
+        Decision::Order(Order::RunHandover {
+            set: first,
+            target: vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(3)],
+        })
+    );
+    assert_eq!(
+        evaluate(&view, &offer(&[], &[]), &POLICY),
+        Decision::Hold(HoldReason::NoLeader),
+        "with no spare the reason is the missing leader"
+    );
+}
+
+/// With no leader, a member that answers and never activates is handed
+/// over, and item M3 does not tell it for ever.
+#[test]
+fn item_m2_comes_before_item_m3_with_no_leader() {
+    let config = majority(&[1, 2, 3]);
+    let next = set(1, &[0, 1, 2]);
+    let heard = [
+        in_set(0, &next, true, &config),
+        in_set(1, &next, true, &config),
+        in_set(2, &next, false, &config),
+        in_set(3, &next, false, &config),
+    ];
+    let mut view = View::new();
+    for _ in 0..POLICY.install_ticks {
+        leaderless_beats(&mut view, 1, &config, 1, &heard);
+        assert_eq!(
+            evaluate(&view, &offer(&[], &[3]), &POLICY),
+            Decision::Order(Order::Publish {
+                set: next.clone(),
+                to: Learner::Matchmaker(MatchmakerId(2)),
+            }),
+            "it may wait for its Chosen"
+        );
+    }
+    leaderless_beats(&mut view, 1, &config, 1, &heard);
+    assert_eq!(
+        evaluate(&view, &offer(&[], &[3]), &POLICY),
+        Decision::Order(Order::RunHandover {
+            set: next,
+            target: vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(3)],
+        })
+    );
+}
+
+/// With no leader, item M2 can move the set in force on while the frozen
+/// members of a set before know no successor: item M3 tells such a member only
+/// the next set. The nodes that ask them learn the later set from item M3
+/// itself, each one in turn.
+#[test]
+fn item_m3_with_no_leader_tells_each_node_a_later_set() {
+    let config = majority(&[1, 2, 3]);
+    let before = set(0, &[0, 1, 2]);
+    let later = set(2, &[3, 4, 6]);
+    let mut heard = [3, 4, 6]
+        .map(|id| in_set(id, &later, true, &config))
+        .to_vec();
+    heard.extend([0, 1, 2].map(|id| MatchmakerFeedback {
+        stopped: true,
+        ..in_set(id, &before, false, &config)
+    }));
+    let mut view = View::new();
+    leaderless_beats(&mut view, 1, &config, 0, &heard);
+    for id in 1..4 {
+        assert_eq!(
+            decide(&view),
+            Decision::Order(Order::Publish {
+                set: later.clone(),
+                to: Learner::Node(NodeId(id)),
+            })
+        );
+        view.observe_node(NodeFeedback {
+            matchmakers: Some(later.generation),
+            ..follower(id, &config)
+        });
+    }
+    assert_eq!(decide(&view), Decision::Hold(HoldReason::NoLeader));
+}
+
 #[test]
 fn item_m2_waits_until_the_set_served_for_the_install_ticks() {
     let config = majority(&[1, 2, 3]);
@@ -2328,7 +2453,7 @@ fn item_m3_with_no_leader_tells_a_member_of_the_set_in_force() {
     // their `Chosen`. No leader can be elected while the set has no
     // majority that serves, so item M3 tells them with no leader, in
     // turn: one of them can hold no bootstrap, and a `Chosen` to it never
-    // activates it. A node that lags waits for a leader.
+    // activates it. No node lags here.
     let next = MatchmakerSet::new(
         MatchmakerGeneration(1),
         vec![MatchmakerId(3), MatchmakerId(4), MatchmakerId(5)],
@@ -2365,8 +2490,7 @@ fn item_m3_with_no_leader_tells_a_member_of_the_set_in_force() {
     assert_eq!(decide(&view), told(5), "the turn of 5 tells it");
     view.tick();
     assert_eq!(decide(&view), told(4), "and then the first one again");
-    // Once every member serves, a node that believes an older set still
-    // waits for a leader.
+    // Once every member serves, no party lags.
     for id in 4..6 {
         view.observe_matchmaker(MatchmakerFeedback {
             id: MatchmakerId(id),
