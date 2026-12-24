@@ -19,7 +19,8 @@
 //!
 //! Each storage wrapper also judges its store against moonpool's fault
 //! engine ([`Agreement`]), and the two wrappers of a node judge together
-//! each report of a whole store ([`WholeReports`]).
+//! each report of a whole store ([`WholeReports`]) and each watermark
+//! ([`HeldSlots`]).
 //!
 //! The judge of votes reads the promises and the votes: a promise or a vote
 //! that leaves before it is durable turns the run red. The judge of the
@@ -46,6 +47,7 @@ use paros_journal_moonpool::PacketTooLarge;
 use paros_journal_moonpool::storage::{NodeImage, NodeRecord};
 
 use super::agreement::Agreement;
+use super::held::HeldSlots;
 use super::lossy::{Damaged, LostBase};
 use super::translate;
 use super::whole::WholeReports;
@@ -172,6 +174,8 @@ pub struct RecordedStorage<S> {
     /// The judge of the reports of a whole store, which the network of the
     /// node shares ([`RecordedNetwork::judging`]).
     pub whole: WholeReports,
+    /// The judge of the watermarks, which the network of the node shares.
+    pub held: HeldSlots,
     /// The node booted with a damaged sealed state and did not write it
     /// again yet.
     pub sealed_damaged: bool,
@@ -194,6 +198,7 @@ where
         };
         let read = translate::node_image(&image);
         self.recorder.read_store(read.clone());
+        self.held.opened(&read);
         let (votes, damaged) = (read.votes, read.damaged_votes);
         let lost: BTreeSet<u64> = damaged
             .iter()
@@ -240,6 +245,7 @@ where
         self.inner.persist(writes).await?;
         self.recorder.persisted();
         self.whole.persisted(writes);
+        self.held.persisted(writes);
         let lost = self.base.lost();
         let sealed = self.base.wrote(writes);
         self.whole.is_behind(self.base.stands());
@@ -322,6 +328,8 @@ pub struct RecordedNetwork<N> {
     /// The judge of the reports of a whole store, for a node whose storage
     /// is recorded too.
     pub whole: Option<WholeReports>,
+    /// The judge of the watermarks, for a node or a replica.
+    pub held: Option<HeldSlots>,
 }
 
 impl<N> RecordedNetwork<N> {
@@ -334,6 +342,7 @@ impl<N> RecordedNetwork<N> {
             retiring,
             last: std::sync::Mutex::new(None),
             whole: None,
+            held: None,
         }
     }
 
@@ -342,6 +351,15 @@ impl<N> RecordedNetwork<N> {
     pub fn judging(self, whole: WholeReports) -> Self {
         Self {
             whole: Some(whole),
+            ..self
+        }
+    }
+
+    /// The same network, whose watermarks `held` judges.
+    #[must_use]
+    pub fn holding(self, held: HeldSlots) -> Self {
+        Self {
+            held: Some(held),
             ..self
         }
     }
@@ -455,6 +473,23 @@ impl<N: Network> Network for RecordedNetwork<N> {
                     vhash,
                     ..
                 } => self.recorder.sends_vote(slot.0, ballot(*at), *vhash),
+                Message::HeartbeatAck {
+                    chosen_watermark: watermark,
+                    ..
+                }
+                | Message::ChosenWatermark { watermark, .. } => {
+                    if let Some(judge) = &self.held {
+                        judge.reports(*watermark);
+                    }
+                }
+                Message::Heartbeat {
+                    commit: Some(applied),
+                    ..
+                } => {
+                    if let Some(judge) = &self.held {
+                        judge.applied(*applied);
+                    }
+                }
                 _ => {}
             },
             Packet::Feedback {
@@ -467,7 +502,12 @@ impl<N: Network> Network for RecordedNetwork<N> {
                 self.report(Report::Node(node_report(node, *whole)));
             }
             Packet::Reply(reply) => self.replies(std::slice::from_ref(reply)),
-            Packet::Results(results) => self.replies(&results.replies),
+            Packet::Results(results) => {
+                if let Some(judge) = &self.held {
+                    judge.applied(results.slot);
+                }
+                self.replies(&results.replies);
+            }
             Packet::Feedback {
                 feedback: Feedback::Matchmaker(feedback),
                 ..

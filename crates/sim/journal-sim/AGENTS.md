@@ -32,7 +32,8 @@ Each module's doc (`//!`) says what it does and why; read it before you change t
   histories in `tests/judges.rs` or `tests/stores.rs`: a correct one that stays green, and one planted break for
   each rule, red at its event.
 - **A planted break of the system turns its judge red** in `tests/paros_journal.rs`
-  (`ParosJournal::planted`, `rebooking_wiped`, `losing`, `stale_accepts`, `writer_break`). A new rule that
+  (`ParosJournal::planted`, `rebooking_wiped`, `losing`, `stale_accepts`, `reports_early`,
+  `writer_break`). A new rule that
   a judge holds the journal to gets its planted break.
 - **Each journal of a run is judged alone.** State of the program that belongs to one journal
   goes through `event::of_journal`, and a journal that the workload does not judge is red.

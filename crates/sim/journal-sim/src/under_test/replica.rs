@@ -14,6 +14,10 @@ use paros_consensus::WriteOp;
 use paros_journal::config::Address;
 use paros_journal::ports::{Network, Scrub, Storage};
 use paros_journal::wire::Packet;
+use paros_journal_moonpool::storage::NodeImage;
+
+use super::held::HeldSlots;
+use super::translate;
 
 /// The network of a runtime, lent to one run of the replica: the next run,
 /// on a new store, takes the same network.
@@ -41,18 +45,28 @@ pub struct Relearned<S> {
     pub inner: S,
     /// Is the store new, in place of a store that a wipe or damage took?
     pub again: bool,
+    /// The judge of the watermarks, which the network of the replica shares.
+    pub held: HeldSlots,
 }
 
-impl<S: Storage<Write = WriteOp>> Storage for Relearned<S> {
+impl<S> Storage for Relearned<S>
+where
+    S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
+{
     type Image = S::Image;
     type Write = WriteOp;
 
     async fn load(&mut self) -> io::Result<Self::Image> {
-        self.inner.load().await
+        let image = self.inner.load().await?;
+        if let Some(image) = &image {
+            self.held.opened(&translate::node_image(image));
+        }
+        Ok(image)
     }
 
     async fn persist(&mut self, writes: &[WriteOp]) -> io::Result<()> {
         self.inner.persist(writes).await?;
+        self.held.persisted(writes);
         if self.again
             && writes
                 .iter()

@@ -94,8 +94,9 @@ pub trait Storage {
     /// The image holds every batch that [`Storage::persist`] returned for.
     /// After a crash or a failed `persist` (the task stopped), the image
     /// holds the last batch whole, not at all, or all its records with the
-    /// scalars of the batch before: nothing of that batch left the task,
-    /// so no peer saw it. Its promise is at or above the ballot of every
+    /// scalars of the batch before: no promise, vote or report of that batch
+    /// left the task. What it learned may have left (a `Commit`, a page, an
+    /// answer): the votes of a quorum hold it. Its promise is at or above the ballot of every
     /// vote it holds.
     ///
     /// # Errors

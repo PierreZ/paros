@@ -7,7 +7,8 @@
 //! 1. take one input: a packet from the network, or a beat of the clock;
 //! 2. step the role of paros-consensus with it;
 //! 3. write the batch of the role to the storage, and wait until it is
-//!    durable;
+//!    durable (a batch with only learned slots waits for the next one that
+//!    needs a sync);
 //! 4. then send the messages of the batch, and answer the calls that it
 //!    decides.
 //!
@@ -30,7 +31,9 @@
 //!
 //! A role holds its inputs while a batch is in flight: the loop takes the
 //! next input only once the batch is durable and sent (the flight rule
-//! of the journal plan). So a promise or a vote never leaves before
+//! of the journal plan). A batch with only learned slots is the exception: it
+//! is sent and waits in memory, because the votes of a quorum hold its
+//! values. So a promise or a vote never leaves before
 //! the storage holds it, and the core never sees an input while a batch is
 //! open.
 //!
@@ -43,6 +46,7 @@ mod matchmaker;
 mod node;
 mod proxy_leader;
 mod reads;
+mod relaxed;
 mod replica;
 mod unbatcher;
 
