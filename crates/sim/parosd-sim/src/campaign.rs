@@ -167,6 +167,7 @@ impl Campaign {
                 Box::new(Program {
                     tally: tally.clone(),
                     waves,
+                    level,
                     planted,
                 })
             });
