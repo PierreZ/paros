@@ -22,7 +22,6 @@ use super::{
     Registration, RegistryPage, Transfer,
 };
 use crate::acceptor::{AcceptOutcome, Acceptor, PrepareOutcome};
-use crate::contract::limits::BOOTSTRAP_TRANSFERS;
 use crate::contract::write::AcceptorWrite;
 use crate::membership::{MatchmakerGeneration, MatchmakerSet};
 use crate::retained::RetainedWindow;
@@ -184,10 +183,6 @@ impl Matchmaker {
             }
             PageTaken::Ignored => held.as_ref().and_then(PagedRegistry::next),
             PageTaken::Broken => {
-                probe!(
-                    reachable,
-                    "matchmaker: a bootstrap whose pages do not match their digest starts again"
-                );
                 if let Some(i) = index {
                     self.transfers.remove(i);
                 }
@@ -200,7 +195,7 @@ impl Matchmaker {
                     self.transfers[i].walk = walk;
                     self.transfers[i].fed = self.fed;
                 } else {
-                    if self.transfers.len() >= BOOTSTRAP_TRANSFERS {
+                    if self.transfers.len() >= self.limits.bootstrap_transfers {
                         probe!(
                             reachable,
                             "matchmaker: a new bootstrap transfer takes the place of the one fed least recently"
@@ -224,8 +219,8 @@ impl Matchmaker {
             }
         };
         assert!(
-            self.transfers.len() <= BOOTSTRAP_TRANSFERS,
-            "a matchmaker keeps at most BOOTSTRAP_TRANSFERS transfers"
+            self.transfers.len() <= self.limits.bootstrap_transfers,
+            "a matchmaker keeps at most its bound of bootstrap transfers"
         );
         ReconfigureOutcome::BootstrapPaged {
             set,

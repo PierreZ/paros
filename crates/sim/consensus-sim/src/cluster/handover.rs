@@ -80,11 +80,13 @@ impl Cluster {
         (from.0 >= OWNER_BASE).then(|| from.0 - OWNER_BASE)
     }
 
-    /// A new incarnation of owner `index`: nothing on disk, a fresh run id.
-    pub(super) fn boot_owner(index: u64, cx: &mut Cx<'_, Self>) -> Owner {
+    /// A new incarnation of owner `index`: nothing on disk, a fresh run id,
+    /// and the bootstrap page of the flavor's limits.
+    pub(super) fn boot_owner(index: u64, flavor: &Flavor, cx: &mut Cx<'_, Self>) -> Owner {
         let run = 1 + cx.rng().below(u64::MAX - 1);
         Owner {
-            reconfigurer: MatchmakerReconfigurer::new(Self::owner_id(index), run),
+            reconfigurer: MatchmakerReconfigurer::new(Self::owner_id(index), run)
+                .with_registry_page(flavor.limits.registry_page),
             stuck_for: 0,
             starved: None,
         }
@@ -98,7 +100,7 @@ impl Cluster {
         let runs = flavor.allows(Action::Handover) || flavor.controllers;
         (0..OWNERS)
             .map(|index| OwnerSite {
-                live: runs.then(|| Self::boot_owner(index, cx)),
+                live: runs.then(|| Self::boot_owner(index, flavor, cx)),
             })
             .collect()
     }
@@ -130,7 +132,7 @@ impl Cluster {
     /// Owner `index` restarts with a new run id.
     pub(super) fn restart_owner(&mut self, index: u64, cx: &mut Cx<'_, Self>) {
         if self.owners[Self::index(index)].live.is_none() {
-            let owner = Self::boot_owner(index, cx);
+            let owner = Self::boot_owner(index, &self.flavor, cx);
             self.owners[Self::index(index)].live = Some(owner);
         }
     }

@@ -674,14 +674,15 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   matchmaker in one message. paros: `ReconfigurePurpose::Bootstrap { set, page }` carries one page
   of the folded registry, and a new matchmaker answers the cursor it asks next
   (`ReconfigureOutcome::BootstrapPaged`). It keeps the pages in memory, at most
-  `BOOTSTRAP_TRANSFERS` transfers at once (a new one takes the place of the one fed least
-  recently), and writes the bootstrap only when its last page rebuilt a registry with the digest
+  `Limits::bootstrap_transfers` transfers at once (`BOOTSTRAP_TRANSFERS` by default; a new one
+  takes the place of the one fed least recently, and the paged walks of `consensus-sim` keep two), and writes the bootstrap only when its last page rebuilt a registry with the digest
   of the first page. So a pending bootstrap is durable only whole, as in the paper. A matchmaker that
   restarts asks the start again. A member that holds a bootstrap of the set answers `Bootstrapped`
   to any page of that set. The reconfigurer sends each member the page at the cursor it asked,
   and a cursor that moves restarts the stall clock. Check: the handover model forges bootstrap
   pages and checks that a pending bootstrap is the one the owner folded (claim 10); the unit tests
   of `matchmaker/tests.rs` whose names hold `in_pages`, `restarts_in_a_bootstrap`,
-  `another_transfer`, `fifth_transfer` or `do_not_match_their_digest`, and of
-  `matchmaker/reconfigurer/tests.rs` whose names hold `ten_pages` or `repeated_ask`. No Specular
+  `another_transfer`, `fifth_transfer`, `held_set` or `do_not_match_their_digest`, and of
+  `matchmaker/reconfigurer/tests.rs` whose names hold `ten_pages`, `repeated_ask` or
+  `outsider_ack`. No Specular
   run checked it (Specular is postponed): the question is on #1949.

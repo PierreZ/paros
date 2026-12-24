@@ -1886,7 +1886,30 @@ fn a_held_bootstrap_answers_a_page_of_another_transfer() {
     assert_eq!(mm.hard_state().pending, vec![held]);
 }
 
-/// M16: a matchmaker keeps at most `BOOTSTRAP_TRANSFERS` transfers; a new one
+/// M16: a page of the set a member already holds drops only the transfers
+/// of that set: the transfer of a later set goes on.
+#[test]
+fn a_page_of_a_held_set_keeps_the_transfers_of_other_sets() {
+    let held = paged_bootstrap(1);
+    let mut later = paged_bootstrap(2);
+    later.set = set(2, &[0, 1, 2]);
+    let mut mm = fresh(0);
+    let answer = feed(&mut mm, &held, held.registry.page(None, usize::MAX));
+    assert!(matches!(answer, ReconfigureOutcome::Bootstrapped { .. }));
+    assert_eq!(
+        asks(&feed(&mut mm, &later, later.registry.page(None, 1))),
+        Some(ballot(2, 1))
+    );
+    let again = feed(&mut mm, &held, held.registry.page(None, usize::MAX));
+    assert!(matches!(again, ReconfigureOutcome::Bootstrapped { .. }));
+    assert_eq!(
+        mm.transfer_sets(),
+        vec![&later.set],
+        "the transfer of the later set stays"
+    );
+}
+
+/// M16: a matchmaker keeps at most `Limits::bootstrap_transfers` transfers (`BOOTSTRAP_TRANSFERS` by default); a new one
 /// takes the place of the one fed least recently.
 #[test]
 fn the_fifth_transfer_takes_the_place_of_the_one_fed_least_recently() {

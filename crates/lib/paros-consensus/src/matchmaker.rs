@@ -295,10 +295,11 @@ pub struct Matchmaker {
     pending_gc_acks: Vec<(NodeId, GcAck)>,
     /// The limits this matchmaker runs under, fixed at boot
     /// ([`Matchmaker::new`]): the most registrations one page carries
-    /// (#338), [`Limits::registry_page`].
+    /// (#338), [`Limits::registry_page`], and the bootstrap transfers it
+    /// keeps, [`Limits::bootstrap_transfers`].
     limits: Limits,
     /// The bootstraps that come in pages here (departure M16), at most
-    /// [`crate::contract::limits::BOOTSTRAP_TRANSFERS`], in memory only: a matchmaker that restarts
+    /// [`Limits::bootstrap_transfers`], in memory only: a matchmaker that restarts
     /// holds none and asks each owner for the start again.
     transfers: Vec<Transfer>,
     /// The count of pages taken into a transfer, the clock that names the

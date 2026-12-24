@@ -1145,6 +1145,21 @@ fn a_publishing_reconfigurer_with_an_outsider_ack_breaks_its_invariants() {
     r.assert_invariants();
 }
 
+/// A stopping reconfigurer that counts the freeze of a matchmaker outside
+/// the replaced generation breaks its invariants.
+#[test]
+#[should_panic(expected = "only members of the replaced generation acknowledge its freeze")]
+fn a_stopping_reconfigurer_with_an_outsider_ack_breaks_its_invariants() {
+    let mut r = MatchmakerReconfigurer::new(NodeId(7), 7);
+    r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 3]))
+        .expect("start");
+    let ReconfigurerPhase::Stopping { acks, .. } = &mut r.phase else {
+        unreachable!("a start stops the old generation first");
+    };
+    acks.insert(MatchmakerId(9), JournalRegistry::default());
+    r.assert_invariants();
+}
+
 fn ballot(round: u64, node: u64) -> Ballot {
     Ballot {
         round,
