@@ -47,7 +47,7 @@ a move to a new configuration.
 | A. The write generation | Leader, acceptors | A role that does not answer ends the generation: a new leader, or a new configuration without the silent member. The write path has no lasting degraded mode. A skip is only a bridge until the move. |
 | B. Outside the generation | Replicas | A loss never slows a write and never triggers a move. The owner replaces the replica in the background, and the new one counts only once it caught up. |
 | C. The base | Matchmakers | A loss within `f` changes nothing in the write path. The owner hands the set over in the background. |
-| D. The edge | Proxy leaders, batchers, unbatchers, journal controllers | No state. The caller goes around a silent one. A replacement is a booking, never a move. |
+| D. The edge | Proxy leaders, batchers, unbatchers, journal controllers | No state. The caller goes around a silent one. A replacement is a booking, never a move. A new machine at the address of a lost one runs its proxy leaders, batchers and unbatchers before the booking: for the journal it is a restart at the same address. |
 
 Three rules hold for every class:
 

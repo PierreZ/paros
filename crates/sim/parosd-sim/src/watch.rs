@@ -29,6 +29,7 @@ use crate::GROUP;
 use crate::line::Line;
 use crate::planted::Break;
 use crate::record::{LATE_REGISTER, Record, Run};
+use crate::seats::INHERITS;
 use crate::shape::diskless;
 
 /// What the harness sees of one start of a machine.
@@ -197,6 +198,14 @@ impl Watch for Watched {
     }
 
     fn network<N: Network>(&self, task: Task, network: N) -> Seen<N> {
+        let inherits = self.record.inherits(task, &self.ctx);
+        if inherits && self.planted == Some(Break::WaitsForSeat) {
+            self.record.count("planted break");
+            return Seen::Mute(network, None);
+        }
+        if inherits {
+            self.record.count(INHERITS);
+        }
         let run = self.record.runs(task, &self.ctx);
         if self.mute && diskless(task.role) {
             // The run ends here, as the one of a task that returns.
@@ -312,7 +321,8 @@ pub enum Seen<N> {
     /// The task only answers that its store is lost.
     Lost(N, Run),
     /// The task sends and hears nothing, as if it did not run. With no [`Run`],
-    /// the record counts it as stopped ([`Break::NoDiskless`], [`Break::TwoProxyLeaders`]).
+    /// the record counts it as stopped ([`Break::NoDiskless`], [`Break::WaitsForSeat`]). With
+    /// one, as in [`Break::TwoProxyLeaders`], it runs for the record.
     Mute(N, Option<Run>),
 }
 

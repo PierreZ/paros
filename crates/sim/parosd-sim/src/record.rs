@@ -49,7 +49,7 @@ use crate::ledger::Ledger;
 use crate::machine::Pace;
 use crate::program::waves;
 use crate::reigns::Reigns;
-use crate::{shape, socket};
+use crate::{seats, shape, socket};
 
 pub(crate) const KEY: &str = "parosd-sim record";
 
@@ -163,6 +163,8 @@ struct Machine {
     stores: BTreeSet<Task>,
     /// The tasks that it runs now, each with the number of its [`Run`].
     running: BTreeMap<Task, u64>,
+    /// The tasks that ran on it since its disk was new.
+    ran: BTreeSet<Task>,
     /// The cell of the tasks that it runs since its last start.
     cell: Option<TenantId>,
     /// The manifest that a planted break did not finish to write.
@@ -614,6 +616,9 @@ impl Record {
         let last = last.filter(|last| *last != id);
         machine.gone.extend(last);
         machine.kept = found == Found::Manifest;
+        if !machine.kept {
+            machine.ran.clear();
+        }
         if !right {
             let why = format!("one id: {me} is {:x} now, and it found {found:?}", id.0);
             inner.reds.push(why);
@@ -681,8 +686,9 @@ impl Record {
     ///
     /// # Errors
     ///
-    /// It showed other ones before, or it replaced a machine that still has
-    /// its disk.
+    /// It showed other ones before, it replaced a machine that still has
+    /// its disk, or it names a new machine that does not run what the one before
+    /// it had ([`seats::inherited`]).
     pub fn control(&self, from: Seq, records: &[Value]) -> Result<(), String> {
         let reigns = self.reigns();
         reigns.control(from, records)?;
@@ -693,16 +699,21 @@ impl Record {
         let ids = inner
             .machines
             .iter()
-            .filter_map(|(ip, one)| one.id.map(|id| (ip, id)));
-        for (ip, id) in ids {
-            if cell
-                .machines()
-                .get(&id)
-                .is_some_and(|known| !known.in_service)
-            {
+            .filter_map(|(ip, one)| one.id.map(|id| (ip, id, &one.ran)));
+        for (ip, id, ran) in ids {
+            let Some(known) = cell.machines().get(&id) else {
+                continue;
+            };
+            if !known.in_service {
                 return Err(format!(
                     "service: {ip} is {:x}, and the cell replaced it",
                     id.0
+                ));
+            }
+            if let Some(task) = seats::inherited(&cell, id, ip).difference(ran).next() {
+                return Err(format!(
+                    "seats: {ip} is in the cell with no seat: it never ran {}",
+                    task.name()
                 ));
             }
         }
@@ -815,6 +826,7 @@ impl Record {
         let machine = inner.machines.entry(ip.to_owned()).or_default();
         machine.kept = true;
         machine.running.insert(task, number);
+        machine.ran.insert(task);
         drop(inner);
         Run {
             record: self.clone(),
@@ -824,23 +836,45 @@ impl Record {
         }
     }
 
-    /// Each journal of `cell` that has one proxy leader on a machine that runs
-    /// as the one it is booked on, and the index of this proxy leader.
+    /// Whether the machine of `ctx` has no seat for `task`, which an earlier
+    /// machine at its address had.
+    #[must_use]
+    pub fn inherits(&self, task: Task, ctx: &SimContext) -> bool {
+        let Some(cell) = self.reigns().cell() else {
+            return false;
+        };
+        let inner = self.lock();
+        let id = inner.machines.get(ctx.my_ip()).and_then(|one| one.id);
+        id.is_some_and(|id| seats::inherited(&cell, id, ctx.my_ip()).contains(&task))
+    }
+
+    /// Each journal of `cell` that has one proxy leader on a machine that runs,
+    /// and the index of this proxy leader.
     #[must_use]
     pub fn with_one_proxy_leader(&self, cell: &Cell) -> Vec<(JournalId, usize)> {
         let inner = self.lock();
-        let runs = |on: MachineId| {
+        let runs = |on: MachineId, task: Task| {
             let ip = cell.machines()[&on].socket.ip().to_string();
             let machine = inner.machines.get(&ip);
-            inner.up.contains(&ip) && machine.is_some_and(|one| one.id == Some(on))
+            inner.up.contains(&ip) && machine.is_some_and(|one| one.running.contains_key(&task))
         };
         let only = |booking: &Booking| {
-            let mut left = booking.tasks().filter_map(|(role, on)| match role {
-                Role::ProxyLeader(index) if runs(on) => Some(index),
+            let (tenant, journal) = (booking.tenant, booking.journal);
+            let left = booking.tasks().filter_map(|(role, on)| match role {
+                Role::ProxyLeader(index) => {
+                    let task = Task {
+                        tenant,
+                        journal,
+                        role,
+                    };
+                    runs(on, task).then_some(index)
+                }
                 _ => None,
             });
-            let first = left.next()?;
-            left.next().is_none().then_some((booking.journal, first))
+            // The machines that had one index are at one address.
+            let left: BTreeSet<usize> = left.collect();
+            let first = *left.first()?;
+            (left.len() == 1).then_some((journal, first))
         };
         cell.bookings().filter_map(only).collect()
     }

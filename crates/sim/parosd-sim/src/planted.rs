@@ -3,7 +3,8 @@
 //! would leave them. [`Break::StopsReading`], [`Break::StopsOnRefusal`],
 //! [`Break::NeverSilent`], [`Break::NeverTruncates`] and
 //! [`Break::TruncatesAtOnce`] change the settings of the machine.
-//! [`Break::NoDiskless`] and [`Break::TwoProxyLeaders`] give a task a network
+//! [`Break::NoDiskless`], [`Break::WaitsForSeat`] and
+//! [`Break::TwoProxyLeaders`] give a task a network
 //! that carries nothing. [`Break::StopsWithNoFault`] ends the machine from
 //! outside. [`Break::PastTheEdge`] stops more machines than a
 //! journal can lose (`program.rs`). [`Break::MatchmakersStay`] loses what the
@@ -47,6 +48,9 @@ pub enum Break {
     /// One machine, when it restarts, runs no task that keeps nothing on disk.
     /// The journals still answer on the tasks of the other machines.
     NoDiskless,
+    /// A machine that lost its disk runs no task of the machine before it until
+    /// it starts again with the seat.
+    WaitsForSeat,
     /// The first proxy leader of each journal hears and sends nothing, so a
     /// journal has two. The loss of the machines of both ends its writes.
     TwoProxyLeaders,
@@ -129,6 +133,7 @@ impl Break {
             }
             Self::StopsReading
             | Self::NoDiskless
+            | Self::WaitsForSeat
             | Self::TwoProxyLeaders
             | Self::PastTheEdge
             | Self::MatchmakersStay
