@@ -210,7 +210,7 @@ fn init_prints_one_line_for_each_machine() {
     let machines = [(socket(1), Formed::Ready), (socket(2), Formed::LostItsDisk)];
     let expected = "Machines:
   10.0.1.1:4500          - ready
-  10.0.1.2:4500          - lost its disk, joins as a new machine
+  10.0.1.2:4500          - lost its disk, runs as a new machine
 
 The cell is ready
 ";

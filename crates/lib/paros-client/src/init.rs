@@ -30,16 +30,21 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::net::SocketAddr;
+use std::pin::pin;
 
-use moonpool_core::RandomProvider;
+use futures::future::{Either, join_all, select};
+use moonpool_core::{LocalTimeProvider, RandomProvider};
 use moonpool_rpc::RpcProviders;
-use paros_consensus::journal::JournalId;
+use paros_consensus::journal::{JournalId, Seq};
 use paros_control::cell::plan::PlanError;
-use paros_control::cell::{CellIds, MachineId, Plan, TenantId, WriteLimits};
+use paros_control::cell::{CellIds, Description, MachineId, Plan, TenantId, WriteLimits};
+use paros_journal::handle::CallError;
 use paros_protocol::{FormRequest, IdentifyRequest, Status};
 
-use crate::calls::Calls;
+use crate::calls::{self, Calls};
+use crate::client::Client;
 use crate::forming;
+use crate::known::known;
 
 /// What `cell init` found at a machine of the plan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,11 +70,10 @@ pub enum InitError {
     Plan(PlanError),
     /// The machine refused the plan: it runs with other write limits.
     Refused(SocketAddr),
-    /// Too many first machines lost their disks after they took the plan: a
-    /// journal of the cell lost more of its first nodes, or of its first
-    /// matchmakers, than its quorum system tolerates. It works only if it moved to its spares before that,
-    /// and this run cannot tell.
-    LostQuorum,
+    /// A machine lost its disk after it took the plan, and the journals of the
+    /// cell did not show in time that they go on without this disk. It is no
+    /// proof that they never will.
+    NotHealed,
     /// The machines changed in each round, or another run is active.
     Busy,
     /// An answer has no meaning: the two sides have different versions.
@@ -86,9 +90,9 @@ impl fmt::Display for InitError {
             }
             Self::Plan(error) => error.fmt(f),
             Self::Refused(machine) => write!(f, "{machine} runs with other write limits"),
-            Self::LostQuorum => f.write_str(
-                "too many first machines of a journal lost their disks: the cell works only if the \
-                 journal moved to other machines before",
+            Self::NotHealed => f.write_str(
+                "machines lost their disks, and the cell did not show in time that it healed: try \
+                 again, and only if it stays so, empty the machines and start again",
             ),
             Self::Busy => f.write_str("the machines changed meanwhile, try again"),
             Self::Version => f.write_str("this program and the cell have different versions"),
@@ -114,9 +118,10 @@ struct Known {
 ///
 /// [`InitError`]
 pub(crate) async fn init<P: RpcProviders>(
-    calls: &Calls<P>,
+    client: &Client<P>,
     limits: WriteLimits,
 ) -> Result<Vec<(SocketAddr, Formed)>, InitError> {
+    let calls = client.calls();
     let mut drawn: Option<Plan> = None;
     let end = calls.end();
     loop {
@@ -151,14 +156,11 @@ pub(crate) async fn init<P: RpcProviders>(
         };
         if let Some(formed) = give(calls, &known, &plan).await? {
             forming::formed();
-            let kept: BTreeSet<SocketAddr> = formed
-                .iter()
-                .filter(|(_, state)| *state == Formed::Ready)
-                .map(|(socket, _)| *socket)
-                .collect();
-            let keeps = |id| kept.contains(&plan.machines()[&id]);
-            if !plan.keeps_quorums(keeps) {
-                return Err(InitError::LostQuorum);
+            // The plan names the first members only. A journal can have moved to
+            // its spares since, so only the journals know what a loss took.
+            let lost = |(_, state): &(SocketAddr, Formed)| *state == Formed::LostItsDisk;
+            if formed.iter().any(lost) && !healed(client).await? {
+                return Err(InitError::NotHealed);
             }
             return Ok(formed);
         }
@@ -166,6 +168,67 @@ pub(crate) async fn init<P: RpcProviders>(
         if !calls.pause(end).await {
             return Err(InitError::Busy);
         }
+    }
+}
+
+/// Whether the two journals of the cell go on without the lost disks, as they
+/// show within the patience of a call: they moved to their spares in time.
+async fn healed<P: RpcProviders>(client: &Client<P>) -> Result<bool, InitError> {
+    let calls = client.calls();
+    let end = calls.end();
+    let rounds = async {
+        loop {
+            match known(calls).await {
+                Ok(known) => {
+                    let journals = known.journals.iter();
+                    let go_on = join_all(journals.map(|one| goes_on(client, one))).await;
+                    if go_on.iter().all(|goes_on| *goes_on) {
+                        return Ok(true);
+                    }
+                }
+                Err(calls::CallError::Version) => return Err(InitError::Version),
+                Err(_) => {}
+            }
+            if !calls.pause(end).await {
+                return Ok(false);
+            }
+        }
+    };
+    let time = calls.providers().time();
+    let over = time.sleep(end.saturating_sub(time.now()));
+    match select(pin!(rounds), pin!(over)).await {
+        Either::Left((healed, _)) => healed,
+        Either::Right(_) => Ok(false),
+    }
+}
+
+/// Whether `journal` has what it needs to go on: it answers a read, which needs
+/// a quorum of the nodes in force, and it healed ([`Booking::healed`]).
+///
+/// [`Booking::healed`]: paros_control::cell::Booking::healed
+async fn goes_on<P: RpcProviders>(client: &Client<P>, journal: &Description) -> bool {
+    let Ok((handle, receiver)) = client.handle(journal.config()) else {
+        return false;
+    };
+    let asked = async {
+        let read = handle.read(Seq(0), 1).await;
+        if !matches!(read, Ok(_) | Err(CallError::Truncated(_))) {
+            return false;
+        }
+        let Ok(members) = handle.members().await else {
+            return false;
+        };
+        let calls = client.calls();
+        let reports = calls
+            .machines()
+            .iter()
+            .map(|at| calls.report(*at, calls.patience().call));
+        let reports: Vec<_> = join_all(reports).await.into_iter().flatten().collect();
+        journal.booking().healed(&members, &reports)
+    };
+    match select(pin!(asked), pin!(receiver.run())).await {
+        Either::Left((goes_on, _)) => goes_on,
+        Either::Right(_) => false,
     }
 }
 

@@ -2,12 +2,13 @@
 //! fault: what a machine and `cell init` refuse. `parosd-sim` runs the machine
 //! under faults.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::{pending, poll_fn};
 use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::pin::pin;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -20,10 +21,14 @@ use moonpool_sim::{
     Process, SimContext, SimProviders, SimulationBuilder, SimulationError, SimulationResult,
     StorageProvider, TimeProvider, Workload,
 };
-use paros_client::{CallError, Calls, Client, Formed, InitError, Patience, rpc_config};
+use paros_client::{
+    CallError, Calls, Client, Formed, InitError, JournalHandle, Patience, rpc_config,
+};
+use paros_consensus::NodeId;
 use paros_control::cell::health::TaskHealth;
 use paros_control::cell::{MachineId, Plan, Task, WriteLimits};
 use paros_journal::config::Role;
+use paros_journal::wire::Members;
 use paros_journal_moonpool::JournalRpc;
 use paros_protocol::{ListRequest, ListTenantsRequest, OpenRequest, Status};
 use parosctl::Cli;
@@ -306,8 +311,15 @@ impl Process for Machine {
 /// What the operator does to a formed cell.
 #[derive(Clone, Copy)]
 enum Case {
-    /// Two first members of a journal get a new disk.
+    /// The first nodes of a journal get new disks, two of them at the same moment.
     LostDisks,
+    /// Two first nodes of a journal get new disks, one long after the other.
+    HealedCell,
+    /// The same, but the second one before the journal has healed whole.
+    HalfHealedCell(&'static AtomicU32),
+    /// A machine that was silent for so long that a spare took its place, and
+    /// then the machine of the spare and one more get new disks.
+    LostSpare,
     /// A machine gets a new disk, then its old one again.
     OldDisk,
     /// A machine starts with other write limits.
@@ -358,6 +370,11 @@ impl Workload for Operator {
             let plan = join::plan(&calls).await.map_err(failed)?;
             match self.1 {
                 Case::LostDisks => lost_disks(ctx, &self.0, &client, &calls, &plan).await,
+                Case::HealedCell => healed_cell(ctx, &self.0, &client, &plan).await,
+                Case::LostSpare => lost_spare(ctx, &self.0, &client, &plan).await,
+                Case::HalfHealedCell(halves) => {
+                    half_healed_cell(ctx, &self.0, &client, &plan, halves).await
+                }
                 Case::OldDisk => old_disk(ctx, &self.0, &calls, &hasty, &plan).await,
                 Case::OtherLimits => other_limits(ctx, &self.0).await,
                 Case::DamagedManifest => damaged_manifest(ctx, &self.0, &calls, &plan).await,
@@ -495,9 +512,169 @@ async fn lost_disks(
         assert_eq!(state == Formed::LostItsDisk, machine == one, "{machine}");
     }
 
+    // Two more at the same moment: the control journal has two of its four
+    // nodes left, also when a new node took the place of the first one.
+    machines.start(ctx, next(), new_disk).await?;
     machines.start(ctx, next(), new_disk).await?;
     let formed = client.init(WriteLimits::DEFAULT).await;
-    assert_eq!(formed, Err(InitError::LostQuorum));
+    assert_eq!(formed, Err(InitError::NotHealed));
+    Ok(())
+}
+
+/// The members of `journal`, once they pass `wanted`.
+async fn members_when(
+    ctx: &SimContext,
+    journal: &JournalHandle<SimProviders>,
+    wanted: impl Fn(&Members) -> bool,
+) -> Members {
+    let end = ctx.time().now() + 6 * LONG;
+    loop {
+        if let Ok(members) = journal.members().await
+            && wanted(&members)
+        {
+            return members;
+        }
+        assert!(ctx.time().now() < end, "the control journal does not move");
+    }
+}
+
+/// Only one first member of the control journal lost its disk, so the plan
+/// alone looks healthy. But two of the four nodes in force are gone.
+async fn lost_spare(
+    ctx: &SimContext,
+    machines: &Machines,
+    client: &Client<SimProviders>,
+    plan: &Plan,
+) -> SimulationResult<()> {
+    let (down, new_disk) = (
+        Life {
+            fault: Some(Fault::Down),
+            ..FIRST
+        },
+        Life {
+            dir: "second",
+            ..FIRST
+        },
+    );
+    let nodes = &plan.control().nodes;
+    let (spare, beside) = nodes.spares.iter().next().expect("a spare node");
+    // The machine that has only a spare of the election, when it is another one.
+    let other = plan.election().nodes.spares.values().next();
+    let mut first = nodes.members.iter();
+    let is_other = |on: &MachineId| other == Some(on);
+    let (_, second) = first
+        .clone()
+        .find(|(_, on)| is_other(on))
+        .or_else(|| first.next_back())
+        .expect("a first node");
+    let mut others = nodes.members.iter().filter(|(_, on)| *on != second);
+    let (silent, on) = others.next().expect("a first node");
+    let at = |machine: &MachineId| plan.machines()[machine];
+
+    let known = join::known(client.calls()).await.map_err(failed)?;
+    let (journal, receiver) = client.handle(known.journals[0].config()).map_err(failed)?;
+    let case = async {
+        machines.start(ctx, at(on), down).await?;
+        members_when(ctx, &journal, |now| {
+            now.members.contains(spare) && !now.members.contains(silent) && !now.moving
+        })
+        .await;
+        machines.start(ctx, at(on), FIRST).await?;
+        machines.start(ctx, at(beside), new_disk).await?;
+        machines.start(ctx, at(second), new_disk).await?;
+        let formed = client.init(WriteLimits::DEFAULT).await;
+        assert_eq!(formed, Err(InitError::NotHealed));
+        Ok(())
+    };
+    match select(pin!(case), pin!(receiver.run())).await {
+        Either::Left((done, _)) => done,
+        Either::Right((error, _)) => Err(failed(error)),
+    }
+}
+
+/// The second machine loses its disk as soon as a spare took the place of the
+/// first node. When no spare took the place of the first matchmaker yet, the
+/// control journal still answers a read and has its leader, but no other node
+/// can lead it any more. `halves` counts these runs. In the other ones the
+/// spare matchmaker was faster, and the journal is whole.
+async fn half_healed_cell(
+    ctx: &SimContext,
+    machines: &Machines,
+    client: &Client<SimProviders>,
+    plan: &Plan,
+    halves: &AtomicU32,
+) -> SimulationResult<()> {
+    let new_disk = Life {
+        dir: "second",
+        ..FIRST
+    };
+    let booking = plan.control();
+    let node_on = |node: &NodeId| booking.nodes.members.get(node);
+    let known = join::known(client.calls()).await.map_err(failed)?;
+    let (journal, receiver) = client.handle(known.journals[0].config()).map_err(failed)?;
+    let case = async {
+        let leader = members_when(ctx, &journal, |_| true).await.since.node;
+        let members = booking.matchmakers.members.iter();
+        let lost: Vec<_> = members
+            .filter(|(_, on)| node_on(&leader) != Some(on))
+            .collect();
+        let [(first, one), (second, two), ..] = lost[..] else {
+            panic!("two first matchmakers are not beside the leader");
+        };
+        machines.start(ctx, plan.machines()[one], new_disk).await?;
+        let is_out = |now: &Members| !now.members.iter().any(|node| node_on(node) == Some(one));
+        members_when(ctx, &journal, is_out).await;
+        machines.start(ctx, plan.machines()[two], new_disk).await?;
+        let formed = client.init(WriteLimits::DEFAULT).await;
+        // Both are in the set for ever, or the handover came before the loss.
+        // Without a leader for so long, the journal is lost.
+        let end = ctx.time().now() + LONG;
+        let is_half = loop {
+            if let Ok(members) = journal.members().await {
+                let set = members.matchmakers.members();
+                break set.contains(first) && set.contains(second);
+            }
+            if ctx.time().now() > end {
+                break true;
+            }
+        };
+        if is_half {
+            halves.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(formed, Err(InitError::NotHealed));
+        } else {
+            assert!(formed.is_ok(), "{formed:?}");
+        }
+        Ok(())
+    };
+    match select(pin!(case), pin!(receiver.run())).await {
+        Either::Left((done, _)) => done,
+        Either::Right((error, _)) => Err(failed(error)),
+    }
+}
+
+async fn healed_cell(
+    ctx: &SimContext,
+    machines: &Machines,
+    client: &Client<SimProviders>,
+    plan: &Plan,
+) -> SimulationResult<()> {
+    let new_disk = Life {
+        dir: "second",
+        ..FIRST
+    };
+    let mut lost = BTreeSet::new();
+    for member in plan.control().nodes.members.values().take(2) {
+        let one = plan.machines()[member];
+        machines.start(ctx, one, new_disk).await?;
+        lost.insert(one);
+        // A spare takes the place of the lost node in this time.
+        ctx.time().sleep(LONG).await.map_err(failed)?;
+        let formed = client.init(WriteLimits::DEFAULT).await.map_err(failed)?;
+        for (machine, state) in formed {
+            let is_lost = lost.contains(&machine);
+            assert_eq!(state == Formed::LostItsDisk, is_lost, "{machine}");
+        }
+    }
     Ok(())
 }
 
@@ -727,6 +904,29 @@ fn run(case: Case) {
 #[test]
 fn init_never_says_ready_for_a_cell_that_lost_a_quorum() {
     run(Case::LostDisks);
+}
+
+#[test]
+fn init_says_ready_for_a_cell_that_healed() {
+    run(Case::HealedCell);
+}
+
+#[test]
+fn init_never_says_ready_for_a_cell_that_healed_by_half() {
+    static HALVES: AtomicU32 = AtomicU32::new(0);
+    // A race of the two moves decides it, so it runs until one is half healed.
+    for _ in 0..20 {
+        run(Case::HalfHealedCell(&HALVES));
+        if HALVES.load(Ordering::Relaxed) > 0 {
+            return;
+        }
+    }
+    panic!("no cell was half healed");
+}
+
+#[test]
+fn init_never_says_ready_for_a_cell_that_lost_a_spare_in_force() {
+    run(Case::LostSpare);
 }
 
 #[test]

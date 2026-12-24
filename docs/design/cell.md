@@ -317,15 +317,18 @@ library in its own machine, and the journal of the election is the only server.
 - The placement knows only what its caller says about the machines that
   answer. A machine that dies right after that can be a member of the new
   journal, and the spares then heal it.
-- When a journal lost more first members with their disks than its quorums can
-  lose before `cell init` ended, it ends with an error that says so, never with "ready".
-  The journals can still run, if they moved to their spares in time. Else the
-  operator empties the machines and starts again.
+- When a machine lost its disk after it took the plan, `cell init` asks the two
+  journals of the cell whether they go on without it. The plan alone cannot
+  tell: a journal can have moved to its spares since. It says "ready" when each one answers a read,
+  is in no move, and enough of its nodes and matchmakers in force run for a new
+  leader. Else it ends with an error that says so. A cell with no leader at that
+  moment gets the error too, so the operator tries again, and empties the
+  machines only if it stays so.
 - A journal has two spares at most. When more machines of one journal lose
   their disks before the new ones took the seats, it can stop for good. That
   takes one election at most, then one record for each journal, then the time
   that a journal needs to move.
-- `parosctl status` takes the descriptions of the two journals
+- `parosctl status` and `parosctl init` take the descriptions of the two journals
   of the cell from the first machine that answers. It can be one that did not
   read the last seats yet, and then the command shows an older cell.
 - The fault tolerance of `parosctl status` counts only the nodes and the
