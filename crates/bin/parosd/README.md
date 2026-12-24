@@ -3,7 +3,7 @@
 The machine of a parosd cell: a library, and the program `parosd` on tokio.
 
 ```
-parosd --listen 127.0.0.1:4501 --data ./cell/1 --cell 127.0.0.1:4501,127.0.0.1:4502,127.0.0.1:4503
+parosd --listen 127.0.0.1:4501 --data ./cell/1 --cell 127.0.0.1:4501,127.0.0.1:4502,127.0.0.1:4503,127.0.0.1:4504
 ```
 
 - `--listen` is the address of the machine for ever. The machine refuses to
@@ -121,5 +121,5 @@ leader and for a read, on real sockets. `scripts/demo-cell.sh` runs it.
 - The state of a machine is as old as its last read (`Settings::follow`). It is
   enough to open a journal that it holds. Before the machine says that a journal
   or a tenant is not there, or gives a list, it reads the control journal again.
-  Without a majority of that journal these calls say "not ready", within two
+  Without the quorums of that journal these calls say "not ready", within two
   times `Settings::slow_read` when the disk of the machine is not slow.

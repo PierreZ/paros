@@ -10,9 +10,9 @@
 //! 2. While the cell has fewer teams, a new journal gets a new team. It
 //!    starts with the machine that is in the fewest teams. The others are
 //!    the group that shares the fewest teams with it and with each other,
-//!    then the group in the fewest teams. With three members, in a cell of
-//!    14 machines or more that all answer, two teams share at most one
-//!    machine.
+//!    then the group in the fewest teams. When all the machines answer, two
+//!    teams share at most one machine in a cell of 14 machines or more with
+//!    three members, and of 26 or more with four.
 //! 3. After that, a new journal takes the team that has the least load, but a
 //!    machine that is in fewer than two teams gets a new one first.
 //! 4. A team gets no new journal while it has a silent member, a silent spare
@@ -175,7 +175,8 @@ impl Loads {
         self.0.get(&machine).map_or(0, |load| load.tasks)
     }
 
-    fn members(&self, machine: MachineId) -> usize {
+    /// The nodes and matchmakers of `machine` that are members.
+    pub(super) fn members(&self, machine: MachineId) -> usize {
         self.0.get(&machine).map_or(0, |load| load.members)
     }
 

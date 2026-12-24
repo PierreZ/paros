@@ -9,13 +9,15 @@
 //!   faults opened on such a controller.
 //! - `cell replay <level> <seed>`: one seed that a report named, and
 //!   `cell replay-waves <level> <seed>` when the report says `waves`.
+//! - `cell <command> <level> <seeds> <machines>`: a cell of that many machines.
 //! - `cell <break> <level> <seeds>`: machines that break a rule. A red seed is
 //!   expected. The breaks: `format-again`, `older-manifest`, `loses-manifest`,
-//!   `loses-store`, `no-diskless`, `two-proxy-leaders`, `stops-reading`,
-//!   `leads-without-term`, `leads-late`, `stops-on-refusal`, `new-id-on-repeat`,
+//!   `loses-store`, `no-diskless`, `two-proxy-leaders`, `past-the-edge`,
+//!   `matchmakers-stay`, `stops-reading`, `leads-without-term`,
+//!   `leads-late`, `stops-on-refusal`, `new-id-on-repeat`,
 //!   `never-silent`, `health-hides-task`, `health-trusts-address`,
 //!   `status-trusts-silence`, `status-trusts-address`,
-//!   `status-keeps-controller`, `status-keeps-members`,
+//!   `status-keeps-controller`, `status-keeps-members`, `status-forgets-lost`,
 //!   `status-has-no-limit`, `registers-unasked`, `chain-keeps-its-end`,
 //!   `chain-trusts-silence`, `never-truncates`, `truncates-at-once`.
 
@@ -30,19 +32,26 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let campaign = match args.as_slice() {
         [command, level, number] => campaign(command, level, number),
+        [command, level, number, machines] => {
+            let machines = machines.parse().ok();
+            let campaign = campaign(command, level, number);
+            campaign.and_then(|campaign| Some(campaign.machines(machines?)))
+        }
         _ => None,
     };
     let Some(campaign) = campaign else {
         eprintln!(
             "usage: cell run|waves|canary|canary-waves|format-again|older-manifest|loses-manifest|loses-store\
-             |no-diskless|two-proxy-leaders|stops-reading|leads-without-term|leads-late\
+             |no-diskless|two-proxy-leaders|past-the-edge|matchmakers-stay|stops-reading\
+             |leads-without-term|leads-late\
              |stops-on-refusal|new-id-on-repeat|never-silent\
              |health-hides-task|health-trusts-address\
              |status-trusts-silence|status-trusts-address|status-keeps-controller\
-             |status-keeps-members|status-has-no-limit|registers-unasked|chain-keeps-its-end\
-             |chain-trusts-silence|never-truncates|truncates-at-once \
-             <level> <seeds> \
-             | cell replay|replay-waves <level> <seed>"
+             |status-keeps-members|status-forgets-lost|status-has-no-limit\
+             |registers-unasked|chain-keeps-its-end|chain-trusts-silence\
+             |never-truncates|truncates-at-once \
+             <level> <seeds> [<machines>] \
+             | cell replay|replay-waves <level> <seed> [<machines>]"
         );
         return ExitCode::FAILURE;
     };
@@ -80,6 +89,8 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "loses-store" => Break::LosesStore,
                 "no-diskless" => Break::NoDiskless,
                 "two-proxy-leaders" => Break::TwoProxyLeaders,
+                "past-the-edge" => Break::PastTheEdge,
+                "matchmakers-stay" => Break::MatchmakersStay,
                 "stops-reading" => Break::StopsReading,
                 "leads-without-term" => Break::LeadsWithoutTerm,
                 "leads-late" => Break::LeadsLate,
@@ -92,6 +103,7 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "status-trusts-address" => Break::StatusTrustsAddress,
                 "status-keeps-controller" => Break::StatusKeepsController,
                 "status-keeps-members" => Break::StatusKeepsMembers,
+                "status-forgets-lost" => Break::StatusForgetsLostTasks,
                 "status-has-no-limit" => Break::StatusHasNoLimit,
                 "registers-unasked" => Break::RegistersUnasked,
                 "chain-keeps-its-end" => Break::ChainKeepsItsEnd,

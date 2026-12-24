@@ -33,7 +33,7 @@ paros-journal for `JournalConfig` and its types, never for a task.
   and the ids. `src/cell/bytes.rs` → the bytes, version 1, by hand: a pure
   crate has no serde. A reader is total.
 - `examples/cell.rs` → the one example, run by the `checks` job.
-- `src/cell/tests.rs` → the rules of a journal of another shape than
+- `src/cell/tests.rs` → the rules that need more shapes than
   `Shape::CELL`.
 - `tests/` → one test for each rule: `cell.rs`, `register.rs`, `health.rs`,
   `reign.rs`, `seats.rs`. Each fails when its rule is taken out.

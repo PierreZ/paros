@@ -231,13 +231,13 @@ fn ids(booking: &Booking) -> Vec<u64> {
 
 #[test]
 fn only_a_missed_seat_is_given() {
-    let mut cell = cell(6, 0);
+    let mut cell = cell(7, 0);
     let carries = |n: &u64| {
         let nodes = &booking(&cell, CONTROL).nodes;
         nodes.all().any(|(_, on)| on.0 == *n)
     };
-    let without = (1..=6).find(|n| !carries(n)).expect("five of six");
-    let with = (1..=6).find(carries).expect("five of six");
+    let without = (1..=7).find(|n| !carries(n)).expect("six of seven");
+    let with = (1..=7).find(carries).expect("six of seven");
     // Nobody lost the seat of a machine that runs, or of one with no seat.
     refused(&mut cell, node_seat(with, FREE), Refusal::Seated);
     refused(&mut cell, node_seat(without, FREE), Refusal::Seated);
@@ -387,10 +387,15 @@ fn seat_at(bytes: &[u8], id: u64, on: u64) -> usize {
 
 #[test]
 fn a_state_with_a_seat_at_a_new_address_is_refused() {
-    let mut cell = cell(7, 0);
+    let mut cell = cell(8, 0);
     let before = booking(&cell, CONTROL).clone();
-    // A machine with a controller has a node and a matchmaker too.
-    let lost = before.controllers.values().next().expect("a controller").0;
+    // A machine with a node, a matchmaker and a controller.
+    let matchmakers: Vec<MachineId> = before.matchmakers.all().map(|(_, on)| on).collect();
+    let lost = before
+        .controllers
+        .values()
+        .find(|on| matchmakers.contains(on));
+    let lost = lost.expect("one machine with the three").0;
     replace(&mut cell, u8::try_from(lost).expect("small"), 70);
     let missing = cell.missing();
     let command = cell.seat(missing.first().expect("the control journal"));
@@ -398,7 +403,7 @@ fn a_state_with_a_seat_at_a_new_address_is_refused() {
     let bytes = cell.checkpoint();
     assert_eq!(Cell::restore(&bytes).as_ref(), Some(&cell));
     // The same state, with one new task on a machine at another address.
-    let other = (1..=7).find(|n| before.tasks().all(|(_, on)| on.0 != *n));
+    let other = (1..=8).find(|n| before.tasks().all(|(_, on)| on.0 != *n));
     let other = other.expect("two machines are free");
     let old = ids(&before);
     let new: Vec<u64> = ids(booking(&cell, CONTROL))
@@ -437,7 +442,7 @@ fn a_state_with_two_members_at_one_address_is_refused() {
     let matchmakers: Vec<_> = matchmakers.map(|(id, on)| (id.0, on.0)).collect();
     for members in [nodes, matchmakers] {
         let [(_, lost), (id, on), ..] = members[..] else {
-            panic!("three members: {members:?}");
+            panic!("the members: {members:?}");
         };
         let mut cell = cell(5, 0);
         replace(&mut cell, u8::try_from(lost).expect("small"), 50);
@@ -452,7 +457,7 @@ fn a_state_with_two_members_at_one_address_is_refused() {
 
 #[test]
 fn a_description_has_three_controllers_or_more() {
-    let mut cell = cell(3, 0);
+    let mut cell = cell(4, 0);
     replace(&mut cell, 3, 30);
     seat_all(&mut cell);
     let opened = cell.describe(cell.control());

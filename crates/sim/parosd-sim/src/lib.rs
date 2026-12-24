@@ -45,8 +45,8 @@ use std::net::SocketAddr;
 use moonpool_sim::SimulationError;
 use paros_control::cell::WriteLimits;
 
-/// How many machines form the cell: three members and two spares for each
-/// journal.
+/// How many machines form the cell, if a campaign gives no other number: the
+/// four members of the grid of each journal, and one spare.
 pub const MACHINES: usize = 5;
 
 /// The name of the group of the machines.

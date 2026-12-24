@@ -270,7 +270,9 @@ says "$(socket_of 1)  *- .* (new machine, not registered)$" parosctl show acme/o
 journals_work
 read_all
 
-step_a_machine_loses_its_disk
+# It is the second lost disk, and the first one took the one spare node of each
+# journal: the journals go on with three nodes of their grids.
+step_a_machine_loses_its_disk "Cannot heal (4 journals have "
 
 echo "== SIGTERM ends each parosd with code 0"
 # shellcheck disable=SC2086
