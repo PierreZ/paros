@@ -73,7 +73,6 @@ journals that had a member on it use a spare, and `status` says `Healthy` again.
 | a crash | `docker compose kill parosd2` | `docker compose start parosd2` |
 | a frozen machine | `docker compose pause parosd2` | `docker compose unpause parosd2` |
 | a cut of the network | `docker compose exec parosd2 ip link set eth0 down` | the same with `up` |
-| a lost disk | `nix run .#compose -- wipe 2` | it starts at once, as a new machine |
 
 Break one machine at a time to see the cell heal. With two broken at once, a
 journal can stop until one is back, and it loses no record.
@@ -91,6 +90,30 @@ parosctl write acme/orders "the controller is dead"
 Another machine takes its place in ten to fifteen seconds, and `create` waits for
 it. Until then `status` names the dead one, or none. Writes and reads do not need
 the controller. Start the machine again with `docker compose start` and its name.
+
+## Lose a disk
+
+A machine whose disk is empty joins again as a new machine. In the second
+terminal, then in the shell:
+
+```sh
+nix run .#compose -- wipe 4
+```
+
+```sh
+parosctl status                          # Health - Healthy
+parosctl create acme/refunds             # The journal `acme/refunds' has been created
+parosctl write acme/refunds "on a new disk"
+parosctl read acme/orders                # every record
+```
+
+The controller takes the new machine in a few seconds, and new journals can use
+it. The journals that the machine had move to their spares. When the machine was
+the controller, all this takes ten to fifteen seconds more.
+
+A journal has two spares, and this step used one. **Wipe one machine at a
+time, and only when `parosctl status` says `Healthy`.** Two at once can delete the
+records of a journal for ever.
 
 ## Kill all five
 
@@ -146,12 +169,10 @@ starts it again. `parosctl init` forms the cell one time. The README of `parosd`
 
 ## Not yet
 
-- A machine that lost its directory joins again as a new machine, and `init`
-  says that the old one lost its disk. The cell does not register it yet, so
-  the journals do not get their spares back
-  ([#1898](https://github.com/PierreZ/paros/issues/1898),
-  [#1912](https://github.com/PierreZ/paros/issues/1912)). Do not wipe a
-  second machine.
+- An old journal does not get its spares back after a machine lost its
+  directory ([#1912](https://github.com/PierreZ/paros/issues/1912)). It has two
+  spares, so it does not survive the loss of many directories, one after the
+  other.
 - The journal has no grids and separate replicas yet
   ([#1987](https://github.com/PierreZ/paros/issues/1987)).
 

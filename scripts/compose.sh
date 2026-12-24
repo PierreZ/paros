@@ -44,7 +44,7 @@ wipe() {
   local n=$1
   [[ "$n" = [1-5] ]] || fail "\`wipe' takes one machine, 1 to 5"
   docker compose rm --stop --force "parosd$n"
-  docker volume rm "paros_disk$n"
+  docker volume rm "${COMPOSE_PROJECT_NAME:-paros}_disk$n"
   docker compose up --detach "parosd$n"
 }
 

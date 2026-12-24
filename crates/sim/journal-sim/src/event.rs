@@ -37,6 +37,7 @@ pub mod store;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use moonpool_sim::StateHandle;
 
@@ -499,6 +500,26 @@ pub enum Event {
         /// The client and id of the request on the wire.
         wire: (u64, u64),
     },
+    /// A handle sends a copy of a request to a batcher. The judge of the
+    /// silent batchers reads it.
+    Copy {
+        /// The connection of the handle.
+        connection: u64,
+        /// The client and id of the request on the wire.
+        wire: (u64, u64),
+        /// The index of the batcher.
+        batcher: usize,
+        /// The number of batchers of the journal.
+        batchers: usize,
+        /// The re-send period of the handle.
+        resend: Duration,
+        /// The time of the copy, on the clock of the simulation.
+        at: Duration,
+        /// How many times the workload waited again on a ticket before this
+        /// copy: a copy of a later wait shows no silence, because the caller
+        /// may have dropped the wait before it.
+        waits: u64,
+    },
     /// A reply to the request with client and id `wire` on the wire reached
     /// the handle.
     Replied {
@@ -545,6 +566,7 @@ impl Event {
             Event::Stops { .. } => Some("write path task stops"),
             Event::Reply { .. } => Some("reply"),
             Event::Sent { .. } => Some("request on the wire"),
+            Event::Copy { .. } => Some("copy to a batcher"),
             Event::Replied { .. } => Some("reply on the wire"),
             Event::Call { .. }
             | Event::Answer { .. }

@@ -700,7 +700,15 @@ impl ParosJournal {
             // simulation keeps the first one whole.
             paros_journal::shard::declare_first(&config, paros_journal_moonpool::address::host);
         }
-        let network = writers::Writers::new(network, self.writer_break, number, ctx, self.journal);
+        let network = writers::Writers::new(
+            network,
+            self.writer_break,
+            number,
+            ctx,
+            self.journal,
+            &config,
+        );
+        let waits = Arc::clone(&network.waits);
         let (handle, receiver) = Handle::new(
             config.clone(),
             address,
@@ -715,6 +723,7 @@ impl ParosJournal {
         };
         Ok(Opened {
             handle,
+            waits,
             config,
             driver: Box::pin(driver),
         })
@@ -763,6 +772,15 @@ pub fn node_task(id: NodeId) -> TaskId {
 /// incarnation `n` of task `t` is task `t + n * STRIDE`, above every task
 /// of the topology.
 const STRIDE: u16 = 1024;
+
+/// The task of the topology whose machine runs task `id`: `id` itself, or the
+/// task that `id` is a later incarnation of ([`incarnation`]).
+fn machine_task(topology: &Topology, id: TaskId) -> Option<&Task> {
+    topology
+        .tasks
+        .iter()
+        .find(|task| task.id.0 == id.0 % STRIDE)
+}
 
 /// How many nodes, or matchmakers, one machine runs at most in one
 /// iteration: the port of
@@ -1650,8 +1668,14 @@ impl Tasks for ParosJournal {
         // Every seed runs its controllers, as a journal does: one on each
         // process of their group.
         let controllers = Topology::processes_in(ctx, "controllers");
-        // Swarm: zero to two batchers and zero to two unbatchers.
-        let batchers = ctx.random().random_range(0..MOST_BATCHERS + 1);
+        // Swarm: zero to two batchers and zero to two unbatchers. A handle
+        // that forgets a silent batcher needs another one to pass it over
+        // for.
+        let least = match self.writer_break {
+            Some(WriterBreak::ForgetsSilence) => MOST_BATCHERS,
+            _ => 0,
+        };
+        let batchers = ctx.random().random_range(least..MOST_BATCHERS + 1);
         let unbatchers = ctx.random().random_range(0..MOST_BATCHERS + 1);
         // Swarm: zero, two or three proxy leaders, more than the failures
         // that the first configuration tolerates (a tier of `f + 1` or
@@ -2446,6 +2470,7 @@ impl System for ParosJournal {
     async fn connect(&self, ctx: &SimContext) -> SimulationResult<Connection> {
         let Opened {
             handle,
+            waits,
             config,
             driver,
         } = self.open(ctx, None).await?;
@@ -2465,6 +2490,7 @@ impl System for ParosJournal {
             shards: ctx.shards(),
             hosts,
             tickets: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+            waits,
         };
         Ok(Connection {
             client: Arc::new(client),
@@ -2480,6 +2506,8 @@ pub type JournalHandle = Handle<WorkloadNetwork, WorkloadClock>;
 pub struct Opened {
     /// The handle.
     pub handle: JournalHandle,
+    /// The caller counts here each time it waits on a ticket again.
+    waits: Arc<AtomicU64>,
     /// The configuration of the journal.
     pub config: JournalConfig,
     /// The network runtime of the handle: the caller polls it beside its
@@ -2509,6 +2537,9 @@ struct ParosClient {
     tickets: std::sync::Mutex<
         std::collections::BTreeMap<Vec<Value>, Ticket<WorkloadNetwork, WorkloadClock>>,
     >,
+    /// How many times a write waited on its ticket again
+    /// ([`Event::Copy`](crate::event::Event::Copy)).
+    waits: Arc<AtomicU64>,
 }
 
 type WorkloadNetwork = writers::Writers<SimNetwork>;
@@ -2642,6 +2673,7 @@ impl ParosClient {
                 true,
                 "journal-sim: a many-writer write waits on its ticket again"
             );
+            self.waits.fetch_add(1, Ordering::Relaxed);
             ticket
         } else {
             let ticket = self
