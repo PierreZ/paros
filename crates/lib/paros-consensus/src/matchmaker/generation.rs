@@ -17,8 +17,9 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use super::{
-    DecreeRecord, Matchmaker, MatchmakerPhase, MatchmakerWriteOp, PendingBootstrap,
-    ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply, ReconfigureRequest, Registration,
+    DecreeRecord, Matchmaker, MatchmakerPhase, MatchmakerWriteOp, PageTaken, PagedRegistry,
+    PendingBootstrap, ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply, ReconfigureRequest,
+    Registration, RegistryPage, Transfer,
 };
 use crate::acceptor::{AcceptOutcome, Acceptor, PrepareOutcome};
 use crate::contract::write::AcceptorWrite;
@@ -45,8 +46,11 @@ impl Matchmaker {
         let floor = self.hard_state.gc_watermark();
         let generation = self.hard_state.generation;
         let outcome = match request.purpose {
-            ReconfigurePurpose::Stop { generation } => self.on_stop(generation),
-            ReconfigurePurpose::Bootstrap { bootstrap } => self.on_bootstrap(bootstrap),
+            ReconfigurePurpose::Stop {
+                generation,
+                from_ballot,
+            } => self.on_stop(generation, from_ballot),
+            ReconfigurePurpose::Bootstrap { set, page } => self.on_bootstrap_page(set, page),
             ReconfigurePurpose::DecreePrepare { generation, ballot } => {
                 self.on_decree_prepare(generation, ballot)
             }
@@ -121,7 +125,11 @@ impl Matchmaker {
     /// frozen registry never changes, so two reports of one member agree
     /// whenever they are asked. The stop names no target: each owner
     /// brings its own to the decree, which serializes the proposals.
-    fn on_stop(&mut self, generation: MatchmakerGeneration) -> ReconfigureOutcome {
+    fn on_stop(
+        &mut self,
+        generation: MatchmakerGeneration,
+        from_ballot: Option<Ballot>,
+    ) -> ReconfigureOutcome {
         if !self.serves_handover_of(generation) {
             return self.refusal();
         }
@@ -138,33 +146,100 @@ impl Matchmaker {
         );
         ReconfigureOutcome::Stopped {
             generation,
-            registry: self.frozen_registry(),
+            page: self
+                .frozen_registry()
+                .page(from_ballot, self.limits.registry_page),
             successor: self.hard_state.successor.clone(),
             decree_promised: self.hard_state.decree.promised,
         }
     }
 
-    /// Hold a proposed successor's reconstruction durably, pending its
-    /// decree. A held bootstrap is never replaced (see [`PendingBootstrap`]
-    /// for why two reconstructions may meet).
-    fn on_bootstrap(&mut self, bootstrap: PendingBootstrap) -> ReconfigureOutcome {
-        let me = self.config.id;
+    /// Take one page of a bootstrap of `set` (departure M17). The refusals
+    /// of [`Self::bootstrap_refusal`] come first, on each page. A member that
+    /// holds a bootstrap of `set` answers `Bootstrapped` and keeps no page.
+    /// Else the page goes to the transfer of `(set, digest)` when it starts
+    /// at the cursor of that transfer; the last page, once the rebuilt
+    /// registry matches its digest, is held as today. Every other case
+    /// answers the cursor this member holds.
+    fn on_bootstrap_page(&mut self, set: MatchmakerSet, page: RegistryPage) -> ReconfigureOutcome {
+        if let Some(refusal) = self.bootstrap_refusal(&set) {
+            return refusal;
+        }
+        if self.hard_state.pending.iter().any(|p| p.set == set) {
+            self.transfers.retain(|t| t.set != set);
+            return ReconfigureOutcome::Bootstrapped { set };
+        }
+        let digest = page.digest;
+        let index = self
+            .transfers
+            .iter()
+            .position(|t| t.set == set && t.walk.digest() == digest);
+        let held = index.map(|i| self.transfers[i].walk.clone());
+        let (taken, walk) = PagedRegistry::take(held.as_ref(), page);
+        let next_from_ballot = match taken {
+            PageTaken::Whole(registry) => {
+                self.transfers.retain(|t| t.set != set);
+                return self.on_bootstrap(PendingBootstrap { set, registry });
+            }
+            PageTaken::Ignored => held.as_ref().and_then(PagedRegistry::next),
+            PageTaken::Broken => {
+                if let Some(i) = index {
+                    self.transfers.remove(i);
+                }
+                None
+            }
+            PageTaken::More(next) => {
+                let walk = walk.expect("a walk that asks a next page is kept");
+                self.fed = self.fed.saturating_add(1);
+                if let Some(i) = index {
+                    self.transfers[i].walk = walk;
+                    self.transfers[i].fed = self.fed;
+                } else {
+                    if self.transfers.len() >= self.limits.bootstrap_transfers {
+                        probe!(
+                            reachable,
+                            "matchmaker: a new bootstrap transfer takes the place of the one fed least recently"
+                        );
+                        let oldest = self
+                            .transfers
+                            .iter()
+                            .enumerate()
+                            .min_by_key(|(_, t)| t.fed)
+                            .map(|(i, _)| i)
+                            .expect("a full buffer holds a transfer");
+                        self.transfers.remove(oldest);
+                    }
+                    self.transfers.push(Transfer {
+                        set: set.clone(),
+                        walk,
+                        fed: self.fed,
+                    });
+                }
+                Some(next)
+            }
+        };
+        assert!(
+            self.transfers.len() <= self.limits.bootstrap_transfers,
+            "a matchmaker keeps at most its bound of bootstrap transfers"
+        );
+        ReconfigureOutcome::BootstrapPaged {
+            set,
+            digest,
+            next_from_ballot,
+        }
+    }
+
+    /// The refusal of a bootstrap of `set`, or `None` when this member may
+    /// hold one: its store keeps its identity mark, it is a member, the set
+    /// moves it forward, and no other set of that generation is settled
+    /// here.
+    fn bootstrap_refusal(&mut self, set: &MatchmakerSet) -> Option<ReconfigureOutcome> {
         let current = self.set();
-        let current_generation = current.generation;
-        let set = bootstrap.set.clone();
-        // Wire hygiene: a proposal this matchmaker is not in, or one
-        // that would not move it forward, is refused whole. So is a competing
-        // proposal for a generation already settled here: once a
-        // successor is recorded, nothing else at its generation can
-        // ever be chosen, and storing it would keep a whole registry
-        // copy durable forever. The refusal names the successor, so
-        // the stale reconfigurer adopts it instead. A reconstruction with a
-        // registration below its own watermark is refused too.
         let settled = self
             .hard_state
             .successor
             .as_ref()
-            .is_some_and(|s| set.generation <= s.generation && set != *s);
+            .is_some_and(|s| set.generation <= s.generation && set != s);
         // A store with no identity mark lost its contents (rule 1 of #1766
         // (matchmaker failure: one owner)): a late copy of a bootstrap must
         // never bring it back under its id with a stale registry.
@@ -173,15 +248,28 @@ impl Matchmaker {
                 reachable,
                 "matchmaker: a store with no identity mark refuses a bootstrap"
             );
-            return self.refusal();
+            return Some(self.refusal());
         }
-        if !set.contains(me)
-            || set.generation <= current.generation
-            || settled
-            || !bootstrap.registry.holds_nothing_below()
-        {
-            return self.refusal();
+        if !set.contains(self.config.id) || set.generation <= current.generation || settled {
+            return Some(self.refusal());
         }
+        None
+    }
+
+    /// Hold a proposed successor's reconstruction durably, pending its
+    /// decree. A held bootstrap is never replaced (see [`PendingBootstrap`]
+    /// for why two reconstructions may meet).
+    fn on_bootstrap(&mut self, bootstrap: PendingBootstrap) -> ReconfigureOutcome {
+        let current = self.set();
+        let current_generation = current.generation;
+        let set = bootstrap.set.clone();
+        // `on_bootstrap_page` refused every page that `bootstrap_refusal`
+        // refuses, and a walk rebuilt this registry from pages that each
+        // held nothing below their watermark.
+        assert!(
+            bootstrap.registry.holds_nothing_below(),
+            "a whole bootstrap holds nothing below its watermark"
+        );
         // Keyed by the proposed set: two reconfigurers may bootstrap this
         // matchmaker into two different proposed successors of one
         // generation, and only the chosen one activates.
@@ -598,6 +686,14 @@ impl Matchmaker {
         self.hard_state.endpoints = successor.endpoints().map(|(_, e)| e.clone()).collect();
         self.hard_state.phase = MatchmakerPhase::Active;
         self.hard_state.successor = None;
+        // The prune dropped every other set of this generation, and the
+        // successor's own transfers went when its bootstrap was held.
+        assert!(
+            self.transfers
+                .iter()
+                .all(|t| t.set.generation > successor.generation),
+            "an activation finds no transfer at or below its generation"
+        );
         self.hard_state.decree = DecreeRecord::default();
         // Every caller pruned the settled bootstraps first, and the
         // successor's own was taken above: what stays is for later sets.
@@ -655,6 +751,9 @@ impl Matchmaker {
     /// freeze, promise and vote of every later generation more expensive,
     /// forever. Returns whether anything was dropped.
     fn prune_settled_pending(&mut self, successor: &MatchmakerSet) -> bool {
+        // A transfer of a set that can no longer be chosen goes with it.
+        self.transfers
+            .retain(|t| t.set.generation > successor.generation || t.set == *successor);
         let before = self.hard_state.pending.len();
         self.hard_state
             .pending

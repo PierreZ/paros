@@ -9,8 +9,9 @@ paros-client, because a machine finds the controller as a client does.
   → the lock, the runtime, the signals, the exit codes and the lines on stderr,
   and nothing else.
 - `src/disk.rs` → the manifest (`EntryList` of paros-journal-moonpool) and the
-  stores. The order never changes: format the store, write "formatted", run the
-  task. A lost manifest makes a new machine, and its stores are deleted first.
+  stores. The order never changes for a task with a store: format the store, write
+  "formatted", run the task. A task with an index and no store can run before
+  (`Start::Inherited`). A lost manifest makes a new machine, and its stores are deleted first.
   `Watch::opened` hears of it before that.
 - `src/follow.rs` → the reader of the control journal. It gives a state only
   after a whole read, and a failed read gives none. A request that waits for a
@@ -22,6 +23,7 @@ paros-client, because a machine finds the controller as a client does.
   reign. `src/controller/create.rs` → one request that ends in a
   record. A declaration of `forming` ends with its `Declared`, unless the write
   was sent. `src/controller/register.rs` → what a registration checks first.
+  `src/controller/seats.rs` → the seats of a lost machine.
   `src/controller/compact.rs` → the checkpoint and the truncate.
 - `src/journal.rs` → `open`, for the reader, the controller and the election.
 - `src/tasks.rs` → one future for each task. `src/watch.rs` → `Watch`, the

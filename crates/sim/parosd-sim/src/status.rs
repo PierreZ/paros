@@ -318,6 +318,11 @@ pub(crate) fn truth(
             let matchmaker = one.spare_matchmakers.contains(id) && whole(&one.lost_matchmakers);
             !holds(one) && (node || matchmaker)
         };
+        // A machine that lost its disk holds nothing.
+        let journals = match state(id) {
+            MachineState::Lost => &[],
+            _ => journals,
+        };
         MachineLine {
             socket: machine.socket,
             state: state(id),

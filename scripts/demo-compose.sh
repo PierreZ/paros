@@ -93,8 +93,8 @@ breaks_and_heals "a cut of the network" \
 
 step_the_controller_dies
 # The spare node of each journal takes the place of the lost one, and the new
-# machine does not run the replicas and the other roles of the old one.
-step_a_machine_loses_its_disk 'Healthy$' "Short ("
+# machine takes the seats of the old one.
+step_a_machine_loses_its_disk 'Healthy$'
 
 echo "== kill of all five, and a start on the same disks"
 docker compose kill

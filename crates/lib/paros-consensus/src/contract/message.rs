@@ -540,7 +540,8 @@ pub enum Message {
         /// The number of this beat: how many beats its sender broadcast
         /// since it booted, this one included. A replica of the tier echoes
         /// it with the ballot ([`Message::ChosenWatermark`]), so the leader
-        /// orders the answers of a place of the tier.
+        /// orders the answers of a place of the tier. A learner answers a copy
+        /// of a beat, and starts no catch-up for it. Zero is no number.
         #[cfg_attr(feature = "serde", serde(default))]
         beat: u64,
     },

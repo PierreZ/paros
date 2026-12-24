@@ -113,16 +113,23 @@ fn holds_with(machines: usize, level: Level, wanted: &[&'static str]) {
 
 /// Runs green rounds at `level` with the faults in waves, until a wave took the
 /// turn from a controller that served when it began, and a cell, maybe of
-/// another seed, answered a creation in a later wave.
-fn holds_in_waves(level: Level) {
-    let wanted = [
+/// another seed, answered a creation in a later wave, and each of `more`
+/// happened.
+fn holds_in_waves(level: Level, more: &[&str]) {
+    let mut wanted = vec![
         "faults take the turn from a controller that served",
         "creation answered in a later wave",
     ];
+    wanted.extend(more);
+    // One seed for each core: such a seed is long.
+    reaches(|| Campaign::new(level, 4).in_waves(), &wanted);
+}
+
+/// Runs green rounds of `campaign` until each of `wanted` happened.
+fn reaches(campaign: impl Fn() -> Campaign, wanted: &[&str]) {
     let mut seen = BTreeMap::new();
     for _ in 0..ROUNDS {
-        // One seed for each core: such a seed is long.
-        let report = Campaign::new(level, 4).in_waves().run();
+        let report = campaign().run();
         println!("{}", report.text());
         assert!(report.is_green(), "{}", report.text());
         for (what, count) in report.counts {
@@ -132,7 +139,7 @@ fn holds_in_waves(level: Level) {
             return;
         }
     }
-    panic!("{level:?}: no wave did all of {wanted:?}: {seen:?}");
+    panic!("the runs did not do all of {wanted:?}: {seen:?}");
 }
 
 /// Runs rounds at `level` with machines that break a rule, until a
@@ -214,6 +221,8 @@ fn a_cell_heals_from_a_lost_disk() {
         Level::Wipe,
         &[
             "machine lost its disk",
+            "journal got the seats of a lost machine",
+            "empty machine ran a task of the machine before it",
             "lost node answers",
             "lost node of a created journal answers",
             "journals went on without one machine",
@@ -224,7 +233,7 @@ fn a_cell_heals_from_a_lost_disk() {
             "status showed a replaced machine and one that is down",
             "machine registered",
             "machine with a new id starts at a checkpoint",
-            "register of a replaced machine",
+            "one more machine held down after the journals healed",
             "late register refused while faults ran",
             "machine with a matchmaker in force held down",
             "cell settled with its machine back",
@@ -242,6 +251,7 @@ fn a_cell_of_six_goes_on_without_two_machines() {
         &[
             "machine lost its disk",
             "journals went on without two machines",
+            "one more machine held down after the journals healed",
             "journal went on with one proxy leader",
             "health showed a replaced machine and one that is down",
             "status showed a replaced machine and one that is down",
@@ -303,12 +313,29 @@ fn a_cell_holds_under_every_fault() {
 
 #[test]
 fn restarts_strike_a_controller_that_serves() {
-    holds_in_waves(Level::Reboot);
+    holds_in_waves(Level::Reboot, &[]);
 }
 
 #[test]
 fn every_fault_strikes_a_controller_that_serves() {
-    holds_in_waves(Level::Top);
+    holds_in_waves(Level::Top, &["register of a replaced machine"]);
+}
+
+/// Every first machine loses its disk, one after the other, and then the whole
+/// cell restarts. A journal loses more machines than it had spares.
+#[test]
+fn a_cell_outlives_every_first_machine() {
+    let wanted = [
+        "journal got the seats of a lost machine",
+        "first member of the control journal lost its disk",
+        "control journal lost more machines than its first spares",
+        "created journal lost more machines than its first spares",
+        "controller stopped after it gave seats",
+        "register of a replaced machine",
+        "whole cell restarted with no first machine",
+    ];
+    // Two seeds: such a seed is long.
+    reaches(|| Campaign::new(Level::Calm, 2).replaces(), &wanted);
 }
 
 #[test]
@@ -349,6 +376,15 @@ fn a_machine_that_loses_a_matchmaker_store_with_no_fault_turns_red() {
 #[test]
 fn a_machine_that_starts_no_diskless_task_again_turns_red() {
     turns_red(Level::Reboot, Break::NoDiskless, &["whole again:"]);
+}
+
+#[test]
+fn an_empty_machine_that_waits_for_its_seats_turns_red() {
+    turns_red(
+        Level::Wipe,
+        Break::WaitsForSeat,
+        &["in the cell with no seat"],
+    );
 }
 
 #[test]
@@ -400,6 +436,11 @@ fn a_journal_that_keeps_its_matchmakers_on_a_dead_machine_turns_red() {
 }
 
 #[test]
+fn a_journal_that_retires_its_nodes_turns_red() {
+    turns_red(Level::Calm, Break::RetiresNodes, &["was asked to retire"]);
+}
+
+#[test]
 fn a_machine_that_stops_reading_the_control_journal_turns_red() {
     turns_red(Level::Calm, Break::StopsReading, &["liveness:"]);
 }
@@ -422,6 +463,16 @@ fn a_takeover_that_goes_on_after_the_lease_turns_red() {
 #[test]
 fn a_controller_that_stops_on_a_refusal_turns_red() {
     turns_red(Level::Calm, Break::StopsOnRefusal, &["liveness:"]);
+}
+
+#[test]
+fn a_controller_that_gives_no_seat_turns_red() {
+    turns_red(Level::Wipe, Break::NeverSeats, &["seats:"]);
+}
+
+#[test]
+fn a_controller_that_books_no_spares_turns_red() {
+    turns_red(Level::Calm, Break::FewSpares, &["spare nodes, and"]);
 }
 
 #[test]

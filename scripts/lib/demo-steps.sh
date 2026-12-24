@@ -158,25 +158,22 @@ step_the_controller_dies() {
   says "^The cell is available\.$" parosctl status
 }
 
-# What `status' adds while a journal has a replica or an unbatcher that is down.
-SLOW="[0-9]* journals* ha[a-z]* a replica or an unbatcher that is down"
-
-# step_a_machine_loses_its_disk BEFORE AFTER: it joins again as a new machine.
-# `status' gives the health of the journals as BEFORE, and then as AFTER.
+# step_a_machine_loses_its_disk HEALTH: it joins again as a new machine, and then
+# `status' gives the health of the journals as HEALTH.
 step_a_machine_loses_its_disk() {
-  local began before=$1 after=$2
+  local began health=$1
   echo "== a machine loses its disk: it joins again as a new machine"
-  # The members must heal between two losses.
-  says "^  Health  *- $before" parosctl status
+  # The journals must heal between two losses.
+  says "^  Health  *- Healthy$" parosctl status
   began=$(now)
   wipe_machine 4
   # `status details' says that the address answers once the cell holds the new
   # machine there.
   says "^  $(socket_of 4)  *answers" parosctl status details
   echo "the cell took the new machine $(since "$began") after the start of the wipe"
-  says "^  Health  *- $after" parosctl status
-  echo "\`status' says '$after' $(since "$began") after the start of the wipe"
-  says "^The cell is available\. $SLOW" parosctl status
+  says "^  Health  *- $health" parosctl status
+  echo "\`status' says '$health' $(since "$began") after the start of the wipe"
+  says "^The cell is available\.$" parosctl status
   wrote parosctl write acme/orders "a disk is lost"
   parosctl create acme/refunds
   parosctl write acme/refunds "on a new disk"

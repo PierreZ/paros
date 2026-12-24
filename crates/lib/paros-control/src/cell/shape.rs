@@ -61,6 +61,17 @@ impl IndexRole {
         }
     }
 
+    /// Whether a task of the role keeps nothing on disk. Only such a task can
+    /// run on a machine that has no seat for it ([`Start::Inherited`]).
+    ///
+    /// [`Start::Inherited`]: super::Start::Inherited
+    pub(super) fn keeps_nothing(self) -> bool {
+        match self {
+            Self::ProxyLeader | Self::Batcher | Self::Unbatcher => true,
+            Self::Replica => false,
+        }
+    }
+
     pub(super) fn from_tag(tag: u8) -> Option<Self> {
         Self::ALL.into_iter().find(|role| role.tag() == tag)
     }
@@ -117,7 +128,7 @@ impl Shape {
     const REPLICAS: u32 = 3;
 
     /// The tasks of each role that keeps nothing on disk. One is enough to
-    /// work, and nothing replaces a lost one before a machine registers at its
+    /// work, and nothing replaces a lost one before a machine comes back at its
     /// address, so three of them live through two losses, as the nodes of a
     /// journal with two spares do.
     const STATELESS: u32 = 3;

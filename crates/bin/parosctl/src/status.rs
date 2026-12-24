@@ -17,9 +17,9 @@
 //!   matchmakers, and from its tasks with an index: the replicas, the proxy
 //!   leaders, the batchers and the unbatchers, each on its machine. A node or a
 //!   matchmaker that lost its store never answers again, also when its machine
-//!   does: it is no spare. A task with an index has no spare: it comes back when
-//!   its machine is back with its disk. A new machine at the address does not run
-//!   it. A replica that starts again from an empty store counts as whole while it
+//!   does: it is no spare. A task with an index has no spare: it comes back with
+//!   its machine, or with the new machine at the address, which takes its seat. A
+//!   replica that starts again from an empty store counts as whole while it
 //!   catches up, because no call tells it apart.
 //! - **The fault tolerance** is the one of the weakest journal, the two
 //!   journals of the cell included: the machines that can stop with no
@@ -131,14 +131,15 @@ pub enum JournalState {
     /// runs.
     Healthy,
     /// It works, its members are whole, and a task with an index is down
-    /// ([`JournalLine::down`]). It is whole again when the machine
-    /// comes back with its disk.
+    /// ([`JournalLine::down`]). It is whole again when its machine comes
+    /// back, or a new machine at the address takes the seat.
     Short,
     /// It works, and it is not whole.
     Healing(Healing),
     /// It works, and it cannot replace a member: no spare is left for one that
-    /// does not answer, or too few replicas answer to end a move. It heals only
-    /// when a machine comes back with its stores.
+    /// does not answer, or too few replicas answer to end a move. It heals when
+    /// the machine of one of them comes back, with its store or as a new
+    /// machine with an empty disk.
     CannotHeal,
     /// Too many members, or all the tasks of another role, are on machines
     /// that do not answer.
@@ -169,7 +170,8 @@ pub struct MachineLine {
     /// Its state.
     pub state: MachineState,
     /// The journals where it holds a member in force, and those where it
-    /// holds a spare and no member. `None` when one journal is not known. Only
+    /// holds a spare and no member. `None` when one journal is not known. A
+    /// machine that lost its disk holds nothing. Only
     /// a machine that answers says that a spare lost its store: until then, the
     /// spare counts here.
     pub journals: Option<(usize, usize)>,
@@ -491,6 +493,9 @@ impl Facts {
             let holds = |seats: &Seats| seats.members().any(|seat| seat.on == *id);
             let waits = |seats: &Seats| !holds(seats) && seats.spares().any(|on| on == *id);
             let count = |all: &[Seats]| {
+                if state == MachineState::Lost {
+                    return (0, 0);
+                }
                 let members = all.iter().filter(|seats| holds(seats)).count();
                 (members, all.iter().filter(|seats| waits(seats)).count())
             };
@@ -862,7 +867,9 @@ fn no_spare_left(report: &Report) -> String {
     } else {
         ""
     };
-    format!("{who} no spare left{cell}: nothing replaces the next machine that loses its disk.\n")
+    format!(
+        "{who} no spare left{cell}: the next machine that loses its disk must join again before they heal.\n"
+    )
 }
 
 fn machine_row(line: &MachineLine) -> Vec<String> {

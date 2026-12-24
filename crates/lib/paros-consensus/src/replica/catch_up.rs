@@ -14,7 +14,7 @@ use crate::contract::limits::TABLE_ANSWER;
 use crate::journal::ClientId;
 use crate::journal::state::JournalState;
 use crate::replica::catch_up::serve::answer_pages;
-use crate::types::Slot;
+use crate::types::{Ballot, Slot};
 
 /// The lowest slot a `CatchUpRequest` of this learner asked from since its
 /// last trim-point jump. Volatile.
@@ -29,6 +29,8 @@ pub(crate) struct CatchUp {
     /// The pages of one trim point that this learner holds so far, boxed:
     /// a learner seldom holds any, and every node carries a `CatchUp`.
     table: Option<Box<Pages>>,
+    /// The beat that this learner compared its chosen prefix with last.
+    beat: Option<(Ballot, u64)>,
 }
 
 /// The pages of the client table of one trim point that a learner holds.
@@ -146,6 +148,21 @@ pub(crate) enum Page {
 }
 
 impl CatchUp {
+    /// Whether the beat `number` at `ballot` is no copy of the last one. A
+    /// driver may send copies of its last beat while its disk holds it: a
+    /// learner that compared its chosen prefix with each of them would ask for
+    /// the same page, or push it, one time for each copy, and the sender would
+    /// find them all at once. The next beat asks again for what was lost. Zero
+    /// is a beat with no number: it is never a copy.
+    pub(crate) fn first_of(&mut self, ballot: Ballot, number: u64) -> bool {
+        let copy = number > 0 && self.beat == Some((ballot, number));
+        if copy {
+            probe!(reachable, "catch-up: a copy of a beat asks for nothing");
+        }
+        self.beat = Some((ballot, number));
+        !copy
+    }
+
     /// The open request, if it still asks for a slot at or above `need`
     /// (the lowest slot the learner misses); a request below `need` is
     /// answered and dropped here.
