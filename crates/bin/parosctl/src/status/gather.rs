@@ -16,12 +16,12 @@ use futures::future::{Either, join, join_all, join4, select};
 use futures::stream::{self, StreamExt};
 use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::RpcProviders;
+use paros_client::known::known;
 use paros_client::{
     Client, ClientError, Description, JournalName, MachineId, Named, Patience, TenantName, Who,
 };
-use paros_control::cell::Cell;
 use paros_journal::wire::Members;
-use paros_protocol::{Health, MachinesRequest, PlanRequest};
+use paros_protocol::{Health, MachinesRequest};
 
 use super::{Asked, Controller, ControllerFact, Facts, JournalFact, MachineFact};
 
@@ -190,18 +190,12 @@ async fn controller<P: RpcProviders>(near: &Until<P>) -> (Option<ControllerFact>
 
 /// The control journal and the one of the election.
 async fn of_the_cell<P: RpcProviders>(near: &Until<P>) -> [JournalFact; 2] {
-    let calls = near.client.calls();
-    let reply = near
-        .get(calls.catalog(|at| at.plan(), &PlanRequest {}))
-        .await;
-    let plan = (reply.and_then(Result::ok))
-        .and_then(|reply| paros_control::cell::Plan::from_bytes(&reply.plan));
-    let Some(plan) = plan else {
+    // The plan names the first tasks only.
+    let Some(Ok(known)) = near.get(known(near.client.calls())).await else {
         return Default::default();
     };
-    let cell = Cell::formed(&plan);
-    let fact = |booking| journal(near, cell.describe(booking));
-    let (control, election) = join(fact(plan.control()), fact(plan.election())).await;
+    let [control, election] = known.journals;
+    let (control, election) = join(journal(near, control), journal(near, election)).await;
     [control, election]
 }
 
