@@ -29,29 +29,32 @@ pub struct Patience {
     /// The longest wait for one answer. Floor: above zero, and above the
     /// round trip to a machine: a shorter one never gets an answer.
     pub call: Duration,
+    /// How long one machine can be silent before the call also asks the next one
+    /// where the services are. So a dead machine costs this time and not
+    /// [`Patience::call`]. Floor: above zero, and above the usual round trip to
+    /// a machine: a shorter one asks more machines than it needs.
+    pub next: Duration,
     /// The shortest pause after every machine was asked. The pause is
     /// random, up to two times this. Floor: above zero.
     pub pause: Duration,
     /// How long a call goes on. Every machine is asked at least one time,
-    /// also with zero, and the call that waits when the time is over still
-    /// gets its [`Patience::call`]. A call to the controller needs more than
+    /// also with zero, and a question that waits when the time is over still
+    /// gets its [`Patience::call`]. One answer that comes then can still start the
+    /// request, with a [`Patience::call`] of its own. A call to the controller needs more than
     /// the time that a cell takes to give itself a new one.
     pub total: Duration,
 }
 
 impl Patience {
-    /// 3 seconds for a call, 250 ms between rounds, 30 seconds in all.
+    /// 3 seconds for a call, 200 ms before the next machine, 250 ms between
+    /// rounds, 30 seconds in all.
     pub const DEFAULT: Self = Self {
         call: Duration::from_secs(3),
+        next: Duration::from_millis(200),
         pause: Duration::from_millis(250),
         total: Duration::from_secs(30),
     };
 }
-
-/// How long a call waits for one machine before it also asks the next one where
-/// the services are. A machine that is up answers sooner, so a silent one costs
-/// this time and not [`Patience::call`].
-const NEXT: Duration = Duration::from_millis(200);
 
 /// The text of [`CallError::NotReady`].
 pub(crate) const NOT_READY: &str =
@@ -142,8 +145,8 @@ impl<T> Once<T> {
     fn without_answer(reason: &ErrorReason) -> Self {
         match reason {
             // The machine refused the call, so it is there. A runtime with no
-            // room for its own calls says the same; a client that makes one
-            // call at a time does not come near that limit.
+            // room for its own calls says the same; a client that has one
+            // question open for each machine does not come near that limit.
             ErrorReason::Overloaded => Self::NoService,
             _ => Self::Silent,
         }
@@ -214,7 +217,7 @@ impl<P: RpcProviders> Calls<P> {
         patience: Patience,
     ) -> Self {
         assert!(
-            !patience.call.is_zero() && !patience.pause.is_zero(),
+            !patience.call.is_zero() && !patience.next.is_zero() && !patience.pause.is_zero(),
             "a call waits for its answer, and pauses"
         );
         Self {
@@ -470,10 +473,11 @@ impl<P: RpcProviders> Calls<P> {
     }
 
     /// Sends `request` to the service that `route` picks, until an answer
-    /// says more than "ask again". Every machine is asked in turn, each
-    /// with a new look at where the services are. A machine that is silent for
-    /// [`NEXT`] does not hold up the ones after it, and `request` itself goes to
-    /// one service at a time.
+    /// says more than "ask again". A round asks every machine in turn where the
+    /// services are, and sends `request` to what each one names: to one service
+    /// at a time. A machine that is silent for [`Patience::next`] does not hold up
+    /// the ones after it. It still holds up the next round, which starts when
+    /// every machine answered or was silent for [`Patience::call`].
     async fn ask<M>(
         &self,
         route: impl Fn(&WhereReply) -> Option<ServiceClient<P, M>>,
@@ -491,13 +495,15 @@ impl<P: RpcProviders> Calls<P> {
             let mut machines = self.machines.iter();
             let mut asked = FuturesUnordered::new();
             loop {
-                if heard.round.is_some() && self.over(end) {
+                // Then it asks no other machine, and waits for the open questions.
+                let over = heard.round.is_some() && self.over(end);
+                if over && asked.is_empty() {
                     break 'rounds;
                 }
-                let next = machines.next();
+                let next = if over { None } else { machines.next() };
                 asked.extend(next.map(|machine| self.locate(*machine)));
                 let said = if next.is_some() {
-                    let wait = pin!(self.providers.time().sleep(NEXT));
+                    let wait = pin!(self.providers.time().sleep(self.patience.next));
                     match select(asked.next(), wait).await {
                         Either::Left((said, _)) => said,
                         Either::Right(_) => continue,
@@ -514,12 +520,20 @@ impl<P: RpcProviders> Calls<P> {
                     Once::Reply(reply) => reply,
                     Once::NoService => {
                         heard.last = Some(now());
+                        if over {
+                            break 'rounds;
+                        }
                         continue;
                     }
                     Once::Silent => continue,
                 };
                 match Status::try_from(reply.status()) {
-                    Ok(Status::NotReady) => heard.last = Some(now()),
+                    Ok(Status::NotReady) => {
+                        heard.last = Some(now());
+                        if over {
+                            break 'rounds;
+                        }
+                    }
                     Ok(Status::Done) => return Ok(reply),
                     Ok(status) => return Err(CallError::Refused(status)),
                     Err(_) => return Err(CallError::Version),
