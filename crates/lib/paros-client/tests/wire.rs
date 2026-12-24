@@ -18,8 +18,9 @@ fn socket(n: u8) -> SocketAddr {
     SocketAddr::from(([10, 0, 1, n], 4500))
 }
 
-/// The two journals of a cell of five machines, and a new one.
-fn journals(limits: WriteLimits) -> [Description; 3] {
+/// The two journals of a cell of five machines, and a new one, after each
+/// machine lost its disk `lost` times.
+fn journals(limits: WriteLimits, lost: u8) -> [Description; 3] {
     let machines = (1..=5).map(|n| (MachineId(u64::from(n)), socket(n)));
     let ids = CellIds {
         tenant: TenantId(u64::MAX),
@@ -40,6 +41,15 @@ fn journals(limits: WriteLimits) -> [Description; 3] {
         panic!("a new name");
     };
     assert!(cell.apply(Seq(1), journal).is_ok());
+    for (round, n) in (1..=lost).flat_map(|round| (1..=5).map(move |n| (round, n))) {
+        let new = MachineId(u64::from(round) * 10 + u64::from(n));
+        let join = cell.join(new, socket(n)).expect("a new id");
+        assert!(cell.apply(Seq(2), join.expect("a record")).is_ok());
+        while let Some(missing) = cell.missing().first().cloned() {
+            let seat = cell.seat(&missing);
+            assert!(cell.apply(Seq(2), seat).is_ok());
+        }
+    }
     let opened = cell.open(&acme, &orders);
     let opened = opened.expect("a tenant").expect("a journal");
     let own = [cell.control(), cell.election()].map(|booking| cell.describe(booking));
@@ -49,7 +59,7 @@ fn journals(limits: WriteLimits) -> [Description; 3] {
 
 #[test]
 fn an_address_of_the_cell_is_an_address_of_the_network() {
-    for journal in journals(WriteLimits::DEFAULT) {
+    for journal in journals(WriteLimits::DEFAULT, 0) {
         let config = journal.config();
         for (role, machine) in journal.booking().tasks() {
             let task = Task {
@@ -67,8 +77,10 @@ fn an_address_of_the_cell_is_an_address_of_the_network() {
 fn one_runtime_carries_every_journal_of_the_cell() {
     for limits in [WriteLimits::DEFAULT, WriteLimits::MOST] {
         let frame = rpc_config(limits, RpcConfig::default()).max_frame_bytes;
-        for journal in journals(limits) {
-            assert!(frame_bytes(&journal.config()) <= frame);
+        for lost in [0, 1, 4] {
+            for journal in journals(limits, lost) {
+                assert!(frame_bytes(&journal.config()) <= frame, "{lost} losses");
+            }
         }
     }
 }

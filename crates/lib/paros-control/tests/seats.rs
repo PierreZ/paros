@@ -10,9 +10,11 @@ use paros_consensus::membership::MatchmakerId;
 use paros_control::cell::placement::Fault;
 use paros_control::cell::state::Missing;
 use paros_control::cell::{
-    Booking, Cell, CellIds, Command, Creation, Description, Done, JournalName, MachineId, Manifest,
-    Plan, Refusal, RequestId, Start, TenantId, TenantName, WriteLimits, work,
+    Booking, Cell, CellIds, Command, Creation, Description, Done, Entry, JournalName, MachineId,
+    Manifest, Plan, Refusal, RequestId, Shape, Start, TenantId, TenantName, WriteLimits, lost,
+    work,
 };
+use paros_journal::config::Role;
 use paros_replicated_state_machine::StateMachine;
 
 const CELL: TenantId = TenantId(0xCE11);
@@ -540,4 +542,139 @@ fn a_replacement_starts_its_new_tasks() {
     for (task, work) in work {
         assert!(work.config().address(task.role).is_some());
     }
+}
+
+/// Each machine of a cell of five loses its disk, one after the other, and its
+/// replacement takes the seats.
+fn replace_all(cell: &mut Cell, round: u64) {
+    for n in 1..=5 {
+        replace(cell, n, round * 10 + u64::from(n));
+        seat_all(cell);
+    }
+}
+
+#[test]
+fn a_configuration_does_not_grow_with_each_loss() {
+    let mut cell = cell(5, 1);
+    for round in 1..=4 {
+        replace_all(&mut cell, round);
+        for booking in cell.bookings() {
+            let config = cell.describe(booking).config();
+            assert!(config.nodes.len() <= Shape::CELL.most_nodes());
+            assert!(config.matchmakers.len() <= Shape::MOST_MATCHMAKERS);
+            // The first configuration stays, and each task that runs is there.
+            for id in booking.nodes.members.keys() {
+                assert!(config.nodes.contains_key(id));
+            }
+            for (role, on) in booking.tasks() {
+                let runs = cell.machines()[&on].in_service;
+                assert!(!runs || config.address(role).is_some(), "{role:?}");
+            }
+        }
+    }
+    assert!(booking(&cell, CONTROL).nodes.all().count() > Shape::CELL.most_nodes());
+}
+
+#[test]
+fn a_machine_answers_for_a_lost_node_that_the_configuration_leaves_out() {
+    let mut cell = cell(5, 1);
+    replace_all(&mut cell, 1);
+    replace_all(&mut cell, 2);
+    let mut manifest = Manifest::new(MachineId(21), socket(1));
+    manifest.take(plan(5)).expect("no plan before");
+    let mut left_out = 0;
+    for (task, journal) in lost(&manifest, Some(&cell)) {
+        let config = journal.config_of(task.role).expect("a task of the journal");
+        let address = config.address(task.role).expect("its own address");
+        assert!(address.0.starts_with(&socket(1).to_string()));
+        left_out += usize::from(journal.config().address(task.role).is_none());
+    }
+    assert!(left_out > 0, "no lost node is left out");
+    for booking in cell.bookings() {
+        let journal = cell.describe(booking);
+        for (role, on) in booking.tasks() {
+            let config = journal.config_of(role).expect("a task of the journal");
+            let at = config.address(role).expect("its own address");
+            assert!(at.0.starts_with(&journal.machines()[&on].to_string()));
+        }
+        assert_eq!(journal.config_of(Role::Node(NodeId(u64::MAX))), None);
+    }
+}
+
+/// Machine 5 knows only its disk after each other machine was replaced, and
+/// the entries of its disk give the same manifest.
+#[test]
+fn a_machine_keeps_the_newest_description_of_its_journals() {
+    let mut cell = cell(5, 2);
+    let mut manifest = Manifest::new(MachineId(5), socket(5));
+    let mut entries = vec![Entry::New {
+        machine: MachineId(5),
+        socket: socket(5),
+    }];
+    manifest.take(plan(5)).expect("no plan before");
+    entries.push(Entry::Plan(plan(5)));
+    for (task, work) in work(&manifest, Some(&cell)) {
+        entries.push(Entry::Formatted {
+            role: task.role,
+            journal: work.journal.clone(),
+        });
+        manifest.formatted(task.role, work.journal);
+    }
+    assert!(manifest.news(&cell).is_empty(), "nothing grew");
+    for n in 1..=4 {
+        replace(&mut cell, n, 10 + u64::from(n));
+        seat_all(&mut cell);
+    }
+    let news = manifest.news(&cell);
+    let grew: BTreeSet<JournalId> = news.iter().map(|one| one.booking().journal).collect();
+    let carries = manifest.tasks().keys().map(|task| task.journal);
+    assert_eq!(grew, carries.chain([CONTROL, ELECTION]).collect());
+    for journal in news {
+        entries.push(Entry::Seats(journal.clone()));
+        manifest.grew(journal);
+    }
+    assert!(manifest.news(&cell).is_empty(), "each one is on the disk");
+    // An older description changes nothing.
+    let before = manifest.clone();
+    let old = Cell::formed(&plan(5));
+    manifest.grew(old.describe(old.control()));
+    assert_eq!(manifest, before);
+
+    let stored = entries.iter().map(|entry| {
+        let entry = Entry::from_bytes(&entry.to_bytes());
+        entry.expect("an entry")
+    });
+    let restarted = Manifest::replay(stored).expect("the entries of one machine");
+    assert_eq!(restarted, manifest);
+    let journals = restarted.cell_journals().expect("it has a plan");
+    assert_eq!(
+        journals,
+        [cell.control(), cell.election()].map(|one| cell.describe(one))
+    );
+    for (task, work) in work(&restarted, None) {
+        assert_eq!(work.start, Start::Again);
+        let config = work.config();
+        assert!(config.address(task.role).is_some());
+        let live = config.nodes.values().filter(|at| at.0.contains("10.0.1."));
+        assert!(live.count() >= 5, "it knows the nodes that run");
+        assert_eq!(work.journal, cell.describe(booking(&cell, task.journal)));
+    }
+}
+
+/// A machine stops after it wrote the descriptions of a cell that it joins, and
+/// before the plan: it has no task yet, and it asks for the plan again.
+#[test]
+fn a_machine_with_descriptions_and_no_plan_has_no_task() {
+    let mut cell = cell(5, 2);
+    replace(&mut cell, 1, 11);
+    let mut manifest = Manifest::new(MachineId(11), socket(1));
+    for journal in [cell.control(), cell.election()] {
+        manifest.grew(cell.describe(journal));
+    }
+    assert!(lost(&manifest, None).is_empty());
+    assert!(work(&manifest, None).is_empty());
+    assert_eq!(manifest.cell_journals(), None);
+
+    manifest.take(plan(5)).expect("no plan before");
+    assert!(!lost(&manifest, None).is_empty(), "machine 1 had a node");
 }

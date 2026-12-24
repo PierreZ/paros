@@ -42,7 +42,6 @@ use paros_consensus::{Ballot, Value};
 use paros_control::cell::health::{Health, SILENT_AFTER};
 use paros_control::cell::{Booking, Cell, Description, MachineId, Plan, Task, TenantId, View};
 use paros_journal::config::Role;
-use paros_journal_moonpool::address;
 use parosd::Found;
 
 use crate::creator::{Asks, journals};
@@ -691,8 +690,9 @@ impl Record {
         let run = self.begin(task, me);
         let mut inner = self.lock();
         if let Some(journal) = created {
-            let here = address(socket(me), &task.name());
-            let booked = journal.config().address(task.role) == Some(&here);
+            let mut tasks = journal.booking().tasks();
+            let on = tasks.find_map(|(role, on)| (role == task.role).then_some(on));
+            let booked = on.is_some_and(|on| journal.machines()[&on] == socket(me));
             if booked && journal.booking().tenant == task.tenant {
                 *inner.counts.entry("task of a created journal").or_default() += 1;
             } else {

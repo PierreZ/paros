@@ -1,7 +1,8 @@
 //! The disk of a machine: its manifest, and the directory of each store.
 //!
 //! ```text
-//! <dir>/manifest         the random id of the machine, its plan, its formatted stores
+//! <dir>/manifest         the random id of the machine, its plan, its formatted stores,
+//!                        the newest description of a journal that grew
 //! <dir>/tasks/<task>     the store of one task
 //! ```
 //!
@@ -111,6 +112,14 @@ impl<S: LocalStorageProvider> Disk<S> {
         let entry = Entry::Plan(plan.clone());
         self.list.append(entry.to_bytes()).await?;
         self.manifest.take(plan).expect("the caller checked it");
+        Ok(())
+    }
+
+    /// Keeps the newest description of a journal, durably.
+    pub(crate) async fn grew(&mut self, journal: Description) -> Result<(), MachineError> {
+        let entry = Entry::Seats(journal.clone());
+        self.list.append(entry.to_bytes()).await?;
+        self.manifest.grew(journal);
         Ok(())
     }
 
