@@ -78,6 +78,7 @@ use crate::record::{LATE_REGISTER, Record};
 use crate::shape::{self, diskless};
 use crate::status::{self, InForce, Looker};
 use crate::{GROUP, LIMITS, failed, socket};
+use crate::{replacements, seats};
 
 /// The longest time that one late call of `register` goes on: a cell gives
 /// itself a new controller in that time on most seeds.
@@ -152,6 +153,8 @@ pub struct Program {
     /// Do the faults come in [`waves`]? Else they run as long as `run` does.
     pub(crate) waves: bool,
     pub(crate) level: Level,
+    /// Does each first machine lose its disk in turn?
+    pub(crate) replaces: bool,
     pub(crate) planted: Option<Break>,
 }
 
@@ -256,6 +259,12 @@ impl Workload for Program {
         if self.waves {
             Record::of(ctx).comes_in_waves();
         }
+        let use_for = if self.replaces {
+            Record::of(ctx).replaces();
+            replacements::USE_FOR
+        } else {
+            USE_FOR
+        };
         let (driver, runtime) = Runtime::listen(ctx, self.level, 6001, self.planted).await?;
         let work = async {
             // An operator does not leave a cell half formed: only `cell init`
@@ -266,13 +275,18 @@ impl Workload for Program {
             runtime.form(Some(start + form_for)).await?;
             let plan = runtime.record.plan();
             if !self.waves {
-                return match plan {
-                    Some(plan) => runtime.write_all(&plan, ctx.time().now() + USE_FOR).await,
-                    None => Ok(()),
+                if plan.is_none() {
+                    return Ok(());
+                }
+                let used = runtime.write_all(ctx.time().now() + use_for);
+                let replaced = runtime.is_replaced();
+                return match future::select(Box::pin(used), pin!(replaced)).await {
+                    Either::Left((used, _)) => used,
+                    Either::Right((replaced, _)) => replaced,
                 };
             }
-            if let Some(plan) = plan {
-                let used = runtime.write_all(&plan, start + waves::most());
+            if plan.is_some() {
+                let used = runtime.write_all(start + waves::most());
                 future::try_join(Box::pin(used), runtime.sees_the_last_window()).await?;
             }
             Ok(())
@@ -383,11 +397,10 @@ pub(crate) fn seen<T>(answer: Result<T, ClientError>) -> SimulationResult<Option
     }
 }
 
-/// The two journals of the cell of `plan`.
-fn configs(plan: &Plan) -> [JournalConfig; 2] {
-    let cell = Cell::formed(plan);
+/// The two journals of `cell` itself, as they are now.
+fn configs(cell: &Cell) -> [JournalConfig; 2] {
     let config = |booking: &Booking| cell.describe(booking).config();
-    [config(plan.control()), config(plan.election())]
+    [config(cell.control()), config(cell.election())]
 }
 
 /// Did no machine of `cell` lose its disk?
@@ -580,7 +593,7 @@ impl Runtime {
 
     /// Creates journals, writes to them, and reads every journal, until
     /// `end`.
-    async fn write_all(&self, plan: &Plan, end: Duration) -> SimulationResult<()> {
+    async fn write_all(&self, end: Duration) -> SimulationResult<()> {
         let (created, tenants) = unbounded();
         let creator = self.creator();
         let create = creator.work(
@@ -589,7 +602,7 @@ impl Runtime {
             },
             end,
         );
-        let read = configs(plan).map(|config| async move {
+        let read = configs(&self.cell()).map(|config| async move {
             let (journal, receiver) = self.open(&config)?;
             let read = self.read_often(&journal, config.journal, end);
             Box::pin(receiving(read, receiver)).await
@@ -678,10 +691,9 @@ impl Runtime {
                 lost_matchmakers,
             }
         };
-        let plan = self.record.plan().expect("the cell is formed");
         let mut all = vec![
-            in_force("(cell)/control".to_owned(), plan.control()),
-            in_force("(cell)/election".to_owned(), plan.election()),
+            in_force("(cell)/control".to_owned(), cell.control()),
+            in_force("(cell)/election".to_owned(), cell.election()),
         ];
         for (name, tenant) in cell.tenants() {
             for (journal, entry) in &tenant.journals {
@@ -977,6 +989,16 @@ impl Runtime {
         Ok(())
     }
 
+    /// Ends some time after each first machine lost its disk and the whole cell
+    /// restarted: a longer run only costs more.
+    async fn is_replaced(&self) -> SimulationResult<()> {
+        while !self.record.was_replaced() {
+            self.ctx.time().sleep(POLL).await.map_err(failed)?;
+        }
+        let more = self.ctx.time().sleep(replacements::MORE_FOR).await;
+        more.map_err(failed)
+    }
+
     async fn quiet_tail(&self) -> SimulationResult<()> {
         let end = self.ctx.time().now() + QUIET_FOR;
         while self.record.plan().is_none() {
@@ -986,12 +1008,13 @@ impl Runtime {
             self.formed(self.client.init(LIMITS).await).await?;
         }
         let plan = self.record.plan().expect("the cell is formed");
-        let [control, election] = configs(&plan);
+        self.all_in_service(end).await?;
+        self.all_seated(end).await?;
+        let [control, election] = configs(&self.cell());
         let creator = self.creator();
         let cell = async {
             let pen = Pen::Controller(&creator);
             self.settles_alone(&control, pen, end, &[]).await?;
-            self.all_in_service(end).await?;
             self.refuses_old_ids(end).await?;
             self.has_journal(&creator, end).await?;
             self.one_stays(&creator, end).await?;
@@ -1017,15 +1040,15 @@ impl Runtime {
         });
         future::try_join_all(created).await?;
         self.one_state(&cell, end).await?;
-        let configs = cell.bookings().map(|one| cell.describe(one).config());
-        let shared: Vec<_> = configs.filter_map(|one| shape::shared(&one)).collect();
+        let shared = cell.bookings().filter_map(|one| shape::crowded(&cell, one));
+        let shared: Vec<_> = shared.collect();
         if !shared.is_empty() {
             return Err(failed(shared.join("; ")));
         }
         self.whole_again(&cell, end).await?;
         self.one_plan(&plan, end).await?;
         // For `true_health`: the two journals of the cell settled before.
-        for booking in [plan.control(), plan.election()] {
+        for booking in [cell.control(), cell.election()] {
             self.lose_old_ids(&cell.describe(booking), end).await?;
         }
         self.true_health(&cell).await
@@ -1213,6 +1236,25 @@ impl Runtime {
             }
         }
         Ok(())
+    }
+
+    /// The judge **seats** ([`seats`]): the machines that came take the seats of
+    /// the ones that are lost.
+    async fn all_seated(&self, end: Duration) -> SimulationResult<()> {
+        loop {
+            let cell = self.cell();
+            let missed = seats::missed(&cell);
+            if missed.is_empty() {
+                for what in seats::seen(&cell) {
+                    self.record.count(what);
+                }
+                return Ok(());
+            }
+            if self.over(end) {
+                return Err(failed(format!("seats: {}", missed.join("; "))));
+            }
+            self.ctx.time().sleep(POLL).await.map_err(failed)?;
+        }
     }
 
     /// The controller refuses each id that lost its disk: the ones that the
@@ -1466,13 +1508,7 @@ impl Runtime {
         // Before a machine stops, `status` knows the cell as it is.
         self.true_status(cell, &truth).await?;
         let whole = is_whole(cell);
-        let plan = self.record.plan();
-        let mut bookings: Vec<Booking> = journals(cell).map(|one| one.entry.booking).collect();
-        bookings.extend(
-            plan.iter()
-                .flat_map(|plan| [plan.control(), plan.election()])
-                .cloned(),
-        );
+        let bookings: Vec<Booking> = cell.bookings().cloned().collect();
         if self.lose_one_store(cell, &bookings, &truth).await? {
             self.true_status(cell, &truth).await?;
         }

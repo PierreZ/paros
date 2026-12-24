@@ -100,6 +100,11 @@ pub enum Break {
     /// `a_machine_that_was_replaced_stops_when_its_old_disk_comes_back` of
     /// parosd.
     RegistersUnasked,
+    /// No record of a controller that gives seats lands, and the controller gets
+    /// no answer.
+    NeverSeats,
+    /// The controller books a new journal with no spares, one time in two.
+    FewSpares,
     /// The controller writes no checkpoint of the control journal.
     NeverTruncates,
     /// The controller tries a truncate with no answer again at once, and takes
@@ -139,6 +144,8 @@ impl Break {
             | Self::ChainKeepsItsEnd
             | Self::ChainTrustsSilence
             | Self::RegistersUnasked
+            | Self::NeverSeats
+            | Self::FewSpares
             | Self::NeverTruncates
             | Self::TruncatesAtOnce
             | Self::StopsWithNoFault => false,

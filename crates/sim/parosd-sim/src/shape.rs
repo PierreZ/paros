@@ -18,15 +18,28 @@ pub fn diskless(role: Role) -> bool {
     }
 }
 
+/// [`shared`], for the tasks of `booking` whose machine is in service. A lost
+/// machine and the one that replaced it have one address.
+#[must_use]
+pub fn crowded(cell: &Cell, booking: &Booking) -> Option<String> {
+    let mut config = cell.describe(booking).config();
+    let lost = booking.tasks();
+    for (role, _) in lost.filter(|(_, on)| !cell.machines()[on].in_service) {
+        match role {
+            Role::Node(id) => drop(config.nodes.remove(&id)),
+            Role::Matchmaker(id) => drop(config.matchmakers.remove(&id)),
+            Role::Controller(id) => drop(config.controllers.remove(&id)),
+            // The one that replaced it runs the same task.
+            Role::ProxyLeader(_) | Role::Batcher(_) | Role::Unbatcher(_) | Role::Replica(_) => {}
+        }
+    }
+    shared(&config)
+}
+
 /// Why the tasks of one role of `config`, the spares included, are not each
 /// at their own address. The loss of one machine must take one acceptor at
 /// most, and one task of each other role.
-///
-/// # Panics
-///
-/// When an address of `config` names no socket: a cell writes each one.
-#[must_use]
-pub fn shared(config: &JournalConfig) -> Option<String> {
+fn shared(config: &JournalConfig) -> Option<String> {
     let roles: [(&str, Vec<&Address>); 6] = [
         ("nodes", config.nodes.values().collect()),
         ("matchmakers", config.matchmakers.values().collect()),

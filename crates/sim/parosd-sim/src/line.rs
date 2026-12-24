@@ -1,11 +1,11 @@
 //! The line between a machine and a journal of its cell.
 //!
 //! It notes every call for the judges ([`crate::reigns`], [`crate::ledger`]).
-//! It holds four planted breaks. And it brings five faults that are rare
+//! It holds six planted breaks. And it brings five faults that are rare
 //! without help.
 //!
 //! The controller **stops** just after a write that it owes an answer for,
-//! or just after a checkpoint. The reboots of a level come every few seconds on
+//! or just after a checkpoint or the seats that it gave. The reboots of a level come every few seconds on
 //! some seeds, and then no controller serves, or they do not come. This stop is
 //! a crash of the machine as any other, on seeds where a controller serves too.
 //!
@@ -44,7 +44,9 @@ use crate::ledger::Ledger;
 use crate::machine::restart_delay;
 use crate::planted::Break;
 use crate::record::Record;
-use crate::reigns::{Taking, instead_of_request, other_request, registers};
+use crate::reigns::{
+    Taking, instead_of_request, other_request, registers, seats_one, without_spares,
+};
 use crate::{GROUP, socket};
 
 /// The swarm id of the late call.
@@ -79,6 +81,9 @@ const HALT_ODDS: f64 = 0.1;
 /// The same odds between a checkpoint and its truncate. A controller writes few
 /// checkpoints while faults run.
 const CHECKPOINT_HALT_ODDS: f64 = 0.4;
+
+/// The same odds after it gave the seats of a journal, which is as rare.
+const SEATS_HALT_ODDS: f64 = 0.4;
 
 /// The odds that a call which takes the control journal is late.
 const ODDS: f64 = 0.4;
@@ -160,7 +165,7 @@ impl<J: Journal> Line<J> {
     /// Whether `taking` gets no answer now, because it is late.
     fn is_late(&self, taking: Taking) -> bool {
         let reigns = self.record.reigns();
-        if self.record.is_quiet() {
+        if self.record.lets_reign() {
             return false;
         }
         if self.planted == Some(Break::StopsOnRefusal) {
@@ -179,7 +184,7 @@ impl<J: Journal> Line<J> {
     async fn is_cut(&self) -> bool {
         let reigns = self.record.reigns();
         let now = self.ctx.time().now();
-        if self.is_control || self.record.is_quiet() || !reigns.is_cut(self.life, now) {
+        if self.is_control || self.record.lets_reign() || !reigns.is_cut(self.life, now) {
             return false;
         }
         self.record
@@ -190,7 +195,7 @@ impl<J: Journal> Line<J> {
 
     /// On some tries, a controller hears nothing until its lease ran out. Answers whether this read gets no answer.
     async fn stalls(&self) -> bool {
-        if !self.is_control || self.record.is_quiet() {
+        if !self.is_control || self.record.lets_reign() {
             return false;
         }
         let (reigns, random) = (self.record.reigns(), self.ctx.random());
@@ -224,16 +229,18 @@ impl<J: Journal> Line<J> {
         false
     }
 
-    /// On some tries (`odds`), stops the machine just after a write.
-    async fn halts(&self, odds: f64) {
+    /// On some tries (`odds`), stops the machine just after a write. `after` is
+    /// the count of such stops.
+    async fn halts(&self, odds: f64, after: &'static str) {
         let random = self.ctx.random();
-        if !self.has_reboots
+        if !(self.has_reboots || self.record.is_replacing())
             || self.record.is_quiet()
             || !swarm_op_enabled(HALT)
             || !random.random_bool(odds)
         {
             return;
         }
+        self.record.count(after);
         self.ctx
             .crash_self(RebootKind::Crash, Some(restart_delay(&self.ctx)))
             .expect("a machine crashes itself");
@@ -271,7 +278,20 @@ impl<J: Journal> Journal for Line<J> {
             return Err(CallError::Unknown);
         }
         let reigns = self.record.reigns();
+        if self.planted == Some(Break::NeverSeats)
+            && self.is_control
+            && records.iter().any(|one| seats_one(one.as_bytes()))
+        {
+            return Err(CallError::Unknown);
+        }
         for record in &mut records {
+            if self.planted == Some(Break::FewSpares)
+                && self.is_control
+                && self.ctx.random().random_bool(0.5)
+                && let Some(other) = without_spares(record.as_bytes())
+            {
+                *record = Value::from(other);
+            }
             if self.planted == Some(Break::NewIdOnRepeat)
                 && self.is_control
                 && let Some(other) = other_request(record.as_bytes())
@@ -316,10 +336,18 @@ impl<J: Journal> Journal for Line<J> {
                         self.record.count("creation while the truncate waits");
                         reigns.hold_truncates(false);
                     }
-                    if is_checkpoint {
-                        self.halts(CHECKPOINT_HALT_ODDS).await;
+                    if records.iter().any(|one| seats_one(one.as_bytes())) {
+                        self.halts(SEATS_HALT_ODDS, "controller stopped after it gave seats")
+                            .await;
+                    } else if is_checkpoint {
+                        self.halts(
+                            CHECKPOINT_HALT_ODDS,
+                            "controller stopped after a checkpoint",
+                        )
+                        .await;
                     } else if owes {
-                        self.halts(HALT_ODDS).await;
+                        self.halts(HALT_ODDS, "controller stopped before an answer")
+                            .await;
                     }
                 } else {
                     self.record.count("election write");

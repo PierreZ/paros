@@ -4,6 +4,8 @@
 //!   `messages`, `cuts`, `longdown`, `wipe`, `tornwrite`, `rot`, `top`).
 //! - `cell canary <level> <seeds>`: each seed two times, to see that a seed
 //!   replays. `cell canary-waves <level> <seeds>` does it in waves.
+//! - `cell replaces <level> <seeds>`: seeds where every first machine loses its
+//!   disk in turn. `cell replay-replaces <level> <seed>` replays one.
 //! - `cell waves <level> <seeds>`: seeds whose faults come in waves, so that
 //!   they strike a controller that serves. It fails also when no window of
 //!   faults opened on such a controller.
@@ -20,7 +22,7 @@
 //!   `status-keeps-controller`, `status-keeps-members`, `status-forgets-lost`,
 //!   `status-has-no-limit`, `registers-unasked`, `chain-keeps-its-end`,
 //!   `chain-trusts-silence`, `never-truncates`, `truncates-at-once`,
-//!   `stops-with-no-fault`.
+//!   `stops-with-no-fault`, `never-seats`, `few-spares`.
 
 use std::process::ExitCode;
 
@@ -42,7 +44,7 @@ fn main() -> ExitCode {
     };
     let Some(campaign) = campaign else {
         eprintln!(
-            "usage: cell run|waves|canary|canary-waves|format-again|older-manifest|loses-manifest|loses-store\
+            "usage: cell run|waves|replaces|canary|canary-waves|format-again|older-manifest|loses-manifest|loses-store\
              |no-diskless|two-proxy-leaders|past-the-edge|matchmakers-stay|stops-reading\
              |leads-without-term|leads-late\
              |stops-on-refusal|new-id-on-repeat|never-silent\
@@ -50,9 +52,10 @@ fn main() -> ExitCode {
              |status-trusts-silence|status-trusts-address|status-keeps-controller\
              |status-keeps-members|status-forgets-lost|status-has-no-limit\
              |registers-unasked|chain-keeps-its-end|chain-trusts-silence\
-             |never-truncates|truncates-at-once|stops-with-no-fault \
+             |never-truncates|truncates-at-once|stops-with-no-fault\
+             |never-seats|few-spares \
              <level> <seeds> [<machines>] \
-             | cell replay|replay-waves <level> <seed> [<machines>]"
+             | cell replay|replay-waves|replay-replaces <level> <seed> [<machines>]"
         );
         return ExitCode::FAILURE;
     };
@@ -78,6 +81,8 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
     match command {
         "run" => Some(Campaign::new(level, seeds)),
         "waves" => Some(Campaign::new(level, seeds).in_waves()),
+        "replaces" => Some(Campaign::new(level, seeds).replaces()),
+        "replay-replaces" => Some(Campaign::new(level, 1).replaces().replay(number)),
         "canary" => Some(Campaign::new(level, seeds).check_determinism()),
         "canary-waves" => Some(Campaign::new(level, seeds).in_waves().check_determinism()),
         "replay" => Some(Campaign::new(level, 1).replay(number)),
@@ -109,6 +114,8 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "registers-unasked" => Break::RegistersUnasked,
                 "chain-keeps-its-end" => Break::ChainKeepsItsEnd,
                 "chain-trusts-silence" => Break::ChainTrustsSilence,
+                "never-seats" => Break::NeverSeats,
+                "few-spares" => Break::FewSpares,
                 "never-truncates" => Break::NeverTruncates,
                 "truncates-at-once" => Break::TruncatesAtOnce,
                 "stops-with-no-fault" => Break::StopsWithNoFault,

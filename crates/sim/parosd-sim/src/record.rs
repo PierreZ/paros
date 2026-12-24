@@ -51,7 +51,7 @@ use crate::program::waves;
 use crate::reigns::Reigns;
 use crate::{shape, socket};
 
-const KEY: &str = "parosd-sim record";
+pub(crate) const KEY: &str = "parosd-sim record";
 
 /// The count of the calls `register` that a controller refused, because the
 /// address of the machine answers with another id.
@@ -61,6 +61,18 @@ pub(crate) const LATE_REGISTER: &str = "late register of a lost machine";
 #[derive(Clone, Default)]
 pub struct Record {
     inner: Arc<Mutex<Inner>>,
+}
+
+/// What a run does to the first machines of the cell.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum FirstMachines {
+    /// Only what the level does.
+    #[default]
+    Any,
+    /// Each one loses its disk in turn.
+    InTurn,
+    /// Each one lost its disk in turn, and the whole cell restarted after that.
+    Gone,
 }
 
 #[derive(Default)]
@@ -82,6 +94,7 @@ struct Inner {
     quiet: bool,
     /// Do the faults come in waves?
     waves: bool,
+    first_machines: FirstMachines,
     /// The machines that the quiet tail holds down.
     held: BTreeSet<String>,
     /// The task whose store the disk of a machine loses before its next start.
@@ -412,6 +425,32 @@ impl Record {
         self.lock().waves = true;
     }
 
+    /// Each first machine of this run loses its disk in turn.
+    pub fn replaces(&self) {
+        self.lock().first_machines = FirstMachines::InTurn;
+    }
+
+    /// Did each first machine lose its disk, and did the whole cell restart
+    /// after that?
+    #[must_use]
+    pub fn was_replaced(&self) -> bool {
+        self.lock().first_machines == FirstMachines::Gone
+    }
+
+    /// Does each first machine of this run lose its disk in turn?
+    #[must_use]
+    pub fn is_replacing(&self) -> bool {
+        self.lock().first_machines != FirstMachines::Any
+    }
+
+    /// Whether the harness brings no fault of its own to the calls of a
+    /// controller now: in the quiet tail, and in a run that replaces every
+    /// machine. Such a run needs a controller that serves after each loss.
+    #[must_use]
+    pub fn lets_reign(&self) -> bool {
+        self.is_quiet() || self.is_replacing()
+    }
+
     /// Does the run wait between two waves of faults, or after the last one?
     fn in_a_gap(&self) -> bool {
         self.lock().waves && !in_chaos()
@@ -553,9 +592,23 @@ impl Record {
         let wipes = ctx
             .faults()
             .wipes(ip.parse().expect("moonpool gives each process an ip"));
+        let cell = self.reigns().cell();
+        let is_new = cell.zip(self.plan()).is_some_and(|(cell, plan)| {
+            let machines = cell.machines();
+            let mut first = plan.machines().keys();
+            first.all(|id| machines.get(id).is_some_and(|one| !one.in_service))
+        });
         let mut inner = self.lock();
         if inner.up.is_empty() && inner.ledgers.values().any(Ledger::wrote) {
             *inner.counts.entry("whole cell restarted").or_default() += 1;
+            if is_new {
+                // A run that did not ask for this keeps all its faults.
+                if inner.first_machines == FirstMachines::InTurn {
+                    inner.first_machines = FirstMachines::Gone;
+                }
+                let what = "whole cell restarted with no first machine";
+                *inner.counts.entry(what).or_default() += 1;
+            }
         }
         inner.up.insert(ip.to_owned());
         let machine = inner.machines.entry(ip.to_owned()).or_default();
@@ -683,6 +736,15 @@ impl Record {
             }
         }
         Ok(())
+    }
+
+    /// Whether each machine runs under an id that is in service in `cell`.
+    #[must_use]
+    pub fn all_registered(&self, cell: &Cell) -> bool {
+        let inner = self.lock();
+        let is_in = |id| cell.machines().get(&id).is_some_and(|one| one.in_service);
+        let mut machines = inner.machines.values();
+        machines.all(|one| one.id.is_some_and(is_in))
     }
 
     /// The ids that the machine at `ip` had on the disks that it lost.
@@ -866,7 +928,7 @@ impl Record {
     /// Whether the journal of `booking` can heal while the machines of `gone` are
     /// down: the other machines still have the stores of as many nodes and
     /// matchmakers as the journal has members. A lost store never comes back, and
-    /// a journal gets no spare after its birth. The pools of
+    /// only a machine that lost its whole disk gets new seats. The pools of
     /// [`paros_journal::shard`] ask the same of the faults of the engine.
     #[must_use]
     pub fn heals_without(&self, booking: &Booking, gone: &BTreeSet<MachineId>) -> bool {

@@ -34,6 +34,11 @@ between them. A machine restarts every few seconds in most windows, and a
 controller needs about 25 seconds to serve. So in a long window few controllers
 serve, and only a seed in waves surely strikes one that does.
 
+In a third kind of run (`src/replacements.rs`), every first machine loses its
+disk, one after the other, and then the whole cell restarts. After that, no
+machine that the plan names is left. `src/line.rs` brings no fault of its own
+there, because the cell needs a controller that serves after each loss.
+
 moonpool's fault engine chooses the faults. It takes down and wipes as many
 machines as the journals can lose, never more. After the faults stop, the cell
 must form if it did not (or `cell init` must say that a journal lost too many
@@ -60,7 +65,12 @@ end.
   answer says.
 - **Booked**: a machine runs a task that the control journal does not book
   there.
-- **Shape**: two tasks of one role of a journal are on one machine.
+- **Seats**: a journal is born with fewer spares than the machines in service can
+  give. Or, after the faults stop, an address that carried a node, a matchmaker,
+  a controller or a task with an index of a journal has no machine in service
+  that carries one. The judge reads the records itself, and does not ask the rule of
+  the controller.
+- **Shape**: two tasks of one role of a journal are on one machine in service.
 - **Whole again**: after the faults stop, a machine does not run a task that is
   booked on it and that keeps nothing on disk. A task that ended does not run.
 - **One state**: a machine that is asked for a created journal says that there is
@@ -163,7 +173,9 @@ tasks lost their store (`StatusForgetsLostTasks`), and has no time limit
 again and links to the last block that it wrote. `ChainTrustsSilence` is one that
 takes a write with no answer for one that landed. `RegistersUnasked` writes the
 registration of an id that no machine has. `StopsWithNoFault` is a
-machine that stops as if its disk had failed. `NeverTruncates` writes no checkpoint.
+machine that stops as if its disk had failed. `NeverSeats` loses
+each record that gives the seats of a lost machine. `FewSpares` books one new
+journal in two with no spares. `NeverTruncates` writes no checkpoint.
 `TruncatesAtOnce` tries a truncate with no answer again before it takes a request. A judge
 must turn each one red.
 
@@ -176,6 +188,7 @@ target/campaigns/cell run wipe 12 6            # a cell of six machines
 target/campaigns/cell replay wipe <seed>
 target/campaigns/cell waves wipe 4
 target/campaigns/cell replay-waves wipe <seed>
+target/campaigns/cell replaces calm 4
 target/campaigns/cell older-manifest reboot 8
 ```
 
