@@ -114,6 +114,7 @@ step_forget() {
   for n in $MACHINES; do
     [[ " ${nodes% *} " != *" $(socket_of "$n") "* ]] || lost="$lost $n"
   done
+  [ "$(wc -w <<<"$lost")" -eq 2 ] || fail "\`show' does not name three nodes: $nodes"
   # shellcheck disable=SC2086
   kill_machines $lost
   for n in $lost; do wipe_machine "$n"; done
@@ -162,9 +163,9 @@ step_a_machine_loses_its_disk() {
   # `status details' says that the address answers once the cell holds the new
   # machine there.
   says "^  $(socket_of 4)  *answers" parosctl status details
-  echo "the cell took the new machine $(since "$began") after its disk was gone"
+  echo "the cell took the new machine $(since "$began") after the start of the wipe"
   says "^  Health  *- Healthy$" parosctl status
-  echo "every journal is healthy $(since "$began") after its disk was gone"
+  echo "every journal is healthy $(since "$began") after the start of the wipe"
   parosctl create acme/refunds
   parosctl write acme/refunds "on a new disk"
   [ "$(parosctl read acme/refunds)" = "on a new disk" ] || fail "the new journal lost its record"

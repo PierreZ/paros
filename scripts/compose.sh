@@ -24,7 +24,7 @@ up() {
   image=$(nix build .#image --no-link --print-out-paths) || {
     # nix reads the files that git knows, and no other.
     git ls-files --others --exclude-standard -- '*.rs' '*.toml' |
-      sed 's/^/compose: nix does not see this file before `git add'"'"': /' >&2
+      sed 's/^/compose: nix does not see this file before `git add'"'"': /' >&2 || true
     fail "the image does not build"
   }
   "$image" 2>/dev/null | docker load

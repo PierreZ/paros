@@ -25,6 +25,16 @@ missing() {
     inside && /^ *parosctl / { sub(/^ */, ""); sub(/ +#.*/, ""); print }' "$page")
 }
 
+# uncalled STEPS SCRIPT: prints each function step_* of STEPS that no line of
+# SCRIPT calls.
+uncalled() {
+  local step calls
+  calls=$(sed 's/\(^\| \)#.*//' "$2")
+  while IFS= read -r step; do
+    grep -qE "(^|[ ;|&])$step( |;|\$)" <<<"$calls" || echo "$step"
+  done < <(sed -n 's/^\(step_[a-z_]*\)() {$/\1/p' "$1")
+}
+
 if [ "${1:-}" = --self-test ]; then
   page=$(mktemp) script=$(mktemp)
   trap 'rm -f "$page" "$script"' EXIT
@@ -34,12 +44,20 @@ if [ "${1:-}" = --self-test ]; then
   found=$(missing "$page" "$script")
   [ "$found" = $'parosctl list a\nparosctl read a/b\nparosctl status' ] ||
     { echo "self-test: the check found: $found" >&2; exit 1; }
-  echo "self-test: the check finds a command that the script does not run"
+  printf '%s\n' 'step_a() {' '  parosctl init' '}' 'step_b() {' '}' 'step_c() {' '}' 'step_d() {' '}' >"$page"
+  printf '%s\n' 'step_a' '# step_b' 'step_cc' '[ x ] || step_d' >"$script"
+  found=$(uncalled "$page" "$script")
+  [ "$found" = $'step_b\nstep_c' ] ||
+    { echo "self-test: the check found these steps: $found" >&2; exit 1; }
+  echo "self-test: the check finds a command that no script runs, and a step that a script does not call"
   exit 0
 fi
 
+steps=scripts/lib/demo-steps.sh
 for script in scripts/demo-cell.sh scripts/demo-compose.sh; do
-  found=$(missing docs/demo.md "$script" scripts/lib/demo-steps.sh)
+  found=$(uncalled "$steps" "$script")
+  [ -z "$found" ] || { echo "$script does not call these steps of $steps: $found" >&2; exit 1; }
+  found=$(missing docs/demo.md "$script" "$steps")
   [ -n "$found" ] || continue
   echo "docs/demo.md shows these commands, and $script does not run them:" >&2
   echo "$found" >&2

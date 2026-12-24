@@ -6,7 +6,7 @@
 #
 # It builds the image and runs a cell of its own, with its own disks, which it
 # deletes at the end. No other cell of compose.yaml can run at the same time: they
-# have the same addresses. It needs Docker, so CI does not run it.
+# have the same addresses. No CI job runs it: run it by hand.
 #
 # Besides the steps of the page (scripts/lib/demo-steps.sh) it checks that a
 # container starts parosd again after the code 75 only, and that a variable with
@@ -22,7 +22,8 @@ LIMIT=120
 
 docker info >/dev/null 2>&1 || fail "Docker does not answer"
 # shellcheck disable=SC2046
-if docker network inspect $(docker network ls -q) | grep -qF '"10.213.45.0/24"'; then
+networks=$(docker network inspect $(docker network ls -q)) || fail "Docker does not list its networks"
+if [[ "$networks" == *'"10.213.45.0/24"'* ]]; then
   fail "another cell of compose.yaml is there: \`docker compose down' stops it and keeps its disks"
 fi
 
@@ -68,20 +69,27 @@ step_first_record
 [ "${DEMO_BREAK:-}" != forget ] || step_forget
 step_a_machine_dies
 
-# breaks_and_heals WHAT BREAK HEAL: machine 2 is silent between the two commands.
+# breaks_and_heals WHAT BREAK HEAL: a node of the journal is silent between the
+# two commands, which take its container at their `@'.
 breaks_and_heals() {
+  local node n
   echo "== $1: the journal goes on"
-  $2
-  says "$(socket_of 2) does not answer" parosctl status
+  # The journal is on its members, and status says which ones.
+  says "^  Health  *- Healthy$" parosctl status
+  node=$(parosctl status details | sed -n 's|^  acme/orders  *healthy  *members \([^,]*\),.*|\1|p')
+  n=$(for n in $MACHINES; do [ "$(socket_of "$n")" != "$node" ] || echo "$n"; done)
+  [ -n "$n" ] || fail "\`status details' names no node of the journal"
+  ${2//@/parosd$n}
+  says "$node does not answer" parosctl status
   wrote parosctl write acme/orders "$1"
   read_all
-  $3
+  ${3//@/parosd$n}
   says "^The cell is available\.$" parosctl status
 }
-breaks_and_heals "a frozen machine" "docker compose pause parosd2" "docker compose unpause parosd2"
+breaks_and_heals "a frozen machine" "docker compose pause @" "docker compose unpause @"
 breaks_and_heals "a cut of the network" \
-  "docker compose exec -T parosd2 ip link set eth0 down" \
-  "docker compose exec -T parosd2 ip link set eth0 up"
+  "docker compose exec -T @ ip link set eth0 down" \
+  "docker compose exec -T @ ip link set eth0 up"
 
 step_the_controller_dies
 step_a_machine_loses_its_disk

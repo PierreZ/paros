@@ -89,9 +89,9 @@ fn a_bad_line_is_refused() {
 /// The variables that the command line of `program` reads.
 fn read_by(program: &clap::Command) -> Vec<String> {
     let variables = program.get_arguments().filter_map(clap::Arg::get_env);
-    variables
-        .map(|name| name.to_string_lossy().into_owned())
-        .collect()
+    let variables = variables.map(|name| name.to_string_lossy().into_owned());
+    let commands = program.get_subcommands().flat_map(read_by);
+    variables.chain(commands).collect()
 }
 
 #[test]
