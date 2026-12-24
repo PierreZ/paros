@@ -61,7 +61,9 @@ where
                 MatchOutcome::Refused(MatchRefusal::Released {
                     newest: Some((_, config)),
                     ..
-                }) => self.learn_addresses(config),
+                }) => {
+                    self.learn_addresses(config);
+                }
                 MatchOutcome::Refused(_) | MatchOutcome::Probed { .. } => {}
             }
         }
