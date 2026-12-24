@@ -1,7 +1,7 @@
 //! The [`Watch`] of a machine under test: it records what the tasks write,
 //! send and lose, and changes nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -14,12 +14,12 @@ use journal_sim::under_test::recorded::{
 };
 use journal_sim::under_test::whole::WholeReports;
 use moonpool_sim::SimContext;
-use paros_consensus::WriteOp;
 use paros_consensus::journal::{JournalId, WriterMode};
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry, RegistryStorage, ToMatchmaker};
+use paros_consensus::{Slot, WriteOp};
 use paros_control::cell::{Description, MachineId, Step, Task, View};
 use paros_journal::config::{Address, Role};
-use paros_journal::ports::{Network, Scrub, Storage};
+use paros_journal::ports::{Network, ReplicaImage, Scrub, Storage};
 use paros_journal::wire::Packet;
 use paros_journal_moonpool::storage::{self, NodeImage};
 use paros_replicated_state_machine::journal::Journal;
@@ -76,11 +76,18 @@ impl Watched {
         }
     }
 
-    fn losing<S: Storage>(&self, task: Task, inner: S, blank: fn(&S::Image) -> bool) -> Losing<S> {
+    fn losing<S: Storage>(
+        &self,
+        task: Task,
+        inner: S,
+        blank: fn(&S::Image) -> bool,
+        empty: fn(&S::Image) -> bool,
+    ) -> Losing<S> {
         lock(&self.stores).insert(task, true);
         Losing {
             inner,
             blank,
+            empty,
             task,
             ctx: self.ctx.clone(),
             record: self.record.clone(),
@@ -101,6 +108,11 @@ impl Drop for Watched {
 impl Watch for Watched {
     type Node<S>
         = Losing<RecordedStorage<S>>
+    where
+        S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
+
+    type Replica<S>
+        = Losing<Reports<S>>
     where
         S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
 
@@ -141,7 +153,22 @@ impl Watch for Watched {
             sealed_damaged: false,
             base: LostBase::default(),
         };
-        self.losing(task, store, Option::is_none)
+        self.losing(task, store, Option::is_none, |_| false)
+    }
+
+    fn replica<S>(&self, task: Task, store: S) -> Self::Replica<S>
+    where
+        S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
+    {
+        let store = Reports {
+            inner: store,
+            held: Held::default(),
+            task,
+            record: self.record.clone(),
+        };
+        self.losing(task, store, Option::is_none, |image| {
+            image.as_ref().is_some_and(ReplicaImage::is_new)
+        })
     }
 
     fn matchmaker<S>(&self, task: Task, store: S) -> Self::Matchmaker<S>
@@ -156,7 +183,7 @@ impl Watch for Watched {
             task,
             record: self.record.clone(),
         };
-        self.losing(task, store, |_| false)
+        self.losing(task, store, |_| false, |_| false)
     }
 
     fn journal<J: Journal>(&self, journal: &Description, handle: J) -> Line<J> {
@@ -203,8 +230,12 @@ impl Watch for Watched {
             self.record.count("planted break");
             return Seen::Mute(network, None);
         }
-        let first = Role::ProxyLeader(0);
-        if self.planted == Some(Break::TwoProxyLeaders) && task.role == first {
+        let silent = match self.planted {
+            Some(Break::TwoProxyLeaders) => Some(Role::ProxyLeader(0)),
+            Some(Break::TwoReplicas) => Some(Role::Replica(0)),
+            _ => None,
+        };
+        if silent == Some(task.role) {
             self.record.count("planted break");
             return Seen::Mute(network, Some(run));
         }
@@ -315,6 +346,8 @@ pub struct Losing<S: Storage> {
     inner: S,
     /// Whether an image says that there is no store.
     blank: fn(&S::Image) -> bool,
+    /// Whether an image is the one of a store that holds nothing yet.
+    empty: fn(&S::Image) -> bool,
     task: Task,
     ctx: SimContext,
     record: Record,
@@ -332,6 +365,7 @@ impl<S: Storage> Losing<S> {
         if result.as_ref().is_err_and(storage::is_damage) {
             self.record.count(match self.task.role {
                 Role::Node(_) => "node store refused on damage",
+                Role::Replica(_) => "replica store refused on damage",
                 _ => "matchmaker store refused on damage",
             });
             self.record.lose(self.task, &self.ctx);
@@ -354,7 +388,8 @@ impl<S: Storage> Storage for Losing<S> {
         if (self.blank)(&image) {
             self.gone();
         } else {
-            self.record.runs_from_store(self.task, &self.ctx);
+            let empty = (self.empty)(&image);
+            self.record.runs_from_store(self.task, empty, &self.ctx);
         }
         Ok(image)
     }
@@ -367,6 +402,89 @@ impl<S: Storage> Storage for Losing<S> {
     async fn scrub(&mut self, spare: bool) -> io::Result<Scrub> {
         let scrubbed = self.inner.scrub(spare).await;
         self.judge(scrubbed)
+    }
+}
+
+/// The learned slots that the store of a replica durably holds.
+#[derive(Debug, Default)]
+struct Held {
+    /// The first slot that it does not hold.
+    next: Slot,
+    /// The slots that it holds above it.
+    above: BTreeSet<Slot>,
+}
+
+impl Held {
+    fn read(image: &impl paros_consensus::Storage) -> Self {
+        let first = image.learned_first();
+        let last = image.learned_last().map_or(first.0, |last| last.0 + 1);
+        let slots = (first.0..last).map(Slot);
+        let mut held = Self {
+            next: first,
+            above: slots
+                .filter(|slot| image.learned(*slot).is_some())
+                .collect(),
+        };
+        held.advance();
+        held
+    }
+
+    fn apply(&mut self, write: &WriteOp) {
+        match write {
+            WriteOp::Learned { slot, .. } if *slot >= self.next => {
+                self.above.insert(*slot);
+            }
+            WriteOp::TrimmedTo { point, .. } => self.next = self.next.max(*point),
+            _ => {}
+        }
+        self.advance();
+    }
+
+    fn advance(&mut self) {
+        while let Some(slot) = self.above.first().copied()
+            && slot <= self.next
+        {
+            self.above.remove(&slot);
+            self.next = self.next.max(Slot(slot.0 + 1));
+        }
+    }
+}
+
+/// The store of a replica: it tells the record each durable report, and what
+/// the store holds.
+pub struct Reports<S> {
+    inner: S,
+    held: Held,
+    task: Task,
+    record: Record,
+}
+
+impl<S> Storage for Reports<S>
+where
+    S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
+{
+    type Image = S::Image;
+    type Write = WriteOp;
+
+    async fn load(&mut self) -> io::Result<S::Image> {
+        let image = self.inner.load().await?;
+        self.held = image.as_ref().map_or_default(Held::read);
+        Ok(image)
+    }
+
+    async fn persist(&mut self, writes: &[WriteOp]) -> io::Result<()> {
+        self.inner.persist(writes).await?;
+        for write in writes {
+            self.held.apply(write);
+            if let WriteOp::Report(watermark) = write {
+                self.record.reports(self.task, *watermark, self.held.next);
+            }
+        }
+        Ok(())
+    }
+
+    async fn scrub(&mut self, spare: bool) -> io::Result<Scrub> {
+        self.inner.scrub(spare).await
     }
 }
 
@@ -402,5 +520,37 @@ where
 
     async fn scrub(&mut self, spare: bool) -> io::Result<Scrub> {
         self.inner.scrub(spare).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use paros_consensus::Ballot;
+    use paros_consensus::journal::Command;
+    use paros_consensus::journal::state::JournalState;
+
+    use super::*;
+
+    fn learned(slot: u64) -> WriteOp {
+        WriteOp::Learned {
+            slot: Slot(slot),
+            ballot: Ballot::default(),
+            command: Command::Noop,
+        }
+    }
+
+    #[test]
+    fn a_store_holds_its_slots_up_to_the_first_hole() {
+        let mut held = Held::default();
+        held.apply(&learned(1));
+        assert_eq!(held.next, Slot(0));
+        held.apply(&learned(0));
+        assert_eq!(held.next, Slot(2));
+        held.apply(&learned(5));
+        held.apply(&WriteOp::TrimmedTo {
+            point: Slot(5),
+            state: JournalState::default(),
+        });
+        assert_eq!(held.next, Slot(6));
     }
 }

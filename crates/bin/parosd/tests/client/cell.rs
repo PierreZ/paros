@@ -214,6 +214,11 @@ impl<'a> Watch for Watched<'a> {
     where
         S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
 
+    type Replica<S>
+        = S
+    where
+        S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
+
     type Matchmaker<S>
         = S
     where
@@ -227,6 +232,13 @@ impl<'a> Watch for Watched<'a> {
     fn opened(&self, _: MachineId, _: Found) {}
 
     fn node<S>(&self, _: Task, store: S) -> S
+    where
+        S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
+    {
+        store
+    }
+
+    fn replica<S>(&self, _: Task, store: S) -> S
     where
         S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
     {

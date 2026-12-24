@@ -138,7 +138,7 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   - **Replicas: a fixed tier.** A journal may run a replica tier (`JournalConfig::replicas`,
     `run_replica`, D15 of `paper-departures.md`), and journal-sim runs one on some seeds. No
     replica is ever added or replaced: a lost one starts again empty under its index. No
-    handle reads from a replica yet, and a cell of parosd books none (#1987).
+    handle reads from a replica yet. A cell of parosd books three for each journal (#1987).
   - **A lost matchmaker store is not healed under its id.** A wiped node never runs again
     under its id, and the controller moves the journal onto a spare. A matchmaker store with
     no identity mark refuses every bootstrap, so it never serves again under its id, and item
@@ -296,7 +296,8 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   - Nothing replaces a proxy leader, a batcher or an unbatcher: each is a fixed list of addresses
     of the `JournalConfig`, for the life of the journal. A machine that is lost for good leaves
     one fewer of each.
-  - No journal has a replica tier, and the core replaces no replica of a tier (L35).
+  - The core replaces no replica of a tier (L35), and a silent one slows the writes of a client
+    (#2090 (a silent replica slows writes)).
   - The cell gives the seats of a lost machine only to a new machine at the same address
     (`cell.md`, decision 4). A machine that is gone for good leaves its journal controllers and
     its spares with no replacement.

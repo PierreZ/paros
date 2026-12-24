@@ -176,8 +176,6 @@ machine and no cut of the network, and CI runs that one. Both run each `parosctl
   directory ([#1912](https://github.com/PierreZ/paros/issues/1912)). In a
   cell of five machines it has one spare node, so it does not survive the loss of
   many directories, one after the other.
-- The journal has no separate replicas yet
-  ([#1987](https://github.com/PierreZ/paros/issues/1987)).
 
 ## Limits
 

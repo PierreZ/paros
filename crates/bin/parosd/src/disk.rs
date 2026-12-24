@@ -142,8 +142,12 @@ impl<S: LocalStorageProvider> Disk<S> {
                 let of = journal_id(task.journal, StoreKind::Matchmaker, id.0);
                 MatchmakerStore::format(storage, &dir, of, store).await?;
             }
-            // A controller keeps nothing.
-            _ => {}
+            Role::Replica(index) => {
+                let config = journal.config();
+                Box::pin(format_replica(storage, &dir, store, task, &config, index)).await?;
+            }
+            // These keep nothing.
+            Role::Controller(_) | Role::ProxyLeader(_) | Role::Batcher(_) | Role::Unbatcher(_) => {}
         }
         let entry = Entry::Formatted {
             role: task.role,
@@ -158,6 +162,21 @@ impl<S: LocalStorageProvider> Disk<S> {
     pub(crate) async fn scrub(&mut self) -> Result<(), MachineError> {
         Ok(self.list.scrub().await?)
     }
+}
+
+/// Formats the store in `dir` of the replica `task`, with the index `index` in
+/// the journal of `config`.
+pub(crate) async fn format_replica<S: LocalStorageProvider>(
+    storage: S,
+    dir: &str,
+    store: JournalConfig,
+    task: Task,
+    config: &paros_journal::config::JournalConfig,
+    index: usize,
+) -> io::Result<()> {
+    let replica = config.replica_config(index);
+    let of = journal_id(task.journal, StoreKind::Replica, index as u64);
+    NodeStore::format(storage, dir, of, store, replica).await
 }
 
 fn manifest_dir(dir: &str) -> String {

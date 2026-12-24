@@ -1,5 +1,5 @@
 //! The judges of the shape of a journal: where a cell books its nodes, and
-//! whether the tasks that keep nothing on disk run again.
+//! whether the replicas and the tasks that keep nothing on disk run again.
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
@@ -27,10 +27,11 @@ pub fn diskless(role: Role) -> bool {
 /// When an address of `config` names no socket: a cell writes each one.
 #[must_use]
 pub fn shared(config: &JournalConfig) -> Option<String> {
-    let roles: [(&str, Vec<&Address>); 6] = [
+    let roles: [(&str, Vec<&Address>); 7] = [
         ("nodes", config.nodes.values().collect()),
         ("matchmakers", config.matchmakers.values().collect()),
         ("controllers", config.controllers.values().collect()),
+        ("replicas", config.replicas.iter().collect()),
         ("proxy leaders", config.proxy_leaders.iter().collect()),
         ("batchers", config.batchers.iter().collect()),
         ("unbatchers", config.unbatchers.iter().collect()),
@@ -47,7 +48,7 @@ pub fn shared(config: &JournalConfig) -> Option<String> {
     })
 }
 
-/// Each diskless task of `cell` that must run and does not. `now` gives the id
+/// Each diskless task and each replica of `cell` that must run and does not. `now` gives the id
 /// of the machine at an address, and whether it runs a task. A task is booked
 /// on an id, so a machine with another id does not run it.
 pub fn stopped<'a>(
@@ -65,7 +66,8 @@ pub fn stopped<'a>(
             (task, on)
         })
     });
-    let tasks = tasks.filter(|(task, _)| diskless(task.role));
+    let again = |role| diskless(role) || matches!(role, Role::Replica(_));
+    let tasks = tasks.filter(move |(task, _)| again(task.role));
     tasks.filter_map(move |(task, on)| {
         let (id, runs) = now(cell.machines()[&on].socket, &task)?;
         (id == on && !runs).then_some(task)
@@ -110,7 +112,7 @@ mod tests {
     }
 
     #[test]
-    fn a_diskless_task_that_does_not_run_is_red() {
+    fn a_task_that_starts_again_and_does_not_run_is_red() {
         let cell = cell();
         let booked = |n: u64| {
             let on = move |one: &Booking| {
@@ -134,13 +136,19 @@ mod tests {
             stopped(&cell, at).collect::<Vec<_>>()
         };
         assert_eq!(red(&runs), []);
-        let first = runs[0].1.iter().copied();
-        let lost: Vec<Task> = first.filter(|task| diskless(task.role)).collect();
-        assert_ne!(lost, []);
-        runs[0].1.retain(|task| !diskless(task.role));
-        assert_eq!(red(&runs).len(), lost.len());
-        // Another machine at the address: the tasks are booked on the lost one.
-        runs[0].0 = MachineId(9);
-        assert_eq!(red(&runs), []);
+        let again: [fn(Role) -> bool; 2] = [diskless, |role| matches!(role, Role::Replica(_))];
+        for again in again {
+            let on = runs
+                .iter()
+                .position(|(_, on)| on.iter().any(|one| again(one.role)));
+            let on = on.expect("a machine runs one");
+            let whole = runs[on].clone();
+            runs[on].1.retain(|task| !again(task.role));
+            assert_eq!(red(&runs).len(), whole.1.len() - runs[on].1.len());
+            // Another machine at the address: the tasks are booked on the lost one.
+            runs[on].0 = MachineId(9);
+            assert_eq!(red(&runs), []);
+            runs[on] = whole;
+        }
     }
 }

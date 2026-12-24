@@ -12,7 +12,7 @@
 //! - `cell <command> <level> <seeds> <machines>`: a cell of that many machines.
 //! - `cell <break> <level> <seeds>`: machines that break a rule. A red seed is
 //!   expected. The breaks: `format-again`, `older-manifest`, `loses-manifest`,
-//!   `loses-store`, `no-diskless`, `two-proxy-leaders`, `past-the-edge`,
+//!   `loses-store`, `no-diskless`, `two-proxy-leaders`, `two-replicas`, `replica-formats-again`, `past-the-edge`,
 //!   `matchmakers-stay`, `stops-reading`, `leads-without-term`,
 //!   `leads-late`, `stops-on-refusal`, `new-id-on-repeat`,
 //!   `never-silent`, `health-hides-task`, `health-trusts-address`,
@@ -43,7 +43,7 @@ fn main() -> ExitCode {
     let Some(campaign) = campaign else {
         eprintln!(
             "usage: cell run|waves|canary|canary-waves|format-again|older-manifest|loses-manifest|loses-store\
-             |no-diskless|two-proxy-leaders|past-the-edge|matchmakers-stay|stops-reading\
+             |no-diskless|two-proxy-leaders|two-replicas|replica-formats-again|past-the-edge|matchmakers-stay|stops-reading\
              |leads-without-term|leads-late\
              |stops-on-refusal|new-id-on-repeat|never-silent\
              |health-hides-task|health-trusts-address\
@@ -90,6 +90,8 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "loses-store" => Break::LosesStore,
                 "no-diskless" => Break::NoDiskless,
                 "two-proxy-leaders" => Break::TwoProxyLeaders,
+                "replica-formats-again" => Break::ReplicaFormatsAgain,
+                "two-replicas" => Break::TwoReplicas,
                 "past-the-edge" => Break::PastTheEdge,
                 "matchmakers-stay" => Break::MatchmakersStay,
                 "stops-reading" => Break::StopsReading,

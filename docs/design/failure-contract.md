@@ -72,7 +72,7 @@ that the journal still does all its work with less margin, and `status` says so.
 | Leader | A | Writes stop until the next leader. | No: a new ballot on the same configuration. | Nothing. | Yes |
 | Acceptor | A | The leader goes around it: another quorum on a majority, another column on a grid. Degraded. | Yes, on a majority as on a grid: after the short window, a move to a configuration with a spare in its place. | The old configuration is collected, then the old node retires. | Majority: yes. Grid: a reader skips a row (D5, judged by the walk `silent-grid-reads`), and a leader skips a column (D19, judged by the walk `lost-member`) |
 | Acceptor grid with several silent members | A | Each part of the work needs one whole line of the grid. Writes use any whole column. An election, a move and a linearizable read use any whole row; an election and a move also need one answer in each other row of an older configuration (the seal, D5 and M6 of `paper-departures.md`). No whole column: writes stop. No whole row: the leader in place goes on writing, with no election and no linearizable read. | Yes, from the first silent member, one move for all of them. The move needs one whole row of the old grid and one answer in each other row. With these it heals a grid with no whole column. With less, the journal holds. | As for one acceptor. | The move, the hold, the skip of a row by a reader and the skip of a column by a leader: yes |
-| Replica | B | Reads and answers go to the other replicas. Degraded. | Never. | The owner books a new replica, it copies the log from a peer, and then it counts for the floor. | No journal has a replica tier: its nodes are the learners. No replacement in the core (L35, L36) |
+| Replica | B | Reads and answers go to the other replicas. Degraded. | Never. | The owner books a new replica, it copies the log from a peer, and then it counts for the floor. | A journal of parosd has three replicas. A loss slows writes: the silent replica answers no first send, so a client waits for its own copy (#2090 (a silent replica slows writes)). No handle reads from a replica. A replica that lost its store starts empty at the same place. No replacement of a lost machine in the core (L35, L36) |
 | Matchmaker | C | Nothing, while `f + 1` of `2f + 1` answer. Degraded. | Never for the acceptors. A handover of the matchmaker set by its owner. | The new member takes the bootstrap of the set. | Yes |
 | Proxy leader | D | The leader hands it no slot. Degraded. | Never. | The owner books a new one. | The skip: D14. No replacement (L36) |
 | Batcher | D | The client sends again to another one. | Never. | The owner books a new one. | No replacement (L36) |
@@ -83,6 +83,7 @@ What the contract promises for the whole journal:
 
 - **One lost machine never stops a journal and never leaves it slow.** Writes go on at the
   normal pace during the bridge, and the move ends the degraded state when a spare exists.
+  A lost replica or unbatcher does not meet this yet: #2090 (a silent replica slows writes).
 - **With no spare, the journal stays degraded and says so.** It does not hold its writes, it
   moves to no smaller shape, and no shape is refused at creation for this reason.
 - **A machine that returns before the move is taken back** as soon as it answers. A machine that
@@ -109,9 +110,9 @@ of it. The GC waits for the durable reports of the learners (D7 and M9 of
 `paper-departures.md`), and the controller holds the next move until GC is effective (rule 9 of
 the table in `crates/lib/paros-controller/src/rules.rs`). So the classes are linked: a learner
 that is down stops no write, but when fewer than `f + 1` learners report, GC waits, and with it
-the retirement of the old node and the next move. No journal has a replica tier today, so the
-nodes of the configuration are the learners. A tier of `f + 1` replicas waits for each of them;
-a tier of `2f + 1` does not.
+the retirement of the old node and the next move. With a replica tier, its replicas are the
+learners, else the nodes of the configuration. A tier of `f + 1` replicas waits for each of them;
+a tier of `2f + 1`, as parosd books, does not.
 
 ## How each write completes
 
