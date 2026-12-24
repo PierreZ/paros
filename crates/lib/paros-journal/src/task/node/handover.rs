@@ -9,7 +9,8 @@
 //! - learns the set in force when a controller tells it
 //!   ([`ClientCall::Publish`]): a steady leader meets no refusal that names
 //!   a later set (#1762 (a leader never learns the set another node
-//!   finished));
+//!   finished)), and with no leader the members of an old set may know no
+//!   later one;
 //! - admits to the core's matchmaker pool each member of a later set that
 //!   an answer names (a `Publish`, a frozen generation's successor, the
 //!   generation in force, a GC answer's newer set) whose address it learned:

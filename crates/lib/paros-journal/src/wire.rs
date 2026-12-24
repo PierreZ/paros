@@ -312,7 +312,8 @@ pub enum ClientCall {
     /// it only when it is later than the set it believes. A steady leader
     /// meets no refusal that names a later set, so without it a leader
     /// could believe an older set for ever (#1762 (a leader never learns
-    /// the set another node finished)).
+    /// the set another node finished)). With no leader, a node asks the set
+    /// it believes, whose members may know no later one.
     Publish {
         /// The set in force.
         set: MatchmakerSet,
