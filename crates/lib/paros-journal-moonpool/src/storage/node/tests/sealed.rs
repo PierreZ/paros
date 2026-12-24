@@ -14,9 +14,9 @@ use paros_consensus::{
 };
 use paros_journal::ports::{ReplicaImage, Scrubbed, Storage};
 
-use super::super::{INTERIM, NodeMeta, NodeRecord, SEALED};
+use super::super::{INTERIM, NodeMeta, NodeRecord, SEALED, restate};
 use super::{Dir, ID, accept, ballot, ballot_id, config, damage, formatted, learn, run, write};
-use super::{NodeImage, NodeStore, learned_key, same_as};
+use super::{NodeImage, NodeStore, damage_everywhere, learned_key, same_as};
 
 type Store = NodeStore<TokioStorageProvider>;
 
@@ -378,6 +378,114 @@ fn a_rebase_that_lost_its_metainfo_boots() {
     });
 }
 
+/// The bytes of a sealed state at `floor`.
+fn sealed_at(floor: u64) -> Vec<u8> {
+    postcard::to_allocvec(&(Slot(0), Slot(floor), state(3, floor))).expect("encode")
+}
+
+/// A scrub wrote the base at 4, a crash lost the metainfo of its batch, and
+/// the base read damaged. The node went on from a state at 6 and cleared the
+/// slots below it.
+async fn went_on_from_six(dir: &Dir) {
+    drop(older_at_four(dir).await);
+    let mut batch = Batch::new();
+    batch.put(SEALED, 1, ballot_id(ballot(1, 1)), sealed_at(4));
+    batch.clear(INTERIM..SEALED, 1);
+    commit(dir, batch).await;
+    assert!(damage_everywhere(dir, &sealed_at(4)) > 0);
+    damage(dir, b"learned-again-5-");
+    let mut store = reopened(dir);
+    let image = loaded(&mut store).await;
+    assert!(image.sealed_damaged());
+    assert_eq!(image.lost_floor(), Some(Slot(9)));
+    store.persist(&[jump(6)]).await.expect("persist");
+    votes(&mut store).await;
+}
+
+/// A batch with one vote: it clears the slots below the floor.
+async fn votes(store: &mut Store) {
+    let vote = accept(20, ballot(1, 1), write(20, b"vote"));
+    store.persist(&[vote]).await.expect("persist");
+}
+
+/// The damage of the base at 4 goes away.
+fn base_heals(dir: &Dir) {
+    let mut flipped = sealed_at(4);
+    flipped[0] ^= 0xff;
+    assert!(damage_everywhere(dir, &flipped) > 0);
+}
+
+/// An old base reads well again, and the slots from 4 to 6 are gone: the node
+/// goes on from the state at 6. The store waits for the lost floor, also over
+/// more batches, until a scrub writes the state at 6 as the base.
+#[test]
+fn an_old_base_that_reads_well_again_does_not_come_back() {
+    let dir = Dir::new("node-sealed-old-base");
+    run(async {
+        went_on_from_six(&dir).await;
+        base_heals(&dir);
+        let mut store = reopened(&dir);
+        for _ in 0..2 {
+            let image = loaded(&mut store).await;
+            assert_eq!(image.sealed_state(), state(3, 6));
+            assert_eq!(image.learned_first(), Slot(6));
+            assert_eq!(image.lost_floor(), Some(Slot(9)));
+            assert!((6..=12).all(|slot| image.learned(Slot(slot)).is_some()));
+            votes(&mut store).await;
+        }
+        assert_eq!(scrubbed(&mut store).await, Scrubbed::Pass);
+        let image = loaded(&mut store).await;
+        assert_eq!(image.sealed_state(), state(3, 6));
+        assert_eq!(image.lost_floor(), None);
+    });
+}
+
+/// The same, and the state at 6 reads damaged: the node boots with no base
+/// and no chosen index, which would be above slots that it does not hold.
+#[test]
+fn an_old_base_does_not_stand_in_for_a_damaged_interim_state() {
+    let dir = Dir::new("node-sealed-old-base-no-interim");
+    run(async {
+        went_on_from_six(&dir).await;
+        base_heals(&dir);
+        assert!(damage_everywhere(&dir, &sealed_at(6)) > 0);
+        let mut store = reopened(&dir);
+        let image = loaded(&mut store).await;
+        assert!(image.sealed_damaged());
+        assert_eq!(image.learned_first(), Slot(0));
+        assert_eq!(image.lost_floor(), Some(Slot(9)));
+        assert_eq!(image.initial_state().0.chosen_index, None);
+        assert_ne!(scrubbed(&mut store).await, Scrubbed::Pass);
+    });
+}
+
+/// The state at 6 was lost too, and a peer that lags gave one at 3 or 4: the
+/// slots from there to 6 are gone, and the store waits for them.
+#[test]
+fn an_old_base_does_not_hide_the_slots_that_are_gone() {
+    for floor in [3, 4] {
+        let dir = Dir::new(&format!("node-sealed-old-base-lags-{floor}"));
+        run(async {
+            went_on_from_six(&dir).await;
+            assert!(damage_everywhere(&dir, &sealed_at(6)) > 0);
+            let mut store = reopened(&dir);
+            assert_eq!(loaded(&mut store).await.lost_floor(), Some(Slot(9)));
+            store.persist(&[jump(floor)]).await.expect("persist");
+            drop(store);
+            base_heals(&dir);
+            let mut store = reopened(&dir);
+            let image = loaded(&mut store).await;
+            assert_eq!(image.learned_first(), Slot(floor));
+            assert_eq!(image.lost_floor(), Some(Slot(9)));
+            assert_ne!(scrubbed(&mut store).await, Scrubbed::Pass, "gone slots");
+            let record = |slot| learn(slot, ballot(1, 1), write(slot, b"again"));
+            let gone: Vec<WriteOp> = (floor..6).map(record).collect();
+            store.persist(&gone).await.expect("persist");
+            assert_eq!(scrubbed(&mut store).await, Scrubbed::Pass);
+        });
+    }
+}
+
 /// Both sealed states are damaged: the node boots with no base again, and
 /// still waits for the floor that it lost first.
 #[test]
@@ -487,6 +595,50 @@ fn a_floor_that_only_the_entry_proved_is_not_forgotten() {
         assert_eq!(image.learned_first(), Slot(6));
         assert_eq!(image.sealed_unread(), [NodeRecord::Sealed]);
     });
+}
+
+/// The damage of the state at 9 goes away for one boot, beside an interim
+/// state at 4. The node restates its scalars, with the chosen index that the
+/// state at 9 proves, and crashes. Then the state at 9 is damaged again: the
+/// node does not boot from the state at 4 with a chosen index above slots
+/// that it does not hold.
+#[test]
+fn an_interim_state_does_not_outlive_the_restated_scalars() {
+    // The crash keeps the whole batch, or its clear only.
+    for whole in [true, false] {
+        let dir = Dir::new(&format!("node-sealed-interim-restated-{whole}"));
+        run(async {
+            let mut store = lost_at_nine(&dir).await;
+            loaded(&mut store).await;
+            store.persist(&[jump(4)]).await.expect("persist");
+            drop(store);
+            let mut flipped = sealed_at(9);
+            flipped[0] ^= 0xff;
+            damage(&dir, &flipped);
+            let mut store = reopened(&dir);
+            let image = loaded(&mut store).await;
+            assert_eq!(image.sealed_state(), state(3, 9));
+            let (lost, interim) = (store.lost, store.interim);
+            assert_eq!((lost, interim), (None, true));
+            if whole {
+                let (journal, meta) = store.open.as_mut().expect("an open store");
+                let restated = restate(journal, meta, lost, interim).await;
+                restated.expect("restate");
+                assert_eq!(on_disk(&dir).await, (Some(Slot(8)), Slot(9)));
+            } else {
+                let mut batch = Batch::new();
+                batch.clear(INTERIM..SEALED, 1);
+                commit(&dir, batch).await;
+            }
+            drop(store);
+            damage(&dir, &sealed_at(9));
+            let image = loaded(&mut reopened(&dir)).await;
+            assert!(image.sealed_damaged());
+            assert_eq!(image.learned_first(), Slot(0));
+            assert_eq!(image.lost_floor(), Some(Slot(9)));
+            assert_eq!(image.initial_state().0.chosen_index, None);
+        });
+    }
 }
 
 /// A batch with the interim state at `floor` and nothing else.
