@@ -126,16 +126,24 @@ test them.
 - The matchmakers are on the three members that carry the fewest members of other
   journals. The spare matchmakers are on the other machines of the team, the
   spares of the team last.
-- The controllers, the proxy leaders, the batchers and the unbatchers hold no
-  data. Role by role, each goes to the machine of the team that answers and has
-  the fewest tasks.
+- The replicas, the controllers, the proxy leaders, the batchers and the
+  unbatchers go, role by role, to the machine of the team that answers and has the
+  fewest tasks. On a tie, a replica goes to the last one of the team, where the
+  spare node is: it keeps every record, and a spare node keeps none.
 - A shape survives the loss of one machine, or the cell refuses it.
 
-A proxy leader, a batcher and an unbatcher have an index in place of an id.
-Nothing runs a lost one yet: a new machine at the address gets its index with
-#1912 (new spares), and the configuration of the journal does not change then.
-One of each role is enough to work, so three of each live through the loss of two
-machines, as the nodes of a journal with two spares do.
+A replica, a proxy leader, a batcher and an unbatcher have an index in place of
+an id. When their machine lost its disk, nothing runs them yet: a new machine at
+the address gets the index with #1912 (new spares), and the configuration of the
+journal does not change then. One proxy leader, one batcher and one unbatcher are
+enough to work, so three of each live through the loss of two machines, as the
+nodes of a journal with two spares do.
+
+A journal has three replicas, `2f + 1` for the loss of one machine (Matchmaker
+Paxos §4.5). They hold every chosen record, and the nodes drop a record once two
+replicas hold it. A replica makes no promise and casts no vote. So when a replica
+finds its own store damaged, its machine deletes the store and runs it again with
+an empty one, under the same index, and it takes the records from the others.
 
 The four nodes are the grid of Compartmentalized Paxos (§3.2), in the order of
 their ids: two rows of two. A write needs one whole column, and a new leader
