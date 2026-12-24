@@ -116,8 +116,8 @@ pub enum NodeRecord {
     /// The replica's floor, with the state that the slots below it folded
     /// to.
     Sealed,
-    /// The same below a floor that the replica lost, until it has that floor
-    /// again.
+    /// The same below a floor that the replica lost, until it holds every
+    /// slot below that floor again.
     Interim,
 }
 
@@ -359,6 +359,13 @@ impl NodeImage {
     #[must_use]
     pub fn sealed_unread(&self) -> &[NodeRecord] {
         &self.sealed.unread
+    }
+
+    /// The floor of the damaged entry of the sealed state, while the store
+    /// waits until it holds every slot below that floor again.
+    #[must_use]
+    pub fn lost_floor(&self) -> Option<Slot> {
+        self.sealed.lost
     }
 
     /// The promise the image boots with: the promise of the metainfo, raised
