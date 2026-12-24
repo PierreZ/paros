@@ -150,22 +150,40 @@ impl Ledger {
     ///
     /// # Errors
     ///
-    /// Another record is at one of its positions.
+    /// Another record is at one of its positions, or the write ended outside
+    /// the journal before.
     pub fn took(&self, doubt: &Doubt) -> Result<(), String> {
         self.ends(doubt);
         for (at, record) in (doubt.at..).zip(&doubt.records) {
+            if self.lock().sent.get(record) == Some(&0) {
+                let record = record.escape_ascii();
+                return Err(format!(
+                    "ledger: position {at} holds {record}, of a write that ended outside the journal"
+                ));
+            }
             self.acknowledge(at, record)?;
         }
         Ok(())
     }
 
     /// The write of `doubt` is not in the journal, and never will be.
-    pub fn never(&self, doubt: &Doubt) {
+    ///
+    /// # Errors
+    ///
+    /// It was in the journal before.
+    pub fn never(&self, doubt: &Doubt) -> Result<(), String> {
         self.ends(doubt);
         let mut inner = self.lock();
-        for record in &doubt.records {
+        for (at, record) in (doubt.at..).zip(&doubt.records) {
+            if inner.acknowledged.get(&at) == Some(record) {
+                let record = record.escape_ascii();
+                return Err(format!(
+                    "ledger: position {at} held {record}, and its write ends outside the journal"
+                ));
+            }
             inner.sent.insert(record.clone(), 0);
         }
+        Ok(())
     }
 
     /// The journal took `record` at `at`.
@@ -347,12 +365,18 @@ mod tests {
             assert_eq!(ledger.judge_range(&BTreeMap::new(), 0..3, read), Ok(()));
         }
         ledger.took(&there).expect("free positions");
-        ledger.never(&gone);
+        ledger.never(&gone).expect("it was never there");
         assert_eq!(ledger.doubts(), []);
         let before = ledger.acknowledged();
         assert_eq!(ledger.judge_range(&before, 1..3, &all[1..2]), Ok(()));
         assert_eq!(ledger.judge_range(&before, 0..1, &all[..1]), Ok(()));
         assert!(ledger.judge_range(&before, 0..3, &all[..1]).is_err());
         assert!(ledger.judge_range(&before, 0..3, &all).is_err());
+
+        // Two clients can learn the same end, and never two ends.
+        assert_eq!(ledger.took(&there), Ok(()));
+        assert_eq!(ledger.never(&gone), Ok(()));
+        assert!(ledger.never(&there).is_err());
+        assert!(ledger.took(&gone).is_err());
     }
 }

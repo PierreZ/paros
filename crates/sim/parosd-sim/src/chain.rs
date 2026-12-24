@@ -19,8 +19,8 @@
 //!   it, so a hole, a swap or a block of an old writer shows;
 //! - a write that ended with [`JournalError::Deposed`] is not in the journal,
 //!   and never will be;
-//! - a client loses its place only to another one that took it at the same time
-//!   or later ([`Place`]);
+//! - a client loses its place only when another one tries to take it, at the same
+//!   time or later ([`Place`]);
 //! - after a client took the place, a read tells for good whether a write from
 //!   before it is there: all its blocks, or none and never.
 
@@ -104,6 +104,17 @@ pub(crate) struct Writer<'a> {
 }
 
 impl Chain {
+    /// The journal says that it starts at `first`, above `from`.
+    fn trimmed(&self, from: Seq, first: Seq) -> SimulationResult<()> {
+        let most = self.ledger.truncated();
+        if first <= from || first.0 > most {
+            let why = format!("chain: {from:?} is gone, below {first:?}, truncated to {most}");
+            return Err(failed(why));
+        }
+        self.record.count("chain: a range was gone");
+        Ok(())
+    }
+
     pub(crate) fn new(
         ctx: &SimContext,
         ledger: Ledger,
@@ -324,7 +335,7 @@ impl Writer<'_> {
             let last = match last {
                 // Another client took the place, wrote and truncated.
                 Err(JournalError::Trimmed(first)) => {
-                    self.trimmed(Seq(next.0 - 1), first)?;
+                    self.chain.trimmed(Seq(next.0 - 1), first)?;
                     return Ok(None);
                 }
                 last => match known("read the last block", last)? {
@@ -346,23 +357,30 @@ impl Writer<'_> {
     async fn ends(&mut self, doubt: &Doubt) -> SimulationResult<bool> {
         let Self { chain, journal, .. } = self;
         let to = Seq(doubt.at + doubt.records.len() as u64);
-        let found = match journal.read(Seq(doubt.at), to).await {
-            // Whether it was there is lost.
-            Err(JournalError::Trimmed(first)) => {
-                self.trimmed(Seq(doubt.at), first)?;
-                self.chain.ledger.ends(doubt);
-                return Ok(true);
+        let mut from = Seq(doubt.at);
+        let found = loop {
+            match journal.read(from, to).await {
+                Err(JournalError::Trimmed(first)) => {
+                    chain.trimmed(from, first)?;
+                    if first >= to {
+                        // Whether it was there is lost.
+                        chain.ledger.ends(doubt);
+                        return Ok(true);
+                    }
+                    from = first;
+                }
+                found => match known("read a write in doubt", found)? {
+                    Some(found) => break found,
+                    None => return Ok(false),
+                },
             }
-            found => match known("read a write in doubt", found)? {
-                Some(found) => found,
-                None => return Ok(false),
-            },
         };
-        let is_there =
-            found.first().map(Value::as_bytes) == doubt.records.first().map(Vec::as_slice);
+        let gone = usize::try_from(from.0 - doubt.at).expect("a write is short");
+        let records = &doubt.records[gone..];
+        let is_there = found.first().map(Value::as_bytes) == records.first().map(Vec::as_slice);
         if is_there {
             let found: Vec<&[u8]> = found.iter().map(Value::as_bytes).collect();
-            if found != doubt.records {
+            if found != records {
                 return Err(failed(format!("chain: a part of {doubt:?} is there")));
             }
             chain.ledger.took(doubt).map_err(failed)?;
@@ -370,7 +388,7 @@ impl Writer<'_> {
                 .record
                 .count("chain: a write with no answer was there");
         } else {
-            chain.ledger.never(doubt);
+            chain.ledger.never(doubt).map_err(failed)?;
             chain
                 .record
                 .count("chain: a write with no answer was not there");
@@ -418,12 +436,12 @@ impl Writer<'_> {
             Ok(at) => Err(failed(format!("chain: {doubt:?} landed at {at:?}"))),
             Err(JournalError::Deposed) => {
                 self.sent = None;
-                chain.ledger.never(&doubt);
+                chain.ledger.never(&doubt).map_err(failed)?;
                 self.is_deposed()?;
                 Ok(false)
             }
             Err(JournalError::Trimmed(first)) => {
-                self.trimmed(tail.next, first)?;
+                self.chain.trimmed(tail.next, first)?;
                 Ok(false)
             }
             ended => {
@@ -447,7 +465,7 @@ impl Writer<'_> {
         let from = Seq(random.random_range(view.first_seq.0..view.next_seq.0 + 1));
         let to = Seq(from.0 + random.random_range(1..RANGE + 1));
         let read = match self.journal.read(from, to).await {
-            Err(JournalError::Trimmed(first)) => return self.trimmed(from, first),
+            Err(JournalError::Trimmed(first)) => return self.chain.trimmed(from, first),
             read => read,
         };
         let Some(read) = known("read a range", read)? else {
@@ -475,24 +493,15 @@ impl Writer<'_> {
         chain.ledger.truncates(up_to.0);
         let ended = self.journal.handle().truncate(me, up_to, tail.next).await;
         match ended {
-            Ok(view) if view.first_seq >= up_to => chain.record.count("chain: truncate"),
+            Ok(view) if view.first_seq >= up_to && view.leader == Some(me) => {
+                chain.record.count("chain: truncate");
+            }
             Err(CallError::TruncateRefused(view)) if view.leader != Some(me) => {
                 self.is_deposed()?;
             }
             Err(CallError::Unknown) => {}
             ended => return Err(failed(format!("chain: truncate to {up_to:?}: {ended:?}"))),
         }
-        Ok(())
-    }
-
-    /// The journal says that it starts at `first`, above `from`.
-    fn trimmed(&self, from: Seq, first: Seq) -> SimulationResult<()> {
-        let most = self.chain.ledger.truncated();
-        if first <= from || first.0 > most {
-            let why = format!("chain: {from:?} is gone, below {first:?}, truncated to {most}");
-            return Err(failed(why));
-        }
-        self.chain.record.count("chain: a range was gone");
         Ok(())
     }
 }

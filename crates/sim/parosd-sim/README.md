@@ -78,10 +78,9 @@ end.
   that nobody sent, or loses an acknowledged one.
 - **Chain**: a block of a created journal does not carry its position, or does
   not link to the block before it. Or a write that ended with "another program
-  took the journal" is there, or a client lost its place and no other client took
-  it. Or a write with no answer changes its end after a
-  client took the place of the writer: from then on all its blocks are there, or
-  none for ever.
+  took the journal" is there, or a client lost its place and no other client
+  tried to take it. Or a write with no answer changes its end after a client took
+  the place of the writer: from then on all its blocks are there, or none for ever.
 - **Liveness**: the cell or a journal does not settle after the faults stop, or
   no controller stays, or a machine does not come in service.
 - **Health**: a controller still says that a machine answers whose disk is lost,
