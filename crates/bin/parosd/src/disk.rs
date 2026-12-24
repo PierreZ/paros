@@ -19,7 +19,6 @@ use std::io;
 use moonpool_core::{LocalStorageProvider, RandomProvider};
 use paros_control::cell::{Description, Entry, MachineId, Manifest, Plan, Task};
 use paros_journal::config::Role;
-use paros_journal::shard;
 use paros_journal_moonpool::storage::{self, EntryList, JournalConfig, StoreKind, journal_id};
 use paros_journal_moonpool::{MatchmakerStore, NodeStore};
 
@@ -166,8 +165,6 @@ pub(crate) async fn format_replica<S: LocalStorageProvider>(
     config: &paros_journal::config::JournalConfig,
     index: usize,
 ) -> io::Result<()> {
-    // It changes nothing for a replica that never ran.
-    shard::lose_replica(config, index);
     let replica = config.replica_config(index);
     let of = journal_id(task.journal, StoreKind::Replica, index as u64);
     NodeStore::format(storage, dir, of, store, replica).await

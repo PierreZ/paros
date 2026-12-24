@@ -46,6 +46,9 @@ pub enum Break {
     /// The first proxy leader of each journal hears and sends nothing, so a
     /// journal has two. The loss of the machines of both ends its writes.
     TwoProxyLeaders,
+    /// A machine forgets that it formatted the stores of its replicas, so it
+    /// formats them again.
+    ReplicaFormatsAgain,
     /// Each journal runs with two of its three replicas.
     TwoReplicas,
     /// At the end, two machines stop that carry nodes of one journal. A grid of
@@ -90,9 +93,11 @@ impl Break {
     /// does nothing shows nothing about its judge.
     fn changes_the_disk(self) -> bool {
         match self {
-            Self::FormatAgain | Self::OlderManifest | Self::LosesManifest | Self::LosesStore => {
-                true
-            }
+            Self::FormatAgain
+            | Self::OlderManifest
+            | Self::ReplicaFormatsAgain
+            | Self::LosesManifest
+            | Self::LosesStore => true,
             Self::StopsReading
             | Self::NoDiskless
             | Self::TwoProxyLeaders
@@ -202,6 +207,22 @@ impl Break {
                 let entries = list.entries();
                 let end = entries.iter().rposition(is_store);
                 end.map(|end| entries[..end].to_vec())
+            }
+            (Self::ReplicaFormatsAgain, Some(list)) => {
+                let is_replica = |bytes: &Vec<u8>| {
+                    let entry = Entry::from_bytes(bytes);
+                    matches!(
+                        entry,
+                        Some(Entry::Formatted {
+                            role: Role::Replica(_),
+                            ..
+                        })
+                    )
+                };
+                let entries = list.entries();
+                let kept = entries.iter().filter(|bytes| !is_replica(bytes));
+                let kept: Vec<_> = kept.cloned().collect();
+                (kept.len() < entries.len()).then_some(kept)
             }
             _ => None,
         })

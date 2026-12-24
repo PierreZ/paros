@@ -656,7 +656,9 @@ impl Runtime {
         journals(cell).any(|one| {
             let booking = one.entry.booking;
             let answers = |on: &MachineId| states.get(on) == Some(&MachineState::Answers);
-            let mut tasks = booking.tasks().filter(|(_, on)| answers(on));
+            // `status` says nothing of a replica.
+            let seat = |role: &Role| matches!(role, Role::Node(_) | Role::Matchmaker(_));
+            let mut tasks = (booking.tasks()).filter(|(role, on)| seat(role) && answers(on));
             tasks.any(|(role, _)| self.record.is_lost(&booking, role))
         })
     }
@@ -1180,20 +1182,23 @@ impl Runtime {
         Ok(())
     }
 
-    /// Every machine runs each task of `cell` that keeps nothing on disk
-    /// and that is booked on its id. A journal also answers without some of
+    /// Every machine runs each task of `cell` that keeps nothing on disk, or is a
+    /// replica, and that is booked on its id. A replica that lost its store holds
+    /// again what it reported. A journal also answers without some of
     /// them, so no other judge sees one that never ran again.
     async fn whole_again(&self, cell: &Cell, end: Duration) -> SimulationResult<()> {
         loop {
             let stopped = self.record.stopped(cell);
-            let Some(task) = stopped.first() else {
-                return Ok(());
+            let behind = self.record.behind(cell);
+            let (task, what, count) = match (stopped.first(), behind.first()) {
+                (Some(task), _) => (task, "run", stopped.len()),
+                (None, Some(task)) => (task, "hold again what it reported", behind.len()),
+                (None, None) => return Ok(()),
             };
             if self.over(end) {
-                let (name, count) = (task.name(), stopped.len());
-                return Err(failed(format!(
-                    "whole again: {name} does not run, {count} in all"
-                )));
+                let name = task.name();
+                let why = format!("whole again: {name} does not {what}, {count} in all");
+                return Err(failed(why));
             }
             self.sleep_up_to(Duration::from_secs(1)).await?;
         }
@@ -1374,7 +1379,15 @@ impl Runtime {
         if tasks.is_empty() {
             return Ok(false);
         }
-        let (on, task) = tasks[self.ctx.random().random_range(0..tasks.len())];
+        // Each role alike: a journal has the most matchmakers.
+        let roles: BTreeSet<_> = tasks.iter().map(|(_, task)| task.role.name()).collect();
+        let nth = self.ctx.random().random_range(0..roles.len());
+        let of = roles.into_iter().nth(nth);
+        let tasks = tasks
+            .iter()
+            .filter(|(_, task)| Some(task.role.name()) == of);
+        let tasks: Vec<_> = tasks.collect();
+        let (on, task) = *tasks[self.ctx.random().random_range(0..tasks.len())];
         let at = cell.machines()[&on].socket;
         let ip = at.ip().to_string();
         let end = self.ctx.time().now() + HEALTH_FOR;
@@ -1385,6 +1398,8 @@ impl Runtime {
         if self.id_at(at, end).await? != on {
             return Err(failed(format!("one id: {ip} came back as a new machine")));
         }
+        // Before another machine stops: a replica is a copy again only then.
+        self.whole_again(cell, end).await?;
         self.record.count(match task.role {
             Role::Node(_) => "machine came back without the store of a node",
             Role::Replica(_) => "machine came back without the store of a replica",

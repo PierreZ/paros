@@ -9,6 +9,7 @@ use moonpool_core::LocalStorageProvider;
 use moonpool_rpc::RpcProviders;
 use paros_control::cell::{Description, Task};
 use paros_journal::config::{JournalConfig as ConfigOfJournal, Role};
+use paros_journal::shard;
 use paros_journal::task::{
     Policy, TaskError, run_batcher, run_controller, run_lost_node, run_matchmaker, run_node,
     run_proxy_leader, run_replica, run_unbatcher,
@@ -151,6 +152,7 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
                 return Ok(ended?);
             }
             self.tell(task, Ended::StartsEmpty);
+            shard::lose_replica(config, index);
             format_replica(storage, &dir, store, task, config, index).await?;
         }
     }

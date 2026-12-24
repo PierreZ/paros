@@ -100,8 +100,8 @@ At the levels with rot, `src/rot.rs` also damages every copy of one record of
 a node. The store of that node then refuses to load, and its machine must
 answer that the node is lost. The fault engine seldom allows it, because a lost
 disk uses the same spare. So on half of the seeds, one machine that answers stops
-in the quiet tail and comes back without the store of one task, a node or a
-matchmaker, that its journal can lose. `status` must then say so.
+in the quiet tail and comes back without the store of one task, a node, a
+matchmaker or a replica, that its journal can lose. `status` must then say so.
 
 The network of a machine also loses the first garbage collections of some moves
 of a journal, so that a `status` can run in the middle of one. The leader sends
@@ -118,6 +118,8 @@ leader, batcher, unbatcher) after a restart: the journals still answer on the
 tasks of the other machines, and only the judge "whole again" sees it.
 `TwoProxyLeaders` leaves a journal two proxy leaders of its three, so the loss
 of two machines can end its writes.
+`ReplicaFormatsAgain` forgets in the manifest that the stores of the replicas are
+formatted: a replica that reported then starts empty, and nobody said that it is lost.
 `TwoReplicas` leaves a journal two replicas of its three, and a machine with one of
 them stops. The move of the grid off that machine then never ends, because the old
 configuration goes only when `f + 1` replicas hold the log (Matchmaker Paxos §4.5

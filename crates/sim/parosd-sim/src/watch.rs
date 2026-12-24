@@ -111,7 +111,7 @@ impl Watch for Watched {
         S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
 
     type Replica<S>
-        = Losing<S>
+        = Losing<Reports<S>>
     where
         S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
 
@@ -153,6 +153,11 @@ impl Watch for Watched {
     where
         S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
     {
+        let store = Reports {
+            inner: store,
+            task,
+            record: self.record.clone(),
+        };
         self.losing(task, store, Option::is_none, |image| {
             image.as_ref().is_some_and(ReplicaImage::is_new)
         })
@@ -379,6 +384,36 @@ impl<S: Storage> Storage for Losing<S> {
     async fn scrub(&mut self, spare: bool) -> io::Result<Scrub> {
         let scrubbed = self.inner.scrub(spare).await;
         self.judge(scrubbed)
+    }
+}
+
+/// The store of a replica: it tells the record each durable report.
+pub struct Reports<S> {
+    inner: S,
+    task: Task,
+    record: Record,
+}
+
+impl<S: Storage<Write = WriteOp>> Storage for Reports<S> {
+    type Image = S::Image;
+    type Write = WriteOp;
+
+    async fn load(&mut self) -> io::Result<S::Image> {
+        self.inner.load().await
+    }
+
+    async fn persist(&mut self, writes: &[WriteOp]) -> io::Result<()> {
+        self.inner.persist(writes).await?;
+        for write in writes {
+            if let WriteOp::Report(watermark) = write {
+                self.record.reports(self.task, *watermark);
+            }
+        }
+        Ok(())
+    }
+
+    async fn scrub(&mut self, spare: bool) -> io::Result<Scrub> {
+        self.inner.scrub(spare).await
     }
 }
 

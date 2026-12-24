@@ -259,6 +259,9 @@ fn a_cell_holds_on_rotting_disks() {
             "lost node found no store",
             "machine came back without the store of a node",
             "machine came back without the store of a matchmaker",
+            "machine came back without the store of a replica",
+            "lost replica starts empty",
+            "lost replica holds again what it reported",
             "status with a lost store on a machine that answers",
         ],
     );
@@ -330,6 +333,12 @@ fn a_journal_with_two_proxy_leaders_turns_red_when_it_loses_both() {
         Break::TwoProxyLeaders,
         &["only proxy leader 0 of"],
     );
+}
+
+#[test]
+fn a_machine_that_formats_a_replica_again_turns_red() {
+    let rule = "says that the store of a replica is lost before it formats a new one";
+    turns_red(Level::Reboot, Break::ReplicaFormatsAgain, &[rule]);
 }
 
 /// With one replica left of two, the move off the dead machine never ends.
