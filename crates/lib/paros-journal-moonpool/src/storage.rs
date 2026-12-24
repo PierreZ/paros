@@ -84,7 +84,9 @@
 //! `JournalConfig` (`paros_journal::shard`): moonpool-journal then declares
 //! each put as one record of that shard, its slot the identifier
 //! (`moonpool_buggify::record!`), so a simulation may damage one slot of one
-//! node, and the same slot on no majority. The matchmaker store names no
+//! node, and the same slot on no majority. The sealed state also stands for
+//! each slot below its floor (`Batch::put_for`): damage there costs this
+//! store all of them. The matchmaker store names no
 //! shard: it is one whole copy of every shard of the matchmakers of
 //! its journal (the set, the pool, the bookings of a handover:
 //! `paros_journal::shard`), and claims its meta file for that family

@@ -639,6 +639,14 @@ async fn restate<P: LocalStorageProvider>(
     committed.map_err(|failed| commit_failed("a node did not restate its scalars", failed))
 }
 
+/// Puts the sealed state `payload` at `key`, stamped with `promise`. It is the
+/// copy of each slot below `floor`, whose learned records the store clears: a
+/// simulation that damages it takes all of them from this store.
+fn put_sealed(batch: &mut Batch, key: u64, (floor, promise): (Slot, Ballot), payload: Vec<u8>) {
+    let folded = LEARNED..learned_key(floor);
+    batch.put_for(key, promise.round, ballot_id(promise), payload, folded);
+}
+
 /// Writes the base of the replica at [`SEALED`] when the replica holds again
 /// every slot below the floor `lost`, which a damaged entry held: the slots
 /// below its floor in its base, and the others as learned records. Returns
@@ -685,7 +693,7 @@ async fn rebase<P: LocalStorageProvider>(
         }
     };
     let mut batch = Batch::new();
-    batch.put(SEALED, promise.round, ballot_id(promise), payload);
+    put_sealed(&mut batch, SEALED, (floor, promise), payload);
     batch.clear(INTERIM..SEALED, promise.round);
     batch.set_meta(encode_meta(meta, None)?);
     let committed = journal.commit(batch).await;
@@ -841,7 +849,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             // which a load reads back from the id.
             let promise = next.hard.max_promised_ballot;
             let key = if lost.is_some() { INTERIM } else { SEALED };
-            batch.put(key, promise.round, ballot_id(promise), payload);
+            put_sealed(&mut batch, key, (next.learned_first, promise), payload);
         }
         // The floor of the journal, not the one of `before`: a load can raise
         // the acceptor's floor above it (`load_sealed`).
