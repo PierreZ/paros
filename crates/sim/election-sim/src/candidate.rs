@@ -262,6 +262,7 @@ pub async fn run(ctx: &SimContext, opened: Opened, planted: Option<Break>, me: M
         handle,
         config,
         driver,
+        ..
     } = opened;
     let line = Line::new(handle, me, planted, ctx);
     let program = Program {

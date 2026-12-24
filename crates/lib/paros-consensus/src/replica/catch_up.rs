@@ -8,8 +8,12 @@
 
 pub(crate) mod serve;
 
+use std::collections::BTreeMap;
+
+use crate::contract::limits::TABLE_ANSWER;
 use crate::journal::ClientId;
 use crate::journal::state::JournalState;
+use crate::replica::catch_up::serve::answer_pages;
 use crate::types::Slot;
 
 /// The lowest slot a `CatchUpRequest` of this learner asked from since its
@@ -27,16 +31,96 @@ pub(crate) struct CatchUp {
     table: Option<Box<Pages>>,
 }
 
-/// The pages of the client table of one trim point that a learner holds:
-/// the point, the state with the rows so far, the first client of the page
-/// it waits for, and the pages of lower points that came since the last
-/// page of this point.
+/// The pages of the client table of one trim point that a learner holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Pages {
     point: Slot,
+    /// The state at the point with the rows so far.
     state: JournalState,
-    next: ClientId,
+    /// The first client of the page that the learner waits for, `None`
+    /// while it waits for the first page.
+    next: Option<ClientId>,
+    /// How many pages `state` holds.
+    taken: usize,
+    /// The pages that came before their turn, by their first client: at most
+    /// [`TABLE_ANSWER`].
+    early: BTreeMap<ClientId, EarlyPage>,
+    /// The answers of lower points since the last page of this point.
     lower: u32,
+}
+
+/// The state of a page that came before its turn, and the first client of
+/// the page after it.
+type EarlyPage = (JournalState, Option<ClientId>);
+
+impl Pages {
+    /// No page yet of the trim point `point`.
+    fn at(point: Slot) -> Self {
+        Self {
+            point,
+            state: JournalState::default(),
+            next: None,
+            taken: 0,
+            early: BTreeMap::new(),
+            lower: 0,
+        }
+    }
+
+    /// Keeps a page that came before its turn, and drops a copy of a page
+    /// taken before. Of more than [`TABLE_ANSWER`] pages it keeps the nearest
+    /// ones: the far ones of an older answer must not keep out those of the
+    /// answer that comes now.
+    fn keep(&mut self, start: ClientId, page: EarlyPage) {
+        self.early.insert(start, page);
+        if let Some(cursor) = self.next {
+            self.early = self.early.split_off(&cursor);
+        }
+        if self.early.len() > TABLE_ANSWER {
+            self.early.pop_last();
+        }
+        assert!(
+            self.early.len() <= TABLE_ANSWER,
+            "a learner keeps at most one answer of early pages"
+        );
+    }
+
+    /// Takes the page that the learner waits for, and every early page that
+    /// follows it. The learner asks for more each time it took as many pages
+    /// as one answer holds ([`answer_pages`]). The count is of the pages
+    /// taken, not of the pages since a request: a pull of the beat, to this
+    /// peer or to another one, then moves no end.
+    fn take(mut self: Box<Self>, page: EarlyPage) -> (Option<Box<Self>>, Page) {
+        let (mut page, mut next) = page;
+        let mut ended = false;
+        loop {
+            let rows = page.clients.len();
+            if self.taken == 0 {
+                self.state = page;
+            } else if self.state.scalars() == page.scalars() {
+                self.state.clients.append(&mut page.clients);
+            } else {
+                break;
+            }
+            self.taken += 1;
+            ended |= self.taken.is_multiple_of(answer_pages(rows));
+            self.next = next;
+            let Some(cursor) = next else {
+                return (None, Page::Whole(self.state));
+            };
+            self.early = self.early.split_off(&cursor);
+            let Some(early) = self.early.remove(&cursor) else {
+                break;
+            };
+            (page, next) = early;
+        }
+        let cursor = self.next.expect("a page before the last names the next");
+        let took = if ended {
+            Page::Ended(cursor)
+        } else {
+            Page::More(cursor)
+        };
+        (Some(self), took)
+    }
 }
 
 /// What a page of a trim point does ([`CatchUp::take_page`]).
@@ -44,16 +128,20 @@ struct Pages {
 pub(crate) enum Page {
     /// The last page came: the whole state at the point.
     Whole(JournalState),
-    /// The learner waits for the page from this client.
+    /// The learner waits for the page from this client, which the answer to
+    /// its request still brings.
     More(ClientId),
-    /// A later page of a point that the learner holds no first page of
-    /// (a higher point, or a point it dropped), or one more page of a lower
-    /// point when no peer serves the held one: the learner holds nothing
-    /// now, and asks for the first page.
+    /// The learner waits for the page from this client, and asks for it: the
+    /// answer to its request ended.
+    Ended(ClientId),
+    /// A later page of a higher point than the held one, or one more answer
+    /// of a lower point when no peer serves the held one: the learner drops
+    /// the pages that it held, and asks for the first page.
     Restart,
     /// A duplicate, a page of a lower point while a peer may still serve the
-    /// held one, or a page no correct peer sends: the learner keeps what it holds and sends nothing. Its next
-    /// pull asks for the page it waits for.
+    /// held one, a page before its turn (the learner keeps it), or a page
+    /// that no correct peer sends: the learner sends nothing. Its next pull
+    /// asks for the page that it waits for.
     Ignore,
 }
 
@@ -91,15 +179,15 @@ impl CatchUp {
         self.table = None;
     }
 
-    /// The first client of the page of a trim point that the learner waits
-    /// for, if it holds pages of a point above `need`: the cursor of its
-    /// next request. Pages of a point at or below `need` are of no use any
-    /// more (the learner holds that slot by other means), and are dropped.
+    /// The first client of the page that the learner waits for, if it holds
+    /// pages of a trim point above `need`: the cursor of its next request.
+    /// Pages of a point at or below `need` are of no use any more (the
+    /// learner holds that slot by other means), and are dropped.
     pub(crate) fn table_from(&mut self, need: Slot) -> Option<ClientId> {
         if self.table.as_ref().is_some_and(|pages| pages.point <= need) {
             self.table = None;
         }
-        self.table.as_ref().map(|pages| pages.next)
+        self.table.as_ref().and_then(|pages| pages.next)
     }
 
     /// A page of the client table of the trim point `point`: `state` holds
@@ -108,20 +196,21 @@ impl CatchUp {
     ///
     /// Every page of one point carries the same state (one fold below one
     /// point gives one state), whichever peer serves it, so the learner
-    /// gathers the pages of one point in cursor order from any peer. A
-    /// learner can have several requests in flight (the beat pull, the
-    /// stall broadcast), so the same page can come more than once: a page
-    /// that does not continue the held ones is a duplicate, and the learner
-    /// ignores it and sends nothing ([`Page::Ignore`]). A higher point
-    /// replaces a lower one (a floor only moves up): its first page starts
-    /// the gathering again, and a later page of it asks for its first page
-    /// ([`Page::Restart`]). A lower point is ignored while a peer serves the
-    /// held one. The only peer at the held point can be lost for good, so
-    /// after `patience` pages of lower points with none of the held
-    /// point the learner drops what it holds and takes the point that its
-    /// peers serve ([`Page::Restart`]). A page that breaks its own range, or carries
-    /// other scalars than the held pages, comes from no correct peer and is
-    /// ignored.
+    /// gathers the pages of one point in cursor order from any peer. One
+    /// request brings many pages, and the network can change their order: the
+    /// learner keeps a page that comes before its turn. A learner can have
+    /// several requests in flight (the beat pull, the stall broadcast), so
+    /// the same page can come more than once: a copy does nothing
+    /// ([`Page::Ignore`]). A higher point replaces a lower one (a floor only
+    /// moves up): its first page starts the gathering again, and a later page
+    /// of it asks for its first page ([`Page::Restart`]). A lower point is
+    /// ignored while a peer serves the held one. The only peer at the held
+    /// point can be lost for good, so after `patience` answers of lower
+    /// points with no page of the held point the learner drops what it holds
+    /// and takes the point that its peers serve ([`Page::Restart`]). A
+    /// learner that holds no first page takes the first page of any point.
+    /// A page that breaks its own range, or carries other scalars than the
+    /// held pages, comes from no correct peer and is ignored.
     pub(crate) fn take_page(
         &mut self,
         point: Slot,
@@ -137,61 +226,55 @@ impl CatchUp {
         if !in_range || !moves {
             return Page::Ignore;
         }
-        let held = self.table.as_ref().map(|pages| (pages.point, pages.next));
-        if let Some(pages) = self.table.as_mut() {
-            if point < pages.point {
+        let replaces = self.table.as_ref().is_none_or(|pages| {
+            point > pages.point || (point < pages.point && pages.next.is_none() && start.is_none())
+        });
+        if replaces {
+            let held = self.table.replace(Box::new(Pages::at(point)));
+            if let Some(start) = start {
+                self.table
+                    .as_mut()
+                    .expect("the pages of the point")
+                    .keep(start, (state, next));
+                return if held.is_some() {
+                    Page::Restart
+                } else {
+                    Page::Ignore
+                };
+            }
+        }
+        let mut pages = self.table.take().expect("the pages of a point");
+        if point < pages.point {
+            // One request brings many pages: only the first of them counts
+            // as the answer of a peer at a lower point.
+            if start.is_none() || start == pages.next {
                 pages.lower += 1;
-                if pages.lower < patience {
-                    return Page::Ignore;
+                if pages.lower >= patience {
+                    probe!(
+                        reachable,
+                        "catch-up: a learner gives up a trim point that no peer serves"
+                    );
+                    return Page::Restart;
                 }
-                probe!(
-                    reachable,
-                    "catch-up: a learner gives up a trim point that no peer serves"
-                );
-                self.table = None;
-                return Page::Restart;
             }
-            pages.lower = 0;
+            self.table = Some(pages);
+            return Page::Ignore;
         }
-        let gathered = match (held, start) {
-            // A first page of the held point again, or a page of the held
-            // point that does not follow the held ones: a duplicate.
-            (Some((at, _)), None) if point == at => return Page::Ignore,
-            (Some((at, cursor)), Some(start)) if point == at && start != cursor => {
-                return Page::Ignore;
-            }
-            // A later page of a point that the learner holds no first page
-            // of: ask for its first page.
-            (None, Some(_)) => return Page::Restart,
-            (Some((at, _)), Some(_)) if point > at => {
-                self.table = None;
-                return Page::Restart;
-            }
-            // A first page, of no held point or of a higher one.
-            (_, None) => state,
-            // The page that follows the held ones.
-            (Some(_), Some(_)) => {
-                let mut pages = self.table.take().expect("the held pages");
-                if pages.state.scalars() != state.scalars() {
-                    self.table = Some(pages);
-                    return Page::Ignore;
-                }
-                pages.state.clients.extend(state.clients);
-                pages.state
-            }
+        pages.lower = 0;
+        let is_next = match start {
+            None => pages.taken == 0,
+            Some(_) => start == pages.next,
         };
-        if let Some(next) = next {
-            self.table = Some(Box::new(Pages {
-                point,
-                state: gathered,
-                next,
-                lower: 0,
-            }));
-            Page::More(next)
-        } else {
-            self.table = None;
-            Page::Whole(gathered)
+        if is_next && (pages.taken == 0 || pages.state.scalars() == state.scalars()) {
+            let (held, took) = pages.take((state, next));
+            self.table = held;
+            return took;
         }
+        if let Some(start) = start {
+            pages.keep(start, (state, next));
+        }
+        self.table = Some(pages);
+        Page::Ignore
     }
 }
 

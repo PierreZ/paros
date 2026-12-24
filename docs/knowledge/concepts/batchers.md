@@ -146,8 +146,10 @@ control `table_none`, a replica without the table runs a write two times) and th
 
 **Divergences from the sources:**
 
-- [SRSM §4.1] sends to a random batcher, and so does the handle of paros-journal, for each
-  copy of a request (the core leaves the choice to the driver). A replica sends its result
+- [SRSM §4.1] sends to a random batcher. The handle of paros-journal draws one for each copy of a
+  request, among the batchers that are not silent: D20 of
+  [`paper-departures.md`](../../design/paper-departures.md) (the core leaves the choice to the
+  driver). A replica sends its result
   batches to the unbatchers in turn, not at random: D11 of
   [`paper-departures.md`](../../design/paper-departures.md).
 - A batcher of paros-journal follows the hint of the node that gave a batch back, and sends a

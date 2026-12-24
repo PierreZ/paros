@@ -71,10 +71,10 @@
 //!    proxy leader, [`Event::WritePath`]) runs: its last event is
 //!    [`Event::Serves`], not [`Event::Stops`]. A client sends each write through one batcher and
 //!    gets each reply through one unbatcher, as the clients of
-//!    Compartmentalized Paxos do, and never around them. The handle draws a
-//!    batcher at random for each copy of a request, so while any batcher is
-//!    down a call can draw it at each copy until its timeout; a reply that
-//!    an unbatcher that is down should carry is lost the same way. The
+//!    Compartmentalized Paxos do, and never around them. The handle passes
+//!    over a silent batcher for some re-send periods only, so while any batcher
+//!    is down a call still waits for it now and then; a reply that
+//!    an unbatcher that is down should carry is lost. The
 //!    leader hands the Phase 2 of each slot to one proxy leader, by slot
 //!    and round, past one that is behind the others: a slot that it handed to a proxy that
 //!    stops waits for a new round. So a

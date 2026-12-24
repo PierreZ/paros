@@ -6,7 +6,8 @@
 //! drop, for good, the packets that one step needs: a change of members, or
 //! a member that learns the log, never ends, and the judge of the quiet tail
 //! ([`crate::judge::settle`]) names it. [`Break::TwoLearners`] changes the
-//! floor point of a beat, and the journal loses slots. The break of a fault
+//! floor point of a beat, and [`Break::FloorIsLearned`] the watermark of the
+//! answer to one: the journal loses slots. The break of a fault
 //! rule ([`past_the_edge`]) changes only what the fault engine protects.
 
 use std::collections::BTreeMap;
@@ -24,7 +25,7 @@ use paros_journal::ports::Network;
 use paros_journal::shard::keep_for;
 use paros_journal::wire::Packet;
 
-use super::aimed_loss::teaches;
+use super::starvation::teaches;
 
 /// A planted break of a journal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +50,11 @@ pub enum Break {
     /// f = 1)). A configuration of three has this floor point without the
     /// break.
     TwoLearners,
+    /// The leader takes the acceptor floor that a follower reports for a
+    /// proof that the follower learned every slot below it (#1962 (GC forgets
+    /// the learners of the prefix)): a move onto nodes that lag ends, and the
+    /// old nodes leave with the only copies of the prefix.
+    FloorIsLearned,
 }
 
 impl Break {
@@ -93,6 +99,22 @@ pub struct Planted<N> {
     /// The last watermark that each follower reported to this node, with the
     /// ballot of the beat that it answered ([`Break::TwoLearners`]).
     reported: Mutex<BTreeMap<NodeId, (Ballot, Slot)>>,
+}
+
+/// Raises the watermark of a beat ack to the acceptor floor beside it.
+fn trust_floor(packet: &mut Packet) {
+    if let Packet::Peer {
+        message:
+            Message::HeartbeatAck {
+                floor: Some(floor),
+                chosen_watermark,
+                ..
+            },
+        ..
+    } = packet
+    {
+        *chosen_watermark = (*chosen_watermark).max(*floor);
+    }
 }
 
 impl<N> Planted<N> {
@@ -172,7 +194,10 @@ impl<N: Network> Network for Planted<N> {
 
     async fn receive(&self) -> io::Result<Packet> {
         loop {
-            let packet = self.inner.receive().await?;
+            let mut packet = self.inner.receive().await?;
+            if self.planted == Some(Break::FloorIsLearned) {
+                trust_floor(&mut packet);
+            }
             self.hear(&packet);
             if !self.planted.is_some_and(|planted| planted.hides(&packet)) {
                 return Ok(packet);

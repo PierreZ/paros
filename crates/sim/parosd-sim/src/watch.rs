@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use election_sim::event::Life;
 use journal_sim::level::Level;
 use journal_sim::under_test::agreement::Agreement;
+use journal_sim::under_test::lossy::LostBase;
 use journal_sim::under_test::recorded::{
     RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage,
 };
@@ -133,6 +134,7 @@ impl Watch for Watched {
             recorder,
             agreement,
             sealed_damaged: false,
+            base: LostBase::default(),
         };
         self.losing(task, store, Option::is_none)
     }

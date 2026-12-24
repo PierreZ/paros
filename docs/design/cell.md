@@ -3,8 +3,8 @@
 A **cell** is a group of machines that serves journals by name: a client
 creates the journal `orders` of the tenant `acme`, opens it, and then reads and
 writes it with no help from the cell. This page is the design of the whole
-cell. `scripts/demo-cell.sh` runs a cell of five processes on one host. The
-order in which to read the code is in `crates/lib/paros-control/README.md`.
+cell. `nix run .#cell` runs a cell of five processes on one host
+(`docs/demo.md`). The order in which to read the code is in `crates/lib/paros-control/README.md`.
 
 ## The crates
 
@@ -290,10 +290,10 @@ library in its own machine, and the journal of the election is the only server.
   matchmakers of a journal, until #1987 adds the other roles. After the loss of
   two machines, a journal can have one proxy leader left, and `status` does not
   say that its machine must not stop.
-- A client draws a batcher at random for each copy of a write, and the leader
-  takes the unbatchers in turn. Neither one skips a lost one: only the proxy
-  leaders have that rule. With one of three gone in each role, about four copies
-  in nine get an answer, and the client sends a new copy until one does.
+- The leader takes the unbatchers in turn and skips no lost one: with one of three
+  gone, one copy of a write in three gets no answer, and the client sends a new copy until one
+  does. A client passes over a batcher that does not answer (D20 of
+  `docs/design/paper-departures.md`), but a new client does not know which one that is.
 - In a cell of four machines, a lost node has no spare: the journal goes on with
   three nodes and does not heal before #1912 (new spares). The campaign of four
   machines covers a machine that is down and comes back. No campaign covers a
