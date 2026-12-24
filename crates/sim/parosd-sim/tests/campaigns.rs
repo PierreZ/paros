@@ -278,6 +278,8 @@ fn a_cell_of_four_holds_under_every_fault() {
             "journal went on short of a node",
             "machine with a matchmaker in force held down",
             "cell settled with its machine back",
+            "too few machines for a new journal",
+            "journal created when machines came back",
         ],
     );
 }
@@ -436,6 +438,44 @@ fn a_controller_that_stops_on_a_refusal_turns_red() {
 #[test]
 fn a_controller_that_gives_no_seat_turns_red() {
     turns_red(Level::Wipe, Break::NeverSeats, &["seats:"]);
+}
+
+#[test]
+fn a_controller_that_takes_the_journal_again_at_once_turns_red() {
+    turns_red(Level::Calm, Break::TakesAgainAtOnce, &["on a renewal of"]);
+}
+
+#[test]
+fn a_controller_that_serves_before_it_settles_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::NeverSettles,
+        &["serves before it settles"],
+    );
+}
+
+#[test]
+fn a_controller_that_never_resigns_turns_red() {
+    turns_red(Level::Cuts, Break::NeverResigns, &["and keeps its turn"]);
+}
+
+#[test]
+fn a_request_with_two_records_turns_red() {
+    turns_red(Level::Calm, Break::TwoRecords, &["has a second record"]);
+}
+
+#[test]
+fn a_name_with_two_journals_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::SharesNames,
+        &["two requests for one name"],
+    );
+}
+
+#[test]
+fn a_journal_that_stays_declared_turns_red() {
+    turns_red(Level::Calm, Break::LeavesDeclared, &["still wait for"]);
 }
 
 #[test]

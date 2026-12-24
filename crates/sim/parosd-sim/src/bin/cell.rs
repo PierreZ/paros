@@ -22,7 +22,8 @@
 //!   `status-keeps-controller`, `status-keeps-members`, `status-forgets-lost`,
 //!   `status-has-no-limit`, `registers-unasked`, `chain-keeps-its-end`,
 //!   `chain-trusts-silence`, `never-truncates`, `truncates-at-once`,
-//!   `stops-with-no-fault`, `never-seats`, `few-spares`.
+//!   `stops-with-no-fault`, `never-seats`, `few-spares`, `takes-again-at-once`,
+//!   `never-settles`, `never-resigns`, `two-records`, `shares-names`, `leaves-declared`.
 
 use std::process::ExitCode;
 
@@ -53,7 +54,8 @@ fn main() -> ExitCode {
              |status-keeps-members|status-forgets-lost|status-has-no-limit\
              |registers-unasked|chain-keeps-its-end|chain-trusts-silence\
              |never-truncates|truncates-at-once|stops-with-no-fault\
-             |never-seats|few-spares \
+             |never-seats|few-spares|takes-again-at-once|never-settles\
+             |never-resigns|two-records|shares-names|leaves-declared \
              <level> <seeds> [<machines>] \
              | cell replay|replay-waves|replay-replaces <level> <seed> [<machines>]"
         );
@@ -116,6 +118,12 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "chain-trusts-silence" => Break::ChainTrustsSilence,
                 "never-seats" => Break::NeverSeats,
                 "few-spares" => Break::FewSpares,
+                "takes-again-at-once" => Break::TakesAgainAtOnce,
+                "never-settles" => Break::NeverSettles,
+                "never-resigns" => Break::NeverResigns,
+                "two-records" => Break::TwoRecords,
+                "shares-names" => Break::SharesNames,
+                "leaves-declared" => Break::LeavesDeclared,
                 "never-truncates" => Break::NeverTruncates,
                 "truncates-at-once" => Break::TruncatesAtOnce,
                 "stops-with-no-fault" => Break::StopsWithNoFault,

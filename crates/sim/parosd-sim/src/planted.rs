@@ -100,6 +100,22 @@ pub enum Break {
     /// `a_machine_that_was_replaced_stops_when_its_old_disk_comes_back` of
     /// parosd.
     RegistersUnasked,
+    /// A controller that is refused takes the control journal again at once. The
+    /// harness adds the step: it shows that the judge sees it.
+    TakesAgainAtOnce,
+    /// A controller serves again while a write has no answer. The harness
+    /// adds the step: it shows that the judge sees it.
+    NeverSettles,
+    /// A controller that cannot serve keeps its turn.
+    NeverResigns,
+    /// The record of a creation holds the request id of an older one.
+    TwoRecords,
+    /// The second client that asks for a name gets the journal of the first one.
+    /// The harness sends the request of the first one again.
+    SharesNames,
+    /// At the end, a new journal that nobody wrote is still declared to the
+    /// fault engine.
+    LeavesDeclared,
     /// No record of a controller that gives seats lands, and the controller gets
     /// no answer.
     NeverSeats,
@@ -144,6 +160,12 @@ impl Break {
             | Self::ChainKeepsItsEnd
             | Self::ChainTrustsSilence
             | Self::RegistersUnasked
+            | Self::TakesAgainAtOnce
+            | Self::NeverSettles
+            | Self::NeverResigns
+            | Self::TwoRecords
+            | Self::SharesNames
+            | Self::LeavesDeclared
             | Self::NeverSeats
             | Self::FewSpares
             | Self::NeverTruncates

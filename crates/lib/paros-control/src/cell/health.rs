@@ -11,14 +11,14 @@
 //! the new one did not register yet.
 //!
 //! The view is only in memory. A new controller starts with a new one, which
-//! knows nothing: it creates no journal before [`View::ready`].
+//! knows nothing: no machine answers, so it creates no journal before its
+//! first round.
 
 use std::collections::BTreeMap;
 
 use paros_consensus::journal::Seq;
 
 use super::id::MachineId;
-use super::shape::Shape;
 use super::state::Cell;
 
 /// A machine is silent after this many misses, one after the other.
@@ -165,15 +165,6 @@ impl View {
     #[must_use]
     pub fn whole(&self) -> bool {
         self.whole
-    }
-
-    /// Whether the controller knows enough to place a journal: one round
-    /// asked every machine, and enough machines answer for the members of a
-    /// new journal.
-    #[must_use]
-    pub fn ready(&self) -> bool {
-        let answering = self.machines.keys().filter(|id| self.answers(**id));
-        self.whole && answering.count() >= Shape::CELL.members()
     }
 
     /// Whether `machine` answers, as [`Cell::create`] asks it.

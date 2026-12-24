@@ -62,34 +62,19 @@ fn a_new_view_knows_nothing() {
         ALL.iter()
             .all(|id| health(&view, *id) == Some(Health::Unknown))
     );
-    assert!(!view.ready() && !view.answers(MachineId(1)));
+    assert!(!view.whole() && !view.answers(MachineId(1)));
     round(&mut view, &ALL, &ALL);
-    assert!(view.ready() && view.answers(MachineId(1)));
+    assert!(view.whole() && view.answers(MachineId(1)));
 }
 
 #[test]
-fn a_view_is_ready_after_a_whole_round() {
+fn a_view_is_whole_after_a_round_that_asked_every_machine() {
     let mut view = View::new(&cell(), SILENT_AFTER);
     // Four machines answer, but nobody asked the fifth one.
     round(&mut view, &ALL[..4], &ALL);
-    assert!(!view.ready());
-    round(&mut view, &ALL, &ALL);
-    assert!(view.ready());
-}
-
-#[test]
-fn a_view_is_ready_with_four_machines_that_answer() {
-    let mut view = View::new(&cell(), SILENT_AFTER);
     assert!(!view.whole());
-    round(&mut view, &ALL, &[1, 2, 3]);
-    assert!(view.whole() && !view.ready());
-    round(&mut view, &ALL, &[1, 2, 3, 4]);
-    assert!(view.ready());
-    // And no longer when they stop.
-    for _ in 0..SILENT_AFTER {
-        round(&mut view, &ALL, &[1, 2, 3]);
-    }
-    assert!(!view.ready());
+    round(&mut view, &ALL, &[1]);
+    assert!(view.whole());
 }
 
 #[test]
@@ -149,7 +134,6 @@ fn the_view_holds_the_machines_in_service() {
     assert_eq!(health(&view, 1), Some(Health::Answers));
     for _ in 0..SILENT_AFTER {
         round(&mut view, &ALL, &ALL);
-        assert!(view.ready(), "four machines answer");
     }
     assert_eq!(health(&view, 50), Some(Health::Unknown));
     assert_eq!(health(&view, 5), None);

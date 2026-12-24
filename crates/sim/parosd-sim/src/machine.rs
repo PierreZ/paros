@@ -52,7 +52,7 @@ pub struct Machine {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Pace {
     pub(crate) election: Config,
-    reign: Rules,
+    pub(crate) reign: Rules,
     /// See `Settings::checkpoint_every`.
     pub(crate) checkpoint_every: u64,
     /// See `Settings::slow_read`. On half of the seeds it is above the call
@@ -118,6 +118,9 @@ fn settings(ctx: &SimContext, record: &Record, planted: Option<Break>) -> Settin
     } = record.pace(ctx);
     if planted == Some(Break::NeverTruncates) {
         checkpoint_every = u64::MAX;
+    }
+    if planted == Some(Break::NeverResigns) {
+        reign.takeover = NEVER;
     }
     if planted == Some(Break::StopsOnRefusal) {
         reign = Rules {

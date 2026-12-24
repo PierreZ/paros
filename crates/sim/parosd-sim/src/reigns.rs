@@ -31,6 +31,7 @@ use paros_replicated_state_machine::StateMachine;
 use paros_replicated_state_machine::record::Record;
 
 use crate::seats;
+use crate::terms::Tries;
 
 /// A call that takes the control journal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,12 +64,16 @@ struct Inner {
     turn: (usize, Option<Turn>),
     /// The state of the cell, once the plan is known.
     cell: Option<Cell>,
+    /// The requests whose record created something in `cell`.
+    made: BTreeSet<RequestId>,
     /// Why a journal of `cell` was born wrong.
     born_wrong: Option<String>,
     /// The position after the last record of `cell`.
     next: u64,
     /// The last step of each start that ran a controller.
     steps: BTreeMap<Life, Step>,
+    /// How each of these tries to serve.
+    tries: BTreeMap<Life, Tries>,
     /// The starts whose reign waits, after another step.
     waits: BTreeSet<Life>,
     /// The writer that took the journal from each writer, and where.
@@ -137,6 +142,12 @@ impl Inner {
         };
         while let Some(record) = self.control.get(&self.next) {
             if let Some(command) = command(record) {
+                let twice = request(record).filter(|request| self.made.contains(request));
+                let twice = twice.map(|request| {
+                    let at = self.next;
+                    format!("create: {request:?} has a second record, at {at}")
+                });
+                self.born_wrong = self.born_wrong.take().or(twice);
                 let born = match &command {
                     Command::Create { booking, .. } => seats::few_spares(cell, booking),
                     _ => None,
@@ -144,6 +155,9 @@ impl Inner {
                 // The machines and the program judge what else it did.
                 let did = cell.apply(Seq(self.next), command);
                 self.born_wrong = self.born_wrong.take().or(born.filter(|_| did.is_ok()));
+                if did.is_ok() {
+                    self.made.extend(request(record));
+                }
             }
             self.next += 1;
         }
@@ -214,7 +228,8 @@ impl Reigns {
     ///
     /// # Errors
     ///
-    /// It showed other ones before, or a journal is born with too few spares.
+    /// It showed other ones before, a journal is born with too few spares, or
+    /// one request has two records.
     pub fn control(&self, from: Seq, records: &[Value]) -> Result<(), String> {
         let mut inner = self.lock();
         for (at, record) in (from.0..).zip(records) {
@@ -266,6 +281,42 @@ impl Reigns {
         Err(format!(
             "reign: start {life} does {step:?}, and the turn is {turn:?}"
         ))
+    }
+
+    /// The controller of `life` is about to do `step` `now`, on its clock. It
+    /// gives its turn up after it tried for `takeover`.
+    ///
+    /// # Errors
+    ///
+    /// It breaks a rule of [`Tries`].
+    pub fn tries(
+        &self,
+        life: Life,
+        step: Step,
+        now: Duration,
+        takeover: Duration,
+    ) -> Result<(), String> {
+        let mut inner = self.lock();
+        let turn = inner.turn()?.filter(|(_, holder)| *holder == life);
+        let Some((term, _)) = turn else {
+            // It does not know yet that its term ended.
+            inner.tries.remove(&life);
+            return Ok(());
+        };
+        let sent = inner.joined.get(&life).copied().unwrap_or_default();
+        let tries = inner.tries.entry(life).or_default();
+        tries.step(step, term, now, sent, takeover)
+    }
+
+    /// The control journal refused a call of the start `life` `now`.
+    pub fn refuses(&self, life: Life, now: Duration) {
+        self.lock().tries.entry(life).or_default().refused(now);
+    }
+
+    /// A write of the control journal that the start `life` sent has no
+    /// answer `now`.
+    pub fn silent(&self, life: Life, now: Duration) {
+        self.lock().tries.entry(life).or_default().silent(now);
     }
 
     /// Does a controller serve now?
@@ -486,6 +537,12 @@ impl Reigns {
         writer.is_some_and(|writer| self.lock().came_late.contains(&writer))
     }
 
+    /// A request that created something.
+    #[must_use]
+    pub fn made(&self) -> Option<RequestId> {
+        self.lock().made.first().copied()
+    }
+
     /// The start `life` wrote `record`. Does it answer a caller next?
     #[must_use]
     pub fn owes(&self, life: Life, record: &[u8]) -> bool {
@@ -611,6 +668,20 @@ pub fn without_spares(record: &[u8]) -> Option<Vec<u8>> {
 #[must_use]
 pub fn instead_of_request(record: &[u8], other: &Command) -> Option<Vec<u8>> {
     request(record).map(|_| encoded(other))
+}
+
+/// `record` with the request id of `first`, an older record. `None` when one of
+/// the two carries no request.
+#[must_use]
+pub fn same_request(record: &[u8], first: RequestId) -> Option<Vec<u8>> {
+    let mut command = command(record)?;
+    match &mut command {
+        Command::Create { request, .. } | Command::CreateTenant { request, .. } => {
+            *request = first;
+        }
+        _ => return None,
+    }
+    Some(encoded(&command))
 }
 
 /// `record` with another request id, as a controller that draws a new one for

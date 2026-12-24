@@ -45,7 +45,7 @@ use crate::machine::restart_delay;
 use crate::planted::Break;
 use crate::record::Record;
 use crate::reigns::{
-    Taking, instead_of_request, other_request, registers, seats_one, without_spares,
+    Taking, instead_of_request, other_request, registers, same_request, seats_one, without_spares,
 };
 use crate::{GROUP, socket};
 
@@ -74,6 +74,12 @@ pub(crate) const FAIL: u8 = 18;
 
 /// The odds that such a read fails.
 const READ_FAILS: f64 = 0.6;
+
+/// The swarm id of the creations that land and get no answer.
+const SILENT: u8 = 19;
+
+/// The odds of one.
+const SILENT_ODDS: f64 = 0.2;
 
 /// The odds that a controller stops between a write and its answer.
 const HALT_ODDS: f64 = 0.1;
@@ -131,10 +137,17 @@ impl<J: Journal> Line<J> {
         }
     }
 
-    /// Counts a refusal that names another writer than the caller, which has
-    /// the turn.
-    fn refused(&self, view: &JournalView, me: LeaderUuid) {
+    /// The journal refused a call of the writer `me`, which the start `life` sent.
+    /// Counts it when it names another writer, and the caller has the turn.
+    fn refused(&self, view: &JournalView, me: LeaderUuid, life: Life) {
         let reigns = self.record.reigns();
+        if life == self.life {
+            let now = self.ctx.time().now();
+            reigns.refuses(life, now);
+            if self.planted == Some(Break::TakesAgainAtOnce) {
+                self.judge(reigns.tries(life, Step::Lead(me), now, Duration::MAX));
+            }
+        }
         self.judge(reigns.sees(view));
         if view.leader == Some(me) || !reigns.has_turn(self.life) {
             return;
@@ -156,7 +169,7 @@ impl<J: Journal> Line<J> {
                 let what = format_args!("writer {:?} takes the control journal", taking.new);
                 self.record.note(&self.ctx, what);
             }
-            Err(CallError::LeaderRefused(view)) => self.refused(view, taking.new),
+            Err(CallError::LeaderRefused(view)) => self.refused(view, taking.new, taking.life),
             Err(_) => {}
         }
         answer
@@ -260,15 +273,26 @@ impl<J: Journal> Line<J> {
         instead_of_request(record, &joins)
     }
 
+    /// What a controller that breaks a rule writes instead of `record`.
+    fn planted_record(&self, record: &[u8]) -> Option<Vec<u8>> {
+        let some = |odds| self.ctx.random().random_bool(odds);
+        match self.planted? {
+            Break::FewSpares if some(0.5) => without_spares(record),
+            Break::TwoRecords => same_request(record, self.record.reigns().made()?),
+            Break::NewIdOnRepeat => other_request(record),
+            Break::RegistersUnasked if some(0.2) => self.unasked(record),
+            _ => None,
+        }
+    }
+
     async fn no_answer(&self) {
         // The sleep fails only when the process stops, which drops this
         // future.
         let _ = self.ctx.time().sleep(NO_ANSWER).await;
     }
-}
 
-impl<J: Journal> Journal for Line<J> {
-    async fn write(
+    /// Sends a write to the journal, with the faults and the breaks.
+    async fn sends(
         &self,
         leader: LeaderUuid,
         seq: Seq,
@@ -285,23 +309,8 @@ impl<J: Journal> Journal for Line<J> {
             return Err(CallError::Unknown);
         }
         for record in &mut records {
-            if self.planted == Some(Break::FewSpares)
-                && self.is_control
-                && self.ctx.random().random_bool(0.5)
-                && let Some(other) = without_spares(record.as_bytes())
-            {
-                *record = Value::from(other);
-            }
-            if self.planted == Some(Break::NewIdOnRepeat)
-                && self.is_control
-                && let Some(other) = other_request(record.as_bytes())
-            {
-                *record = Value::from(other);
-            }
-            if self.planted == Some(Break::RegistersUnasked)
-                && self.is_control
-                && self.ctx.random().random_bool(0.2)
-                && let Some(other) = self.unasked(record.as_bytes())
+            if self.is_control
+                && let Some(other) = self.planted_record(record.as_bytes())
             {
                 *record = Value::from(other);
             }
@@ -348,13 +357,39 @@ impl<J: Journal> Journal for Line<J> {
                     } else if owes {
                         self.halts(HALT_ODDS, "controller stopped before an answer")
                             .await;
+                        if !self.record.is_quiet()
+                            && swarm_op_enabled(SILENT)
+                            && self.ctx.random().random_bool(SILENT_ODDS)
+                        {
+                            self.record.count("creation landed with no answer");
+                            self.no_answer().await;
+                            return Err(CallError::Unknown);
+                        }
                     }
                 } else {
                     self.record.count("election write");
                 }
             }
-            Err(CallError::Refused(view)) if self.is_control => self.refused(view, leader),
+            Err(CallError::Refused(view)) if self.is_control => {
+                self.refused(view, leader, self.life);
+            }
             Err(_) => {}
+        }
+        answer
+    }
+}
+
+impl<J: Journal> Journal for Line<J> {
+    async fn write(
+        &self,
+        leader: LeaderUuid,
+        seq: Seq,
+        records: Vec<Value>,
+    ) -> Result<Written, CallError> {
+        let answer = self.sends(leader, seq, records).await;
+        if self.is_control && matches!(answer, Err(CallError::Unknown)) {
+            let now = self.ctx.time().now();
+            self.record.reigns().silent(self.life, now);
         }
         answer
     }

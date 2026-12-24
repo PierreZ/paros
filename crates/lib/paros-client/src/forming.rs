@@ -314,6 +314,15 @@ pub fn unbook_others(held: impl Fn(JournalId) -> bool) {
     booked.into_iter().flatten().for_each(unbook);
 }
 
+/// The new journals whose machines did not all format their stores yet. For the
+/// judge of a simulation: once a cell is whole, there is none.
+#[must_use]
+pub fn waiting() -> Vec<JournalId> {
+    let booked =
+        moonpool_buggify::run::with(|drafts: &mut Drafts| drafts.booked.keys().copied().collect());
+    booked.unwrap_or_default()
+}
+
 /// The machine at `socket` formatted each store that `journal` books on it.
 pub fn formatted(journal: JournalId, socket: SocketAddr) {
     moonpool_buggify::run::with(|drafts: &mut Drafts| {

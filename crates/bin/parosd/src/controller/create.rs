@@ -275,29 +275,18 @@ impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
                 let Some(cell) = answer::current(self.cell(), *position) else {
                     return Ok(Next::NotReady);
                 };
-                let place = |answers: &dyn Fn(MachineId) -> bool| {
-                    draw(|| {
-                        let id = JournalId(random.random());
-                        cell.create(tenant, name, *request, id, answers)
-                    })
-                };
-                // A name that is taken needs no machine.
-                match place(&|_| false) {
-                    Ok(Creation::Done(known)) => {
-                        return Ok(Next::Answer(Ok(Done::Created(known))));
-                    }
-                    Err(Refusal::TooFewMachines) => {}
-                    Err(refusal) => return Ok(Next::Answer(Err(refusal))),
-                    Ok(Creation::Write(_)) => unreachable!("no machine answers"),
-                }
-                let view = self.checks.view().filter(View::ready);
-                let Some(view) = view else {
-                    return Ok(Next::NotReady);
-                };
-                match place(&|machine| view.answers(machine)) {
-                    Ok(Creation::Write(command)) => self.book(command, &view).await,
-                    Ok(Creation::Done(_)) => unreachable!("the state did not change"),
-                    Err(refusal) => Ok(Next::Answer(Err(refusal))),
+                // Before the first round, no machine answers.
+                let view = self.checks.view();
+                let answers = |machine| view.as_ref().is_some_and(|view| view.answers(machine));
+                let created = draw(|| {
+                    let id = JournalId(random.random());
+                    cell.create(tenant, name, *request, id, answers)
+                });
+                match (created, &view) {
+                    (Ok(Creation::Done(known)), _) => Ok(Next::Answer(Ok(Done::Created(known)))),
+                    (Ok(Creation::Write(command)), Some(view)) => self.book(command, view).await,
+                    (Ok(Creation::Write(_)), None) => unreachable!("no machine answers"),
+                    (Err(refusal), _) => Ok(Next::Answer(Err(refusal))),
                 }
             }
         }

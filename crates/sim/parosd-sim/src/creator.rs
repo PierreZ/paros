@@ -26,7 +26,7 @@ use moonpool_sim::{
 };
 use paros_client::{CallError, Calls};
 use paros_control::cell::{Cell, JournalEntry, JournalName, RequestId, TenantName};
-use paros_protocol::{CreateReply, CreateRequest, CreateTenantRequest};
+use paros_protocol::{CreateReply, CreateRequest, CreateTenantRequest, Status};
 
 use crate::failed;
 use crate::record::Record;
@@ -227,6 +227,46 @@ impl Creator {
         let what = format_args!("creates {:x} of {tenant}", reply.id);
         self.record.note(&self.ctx, what);
         Ok(Some(created))
+    }
+
+    /// Another client asks for the name of `created`, which `tenant` has, with a
+    /// request of its own: `same` sends the one that created it, for
+    /// `Break::SharesNames`. The cell must refuse it.
+    pub(crate) async fn name_is_taken(
+        &self,
+        created: &Created,
+        same: bool,
+        end: Duration,
+    ) -> SimulationResult<()> {
+        let request = if same {
+            created.entry.request
+        } else {
+            self.request()
+        };
+        let ask = CreateRequest {
+            tenant: created.tenant.to_string(),
+            name: journal_name().to_string(),
+            request: request.0.to_le_bytes().to_vec(),
+            position: None,
+        };
+        for calls in self.calls.iter().cycle() {
+            match calls.controller(|at| at.create(), &ask).await {
+                Err(CallError::Refused(Status::NameTaken)) => {
+                    self.record.count("second client refused a name");
+                    return Ok(());
+                }
+                Err(CallError::NotReady | CallError::NoAnswer) if self.over(end) => {
+                    return Err(failed("liveness: no answer about a name that is taken"));
+                }
+                Err(CallError::NotReady | CallError::NoAnswer) => {}
+                other => {
+                    let why =
+                        format!("create: two requests for one name, the second got {other:?}");
+                    return Err(failed(why));
+                }
+            }
+        }
+        unreachable!("the cell has machines")
     }
 
     /// Sends `ask` until it has an answer, and again on a share of the tries.
