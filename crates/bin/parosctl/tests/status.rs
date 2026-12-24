@@ -360,6 +360,9 @@ fn a_machine_that_lost_its_disk_counts_in_no_number() {
         JournalState::Healing(Healing::Silent)
     );
     assert_eq!(line(&report(&facts), "acme/orders").spares, Some(0));
+    let lines = report(&facts).machines.expect("the machines");
+    let lost = lines.iter().find(|line| line.state == MachineState::Lost);
+    assert_eq!(lost.expect("machine 4").journals, Some((0, 0)));
     let text = print_details(&report(&facts));
     assert!(
         text.contains("  10.0.0.4:4500   answers   0 members   0 spares   controller\n"),

@@ -15,7 +15,7 @@
 //! - `cell <break> <level> <seeds>`: machines that break a rule. A red seed is
 //!   expected. The breaks: `format-again`, `older-manifest`, `loses-manifest`,
 //!   `loses-store`, `no-diskless`, `two-proxy-leaders`, `past-the-edge`,
-//!   `matchmakers-stay`, `stops-reading`, `leads-without-term`,
+//!   `matchmakers-stay`, `retires-nodes`, `stops-reading`, `leads-without-term`,
 //!   `leads-late`, `stops-on-refusal`, `new-id-on-repeat`,
 //!   `never-silent`, `health-hides-task`, `health-trusts-address`,
 //!   `status-trusts-silence`, `status-trusts-address`,
@@ -45,7 +45,7 @@ fn main() -> ExitCode {
     let Some(campaign) = campaign else {
         eprintln!(
             "usage: cell run|waves|replaces|canary|canary-waves|format-again|older-manifest|loses-manifest|loses-store\
-             |no-diskless|two-proxy-leaders|past-the-edge|matchmakers-stay|stops-reading\
+             |no-diskless|two-proxy-leaders|past-the-edge|matchmakers-stay|retires-nodes|stops-reading\
              |leads-without-term|leads-late\
              |stops-on-refusal|new-id-on-repeat|never-silent\
              |health-hides-task|health-trusts-address\
@@ -97,6 +97,7 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "two-proxy-leaders" => Break::TwoProxyLeaders,
                 "past-the-edge" => Break::PastTheEdge,
                 "matchmakers-stay" => Break::MatchmakersStay,
+                "retires-nodes" => Break::RetiresNodes,
                 "stops-reading" => Break::StopsReading,
                 "leads-without-term" => Break::LeadsWithoutTerm,
                 "leads-late" => Break::LeadsLate,

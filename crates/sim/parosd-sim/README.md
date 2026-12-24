@@ -75,6 +75,8 @@ state.
   a controller or a task with an index of a journal has no machine in service
   that carries one. The judge reads the records itself, and does not ask the rule of
   the controller.
+- **Spares**: a node of a cell gets the call to retire. Nobody asks for it, the
+  matchmakers refuse the node for ever, and its machine gets no other one.
 - **Shape**: two tasks of one role of a journal are on one machine in service.
 - **Whole again**: after the faults stop, a machine does not run a task that is
   booked on it and that keeps nothing on disk. A task that ended does not run.
@@ -157,6 +159,7 @@ tasks of the other machines, and only the judge "whole again" sees it.
 of two machines can end its writes.
 `PastTheEdge` stops two machines that carry members of one grid: that journal
 must not settle.
+`RetiresNodes` makes the controllers of the journals ask each node to retire.
 `MatchmakersStay` loses what the controllers of the journals send to the
 matchmakers while a machine is held down: the sets stay on that machine.
 `StopsReading` is a machine that reads the control journal one time after its

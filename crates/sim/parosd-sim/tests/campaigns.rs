@@ -401,6 +401,11 @@ fn a_journal_that_keeps_its_matchmakers_on_a_dead_machine_turns_red() {
 }
 
 #[test]
+fn a_journal_that_retires_its_nodes_turns_red() {
+    turns_red(Level::Calm, Break::RetiresNodes, &["was asked to retire"]);
+}
+
+#[test]
 fn a_machine_that_stops_reading_the_control_journal_turns_red() {
     turns_red(Level::Calm, Break::StopsReading, &["liveness:"]);
 }

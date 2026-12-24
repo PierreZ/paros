@@ -159,7 +159,8 @@ pub struct MachineLine {
     /// Its state.
     pub state: MachineState,
     /// The journals where it holds a member in force, and those where it
-    /// holds a spare and no member. `None` when one journal is not known. Only
+    /// holds a spare and no member. `None` when one journal is not known. A
+    /// machine that lost its disk holds nothing. Only
     /// a machine that answers says that a spare lost its store: until then, the
     /// spare counts here.
     pub journals: Option<(usize, usize)>,
@@ -431,6 +432,9 @@ impl Facts {
             let holds = |seats: &Seats| seats.members().any(|seat| seat.on == *id);
             let waits = |seats: &Seats| !holds(seats) && seats.spares().any(|on| on == *id);
             let count = |all: &[Seats]| {
+                if state == MachineState::Lost {
+                    return (0, 0);
+                }
                 let members = all.iter().filter(|seats| holds(seats)).count();
                 (members, all.iter().filter(|seats| waits(seats)).count())
             };
