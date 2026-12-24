@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use moonpool_buggify::{buggify_with_prob, hint};
+use paros_consensus::contract::feedback::MatchmakerFeedback;
 use paros_consensus::contract::limits::READ_TTL_TICKS;
 use paros_consensus::contract::message::Audience;
 use paros_consensus::contract::write::Bound;
@@ -25,7 +26,9 @@ use crate::race::{First, first};
 use crate::shard;
 use crate::task::counted::Counted;
 use crate::task::reads::{Reads, Taken, page};
-use crate::task::{TAKE_AT_ONCE, TaskError, announce_to, next_beat_after, send_results};
+use crate::task::{
+    TAKE_AT_ONCE, TaskError, announce_to, ask_for_members, next_beat_after, send_results,
+};
 use crate::wire::{
     ChangeRefusal, ClientAnswer, ClientCall, Feedback, Members, Packet, PageAsk, RetireWait,
 };
@@ -506,6 +509,11 @@ where
                 feedback: Feedback::Announce { node, at, relayed },
                 ..
             } => self.admit(node, at, relayed).await,
+            // The answer to a node that knew no leader and asked.
+            Packet::Feedback {
+                feedback: Feedback::Matchmaker(feedback),
+                ..
+            } => self.learn_from_matchmaker(&feedback),
             // A matchmaker request, an answer to a handle or any other
             // feedback has no business at a node: a correct peer does not
             // send it here.
@@ -924,14 +932,35 @@ where
 
     /// Learns where the members of `config` are, and admits each node that
     /// the book did not know to the pool of the core (#1869 (pool
-    /// refills)), before the core steps a message that carries `config`.
-    pub(super) fn learn_addresses(&mut self, config: &AcceptorConfig) {
+    /// refills)), before the core steps a message that carries `config`. The
+    /// answer is whether it learned one.
+    pub(super) fn learn_addresses(&mut self, config: &AcceptorConfig) -> bool {
         for member in config.members() {
             self.relayed_to.remove(member);
         }
         let joined = self.book.learn(config);
         if !joined.is_empty() {
             self.core.extend_pool(&joined);
+        }
+        !joined.is_empty()
+    }
+
+    /// Learns from the feedback of a matchmaker where the members of its
+    /// newest registration and of its newest reconfiguration are
+    /// ([`crate::task::learn_members`] says why it needs both), and admits
+    /// them to the pool of the core. The node announces itself to them at its
+    /// next beat. The core learns no configuration from it.
+    fn learn_from_matchmaker(&mut self, feedback: &MatchmakerFeedback) {
+        for set in std::iter::once(&feedback.set).chain(&feedback.successor) {
+            self.admit_matchmakers(set);
+        }
+        for (_, config) in feedback.registered.iter().chain(&feedback.reconfigured) {
+            if self.learn_addresses(config) {
+                probe!(
+                    reachable,
+                    "paros-journal: a matchmaker tells a node where a member is"
+                );
+            }
         }
     }
 
@@ -1124,8 +1153,31 @@ where
     /// down or does not know it. While it knows no leader or is a spare,
     /// it announces itself to each node it knows too, which admits it to
     /// its pool.
+    ///
+    /// A node that knows no leader asks the matchmakers for their feedback at
+    /// the same pace ([`Node::learn_from_matchmaker`]): each node it knows
+    /// may be lost, and then its announcements reach no live node. A refusal
+    /// of its campaign is not enough: one below the floor names no
+    /// configuration.
     async fn announce(&mut self) {
         let now = self.core.ticks();
+        if self.core.leader().is_none() {
+            let every = self.config.tunables.announce_ticks();
+            let matchmakers =
+                announce_to(self.book.matchmakers().values(), &self.asked, now, every);
+            if let Some(me) = self.book.get(self.id).cloned()
+                && !matchmakers.is_empty()
+            {
+                for address in &matchmakers {
+                    self.asked.insert(address.clone(), now);
+                }
+                probe!(
+                    reachable,
+                    "paros-journal: a node that knows no leader asks the matchmakers"
+                );
+                ask_for_members(&self.network, matchmakers, &me).await;
+            }
+        }
         let controllers = announce_to(
             self.config.controllers.values(),
             &self.asked,
@@ -1881,6 +1933,7 @@ mod tests {
 
     use super::*;
     use crate::config::{REPLY_ADDRESS_BYTES, endpoint_of};
+    use crate::task::tests::feedback_naming_node_9;
 
     /// A node storage: its writes are the writes of the core.
     struct NodeDisk(Option<MemStorage>);
@@ -3140,6 +3193,90 @@ mod tests {
             refused(MatchRefusal::Inactive),
             prepare_of_node_9(bare_config())
         ]));
+    }
+
+    /// A journal whose nodes of the `JournalConfig` are all lost: only the
+    /// matchmakers answer. They refuse each campaign below their floor, with
+    /// no configuration in the refusal, and their feedback names node 9.
+    #[derive(Default)]
+    struct OnlyMatchmakers {
+        inbox: Mutex<VecDeque<Packet>>,
+        /// Who got an announcement of the node.
+        told: Mutex<Vec<Address>>,
+    }
+
+    impl Network for &OnlyMatchmakers {
+        fn send(&self, to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
+            let answer = match packet {
+                Packet::ToMatchmaker {
+                    request: ToMatchmaker::Match(request),
+                    ..
+                } => Some(Packet::FromMatchmaker(FromMatchmaker::Match(MatchReply {
+                    matchmaker: MatchmakerId(
+                        to.0.trim_start_matches("mm-").parse().expect("an index"),
+                    ),
+                    to: request.from,
+                    ballot: request.ballot,
+                    generation: request.generation,
+                    outcome: MatchOutcome::Refused(MatchRefusal::BelowWatermark {
+                        watermark: Ballot {
+                            round: request.ballot.round + 1,
+                            node: NodeId(9),
+                            step: 0,
+                        },
+                    }),
+                }))),
+                Packet::AskFeedback { .. } if to.0.starts_with("mm-") => {
+                    Some(feedback_naming_node_9())
+                }
+                Packet::Feedback {
+                    feedback: Feedback::Announce { .. },
+                    ..
+                } => {
+                    self.told.lock().unwrap().push(to.clone());
+                    None
+                }
+                _ => None,
+            };
+            self.inbox.lock().unwrap().extend(answer);
+            std::future::ready(Ok(()))
+        }
+
+        async fn receive(&self) -> io::Result<Packet> {
+            let next = self.inbox.lock().unwrap().pop_front();
+            match next {
+                Some(packet) => Ok(packet),
+                None => std::future::pending().await,
+            }
+        }
+
+        fn host(&self, address: &Address) -> String {
+            address.0.clone()
+        }
+    }
+
+    /// Every node that a new node knows is lost, and each refusal of its
+    /// campaign names no configuration: it learns from the feedback of the
+    /// matchmakers where the members are, and announces itself to them.
+    #[test]
+    fn a_node_that_knows_only_lost_nodes_finds_the_members_through_the_matchmakers() {
+        let config = journal(1).with_members([2, 3].map(NodeId));
+        let network = OnlyMatchmakers::default();
+        let storage = Sink {
+            image: Some(MemStorage::new(config.node_config(NodeId(1)))),
+            persists: &Cell::new(0),
+        };
+        let run = run_node(&config, NodeId(1), storage, &network, NextPoll, Unused);
+        let mut run = pin!(run);
+        let mut cx = Context::from_waker(Waker::noop());
+        for _ in 0..100 {
+            assert!(run.as_mut().poll(&mut cx).is_pending(), "node 1 runs");
+        }
+        let told = network.told.lock().unwrap();
+        assert!(
+            told.contains(&Address::from("node-9")),
+            "node 1 announced itself to {told:?}"
+        );
     }
 
     #[test]

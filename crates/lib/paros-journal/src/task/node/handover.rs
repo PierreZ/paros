@@ -38,10 +38,8 @@ where
         // The registrations of a match answer name the nodes of the prior
         // configurations, which the campaign's Phase 1 addresses. A refusal
         // can carry the newest registration that names no node retired
-        // there: a node that joined after every node of its `JournalConfig` was lost
-        // learns only there whom to announce itself to
-        // ([`Node::announce`]), and the core campaigns with that
-        // configuration only once each member is in its pool.
+        // there: the core campaigns with that configuration only once each
+        // member is in its pool.
         // Every answer that names a later matchmaker set (a frozen
         // generation's successor, the generation in force, a GC answer's
         // newer set) admits its members first: a member that joined under
@@ -66,7 +64,9 @@ where
                         newest: Some((_, config)),
                         ..
                     },
-                ) => self.learn_addresses(config),
+                ) => {
+                    self.learn_addresses(config);
+                }
                 MatchOutcome::Refused(_) | MatchOutcome::Probed { .. } => {}
             }
         }
@@ -109,7 +109,7 @@ where
     /// that joined under a new id is in no `JournalConfig` (#1869 (pool
     /// refills)), and the core ignores a set that names a matchmaker
     /// outside its pool.
-    fn admit_matchmakers(&mut self, set: &MatchmakerSet) {
+    pub(super) fn admit_matchmakers(&mut self, set: &MatchmakerSet) {
         self.book.learn_matchmakers(set);
         let known: Vec<_> = set
             .members()

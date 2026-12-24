@@ -21,7 +21,8 @@
 //!   that tells a node the matchmaker set in force. A network may carry
 //!   them as one call;
 //! - the feedback of a node, a matchmaker or a proxy leader to a journal
-//!   controller:
+//!   controller, and of a matchmaker to a handle, a batcher or a node that
+//!   looks for the members:
 //!   [`Packet::AskFeedback`], answered by [`Packet::Feedback`];
 //! - the request path of Compartmentalized Paxos (§3.3, §4.1, §4.2), for
 //!   a write, a set leader and a truncate of a handle: the handle sends a

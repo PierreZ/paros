@@ -108,11 +108,12 @@ configuration carries the address of each member as an endpoint (`AcceptorConfig
 the matchmakers record it with the configuration, a node learns a new member from the
 configuration of a message before the core steps it, and a hint names the address of the leader.
 A new machine can come when every node of its `JournalConfig` is lost: its announcements then
-reach no live node. A matchmaker that refuses its campaign names the newest configuration it
-keeps, so the node learns where its members are and announces itself to them. A handle or a
-batcher that gets no answer in time asks the matchmakers for their feedback, which names the
-newest registration and the newest reconfiguration that each one keeps, and learns where the
-members of both are. It needs both: a late campaign can register an old configuration above the
+reach no live node. A node that knows no leader therefore asks the matchmakers for their
+feedback, which names the newest registration and the newest reconfiguration that each one keeps,
+learns where the members of both are, and announces itself to them. The refusal of its campaign is
+not enough: `Released` and `Retired` name a configuration, but `BelowWatermark` names none, and a
+floor that rises with each new leader can refuse one campaign after the other. A handle or a
+batcher that gets no answer in time asks the matchmakers the same way. It needs both: a late campaign can register an old configuration above the
 reconfiguration that names the live members.
 A matchmaker set carries addresses the same way (Pierre's choice, #1869 step 4: the address
 in the set, like a configuration). A handover names the address of each member of its target
