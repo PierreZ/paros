@@ -28,7 +28,10 @@ recorders and the judges of journal-sim, and the truth of election-sim.
   loses its disk in turn.
 - `src/rot.rs` → the fault that ruins the store of one node, at the levels
   with rot.
+- `src/journals.rs` → the judges of journal-sim on each journal of the cell.
+- `src/wall.rs` → the judge "wall": what a tenant sees of the other ones.
 - `src/ledger.rs` → what the program wrote, and its judge.
+- `src/must_reach.rs` → what the runs must reach, for each test and for a night.
 - `src/planted.rs` → the breaks that a judge must turn red.
 - `src/campaign.rs` + `src/bin/cell.rs` → many seeds at one level.
 - `tests/campaigns.rs` → each level and each control. The `journal-sim` job of

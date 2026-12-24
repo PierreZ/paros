@@ -13,6 +13,7 @@ use journal_sim::level::Level;
 use moonpool_sim::{GroupFaults, SimulationBuilder};
 
 use crate::machine::Machine;
+use crate::must_reach;
 use crate::planted::Break;
 use crate::program::{FORM_FOR, Program, USE_FOR, waves};
 use crate::replacements::{self, Replacements};
@@ -280,6 +281,7 @@ impl Report {
         for (what, count) in &self.counts {
             let _ = writeln!(text, "  {count:>6} {what}");
         }
+        let _ = writeln!(text, "{}", must_reach::END);
         text
     }
 }

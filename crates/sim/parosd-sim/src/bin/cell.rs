@@ -11,6 +11,8 @@
 //!   faults opened on such a controller.
 //! - `cell replay <level> <seed>`: one seed that a report named, and
 //!   `cell replay-waves <level> <seed>` when the report says `waves`.
+//! - `cell judge <report>...`: reads the reports of the runs of a night, and
+//!   fails when no seed reached a count of [`must_reach`].
 //! - `cell <command> <level> <seeds> <machines>`: a cell of that many machines.
 //! - `cell <break> <level> <seeds>`: machines that break a rule. A red seed is
 //!   expected. The breaks: `format-again`, `older-manifest`, `loses-manifest`,
@@ -22,17 +24,25 @@
 //!   `status-keeps-controller`, `status-keeps-members`, `status-forgets-lost`,
 //!   `status-has-no-limit`, `registers-unasked`, `chain-keeps-its-end`,
 //!   `chain-trusts-silence`, `never-truncates`, `truncates-at-once`,
-//!   `stops-with-no-fault`, `never-seats`, `few-spares`.
+//!   `stops-with-no-fault`, `never-seats`, `few-spares`, `opens-by-name-alone`,
+//!   `stores-another-value`, `forgets-a-record`.
 
 use std::process::ExitCode;
 
 use journal_sim::level::Level;
 use parosd_sim::campaign::Campaign;
+use parosd_sim::must_reach;
 use parosd_sim::planted::Break;
 use parosd_sim::program::STRIKES;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [command, files @ ..] = args.as_slice()
+        && command == "judge"
+        && !files.is_empty()
+    {
+        return judge(files);
+    }
     let campaign = match args.as_slice() {
         [command, level, number] => campaign(command, level, number),
         [command, level, number, machines] => {
@@ -53,9 +63,11 @@ fn main() -> ExitCode {
              |status-keeps-members|status-forgets-lost|status-has-no-limit\
              |registers-unasked|chain-keeps-its-end|chain-trusts-silence\
              |never-truncates|truncates-at-once|stops-with-no-fault\
-             |never-seats|few-spares \
+             |never-seats|few-spares\
+             |opens-by-name-alone|stores-another-value|forgets-a-record \
              <level> <seeds> [<machines>] \
-             | cell replay|replay-waves|replay-replaces <level> <seed> [<machines>]"
+             | cell replay|replay-waves|replay-replaces <level> <seed> [<machines>] \
+             | cell judge <report>..."
         );
         return ExitCode::FAILURE;
     };
@@ -67,6 +79,33 @@ fn main() -> ExitCode {
         println!("no run has: {STRIKES}");
     }
     if report.is_green() && (has_struck || !needs_strike) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// Reads the report of each run of a night. It is red when no run reached a count
+/// of [`must_reach`].
+fn judge(files: &[String]) -> ExitCode {
+    let reports = files.iter().map(|file| {
+        let text = std::fs::read_to_string(file);
+        let text = text.map_err(|error| format!("cannot read {file}: {error}"))?;
+        Ok((file.clone(), text))
+    });
+    let reports: Result<Vec<_>, String> = reports.collect();
+    let unreached = match reports.and_then(|reports| must_reach::unreached(&reports)) {
+        Ok(unreached) => unreached,
+        Err(why) => {
+            eprintln!("{why}");
+            return ExitCode::FAILURE;
+        }
+    };
+    for one in &unreached {
+        println!("UNREACHED {one}");
+    }
+    if unreached.is_empty() {
+        println!("the cell reached every count of the list");
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -121,6 +160,9 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "never-truncates" => Break::NeverTruncates,
                 "truncates-at-once" => Break::TruncatesAtOnce,
                 "stops-with-no-fault" => Break::StopsWithNoFault,
+                "opens-by-name-alone" => Break::OpensByNameAlone,
+                "stores-another-value" => Break::StoresAnotherValue,
+                "forgets-a-record" => Break::ForgetsARecord,
                 _ => return None,
             };
             Some(Campaign::new(level, seeds).plant(planted))

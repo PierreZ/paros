@@ -8,10 +8,9 @@
 # seeds each night. Two jobs run each level (`part`); a run spreads its seeds
 # over the four cores of the runner (`Campaign::run`). A job fails on a red or
 # stalled seed: its log line names the level and the seed, to replay with
-# `Campaign::replay`. The last
-# job fails on an entry of the must-reach list
-# (`crates/sim/journal-sim/src/must_reach.rs`) that no seed of any level
-# reached. The night records only what failed; nothing starts a fix by
+# `Campaign::replay`. The last job fails on an entry of the must-reach list of
+# journal-sim or of parosd-sim (`src/must_reach.rs` of each) that no seed of any
+# level reached. The night records only what failed; nothing starts a fix by
 # itself.
 #
 # The part `journal` runs journal-sim: 1200 seeds, the canary, and 50 seeds
@@ -134,8 +133,8 @@ jobs:
           pattern: hits-*
           path: target/nightly
           merge-multiple: true
-      - name: Build the nightly run
-        run: nix develop --command cargo build --profile campaigns -p journal-sim --bin nightly
+      - name: Build the judges of the night
+        run: nix develop --command cargo build --profile campaigns -p journal-sim --bin nightly -p parosd-sim --bin cell
       # `nightly run` writes `<hits>.done` after its last seed. A level that
       # stopped before that uploads the hits of a part of its
       # seeds, or none: name it here, so that the unreached entries below
@@ -150,4 +149,12 @@ jobs:
             fi
           done
           target/campaigns/nightly judge target/nightly/*.hits || status=1
+          # A report that is not there or that was cut fails here too.
+          reports=()
+          for level in calm reboot messages cuts longdown wipe tornwrite rot top; do
+            for run in cell cell-4 cell-6 cell-waves cell-replaces; do
+              reports+=("target/nightly/$level-$run.log")
+            done
+          done
+          target/campaigns/cell judge "${reports[@]}" || status=1
           exit "$status"

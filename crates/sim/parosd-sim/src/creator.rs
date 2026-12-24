@@ -224,6 +224,9 @@ impl Creator {
             return Err(failed(why));
         };
         self.record.count("journal created");
+        if in_chaos() {
+            self.record.count("journal created while the faults run");
+        }
         let what = format_args!("creates {:x} of {tenant}", reply.id);
         self.record.note(&self.ctx, what);
         Ok(Some(created))

@@ -59,8 +59,12 @@ impl FaultInjector for Replacements {
                 continue;
             }
             let some = if restarted { every } else { first };
-            let ip = &some[ctx.random().random_range(0..some.len())];
-            ctx.reboot(ip, RebootKind::CrashAndWipe)?;
+            // By chance alone, few of these machines run the controller.
+            let serving = record.reigns().serving_ip();
+            let serving = serving.filter(|ip| some.contains(ip) && ctx.random().random_bool(0.5));
+            let ip =
+                serving.unwrap_or_else(|| some[ctx.random().random_range(0..some.len())].clone());
+            ctx.reboot(&ip, RebootKind::CrashAndWipe)?;
         }
     }
 }

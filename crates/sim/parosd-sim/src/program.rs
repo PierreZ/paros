@@ -43,8 +43,7 @@ use futures::future::{self, Either};
 use futures::lock::Mutex;
 use futures::stream::{FuturesUnordered, StreamExt};
 use journal_sim::event::{AcceptorId, Event, Registry, Stamped};
-use journal_sim::judge::settle::Settle;
-use journal_sim::judge::{self, Judge, Verdict, stores::Stores, votes::Votes};
+use journal_sim::judge::{Judge, settle::Settle};
 use journal_sim::level::Level;
 use journal_sim::under_test::{matchmaker_task, node_task};
 use moonpool_rpc::{RpcConfig, RpcDriver, RpcHandle};
@@ -73,11 +72,13 @@ use parosd::join::{self, JoinError};
 use crate::campaign::Tally;
 use crate::chain::{self, Chain, Writer};
 use crate::creator::{Created, Creator, JOURNALS, journal_name, journals};
+use crate::journals;
 use crate::line::MUTE;
 use crate::planted::Break;
 use crate::record::{LATE_REGISTER, Record};
 use crate::shape::{self, diskless};
 use crate::status::{self, InForce, Looker};
+use crate::wall::Stranger;
 use crate::{GROUP, LIMITS, failed, socket};
 use crate::{replacements, seats};
 
@@ -332,16 +333,7 @@ impl Program {
         // The judges of safety run also when the cell did not settle: a
         // broken rule must not hide behind it.
         let mut reds = record.reds();
-        for (journal, registry) in Registry::all(ctx.state()) {
-            for (name, verdict) in judge::judge(safety(), &registry.since(0)) {
-                if let Verdict::Red { at, why } = verdict {
-                    reds.push(format!(
-                        "{name}: journal {:x}, event {at}: {why}",
-                        journal.0
-                    ));
-                }
-            }
-        }
+        reds.extend(journals::reds(ctx, &record));
         reds.extend(ended.err().map(|error| {
             // Why a journal may have stopped: the reader of a red sees it, and
             // the control with two proxy leaders asks for it.
@@ -358,11 +350,6 @@ impl Program {
             Err(SimulationError::InvalidState(reds.join("; ")))
         }
     }
-}
-
-/// The judges of the nodes and the matchmakers of a journal.
-fn safety() -> Vec<Box<dyn Judge>> {
-    vec![Box::new(Votes::default()), Box::new(Stores::default())]
 }
 
 /// Runs `work` on the runtime of `driver`.
@@ -592,6 +579,12 @@ impl Runtime {
         Creator::new(&self.ctx, calls.collect())
     }
 
+    fn stranger(&self) -> Stranger {
+        let machines = self.machines().into_iter();
+        let machines = machines.map(|machine| (machine, self.calls_once(machine)));
+        Stranger::new(&self.ctx, machines.collect(), self.planted)
+    }
+
     /// Creates journals, writes to them, and reads every journal, until
     /// `end`.
     async fn write_all(&self, end: Duration) -> SimulationResult<()> {
@@ -611,7 +604,8 @@ impl Runtime {
         let read = future::try_join_all(read);
         let users = self.use_all(tenants, end);
         let late = Box::pin(self.register_late(end));
-        let look = Box::pin(self.look_often(end));
+        let stranger = self.stranger();
+        let look = Box::pin(future::try_join(self.look_often(end), stranger.work(end)));
         future::try_join5(Box::pin(create), read, users, late, look)
             .await
             .map(|_| ())
@@ -1020,6 +1014,7 @@ impl Runtime {
         });
         future::try_join_all(created).await?;
         self.one_state(&cell, end).await?;
+        self.stranger().after(end).await?;
         let shared = cell.bookings().filter_map(|one| shape::crowded(&cell, one));
         let shared: Vec<_> = shared.collect();
         if !shared.is_empty() {

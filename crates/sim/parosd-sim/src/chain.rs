@@ -415,6 +415,7 @@ impl Writer<'_> {
         let values = records.iter().cloned().map(Value::from).collect();
         // It is in doubt from here on: this future can be dropped.
         let doubt = chain.ledger.sends_at(tail.next.0, records);
+        let had_controller = chain.record.reigns().serves();
         self.tail = None;
         self.sent = Some(doubt.clone());
         match self.journal.write(values).await {
@@ -426,6 +427,9 @@ impl Writer<'_> {
                 } else {
                     "chain: write with no fault"
                 });
+                if in_chaos() && !had_controller && !chain.record.reigns().serves() {
+                    chain.record.count("chain: write with no controller");
+                }
                 self.wrote = Some(digest);
                 self.tail = Some(Tail {
                     next: Seq(at.0 + count),

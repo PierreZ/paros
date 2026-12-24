@@ -26,6 +26,7 @@ use paros_replicated_state_machine::journal::Journal;
 use parosd::{Found, Watch};
 
 use crate::GROUP;
+use crate::journals::{Voted, forgets};
 use crate::line::Line;
 use crate::planted::Break;
 use crate::record::{LATE_REGISTER, Record, Run};
@@ -42,6 +43,8 @@ pub struct Watched {
     mute: bool,
     /// The number of this start.
     life: Life,
+    /// Did the controller of the start before this one serve to its end?
+    served_before: bool,
     level: Level,
     planted: Option<Break>,
     /// The judge of the reports of a whole store of each node, which its
@@ -73,6 +76,7 @@ impl Watched {
             life: record.reigns().new_life(ctx.my_ip()),
             level,
             planted,
+            served_before: record.reigns().served_before(ctx.my_ip()),
             whole: Mutex::default(),
         }
     }
@@ -93,6 +97,7 @@ impl Watched {
 impl Drop for Watched {
     fn drop(&mut self) {
         self.record.stops(self.ctx.my_ip());
+        self.record.reigns().ends(self.life);
         if self.record.reigns().stopped(self.life) {
             self.record.count("controller stopped before its answer");
         }
@@ -101,7 +106,7 @@ impl Drop for Watched {
 
 impl Watch for Watched {
     type Node<S>
-        = Losing<RecordedStorage<S>>
+        = Losing<Voted<RecordedStorage<S>>>
     where
         S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
 
@@ -120,6 +125,9 @@ impl Watch for Watched {
         self.record.note(&self.ctx, what);
         self.record.finds(&self.ctx, machine, found);
         if matches!(found, Found::New { .. }) {
+            if self.served_before {
+                self.record.count("machine of the controller lost its disk");
+            }
             // The machine is a new one at this address, so every task of the
             // machine before it is lost.
             self.record.lose_all(&self.ctx);
@@ -141,6 +149,12 @@ impl Watch for Watched {
             agreement,
             sealed_damaged: false,
             base: LostBase::default(),
+        };
+        let store = Voted {
+            inner: store,
+            task,
+            record: self.record.clone(),
+            planted: self.planted,
         };
         self.losing(task, store, Option::is_none)
     }
@@ -249,6 +263,8 @@ impl Watch for Watched {
             planted: self
                 .planted
                 .filter(|_| matches!(task.role, Role::Controller(_))),
+            forgets: self.planted == Some(Break::ForgetsARecord)
+                && self.record.created(task.journal).is_some(),
             _run: run,
         }))
     }
@@ -263,11 +279,16 @@ pub struct Running<N> {
     record: Record,
     /// What the task does wrong, when it is a controller.
     planted: Option<Break>,
+    /// The task is one of a created journal under [`Break::ForgetsARecord`].
+    forgets: bool,
     _run: Run,
 }
 
 impl<N: Network> Running<N> {
-    async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
+    async fn send(&self, to: &Address, mut packet: Packet) -> io::Result<()> {
+        if self.forgets && self.record.is_quiet() && forgets(&mut packet) {
+            self.record.count("planted break");
+        }
         let stays = self.planted == Some(Break::MatchmakersStay);
         if stays && self.record.holds_one() && matches!(packet, Packet::ToMatchmaker { .. }) {
             self.record.count("planted break");

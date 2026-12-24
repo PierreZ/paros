@@ -23,7 +23,8 @@ no answer they open the journal again and make the call one time more.
 `src/line.rs` brings four faults more. The call of a controller that takes the
 control journal gets no answer, comes late, and lands just before the call of
 the next controller. So a machine that has the turn is refused. A controller
-stops just after a write that it owes an answer for. And a controller hears
+stops just after a write that it owes an answer for, or just before it writes a
+new journal, which the fault engine already protects. And a controller hears
 nothing from the two journals until just after its lease ran out.
 On some seeds, the control journal answers no truncate while faults run, and in
 the quiet tail until a creation landed.
@@ -35,9 +36,10 @@ serve, and only a seed in waves surely strikes one that does.
 
 In a third kind of run (`src/replacements.rs`), every first machine loses its
 disk, one after the other, and then the whole cell restarts. After that, no
-machine that the plan names is left. `src/line.rs` cuts, stalls and delays no
-controller there, because the cell needs one that serves after each loss. It
-still stops one just after a write, and loses the answers of truncates. The
+machine that the plan names is left. One loss in two goes to the machine whose
+controller serves. `src/line.rs` cuts, stalls and delays no controller there,
+because the cell needs one that serves after each loss. It still stops one just
+after a write or before a new journal, and loses the answers of truncates. The
 fault engine decides whether a machine can lose its disk, so a hard level can
 end before the last first machine is gone. The test at `Calm` requires that it
 gets there (`a_cell_outlives_every_first_machine`).
@@ -96,7 +98,13 @@ state.
 - **Service**: the cell replaces a machine that still has its disk, or takes the
   `register` of an id that no machine has. The program sends such calls from the
   time that the cell is formed, and again in the quiet tail.
-- **Votes** (the judge of journal-sim): a node forgets a vote.
+- **Votes**, **stores** and **agreement** (the judges of journal-sim, on each
+  journal of the cell alone, `src/journals.rs`): a node forgets a vote, a store
+  does not read back what it wrote, or two nodes hold two values, two
+  configurations or two sets of matchmakers where the protocol allows one.
+- **Wall** (`src/wall.rs`): a machine opens or lists a journal for a tenant that
+  does not have it. Every journal of a run has the same name, and a stranger asks
+  for it in a tenant with no journal, while the faults run and after them.
 - **Ledger**: a journal gives a record more times than it was sent, gives one
   that nobody sent, or loses an acknowledged one.
 - **Chain**: a block of a created journal does not carry its position, or does
@@ -185,7 +193,11 @@ The names in `Status` are a `parosctl status` that takes no answer for an answer
 (`StatusTrustsAddress`), believes the first controller or the first members of a
 journal for ever (`StatusKeepsController`, `StatusKeepsMembers`), does not know which
 tasks lost their store (`StatusForgetsLostTasks`), and has no time limit
-(`StatusHasNoLimit`). `ChainKeepsItsEnd` is a client that takes the place
+(`StatusHasNoLimit`). `OpensByNameAlone` is a machine that opens a journal by its
+name, whatever the tenant. `StoresAnotherValue` is a node of the control journal
+whose store holds another value than its vote: the judges of the other journals
+stay green. `ForgetsARecord` is a journal whose nodes answer a read without its last
+record. `ChainKeepsItsEnd` is a client that takes the place
 again and links to the last block that it wrote. `ChainTrustsSilence` is one that
 takes a write with no answer for one that landed. `RegistersUnasked` writes the
 registration of an id that no machine has. `StopsWithNoFault` is a
@@ -209,6 +221,8 @@ target/campaigns/cell older-manifest reboot 8
 ```
 
 `tests/campaigns.rs` runs each level and each control on new seeds.
+`src/must_reach.rs` lists the rare cases that they wait for. The nightly run
+is red when none of its seeds reached one of them (`cell judge`).
 
 ## Limits
 

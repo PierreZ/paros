@@ -5,7 +5,8 @@
 //! without help.
 //!
 //! The controller **stops** just after a write that it owes an answer for,
-//! or just after a checkpoint or the seats that it gave. The reboots of a level come every few seconds on
+//! just before it writes a new journal, or just after a checkpoint or the seats
+//! that it gave. The reboots of a level come every few seconds on
 //! some seeds, and then no controller serves, or they do not come. This stop is
 //! a crash of the machine as any other, on seeds where a controller serves too.
 //!
@@ -41,7 +42,7 @@ use crate::machine::restart_delay;
 use crate::planted::Break;
 use crate::record::Record;
 use crate::reigns::{
-    Taking, instead_of_request, other_request, registers, seats_one, without_spares,
+    Taking, creates_one, instead_of_request, other_request, registers, seats_one, without_spares,
 };
 use crate::{GROUP, socket};
 
@@ -77,6 +78,9 @@ const SEATS_HALT_ODDS: f64 = 0.4;
 /// What the odds become in a run that replaces every machine: it gives seats
 /// about thirty times, and each stop costs one election.
 const REPLACING: f64 = 0.25;
+
+/// The same odds before the write of a new journal. A run creates few of them.
+const BOOKING_HALT_ODDS: f64 = 0.3;
 
 /// The odds that a call which takes the control journal is late.
 const ODDS: f64 = 0.4;
@@ -222,9 +226,9 @@ impl<J: Journal> Line<J> {
         false
     }
 
-    /// On some tries (`odds`), stops the machine just after a write. `after` is
-    /// the count of such stops.
-    async fn halts(&self, odds: f64, after: &'static str) {
+    /// On some tries (`odds`), stops the machine. `at` is the count of such
+    /// stops.
+    async fn halts(&self, odds: f64, at: &'static str) {
         let random = self.ctx.random();
         let odds = if self.record.is_replacing() {
             odds * REPLACING
@@ -236,7 +240,7 @@ impl<J: Journal> Line<J> {
         if self.record.is_quiet() || !swarm_op_enabled(HALT) || !random.random_bool(odds) {
             return;
         }
-        self.record.count(after);
+        self.record.count(at);
         self.ctx
             .crash_self(RebootKind::Crash, Some(restart_delay(&self.ctx)))
             .expect("a machine crashes itself");
@@ -279,6 +283,15 @@ impl<J: Journal> Journal for Line<J> {
             && records.iter().any(|one| seats_one(one.as_bytes()))
         {
             return Err(CallError::Unknown);
+        }
+        if self.is_control && records.iter().any(|one| creates_one(one.as_bytes())) {
+            // The journal is declared to the fault engine. The next controller
+            // must take that back.
+            self.halts(
+                BOOKING_HALT_ODDS,
+                "controller stopped before it wrote a new journal",
+            )
+            .await;
         }
         for record in &mut records {
             if self.planted == Some(Break::FewSpares)
