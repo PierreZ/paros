@@ -10,8 +10,8 @@
 #
 # Besides the steps of the page (scripts/lib/demo-steps.sh) it checks that a
 # container starts parosd again after the code 75 only, and that a variable with
-# a typing error ends it. DEMO_BREAK=forget is the control: two nodes of the
-# journal lose their disks at once, and the script must fail.
+# a typing error ends it. DEMO_BREAK=forget is the control: all five die, two
+# nodes of the journal lose their disks, and the script must fail.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

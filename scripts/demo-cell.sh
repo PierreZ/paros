@@ -17,8 +17,8 @@
 #
 # The steps of the page are in scripts/lib/demo-steps.sh. DEMO_MEASURE=1 also
 # prints the CPU time of one idle parosd, and what it writes to its disk. DEMO_LOGS=DIR keeps the log of each parosd.
-# DEMO_BREAK=forget is the control: it deletes the disks of two nodes of the
-# journal at once, and the script must fail.
+# DEMO_BREAK=forget is the control: it kills all five and deletes the disks of
+# two nodes of the journal, and the script must fail.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
