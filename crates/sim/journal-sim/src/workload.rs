@@ -147,6 +147,10 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long the quiet tail may take to read the whole journal back.
 pub const QUIET_FOR: Duration = Duration::from_secs(120);
 
+/// How long the last reads may take in a run whose journal did not settle:
+/// the wait for it can use up [`QUIET_FOR`].
+const UNSETTLED_READS_FOR: Duration = Duration::from_secs(30);
+
 /// The pause of the quiet tail before it tries again: a call that ended
 /// unknown, or a change that cannot start yet. It is the default resend
 /// period of the handle (`Tunables::resend` of paros-journal).
@@ -997,7 +1001,7 @@ impl Client<'_> {
         loop {
             if now_ms(self.ctx) > end {
                 return Err(SimulationError::InvalidState(format!(
-                    "liveness: the journal did not answer the last reads from {} within {QUIET_FOR:?}",
+                    "liveness: the journal did not answer the last reads from {} in time",
                     from.0
                 )));
             }
@@ -2051,7 +2055,7 @@ async fn settle_and_read(
             .get::<u64>(&journal_key(CALLS, system.journal()))
             .unwrap_or(1 << 32),
     );
-    let end = now_ms(ctx) + u64::try_from(QUIET_FOR.as_millis()).unwrap_or(u64::MAX);
+    let end = now_ms(ctx) + millis(QUIET_FOR);
     let writers = system.writers(ctx);
     let mut reader = Client::new(
         ClientId(u32::MAX),
@@ -2111,7 +2115,15 @@ async fn settle_and_read(
             }
             failed => failed,
         };
-        let mut read = reader.read_all(end).await;
+        // The run is red when the journal did not settle, and `end` can be
+        // over. The last reads still get a time of their own: with none, the
+        // judge of the chain names each block missing, also when the journal
+        // holds them all.
+        let reads_end = |settled: &SimulationResult<()>| match settled {
+            Ok(()) => end,
+            Err(_) => end.max(now_ms(ctx) + millis(UNSETTLED_READS_FOR)),
+        };
+        let mut read = reader.read_all(reads_end(&settled)).await;
         // A report that came during the last reads (a late message of
         // the faults, as a `Stop` that freezes a matchmaker of the old
         // set, or a change of leadership) leaves the journal unsettled
@@ -2137,7 +2149,7 @@ async fn settle_and_read(
                 end,
             )
             .await;
-            read = reader.read_all(end).await;
+            read = reader.read_all(reads_end(&settled)).await;
         }
         settled.and(read)
     };
@@ -2147,6 +2159,11 @@ async fn settle_and_read(
         )),
         result = quiet => result,
     }
+}
+
+/// `duration` in whole milliseconds.
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Records what the seed drew for `system`: the first events of a run,
