@@ -89,13 +89,16 @@ pub mod column_wipe;
 pub mod disks;
 pub mod full_disk;
 pub mod journals;
+pub mod late_move;
 pub mod lossy;
+pub mod older_state;
 pub mod owners;
 pub mod planted;
 pub mod record_rot;
 pub mod recorded;
 pub mod replica;
 pub mod stale;
+pub mod starvation;
 mod translate;
 pub mod whole;
 pub mod writers;
@@ -144,13 +147,13 @@ use crate::topology::{Group, MOST_JOURNALS, Shape, Task, TaskId, Topology};
 use crate::workload::{controller_restarts_on, moves_on, wipes_on};
 use crate::writes::WriteLimits;
 use agreement::Agreement;
-use aimed_loss::Starving;
 use disks::{Disks, MatchmakerDisk, NodeDisk};
-use lossy::{Loss, Lossy};
+use lossy::{Loss, Lossy, LostBase};
 use planted::{Break, Edge, Planted};
 use recorded::{Framed, Ordered, RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage};
 use replica::{Borrowed, Relearned};
 use stale::{SharedStorage, StaleAccepts};
+use starvation::Starving;
 use whole::WholeReports;
 use writers::WriterBreak;
 
@@ -579,12 +582,12 @@ impl ParosJournal {
 
     /// The same journal, with five members and three spares in every seed: a
     /// control aims its planted break at a configuration that outlives two
-    /// failures. From the wipe level on, each seed also aims a loss at the
-    /// learners of a slot ([`aimed_loss`]).
+    /// failures. From the wipe level on, each seed also makes the strike
+    /// `aim`, and no other strike of [`Aim`].
     #[must_use]
-    pub fn of_five(self) -> Self {
+    pub fn of_five(self, aim: Aim) -> Self {
         Self {
-            members: Members::Five,
+            members: Members::Five(aim),
             ..self
         }
     }
@@ -1460,6 +1463,19 @@ const GRID_ODDS: f64 = 0.3;
 /// one failure, so a seed that wipes has the one spare it needs.
 const GRIDS: [(usize, usize); 3] = [(2, 2), (2, 3), (3, 2)];
 
+/// The strike that a run makes in every seed, from the wipe level on
+/// ([`ParosJournal::of_five`], [`ParosJournal::on_a_grid`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Aim {
+    /// The only learners of a slot lose their disks ([`aimed_loss`]).
+    Learners,
+    /// The journal moves onto nodes that lag ([`late_move`]).
+    LateMove,
+    /// The nodes of one column of the grid lose their disks at one instant
+    /// ([`column_wipe`]). It strikes on a grid only.
+    Column,
+}
+
 /// The first configuration of the seeds of a campaign.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Members {
@@ -1471,7 +1487,7 @@ enum Members {
     /// runs a single journal.
     Grid,
     /// Every seed runs a majority of five members, with three spares.
-    Five,
+    Five(Aim),
 }
 
 /// The key of the quorum system of a journal in the state of the run,
@@ -1530,7 +1546,7 @@ impl Tasks for ParosJournal {
                     (Members::Swarm, _) => NODE_PROCESSES,
                     (Members::Grid, Edge::OneMore) => GRID_NODE_PROCESSES_PAST_THE_EDGE,
                     (Members::Grid, _) => GRID_NODE_PROCESSES,
-                    (Members::Five, _) => FIVE_NODE_PROCESSES,
+                    (Members::Five(_), _) => FIVE_NODE_PROCESSES,
                 },
                 faults: GroupFaults::Dynamic,
                 spread: true,
@@ -1590,7 +1606,7 @@ impl Tasks for ParosJournal {
         let grid_odds = match self.members {
             Members::Swarm => GRID_ODDS,
             Members::Grid => 1.0,
-            Members::Five => 0.0,
+            Members::Five(_) => 0.0,
         };
         // Swarm: a seed in `SINGLE_ODDS` runs a single journal
         // (`Replication::Single`): one node, which no move ever leaves.
@@ -1605,7 +1621,7 @@ impl Tasks for ParosJournal {
                 // nodes.
                 let (rows, cols) = grids[ctx.random().random_range(0..grids.len())];
                 (QuorumSystem::Grid { rows, cols }, rows * cols)
-            } else if self.members == Members::Five {
+            } else if matches!(self.members, Members::Five(_)) {
                 (QuorumSystem::Majority, 5)
             } else {
                 let f = ctx
@@ -1618,7 +1634,7 @@ impl Tasks for ParosJournal {
         // operator retires a spare only while another stays, so a seed
         // with one spare never retires a node.
         let most_spares = (node_processes - nodes).min(3);
-        let spares = if self.members == Members::Five || ctx.random().random_bool(0.5) {
+        let spares = if matches!(self.members, Members::Five(_)) || ctx.random().random_bool(0.5) {
             most_spares
         } else {
             ctx.random().random_range(least_spares..most_spares + 1)
@@ -1836,10 +1852,8 @@ impl ParosJournal {
             beside(driver, stateless).await
         } else if matchmaker {
             let lost = disks.blank(task.id);
-            let store = Lossy {
-                inner: disks.matchmaker(ctx, task.id).await.map_err(disk)?,
-                loss: self.loss,
-            };
+            let store = disks.matchmaker(ctx, task.id).await.map_err(disk)?;
+            let store = Lossy::new(store, self.loss);
             let ran = serve_matchmaker(ctx, &config, task, store, driver, network, &recorder).await;
             if lost {
                 // A matchmaker must refuse its blank disk, and nothing else:
@@ -1936,14 +1950,12 @@ impl ParosJournal {
         let node = config.node_config(node_id(task.id));
         let inner = disks.node(ctx, task.id, node).await.map_err(disk)?;
         Ok(RecordedStorage {
-            inner: Lossy {
-                inner,
-                loss: self.loss,
-            },
+            inner: Lossy::new(inner, self.loss),
             recorder: recorder.clone(),
             agreement: Agreement::node(ctx, recorder),
             whole: WholeReports::new(ctx, recorder),
             sealed_damaged: false,
+            base: LostBase::default(),
         })
     }
 
@@ -2016,8 +2028,9 @@ impl ParosJournal {
             match ended {
                 Ended::Lost if !self.rebook_wiped => {
                     // Before the machine can join again: from now on no
-                    // registration counts a copy of this node.
-                    paros_journal::shard::lose_node(&config, node_id(node.id));
+                    // registration and no pool counts a copy of this node.
+                    let host = paros_journal_moonpool::address::host;
+                    paros_journal::shard::lose_node(&config, node_id(node.id), host);
                     lost.push(serve_lost(ctx, config, node));
                 }
                 // The planted break formats the blank disk again under the
@@ -2174,28 +2187,42 @@ fn refused_blank(ran: Result<(), TaskError>, id: NodeId, task: &Task) -> Result<
 }
 
 /// Adds the fault injectors of the system to `builder`. From the
-/// wipe level on, a strike lets a few members alone learn new slots, and
-/// then wipes them (`aimed_loss`), in each of `journals`: in every seed when
-/// `always_aims_loss`, else in half of the seeds that wipe disks. From the
+/// wipe level on, two strikes aim at the learners of the journal, in each of
+/// `journals`: one wipes the few members that alone learned new slots
+/// (`aimed_loss`), and one makes the journal move onto nodes that lag
+/// (`late_move`). Each is in half of the seeds that wipe disks. A run with an
+/// `aim` makes that strike in every seed: it has the late move only as its
+/// aim, and no aimed loss beside the late move. From the
 /// torn-write level on, a disk also fills for a while (`full_disk`). The
 /// rot levels also rot every location of one record of a node (the case
 /// where a node store refuses on damage), and aim rot at the records of a
 /// node in an order of crashes that reaches the rare heals of a faulty
-/// record (`aimed_rot`), in each of `journals`.
+/// record (`aimed_rot`), or that makes a node take an older sealed state from
+/// a peer (`older_state`), in each of `journals`.
 fn nemeses(
     mut builder: SimulationBuilder,
     level: Level,
     journals: &[JournalRef],
-    always_aims_loss: bool,
+    aim: Option<Aim>,
 ) -> SimulationBuilder {
     if level >= Level::Wipe {
         for &journal in journals {
-            builder = builder.fault_factory(move || {
-                Box::new(aimed_loss::AimedLoss {
-                    journal,
-                    always: always_aims_loss,
-                })
-            });
+            // Each strike needs the spares, so a run that aims has no other
+            // one, but for the aimed loss beside a column wipe.
+            if aim != Some(Aim::LateMove) {
+                let always = aim == Some(Aim::Learners);
+                builder = builder
+                    .fault_factory(move || Box::new(aimed_loss::AimedLoss { journal, always }));
+            }
+            if aim.is_none_or(|aim| aim == Aim::LateMove) {
+                let always = aim.is_some();
+                builder = builder
+                    .fault_factory(move || Box::new(late_move::LateMove { journal, always }));
+            }
+            if aim == Some(Aim::Column) {
+                builder =
+                    builder.fault_factory(move || Box::new(column_wipe::ColumnWipe { journal }));
+            }
         }
     }
     if level.damages_disks() {
@@ -2205,7 +2232,8 @@ fn nemeses(
         for &journal in journals {
             builder = builder
                 .fault_factory(move || Box::new(record_rot::RecordRot { journal }))
-                .fault_factory(move || Box::new(aimed_rot::AimedRot { journal }));
+                .fault_factory(move || Box::new(aimed_rot::AimedRot { journal }))
+                .fault_factory(move || Box::new(older_state::OlderState { journal }));
         }
     }
     builder
@@ -2407,13 +2435,12 @@ impl System for ParosJournal {
 
     fn processes(&self, builder: SimulationBuilder) -> SimulationBuilder {
         let builder = runner::processes(builder, &Arc::new(*self), self.level);
-        let always = self.members == Members::Five;
-        let builder = nemeses(builder, self.level, &[self.journal], always);
-        if self.members == Members::Grid && self.level >= Level::Wipe {
-            let journal = self.journal;
-            return builder.fault_factory(move || Box::new(column_wipe::ColumnWipe { journal }));
-        }
-        builder
+        let aim = match self.members {
+            Members::Swarm => None,
+            Members::Grid => Some(Aim::Column),
+            Members::Five(aim) => Some(aim),
+        };
+        nemeses(builder, self.level, &[self.journal], aim)
     }
 
     async fn connect(&self, ctx: &SimContext) -> SimulationResult<Connection> {

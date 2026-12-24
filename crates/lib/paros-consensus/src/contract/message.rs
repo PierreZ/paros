@@ -483,9 +483,11 @@ pub enum Message {
         state: JournalState,
         /// The first client of this page: `None` for the first page.
         start: Option<ClientId>,
-        /// The first client of the next page, `None` on the last page. The
-        /// requester asks for it ([`Message::CatchUpRequest::table_from`]),
-        /// and jumps only once it holds every page of one point.
+        /// The first client of the next page, `None` on the last page. One
+        /// request brings several small pages
+        /// ([`TABLE_ANSWER`](crate::contract::limits::TABLE_ANSWER)): the
+        /// requester asks for the next ones after the last of them
+        /// ([`Message::CatchUpRequest::table_from`]), and jumps only once it holds every page of one point.
         next: Option<ClientId>,
     },
 
