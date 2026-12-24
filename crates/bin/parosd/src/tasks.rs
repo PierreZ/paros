@@ -148,11 +148,13 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
             let network = self.watch.network(task, network);
             let clock = MoonpoolClock(self.providers.time().clone());
             let ended = run_replica(config, index, kept, network, clock).await;
-            if self.loss(&dir, &ended).await?.is_none() {
+            if lost(&ended).is_none() {
                 return Ok(ended?);
             }
-            self.tell(task, Ended::StartsEmpty);
+            // First: what is left of the store is no copy of the log.
             shard::lose_replica(config, index);
+            self.loss(&dir, &ended).await?;
+            self.tell(task, Ended::StartsEmpty);
             format_replica(storage, &dir, store, task, config, index).await?;
         }
     }
@@ -183,21 +185,21 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
         dir: &str,
         ended: &Result<(), TaskError>,
     ) -> Result<Option<Ended>, MachineError> {
-        let why = match ended {
-            Err(TaskError::Blank(_)) => Ended::Lost,
-            Err(TaskError::Storage(error))
-                if storage::is_damage(error) || storage::is_gone(error) =>
-            {
-                let clear = pin!(storage::clear(&self.storage, dir));
-                clear.await?;
-                if storage::is_gone(error) {
-                    Ended::Lost
-                } else {
-                    Ended::Damaged
-                }
-            }
-            _ => return Ok(None),
-        };
-        Ok(Some(why))
+        let why = lost(ended);
+        if why.is_some() && !matches!(ended, Err(TaskError::Blank(_))) {
+            let clear = pin!(storage::clear(&self.storage, dir));
+            clear.await?;
+        }
+        Ok(why)
+    }
+}
+
+/// How the store of a task was lost, when the task `ended` for that.
+fn lost(ended: &Result<(), TaskError>) -> Option<Ended> {
+    match ended {
+        Err(TaskError::Blank(_)) => Some(Ended::Lost),
+        Err(TaskError::Storage(error)) if storage::is_gone(error) => Some(Ended::Lost),
+        Err(TaskError::Storage(error)) if storage::is_damage(error) => Some(Ended::Damaged),
+        _ => None,
     }
 }

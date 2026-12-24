@@ -63,7 +63,7 @@ test them.
 - **A booking carries its shape.** The shape is the quorum system of the
   journal and the count of each role. Every new journal has the shape
   `Shape::CELL`: four nodes on an acceptor grid of two rows and two columns,
-  three matchmakers, up to two spares of each, and three controllers, proxy
+  three matchmakers, up to two spares of each, and three replicas, controllers, proxy
   leaders, batchers and unbatchers. A later
   default never changes a journal that exists.
 - **A journal heals itself.** Each journal has its own controllers and up to
@@ -304,8 +304,9 @@ library in its own machine, and the journal of the election is the only server.
   (#2090 (a silent replica slows writes)).
 - A second machine that is gone for good can take the second of the three
   replicas of a journal. The journal still takes writes, but its next move does
-  not end, because `f + 1` replicas must hold the log. It ends when a machine
-  comes back at one of the two addresses.
+  not end, because `f + 1` replicas must hold the log. It ends when one of the
+  two machines comes back with its disk. A new machine at the address runs no replica
+  before #1912 (new spares).
 - A client draws a batcher at random for each copy of a write, and the leader
   takes the unbatchers in turn. Neither one skips a lost one: only the proxy
   leaders have that rule. With one of three gone in each role, about four copies

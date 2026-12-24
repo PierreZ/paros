@@ -206,19 +206,13 @@ impl Break {
                 };
                 let entries = list.entries();
                 let end = entries.iter().rposition(is_store);
-                end.map(|end| entries[..end].to_vec())
+                // The replicas have their own break.
+                end.map(|end| {
+                    let later = entries[end..].iter().filter(|bytes| is_replica(bytes));
+                    entries[..end].iter().chain(later).cloned().collect()
+                })
             }
             (Self::ReplicaFormatsAgain, Some(list)) => {
-                let is_replica = |bytes: &Vec<u8>| {
-                    let entry = Entry::from_bytes(bytes);
-                    matches!(
-                        entry,
-                        Some(Entry::Formatted {
-                            role: Role::Replica(_),
-                            ..
-                        })
-                    )
-                };
                 let entries = list.entries();
                 let kept = entries.iter().filter(|bytes| !is_replica(bytes));
                 let kept: Vec<_> = kept.cloned().collect();
@@ -227,6 +221,18 @@ impl Break {
             _ => None,
         })
     }
+}
+
+/// Whether an entry of the manifest says that the store of a replica is
+/// formatted.
+fn is_replica(bytes: &[u8]) -> bool {
+    matches!(
+        Entry::from_bytes(bytes),
+        Some(Entry::Formatted {
+            role: Role::Replica(_),
+            ..
+        })
+    )
 }
 
 /// Writes a new list of `entries` in `dir`.

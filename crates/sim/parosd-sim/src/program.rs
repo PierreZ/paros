@@ -1279,8 +1279,11 @@ impl Runtime {
                 .flat_map(|plan| [plan.control(), plan.election()])
                 .cloned(),
         );
-        if self.lose_one_store(cell, &bookings, &truth).await? {
-            self.true_status(cell, &truth).await?;
+        // Apart, so that the replicas take nothing from the members.
+        for replicas in [false, true] {
+            if (self.lose_one_store(cell, &bookings, &truth, replicas)).await? {
+                self.true_status(cell, &truth).await?;
+            }
         }
         let whole = truth.values().all(|health| *health == Health::Answers);
         let stopped = self.hold_one(cell, &bookings, &mut truth);
@@ -1355,13 +1358,14 @@ impl Runtime {
 
     /// At the levels with rot, on half of the seeds, one machine that answers
     /// stops, and comes back without the store of one task that its journal can
-    /// lose. The faults seldom leave a machine so: they take the whole disk more
+    /// lose: a replica, or a node or a matchmaker. The faults seldom leave a machine so: they take the whole disk more
     /// often, and then a new machine answers. It gives whether a store is lost.
     async fn lose_one_store(
         &self,
         cell: &Cell,
         bookings: &[Booking],
         truth: &BTreeMap<u64, Health>,
+        replicas: bool,
     ) -> SimulationResult<bool> {
         if self.level < Level::Rot || !self.ctx.random().random_bool(0.5) {
             return Ok(false);
@@ -1375,6 +1379,7 @@ impl Runtime {
                 let tasks = of.flat_map(move |one| self.record.can_lose(one, on, &silent(truth)));
                 tasks.map(move |task| (on, task))
             })
+            .filter(|(_, task)| matches!(task.role, Role::Replica(_)) == replicas)
             .collect();
         if tasks.is_empty() {
             return Ok(false);
@@ -1606,7 +1611,8 @@ impl Runtime {
 
     /// Whether the journal of `booking` goes on while the machines of `gone` are
     /// down: the nodes in force that are left are its quorums, the matchmakers
-    /// that are left fill its set, and each role with no disk has a task left.
+    /// that are left fill its set, a majority of the replicas is left, and each role
+    /// with no disk has a task left.
     fn goes_on_without(&self, cell: &Cell, booking: &Booking, gone: &BTreeSet<MachineId>) -> bool {
         let settle = self.settle(cell, booking);
         let in_force: BTreeSet<u64> = settle.members().iter().map(|id| id.0).collect();

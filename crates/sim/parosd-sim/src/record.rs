@@ -569,15 +569,8 @@ impl Record {
     ///
     /// When `task` keeps nothing on disk.
     pub fn lose(&self, task: Task, ctx: &SimContext) {
-        {
-            let mut inner = self.lock();
-            if !inner.lost.insert(task) {
-                return;
-            }
-            // Nobody counts on a replica that never reported.
-            if inner.reported.contains_key(&task) {
-                inner.behind.insert(task);
-            }
+        if !self.takes(task) {
+            return;
         }
         self.note(ctx, format_args!("lost {}", task.name()));
         let recorder = self.recorder(task, ctx);
@@ -588,6 +581,19 @@ impl Record {
             Role::Replica(_) => {}
             role => panic!("a {} keeps nothing to lose", role.name()),
         }
+    }
+
+    /// The store of `task` is lost now. `false` when it was lost before.
+    fn takes(&self, task: Task) -> bool {
+        let mut inner = self.lock();
+        if !inner.lost.insert(task) {
+            return false;
+        }
+        // Nobody counts on a replica that never reported.
+        if inner.reported.contains_key(&task) {
+            inner.behind.insert(task);
+        }
+        true
     }
 
     /// The machine of `ctx` runs `task` now, until the caller drops the [`Run`].
@@ -789,9 +795,16 @@ impl Record {
         !gone.contains(&on) && !inner.lost.contains(&task) && !inner.behind.contains(&task)
     }
 
-    /// The replica `task` durably holds every slot below `watermark`.
-    pub(crate) fn reports(&self, task: Task, watermark: Slot) {
+    /// The replica `task` reports every slot below `watermark`, and its store
+    /// durably holds every slot below `held`.
+    pub(crate) fn reports(&self, task: Task, watermark: Slot, held: Slot) {
         let mut inner = self.lock();
+        if watermark > held {
+            let name = task.name();
+            let why = format!("report: {name} reports {watermark:?}, and holds {held:?} only");
+            inner.reds.push(why);
+            return;
+        }
         let highest = inner.reported.entry(task).or_insert(watermark);
         let whole = watermark >= *highest;
         *highest = watermark.max(*highest);
@@ -823,11 +836,20 @@ impl Record {
     /// task runs from it. A replica that lost its store runs again from an
     /// `empty` one.
     pub fn runs_from_store(&self, task: Task, empty: bool, ctx: &SimContext) {
+        self.runs_at(task, empty, ctx.my_ip());
+    }
+
+    fn runs_at(&self, task: Task, empty: bool, ip: &str) {
         let mut inner = self.lock();
-        let machine = inner.machines.entry(ctx.my_ip().to_owned()).or_default();
+        let machine = inner.machines.entry(ip.to_owned()).or_default();
         machine.stores.insert(task);
-        if empty && matches!(task.role, Role::Replica(_)) && inner.lost.remove(&task) {
-            *inner.counts.entry("lost replica starts empty").or_default() += 1;
+        if empty && matches!(task.role, Role::Replica(_)) {
+            if inner.lost.remove(&task) {
+                *inner.counts.entry("lost replica starts empty").or_default() += 1;
+            } else if inner.reported.contains_key(&task) && !inner.behind.contains(&task) {
+                let why = format!("format: the store of {} is new again", task.name());
+                inner.reds.push(why);
+            }
         }
         if inner.lost.contains(&task) {
             let why = format!("lost task: {} runs again after it was lost", task.name());
@@ -903,6 +925,52 @@ mod tests {
         journal: JournalId(2),
         role: Role::Matchmaker(MatchmakerId(3)),
     };
+
+    const REPLICA: Task = Task {
+        role: Role::Replica(1),
+        ..TASK
+    };
+
+    /// The reds of `record` so far.
+    fn reds_of(record: &Record) -> Vec<String> {
+        record.lock().reds.clone()
+    }
+
+    #[test]
+    fn a_lost_replica_is_a_copy_again_once_it_holds_what_it_reported() {
+        let record = Record::default();
+        let behind = || record.lock().behind.contains(&REPLICA);
+        record.runs_at(REPLICA, true, "m");
+        record.reports(REPLICA, Slot(5), Slot(5));
+        assert!(record.takes(REPLICA));
+        assert!(!record.takes(REPLICA));
+        assert!(behind());
+        record.runs_at(REPLICA, true, "m");
+        record.reports(REPLICA, Slot(4), Slot(4));
+        assert!(behind());
+        // It starts again before it holds a slot.
+        record.runs_at(REPLICA, true, "m");
+        record.reports(REPLICA, Slot(5), Slot(6));
+        assert!(!behind());
+        assert_eq!(reds_of(&record), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_replica_that_a_machine_empties_with_no_fault_is_red() {
+        let record = Record::default();
+        record.runs_at(REPLICA, true, "m");
+        record.reports(REPLICA, Slot(5), Slot(5));
+        record.runs_at(REPLICA, true, "m");
+        assert_eq!(reds_of(&record).len(), 1, "{:?}", reds_of(&record));
+        assert!(reds_of(&record)[0].contains("is new again"));
+    }
+
+    #[test]
+    fn a_report_of_a_slot_that_the_store_does_not_hold_is_red() {
+        let record = Record::default();
+        record.reports(REPLICA, Slot(5), Slot(4));
+        assert!(reds_of(&record)[0].starts_with("report: "));
+    }
 
     #[test]
     fn the_end_of_an_old_run_does_not_end_the_new_one() {

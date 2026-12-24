@@ -1,7 +1,7 @@
 //! The [`Watch`] of a machine under test: it records what the tasks write,
 //! send and lose, and changes nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -13,9 +13,9 @@ use journal_sim::under_test::recorded::{
 };
 use journal_sim::under_test::whole::WholeReports;
 use moonpool_sim::SimContext;
-use paros_consensus::WriteOp;
 use paros_consensus::journal::{JournalId, WriterMode};
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry, RegistryStorage, ToMatchmaker};
+use paros_consensus::{Slot, WriteOp};
 use paros_control::cell::{Description, MachineId, Step, Task};
 use paros_journal::config::{Address, Role};
 use paros_journal::ports::{Network, ReplicaImage, Scrub, Storage};
@@ -155,6 +155,7 @@ impl Watch for Watched {
     {
         let store = Reports {
             inner: store,
+            held: Held::default(),
             task,
             record: self.record.clone(),
         };
@@ -387,26 +388,79 @@ impl<S: Storage> Storage for Losing<S> {
     }
 }
 
-/// The store of a replica: it tells the record each durable report.
+/// The learned slots that the store of a replica durably holds.
+#[derive(Debug, Default)]
+struct Held {
+    /// The first slot that it does not hold.
+    next: Slot,
+    /// The slots that it holds above it.
+    above: BTreeSet<Slot>,
+}
+
+impl Held {
+    fn read(image: &impl paros_consensus::Storage) -> Self {
+        let first = image.learned_first();
+        let last = image.learned_last().map_or(first.0, |last| last.0 + 1);
+        let slots = (first.0..last).map(Slot);
+        let mut held = Self {
+            next: first,
+            above: slots
+                .filter(|slot| image.learned(*slot).is_some())
+                .collect(),
+        };
+        held.advance();
+        held
+    }
+
+    fn apply(&mut self, write: &WriteOp) {
+        match write {
+            WriteOp::Learned { slot, .. } if *slot >= self.next => {
+                self.above.insert(*slot);
+            }
+            WriteOp::TrimmedTo { point, .. } => self.next = self.next.max(*point),
+            _ => {}
+        }
+        self.advance();
+    }
+
+    fn advance(&mut self) {
+        while let Some(slot) = self.above.first().copied()
+            && slot <= self.next
+        {
+            self.above.remove(&slot);
+            self.next = self.next.max(Slot(slot.0 + 1));
+        }
+    }
+}
+
+/// The store of a replica: it tells the record each durable report, and what
+/// the store holds.
 pub struct Reports<S> {
     inner: S,
+    held: Held,
     task: Task,
     record: Record,
 }
 
-impl<S: Storage<Write = WriteOp>> Storage for Reports<S> {
+impl<S> Storage for Reports<S>
+where
+    S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
+{
     type Image = S::Image;
     type Write = WriteOp;
 
     async fn load(&mut self) -> io::Result<S::Image> {
-        self.inner.load().await
+        let image = self.inner.load().await?;
+        self.held = image.as_ref().map_or_default(Held::read);
+        Ok(image)
     }
 
     async fn persist(&mut self, writes: &[WriteOp]) -> io::Result<()> {
         self.inner.persist(writes).await?;
         for write in writes {
+            self.held.apply(write);
             if let WriteOp::Report(watermark) = write {
-                self.record.reports(self.task, *watermark);
+                self.record.reports(self.task, *watermark, self.held.next);
             }
         }
         Ok(())
@@ -449,5 +503,37 @@ where
 
     async fn scrub(&mut self, spare: bool) -> io::Result<Scrub> {
         self.inner.scrub(spare).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use paros_consensus::Ballot;
+    use paros_consensus::journal::Command;
+    use paros_consensus::journal::state::JournalState;
+
+    use super::*;
+
+    fn learned(slot: u64) -> WriteOp {
+        WriteOp::Learned {
+            slot: Slot(slot),
+            ballot: Ballot::default(),
+            command: Command::Noop,
+        }
+    }
+
+    #[test]
+    fn a_store_holds_its_slots_up_to_the_first_hole() {
+        let mut held = Held::default();
+        held.apply(&learned(1));
+        assert_eq!(held.next, Slot(0));
+        held.apply(&learned(0));
+        assert_eq!(held.next, Slot(2));
+        held.apply(&learned(5));
+        held.apply(&WriteOp::TrimmedTo {
+            point: Slot(5),
+            state: JournalState::default(),
+        });
+        assert_eq!(held.next, Slot(6));
     }
 }
