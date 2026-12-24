@@ -402,8 +402,8 @@ fn disks_failed(report: &Report) {
 const STALE_SEEDS: usize = 60;
 
 /// The planted break of a stale accept: a node holds back one accept in two
-/// from its core, and takes it late, once its durable promise is above it:
-/// it writes the vote and answers it. The reboot level gives the elections
+/// from its core, at most one of each slot, and takes it late, once its durable
+/// promise is above it: it writes the vote and answers it. The reboot level gives the elections
 /// that raise the promise. The judge of votes turns red at the write, and
 /// for no other reason.
 #[test]

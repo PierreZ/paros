@@ -68,6 +68,29 @@ Another machine takes its place in ten to fifteen seconds, and `create` waits fo
 it. Until then `status` names the dead one, or none. Writes and reads do not need
 the controller.
 
+## Lose a disk
+
+A machine whose directory is gone joins again as a new machine:
+
+```sh
+pkill -9 -f 'parosd --listen 127.0.0.1:4504'
+rm -r ./cell/4
+machine 4 &
+parosctl status details                  # 127.0.0.1:4504 answers, and its old disk is lost
+parosctl status                          # Health - Healthy
+parosctl create acme/refunds             # The journal `acme/refunds' has been created
+parosctl write acme/refunds "on a new disk"
+parosctl read acme/orders                # every record
+```
+
+The controller takes the new machine in a few seconds, and new journals can use
+it. The journals that the machine had move to their spares. When the machine was
+the controller, all this takes ten to fifteen seconds more.
+
+In a cell of five machines a journal has one spare node, and this step used it.
+**Do not delete a second directory.** The journal goes on with three nodes, and
+`parosctl status` says `Cannot heal`. A third one can delete its records for ever.
+
 ## Kill all five
 
 ```sh
@@ -121,12 +144,10 @@ starts it again. `parosctl init` forms the cell one time. The README of `parosd`
 
 ## Not yet
 
-- A machine that lost its directory joins again as a new machine, and `init`
-  says that the old one lost its disk. The cell does not register it yet, so
-  the journals do not get their spares back
-  ([#1898](https://github.com/PierreZ/paros/issues/1898),
-  [#1912](https://github.com/PierreZ/paros/issues/1912)). Do not delete the
-  directory of a second machine.
+- An old journal does not get its spares back after a machine lost its
+  directory ([#1912](https://github.com/PierreZ/paros/issues/1912)). It has one
+  spare node in a cell of five machines, so it does not survive the loss of many directories, one after the
+  other.
 - The journal has no separate replicas yet
   ([#1987](https://github.com/PierreZ/paros/issues/1987)).
 

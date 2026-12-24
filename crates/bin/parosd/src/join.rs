@@ -42,8 +42,9 @@ pub async fn plan<P: RpcProviders>(calls: &Calls<P>) -> Result<Plan, CallError> 
     Plan::from_bytes(&reply.plan).ok_or(CallError::Version)
 }
 
-/// Registers `machine` in the cell. A machine calls it at each start: the
-/// same machine gets the same answer.
+/// Registers `machine` in the cell. A machine calls it once it read that the
+/// cell does not know its id, until it has an answer: the same machine gets
+/// the same answer.
 ///
 /// # Errors
 ///
