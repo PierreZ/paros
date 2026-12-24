@@ -1,4 +1,4 @@
-use super::serve::{answer_pages, pages_of_table};
+use super::serve::{TablePage, answer_pages, pages_of_table};
 use super::{CatchUp, Page};
 use crate::contract::limits::{TABLE_ANSWER, TABLE_PAGE};
 use crate::journal::state::{Executed, JournalState, Outcome};
@@ -75,58 +75,94 @@ fn an_answer_holds_many_small_pages_or_one_full_page() {
     assert_eq!(answer_pages(TABLE_PAGE), 1);
 }
 
+/// Gathers a table of `rows` one-row pages at one point. Each answer comes
+/// in the order that `order` gives it. Returns how many requests it took.
+fn gather(rows: u64, mut order: impl FnMut(&mut Vec<TablePage>)) -> usize {
+    let mut pull = CatchUp::default();
+    let mut asked = 0;
+    loop {
+        let from = pull.table_from(Slot(0));
+        let mut answer = pages_of_table(table(rows), from, 1);
+        asked += 1;
+        order(&mut answer);
+        let last = answer.len() - 1;
+        for (place, page) in answer.into_iter().enumerate() {
+            match pull.take_page(Slot(9), page.state, page.start, page.next, PATIENCE) {
+                Page::Whole(state) => {
+                    assert_eq!(state, table(rows));
+                    return asked;
+                }
+                Page::Ended(_) => assert_eq!(place, last, "it asks after the last page"),
+                Page::More(_) | Page::Ignore => {
+                    assert!(place < last, "the last page ends the answer");
+                }
+                Page::Restart => panic!("one point never starts again"),
+            }
+        }
+    }
+}
+
 /// A learner asks again once for each answer, not for each page, and the
-/// answers that it asks for give the whole table.
+/// answers give the whole table, in every order of the pages of an answer.
 #[test]
 fn a_learner_asks_once_for_each_answer() {
     let rows = 3 * TABLE_ANSWER as u64 + 5;
-    let mut pull = CatchUp::default();
-    let mut asked = 1;
-    let mut answer = pages_of_table(table(rows), None, 1).into_iter();
-    let gathered = loop {
-        let page = answer.next().expect("the answer goes on to its end");
-        match pull.take_page(Slot(9), page.state, page.start, page.next, PATIENCE) {
-            Page::Whole(state) => break state,
-            Page::More(_) if pull.answer_ended() => {
-                assert_eq!(answer.next(), None, "it asks after the last page");
-                let from = pull.table_from(Slot(0));
-                asked += 1;
-                answer = pages_of_table(table(rows), from, 1).into_iter();
-            }
-            Page::More(_) => {}
-            other => panic!("pages in order give {other:?}"),
-        }
-    };
-    assert_eq!(gathered, table(rows));
-    assert_eq!(asked, 4, "three full answers and the rest");
+    assert_eq!(gather(rows, |_| {}), 4, "three full answers and the rest");
+    assert_eq!(gather(rows, |answer| answer.reverse()), 4);
+    assert_eq!(gather(rows, |answer| answer.rotate_left(5)), 4);
 }
 
-/// A pull of the beat in the middle of an answer starts the count again:
-/// its own answer starts at the cursor of that time. The copies that the two
-/// answers share are ignored, and the learner asks after the last page of
-/// the second one.
+/// A lost page leaves the later ones waiting: the answer to the next pull
+/// brings it, and the learner then asks for what it does not hold.
 #[test]
-fn a_pull_inside_an_answer_moves_its_end() {
-    let state = table(3 * TABLE_ANSWER as u64);
+fn the_pages_after_a_lost_one_are_kept() {
+    let state = table(2 * TABLE_ANSWER as u64);
     let mut pull = CatchUp::default();
-    let mut first = pages_of_table(state.clone(), None, 1).into_iter();
-    for page in first.by_ref().take(10) {
+    let mut answer = pages_of_table(state.clone(), None, 1);
+    answer.remove(3);
+    for page in answer {
         let took = pull.take_page(Slot(9), page.state, page.start, page.next, PATIENCE);
-        assert!(matches!(took, Page::More(_)));
+        assert!(matches!(took, Page::More(_) | Page::Ignore));
     }
-    let second = pages_of_table(state, pull.table_from(Slot(0)), 1);
-    let last = second.len() - 1;
-    for page in first {
+    let from = pull.table_from(Slot(0));
+    assert_eq!(from, Some(ClientId(4)), "it waits for the lost page");
+    let page = pages_of_table(state, from, 1).swap_remove(0);
+    let after = ClientId(TABLE_ANSWER as u64 + 1);
+    assert_eq!(
+        pull.take_page(Slot(9), page.state, page.start, page.next, PATIENCE),
+        Page::Ended(after)
+    );
+}
+
+/// The pull of a beat in the middle of an answer, to this peer or to another
+/// one, does not move the end of the answer: the learner still asks after
+/// its last page.
+#[test]
+fn a_pull_inside_an_answer_does_not_move_its_end() {
+    let mut pull = CatchUp::default();
+    let answer = pages_of_table(table(3 * TABLE_ANSWER as u64), None, 1);
+    let last = answer.len() - 1;
+    for (place, page) in answer.into_iter().enumerate() {
+        let next = page.next.expect("the table goes on");
         let took = pull.take_page(Slot(9), page.state, page.start, page.next, PATIENCE);
-        assert!(matches!(took, Page::More(_)));
-        assert!(!pull.answer_ended(), "the second answer goes on");
+        let expected = if place == last {
+            Page::Ended(next)
+        } else {
+            Page::More(next)
+        };
+        assert_eq!(took, expected, "page {place}");
+        assert_eq!(pull.table_from(Slot(0)), Some(next), "a pull of the beat");
     }
-    for (place, page) in second.into_iter().enumerate() {
-        let took = pull.take_page(Slot(9), page.state, page.start, page.next, PATIENCE);
-        if matches!(took, Page::More(_)) {
-            assert_eq!(pull.answer_ended(), place == last, "page {place}");
-        }
-    }
+}
+
+/// A late page of a point whose peer is lost does not hold the learner: it
+/// takes the first page of the lower point that a live peer serves.
+#[test]
+fn a_learner_with_no_first_page_takes_a_lower_point() {
+    let mut pull = CatchUp::default();
+    assert_eq!(page(&mut pull, 9, Some(3)), Page::Ignore, "a late page");
+    assert_eq!(pull.table_from(Slot(0)), None, "it asks for a first page");
+    assert_eq!(page(&mut pull, 7, None), Page::More(ClientId(3)));
 }
 
 /// The later pages of one answer of a lower point are not more answers: they
@@ -261,8 +297,11 @@ fn a_higher_point_replaces_a_lower_one() {
         None,
         "it asks from the first page"
     );
-    assert_eq!(page(&mut pull, 14, None), Page::More(ClientId(3)));
-    assert_eq!(page(&mut pull, 14, Some(3)), Page::More(ClientId(5)));
+    assert_eq!(
+        page(&mut pull, 14, None),
+        Page::More(ClientId(5)),
+        "the later page waited for the first one"
+    );
     assert!(matches!(page(&mut pull, 14, Some(5)), Page::Whole(_)));
 }
 

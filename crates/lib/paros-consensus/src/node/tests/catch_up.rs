@@ -511,6 +511,33 @@ fn a_trim_point_is_served_in_pages_of_the_client_table() {
     assert_eq!(table_from, None, "the last page names no next one");
 }
 
+/// A node that learns the slots below a trim point by other means, in the
+/// middle of an answer, asks nothing for the rest of the answer.
+#[test]
+fn a_node_past_a_trim_point_asks_nothing_for_its_pages() {
+    use crate::journal::{ClientId, JournalState};
+    let page = |client: u64| Message::TrimmedTo {
+        from: NodeId(0),
+        point: Slot(4),
+        state: JournalState::default(),
+        start: (client > 1).then_some(ClientId(client)),
+        next: Some(ClientId(client + 1)),
+    };
+    let mut n = node(1, &[0, 1, 2]);
+    let _ = n.catch_up_request(Slot(0));
+    n.step(page(1));
+    for slot in 0..5 {
+        n.step(commit(2, ballot(1, 2), slot, ucmd(1, slot, 0xAA)));
+    }
+    assert_eq!(n.hard_state().chosen_index, Some(Slot(4)));
+    let _ = drain(&mut n);
+    for client in 2..20 {
+        n.step(page(client));
+    }
+    let asked = drain(&mut n);
+    assert!(asked.is_empty(), "the pages teach nothing: {asked:?}");
+}
+
 /// The node holds the first page of the trim point 9 of node 0, and follows
 /// node 2, whose trim point is 7. While node 0 answers, the node jumps to 9.
 /// Once node 0 is lost, no peer serves the point 9: the node gives it up and

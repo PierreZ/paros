@@ -1832,6 +1832,37 @@ fn a_replica_gathers_every_page_of_a_trim_point() {
     );
 }
 
+/// A replica that learns the slots below a trim point by other means, in the
+/// middle of an answer, asks nothing for the rest of the answer.
+#[test]
+fn a_replica_past_a_trim_point_asks_nothing_for_its_pages() {
+    use crate::journal::ClientId;
+    let page = |client: u64| Message::TrimmedTo {
+        from: NodeId(0),
+        point: Slot(4),
+        state: JournalState::default(),
+        start: (client > 1).then_some(ClientId(client)),
+        next: Some(ClientId(client + 1)),
+    };
+    let mut replica = plain_replica(Limits::DEFAULT);
+    replica.step(page(1));
+    assert_eq!(sent(&mut replica).len(), 1, "an unasked point: it asks");
+    replica.step(page(1));
+    replica.step(Message::CatchUpResponse {
+        from: NodeId(1),
+        entries: (0..5)
+            .map(|slot| (Slot(slot), (ballot(1), cmd(slot))))
+            .collect(),
+    });
+    assert_eq!(replica.replica().chosen_index(), Some(Slot(4)));
+    let _ = sent(&mut replica);
+    for client in 2..20 {
+        replica.step(page(client));
+    }
+    let asked = sent(&mut replica);
+    assert!(asked.is_empty(), "the pages teach nothing: {asked:?}");
+}
+
 /// A replica ignores, and counts, a trim-point page longer than
 /// `TABLE_PAGE` and a page that does not follow what it holds; it takes a
 /// page of exactly `TABLE_PAGE` rows.

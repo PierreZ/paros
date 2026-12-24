@@ -152,9 +152,7 @@ impl ColocatedNode {
     /// A client table larger than one page crosses in several `TrimmedTo`
     /// of one point ([`TablePage`]), several for one request: the node
     /// gathers them, asks the same peer for the next ones when an answer
-    /// ends ([`CatchUp::answer_ended`]), and jumps only with the last one.
-    ///
-    /// [`CatchUp::answer_ended`]: crate::replica::catch_up::CatchUp::answer_ended
+    /// ends ([`Page::Ended`]), and jumps only with the last one.
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, point = point.0)))]
     fn on_trimmed_to(&mut self, from: NodeId, point: Slot, page: TablePage) {
         // Wire hygiene: a jump drops every record below `point`, so only a
@@ -173,9 +171,14 @@ impl ColocatedNode {
         // trim point unasked, when it pushes a decided prefix to a node whose
         // beat is behind; such a node asks the peer from the first slot it
         // misses, and takes the answer.
-        if !self.catch_up.takes_trim(self.catch_up_need(), point) {
-            let request = self.catch_up_request(self.catch_up_need());
-            self.send(from, request);
+        // For a point at or below that slot, one page of the answer asks for
+        // the slots that follow, not each of them.
+        let need = self.catch_up_need();
+        if !self.catch_up.takes_trim(need, point) {
+            if point > need || page.start.is_none() {
+                let request = self.catch_up_request(need);
+                self.send(from, request);
+            }
             return;
         }
         let state = match self.catch_up.take_page(
@@ -186,12 +189,12 @@ impl ColocatedNode {
             self.limits.table_patience,
         ) {
             Page::Whole(state) => state,
-            Page::More(_) => {
+            took @ (Page::More(_) | Page::Ended(_)) => {
                 probe!(
                     reachable,
                     "catch-up: a trim point crosses in several pages of the client table"
                 );
-                if self.catch_up.answer_ended() {
+                if matches!(took, Page::Ended(_)) {
                     let request = self.catch_up_request(self.catch_up_need());
                     self.send(from, request);
                 }

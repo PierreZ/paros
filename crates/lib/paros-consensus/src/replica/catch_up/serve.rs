@@ -29,8 +29,7 @@ pub(crate) struct TablePage {
 /// small when a frame is small, and a learner that got one small page for
 /// each round trip would take a time that grows with the clients of the
 /// journal, while no replica far behind answers a client. The learner
-/// counts the pages of an answer by the same rule
-/// ([`CatchUp::answer_ended`](super::CatchUp::answer_ended)).
+/// counts the pages of an answer by the same rule ([`Page::Ended`](super::Page::Ended)).
 pub(crate) fn answer_pages(rows: usize) -> usize {
     (TABLE_PAGE / rows.max(1)).clamp(1, TABLE_ANSWER)
 }

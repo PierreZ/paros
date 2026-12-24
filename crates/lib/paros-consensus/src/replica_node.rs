@@ -721,8 +721,13 @@ impl ReplicaNode {
             self.counters.ignored += 1;
             return;
         }
-        if !self.catch_up.takes_trim(self.catch_up_need(), point) {
-            self.request_catch_up(from, self.catch_up_need());
+        let need = self.catch_up_need();
+        if !self.catch_up.takes_trim(need, point) {
+            // The slots below the point came by other means: one page of the
+            // answer asks for the slots that follow, not each of them.
+            if point > need || start.is_none() {
+                self.request_catch_up(from, need);
+            }
             return;
         }
         // A client table larger than one page crosses in several pages of
@@ -733,8 +738,8 @@ impl ReplicaNode {
                 .take_page(point, state, start, next, self.limits.table_patience)
             {
                 Page::Whole(state) => state,
-                Page::More(_) if !self.catch_up.answer_ended() => return,
-                Page::More(_) | Page::Restart => {
+                Page::More(_) => return,
+                Page::Ended(_) | Page::Restart => {
                     self.request_catch_up(from, self.catch_up_need());
                     return;
                 }
