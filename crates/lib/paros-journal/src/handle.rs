@@ -4,7 +4,8 @@
 //! table (Compartmentalized Paxos §3.3). The handle speaks as a pseudonym,
 //! a client id drawn at random with one request in flight and ids that
 //! count up, like a frankenpaxos client. It sends each request to a batcher
-//! drawn at random (§4.1), or, with no batcher, to the node that leads as
+//! drawn at random (§4.1) among the ones that are not silent (D20 of
+//! `docs/design/paper-departures.md`), or, with no batcher, to the node that leads as
 //! far as it knows: a node that does not lead gives the request back with
 //! a hint. The result comes from the leader or an unbatcher (§4.2). With no
 //! result within [`Tunables::resend`](crate::config::Tunables::resend), the
@@ -185,6 +186,9 @@ struct Inner<N, C> {
     /// batchers believe leads may be gone. The next request that starts
     /// takes it.
     silent: AtomicBool,
+    /// The batchers that left a copy with no reply for a re-send period, with
+    /// the end of the last such wait ([`Inner::batcher`]).
+    silent_batchers: Mutex<BTreeMap<usize, Duration>>,
     /// The state of the generator that draws a batcher for each copy of a
     /// request and the client id of each new pseudonym (splitmix64, seeded
     /// from the `Random` of [`Handle::new`]).
@@ -215,6 +219,11 @@ struct Named {
     /// The newest registration of any kind.
     registered: Option<MembersAt>,
 }
+
+/// For how many re-send periods a handle passes over a batcher that left a copy
+/// with no reply. A batcher that is down then costs one period in ten, and one
+/// that runs again gets requests soon.
+const SILENT_RESENDS: u32 = 10;
 
 /// What the request path brings back to a request that waits.
 enum Heard {
@@ -281,6 +290,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
             requests: Mutex::new(BTreeMap::new()),
             idle: Mutex::new(Vec::new()),
             silent: AtomicBool::new(false),
+            silent_batchers: Mutex::default(),
             draws: Mutex::new(random.between(0, u64::MAX)),
             reader: Mutex::new((reader, started)),
             pages: Mutex::new(BTreeMap::new()),
@@ -813,7 +823,8 @@ impl<N: Network, C: Clock> Handle<N, C> {
     }
 
     /// Runs `op` as a request of the client table: to a batcher drawn at
-    /// random (Compartmentalized Paxos §4.1), or, with no batcher, to the
+    /// random (Compartmentalized Paxos §4.1) among the ones that answer
+    /// ([`Inner::batcher`]), or, with no batcher, to the
     /// node that leads as far as this handle knows. The reply comes from
     /// the leader or an unbatcher. With no reply within
     /// [`Tunables::resend`](crate::config::Tunables::resend), the handle
@@ -847,6 +858,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
         // A refusal that came after an earlier wait of a ticket ended
         // refuses no copy of this wait; a reply stays, it ends the request.
         mailbox.drop_if(|heard| matches!(heard, Heard::NotLeader { .. }));
+        if let Some(outcome) = speaking.stored_reply() {
+            return Ok(outcome);
+        }
         let mut target = inner.first().unwrap_or(nodes[0]);
         // After a request that ended with no reply, one request asks every
         // node at once, with or without a batcher: a batcher asks every
@@ -881,13 +895,15 @@ impl<N: Network, C: Clock> Handle<N, C> {
             again = true;
             asking.alone = (inner.config.batchers.is_empty() && !every).then_some(target);
             let copy = copies.fetch_add(1, Ordering::Relaxed) + 1;
-            self.send_copy(
-                request,
-                copy,
-                if every { To::Every } else { To::One(target) },
-            )
-            .await;
-            let until = inner.clock.now() + tunables.resend.min(left);
+            let batcher = self
+                .send_copy(
+                    request,
+                    copy,
+                    if every { To::Every } else { To::One(target) },
+                )
+                .await;
+            let wait = tunables.resend.min(left);
+            let until = inner.clock.now() + wait;
             let mut hinted = false;
             let heard = loop {
                 let wait = until.saturating_sub(inner.clock.now());
@@ -918,6 +934,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
                 First::Left(Heard::Reply(outcome)) => {
                     asking.answered();
                     mark_outcome(&outcome);
+                    if let Some(batcher) = batcher {
+                        inner.silent_batchers().remove(&batcher);
+                    }
                     if inner.config.batchers.is_empty() && !every {
                         // Only the leader proposes a request: the next
                         // request goes to it first. After a copy to every
@@ -941,8 +960,17 @@ impl<N: Network, C: Clock> Handle<N, C> {
                         .await;
                 }
                 // No reply: a batcher or its leader may be down. The next
-                // copy goes to a batcher drawn again.
-                First::Right(()) if !inner.config.batchers.is_empty() => {}
+                // copy goes to a batcher drawn again. The rest of a call
+                // that is shorter than half a period says nothing about the
+                // batcher.
+                First::Right(()) if !inner.config.batchers.is_empty() => {
+                    if let Some(batcher) = batcher
+                        && wait >= tunables.resend / 2
+                    {
+                        let now = inner.clock.now();
+                        inner.silent_batchers().insert(batcher, now);
+                    }
+                }
                 // No reply: the node may be down or gone, or the leader
                 // slow. The next copy goes to every node, and the next
                 // call asks the node after the silent one first, unless a
@@ -955,9 +983,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
         }
     }
 
-    /// Sends copy `copy` of `request`: to a batcher drawn at random, or,
-    /// with no batcher, to `to`.
-    async fn send_copy(&self, request: &Request, copy: u32, to: To) {
+    /// Sends copy `copy` of `request`: to a batcher ([`Inner::batcher`]), whose
+    /// index it returns, or, with no batcher, to `to`.
+    async fn send_copy(&self, request: &Request, copy: u32, to: To) -> Option<usize> {
         let inner = &self.inner;
         if inner.config.batchers.is_empty() {
             let packet = Packet::Propose {
@@ -981,15 +1009,16 @@ impl<N: Network, C: Clock> Handle<N, C> {
                     }
                 }
             }
+            None
         } else {
-            let batchers = &inner.config.batchers;
-            let count = u64::try_from(batchers.len()).unwrap_or(u64::MAX);
-            let index = usize::try_from(inner.draw() % count).unwrap_or(0);
+            let index = inner.batcher(inner.clock.now());
             let packet = Packet::Submit {
                 request: request.clone(),
                 copy,
             };
-            let _ = inner.network.send(&batchers[index], packet).await;
+            let batcher = &inner.config.batchers[index];
+            let _ = inner.network.send(batcher, packet).await;
+            Some(index)
         }
     }
 
@@ -1272,6 +1301,17 @@ struct Speaking<N, C> {
 }
 
 impl<N, C> Speaking<N, C> {
+    /// The reply that came after an earlier wait of the ticket ended, if
+    /// any: the request needs no other copy.
+    fn stored_reply(&self) -> Option<Outcome> {
+        let Heard::Reply(outcome) = self.mailbox.try_take()? else {
+            return None;
+        };
+        self.answered.store(true, Ordering::Relaxed);
+        mark_outcome(&outcome);
+        Some(outcome)
+    }
+
     fn new(inner: &Arc<Inner<N, C>>) -> Self {
         let pseudonym = inner.idle().pop().unwrap_or_else(|| Pseudonym {
             // Zero is no client: the client table passes such a request by.
@@ -1748,6 +1788,35 @@ impl<N, C> Inner<N, C> {
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)
+    }
+
+    /// The batcher for the next copy of a request: one drawn at random
+    /// (Compartmentalized Paxos §4.1) among the ones that are not silent. A
+    /// batcher is silent for [`SILENT_RESENDS`] re-send periods after a copy
+    /// with no reply. The silence can also come from the tasks after it, so
+    /// when every batcher is silent, the handle draws among all of them.
+    fn batcher(&self, now: Duration) -> usize {
+        let count = self.config.batchers.len();
+        let mut silent = self.silent_batchers();
+        let lasts = self.config.tunables.resend * SILENT_RESENDS;
+        silent.retain(|_, since| now.saturating_sub(*since) < lasts);
+        let mut live: Vec<usize> = (0..count).filter(|one| !silent.contains_key(one)).collect();
+        if live.is_empty() {
+            live = (0..count).collect();
+        }
+        if live.len() < count {
+            probe!(
+                reachable,
+                "paros-journal: a client passes over a silent batcher"
+            );
+        }
+        let drawn = self.draw() % u64::try_from(live.len()).unwrap_or(u64::MAX);
+        live[usize::try_from(drawn).unwrap_or(0)]
+    }
+
+    fn silent_batchers(&self) -> std::sync::MutexGuard<'_, BTreeMap<usize, Duration>> {
+        let silent = self.silent_batchers.lock();
+        silent.unwrap_or_else(PoisonError::into_inner)
     }
 
     fn first_mut(&self) -> std::sync::MutexGuard<'_, Option<NodeId>> {
@@ -2403,6 +2472,118 @@ mod tests {
             (first[0].0, first[0].1.0 + 1)
         );
         assert!(handle.inner.requests().is_empty(), "no mailbox is left");
+        close(&handle);
+    }
+
+    /// Every batcher but the ones of `down` answers.
+    fn batchers_reply(down: &'static [&'static str]) -> Respond {
+        Box::new(move |to, packet| match packet {
+            Packet::Submit { request, .. } if !down.contains(&to.0.as_str()) => {
+                Some(Packet::Reply(paros_consensus::contract::reply::Reply {
+                    client: request.client,
+                    id: request.id,
+                    reply_to: request.reply_to.clone(),
+                    slot: paros_consensus::Slot(0),
+                    outcome: Outcome::Accepted {
+                        seq: Seq(0),
+                        count: 1,
+                    },
+                }))
+            }
+            _ => None,
+        })
+    }
+
+    /// Writes `count` times, and returns how many copies went to `batcher`.
+    fn copies_to(handle: &Handle<Path, Ticking>, batcher: &str, count: usize) -> usize {
+        handle.inner.network.sent.lock().unwrap().clear();
+        for _ in 0..count {
+            let answer = poll_once(handle.write(LeaderUuid(1), Seq(0), one_write()));
+            assert!(matches!(answer, Poll::Ready(Ok(_))), "{answer:?}");
+        }
+        trail(handle).iter().filter(|(to, _)| to == batcher).count()
+    }
+
+    #[test]
+    fn a_silent_batcher_costs_one_copy_until_its_silence_ends() {
+        let handle = path(3, batchers_reply(&["batcher-0"]));
+        assert_eq!(copies_to(&handle, "batcher-0", 60), 1);
+        // The silence ends, so the handle tries that batcher again, once.
+        let lasts = handle.inner.config.tunables.resend * SILENT_RESENDS;
+        *handle.inner.clock.now.lock().unwrap() += lasts;
+        assert_eq!(copies_to(&handle, "batcher-0", 60), 1);
+        close(&handle);
+    }
+
+    #[test]
+    fn a_batcher_that_answers_again_gets_requests_again() {
+        let handle = path(2, batchers_reply(&[]));
+        handle
+            .inner
+            .silent_batchers()
+            .insert(0, handle.inner.clock.now());
+        assert_eq!(copies_to(&handle, "batcher-0", 60), 0);
+        let lasts = handle.inner.config.tunables.resend * SILENT_RESENDS;
+        *handle.inner.clock.now.lock().unwrap() += lasts;
+        assert!(copies_to(&handle, "batcher-0", 60) > 10);
+        close(&handle);
+    }
+
+    #[test]
+    fn a_handle_asks_each_batcher_before_it_asks_one_again() {
+        let handle = path(3, Box::new(|_, _| None));
+        let answer = poll_once(handle.write(LeaderUuid(1), Seq(0), one_write()));
+        assert_eq!(answer, Poll::Ready(Err(CallError::Unknown)));
+        let to: Vec<String> = trail(&handle).into_iter().map(|(to, _)| to).collect();
+        assert_eq!(to.len(), 6);
+        let first: BTreeSet<&String> = to[..3].iter().collect();
+        assert_eq!(first.len(), 3, "each batcher gets one copy first: {to:?}");
+        close(&handle);
+    }
+
+    #[test]
+    fn short_calls_do_not_stay_on_one_silent_batcher() {
+        let handle = path(3, Box::new(|_, _| None));
+        for batcher in 0..3 {
+            let now = handle.inner.clock.now();
+            handle.inner.silent_batchers().insert(batcher, now);
+        }
+        // Each caller drops its call before the first re-send.
+        handle.inner.clock.frozen.store(true, Ordering::Relaxed);
+        for _ in 0..30 {
+            let dropped = poll_once(handle.write(LeaderUuid(1), Seq(0), one_write()));
+            assert!(dropped.is_pending());
+        }
+        let to: BTreeSet<String> = trail(&handle).into_iter().map(|(to, _)| to).collect();
+        assert_eq!(to.len(), 3, "{to:?}");
+        close(&handle);
+    }
+
+    #[test]
+    fn a_reply_that_waits_for_a_ticket_needs_no_other_copy() {
+        let handle = path(2, Box::new(|_, _| None));
+        handle.inner.clock.frozen.store(true, Ordering::Relaxed);
+        let ticket = handle
+            .write_ticket(LeaderUuid(1), Seq(0), one_write())
+            .expect("a write with a value");
+        assert!(poll_once(ticket.wait()).is_pending());
+        let request = &ticket.held.request;
+        handle
+            .inner
+            .deliver(Packet::Reply(paros_consensus::contract::reply::Reply {
+                client: request.client,
+                id: request.id,
+                reply_to: request.reply_to.clone(),
+                slot: paros_consensus::Slot(0),
+                outcome: Outcome::Accepted {
+                    seq: Seq(0),
+                    count: 1,
+                },
+            }));
+        let answer = poll_once(ticket.wait());
+        assert!(matches!(answer, Poll::Ready(Ok(_))), "{answer:?}");
+        assert_eq!(trail(&handle).len(), 1, "the first copy only");
+        assert!(handle.inner.silent_batchers().is_empty());
         close(&handle);
     }
 

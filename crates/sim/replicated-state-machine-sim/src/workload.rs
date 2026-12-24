@@ -140,6 +140,7 @@ impl MembersWorkload {
             handle,
             config,
             driver,
+            ..
         } = self.journal.open(ctx, call_timeout(ctx)).await?;
         let limits = Limits {
             records: config.tunables.write_records,
