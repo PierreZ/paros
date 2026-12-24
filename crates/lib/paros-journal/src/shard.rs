@@ -149,7 +149,9 @@
 //! again when the highest leader declares its nodes, when a journal
 //! controller offers other spares, and when a booking of a move starts or
 //! ends: a move takes its spare from the pool from its booking on, before
-//! its call leaves (`Pool`).
+//! its call leaves (`Pool`). It declares it again when a registration starts
+//! or ends too: a registered move can come into force after its booking
+//! ended.
 //!
 //! The program declares the first configuration, the first matchmaker
 //! set, the matchmaker pool and the node pool once with
@@ -215,6 +217,12 @@ pub(crate) struct Ledger {
     /// Each booking whose shard stands: the caller, the fence and the
     /// target, with the hosts of the target.
     booked: BTreeMap<Booked, Vec<String>>,
+    /// The hosts of each configuration that a registration named.
+    named: BTreeMap<Vec<NodeId>, Vec<String>>,
+    /// The ballot of the last declaration of the nodes that the ledger
+    /// admitted: the configuration that the pool knows in force is bound to
+    /// it.
+    led: Option<Ballot>,
     /// What the node pool stands on ([`node_pool`]).
     pool: Pool,
     /// Each node whose store is lost: it never runs again under its id
@@ -296,6 +304,13 @@ impl Tier {
 /// with the hosts that leave removed, and both lists keep the copies. The
 /// second list stands from the booking of the call, before it leaves: a
 /// spare that the move takes is no slack from then on.
+///
+/// The booking ends when its leader is deposed, but a move that the leader
+/// registered before can still come into force: a later campaign finds it at
+/// the matchmakers and leads with it. So a registered configuration at a
+/// ballot above the last declaration of the nodes is a target too
+/// ([`Ledger::pending`]), until a floor passes it or a leader declares at a
+/// ballot that is not below it.
 ///
 /// The pool never counts more spares than can heal: a spare of the first
 /// configuration counts from the birth of the journal on, another one starts
@@ -381,10 +396,13 @@ impl Pool {
         });
     }
 
-    /// The shard that the pool needs now ([`Pool`]).
-    fn shard(&self, booked: &BTreeMap<Booked, Vec<String>>) -> PoolShard {
+    /// The shard that the pool needs now ([`Pool`]): `booked` and
+    /// `registered` are the targets of the moves that may still start or come
+    /// into force.
+    fn shard(&self, booked: &[&Vec<String>], registered: &[&Vec<String>]) -> PoolShard {
         let members: BTreeSet<&String> = self.members.iter().collect();
-        let targets: Vec<&Vec<String>> = self.next.iter().chain(booked.values()).collect();
+        let mut targets: Vec<&Vec<String>> = self.next.iter().collect();
+        targets.extend(booked.iter().chain(registered));
         // A target that a leader declared holds its new members, but no
         // gone host: a move can name a node that retired, and the leader
         // refuses it (#1885 (a move that names a retired node)).
@@ -423,7 +441,7 @@ impl Pool {
             }
         }
         if booked
-            .values()
+            .iter()
             .any(|target| members.iter().any(|member| !target.contains(*member)))
         {
             probe!(
@@ -571,6 +589,13 @@ impl Registered {
     fn replace(&mut self, generation: u64) -> bool {
         self.landed.retain(|reported, _| *reported >= generation);
         self.ended()
+    }
+
+    /// The highest ballot of its parts.
+    fn highest(&self) -> Option<Ballot> {
+        let heard = self.heard.map(|heard| heard.ballot);
+        let landed = self.landed.values().copied().max();
+        self.orders.last().copied().max(heard).max(landed)
     }
 
     /// Whether no part stands.
@@ -950,10 +975,23 @@ impl Ledger {
         self.pool.count();
     }
 
+    /// The hosts of each registered configuration that can still come into
+    /// force after the one that the highest leader declared last: a part of
+    /// its registration stands above that ballot, so a later campaign can
+    /// find it as the latest one at the matchmakers.
+    fn pending(&self) -> Vec<&Vec<String>> {
+        let registered = self.registered.iter();
+        registered
+            .filter(|(_, registered)| registered.highest() > self.led)
+            .filter_map(|((_, members), _)| self.named.get(members))
+            .collect()
+    }
+
     /// The shard of the node pool, when it changed since the last
     /// declaration ([`Pool`]).
     fn pool_change(&mut self) -> Option<PoolShard> {
-        let shard = self.pool.shard(&self.booked);
+        let booked: Vec<&Vec<String>> = self.booked.values().collect();
+        let shard = self.pool.shard(&booked, &self.pending());
         if self.pool.declared.as_ref() == Some(&shard) {
             return None;
         }
@@ -1363,6 +1401,10 @@ fn shard_registration(
     host: &impl Fn(&Address) -> String,
 ) {
     let held = held(config, members);
+    with_ledger(config.journal, |ledger| {
+        let named = hosts(book, members, host);
+        ledger.named.insert(members.to_vec(), named);
+    });
     shard!(
         registration(config.journal, node, members),
         keep = Keep::AtLeast(keep_of(config).needs(members.len())),
@@ -1396,7 +1438,17 @@ pub(crate) fn declare_registration(
         return false;
     }
     shard_registration(config, book, node, members, host);
+    declare_node_pool(config);
     true
+}
+
+/// Ends the shard of each registration of `ended`, and declares the node pool
+/// again: a move that can no longer come into force takes no spare.
+fn end_registrations(config: &JournalConfig, ended: &[RegistrationKey]) {
+    for (node, members) in ended {
+        shard!(registration(config.journal, *node, members), gone);
+    }
+    declare_node_pool(config);
 }
 
 /// A node of the journal of `config` knows that the garbage-collection
@@ -1405,9 +1457,7 @@ pub(crate) fn declare_registration(
 /// ended.
 pub(crate) fn pass_floor(config: &JournalConfig, floor: Ballot) -> usize {
     let passed = with_ledger(config.journal, |ledger| ledger.pass(floor)).unwrap_or_default();
-    for (node, members) in &passed {
-        shard!(registration(config.journal, *node, members), gone);
-    }
+    end_registrations(config, &passed);
     passed.len()
 }
 
@@ -1416,9 +1466,7 @@ pub(crate) fn pass_floor(config: &JournalConfig, floor: Ballot) -> usize {
 /// its persist ([`Ledger::boot`]).
 pub(crate) fn boot_node(config: &JournalConfig, id: NodeId, promised: Ballot) {
     let lost = with_ledger(config.journal, |ledger| ledger.boot(id, promised));
-    for (node, members) in &lost.unwrap_or_default() {
-        shard!(registration(config.journal, *node, members), gone);
-    }
+    end_registrations(config, &lost.unwrap_or_default());
 }
 
 /// Matchmaker `id` of the journal of `config` reports its state after a
@@ -1444,9 +1492,8 @@ pub(crate) fn report_matchmaker(
     for (node, members) in &landed {
         shard_registration(config, book, *node, members, host);
     }
-    for (node, members) in released.iter().chain(&replaced) {
-        shard!(registration(config.journal, *node, members), gone);
-    }
+    end_registrations(config, &released);
+    end_registrations(config, &replaced);
     released.len()
 }
 
@@ -1491,6 +1538,7 @@ pub(crate) fn declare_nodes(
             return false;
         }
         ledger.lead(sets);
+        ledger.led = ballot;
         let failures = sets
             .iter()
             .map(|set| config.quorum.tolerated_failures(set.len()))
@@ -2322,6 +2370,71 @@ pub(crate) mod tests {
             ledger.pool_change(),
             Some((names(&["a", "b", "c", "d"]), None, 3))
         );
+    }
+
+    /// A leader registers a move onto its only spare, and a later ballot
+    /// deposes it before it declares the end of the move. The booking ends,
+    /// but a later campaign can find the move at the matchmakers and lead
+    /// with it. So the spare stays no slack until a leader declares at a later
+    /// ballot.
+    #[test]
+    fn a_registered_move_keeps_its_spare_after_its_booking() {
+        let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _clear = ClearSink::install(Box::new(Whole(std::rc::Rc::clone(&calls))));
+        let address = |n: u64| (NodeId(n), Address(format!("machine-{n}")));
+        let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let mut config = JournalConfig::new(JournalId(1), [1, 2, 3].map(address), matchmakers);
+        let host = |address: &Address| address.0.clone();
+        let hosts =
+            |ids: &[u64]| -> Vec<String> { ids.iter().map(|id| format!("machine-{id}")).collect() };
+        let need = || {
+            let calls = std::mem::take(&mut *calls.borrow_mut());
+            let pool = node_pool(JournalId(1));
+            let call = calls
+                .into_iter()
+                .rfind(|call: &shard::Declaration| call.name == pool);
+            call.and_then(|call| call.keep)
+        };
+        config.nodes.insert(NodeId(4), address(4).1);
+        declare_first(&config, host);
+        let old = hosts(&[1, 2, 3]);
+        assert!(declare_nodes(
+            &config,
+            std::slice::from_ref(&old),
+            Some(ballot(1, 2))
+        ));
+        assert_eq!(need(), Some(Keep::AtLeast(3)));
+
+        // The caller books the move, and the leader registers it.
+        let target = [1, 2, 3, 4].map(NodeId);
+        let caller = Address::from("caller");
+        let mut bookings = Bookings::default();
+        bookings.read(ballot(1, 2));
+        let all = hosts(&[1, 2, 3, 4]);
+        assert!(bookings.book(&config, &caller, ballot(1, 2), &target, &all, &all));
+        assert_eq!(need(), Some(Keep::AtLeast(4)));
+        let next = Ballot {
+            step: 1,
+            ..ballot(1, 2)
+        };
+        let book = AddressBook::new(&config);
+        let at = (next, None);
+        assert!(declare_registration(
+            &config,
+            &book,
+            NodeId(2),
+            at,
+            &target,
+            &host
+        ));
+
+        // The leader promises a later ballot: its booking ends, and the
+        // registered move still takes the spare.
+        Bookings::end_passed_by_owner(&config, NodeId(2), ballot(2, 3));
+        assert_eq!(need(), None);
+        // A later leader found no such move: its own ballot is the highest.
+        assert!(declare_nodes(&config, &[old], Some(ballot(2, 3))));
+        assert_eq!(need(), Some(Keep::AtLeast(3)));
     }
 
     #[test]
@@ -3360,7 +3473,11 @@ pub(crate) mod tests {
                 &first,
                 &host
             ));
-            let call = calls.borrow_mut().pop().expect("the call of the shard");
+            let calls = std::mem::take(&mut *calls.borrow_mut());
+            let name = registration(JournalId(1), NodeId(node), &first);
+            let mut calls = calls.into_iter();
+            let call = calls.rfind(|call: &shard::Declaration| call.name == name);
+            let call = call.expect("the call of the shard");
             let hosts: Vec<String> = call.sets.expect("its members")[0]
                 .iter()
                 .map(|replica| replica.address().to_owned())
