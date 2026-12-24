@@ -13,9 +13,9 @@ use journal_sim::under_test::recorded::{
 };
 use journal_sim::under_test::whole::WholeReports;
 use moonpool_sim::SimContext;
-use paros_consensus::WriteOp;
 use paros_consensus::journal::{JournalId, WriterMode};
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry, RegistryStorage, ToMatchmaker};
+use paros_consensus::{Slot, Storage as _, WriteOp};
 use paros_control::cell::{Description, MachineId, Step, Task};
 use paros_journal::config::{Address, Role};
 use paros_journal::ports::{Network, Scrub, Storage};
@@ -75,11 +75,18 @@ impl Watched {
         }
     }
 
-    fn losing<S: Storage>(&self, task: Task, inner: S, blank: fn(&S::Image) -> bool) -> Losing<S> {
+    fn losing<S: Storage>(
+        &self,
+        task: Task,
+        inner: S,
+        blank: fn(&S::Image) -> bool,
+        empty: fn(&S::Image) -> bool,
+    ) -> Losing<S> {
         lock(&self.stores).insert(task, true);
         Losing {
             inner,
             blank,
+            empty,
             task,
             ctx: self.ctx.clone(),
             record: self.record.clone(),
@@ -100,6 +107,11 @@ impl Drop for Watched {
 impl Watch for Watched {
     type Node<S>
         = Losing<RecordedStorage<S>>
+    where
+        S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
+
+    type Replica<S>
+        = Losing<S>
     where
         S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
 
@@ -134,7 +146,18 @@ impl Watch for Watched {
             agreement,
             sealed_damaged: false,
         };
-        self.losing(task, store, Option::is_none)
+        self.losing(task, store, Option::is_none, |_| false)
+    }
+
+    fn replica<S>(&self, task: Task, store: S) -> Self::Replica<S>
+    where
+        S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
+    {
+        self.losing(task, store, Option::is_none, |image| {
+            image.as_ref().is_some_and(|image| {
+                image.learned_last().is_none() && image.learned_first() == Slot(0)
+            })
+        })
     }
 
     fn matchmaker<S>(&self, task: Task, store: S) -> Self::Matchmaker<S>
@@ -149,7 +172,7 @@ impl Watch for Watched {
             task,
             record: self.record.clone(),
         };
-        self.losing(task, store, |_| false)
+        self.losing(task, store, |_| false, |_| false)
     }
 
     fn journal<J: Journal>(&self, journal: &Description, handle: J) -> Line<J> {
@@ -184,8 +207,12 @@ impl Watch for Watched {
             self.record.count("planted break");
             return Seen::Mute(network, None);
         }
-        let first = Role::ProxyLeader(0);
-        if self.planted == Some(Break::TwoProxyLeaders) && task.role == first {
+        let silent = match self.planted {
+            Some(Break::TwoProxyLeaders) => Some(Role::ProxyLeader(0)),
+            Some(Break::TwoReplicas) => Some(Role::Replica(0)),
+            _ => None,
+        };
+        if silent == Some(task.role) {
             self.record.count("planted break");
             return Seen::Mute(network, Some(run));
         }
@@ -298,6 +325,8 @@ pub struct Losing<S: Storage> {
     inner: S,
     /// Whether an image says that there is no store.
     blank: fn(&S::Image) -> bool,
+    /// Whether an image is the one of a store that holds nothing yet.
+    empty: fn(&S::Image) -> bool,
     task: Task,
     ctx: SimContext,
     record: Record,
@@ -315,6 +344,7 @@ impl<S: Storage> Losing<S> {
         if result.as_ref().is_err_and(storage::is_damage) {
             self.record.count(match self.task.role {
                 Role::Node(_) => "node store refused on damage",
+                Role::Replica(_) => "replica store refused on damage",
                 _ => "matchmaker store refused on damage",
             });
             self.record.lose(self.task, &self.ctx);
@@ -337,7 +367,8 @@ impl<S: Storage> Storage for Losing<S> {
         if (self.blank)(&image) {
             self.gone();
         } else {
-            self.record.runs_from_store(self.task, &self.ctx);
+            let empty = (self.empty)(&image);
+            self.record.runs_from_store(self.task, empty, &self.ctx);
         }
         Ok(image)
     }

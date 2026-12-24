@@ -647,11 +647,7 @@ impl Runtime {
     }
 
     /// Whether a machine of `states` that answers lost the store of a task.
-    fn knows_a_lost_store(
-        &self,
-        cell: &Cell,
-        states: &BTreeMap<MachineId, MachineState>,
-    ) -> bool {
+    fn knows_a_lost_store(&self, cell: &Cell, states: &BTreeMap<MachineId, MachineState>) -> bool {
         journals(cell).any(|one| {
             let booking = one.entry.booking;
             let answers = |on: &MachineId| states.get(on) == Some(&MachineState::Answers);
@@ -1533,6 +1529,7 @@ impl Runtime {
         !in_force.is_empty()
             && down <= booking.shape.quorum.tolerated_failures(in_force.len())
             && self.record.keeps_matchmakers_without(booking, gone)
+            && self.record.keeps_replicas_without(booking, gone)
             && keeps_diskless_without(booking, gone)
     }
 

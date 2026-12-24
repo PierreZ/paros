@@ -1,9 +1,9 @@
 //! The breaks that a judge must turn red. A break of the format rule changes
 //! the manifest or the stores of a machine before it starts, as a wrong machine
 //! would leave them. [`Break::StopsReading`], [`Break::StopsOnRefusal`] and
-//! [`Break::NeverSilent`] change the settings of the machine. [`Break::NoDiskless`]
-//! and [`Break::TwoProxyLeaders`] give a task a network that carries nothing. [`Break::PastTheEdge`]
-//! stops more machines than a journal can lose (`program.rs`).
+//! [`Break::NeverSilent`] change the settings of the machine. [`Break::NoDiskless`],
+//! [`Break::TwoProxyLeaders`] and [`Break::TwoReplicas`] give a task a network
+//! that carries nothing. [`Break::PastTheEdge`] stops more machines than a journal can lose (`program.rs`).
 //! [`Break::MatchmakersStay`] loses what the controllers of a journal send
 //! (`watch.rs`). The breaks of
 //! `status` change what `parosctl` read, and [`Break::HealthHidesTask`] what the
@@ -46,6 +46,8 @@ pub enum Break {
     /// The first proxy leader of each journal hears and sends nothing, so a
     /// journal has two. The loss of the machines of both ends its writes.
     TwoProxyLeaders,
+    /// Each journal runs with two of its three replicas.
+    TwoReplicas,
     /// At the end, two machines stop that carry nodes of one journal. A grid of
     /// 2 x 2 has then no whole row or no whole column.
     PastTheEdge,
@@ -94,6 +96,7 @@ impl Break {
             Self::StopsReading
             | Self::NoDiskless
             | Self::TwoProxyLeaders
+            | Self::TwoReplicas
             | Self::PastTheEdge
             | Self::MatchmakersStay
             | Self::LeadsWithoutTerm

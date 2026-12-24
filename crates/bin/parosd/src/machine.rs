@@ -369,7 +369,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                 }
                 (task, why) = ended_tasks.select_next_some() => {
                     events::ended(self.disk.manifest(), self.cell.as_ref(), task, why);
-                    if why != Ended::Retired {
+                    if matches!(why, Ended::Lost | Ended::Damaged) {
                         self.running.insert(task, TaskHealth::Lost);
                     }
                 }

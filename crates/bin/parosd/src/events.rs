@@ -16,6 +16,8 @@ pub(crate) enum Ended {
     Lost,
     /// Its store is damaged, and the machine deleted what was left.
     Damaged,
+    /// Its store is lost, and it runs again with an empty one.
+    StartsEmpty,
 }
 
 impl fmt::Display for Ended {
@@ -24,6 +26,7 @@ impl fmt::Display for Ended {
             Self::Retired => "the journal replaced it",
             Self::Lost => "its store is lost",
             Self::Damaged => "its store is damaged",
+            Self::StartsEmpty => "it lost its store, and starts again with an empty one",
         })
     }
 }
@@ -90,7 +93,9 @@ pub(crate) fn ended(manifest: &Manifest, cell: Option<&Cell>, task: Task, why: E
     let role = task.role.name();
     match why {
         Ended::Retired => tracing::info!("the {role} of {name} ended: {why}"),
-        Ended::Lost | Ended::Damaged => tracing::warn!("the {role} of {name} ended: {why}"),
+        Ended::Lost | Ended::Damaged | Ended::StartsEmpty => {
+            tracing::warn!("the {role} of {name} ended: {why}");
+        }
     }
 }
 

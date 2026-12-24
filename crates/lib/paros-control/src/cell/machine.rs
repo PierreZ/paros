@@ -86,10 +86,6 @@ pub enum Entry {
 
 impl Entry {
     /// The entry in bytes.
-    ///
-    /// # Panics
-    ///
-    /// When the entry names a replica: a cell books none.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Writer::new();
@@ -111,7 +107,7 @@ impl Entry {
                     Role::ProxyLeader(index) => (4, *index as u64),
                     Role::Batcher(index) => (5, *index as u64),
                     Role::Unbatcher(index) => (6, *index as u64),
-                    Role::Replica(_) => panic!("a cell books no replica"),
+                    Role::Replica(index) => (3, *index as u64),
                 };
                 out.u8(2);
                 out.u8(kind);
@@ -138,6 +134,7 @@ impl Entry {
                     0 => Role::Node(NodeId(id)),
                     1 => Role::Matchmaker(MatchmakerId(id)),
                     2 => Role::Controller(NodeId(id)),
+                    3 => Role::Replica(usize::try_from(id).ok()?),
                     4 => Role::ProxyLeader(usize::try_from(id).ok()?),
                     5 => Role::Batcher(usize::try_from(id).ok()?),
                     6 => Role::Unbatcher(usize::try_from(id).ok()?),

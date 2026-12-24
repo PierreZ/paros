@@ -38,6 +38,11 @@ pub trait Watch {
     where
         S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
 
+    /// The store of a replica.
+    type Replica<S>: Storage<Image = Option<NodeImage>, Write = WriteOp>
+    where
+        S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
+
     /// The store of a matchmaker.
     type Matchmaker<S>: Storage<Image = S::Image, Write = MatchmakerWriteOp>
     where
@@ -53,6 +58,13 @@ pub trait Watch {
     /// `task` runs from its `store`. The machine calls it before
     /// [`Watch::network`].
     fn node<S>(&self, task: Task, store: S) -> Self::Node<S>
+    where
+        S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
+
+    /// `task`, a replica, runs from its `store`. It has the type of the store of
+    /// a node, and it holds the chosen records and no vote. The machine calls it
+    /// before [`Watch::network`].
+    fn replica<S>(&self, task: Task, store: S) -> Self::Replica<S>
     where
         S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
 
@@ -86,6 +98,11 @@ impl<F: Fn(MachineId, Found)> Watch for Reports<F> {
     where
         S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
 
+    type Replica<S>
+        = S
+    where
+        S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
+
     type Matchmaker<S>
         = S
     where
@@ -100,6 +117,13 @@ impl<F: Fn(MachineId, Found)> Watch for Reports<F> {
     }
 
     fn node<S>(&self, _: Task, store: S) -> S
+    where
+        S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
+    {
+        store
+    }
+
+    fn replica<S>(&self, _: Task, store: S) -> S
     where
         S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
     {

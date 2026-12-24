@@ -27,10 +27,11 @@ pub fn diskless(role: Role) -> bool {
 /// When an address of `config` names no socket: a cell writes each one.
 #[must_use]
 pub fn shared(config: &JournalConfig) -> Option<String> {
-    let roles: [(&str, Vec<&Address>); 6] = [
+    let roles: [(&str, Vec<&Address>); 7] = [
         ("nodes", config.nodes.values().collect()),
         ("matchmakers", config.matchmakers.values().collect()),
         ("controllers", config.controllers.values().collect()),
+        ("replicas", config.replicas.iter().collect()),
         ("proxy leaders", config.proxy_leaders.iter().collect()),
         ("batchers", config.batchers.iter().collect()),
         ("unbatchers", config.unbatchers.iter().collect()),
@@ -47,7 +48,7 @@ pub fn shared(config: &JournalConfig) -> Option<String> {
     })
 }
 
-/// Each diskless task of `cell` that must run and does not. `now` gives the id
+/// Each diskless task and each replica of `cell` that must run and does not. `now` gives the id
 /// of the machine at an address, and whether it runs a task. A task is booked
 /// on an id, so a machine with another id does not run it.
 pub fn stopped<'a>(
@@ -65,7 +66,8 @@ pub fn stopped<'a>(
             (task, on)
         })
     });
-    let tasks = tasks.filter(|(task, _)| diskless(task.role));
+    let again = |role| diskless(role) || matches!(role, Role::Replica(_));
+    let tasks = tasks.filter(move |(task, _)| again(task.role));
     tasks.filter_map(move |(task, on)| {
         let (id, runs) = now(cell.machines()[&on].socket, &task)?;
         (id == on && !runs).then_some(task)

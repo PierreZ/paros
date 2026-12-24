@@ -37,7 +37,7 @@ use paros_consensus::Ballot;
 use paros_consensus::journal::JournalId;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry};
 use paros_consensus::membership::QuorumSystem;
-use paros_control::cell::{Booking, Cell, Description, MachineId, Plan, Task, TenantId};
+use paros_control::cell::{Booking, Cell, Description, IndexRole, MachineId, Plan, Task, TenantId};
 use paros_journal::config::Role;
 use paros_journal_moonpool::address;
 use parosd::Found;
@@ -196,10 +196,10 @@ fn task_id(task: Task) -> TaskId {
     match task.role {
         Role::Matchmaker(id) => matchmaker_task(id),
         Role::Node(id) | Role::Controller(id) => node_task(id),
-        Role::Batcher(index) => from_the_top(3 * index),
-        Role::Unbatcher(index) => from_the_top(3 * index + 1),
-        Role::ProxyLeader(index) => from_the_top(3 * index + 2),
-        Role::Replica(_) => unreachable!("a cell books no replica"),
+        Role::Batcher(index) => from_the_top(4 * index),
+        Role::Unbatcher(index) => from_the_top(4 * index + 1),
+        Role::ProxyLeader(index) => from_the_top(4 * index + 2),
+        Role::Replica(index) => from_the_top(4 * index + 3),
     }
 }
 
@@ -549,6 +549,8 @@ impl Record {
         match task.role {
             Role::Node(_) => recorder.wiped(),
             Role::Matchmaker(_) => recorder.matchmaker_lost(),
+            // It holds no promise and no vote: no judge of a journal counts it.
+            Role::Replica(_) => {}
             role => panic!("a {} keeps nothing to lose", role.name()),
         }
     }
@@ -682,6 +684,20 @@ impl Record {
         let nodes = nodes.filter(|(id, on)| self.stays(booking, Role::Node(*id), *on, gone));
         nodes.count() >= booking.nodes.members.len()
             && self.keeps_matchmakers_without(booking, gone)
+            && self.keeps_replicas_without(booking, gone)
+    }
+
+    /// Whether a majority of the replicas of the journal of `booking` keep their
+    /// stores on machines that are not in `gone`: a journal of `2f + 1`
+    /// replicas lives through the loss of `f`.
+    #[must_use]
+    pub fn keeps_replicas_without(&self, booking: &Booking, gone: &BTreeSet<MachineId>) -> bool {
+        let all = booking.shape.index_seats();
+        let all = all.filter(|seat| seat.role == IndexRole::Replica).count();
+        let left = booking.tasks().filter(|(role, on)| {
+            matches!(role, Role::Replica(_)) && self.stays(booking, *role, *on, gone)
+        });
+        left.count() > all / 2
     }
 
     /// Whether as many matchmakers of the journal of `booking` as its set has
@@ -717,11 +733,15 @@ impl Record {
     }
 
     /// The store of `task` is on the disk of the machine of `ctx`, and the
-    /// task runs from it.
-    pub fn runs_from_store(&self, task: Task, ctx: &SimContext) {
+    /// task runs from it. A replica that lost its store runs again from an
+    /// `empty` one.
+    pub fn runs_from_store(&self, task: Task, empty: bool, ctx: &SimContext) {
         let mut inner = self.lock();
         let machine = inner.machines.entry(ctx.my_ip().to_owned()).or_default();
         machine.stores.insert(task);
+        if empty && matches!(task.role, Role::Replica(_)) && inner.lost.remove(&task) {
+            *inner.counts.entry("lost replica starts empty").or_default() += 1;
+        }
         if inner.lost.contains(&task) {
             let why = format!("lost task: {} runs again after it was lost", task.name());
             inner.reds.push(why);
@@ -735,6 +755,7 @@ impl Record {
         if inner.lost.contains(&task) {
             let what = match task.role {
                 Role::Node(_) => "lost node found no store",
+                Role::Replica(_) => "lost replica found no store",
                 _ => "lost matchmaker found no store",
             };
             *inner.counts.entry(what).or_default() += 1;
