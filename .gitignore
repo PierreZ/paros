@@ -28,3 +28,4 @@ mutants.out.old/
 survivors.txt
 
 __pycache__/
+/.cell

@@ -22,7 +22,7 @@ use paros_client::{
 use paros_consensus::WriteOp;
 use paros_consensus::journal::{JournalView, WriterMode};
 use paros_consensus::matchmaker::{MatchmakerWriteOp, RegistryStorage};
-use paros_control::cell::{Cell, Command, Description, MachineId, Step, Task};
+use paros_control::cell::{Cell, Command, Description, MachineId, Step, Task, View};
 use paros_journal::ports::{Network, Storage};
 use paros_journal_moonpool::JournalRpc;
 use paros_journal_moonpool::storage::NodeImage;
@@ -254,6 +254,10 @@ impl<'a> Watch for Watched<'a> {
     }
 
     fn step(&self, _: Step) {}
+
+    fn late(&self, _: MachineId) {}
+
+    fn round(&self, _: &View) {}
 }
 
 /// A journal of the cell, as one machine calls it.

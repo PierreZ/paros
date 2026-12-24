@@ -19,8 +19,9 @@ paros-client, because a machine finds the controller as a client does.
   each term. It does each `Step` of `Reign` and decides nothing: a rule goes in
   `cell/reign.rs` of paros-control. It asks for the step again just before a
   write. `src/controller/health.rs` → the rounds of the health check, beside the
-  reign. `src/controller/create.rs` → one creation. A declaration of
-  `forming` ends with its `Declared`, unless the write was sent.
+  reign. `src/controller/create.rs` → one request that ends in a
+  record. A declaration of `forming` ends with its `Declared`, unless the write
+  was sent. `src/controller/register.rs` → what a registration checks first.
 - `src/journal.rs` → `open`, for the reader, the controller and the election.
 - `src/tasks.rs` → one future for each task. `src/watch.rs` → `Watch`, the
   place where a simulation sees the ports of each task, the journals of the
@@ -36,6 +37,7 @@ paros-client, because a machine finds the controller as a client does.
   running cell. `scripts/demo-cell.sh` runs it.
 - `tests/answers.rs` → one test for each rule of the answers.
 - `tests/flags.rs` → the command line.
+- `scripts/cell.sh` → a cell on this host to use by hand (`docs/demo.md`).
 - `scripts/demo-cell.sh` → the two programs on real sockets. The `checks` job
   runs it.
 - `tests/machine.rs` → real machines with no fault: what a machine and

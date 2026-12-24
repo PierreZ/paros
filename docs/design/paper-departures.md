@@ -344,6 +344,20 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   (`paros-journal/src/task/node.rs`), so the unbatchers take no read load off it. The entry
   records a rule that is older than this page. No control: who carries an answer does not
   change the answer.
+- **D20. A handle passes over a silent batcher.** SRSM §4.1: clients "send commands to a random
+  batcher". The paper does not say what a client does when that batcher is down. paros: a batcher is
+  silent when a copy of a request that it got has no reply after a re-send period (or after the last wait of
+  the call, when that is half a period or more), and for ten periods after that (`SILENT_RESENDS`, `paros-journal/src/handle.rs`). The handle draws each
+  batcher at random among the ones that are not silent. A reply to the last copy of a request ends
+  the silence of its batcher. The silence can also come from the leader or an unbatcher, so when
+  every batcher is silent, the handle draws among all of them. Why: with one machine of a cell
+  down, one batcher in three is down, and each request that draws it waits for a re-send period, for as
+  long as the machine is away. With the rule, only the requests that draw it when its silence ends wait. A
+  handle that sends one request and ends (one `parosctl write`) remembers no silence, and
+  a caller that drops each call before half a period teaches the handle none. The choice
+  changes no safety rule: a batcher orders nothing, and the client table runs each request once
+  (D9). Check: the judge `silent batchers` of journal-sim, red with the control
+  `WriterBreak::ForgetsSilence`.
 
 ## Matchmaker Paxos
 
