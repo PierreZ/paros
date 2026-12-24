@@ -449,7 +449,8 @@ pub struct JournalConfig {
     /// and never hands its matchmakers over.
     pub controllers: BTreeMap<NodeId, Address>,
     /// The address of each batcher (Compartmentalized Paxos §4.1): a handle
-    /// sends each request to one drawn at random, and the batcher sends a
+    /// sends each request to one drawn at random among the ones that are
+    /// not silent, and the batcher sends a
     /// batch of requests to the leader. Empty: a handle sends each request
     /// to the node it believes leads. A batcher keeps nothing on disk.
     pub batchers: Vec<Address>,

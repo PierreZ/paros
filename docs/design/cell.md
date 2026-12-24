@@ -281,10 +281,10 @@ library in its own machine, and the journal of the election is the only server.
   matchmakers of a journal, until #1987 adds the other roles. After the loss of
   two machines, a journal can have one proxy leader left, and `status` does not
   say that its machine must not stop.
-- A client draws a batcher at random for each copy of a write, and the leader
-  takes the unbatchers in turn. Neither one skips a lost one: only the proxy
-  leaders have that rule. With one of three gone in each role, about four copies
-  in nine get an answer, and the client sends a new copy until one does.
+- The leader takes the unbatchers in turn and skips no lost one: with one of three
+  gone, one copy of a write in three gets no answer, and the client sends a new copy until one
+  does. A client passes over a batcher that does not answer (D20 of
+  `docs/design/paper-departures.md`), but a new client does not know which one that is.
 - A machine that is gone and never comes back gets no replacement: its journals
   heal on the spares that are left, and the leader skips its proxy leader (D14 of
   [`paper-departures.md`](paper-departures.md)).

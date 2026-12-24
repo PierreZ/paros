@@ -87,6 +87,12 @@ impl<T> Mailbox<T> {
         }
     }
 
+    /// Takes the value out of the mailbox, if one is there.
+    pub(crate) fn try_take(&self) -> Option<T> {
+        let mut inner = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        inner.value.take()
+    }
+
     /// Waits for the value.
     pub(crate) async fn take(&self) -> T {
         std::future::poll_fn(|cx| self.poll_take(cx)).await
