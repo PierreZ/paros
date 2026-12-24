@@ -777,8 +777,10 @@ impl Runtime {
         Ok(())
     }
 
-    /// What one of `machines` answers to `open` of `created`, if it has the
-    /// right booking. `None` without an answer before `end`.
+    /// What one of `machines` answers to `open` of `created`. It must be what
+    /// the control journal said of the journal at one position, not before
+    /// the one that the request asks for ([`crate::reigns::Reigns::held`]).
+    /// `None` without an answer before `end`.
     ///
     /// A machine that did not read the creation says "not ready", and never
     /// that there is no such journal: neither to the client that created it,
@@ -790,11 +792,25 @@ impl Runtime {
         end: Duration,
     ) -> SimulationResult<Option<Description>> {
         let id = created.entry.booking.journal;
-        let is_new = self.ctx.random().random_bool(0.5);
+        // A new client names no position. The one that created the journal
+        // names the creation, or a later record: the one that made the newest
+        // description, which no older one may answer.
+        let versions = self.record.reigns().described(id);
+        let position = match (self.ctx.random().random_range(0..4), versions.last()) {
+            (0 | 1, _) => None,
+            (2, Some((newest, _))) => {
+                if versions.len() > 1 {
+                    self.record
+                        .count("journal opened at its newest description");
+                }
+                Some(newest.0)
+            }
+            _ => Some(created.entry.at.0),
+        };
         let request = OpenRequest {
             tenant: created.tenant.to_string(),
             name: journal_name().to_string(),
-            position: (!is_new).then_some(created.entry.at.0),
+            position,
         };
         let calls = self.calls(machines);
         let reply = loop {
@@ -810,8 +826,15 @@ impl Runtime {
                 }
             }
         };
-        let known = Description::from_bytes(&reply.description);
-        if known.as_ref().map(Description::booking) != Some(&created.entry.booking) {
+        let mut known = Description::from_bytes(&reply.description);
+        if self.planted == Some(Break::OpensOld) {
+            known = versions.first().map(|(_, first)| first.clone());
+        }
+        let asked = request.position.map(Seq);
+        let is_right = |known: &Description| {
+            known.booking().journal == id && self.record.reigns().held(known, asked)
+        };
+        if !known.as_ref().is_some_and(is_right) {
             return Err(failed(format!("one state: {id:?} opens as {known:?}")));
         }
         Ok(known)
@@ -1396,6 +1419,23 @@ impl Runtime {
             .collect();
         for machine in self.machines() {
             let client = self.client(vec![machine]);
+            // Before the tenants: a machine reads the control journal again
+            // to list them.
+            for created in journals(cell) {
+                // A machine may be behind, and reads the rest.
+                let last = cell.describe(&created.entry.booking);
+                loop {
+                    let known = self.knows(vec![machine], &created, end).await?;
+                    if known.as_ref() == Some(&last) {
+                        break;
+                    }
+                    if self.over(end) {
+                        let why = format!("liveness: {machine} opens a journal as {known:?}");
+                        return Err(failed(why));
+                    }
+                    self.sleep_up_to(POLL).await?;
+                }
+            }
             loop {
                 if let Some(listed) = seen(client.tenants().await)? {
                     if listed != tenants {
@@ -1410,15 +1450,6 @@ impl Runtime {
                 }
             }
             for created in journals(cell) {
-                let known = self.knows(vec![machine], &created, end).await?;
-                let known = known.ok_or_else(|| {
-                    failed(format!(
-                        "liveness: {machine} does not open a created journal"
-                    ))
-                })?;
-                if known != cell.describe(&created.entry.booking) {
-                    return Err(failed(format!("one state: {machine} gives {known:?}")));
-                }
                 // The tenant has this journal and no other one.
                 let id = created.entry.booking.journal;
                 let of = client.tenant(created.tenant);
