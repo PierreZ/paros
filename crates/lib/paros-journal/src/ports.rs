@@ -126,14 +126,14 @@ pub trait Storage {
     /// journal. After a call that read, a node with no use for `soon` does
     /// not call it for a while ([`Tunables::scrub_rest`]), so a slow disk
     /// keeps time for the journal, and a node that owes no pass waits longer
-    /// after a whole one ([`Tunables::scrub_rest_most`]). So does one that asks `soon` of a storage
+    /// after a whole one ([`Tunables::scrub_pass_rest`]). So does one that asks `soon` of a storage
     /// that then reads nothing. A storage that checks nothing returns
     /// at once. The method
     /// has no default on purpose: a wrapper around a storage must forward
     /// it, or the scrub of the storage it wraps never runs.
     ///
     /// [`Tunables::scrub_rest`]: crate::config::Tunables::scrub_rest
-    /// [`Tunables::scrub_rest_most`]: crate::config::Tunables::scrub_rest_most
+    /// [`Tunables::scrub_pass_rest`]: crate::config::Tunables::scrub_pass_rest
     ///
     /// `soon` says that something waits for the end of a pass: the node
     /// serves in no configuration that it knows, and a move may name it only

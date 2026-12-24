@@ -412,7 +412,7 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "paros-journal: a node waits before it scrubs a whole store again",
         "a node whose store a pass found whole waits before the next pass \
-         (`Tunables::scrub_rest_most`)",
+         (`Tunables::scrub_pass_rest`)",
     ),
     // Each step of a matchmaker handover (MMP §5).
     mark(

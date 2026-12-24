@@ -279,19 +279,22 @@ pub struct Tunables {
     /// below [`Tunables::scrub_rest_most`]. A spare that owes a pass does not
     /// rest, because a move waits for it, unless its store waits for the write
     /// of a damaged record: no pass can count before that write. Floor: none;
-    /// with zero a node rests only after a whole pass.
+    /// with zero a node does not rest for the disk.
     ///
     /// [`Storage::scrub`]: crate::ports::Storage::scrub
     pub scrub_rest: u32,
-    /// The longest rest after a scrub, and the rest after a whole pass that
-    /// found no damage, unless the node owes another pass. The second one
-    /// keeps an idle journal, whose store is small, from reading all of its
-    /// store again at each scrub. The first one keeps the time of a pass over a
+    /// The longest rest after a scrub. It keeps the time of a pass over a
     /// store bounded on any disk: for each part, this, the beats to the next
     /// scrub of the storage, and the read. A larger value leaves rot on a
-    /// slow disk, or in a small store, unread for longer. Floor: none; with zero a node never
+    /// slow disk unread for longer. Floor: none; with zero a node never
     /// rests.
     pub scrub_rest_most: Duration,
+    /// The rest of a node after a scrub ended a pass over its whole store and
+    /// found no damage, unless the node owes another pass. An idle journal
+    /// has a small store, and the node would read all of it again at each
+    /// scrub, for ever. A larger value leaves rot in a small store unread for
+    /// longer. Floor: none; with zero the passes follow each other.
+    pub scrub_pass_rest: Duration,
 }
 
 impl Tunables {
@@ -304,7 +307,7 @@ impl Tunables {
     /// that wait 1 ms for more, a re-send of a request after 500 ms with no
     /// reply, a node that holds at most 4,096 calls, reads and readers, a
     /// storage call that fails after 30 s, and a rest of 15 times the time of
-    /// a scrub, 10 s at most.
+    /// a scrub, 10 s at most, and one of 2 s after a whole pass.
     pub const DEFAULT: Self = Self {
         tick: Duration::from_millis(50),
         election_ticks: (10, 20),
@@ -322,6 +325,7 @@ impl Tunables {
         storage_timeout: Duration::from_secs(30),
         scrub_rest: 15,
         scrub_rest_most: Duration::from_secs(10),
+        scrub_pass_rest: Duration::from_secs(2),
     };
 
     /// Whether a write of `records` is inside the write limits

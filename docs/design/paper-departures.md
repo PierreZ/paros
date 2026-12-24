@@ -584,8 +584,11 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   member. At the pace of a member the node also rests after each scrub, 15 times as long as the
   scrub took and 10 s at most, so that a slow disk keeps time for the journal
   (`Tunables::scrub_rest`). After a whole pass that found no damage, a node that owes no pass waits
-  10 s before the next one (`Tunables::scrub_rest_most`), so an idle journal does not read its small
-  store without end. A node that owes a pass, or whose store knows of damage, does not wait.
+  2 s before the next one (`Tunables::scrub_pass_rest`), so an idle journal does not read its small
+  store without end. The price: rot in such a store is found after about 2.5 s and not 0.5 s, and
+  the space of dead learned entries comes back as much later. The wait is shorter than the 4 s of
+  steady journal that end a run of journal-sim, so a run still reads each small store again after its
+  last fault. A node that owes a pass, or whose store knows of damage, does not wait.
   Limit: a spare can hold a faulty vote of a slot past the end of the log (a late vote of a
   deposed leader that no quorum took). Only an accept at the slot or an acceptor floor past it
   drops that vote. A spare gets no accept, and the floor (a leader's floor point, carried on its
