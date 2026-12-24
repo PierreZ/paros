@@ -555,8 +555,10 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   learned record can be left with 1 clean copy of 3. A member's scrub finds rot while its peers
   still hold the record; a spare's scrub must end before a move counts on it. Check: no model (the
   models take stable storage). journal-sim compares each report of a whole store with the records
-  that the simulated disk surely reads wrong (`under_test/whole.rs`), and a scrub that reads
-  nothing turns it red (`a_node_whose_scrub_reads_nothing_turns_red`). Settle rule 5 asks every
+  that the simulated disk surely reads wrong (`under_test/whole.rs`), and a scrub that hides
+  damage turns it red (`a_node_whose_scrub_hides_damage_turns_red`). A report is false too while
+  the node misses a slot below the floor that damage took with its sealed state
+  (`a_node_that_hides_its_lost_floor_turns_red`). Settle rule 5 asks every
   spare to report a whole store. A spare that still owes this pass scrubs at every beat with a
   larger budget (`SCRUB_EVERY` in `paros-journal-moonpool`), since it serves no traffic: at the
   pace of a member, a pass over a busy store took longer than the quiet tail of journal-sim. After
