@@ -5,6 +5,7 @@
 mod handover;
 mod passes;
 mod patience;
+mod repeat;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -20,8 +21,9 @@ use paros_consensus::node::{OrderResult, ProposeResult, ReconfigureRefusal};
 use paros_consensus::{Ballot, ColocatedNode, Message, NodeId, Slot, WriteOp};
 
 use self::patience::Patience;
+use self::repeat::LastBeat;
 use crate::config::{Address, AddressBook, JournalConfig, Replication, Role};
-use crate::ports::{Clock, Network, Random, Storage};
+use crate::ports::{Clock, Network, Random, Scrubbed, Storage};
 use crate::race::{First, first};
 use crate::shard;
 use crate::task::counted::Counted;
@@ -141,7 +143,7 @@ enum Place {
 }
 
 /// The node, and the calls that wait on it.
-struct Node<'a, S, N> {
+struct Node<'a, S, N, C> {
     id: NodeId,
     config: &'a JournalConfig,
     /// Where each node is: the nodes of `config`, and each node that a
@@ -152,6 +154,9 @@ struct Node<'a, S, N> {
     core: ColocatedNode,
     storage: S,
     network: N,
+    clock: C,
+    /// The last beat that this node sent as a leader.
+    last_beat: LastBeat,
     /// The calls proposed in a slot, by slot.
     proposed: BTreeMap<Slot, Proposed>,
     /// The client calls that this node took, by sender and call id, with
@@ -184,6 +189,10 @@ struct Node<'a, S, N> {
     /// The scrub rests until this time
     /// ([`Tunables::scrub_rest`](crate::config::Tunables::scrub_rest)).
     rests_until: Duration,
+    /// A pass of the scrub found no damage: the next one starts at this time
+    /// ([`Tunables::scrub_pass_rest`](crate::config::Tunables::scrub_pass_rest)),
+    /// or at once when the node owes a pass.
+    next_pass: Duration,
     /// The storage read nothing at the last scrub, although a pass was due
     /// soon: it waits for a write, and keeps the pace of a member.
     waits: bool,
@@ -322,6 +331,8 @@ where
         core,
         storage,
         network,
+        clock,
+        last_beat: LastBeat::default(),
         proposed: BTreeMap::new(),
         taken: BTreeMap::new(),
         reads: Reads::default(),
@@ -331,6 +342,7 @@ where
         retiring: BTreeSet::new(),
         passes: Passes::after_load(spare),
         rests_until: Duration::ZERO,
+        next_pass: Duration::ZERO,
         waits: false,
         asked: BTreeMap::new(),
         learned: None,
@@ -352,7 +364,7 @@ where
     node.core.extend_pool(&nodes);
     let matchmakers: Vec<_> = config.matchmakers.keys().copied().collect();
     node.core.extend_matchmaker_pool(&matchmakers);
-    node.run(clock, random).await
+    node.run(random).await
 }
 
 /// Runs the answer of node `id` of the journal of `config` whose store is
@@ -392,10 +404,11 @@ pub async fn run_lost_node<N: Network>(
     }
 }
 
-impl<S, N> Node<'_, S, N>
+impl<S, N, C> Node<'_, S, N, C>
 where
     S: Storage<Write = WriteOp>,
     N: Network,
+    C: Clock,
 {
     /// Steps into the node the packets that already wait, up to
     /// [`TAKE_AT_ONCE`] with the packet that woke it, so that one persist
@@ -537,24 +550,45 @@ where
     /// After a call that read, the node rests
     /// ([`Tunables::scrub_rest`](crate::config::Tunables::scrub_rest)). Only a
     /// spare that owes a pass does not, unless its store waits for a write.
-    async fn scrub(&mut self, clock: &impl Clock) -> Result<(), TaskError> {
+    ///
+    /// After a whole pass that found no damage, the node also waits before it
+    /// reads its store again
+    /// ([`Tunables::scrub_pass_rest`](crate::config::Tunables::scrub_pass_rest)):
+    /// an idle journal has a small store, and would read all of it at each
+    /// scrub, for ever. A node that owes a pass does not wait.
+    async fn scrub(&mut self) -> Result<(), TaskError> {
         let soon = self.passes.begin(!self.core.is_acceptor());
-        let start = clock.now();
+        let start = self.clock.now();
         if (!soon || self.waits) && start < self.rests_until {
             probe!(reachable, "paros-journal: a node rests from its scrub");
             return Ok(());
         }
-        let scrub = self.storage.scrub(soon).await;
+        if !self.passes.owes() && start < self.next_pass {
+            probe!(reachable, "paros-journal: a node rests after a whole scrub");
+            return Ok(());
+        }
+        let scrub = self
+            .last_beat
+            .repeated_in(
+                &self.core,
+                (&self.network, &self.clock),
+                self.config.tunables.repeats(),
+                self.storage.scrub(soon),
+            )
+            .await;
         let scrub = scrub.map_err(TaskError::Storage)?;
         self.passes.end(scrub.found);
         self.waits = soon && !scrub.read;
         // A call that read nothing says nothing about the disk.
         if scrub.read {
             let tunables = &self.config.tunables;
-            let end = clock.now();
+            let end = self.clock.now();
             let took = end.saturating_sub(start);
             let rest = took.saturating_mul(tunables.scrub_rest);
             self.rests_until = end.saturating_add(rest.min(tunables.scrub_rest_most));
+            if scrub.found == Scrubbed::Pass {
+                self.next_pass = end.saturating_add(tunables.scrub_pass_rest);
+            }
         }
         Ok(())
     }
@@ -884,10 +918,12 @@ where
     }
 
     /// What each beat does, and whether the node retired at it.
-    async fn beat_and_scrub(&mut self, clock: &impl Clock) -> Result<Flow, TaskError> {
+    async fn beat_and_scrub(&mut self) -> Result<Flow, TaskError> {
         self.beat();
         self.announce().await;
-        self.scrub(clock).await?;
+        // The beat leaves before the node waits for its scrub.
+        self.drain().await?;
+        self.scrub().await?;
         if self.retires_on_its_own().await {
             return Ok(Flow::Retired);
         }
@@ -1127,6 +1163,7 @@ where
     fn beat(&mut self) {
         self.core.resend_matchmaking();
         self.core.resend_gc();
+        self.last_beat.age(&self.core);
         self.core.tick();
         let now = self.core.ticks();
         let keep = self.config.tunables.pending_ticks;
@@ -1475,59 +1512,64 @@ where
         }
     }
 
-    /// Sends `message` of the core to `audience`: a reader at the address
-    /// it last sent from, a proxy leader by its id, and the nodes of `pool`
-    /// that the audience names.
-    async fn send(&self, pool: &[NodeId], audience: &Audience, message: Message) {
-        // An answer to a reader goes to the address it last sent from.
-        if let Some(reader) = audience.reader() {
-            if let Some(address) = self.reads.address(reader) {
-                let packet = Packet::Peer {
-                    from: self.id,
-                    message,
-                };
-                let _ = self.network.send(address, packet).await;
+    /// Sends the messages of one batch, and keeps the beat among them: the node
+    /// repeats it while it waits for its disk ([`repeat`]).
+    async fn send(&mut self, pool: &[NodeId], messages: Vec<(Audience, Message)>) {
+        for (audience, message) in messages {
+            let packets = self.addressed(pool, &audience, &message);
+            for (to, packet) in &packets {
+                let _ = self.network.send(to, packet.clone()).await;
             }
-            return;
-        }
-        // A delegated `Accept`, or an acceptor's answer to a proxy
-        // leader, goes to the proxy leader by its id.
-        if let Some(proxy) = audience.proxy() {
-            if let Some(address) = usize::try_from(proxy.0)
-                .ok()
-                .and_then(|index| self.config.proxy_leaders.get(index))
-            {
-                let packet = Packet::Peer {
-                    from: self.id,
-                    message,
-                };
-                let _ = self.network.send(address, packet).await;
-            }
-            return;
-        }
-        // The learners are the nodes of the pool and the replicas of the
-        // tier, which no pool names.
-        let replicas: Vec<NodeId> = if *audience == Audience::Learners {
-            self.book.replicas().map(|(replica, _)| replica).collect()
-        } else {
-            Vec::new()
-        };
-        for to in audience.resolve(pool, self.id).into_iter().chain(replicas) {
-            if let Some(address) = self.book.get(to) {
-                let packet = Packet::Peer {
-                    from: self.id,
-                    message: message.clone(),
-                };
-                let _ = self.network.send(address, packet).await;
+            if let (Message::Heartbeat { ballot, .. }, Audience::Learners) = (message, audience) {
+                self.last_beat = LastBeat::new(ballot, packets, self.clock.now());
             }
         }
     }
 
+    /// The packets that bring `message` of the core to `audience`: to a reader
+    /// at the address it last sent from, to a proxy leader by its id, and to
+    /// the nodes of `pool` that the audience names.
+    fn addressed(
+        &self,
+        pool: &[NodeId],
+        audience: &Audience,
+        message: &Message,
+    ) -> Vec<(Address, Packet)> {
+        let addresses: Vec<&Address> = if let Some(reader) = audience.reader() {
+            // An answer to a reader goes to the address it last sent from.
+            self.reads.address(reader).into_iter().collect()
+        } else if let Some(proxy) = audience.proxy() {
+            // A delegated `Accept`, or an acceptor's answer to a proxy
+            // leader, goes to the proxy leader by its id.
+            let index = usize::try_from(proxy.0).ok();
+            let proxy = index.and_then(|index| self.config.proxy_leaders.get(index));
+            proxy.into_iter().collect()
+        } else {
+            // The learners are the nodes of the pool and the replicas of the
+            // tier, which no pool names.
+            let replicas = (*audience == Audience::Learners).then(|| self.book.replicas());
+            let replicas = replicas.into_iter().flatten().map(|(replica, _)| replica);
+            let nodes = audience.resolve(pool, self.id).into_iter().chain(replicas);
+            nodes.filter_map(|to| self.book.get(to)).collect()
+        };
+        let packet = |to: &Address| {
+            let message = message.clone();
+            (
+                to.clone(),
+                Packet::Peer {
+                    from: self.id,
+                    message,
+                },
+            )
+        };
+        addresses.into_iter().map(packet).collect()
+    }
+
     /// The main loop of [`run_node`]: drain the core, then a beat when one is
     /// due, or the packets that wait, until the node retires or fails.
-    async fn run(&mut self, clock: impl Clock, random: impl Random) -> Result<(), TaskError> {
+    async fn run(&mut self, random: impl Random) -> Result<(), TaskError> {
         let tick = self.config.tunables.tick;
-        let mut next_beat = clock.now() + tick;
+        let mut next_beat = self.clock.now() + tick;
         loop {
             if let Some((low, high)) = self.election_range() {
                 self.core
@@ -1535,13 +1577,13 @@ where
             }
             self.drain_and_open_page().await?;
             self.declare();
-            let wait = next_beat.saturating_sub(clock.now());
+            let wait = next_beat.saturating_sub(self.clock.now());
             // A due beat goes first: `first` polls the network before the clock,
             // so steady traffic would otherwise starve the beats (heartbeats,
             // resends, election timeouts, the expiry of calls).
             if wait.is_zero() {
-                let flow = self.beat_and_scrub(&clock).await?;
-                next_beat = next_beat_after(next_beat, tick, clock.now());
+                let flow = self.beat_and_scrub().await?;
+                next_beat = next_beat_after(next_beat, tick, self.clock.now());
                 if flow == Flow::Retired {
                     return Ok(());
                 }
@@ -1560,7 +1602,7 @@ where
             let woken = if more {
                 first(self.network.receive(), std::future::ready(())).await
             } else {
-                first(self.network.receive(), clock.sleep(wait)).await
+                first(self.network.receive(), self.clock.sleep(wait)).await
             };
             match woken {
                 First::Left(packet) => {
@@ -1574,8 +1616,8 @@ where
                 }
                 First::Right(()) if more => {}
                 First::Right(()) => {
-                    let flow = self.beat_and_scrub(&clock).await?;
-                    next_beat = next_beat_after(next_beat, tick, clock.now());
+                    let flow = self.beat_and_scrub().await?;
+                    next_beat = next_beat_after(next_beat, tick, self.clock.now());
                     if flow == Flow::Retired {
                         return Ok(());
                     }
@@ -1640,8 +1682,13 @@ where
             let flight = ready.release();
             // 1. Persist. From here the batch survives a crash.
             if !writes.is_empty() {
-                self.storage
-                    .persist(&writes)
+                self.last_beat
+                    .repeated_in(
+                        &self.core,
+                        (&self.network, &self.clock),
+                        self.config.tunables.repeats(),
+                        self.storage.persist(&writes),
+                    )
                     .await
                     .map_err(TaskError::Storage)?;
                 hint!("paros-journal: a node batch is durable, not sent").await;
@@ -1652,9 +1699,7 @@ where
             // batch leaves.
             self.declare();
             // 2. Send.
-            for (audience, message) in messages {
-                self.send(&pool, &audience, message).await;
-            }
+            self.send(&pool, messages).await;
             let me = self.book.get(self.id).cloned();
             for (to, request) in to_matchmakers {
                 if let (Some(address), Some(me)) = (self.book.matchmaker(to), &me) {
@@ -1923,7 +1968,7 @@ mod tests {
     use std::collections::VecDeque;
     use std::future::Future;
     use std::io;
-    use std::pin::pin;
+    use std::pin::{Pin, pin};
     use std::rc::Rc;
     use std::sync::Mutex;
     use std::task::{Context, Poll, Waker};
@@ -2447,11 +2492,25 @@ mod tests {
         }
     }
 
+    /// Polls the node `run`, which must not end, until `done`.
+    fn poll_until<R>(mut run: Pin<&mut impl Future<Output = R>>, done: impl Fn() -> bool) {
+        let mut cx = Context::from_waker(Waker::noop());
+        for _ in 0..100_000 {
+            if done() {
+                return;
+            }
+            assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
+        }
+        panic!("the node does not get there");
+    }
+
     /// A spare asks for the end of a pass soon until the pass that it owes
     /// ended, and no more after it. A member never does.
     #[test]
     fn a_spare_scrubs_at_the_pace_of_a_member_once_its_pass_ended() {
-        let config = journal(1).with_members([2, 3].map(NodeId));
+        let mut config = journal(1).with_members([2, 3].map(NodeId));
+        // The passes follow each other: the test looks at several.
+        config.tunables.scrub_pass_rest = Duration::ZERO;
         for (node, first) in [(1, true), (2, false)] {
             let node = NodeId(node);
             let soon = Mutex::default();
@@ -2462,10 +2521,7 @@ mod tests {
             };
             let run = run_node(&config, node, storage, Unused, NextPoll, Unused);
             let mut run = pin!(run);
-            let mut cx = Context::from_waker(Waker::noop());
-            while soon.lock().unwrap().len() < 6 {
-                assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
-            }
+            poll_until(run.as_mut(), || soon.lock().unwrap().len() >= 6);
             let soon = soon.lock().unwrap();
             assert_eq!(soon[..3], [first; 3], "node {node:?} until its pass ended");
             assert_eq!(soon[3..6], [false; 3], "node {node:?} after its pass");
@@ -2802,7 +2858,9 @@ mod tests {
     /// move counts on that report (departure M12).
     #[test]
     fn a_node_reports_a_whole_store_once_a_pass_ended() {
-        let config = journal(1).with_members([2, 3].map(NodeId));
+        let mut config = journal(1).with_members([2, 3].map(NodeId));
+        // The passes follow each other: the test looks at several.
+        config.tunables.scrub_pass_rest = Duration::ZERO;
         for (node, damage) in [(1, None), (2, None), (1, Some(5)), (2, Some(5))] {
             let node = NodeId(node);
             let scrubs = Mutex::default();
@@ -2818,10 +2876,7 @@ mod tests {
             };
             let run = run_node(&config, node, storage, &network, NextPoll, Unused);
             let mut run = pin!(run);
-            let mut cx = Context::from_waker(Waker::noop());
-            while scrubs.lock().unwrap().len() < 6 {
-                assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
-            }
+            poll_until(run.as_mut(), || scrubs.lock().unwrap().len() >= 6);
             // The storage ends its first pass at the third scrub.
             let whole = network.whole.lock().unwrap();
             for (scrubs, whole) in whole.iter() {
@@ -2930,10 +2985,7 @@ mod tests {
         };
         let run = run_node(&config, node, storage, Unused, &elapsed, Unused);
         let mut run = pin!(run);
-        let mut cx = Context::from_waker(Waker::noop());
-        while began.lock().unwrap().len() < 6 {
-            assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
-        }
+        poll_until(run.as_mut(), || began.lock().unwrap().len() >= 6);
         let began = began.lock().unwrap();
         let next = |two: &[Duration]| two[1].saturating_sub(two[0]);
         began.windows(2).map(next).collect()
@@ -2944,6 +2996,7 @@ mod tests {
         let crate::config::Tunables {
             tick,
             scrub_rest_most,
+            scrub_pass_rest,
             ..
         } = journal(1).tunables;
         let ms = Duration::from_millis;
@@ -2951,13 +3004,18 @@ mod tests {
             // A spare whose store waits for a write rests as a member does.
             let member = between_scrubs(2, takes, idle, false);
             let waits = between_scrubs(1, takes, idle, true);
-            for between in member.into_iter().chain(waits) {
+            // Each second scrub of the member ends a pass: the node reads
+            // its store again after the rest of a pass, or the longer one.
+            let after = [rest, rest.max(scrub_pass_rest)];
+            let member = member.into_iter().zip(after.into_iter().cycle());
+            let waits = waits.into_iter().map(|between| (between, rest));
+            for (between, rest) in member.chain(waits) {
                 let rested = between.saturating_sub(takes);
-                assert!(rested >= rest, "{takes:?}: it rested {rested:?}");
+                assert!(rested >= rest, "{takes:?}: it rested {rested:?}, {rest:?}");
                 // A pass ends in a bounded time, also on the slowest disk: the
                 // rest, and then the calls to the next scrub.
                 let most = rest + 10 * (tick + idle);
-                assert!(rested <= most, "{takes:?}: it rested {rested:?}");
+                assert!(rested <= most, "{takes:?}: it rested {rested:?}, {rest:?}");
             }
         };
         rests(Duration::ZERO, Duration::ZERO, Duration::ZERO);
@@ -2969,6 +3027,34 @@ mod tests {
         for between in between_scrubs(1, ms(200), Duration::ZERO, false) {
             assert!(between <= ms(200) + 2 * tick, "a spare rested {between:?}");
         }
+    }
+
+    /// A node whose store a pass found whole reads it again only after a
+    /// while, but at once when it leaves its configuration: a move may name
+    /// it again only once two passes ended.
+    #[test]
+    fn a_node_that_owes_a_pass_does_not_wait_for_it() {
+        let config = journal(1);
+        let scrubs = Mutex::default();
+        let storage = Passes {
+            image: Some(MemStorage::new(config.node_config(NodeId(1)))),
+            soon: &scrubs,
+            damage: None,
+        };
+        let network = OnlyMatchmakers::default();
+        let run = run_node(&config, NodeId(1), storage, &network, NextPoll, Unused);
+        let mut run = pin!(run);
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut follow = |members: &[u64], round| {
+            for _ in 0..50 {
+                let beat = heartbeat_on(members, 2, round);
+                network.inbox.lock().unwrap().push_back(beat);
+                assert!(run.as_mut().poll(&mut cx).is_pending(), "node 1 runs");
+            }
+            scrubs.lock().unwrap().len()
+        };
+        assert_eq!(follow(&[1, 2, 3], 1), 3, "the first pass, and no other");
+        assert_eq!(follow(&[2, 3], 2), 5, "two passes since it left");
     }
 
     /// The decision of `slot`, from node 2 at round 1.
@@ -3204,6 +3290,11 @@ mod tests {
     /// A heartbeat of the node `leader` at `round`, with nodes 1, 2 and 3 in
     /// force.
     fn heartbeat(leader: u64, round: u64) -> Packet {
+        heartbeat_on(&[1, 2, 3], leader, round)
+    }
+
+    /// A heartbeat of the node `leader` at `round`, with `members` in force.
+    fn heartbeat_on(members: &[u64], leader: u64, round: u64) -> Packet {
         Packet::Peer {
             from: NodeId(leader),
             message: Message::Heartbeat {
@@ -3215,10 +3306,7 @@ mod tests {
                 },
                 beat: 1,
                 commit: None,
-                config: Some(AcceptorConfig::new(
-                    nodes(&[1, 2, 3]),
-                    QuorumSystem::Majority,
-                )),
+                config: Some(AcceptorConfig::new(nodes(members), QuorumSystem::Majority)),
                 fence: None,
                 gc_floor: None,
                 floor: Slot(1),

@@ -180,6 +180,14 @@ pub struct Tunables {
     /// ([`Tunables::election_doublings`]). Floor: the lower end is
     /// above zero and not above the upper end.
     pub election_ticks: (u64, u64),
+    /// How many times a leader repeats its last beat at most, one time for
+    /// each tick, while it waits for one call of its storage. On a slow disk
+    /// one write or one scrub outlasts [`Tunables::election_ticks`], and the
+    /// followers would elect another node each time. A larger value keeps a
+    /// leader whose disk hangs for longer, and the journal takes no write
+    /// then (L38 of `docs/design/known-limits.md`). Floor: none. With zero a
+    /// leader is silent while it waits.
+    pub repeated_beats: u64,
     /// How many times a node doubles [`Tunables::election_ticks`] at most.
     /// A campaign over a long log needs the other nodes to stay quiet until
     /// it ends, and a node that waits longer also finds a quorum later once
@@ -279,32 +287,40 @@ pub struct Tunables {
     /// below [`Tunables::scrub_rest_most`]. A spare that owes a pass does not
     /// rest, because a move waits for it, unless its store waits for the write
     /// of a damaged record: no pass can count before that write. Floor: none;
-    /// with zero a node never rests.
+    /// with zero a node does not rest for the disk.
     ///
     /// [`Storage::scrub`]: crate::ports::Storage::scrub
     pub scrub_rest: u32,
     /// The longest rest after a scrub. It keeps the time of a pass over a
     /// store bounded on any disk: for each part, this, the beats to the next
     /// scrub of the storage, and the read. A larger value leaves rot on a
-    /// slow disk unread for longer. Floor: none; with zero a node never
-    /// rests.
+    /// slow disk unread for longer. Floor: none; with zero a node does not
+    /// rest for the disk.
     pub scrub_rest_most: Duration,
+    /// The rest of a node after a scrub ended a pass over its whole store and
+    /// found no damage, unless the node owes another pass. An idle journal
+    /// has a small store, and the node would read all of it again at each
+    /// scrub, for ever. A larger value leaves rot in a small store unread for
+    /// longer. Floor: none; with zero the passes follow each other.
+    pub scrub_pass_rest: Duration,
 }
 
 impl Tunables {
     /// The default tunables: a beat every 50 ms, an election timeout of
-    /// 10 to 20 beats, at most 32 times longer after lost campaigns, a call timeout of 3 s, a handover that may stall
-    /// for 100 beats of its controller (25 s), at most 64 beats (3.2 s) between two re-sends
+    /// 10 to 20 beats, at most 32 times longer after lost campaigns, a leader
+    /// that repeats its beat at most 60 times (3 s) while it waits for its
+    /// disk, a call timeout of 3 s, a handover that may stall for 100 beats of its controller (25 s), at most 64 beats (3.2 s) between two re-sends
     /// of the open rounds, a controller that beats every 250 ms, a write
     /// of at most 1,024 records and 10 MB (10,000,000 bytes, the size limit
     /// of a `FoundationDB` transaction), batches of at most 16 requests
     /// that wait 1 ms for more, a re-send of a request after 500 ms with no
     /// reply, a node that holds at most 4,096 calls, reads and readers, a
     /// storage call that fails after 30 s, and a rest of 15 times the time of
-    /// a scrub, 10 s at most.
+    /// a scrub, 10 s at most, and one of 2 s after a whole pass.
     pub const DEFAULT: Self = Self {
         tick: Duration::from_millis(50),
         election_ticks: (10, 20),
+        repeated_beats: 60,
         election_doublings: 5,
         call_timeout: Duration::from_secs(3),
         pending_ticks: 200,
@@ -319,7 +335,14 @@ impl Tunables {
         storage_timeout: Duration::from_secs(30),
         scrub_rest: 15,
         scrub_rest_most: Duration::from_secs(10),
+        scrub_pass_rest: Duration::from_secs(2),
     };
+
+    /// How a leader repeats its beat while it waits for its storage: the time
+    /// between two of them, and how many.
+    pub(crate) fn repeats(&self) -> (Duration, u64) {
+        (self.tick, self.repeated_beats)
+    }
 
     /// Whether a write of `records` is inside the write limits
     /// ([`Tunables::write_records`], [`Tunables::write_bytes`]).

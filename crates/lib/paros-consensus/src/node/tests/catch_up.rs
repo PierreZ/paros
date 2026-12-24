@@ -812,7 +812,7 @@ fn a_stalled_pull_asks_the_whole_pool_after_the_fallback() {
         fence: None,
         gc_floor: None,
         floor: Slot(0),
-        beat: 1,
+        beat: 0,
     };
     let pulls = |n: &mut ColocatedNode, commit: Option<Slot>| -> Vec<NodeId> {
         n.step(beat(commit));
@@ -832,6 +832,39 @@ fn a_stalled_pull_asks_the_whole_pool_after_the_fallback() {
     for _ in 0..crate::node::PULL_FALLBACK_BEATS {
         assert_eq!(pulls(&mut n, Some(Slot(5))), vec![NodeId(0)]);
     }
+}
+
+/// A leader sends copies of one beat while it waits for its disk. A follower
+/// answers each one, and it reconciles its chosen prefix with the first alone,
+/// whether it is behind the leader or ahead of it.
+#[test]
+fn a_copy_of_a_beat_is_answered_and_asks_for_no_catch_up() {
+    let mut nodes = cluster_with_three_chosen();
+    let n = &mut nodes[1];
+    let b = n.hard_state().max_promised_ballot;
+    let mut answers = |commit: u64, number: u64| {
+        let mut message = beat(0, b).commit(Some(Slot(commit)));
+        if let Message::Heartbeat { beat, .. } = &mut message {
+            *beat = number;
+        }
+        n.step(message);
+        let sent = drain(n);
+        let count = |f: fn(&Message) -> bool| sent.iter().filter(|(_, m)| f(m)).count();
+        (
+            count(|m| matches!(m, Message::HeartbeatAck { .. })),
+            count(|m| {
+                matches!(
+                    m,
+                    Message::CatchUpRequest { .. } | Message::CatchUpResponse { .. }
+                )
+            }),
+        )
+    };
+    for (number, commit) in [(100, 0), (101, 5)] {
+        assert_eq!(answers(commit, number), (1, 1), "the beat {number}");
+        assert_eq!(answers(commit, number), (1, 0), "its copy");
+    }
+    assert_eq!(answers(5, 102), (1, 1), "the next beat");
 }
 
 /// The pull count belongs to one chosen index: a follower that learns a slot

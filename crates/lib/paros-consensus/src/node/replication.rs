@@ -184,6 +184,9 @@ impl ColocatedNode {
         // point — those two states are genuinely different, and a wire encoding
         // that folded them together left a follower missing exactly slot 0 with no
         // way to notice (#56).
+        if !self.catch_up.first_of(ballot, beat) {
+            return;
+        }
         let ci = self.replica.chosen_index();
         if commit > ci {
             // We are behind: a `Commit` (and its `Accept`) for a decided slot never
