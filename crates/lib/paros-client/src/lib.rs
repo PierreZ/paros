@@ -10,6 +10,7 @@
 //!   journal with many writers.
 //! - [`init`]: how [`Client::init`] forms a cell.
 //! - [`forming`]: what a cell or a journal that is being formed declares to a simulation.
+//! - [`variables`]: the environment variables of the programs of a cell.
 
 pub mod calls;
 pub mod client;
@@ -17,6 +18,7 @@ pub mod election;
 pub mod forming;
 pub mod init;
 pub mod journal;
+pub mod variables;
 
 pub use calls::{CallError, Calls, Named, Patience, Who};
 pub use client::{Client, ClientError, JournalHandle, JournalReceiver, Tenant, rpc_config};

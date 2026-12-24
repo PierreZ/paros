@@ -45,6 +45,7 @@ pub struct Cli {
     /// up.
     #[arg(
         long,
+        global = true,
         env = "PAROS_TIMEOUT",
         value_name = "SECONDS",
         default_value = "30",
