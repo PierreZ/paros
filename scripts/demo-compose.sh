@@ -92,7 +92,8 @@ breaks_and_heals "a cut of the network" \
   "docker compose exec -T @ ip link set eth0 up"
 
 step_the_controller_dies
-step_a_machine_loses_its_disk
+# The spare node of each journal takes the place of the lost one.
+step_a_machine_loses_its_disk 'Healthy$'
 
 echo "== kill of all five, and a start on the same disks"
 docker compose kill

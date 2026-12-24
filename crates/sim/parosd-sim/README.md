@@ -2,7 +2,7 @@
 
 The simulation of a cell. Test only.
 
-Five machines run `parosd::run` on the simulated network and disks of
+Five machines (four and six in one campaign each) run `parosd::run` on the simulated network and disks of
 moonpool-sim, under the nine fault levels of journal-sim. A program forms the
 cell with `Client::init`. It stops `cell init` in the middle and starts it
 again, or runs two at the same time.
@@ -35,8 +35,8 @@ serve, and only a seed in waves surely strikes one that does.
 
 moonpool's fault engine chooses the faults. It takes down and wipes as many
 machines as the journals can lose, never more. After the faults stop, the cell
-must form if it did not (or `cell init` must say that the cell lost a
-majority of its first members), each journal must settle, take a write and give back
+must form if it did not (or `cell init` must say that a journal lost too many
+of its first members), each journal must settle, take a write and give back
 every write that it acknowledged. A client that has only the name of a created
 journal must read it. Every machine is then in service, under the id
 that it has, and the cell has a created journal. Every machine must give the same
@@ -67,8 +67,8 @@ end.
   or none, as a new client.
 - **Format**: a matchmaker does not read back all that it wrote to its store,
   or a node or a matchmaker finds its store gone and no fault took it.
-- **Ready**: `cell init` says that the cell is ready, but a journal lost most of
-  its first members with their disks, or the reverse.
+- **Ready**: `cell init` says that the cell is ready, but a journal lost more of
+  its first members with their disks than its quorums can lose, or the reverse.
 - **Lost task**: a task runs again after its machine lost its disk.
 - **One id**: a machine has another id than at its last start, and no fault took
   its manifest.
@@ -93,13 +93,21 @@ end.
   other tasks of a machine than the cell books on it, or a lost task as one that
   runs. The harness
   holds one machine down for this judge: on half of the seeds with a whole cell,
-  and always when another machine lost its disk before. It takes only a machine
-  that every journal can heal without: a journal has two spares, and a lost
-  store uses one.
-- **Lost machines that stay away**: a journal does not settle, or takes no write,
-  while the machine that is down, and one that lost its disk before, stay away to
-  the end. A machine that comes back with an empty disk is a new one: no task of
-  the old one runs on it.
+  and always when another machine lost its disk before, or when some journals can
+  heal without a machine and others cannot. It takes only a machine that every
+  journal can heal without or go on without: the nodes in force that are left are
+  a quorum of each phase, enough matchmakers are left, and each role with no disk
+  keeps one task.
+- **Lost machines that stay away**: while the machine that is down, and one that
+  lost its disk before, stay away, a journal takes no write, or, when it has
+  enough spare nodes to heal, does not settle. A machine that comes back with an empty disk is a
+  new one: no task of the old one runs on it.
+- **Short of a spare node**: a journal of four machines has no spare node, and one
+  of five machines has none after a lost disk. It cannot heal without one machine
+  more, so that machine comes back at the end. Before that, the journal takes a
+  write, gives every record and moves its matchmakers off the machine, and the
+  new set serves. After it, every journal settles, every task with no disk runs
+  and `status` tells the truth.
 - **Status**: `parosctl status` shows as one that answers a machine that was
   down for the whole command, or one whose address a new machine has. After the
   faults stop, it does not come to the truth: the machines with their members
@@ -109,7 +117,10 @@ end.
 
 At the levels with rot, `src/rot.rs` also damages every copy of one record of
 a node. The store of that node then refuses to load, and its machine must
-answer that the node is lost.
+answer that the node is lost. The fault engine seldom allows it, because a lost
+disk uses the same spare. So on half of the seeds, one machine that answers stops
+in the quiet tail and comes back without the store of one task, a node or a
+matchmaker, that its journal can lose. `status` must then say so.
 
 The network of a machine also loses the first garbage collections of some moves
 of a journal, so that a `status` can run in the middle of one. The leader sends
@@ -126,6 +137,10 @@ leader, batcher, unbatcher) after a restart: the journals still answer on the
 tasks of the other machines, and only the judge "whole again" sees it.
 `TwoProxyLeaders` leaves a journal two proxy leaders of its three, so the loss
 of two machines can end its writes.
+`PastTheEdge` stops two machines that carry members of one grid: that journal
+must not settle.
+`MatchmakersStay` loses what the controllers of the journals send to the
+matchmakers while a machine is held down: the sets stay on that machine.
 `StopsReading` is a machine that reads the control journal one time after its
 start, and then only when a client asks for something that it does not hold.
 `LeadsWithoutTerm` takes the control journal with no turn. `LeadsLate` takes it
@@ -139,8 +154,9 @@ the machine that had its address before.
 The names in `Status` are a `parosctl status` that takes no answer for an answer
 (`StatusTrustsSilence`), does not look which machine has an address
 (`StatusTrustsAddress`), believes the first controller or the first members of a
-journal for ever (`StatusKeepsController`, `StatusKeepsMembers`), and has no time
-limit (`StatusHasNoLimit`). `ChainKeepsItsEnd` is a client that takes the place
+journal for ever (`StatusKeepsController`, `StatusKeepsMembers`), does not know which
+tasks lost their store (`StatusForgetsLostTasks`), and has no time limit
+(`StatusHasNoLimit`). `ChainKeepsItsEnd` is a client that takes the place
 again and links to the last block that it wrote. `ChainTrustsSilence` is one that
 takes a write with no answer for one that landed. `RegistersUnasked` writes the
 registration of an id that no machine has. `NeverTruncates` writes no checkpoint.
@@ -152,6 +168,7 @@ must turn each one red.
 ```
 cargo build --profile campaigns -p parosd-sim --bin cell
 target/campaigns/cell run wipe 12
+target/campaigns/cell run wipe 12 6            # a cell of six machines
 target/campaigns/cell replay wipe <seed>
 target/campaigns/cell waves wipe 4
 target/campaigns/cell replay-waves wipe <seed>
