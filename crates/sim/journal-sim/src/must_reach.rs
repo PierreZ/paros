@@ -409,6 +409,15 @@ pub const MUST_REACH: &[Must] = &[
         "paros-journal: a node rests from its scrub",
         "a member leaves its disk to the journal after a scrub (`Tunables::scrub_rest`)",
     ),
+    mark(
+        "paros-journal: a node rests after a whole scrub",
+        "a node whose store a pass found whole waits before the next pass \
+         (`Tunables::scrub_pass_rest`)",
+    ),
+    mark(
+        "paros-journal: a leader repeats its beat during a disk wait",
+        "a call of the storage of a leader outlasts a tick (`Tunables::repeated_beats`)",
+    ),
     // Each step of a matchmaker handover (MMP §5).
     mark(
         "paros-journal: handover: the operator starts one",
