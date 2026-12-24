@@ -37,10 +37,15 @@ And the matchmakers of `g` must not keep registering after the successor took th
 
 1. **Stop.** The reconfigurer sends `Stop { g }` to every member of `M_g`. A `Stop` names no
    target: each owner brings its own. A stopped matchmaker freezes durably: it never registers
-   again, and answers its registry, its watermark and its decree promise.
-2. **Bootstrap.** At the `Stopped` that completes a quorum of `M_g` (f + 1 answers, [MMP §5]
+   again, and answers its registry, its watermark and its decree promise. The registry comes in
+   pages: a `Stop` names a cursor (`from_ballot`), each `Stopped` carries one page and the digest
+   of the whole registry, and the reconfigurer asks the next page at once. A member counts for the
+   quorum only once its last page rebuilt a registry with that digest (paper departure M17).
+2. **Bootstrap.** At the last page of the member that completes a quorum of `M_g` (f + 1 whole answers, [MMP §5]
    `StopB`), it reconstructs: `w` = the maximum watermark, `H` = the union of the histories
-   at or above `w`. It sends `Bootstrap { g + 1, target, w, H }` to every member of the target.
+   at or above `w`. It sends `Bootstrap { g + 1, target, w, H }` to every member of the target,
+   in pages: a new matchmaker keeps the pages in memory, answers the cursor it asks next, and
+   writes the bootstrap only once its last page rebuilt the digest (paper departure M17).
    The first write closes at a **majority** of the target; the reconfigurer keeps the bootstrap
    in memory and sends it to the other members until each one serves the set (#1766 (matchmaker
    owner design), rule 6).
@@ -65,7 +70,7 @@ sequenceDiagram
     participant Old as M_g (a quorum)
     participant New as M_g+1 (a majority first)
     R->>Old: Stop
-    Old->>R: Stopped(registry, w, decree promise)
+    Old->>R: Stopped(page of the registry, digest, w, decree promise)
     Note over R: w = max; H = union above w
     R->>New: Bootstrap(g+1, target, w, H)
     New->>R: ack (pending bootstrap durable)
@@ -161,8 +166,10 @@ generations in one quorum.
 - `consensus-sim`'s flavor `Flavor::handover` and `Action::Handover` (`cluster/handover.rs`),
   with the sites "cluster: a handover chose a new matchmaker set" and "cluster: a wiped bootstrap
   matchmaker booted inactive". `Mutant::ShrinkBootstrap` is refused by the trace check.
-- A matchmaker serves one journal (#1430 (tenant catalog in the cell)), so a `Stopped` answer
-  carries its whole registry and a `Bootstrap` the whole rebuilt one.
+- A matchmaker serves one journal (#1430 (tenant catalog in the cell)). A `Stopped` answer
+  carries one page of its registry and a `Bootstrap` one page of the rebuilt one, each with a
+  cursor and the digest of the whole registry (#1873 (page the handover registry), departure
+  M17).
 
 **Divergences from the sources:**
 

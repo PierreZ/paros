@@ -1,4 +1,6 @@
-use super::{APPLY_BATCH, Limits, PROMISE_BATCH, RECOVERY_BATCH, REGISTRY_PAGE};
+use super::{
+    APPLY_BATCH, BOOTSTRAP_TRANSFERS, Limits, PROMISE_BATCH, RECOVERY_BATCH, REGISTRY_PAGE,
+};
 
 /// The default limits run every page at its ceiling. They pass their own
 /// check.
@@ -10,6 +12,7 @@ fn the_default_limits_are_the_ceilings() {
     assert_eq!(limits.promise_page, PROMISE_BATCH);
     assert_eq!(limits.apply_page, APPLY_BATCH);
     assert_eq!(limits.registry_page, REGISTRY_PAGE);
+    assert_eq!(limits.bootstrap_transfers, BOOTSTRAP_TRANSFERS);
     assert_eq!(limits.page_bytes, u64::MAX, "no byte budget by default");
     limits.assert_valid();
 }
@@ -25,6 +28,7 @@ fn a_page_of_one_is_valid() {
         page_bytes: 1,
         table_page: 1,
         table_patience: 1,
+        bootstrap_transfers: 1,
     }
     .assert_valid();
 }
@@ -59,6 +63,30 @@ fn a_page_above_its_ceiling_is_refused() {
 fn a_page_budget_of_zero_is_refused() {
     Limits {
         page_bytes: 0,
+        ..Limits::DEFAULT
+    }
+    .assert_valid();
+}
+
+/// A matchmaker that keeps no bootstrap transfer could never take a paged
+/// bootstrap. The check refuses it.
+#[test]
+#[should_panic(expected = "a matchmaker keeps at least one bootstrap transfer")]
+fn no_bootstrap_transfer_is_refused() {
+    Limits {
+        bootstrap_transfers: 0,
+        ..Limits::DEFAULT
+    }
+    .assert_valid();
+}
+
+/// More bootstrap transfers than the ceiling pass the memory bound of M17.
+/// The check refuses them.
+#[test]
+#[should_panic(expected = "a matchmaker keeps at most BOOTSTRAP_TRANSFERS bootstrap transfers")]
+fn bootstrap_transfers_above_the_ceiling_are_refused() {
+    Limits {
+        bootstrap_transfers: BOOTSTRAP_TRANSFERS + 1,
         ..Limits::DEFAULT
     }
     .assert_valid();

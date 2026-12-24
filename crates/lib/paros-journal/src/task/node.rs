@@ -10,12 +10,13 @@ mod repeat;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use moonpool_buggify::{buggify_with_prob, hint};
+use moonpool_buggify::{buggify_fault_with_prob, buggify_with_prob, hint};
 use paros_consensus::contract::feedback::MatchmakerFeedback;
 use paros_consensus::contract::limits::READ_TTL_TICKS;
 use paros_consensus::contract::message::Audience;
 use paros_consensus::contract::write::Bound;
 use paros_consensus::journal::{ClientId, Command, Op, Request, RequestId};
+use paros_consensus::matchmaker::ToMatchmaker;
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem, ReaderId};
 use paros_consensus::node::{OrderResult, ProposeResult, ReconfigureRefusal};
 use paros_consensus::{Ballot, ColocatedNode, Message, NodeId, Slot, WriteOp};
@@ -217,6 +218,9 @@ struct Node<'a, S, N, C> {
     /// The place of this node when it last drew a timeout; `None` before
     /// the first draw.
     drawn: Option<Place>,
+    /// The ballot at which a simulation last drew whether this node holds
+    /// its garbage collection, and the draw; `None` before the first.
+    gc_hold: Option<(Ballot, bool)>,
     /// Whether the node drained a batch since it last opened a page
     /// ([`Node::drain_and_open_page`]): the core may have one more.
     drained: bool,
@@ -350,6 +354,7 @@ where
         patience,
         lasts: false,
         drawn: None,
+        gc_hold: None,
         drained: false,
     };
     // The configurations that the node stores name the nodes that joined
@@ -1157,6 +1162,25 @@ where
         ClientAnswer::SteppedDown
     }
 
+    /// Whether this node holds its garbage collection now. A simulation
+    /// draws it once for each ballot of the node, and only while the faults
+    /// run: the registrations of the campaigns stay above the watermark for
+    /// one leadership, so that a handover of the matchmakers hands over a
+    /// registry of many pages. A late collection is inside the contract
+    /// (it is liveness only), and the core asks again at each `resend_gc`.
+    fn holds_gc(&mut self) -> bool {
+        let ballot = self.core.ballot();
+        let held = match self.gc_hold {
+            Some((drawn, held)) if drawn == ballot => held,
+            _ => {
+                let held = buggify_fault_with_prob!(0.3);
+                self.gc_hold = Some((ballot, held));
+                held
+            }
+        };
+        held && !moonpool_buggify::buggify_is_recovering()
+    }
+
     /// The beat: one tick of the core, with the re-sends around it (the
     /// contract of a driver in paros-consensus), and the end of the calls
     /// that waited too long.
@@ -1702,6 +1726,9 @@ where
             self.send(&pool, messages).await;
             let me = self.book.get(self.id).cloned();
             for (to, request) in to_matchmakers {
+                if matches!(request, ToMatchmaker::Gc(_)) && self.holds_gc() {
+                    continue;
+                }
                 if let (Some(address), Some(me)) = (self.book.matchmaker(to), &me) {
                     let packet = Packet::ToMatchmaker {
                         request,

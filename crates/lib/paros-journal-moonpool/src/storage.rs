@@ -123,10 +123,15 @@
 //! still reads its batch: the store then merges until its file pair is gone
 //! ([`Journal::holds_stale_damage`]).
 //!
-//! **Space.** A store calls [`Journal::merge`] after a commit once it holds
-//! more than [`MERGE_ABOVE`] file pairs, so the dead entries of the oldest
-//! pairs (overwritten slots, cleared registrations, older scalars) are
-//! dropped.
+//! **Space.** A store calls [`Journal::merge`] once after a commit, and at
+//! the end of a scrub, while [`Journal::needs_merge`]: 60 % of what its batches take on the disk is
+//! dead (overwritten slots, cleared registrations, older scalars) or
+//! padding. A batch of one small record is nearly all padding, because it
+//! takes a block of 4 KiB in each file of the pair, and a merge packs many of
+//! them into one batch. The merge copies at least the bytes of the commit
+//! before it, so it reaches the end of the live entries before the commits
+//! write as much again. A merge that finds the disk full frees nothing and
+//! stops no task: the next batch that does not fit does.
 
 pub mod bounded;
 mod files;
@@ -139,11 +144,9 @@ pub use list::EntryList;
 pub use matchmaker::{MatchmakerStore, SCALARS};
 pub use node::{NodeImage, NodeRecord, NodeStore};
 
-/// The number of file pairs above which a store merges after a commit.
-pub const MERGE_ABOVE: usize = 4;
-
-/// The bytes that one merge call may copy.
-pub const MERGE_BUDGET: u64 = 64 << 10;
+/// The bytes that one merge call may copy, or the bytes of the commit before
+/// it when they are more.
+pub const MERGE_BUDGET: u64 = moonpool_journal::MERGE_BATCH;
 
 /// A node store scrubs its journal once every this many calls of its node, one
 /// at each beat at which the node does not rest from the scrub.

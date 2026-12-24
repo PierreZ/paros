@@ -132,7 +132,7 @@ while IFS= read -r crate; do
     while IFS=: read -r line _; do
       echo "check-layers: $file:$line: a fault switch in $crate, a pure crate (layer $(layer_of "$crate"))" >&2
       status=1
-    done < <(sed 's#//.*$##' "$file" | grep -nE 'buggify!|hint!\(' || true)
+    done < <(sed 's#//.*$##' "$file" | grep -nE 'buggify[a-z_]*!|hint!\(' || true)
   done < <(find "$src" -name '*.rs' | sort)
 done < <(crates_in_layers 0 "$PURE_TOP")
 

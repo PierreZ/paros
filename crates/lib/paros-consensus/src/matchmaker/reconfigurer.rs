@@ -81,9 +81,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::SuccessorDecree;
 use super::{
-    JournalRegistry, MatchmakerId, MatchmakerPhase, MatchmakerSet, PendingBootstrap,
-    ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply, ReconfigureRequest,
+    JournalRegistry, MatchmakerId, MatchmakerPhase, MatchmakerSet, PageTaken, PagedRegistry,
+    PendingBootstrap, ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply, ReconfigureRequest,
 };
+use crate::contract::limits::REGISTRY_PAGE;
 use crate::decree::{AcceptFold, DecreePromise};
 use crate::membership::{AcceptorConfig, Endpoint, QuorumSystem};
 use crate::types::{Ballot, NodeId};
@@ -113,8 +114,13 @@ pub enum ReconfigurerPhase {
         /// owner's own target, which no `Stop` names, or the successor
         /// that the decree chose, once a frozen member names it.
         target: MatchmakerSet,
-        /// The frozen registries collected so far, one per member.
+        /// The frozen registries collected so far, one per member: a
+        /// member counts only once its last page is taken and checked.
         acks: BTreeMap<MatchmakerId, JournalRegistry>,
+        /// The frozen registries that are still coming in pages, one per
+        /// member (M17: a stop answer comes in pages). A member here does
+        /// not count for the stop quorum.
+        partial: BTreeMap<MatchmakerId, PagedRegistry>,
         /// The members that refused the stop because they serve the chosen
         /// successor (they activated it): they hold no frozen copy any
         /// more. Once they are a majority, a majority of the successor
@@ -191,6 +197,9 @@ pub enum ReconfigurerStep {
         /// The reconstruction handed to every proposed member.
         reconstruction: Reconstruction,
     },
+    /// A member that does not hold the bootstrap asked a new page of it
+    /// (departure M17), and the page went.
+    BootstrapPaged,
     /// One more member holds the bootstrap; `remaining` more before a
     /// majority of the proposed set does.
     Bootstrapped {
@@ -384,6 +393,32 @@ pub struct MatchmakerReconfigurer {
     /// Driver ticks since the running phase last made progress (see
     /// [`MatchmakerReconfigurer::stalled_for`]).
     elapsed: u64,
+    /// The most registrations one bootstrap page carries (departure M17).
+    registry_page: usize,
+    /// For each member that does not hold the bootstrap yet, where the page
+    /// it last asked starts and the page last sent to it (departure M17).
+    boot: BTreeMap<MatchmakerId, BootCursor>,
+}
+
+/// Where a bootstrap that comes in pages stands at one member (departure
+/// M17): the transfer it names, the cursor it last asked, and the cursor of
+/// the page last sent to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BootCursor {
+    set: MatchmakerSet,
+    digest: u64,
+    heard: Option<Ballot>,
+    /// The page last sent to the member.
+    sent: Sent,
+}
+
+/// The page that a reconfigurer last sent to a member, by where it starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sent {
+    /// No page went to the member yet.
+    Nothing,
+    /// The page that starts at this cursor (`None`: the first page).
+    Page(Option<Ballot>),
 }
 
 impl MatchmakerReconfigurer {
@@ -407,10 +442,139 @@ impl MatchmakerReconfigurer {
             phase: ReconfigurerPhase::Idle,
             pending: Vec::new(),
             elapsed: 0,
+            registry_page: REGISTRY_PAGE,
+            boot: BTreeMap::new(),
         };
         assert!(!reconfigurer.is_busy(), "a fresh reconfigurer is idle");
         reconfigurer.assert_invariants();
         reconfigurer
+    }
+
+    /// This reconfigurer, sending at most `registry_page` registrations in
+    /// each bootstrap page (departure M17). The default is
+    /// [`REGISTRY_PAGE`].
+    ///
+    /// # Panics
+    ///
+    /// If `registry_page` is zero or above [`REGISTRY_PAGE`], the largest
+    /// page a matchmaker takes.
+    #[must_use]
+    pub fn with_registry_page(mut self, registry_page: usize) -> Self {
+        assert!(registry_page > 0, "a bootstrap page carries a registration");
+        assert!(
+            registry_page <= REGISTRY_PAGE,
+            "a matchmaker takes no page above REGISTRY_PAGE"
+        );
+        self.registry_page = registry_page;
+        self
+    }
+
+    /// The bootstrap of the running phase and the members that hold it, if
+    /// the phase hands one out.
+    pub(crate) fn bootstrap_in_flight(
+        &self,
+    ) -> Option<(&PendingBootstrap, &BTreeSet<MatchmakerId>)> {
+        match &self.phase {
+            ReconfigurerPhase::Bootstrapping {
+                bootstrap, acks, ..
+            } => Some((bootstrap, acks)),
+            ReconfigurerPhase::Deciding {
+                bootstrap,
+                boot_acks,
+                ..
+            }
+            | ReconfigurerPhase::Publishing {
+                bootstrap,
+                boot_acks,
+                ..
+            } => Some((bootstrap, boot_acks)),
+            ReconfigurerPhase::Idle | ReconfigurerPhase::Stopping { .. } => None,
+        }
+    }
+
+    /// Where the page last asked by each member stands, for the bootstrap
+    /// of the running phase (departure M17).
+    #[must_use]
+    pub fn boot_cursors(&self) -> Vec<(MatchmakerId, Option<Ballot>)> {
+        let Some((_, held)) = self.bootstrap_in_flight() else {
+            return Vec::new();
+        };
+        self.boot
+            .iter()
+            .filter(|(m, _)| !held.contains(m))
+            .map(|(m, c)| (*m, c.heard))
+            .collect()
+    }
+
+    /// The cursor of `m` for the bootstrap in flight: where the page it
+    /// last asked starts (`None`: the start, or no answer yet). Every cursor
+    /// names the bootstrap in flight, because a new bootstrap clears them
+    /// (`assert_invariants`).
+    fn heard(&self, m: MatchmakerId) -> Option<Ballot> {
+        self.boot.get(&m).and_then(|c| c.heard)
+    }
+
+    /// A member that does not hold the bootstrap asks the page that starts
+    /// at `next` of the transfer `(set, digest)` (departure M17). A new
+    /// cursor is kept, and the page goes at once unless it is the page last
+    /// sent; a repeat of the cursor already heard changes nothing.
+    fn fold_bootstrap_paged(
+        &mut self,
+        from: MatchmakerId,
+        set: &MatchmakerSet,
+        digest: u64,
+        next: Option<Ballot>,
+    ) -> ReconfigurerStep {
+        let Some((bootstrap, held)) = self.bootstrap_in_flight() else {
+            return ReconfigurerStep::Ignored;
+        };
+        if *set != bootstrap.set
+            || !set.contains(from)
+            || held.contains(&from)
+            || bootstrap.registry.digest() != digest
+        {
+            return ReconfigurerStep::Ignored;
+        }
+        let bootstrap = bootstrap.clone();
+        let fresh = BootCursor {
+            set: set.clone(),
+            digest,
+            heard: None,
+            sent: Sent::Nothing,
+        };
+        // A cursor names the bootstrap in flight (`assert_invariants`), and
+        // the answer named it too (the check above).
+        let mut cursor = self.boot.get(&from).cloned().unwrap_or(fresh);
+        if cursor.heard == next && cursor.sent != Sent::Nothing {
+            return ReconfigurerStep::Ignored;
+        }
+        cursor.heard = next;
+        if cursor.sent != Sent::Page(next) {
+            if next.is_some() {
+                probe!(
+                    reachable,
+                    "reconfigurer: a bootstrap goes in more than one page"
+                );
+            } else {
+                probe!(
+                    reachable,
+                    "reconfigurer: a member asks a bootstrap again from the start"
+                );
+            }
+            cursor.sent = Sent::Page(next);
+            self.pending.push((
+                from,
+                ReconfigureRequest {
+                    from: self.node,
+                    purpose: ReconfigurePurpose::Bootstrap {
+                        set: bootstrap.set.clone(),
+                        page: bootstrap.registry.page(next, self.registry_page),
+                    },
+                },
+            ));
+        }
+        self.boot.insert(from, cursor);
+        ReconfigurerStep::BootstrapPaged
     }
 
     /// The node field of every decree ballot of this run: the run id.
@@ -439,36 +603,10 @@ impl MatchmakerReconfigurer {
                 old,
                 target,
                 acks,
+                partial,
                 activated,
                 ..
-            } => {
-                assert!(
-                    acks.keys().all(|m| old.contains(*m)),
-                    "only members of the replaced generation acknowledge its freeze"
-                );
-                assert!(
-                    activated
-                        .iter()
-                        .all(|m| old.contains(*m) && !acks.contains_key(m)),
-                    "only members of the replaced generation that never froze for this run serve the successor"
-                );
-                assert!(
-                    !old.has_quorum(activated),
-                    "a run whose replaced set mostly serves the successor is superseded"
-                );
-                assert!(
-                    acks.values().all(JournalRegistry::holds_nothing_below),
-                    "a counted freeze report holds nothing below its watermark"
-                );
-                assert!(
-                    target.generation == old.generation.next(),
-                    "a reconfiguration targets the next generation"
-                );
-                assert!(
-                    !old.has_quorum(&acks.keys().copied().collect()),
-                    "a freeze closes at the ack that completes its quorum"
-                );
-            }
+            } => Self::assert_stopping(old, target, acks, partial, activated),
             ReconfigurerPhase::Bootstrapping {
                 old,
                 bootstrap,
@@ -526,6 +664,64 @@ impl MatchmakerReconfigurer {
                 new_acks,
             } => Self::assert_publishing(old, successor, bootstrap, boot_acks, old_acks, new_acks),
         }
+        // A new bootstrap clears the cursors (`start`, the close of the
+        // freeze, the publication of an adopted set), so each cursor names
+        // the bootstrap in flight.
+        if let (Some((bootstrap, _)), false) = (self.bootstrap_in_flight(), self.boot.is_empty()) {
+            let digest = bootstrap.registry.digest();
+            for cursor in self.boot.values() {
+                assert!(
+                    cursor.set == bootstrap.set,
+                    "a bootstrap cursor names the set in flight"
+                );
+                assert!(
+                    cursor.digest == digest,
+                    "a bootstrap cursor names the registry in flight"
+                );
+            }
+        }
+    }
+
+    /// The invariants of the `Stopping` phase.
+    fn assert_stopping(
+        old: &MatchmakerSet,
+        target: &MatchmakerSet,
+        acks: &BTreeMap<MatchmakerId, JournalRegistry>,
+        partial: &BTreeMap<MatchmakerId, PagedRegistry>,
+        activated: &BTreeSet<MatchmakerId>,
+    ) {
+        assert!(
+            acks.keys().all(|m| old.contains(*m)),
+            "only members of the replaced generation acknowledge its freeze"
+        );
+        assert!(
+            partial
+                .keys()
+                .all(|m| old.contains(*m) && !acks.contains_key(m) && !activated.contains(m)),
+            "a registry still in pages is of a member that neither counts nor serves the successor"
+        );
+        assert!(
+            activated
+                .iter()
+                .all(|m| old.contains(*m) && !acks.contains_key(m)),
+            "only members of the replaced generation that never froze for this run serve the successor"
+        );
+        assert!(
+            !old.has_quorum(activated),
+            "a run whose replaced set mostly serves the successor is superseded"
+        );
+        assert!(
+            acks.values().all(JournalRegistry::holds_nothing_below),
+            "a counted freeze report holds nothing below its watermark"
+        );
+        assert!(
+            target.generation == old.generation.next(),
+            "a reconfiguration targets the next generation"
+        );
+        assert!(
+            !old.has_quorum(&acks.keys().copied().collect()),
+            "a freeze closes at the ack that completes its quorum"
+        );
     }
 
     /// The invariants of the `Publishing` phase.
@@ -670,10 +866,12 @@ impl MatchmakerReconfigurer {
             target.generation == current.generation.next(),
             "a target is the next generation"
         );
+        self.boot.clear();
         self.phase = ReconfigurerPhase::Stopping {
             old: current.clone(),
             target,
             acks: BTreeMap::new(),
+            partial: BTreeMap::new(),
             activated: BTreeSet::new(),
             decree_floor: Ballot::zero(),
         };
@@ -857,6 +1055,7 @@ impl MatchmakerReconfigurer {
             bootstrap.set.generation == old.generation.next(),
             "a reconstruction proposes the next generation"
         );
+        self.boot.clear();
         self.phase = ReconfigurerPhase::Bootstrapping {
             old: old.clone(),
             bootstrap: bootstrap.clone(),
@@ -961,8 +1160,25 @@ impl MatchmakerReconfigurer {
                 }
             }
         }
+        self.note_sent(&queue);
         self.pending.extend(queue);
         self.assert_requests_since(queued);
+    }
+
+    /// Each bootstrap page in `queue` is the page last sent to its member
+    /// (departure M17).
+    fn note_sent(&mut self, queue: &[(MatchmakerId, ReconfigureRequest)]) {
+        for (m, request) in queue {
+            if let ReconfigurePurpose::Bootstrap { set, page } = &request.purpose {
+                let cursor = self.boot.entry(*m).or_insert_with(|| BootCursor {
+                    set: set.clone(),
+                    digest: page.digest,
+                    heard: None,
+                    sent: Sent::Nothing,
+                });
+                cursor.sent = Sent::Page(page.from_ballot);
+            }
+        }
     }
 
     /// The re-sends of the freeze and the bootstrap: each member not
@@ -974,6 +1190,8 @@ impl MatchmakerReconfigurer {
     fn freeze_and_bootstrap_requests(&self) -> Vec<(MatchmakerId, ReconfigureRequest)> {
         let me = self.node;
         let mut queue = Vec::new();
+        // Each member gets the page at the cursor it last asked (departure
+        // M17): the start, until it asks another.
         let bootstrap_to = |queue: &mut Vec<_>,
                             bootstrap: &PendingBootstrap,
                             held: &dyn Fn(&MatchmakerId) -> bool| {
@@ -983,7 +1201,8 @@ impl MatchmakerReconfigurer {
                     ReconfigureRequest {
                         from: me,
                         purpose: ReconfigurePurpose::Bootstrap {
-                            bootstrap: bootstrap.clone(),
+                            set: bootstrap.set.clone(),
+                            page: bootstrap.registry.page(self.heard(*m), self.registry_page),
                         },
                     },
                 ));
@@ -993,6 +1212,7 @@ impl MatchmakerReconfigurer {
             ReconfigurerPhase::Stopping {
                 old,
                 acks,
+                partial,
                 activated,
                 ..
             } => {
@@ -1007,6 +1227,7 @@ impl MatchmakerReconfigurer {
                             from: me,
                             purpose: ReconfigurePurpose::Stop {
                                 generation: old.generation,
+                                from_ballot: partial.get(m).and_then(PagedRegistry::next),
                             },
                         },
                     ));
@@ -1128,6 +1349,14 @@ impl MatchmakerReconfigurer {
                 && matches!(phase, MatchmakerPhase::Active | MatchmakerPhase::Stopped);
             return self.learn_chosen(from, chosen, serves);
         }
+        if let ReconfigureOutcome::BootstrapPaged {
+            set,
+            digest,
+            next_from_ballot,
+        } = &reply
+        {
+            return self.fold_bootstrap_paged(from, set, *digest, *next_from_ballot);
+        }
         match &mut self.phase {
             ReconfigurerPhase::Idle => ReconfigurerStep::Ignored,
             ReconfigurerPhase::Stopping { .. } => self.fold_stopping(from, reply),
@@ -1173,6 +1402,7 @@ impl MatchmakerReconfigurer {
                 old,
                 target,
                 acks,
+                partial,
                 activated,
                 ..
             } => {
@@ -1186,6 +1416,9 @@ impl MatchmakerReconfigurer {
                     moved = true;
                 }
                 if serves && old.contains(from) && !acks.contains_key(&from) {
+                    // Its frozen copy is gone: a registry still in pages
+                    // from it can never be whole.
+                    partial.remove(&from);
                     moved |= activated.insert(from);
                 }
                 assert!(
@@ -1241,10 +1474,12 @@ impl MatchmakerReconfigurer {
 
     /// The frozen report of a member of the generation being replaced.
     fn fold_stopping(&mut self, from: MatchmakerId, reply: ReconfigureOutcome) -> ReconfigurerStep {
+        let me = self.node;
         let ReconfigurerPhase::Stopping {
             old,
             target,
             acks,
+            partial,
             activated,
             decree_floor,
         } = &mut self.phase
@@ -1253,7 +1488,7 @@ impl MatchmakerReconfigurer {
         };
         let ReconfigureOutcome::Stopped {
             generation,
-            registry,
+            page,
             successor,
             decree_promised,
             ..
@@ -1264,31 +1499,7 @@ impl MatchmakerReconfigurer {
         if generation != old.generation || !old.contains(from) {
             return ReconfigurerStep::Ignored;
         }
-        let mut retargeted = false;
-        if let Some(successor) = successor {
-            // The decree of this generation chose `successor` (its `Chosen`
-            // reached this member, and a matchmaker records only the next
-            // generation's set). The run finishes it, whatever target it
-            // brought (`301b57d:specs/tla/handover/`, `Start`: after the decree
-            // chose, an owner starts only on the chosen set): only an owner
-            // sends a bootstrap, and a member of the successor with none
-            // never activates. The decree adopts the value it finds, so the
-            // run chooses the same set. A member that already serves the
-            // successor answers a later generation, which supersedes the
-            // run.
-            if *target != successor {
-                probe!(
-                    reachable,
-                    "reconfigurer: a run finishes the successor that the decree chose"
-                );
-                *target = successor.clone();
-                retargeted = true;
-            }
-            assert!(
-                *target == successor,
-                "a run that learns the chosen successor proposes it"
-            );
-        }
+        let retargeted = successor.is_some_and(|successor| retarget(target, &successor));
         if acks.contains_key(&from) {
             // A member that already answered: the freeze is
             // idempotent, so a re-sent `Stop` is answered again and the
@@ -1302,15 +1513,66 @@ impl MatchmakerReconfigurer {
             }
             return ReconfigurerStep::Ignored;
         }
-        // Wire hygiene: a report with a registration below its own
-        // watermark moves nothing.
-        if !registry.holds_nothing_below() {
-            if retargeted {
+        // The page joins the registry of `from` that is still coming in
+        // pages (M17). A page out of turn, a page of another registry, and
+        // a whole registry that does not match its digest or holds a
+        // registration below its own watermark move nothing; the broken
+        // walk starts again at the next re-send.
+        let (taken, walk) = PagedRegistry::take(partial.get(&from), page);
+        let registry = match taken {
+            PageTaken::Whole(registry) => {
+                partial.remove(&from);
+                registry
+            }
+            PageTaken::More(_) if activated.contains(&from) => {
+                // A late first page of a member that serves the successor
+                // now: it answers no later page, so its walk can never end.
+                if retargeted {
+                    let remaining = old.remaining(&acks.keys().copied().collect());
+                    return ReconfigurerStep::Stopped { remaining };
+                }
+                return ReconfigurerStep::Ignored;
+            }
+            PageTaken::More(next) => {
+                probe!(
+                    reachable,
+                    "reconfigurer: a stop answer comes in more than one page"
+                );
+                if let Some(walk) = walk {
+                    partial.insert(from, walk);
+                }
+                *decree_floor = (*decree_floor).max(decree_promised);
+                // Ask the next page at once: a page taken is progress for
+                // the stall clock, and the member is still short.
+                self.pending.push((
+                    from,
+                    ReconfigureRequest {
+                        from: me,
+                        purpose: ReconfigurePurpose::Stop {
+                            generation,
+                            from_ballot: Some(next),
+                        },
+                    },
+                ));
                 let remaining = old.remaining(&acks.keys().copied().collect());
                 return ReconfigurerStep::Stopped { remaining };
             }
-            return ReconfigurerStep::Ignored;
-        }
+            PageTaken::Ignored | PageTaken::Broken => {
+                // A broken walk is dropped, and the next re-send asks from
+                // the start: that moves the phase. Only a forged or damaged
+                // page breaks a walk; a correct member never sends one.
+                let dropped = matches!(taken, PageTaken::Broken) && partial.remove(&from).is_some();
+                if retargeted || dropped {
+                    let remaining = old.remaining(&acks.keys().copied().collect());
+                    return ReconfigurerStep::Stopped { remaining };
+                }
+                return ReconfigurerStep::Ignored;
+            }
+        };
+        assert!(
+            registry.holds_nothing_below(),
+            "a whole frozen registry holds nothing below its watermark"
+        );
         *decree_floor = (*decree_floor).max(decree_promised);
         acks.insert(from, registry);
         // A report that left before the member activated the successor
@@ -1429,6 +1691,11 @@ impl MatchmakerReconfigurer {
         // frozen quorum gives a valid one (#1841 (a later owner
         // cannot bootstrap a chosen set again)).
         let own = bootstrap.set == successor;
+        // A member's cursor names the transfer of this run's own set; the
+        // adopted set is a new transfer, and each member starts it again.
+        if !own {
+            self.boot.clear();
+        }
         self.phase = ReconfigurerPhase::Publishing {
             old: old.clone(),
             successor: successor.clone(),
@@ -1690,6 +1957,31 @@ fn successor_decree(
         "a handover decree counts majorities only"
     );
     decree
+}
+
+/// A frozen member named `successor`: the decree of its generation chose it
+/// (its `Chosen` reached this member, and a matchmaker records only the
+/// next generation's set). The run finishes it, whatever target it brought
+/// (`301b57d:specs/tla/handover/`, `Start`: after the decree chose, an owner
+/// starts only on the chosen set): only an owner sends a bootstrap, and a
+/// member of the successor with none never activates. The decree adopts the
+/// value it finds, so the run chooses the same set. A member that already
+/// serves the successor answers a later generation, which supersedes the
+/// run. Returns whether the target moved.
+fn retarget(target: &mut MatchmakerSet, successor: &MatchmakerSet) -> bool {
+    let moved = *target != *successor;
+    if moved {
+        probe!(
+            reachable,
+            "reconfigurer: a run finishes the successor that the decree chose"
+        );
+        target.clone_from(successor);
+    }
+    assert!(
+        *target == *successor,
+        "a run that learns the chosen successor proposes it"
+    );
+    moved
 }
 
 #[cfg(test)]
