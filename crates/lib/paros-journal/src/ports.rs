@@ -1,5 +1,6 @@
 //! The four traits through which the journal reaches the outside: the
-//! storage, the network, the clock and the random values.
+//! storage, the network, the clock and the random values. Beside them,
+//! [`ReplicaImage`] is what a replica needs of the image of its storage.
 //!
 //! The library does no I/O and starts no runtime. A program implements
 //! these traits (paros-journal-moonpool implements them on moonpool), and
@@ -152,6 +153,32 @@ pub trait Storage {
     /// The kinds of the errors are those of [`Storage::load`]. The task
     /// stops, as after a failed [`Storage::persist`].
     async fn scrub(&mut self, soon: bool) -> io::Result<Scrub>;
+}
+
+/// What a replica of the replica tier boots from
+/// ([`run_replica`](crate::task::run_replica)): the image of its storage,
+/// which can tell a new store from one that lost its base to damage.
+pub trait ReplicaImage: paros_consensus::Storage {
+    /// Whether no sealed state reads, and the storage holds one that is
+    /// damaged: the slots below the replica's floor are lost, and the image
+    /// shows no floor. A trimmed log with no record then looks like a new
+    /// store.
+    fn base_damaged(&self) -> bool;
+
+    /// Whether the store is new: it holds no learned record, not even a
+    /// damaged one, and no sealed state, not even a damaged one.
+    fn is_new(&self) -> bool {
+        self.learned_last().is_none()
+            && self.learned_first() == paros_consensus::Slot(0)
+            && !self.base_damaged()
+    }
+}
+
+/// A storage in memory has no damaged sealed state.
+impl ReplicaImage for paros_consensus::contract::MemStorage {
+    fn base_damaged(&self) -> bool {
+        false
+    }
 }
 
 /// The network of one task or one handle: packets to an address, and the
