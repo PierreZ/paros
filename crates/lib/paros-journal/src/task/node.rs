@@ -1164,6 +1164,7 @@ where
     fn beat(&mut self) {
         self.core.resend_matchmaking();
         self.core.resend_gc();
+        self.last_beat.age(&self.core);
         self.core.tick();
         let now = self.core.ticks();
         let keep = self.config.tunables.pending_ticks;
@@ -1520,7 +1521,7 @@ where
             for (to, packet) in &packets {
                 let _ = self.network.send(to, packet.clone()).await;
             }
-            if let Message::Heartbeat { ballot, .. } = message {
+            if let (Message::Heartbeat { ballot, .. }, Audience::Learners) = (message, audience) {
                 self.last_beat = LastBeat::new(ballot, packets, self.clock.now());
             }
         }

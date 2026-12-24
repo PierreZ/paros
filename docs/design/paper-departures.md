@@ -589,7 +589,8 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   store without end. The price: rot in such a store is found after about 2.5 s and not 0.5 s, and
   the space of dead learned entries comes back as much later. The wait is shorter than the 4 s of
   steady journal that end a run of journal-sim, so a run still reads each small store again after its
-  last fault. A node that owes a pass, or whose store knows of damage, does not wait.
+  last fault, when its disk reads a part of the store in less than about 0.25 s. A node that owes a
+  pass does not wait, and a scrub that found damage makes it owe one.
   Limit: a spare can hold a faulty vote of a slot past the end of the log (a late vote of a
   deposed leader that no quorum took). Only an accept at the slot or an acceptor floor past it
   drops that vote. A spare gets no accept, and the floor (a leader's floor point, carried on its

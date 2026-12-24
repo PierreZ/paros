@@ -184,6 +184,16 @@ impl ColocatedNode {
         // point — those two states are genuinely different, and a wire encoding
         // that folded them together left a follower missing exactly slot 0 with no
         // way to notice (#56).
+        //
+        // One beat is reconciled once. A driver may send copies of its last
+        // beat while its disk holds it: each copy would ask for the same page
+        // again, or push it again, and the sender would find them all at once.
+        // Zero is a beat with no number: it is never a copy.
+        if beat > 0 && self.reconciled_beat == Some((ballot, beat)) {
+            probe!(reachable, "catch-up: a copy of a beat asks for nothing");
+            return;
+        }
+        self.reconciled_beat = Some((ballot, beat));
         let ci = self.replica.chosen_index();
         if commit > ci {
             // We are behind: a `Commit` (and its `Accept`) for a decided slot never

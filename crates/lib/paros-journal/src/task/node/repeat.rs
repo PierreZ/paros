@@ -14,12 +14,15 @@
 //!
 //! A leader whose disk hangs must lose its journal, so the node repeats a beat
 //! [`Tunables::repeated_beats`](crate::config::Tunables::repeated_beats) times
-//! at most for one call of its storage.
+//! at most for one call of its storage. The bound is for one call: a leader whose
+//! disk answers each call just below it stays (L38 of
+//! `docs/design/known-limits.md`).
 
 use std::future::Future;
 use std::pin::pin;
 use std::time::Duration;
 
+use paros_consensus::node::NodeRole;
 use paros_consensus::{Ballot, ColocatedNode};
 
 use crate::config::Address;
@@ -47,10 +50,24 @@ impl LastBeat {
         }
     }
 
-    /// Whether `core` may repeat the beat now: it still leads, at the ballot
-    /// of the beat.
+    /// Whether `core` may repeat the beat now: it still leads at the ballot of
+    /// the beat, or it just left that ballot for a new round of its own. Until
+    /// its first batch of that round is durable, the followers know nothing of
+    /// the round, and would campaign against it.
     fn holds(&self, core: &ColocatedNode) -> bool {
-        core.is_leader() && core.ballot() == self.ballot
+        match core.role() {
+            NodeRole::Leader => core.ballot() == self.ballot,
+            NodeRole::Candidate => core.ballot().node == self.ballot.node,
+            NodeRole::Follower => false,
+        }
+    }
+
+    /// Drops the beat at the first tick at which `core` does not lead: a later
+    /// campaign has nothing to do with that leadership.
+    pub(super) fn age(&mut self, core: &ColocatedNode) {
+        if !core.is_leader() {
+            self.packets.clear();
+        }
     }
 
     /// Runs `work`, a call of the storage of `core`, and sends the beat again
@@ -139,13 +156,11 @@ mod tests {
         }
     }
 
-    /// The one node of a journal: it leads as soon as it campaigned.
-    fn leader() -> ColocatedNode {
-        let config = JournalConfig::new(
-            JournalId(1),
-            [(NodeId(1), Address("node-1".into()))],
-            [(MatchmakerId(1), Address("mm-1".into()))],
-        );
+    /// Node 1 of a journal of `nodes` nodes, just after it campaigned.
+    fn campaigned(nodes: u64) -> ColocatedNode {
+        let nodes = (1..=nodes).map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmaker = (MatchmakerId(1), Address("mm-1".into()));
+        let config = JournalConfig::new(JournalId(1), nodes, [matchmaker]);
         let mut node = config.node_config(NodeId(1));
         node.matchmakers.clear();
         let mut core = ColocatedNode::new(&MemStorage::new(node), config.core_limits());
@@ -153,6 +168,12 @@ mod tests {
         while !core.ready().is_empty() {
             core.ready().advance();
         }
+        core
+    }
+
+    /// The one node of a journal: it leads as soon as it campaigned.
+    fn leader() -> ColocatedNode {
+        let core = campaigned(1);
         assert!(core.is_leader(), "the only node leads");
         core
     }
@@ -235,5 +256,19 @@ mod tests {
         core.step_down();
         call(&world, &mut beat(led), &core, TICK * 5, 60);
         assert_eq!(ticks(&world), [0; 0]);
+    }
+
+    #[test]
+    fn a_leader_that_opens_a_new_round_repeats_its_beat_until_the_next_tick() {
+        let (world, core) = (World::default(), campaigned(3));
+        assert_eq!(core.role(), NodeRole::Candidate, "no other node promised");
+        let mut left = core.ballot();
+        left.round -= 1;
+        let mut beat = beat(left);
+        call(&world, &mut beat, &core, TICK * 5 / 2, 60);
+        assert_eq!(ticks(&world), [1, 2]);
+        beat.age(&core);
+        call(&world, &mut beat, &core, TICK * 5, 60);
+        assert_eq!(ticks(&world), [1, 2], "the beat is gone");
     }
 }

@@ -165,6 +165,7 @@ impl ColocatedNode {
             move_elapsed: 0,
             pull_index: None,
             pull_beats: 0,
+            reconciled_beat: None,
             answered: super::proxies::Answered::default(),
             heard: super::columns::Heard::default(),
             recover: RecoverClock::default(),

@@ -415,6 +415,9 @@ pub struct ColocatedNode {
     /// ([`PULL_FALLBACK_BEATS`]). `0` beats is a fresh pull.
     pull_index: Option<Slot>,
     pull_beats: u64,
+    /// The numbered beat that this node reconciled its chosen prefix with last:
+    /// a copy of it asks for nothing again.
+    reconciled_beat: Option<(Ballot, u64)>,
     /// The recover clock (`node/recover.rs`): the first unchosen slot of
     /// the stall this node watches, and the ticks it has stalled there.
     /// Volatile: a restart watches afresh.

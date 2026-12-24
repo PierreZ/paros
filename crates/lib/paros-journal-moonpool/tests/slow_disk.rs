@@ -8,20 +8,20 @@
 //!
 //! The run has no fault: only the disks are slow. A program writes one record
 //! after the other for a minute. The judge stands at the network of each node:
-//! the time between two beats at one ballot must stay below half of the shortest
-//! election timeout. It judges that time at the next beat of the ballot, which
-//! says that the node led all the time: the last beat of a ballot can leave
-//! late, in the batch that opens the next round of the node. The
-//! control is a leader that repeats no beat: the judge is red on every seed.
+//! from its first beat at a ballot until it leaves that ballot, a leader must not
+//! be silent for half of the shortest election timeout. It leaves the ballot when
+//! it asks for a new round, or when it hears a ballot of another node: that last
+//! silence counts too, since it is the one that can cost the journal. The control
+//! is a leader that repeats no beat: the judge is red on every seed.
 //!
-//! The judge does not count the leaders. A leader can open a new round for a
-//! slot that stalls, and it has no beat at the new ballot to repeat before the
-//! first batch of that round is durable: another node may win then.
+//! The judge does not count the leaders: a node that just won has no beat to
+//! repeat yet, and another node may win then (L37 of
+//! `docs/design/known-limits.md`).
 
-use std::collections::BTreeMap;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -34,6 +34,7 @@ use moonpool_sim::{
 };
 use paros_consensus::contract::message::Message;
 use paros_consensus::journal::{JournalId, LeaderUuid, Seq};
+use paros_consensus::matchmaker::ToMatchmaker;
 use paros_consensus::membership::MatchmakerId;
 use paros_consensus::{Ballot, NodeId, Value};
 use paros_journal::config::{Address, JournalConfig, Tunables};
@@ -57,6 +58,10 @@ const HARD_DISK: u64 = 120;
 
 /// The time that the program writes.
 const WRITES: Duration = Duration::from_mins(1);
+
+/// The records that it writes at least: a run with no leader has no beat to
+/// judge.
+const WRITTEN: u64 = 30;
 
 /// The writer of the journal.
 const WRITER: LeaderUuid = LeaderUuid(41);
@@ -93,35 +98,58 @@ struct Judged<N> {
     network: N,
     time: SimTimeProvider,
     longest: Duration,
-    /// The last beat of the node to each address: its ballot, when it left,
-    /// and the silence before it.
-    beats: Mutex<BTreeMap<Address, (Ballot, Duration, Duration)>>,
+    /// The highest ballot that the node used or heard, and when it beat last
+    /// there, if it leads at it.
+    seen: Mutex<(Ballot, Option<Duration>)>,
+}
+
+impl<N> Judged<N> {
+    /// The node beats at `ballot`, or it leaves a lower one for it: it was not
+    /// silent for too long until now.
+    fn judge(&self, ballot: Ballot, beats: bool) {
+        let now = self.time.now();
+        let mut seen = self.seen.lock().expect("no judge panics but this one");
+        let (led, at) = *seen;
+        if ballot < led || (ballot == led && !beats) {
+            return;
+        }
+        if let Some(at) = at {
+            let silent = now.saturating_sub(at);
+            assert!(
+                silent < self.longest,
+                "a leader was silent for {silent:?} at {led:?}, until {ballot:?}"
+            );
+        }
+        *seen = (ballot, beats.then_some(now));
+    }
 }
 
 impl<N: Network> Network for Judged<N> {
     async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
-        if let Packet::Peer {
-            message: Message::Heartbeat { ballot, .. },
-            ..
-        } = &packet
-        {
-            let now = self.time.now();
-            let mut beats = self.beats.lock().expect("no beat panics but this one");
-            let last = beats.get(to).filter(|(last, ..)| last == ballot);
-            let silent = last.map_or(Duration::ZERO, |(_, at, silent)| {
-                assert!(
-                    *silent < self.longest,
-                    "a leader was silent for {silent:?} at {ballot:?}"
-                );
-                now.saturating_sub(*at)
-            });
-            beats.insert(to.clone(), (*ballot, now, silent));
+        match &packet {
+            Packet::Peer {
+                message: Message::Heartbeat { ballot, .. },
+                ..
+            } => self.judge(*ballot, true),
+            Packet::ToMatchmaker {
+                request: ToMatchmaker::Match(request),
+                ..
+            } => self.judge(request.ballot, false),
+            _ => {}
         }
         self.network.send(to, packet).await
     }
 
     async fn receive(&self) -> io::Result<Packet> {
-        self.network.receive().await
+        let packet = self.network.receive().await?;
+        if let Packet::Peer {
+            message: Message::Heartbeat { ballot, .. } | Message::Prepare { ballot, .. },
+            ..
+        } = &packet
+        {
+            self.judge(*ballot, false);
+        }
+        Ok(packet)
     }
 
     fn host(&self, address: &Address) -> String {
@@ -158,7 +186,7 @@ impl Machine {
                 network: rpc.network(&config, &config.nodes[&NodeId(n)])?,
                 time: ctx.time().clone(),
                 longest: config.tunables.tick * shortest / 2,
-                beats: Mutex::default(),
+                seen: Mutex::default(),
             },
             clock(),
             MoonpoolRandom(ctx.random().clone()),
@@ -208,8 +236,14 @@ struct Program {
 }
 
 impl Program {
-    /// Writes one record after the other, and never ends.
-    async fn writes(&self, ctx: &SimContext, rpc: &JournalRpc<SimProviders>) -> io::Error {
+    /// Writes one record after the other, and never ends. `written` counts
+    /// them.
+    async fn writes(
+        &self,
+        ctx: &SimContext,
+        rpc: &JournalRpc<SimProviders>,
+        written: &AtomicU64,
+    ) -> io::Error {
         let config = config(self.repeated);
         let me = address(socket_of(ctx), "writer");
         let network = match rpc.network(&config, &me) {
@@ -231,7 +265,10 @@ impl Program {
             loop {
                 let record = vec![Value::from(b"a record".to_vec())];
                 match handle.write(WRITER, Seq(seq), record).await {
-                    Ok(_) => seq += 1,
+                    Ok(_) => {
+                        seq += 1;
+                        written.store(seq, Ordering::Relaxed);
+                    }
                     Err(CallError::Unknown) => {}
                     Err(other) => return io::Error::other(format!("write {seq}: {other:?}")),
                 }
@@ -262,11 +299,17 @@ impl Workload for Program {
         let listening = RpcDriver::listen(ctx.providers().clone(), &at, runtime.clone());
         let (driver, rpc) = listening.await.map_err(failed)?;
         let rpc = JournalRpc::register(&rpc, &runtime).map_err(failed)?;
+        let written = AtomicU64::new(0);
         moonpool_sim::select! {
-            _ = ctx.time().sleep(WRITES) => Ok(()),
-            error = self.writes(ctx, &rpc) => Err(failed(error)),
-            error = driver.run() => Err(failed(error)),
+            _ = ctx.time().sleep(WRITES) => {}
+            error = self.writes(ctx, &rpc, &written) => return Err(failed(error)),
+            error = driver.run() => return Err(failed(error)),
         }
+        let written = written.into_inner();
+        if written < WRITTEN {
+            return Err(failed(format!("only {written} records in {WRITES:?}")));
+        }
+        Ok(())
     }
 }
 

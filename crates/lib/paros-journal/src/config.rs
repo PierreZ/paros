@@ -185,7 +185,8 @@ pub struct Tunables {
     /// one write or one scrub outlasts [`Tunables::election_ticks`], and the
     /// followers would elect another node each time. A larger value keeps a
     /// leader whose disk hangs for longer, and the journal takes no write
-    /// then. Floor: none. With zero a leader is silent while it waits.
+    /// then (L38 of `docs/design/known-limits.md`). Floor: none. With zero a
+    /// leader is silent while it waits.
     pub repeated_beats: u64,
     /// How many times a node doubles [`Tunables::election_ticks`] at most.
     /// A campaign over a long log needs the other nodes to stay quiet until
@@ -293,8 +294,8 @@ pub struct Tunables {
     /// The longest rest after a scrub. It keeps the time of a pass over a
     /// store bounded on any disk: for each part, this, the beats to the next
     /// scrub of the storage, and the read. A larger value leaves rot on a
-    /// slow disk unread for longer. Floor: none; with zero a node never
-    /// rests.
+    /// slow disk unread for longer. Floor: none; with zero a node does not
+    /// rest for the disk.
     pub scrub_rest_most: Duration,
     /// The rest of a node after a scrub ended a pass over its whole store and
     /// found no damage, unless the node owes another pass. An idle journal

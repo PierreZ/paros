@@ -131,7 +131,7 @@ crash. paros quarantines a journal on a storage fault and re-opens it later
 A slow disk must not cost the leadership. A node of paros-journal is one task: it waits for its
 disk before it sends, so one call that outlasts the election timeout would depose a leader that
 works. The leader repeats the last beat that it sent while it waits (`Tunables::repeated_beats`,
-3 s at most, so a leader whose disk hangs still falls). This breaks no rule of this card: the beat
+3 s at most for one call, so a leader whose disk hangs still falls). This breaks no rule of this card: the beat
 left before, after the flush of its own batch, and a copy says nothing about the batch that is in
 flight.
 
