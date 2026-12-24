@@ -138,9 +138,9 @@
 //! costs each one.
 //!
 //! The node pool ([`node_pool`]) keeps a spare for each lost member: the
-//! members of the configuration of a leader and the spares that every
-//! journal controller offers keep at least as many clean copies as that
-//! configuration has members. So the fault engine admits no fault that
+//! members of the configuration of a leader and the spares that count
+//! (`Pool`) keep at least as many clean copies as that configuration has
+//! members. So the fault engine admits no fault that
 //! leaves fewer spares than lost members, as the pool counts them
 //! (#1746 (stricter journal-sim judges), item 4). A copy of the pool is a
 //! machine: the pool expects one node on each machine, as journal-sim
@@ -297,13 +297,16 @@ impl Tier {
 /// second list stands from the booking of the call, before it leaves: a
 /// spare that the move takes is no slack from then on.
 ///
-/// The pool never counts more spares than can heal: a spare starts to
-/// count when every controller offers it or when it leaves the
-/// configuration of the highest leader, and stops only when it is
+/// The pool never counts more spares than can heal: a spare of the first
+/// configuration counts from the birth of the journal on, another one starts
+/// to count when every controller offers it or when it leaves the
+/// configuration of the highest leader, and each stops only when it is
 /// gone (lost, held retired or checked), asked to retire (from the
 /// caller's call on) or a member; a target counts only
 /// the hosts that are members or spares now, and two nodes on one machine
-/// are one copy.
+/// are one copy. A spare whose machine lost its disk, or never made the
+/// store, stays in the list until it is reported gone, and is no slack: the
+/// fault engine reads the disks and counts such a copy as lost.
 ///
 /// A node that was asked to retire can still join a configuration again:
 /// the call may never strike it (a member refuses it). It is no slack, but
@@ -316,9 +319,6 @@ struct Pool {
     /// The hosts of the target of the move that the highest leader
     /// declared, if it moves.
     next: Option<Vec<String>>,
-    /// The hosts of the spares of the journal before any journal
-    /// controller offers.
-    first_spares: BTreeSet<String>,
     /// The hosts of the spares that each journal controller offers, by the
     /// address of the controller.
     spares: BTreeMap<Address, BTreeSet<String>>,
@@ -338,11 +338,12 @@ struct Pool {
     /// ([`Ledger::asked_to_retire`]): it may retire at any time, so it never
     /// counts as a spare again.
     asked: BTreeSet<String>,
-    /// The hosts that every journal controller offered at one time, or
-    /// that left the configuration of the highest leader, and that are no
-    /// member and not gone or asked to retire since. A spare that counted keeps
-    /// counting when one controller stops offering it for a time (its
-    /// feedback is late, or the controller restarted): the engine may
+    /// The hosts of the spares of the first configuration, those that every
+    /// journal controller offered at one time, and those that left the
+    /// configuration of the highest leader, less each one that is a
+    /// member, gone or asked to retire since. A spare that counted keeps
+    /// counting while a controller does not offer it (the spare does not run
+    /// yet, its feedback is late, or the controller restarted): the engine may
     /// have struck a member on its account, so it must stay a copy of the
     /// pool, or a fault could take it too.
     counted: BTreeSet<String>,
@@ -384,14 +385,6 @@ impl Pool {
     fn shard(&self, booked: &BTreeMap<Booked, Vec<String>>) -> PoolShard {
         let members: BTreeSet<&String> = self.members.iter().collect();
         let targets: Vec<&Vec<String>> = self.next.iter().chain(booked.values()).collect();
-        let offered: BTreeSet<&String> = if self.spares.is_empty() {
-            self.first_spares.iter().chain(&self.counted).collect()
-        } else {
-            self.counted.iter().collect()
-        };
-        let free = offered.into_iter().filter(|host| {
-            !members.contains(host) && !self.gone.contains(*host) && !self.asked.contains(*host)
-        });
         // A target that a leader declared holds its new members, but no
         // gone host: a move can name a node that retired, and the leader
         // refuses it (#1885 (a move that names a retired node)).
@@ -416,7 +409,7 @@ impl Pool {
             .chain(&moving)
             .chain(&held)
             .copied()
-            .chain(free)
+            .chain(&self.counted)
             .collect();
         let mut after = before.clone();
         for target in &targets {
@@ -937,10 +930,12 @@ impl Ledger {
         self.pool.count();
     }
 
-    /// The journal has the spares `spares` (hosts) before any journal
-    /// controller offers.
+    /// The first configuration of the journal has the spares `spares`
+    /// (hosts): each one counts from now on, before it runs and before any
+    /// journal controller offers it.
     fn first_spares(&mut self, spares: &[String]) {
-        self.pool.first_spares = spares.iter().cloned().collect();
+        self.pool.counted.extend(spares.iter().cloned());
+        self.pool.count();
     }
 
     /// The journal controller at `by` offers the spares `spares` and
@@ -1874,8 +1869,8 @@ pub fn node_families(journal: JournalId) -> Vec<String> {
 }
 
 /// The name of the shard of the node pool of `journal`: the members of the
-/// configuration of a leader and the spares that every journal controller
-/// offers.
+/// configuration of a leader and the spares that count
+/// ([module docs](self)).
 #[must_use]
 pub fn node_pool(journal: JournalId) -> String {
     format!("journal {} node pool", journal.0)
@@ -2349,11 +2344,30 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_spare_counts_once_every_controller_offers_it_and_until_it_is_gone() {
+    fn a_first_spare_counts_until_it_is_gone() {
         let mut ledger = Ledger::default();
-        ledger.first_spares(&names(&["d"]));
+        ledger.first_spares(&names(&["d", "e"]));
         ledger.lead(&[names(&["a", "b", "c"])]);
-        assert!(ledger.pool_change().is_some());
+        assert_eq!(
+            ledger.pool_change(),
+            Some((names(&["a", "b", "c", "d", "e"]), None, 3))
+        );
+        // The spares do not run yet, so the first controller offers none. A
+        // fault may have struck a member on their account, so they stay.
+        let controller = Address::from("controller");
+        ledger.offer(&controller, &[], &[]);
+        assert_eq!(ledger.pool_change(), None);
+        ledger.offer(&controller, &[], &names(&["d"]));
+        assert_eq!(
+            ledger.pool_change(),
+            Some((names(&["a", "b", "c", "e"]), None, 3))
+        );
+    }
+
+    #[test]
+    fn a_later_spare_counts_once_every_controller_offers_it_and_until_it_is_gone() {
+        let mut ledger = Ledger::default();
+        ledger.lead(&[names(&["a", "b", "c"])]);
         let (one, two) = (Address::from("controller 1"), Address::from("controller 2"));
         ledger.offer(&one, &[], &[]);
         ledger.offer(&two, &[], &[]);
