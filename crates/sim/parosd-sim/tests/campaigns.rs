@@ -332,6 +332,16 @@ fn a_journal_with_two_proxy_leaders_turns_red_when_it_loses_both() {
     );
 }
 
+/// With one replica left of two, the move off the dead machine never ends.
+#[test]
+fn a_journal_with_two_replicas_turns_red_when_it_loses_one() {
+    turns_red(
+        Level::Calm,
+        Break::TwoReplicas,
+        &["status:", "changes its members"],
+    );
+}
+
 #[test]
 fn a_journal_that_loses_two_members_of_its_grid_turns_red() {
     // With two free spares, only the lost quorum stops the heal.

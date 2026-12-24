@@ -118,6 +118,10 @@ leader, batcher, unbatcher) after a restart: the journals still answer on the
 tasks of the other machines, and only the judge "whole again" sees it.
 `TwoProxyLeaders` leaves a journal two proxy leaders of its three, so the loss
 of two machines can end its writes.
+`TwoReplicas` leaves a journal two replicas of its three, and a machine with one of
+them stops. The move of the grid off that machine then never ends, because the old
+configuration goes only when `f + 1` replicas hold the log (Matchmaker Paxos §4.5
+deploys `2f + 1` replicas). `status` says for ever that the journal changes its members.
 `PastTheEdge` stops two machines that carry members of one grid: that journal
 must not settle.
 `MatchmakersStay` loses what the controllers of the journals send to the
