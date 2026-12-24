@@ -142,6 +142,18 @@ fn a_person_types_a_command() {
 }
 
 #[test]
+fn the_time_limit_can_come_after_the_command() {
+    for line in [
+        "parosctl --cell 10.0.1.1:4500 --timeout 7 list acme",
+        "parosctl --cell 10.0.1.1:4500 list acme --timeout 7",
+        "parosctl --cell 10.0.1.1:4500 tenant list --timeout 7",
+    ] {
+        let limit = parse(line).map(|cli| cli.timeout);
+        assert_eq!(limit, Ok(Duration::from_secs(7)), "{line}");
+    }
+}
+
+#[test]
 fn a_person_gives_a_time_limit() {
     let limit = |text: &str| {
         let line = format!("parosctl --cell 10.0.1.1:4500 --timeout {text} init");

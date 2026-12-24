@@ -112,7 +112,8 @@ seconds: with a `--timeout` of a few seconds, the command can end with the error
 of the timeout.
 
 `--cell` takes several machines with commas between them. The variable
-`PAROS_CELL` stands for it.
+`PAROS_CELL` stands for it, and `PAROS_TIMEOUT` for `--timeout`. A variable
+`PAROS_*`, `PAROSD_*` or `PAROSCTL_*` that no program of paros reads is an error.
 
 A command gives up after 30 seconds, or after `--timeout SECONDS`. The error
 says what it knows: no machine answered, or the machines answer and the cell is

@@ -16,8 +16,8 @@
 #
 # The part `journal` runs journal-sim: 1200 seeds, the canary, and 50 seeds
 # of two journals on the same machines. The part `users` runs what is built on
-# the journal: parosd-sim (a cell of five machines, 100 seeds, then 8 seeds
-# in waves), the members of `replicated-state-machine-sim` (100 seeds with one
+# the journal: parosd-sim (a cell of five machines, 100 seeds, then 26
+# seeds with four machines, 26 with six, and 8 seeds in waves), the members of `replicated-state-machine-sim` (100 seeds with one
 # writer, 100 with many) and the candidates of `election-sim` (100 seeds).
 #
 # Level calm is the slowest, about 30 minutes for each part. In one job the two

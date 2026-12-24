@@ -37,12 +37,14 @@ paros-client, because a machine finds the controller as a client does.
 - `examples/cell_journals.rs` → the leader and a read of the two journals of a
   running cell. `scripts/demo-cell.sh` runs it.
 - `tests/answers.rs` → one test for each rule of the answers.
-- `tests/flags.rs` → the command line.
+- `tests/flags.rs` → the command line and the variables.
 - `scripts/cell.sh` → a cell on this host to use by hand (`docs/demo.md`).
 - `compose.yaml` and `scripts/compose.sh` → the same with Docker, for a person who
   uses paros. The flake builds the image.
 - `scripts/demo-cell.sh` → the two programs on real sockets. The `checks` job
   runs it.
+- `scripts/demo-compose.sh` → the tour of `docs/demo.md` on containers. Run it by
+  hand, no job does. `scripts/lib/demo-steps.sh` has the steps of both.
 - `tests/machine.rs` → real machines with no fault: what a machine and
   `cell init` refuse, and what a machine says of its disk. parosd-sim runs the machine under faults.
 - `tests/client/` → clients of a cell of five real machines, in the campaigns

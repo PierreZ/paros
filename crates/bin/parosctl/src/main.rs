@@ -12,10 +12,13 @@ use clap::error::ErrorKind;
 use futures::channel::mpsc::{Receiver, channel};
 use futures::{SinkExt as _, StreamExt as _};
 use moonpool_core::TokioProviders;
-use paros_client::WriteLimits;
+use paros_client::{WriteLimits, variables};
 use parosctl::program::{self, Error};
 use parosctl::terminal::Terminal;
 use parosctl::{Cli, Command, CommandError};
+
+/// A wrong command line, or a variable that no program reads.
+const USAGE: u8 = 2;
 
 /// The most lines of the input that wait for their write.
 const WAITING: usize = 4096;
@@ -128,7 +131,13 @@ fn this_host(machine: SocketAddr) -> Option<SocketAddr> {
 }
 
 fn main() -> ExitCode {
-    let mut cli = match Cli::try_parse() {
+    let cli = Cli::try_parse();
+    let helps = matches!(&cli, Err(error) if !error.use_stderr());
+    if !helps && let Err(error) = variables::check(std::env::vars_os().map(|(name, _)| name)) {
+        eprintln!("ERROR: {error}");
+        return ExitCode::from(USAGE);
+    }
+    let mut cli = match cli {
         Ok(cli) => cli,
         Err(error) => {
             let no_cell = error.kind() == ErrorKind::MissingRequiredArgument
@@ -137,7 +146,7 @@ fn main() -> ExitCode {
             if no_cell {
                 eprintln!("\nThe variable PAROS_CELL stands for `--cell'.");
             }
-            return ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(2));
+            return ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(USAGE));
         }
     };
     if cli.reach.listen.is_none() {
