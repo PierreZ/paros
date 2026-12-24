@@ -131,6 +131,21 @@
           buildInputs = specularTools;
         };
 
+        # A cell of five parosd on this host (docs/demo.md): `nix run .#cell` builds
+        # the programs of the checkout it is started in, and runs scripts/cell.sh.
+        apps.cell = {
+          type = "app";
+          program = "${pkgs.writeShellApplication {
+            name = "paros-cell";
+            runtimeInputs = [ rust-toolchain pkgs.gcc pkgs.git ];
+            text = ''
+              root=$(git rev-parse --show-toplevel)
+              export IN_NIX_SHELL=''${IN_NIX_SHELL:-impure}
+              exec "$root/scripts/cell.sh" "$@"
+            '';
+          }}/bin/paros-cell";
+        };
+
         packages.specular = specular;
 
         apps.specular = {

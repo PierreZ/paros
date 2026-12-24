@@ -117,17 +117,9 @@ impl Looker {
 
     /// Changes the answer to `health` as a wrong controller would give it.
     pub(crate) fn change_health(&self, machines: &mut [MachineHealth]) {
-        for machine in machines {
-            match self.planted {
-                Some(Break::HealthHidesTask) => {
-                    machine.tasks.pop();
-                }
-                Some(Break::HealthTrustsAddress)
-                    if self.record.gone_since(MachineId(machine.machine)).is_some() =>
-                {
-                    machine.set_health(Health::Answers);
-                }
-                _ => {}
+        if self.planted == Some(Break::HealthHidesTask) {
+            for machine in machines {
+                machine.tasks.pop();
             }
         }
     }

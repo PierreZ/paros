@@ -20,8 +20,8 @@ Lay the acceptors out in a grid of `r` rows and `w` columns, with `r, w >= 2`
 A write needs **every** acceptor of its column; an election needs **every** acceptor of one row.
 A row and a column always share one acceptor, so an election meets every write.
 
-When an acceptor is down, its column cannot take a write. The leader never sends an `Accept`
-again: when the log stalls, new rounds move the slot to the other columns.
+When an acceptor is down, its column cannot take a write. The leader gives
+the slots to the other columns. A slot already on its way moves in a new round.
 
 ## Stop some acceptors
 
@@ -35,12 +35,13 @@ a leader asks before it counts a vote.
 <ul>
 <li>It does not make one machine faster. When all acceptors share one disk, a majority does less work.</li>
 <li>An election pays for the grid: it needs a whole row, so one acceptor down in each row stops every election.</li>
-<li>One acceptor down stops its whole column until a new round moves the slot. A majority would not notice it.</li>
+<li>One acceptor down stops its column. A majority would not notice it.</li>
 </ul>
 </aside>
 
 ## In paros
 
 - [`QuorumSystem::grid`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/membership/quorum_system.rs) builds the grid, and `column_of` picks the column of a slot.
+- [`node/columns.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/node/columns.rs) skips such a column.
 - [`node/recover.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/node/recover.rs) opens the new round, which gives the slot the next pair of proxy leader and column.
 - The [Quorums](../../paxos/quorums/) page steps through a grid run, message by message.

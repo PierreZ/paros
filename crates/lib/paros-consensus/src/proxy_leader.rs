@@ -4,8 +4,11 @@
 //! A Multi-Paxos leader has two jobs — *sequencing* commands into slots and
 //! *broadcasting* each slot's `Accept`, folding the `Accepted`s and emitting
 //! the `Commit` — and only the first is serial. Compartmentalization 1 peels
-//! the second off onto proxy leaders, so the leader handles two messages per
-//! command instead of `3f + 4`. A proxy **contributes nothing to the
+//! the second off onto proxy leaders, so the leader of the paper handles two
+//! messages per command instead of `3f + 4`. The leader of paros handles
+//! three as proposer and learner: the proxy's `Commit` reaches it too. Its
+//! node also votes when the round addresses it (D17 of
+//! `docs/design/paper-departures.md`). A proxy **contributes nothing to the
 //! decision**: it votes on nothing, orders nothing, adopts no round
 //! (frankenpaxos §3(b)), so which proxy runs a round cannot break
 //! agreement — a chosen value is still exactly what a Phase-2 quorum
@@ -142,7 +145,8 @@ pub struct ProxyCounters {
     pub delegated: u64,
     /// Delegations of a round this proxy holds pending: a duplicate.
     pub duplicates: u64,
-    /// Delegations ignored: a round this proxy holds done, a ballot below
+    /// Delegations ignored: a round this proxy holds done, a column that the
+    /// configuration does not have (none on a grid), a ballot below
     /// its highest, a round the watermark may have forgotten, a
     /// configuration the deployment does not carry, a misrouted reply
     /// party; and beats below its highest ballot.
@@ -263,7 +267,10 @@ impl ProxyLeader {
                 command,
                 config,
                 chosen,
-            } => self.on_delegated(reply_to, leader, ballot, slot, command, config, chosen),
+                column,
+            } => self.on_delegated(
+                reply_to, leader, ballot, slot, command, config, chosen, column,
+            ),
             Message::Accepted {
                 from,
                 ballot,
@@ -335,6 +342,7 @@ impl ProxyLeader {
         command: Command,
         config: Option<AcceptorConfig>,
         chosen: Slot,
+        column: Option<usize>,
     ) {
         // Wire hygiene: a delegation names the proxy it is for; one that
         // names another party reached this process by mistake and is not
@@ -354,6 +362,11 @@ impl ProxyLeader {
                 return;
             }
         };
+        // The round runs on one column of a grid, and on none of a majority.
+        if !config.has_column(column) {
+            self.counters.ignored += 1;
+            return;
+        }
         if ballot < self.highest {
             // A later ballot won Phase 1: its leader recovers whatever this
             // round could still choose, so the round is not needed.
@@ -409,6 +422,10 @@ impl ProxyLeader {
                 *round.command() == command,
                 "a delegation of a pending round carries the round's command"
             );
+            assert!(
+                round.column() == column,
+                "a delegation of a pending round carries the round's column"
+            );
             probe!(
                 reachable,
                 "proxy: a duplicate delegation of a pending round is ignored"
@@ -416,7 +433,6 @@ impl ProxyLeader {
             self.counters.duplicates += 1;
             return;
         }
-        let column = config.column_of(slot, ballot.round);
         // The proxy casts no vote: it is not an acceptor.
         rounds
             .pending
@@ -437,6 +453,7 @@ impl ProxyLeader {
                 command,
                 config: None,
                 chosen: Slot(0),
+                column: None,
             },
         ));
         assert!(

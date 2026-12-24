@@ -155,7 +155,7 @@ impl System for ParosJournals {
 
     fn processes(&self, builder: SimulationBuilder) -> SimulationBuilder {
         let builder = runner::processes(builder, &Arc::new(self.clone()), self.level);
-        nemeses(builder, self.level, &self.journals())
+        nemeses(builder, self.level, &self.journals(), None)
     }
 
     async fn connect(&self, ctx: &SimContext) -> SimulationResult<Connection> {

@@ -118,6 +118,11 @@ impl ColocatedNode {
             first_unchosen.max(first_slot),
         );
 
+        // The allocator frontier the durable log implies: one past the highest
+        // record read back.
+        let mut proposer = Proposer::new();
+        proposer.set_next_slot(next_slot);
+
         let pool = config.pool().to_vec();
         let mut node = Self {
             config,
@@ -161,6 +166,7 @@ impl ColocatedNode {
             pull_index: None,
             pull_beats: 0,
             answered: super::proxies::Answered::default(),
+            heard: super::columns::Heard::default(),
             recover: RecoverClock::default(),
             catch_up: CatchUp::default(),
             reported: Slot(0),
@@ -169,13 +175,7 @@ impl ColocatedNode {
             election_timeout: 0,
             needs_election_timeout: true,
             counters: NodeCounters::default(),
-            proposer: {
-                let mut proposer = Proposer::new();
-                // The allocator frontier the durable log implies: one past the
-                // highest record read back (see the local binding above).
-                proposer.set_next_slot(next_slot);
-                proposer
-            },
+            proposer,
             matchmaking: None,
             query: super::query::MatchQuery::default(),
             pending_match_requests: Vec::new(),

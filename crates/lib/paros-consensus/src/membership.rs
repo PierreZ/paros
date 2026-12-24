@@ -26,10 +26,9 @@
 //!
 //! **Addressing crosses the same boundary.** A grid does not only *judge*
 //! Phase 2 by column, it *addresses* it by column: every slot's `Accept`
-//! goes to one column ([`QuorumSystem::column_of`], under the pair rule of
-//! `AcceptorConfig::column_of`, a pure function of the slot and the round so
-//! every party that sees the ballot derives the same column without
-//! carrying it), and the round is decided by that
+//! goes to one column: the one that the leader picks (`node/columns.rs`), by the
+//! pair rule of `AcceptorConfig::column_of` unless that column is late. The
+//! leader's delegation names it to a proxy leader. And the round is decided by that
 //! column alone (`QuorumSystem::is_phase2_quorum_in`). That is
 //! Compartmentalized Paxos's §3.2: every acceptor sees `1 / cols` of the
 //! commands. A majority names no column and addresses

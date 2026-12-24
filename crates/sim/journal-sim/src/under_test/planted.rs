@@ -1,28 +1,33 @@
-//! The planted breaks of a journal that must settle: each one keeps a
-//! change of members, or a member that learns the log, from ever ending, and
-//! the judge of the quiet tail ([`crate::judge::settle`]) must turn red on
-//! it.
+//! The planted breaks of a journal: each one breaks one rule, and a judge
+//! must turn red on it.
 //!
 //! A break is a thin wrapper around the network of a node or a controller
-//! ([`Planted`]): it drops, for good, the packets that one step needs. The
-//! code of the task does not know it. So each break is a journal that never
-//! settles, and no other part of the journal changes. The break of a fault
+//! ([`Planted`]), and the code of the task does not know it. Most breaks
+//! drop, for good, the packets that one step needs: a change of members, or
+//! a member that learns the log, never ends, and the judge of the quiet tail
+//! ([`crate::judge::settle`]) names it. [`Break::TwoLearners`] changes the
+//! floor point of a beat, and [`Break::FloorIsLearned`] the watermark of the
+//! answer to one: the journal loses slots. The break of a fault
 //! rule ([`past_the_edge`]) changes only what the fault engine protects.
 
+use std::collections::BTreeMap;
 use std::io;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use moonpool_sim::{Keep, SimContext, TimeProvider, shard};
-use paros_consensus::Message;
 use paros_consensus::journal::JournalId;
 use paros_consensus::matchmaker::{MatchPurpose, ReconfigurePurpose, ToMatchmaker};
 use paros_consensus::membership::QuorumSystem;
+use paros_consensus::{Ballot, Message, NodeId, Slot};
 use paros_journal::config::Address;
 use paros_journal::ports::Network;
 use paros_journal::shard::keep_for;
 use paros_journal::wire::Packet;
 
-/// A planted break of a journal that must settle.
+use super::starvation::teaches;
+
+/// A planted break of a journal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Break {
     /// A move never ends: the leader's garbage collection never reaches a
@@ -39,6 +44,17 @@ pub enum Break {
     /// never hears what was chosen, from the leader or from a peer. It votes
     /// and follows the leader like any other.
     Lag,
+    /// The floor point asks for two learners, whatever the size of the
+    /// configuration: a leader of five members lets them drop their votes
+    /// below a slot that two disks hold (#1968 (the floor point uses
+    /// f = 1)). A configuration of three has this floor point without the
+    /// break.
+    TwoLearners,
+    /// The leader takes the acceptor floor that a follower reports for a
+    /// proof that the follower learned every slot below it (#1962 (GC forgets
+    /// the learners of the prefix)): a move onto nodes that lag ends, and the
+    /// old nodes leave with the only copies of the prefix.
+    FloorIsLearned,
 }
 
 impl Break {
@@ -62,16 +78,14 @@ impl Break {
     /// Does this break hide `packet` from the task that receives it?
     fn hides(self, packet: &Packet) -> bool {
         self == Break::Lag
-            && matches!(
-                packet,
-                Packet::Peer {
-                    message: Message::Commit { .. }
-                        | Message::CatchUpResponse { .. }
-                        | Message::ChosenWatermark { .. }
-                        | Message::TrimmedTo { .. },
-                    ..
-                }
-            )
+            && (teaches(packet)
+                || matches!(
+                    packet,
+                    Packet::Peer {
+                        message: Message::ChosenWatermark { .. },
+                        ..
+                    }
+                ))
     }
 }
 
@@ -82,10 +96,96 @@ pub struct Planted<N> {
     pub inner: N,
     /// The break, `None` for the journal as it is.
     pub planted: Option<Break>,
+    /// The last watermark that each follower reported to this node, with the
+    /// ballot of the beat that it answered ([`Break::TwoLearners`]).
+    reported: Mutex<BTreeMap<NodeId, (Ballot, Slot)>>,
+}
+
+/// Raises the watermark of a beat ack to the acceptor floor beside it.
+fn trust_floor(packet: &mut Packet) {
+    if let Packet::Peer {
+        message:
+            Message::HeartbeatAck {
+                floor: Some(floor),
+                chosen_watermark,
+                ..
+            },
+        ..
+    } = packet
+    {
+        *chosen_watermark = (*chosen_watermark).max(*floor);
+    }
+}
+
+impl<N> Planted<N> {
+    /// The network `inner` with the break `planted`.
+    pub fn new(inner: N, planted: Option<Break>) -> Self {
+        Self {
+            inner,
+            planted,
+            reported: Mutex::default(),
+        }
+    }
+
+    /// Notes the watermark that a beat ack reports.
+    fn hear(&self, packet: &Packet) {
+        if let Packet::Peer {
+            message:
+                Message::HeartbeatAck {
+                    from,
+                    ballot,
+                    chosen_watermark,
+                    ..
+                },
+            ..
+        } = packet
+        {
+            let mut reported = self.reported.lock().unwrap_or_else(PoisonError::into_inner);
+            reported.insert(*from, (*ballot, *chosen_watermark));
+        }
+    }
+
+    /// Raises the floor point of a beat to the one of a configuration with
+    /// f = 1: the second highest watermark of its members, and never above
+    /// the chosen prefix of the leader. Two members hold every slot below it.
+    fn raise(&self, packet: &mut Packet) {
+        if let Packet::Peer {
+            message:
+                Message::Heartbeat {
+                    from,
+                    ballot,
+                    commit,
+                    config: Some(config),
+                    floor,
+                    ..
+                },
+            ..
+        } = packet
+        {
+            let reported = self.reported.lock().unwrap_or_else(PoisonError::into_inner);
+            let own = commit.map_or(Slot(0), |last| Slot(last.0 + 1));
+            let mut held: Vec<Slot> = config
+                .members()
+                .iter()
+                .filter_map(|member| match reported.get(member) {
+                    _ if member == from => Some(own),
+                    Some((of, watermark)) if of == ballot => Some(*watermark),
+                    _ => None,
+                })
+                .collect();
+            held.sort_unstable();
+            if let Some(second) = held.iter().rev().nth(1) {
+                *floor = (*floor).max((*second).min(own));
+            }
+        }
+    }
 }
 
 impl<N: Network> Network for Planted<N> {
-    async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
+    async fn send(&self, to: &Address, mut packet: Packet) -> io::Result<()> {
+        if self.planted == Some(Break::TwoLearners) {
+            self.raise(&mut packet);
+        }
         if self.planted.is_some_and(|planted| planted.drops(&packet)) {
             return Ok(());
         }
@@ -94,7 +194,11 @@ impl<N: Network> Network for Planted<N> {
 
     async fn receive(&self) -> io::Result<Packet> {
         loop {
-            let packet = self.inner.receive().await?;
+            let mut packet = self.inner.receive().await?;
+            if self.planted == Some(Break::FloorIsLearned) {
+                trust_floor(&mut packet);
+            }
+            self.hear(&packet);
             if !self.planted.is_some_and(|planted| planted.hides(&packet)) {
                 return Ok(packet);
             }

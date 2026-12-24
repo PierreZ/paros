@@ -52,6 +52,9 @@ end.
   answer says.
 - **Booked**: a machine runs a task that the control journal does not book
   there.
+- **Shape**: two tasks of one role of a journal are on one machine.
+- **Whole again**: after the faults stop, a machine does not run a task that is
+  booked on it and that keeps nothing on disk. A task that ended does not run.
 - **One state**: a machine that is asked for a created journal says that there is
   none, or gives another booking. The client names the position of the creation,
   or none, as a new client.
@@ -70,8 +73,9 @@ end.
   that nobody sent, or loses an acknowledged one.
 - **Liveness**: the cell or a journal does not settle after the faults stop, or
   no controller stays, or a machine does not come in service.
-- **Health**: at any moment, the controller says that a machine answers whose disk
-  is lost for some rounds of the check. After the faults stop, the controller
+- **Health**: a controller still says that a machine answers whose disk is lost,
+  two rounds of the check after the one that ran at the loss. It holds from the
+  first round of a run to the last one. After the faults stop, the controller
   says of a machine that it answers when it does not, or the reverse. Or it names
   other tasks of a machine than the cell books on it, or a lost task as one that
   runs. The harness
@@ -79,6 +83,10 @@ end.
   and always when another machine lost its disk before. It takes only a machine
   that every journal can heal without: a journal has two spares, and a lost
   store uses one.
+- **Lost machines that stay away**: a journal does not settle, or takes no write,
+  while the machine that is down, and one that lost its disk before, stay away to
+  the end. A machine that comes back with an empty disk is a new one: no task of
+  the old one runs on it.
 - **Status**: `parosctl status` shows as one that answers a machine that was
   down for the whole command, or one whose address a new machine has. After the
   faults stop, it does not come to the truth: the machines with their members
@@ -100,6 +108,11 @@ them again.
 it. `FormatAgain` gives a wiped machine its old id. `OlderManifest` loses the
 last "formatted" record. `LosesManifest` loses the whole manifest with no fault.
 `LosesStore` loses the stores of the matchmakers of a machine with no fault.
+`NoDiskless` is one machine that runs no task without a disk (controller, proxy
+leader, batcher, unbatcher) after a restart: the journals still answer on the
+tasks of the other machines, and only the judge "whole again" sees it.
+`TwoProxyLeaders` leaves a journal two proxy leaders of its three, so the loss
+of two machines can end its writes.
 `StopsReading` is a machine that reads the control journal one time after its
 start, and then only when a client asks for something that it does not hold.
 `LeadsWithoutTerm` takes the control journal with no turn. `LeadsLate` takes it

@@ -17,7 +17,7 @@ use paros_consensus::contract::{Audience, MemStorage, ResultBatch};
 use paros_consensus::journal::{
     ClientId, Command, Entry, JournalId, Op, Outcome, Request, RequestId, Seq, WriterMode,
 };
-use paros_consensus::membership::{ProxyId, QuorumSystem, ReaderId, ReplicaId, UnbatcherId};
+use paros_consensus::membership::{ProxyId, ReaderId, ReplicaId, UnbatcherId};
 use paros_consensus::node::{Delegation, ProposeResult};
 use paros_consensus::reader::Reader;
 use paros_consensus::replica::{Committed, replies_of};
@@ -519,14 +519,7 @@ impl Run {
 
     /// One message step.
     fn record(&mut self, id: u64, from: Who, to: Who, message: &Message, lost: bool) {
-        let view = message_view(
-            0,
-            from.number(),
-            to.number(),
-            0,
-            message,
-            QuorumSystem::Majority,
-        );
+        let view = message_view(0, from.number(), to.number(), 0, message, None);
         let carried = content::node_message(message, true);
         let mut says = says(from, to, message);
         if lost {
@@ -683,7 +676,7 @@ impl Run {
                     wired.to.number(),
                     0,
                     &wired.message,
-                    QuorumSystem::Majority,
+                    None,
                 );
                 Flight {
                     id: wired.id,

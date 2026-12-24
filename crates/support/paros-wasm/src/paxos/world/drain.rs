@@ -86,7 +86,7 @@ impl World {
     /// Under a grid a slot is decided by **one column**, and an acceptor
     /// outside it is a member of the configuration whose vote for that slot
     /// counts toward nothing. The fact is read off the configuration itself
-    /// (`is_phase2_addressee` over the slot's own column), so the line is only
+    /// (`is_phase2_addressee` over the column of the open round), so the line is only
     /// ever printed when the tally really is about to ignore the vote.
     fn note_stray_vote(&mut self, id: NodeId, message: &Message) {
         let Message::Accepted {
@@ -95,12 +95,15 @@ impl World {
         else {
             return;
         };
-        let (from, slot, round) = (*from, *slot, ballot.round);
+        let (from, slot) = (*from, *slot);
         let Some(node) = self.node(id) else {
             return;
         };
         let config = node.acceptors();
-        let Some(column) = config.column_of(slot, round) else {
+        if node.ballot() != *ballot {
+            return;
+        }
+        let Some(column) = node.round_column(slot) else {
             return;
         };
         if config.is_phase2_addressee(from, Some(column)) {

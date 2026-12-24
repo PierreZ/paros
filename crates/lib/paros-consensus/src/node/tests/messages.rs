@@ -63,6 +63,7 @@ pub(super) fn accept(from: u64, b: Ballot, slot: u64, command: Command) -> Messa
         command,
         config: None,
         chosen: Slot(0),
+        column: None,
     }
 }
 

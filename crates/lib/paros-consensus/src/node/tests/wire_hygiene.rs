@@ -191,6 +191,7 @@ fn accept_replying_to(reply_to: Party) -> Message {
         command: ucmd(1, 1, 1),
         config: None,
         chosen: Slot(0),
+        column: None,
     }
 }
 
@@ -545,6 +546,7 @@ fn the_sender_of_a_request_is_its_reply_address() {
         floor: None,
         watermark: None,
         chosen_watermark: Slot(0),
+        beat: 0,
     };
     assert_eq!(ack.sender(), Party::Node(NodeId(4)));
 }

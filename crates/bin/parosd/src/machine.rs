@@ -40,6 +40,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fmt;
 use std::io;
+use std::mem;
 use std::net::SocketAddr;
 use std::pin::pin;
 use std::time::Duration;
@@ -63,10 +64,6 @@ use paros_protocol::{
     CatalogRequest, CatalogServer, CellControllerRef, FormReply, FormRequest, FormationRequest,
     FormationServer, IdentifyReply, Status, WHERE_IS, WhereIs,
 };
-
-/// With a fault point on, a new machine waits less than this number of times
-/// [`Settings::follow`] before it registers.
-const SLOW_REGISTER: u32 = 60;
 
 use prost::Message;
 
@@ -152,6 +149,10 @@ impl Settings {
         }
     }
 }
+
+/// With a fault point on, a new machine waits less than this number of times
+/// [`Settings::follow`] before its first try to register.
+const SLOW_REGISTER: u32 = 20;
 
 /// Why a machine stopped.
 #[derive(Debug)]
@@ -254,6 +255,7 @@ async fn life<P: RpcProviders, W: Watch>(
         running: BTreeMap::new(),
         unnamed: Vec::new(),
         ticket: None,
+        tried: false,
     };
     let (driver, tasks) = (pin!(driver.run().fuse()), pin!(runner.run(started).fuse()));
     let on = Machinery {
@@ -287,6 +289,8 @@ struct Machine<'a, S: LocalStorageProvider> {
     unnamed: Vec<Task>,
     /// The ticket of the last answer to `identify`.
     ticket: Option<u64>,
+    /// It tried to register since its start.
+    tried: bool,
 }
 
 impl<S: LocalStorageProvider> Machine<'_, S> {
@@ -465,13 +469,17 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
     /// Registers this machine with the controller. After a call with no
     /// answer to use, it waits before it ends: the machine then tries again.
     fn register<'c, P: RpcProviders, W>(
-        &self,
+        &mut self,
         on: &'c Machinery<'_, P, W>,
     ) -> impl Future<Output = Result<(), JoinError>> + use<'c, P, W, S> {
         let manifest = self.disk.manifest();
         let (machine, socket) = (manifest.machine(), manifest.socket());
+        let is_first = !mem::replace(&mut self.tried, true);
+        if is_first {
+            events::registers();
+        }
         async move {
-            if buggify_named!("parosd: a new machine is slow to register", 0.5) {
+            if is_first && buggify_named!("parosd: a new machine is slow to register", 0.5) {
                 let turns = on.providers.random().random_range(1..SLOW_REGISTER);
                 let _ = on.providers.time().sleep(turns * on.settings.follow).await;
             }
@@ -557,7 +565,10 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
 /// It refused the machine for good.
 fn is_taken(done: Result<(), JoinError>) -> Result<bool, MachineError> {
     match done {
-        Ok(()) => Ok(true),
+        Ok(()) => {
+            events::registered();
+            Ok(true)
+        }
         // The controller did not take it yet.
         Err(JoinError::Call(_)) => Ok(false),
         Err(error) => Err(MachineError::Broken(error.to_string())),

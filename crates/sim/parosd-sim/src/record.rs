@@ -24,6 +24,7 @@
 //! judge of votes and the judge of the quiet tail.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -37,7 +38,8 @@ use moonpool_sim::{
 use paros_consensus::journal::{JournalId, Seq};
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry};
 use paros_consensus::{Ballot, Value};
-use paros_control::cell::{Booking, Description, MachineId, Plan, Task, TenantId};
+use paros_control::cell::health::{Health, SILENT_AFTER};
+use paros_control::cell::{Booking, Cell, Description, MachineId, Plan, Task, TenantId, View};
 use paros_journal::config::Role;
 use paros_journal_moonpool::address;
 use parosd::Found;
@@ -47,7 +49,7 @@ use crate::ledger::Ledger;
 use crate::machine::Pace;
 use crate::program::waves;
 use crate::reigns::Reigns;
-use crate::socket;
+use crate::{shape, socket};
 
 const KEY: &str = "parosd-sim record";
 
@@ -82,6 +84,8 @@ struct Inner {
     waves: bool,
     /// The machine that the quiet tail holds down.
     held: Option<String>,
+    /// How many runs of a task began.
+    runs: u64,
     /// The last move of each journal, by the ballot that ends it, with how
     /// many more of its garbage collections the network loses.
     moves: BTreeMap<JournalId, (Ballot, u32)>,
@@ -132,18 +136,42 @@ struct Machine {
     wipes: usize,
     /// The id that it had at its last start on this disk.
     id: Option<MachineId>,
-    /// The ids that it had on the disks that it lost, with the time when it
-    /// started without them.
-    gone: Vec<(MachineId, Duration)>,
+    /// The ids that it had on the disks that it lost.
+    gone: Vec<MachineId>,
+    /// The rounds of the health check that it ended as the controller since
+    /// its last start, and that said that a lost id answers.
+    fooled: BTreeMap<MachineId, u32>,
     /// Its manifest is on the disk: a task ran, from a store or for a lost
     /// node, or a start found it.
     kept: bool,
     /// The tasks that ran from a store of its disk.
     stores: BTreeSet<Task>,
+    /// The tasks that it runs now, each with the number of its [`Run`].
+    running: BTreeMap<Task, u64>,
     /// The cell of the tasks that it runs since its last start.
     cell: Option<TenantId>,
     /// The manifest that a planted break did not finish to write.
     planting: Option<Vec<Vec<u8>>>,
+}
+
+/// One run of a task, from [`Record::runs`] on. The task runs no more once this
+/// drops, except when a later run of it began.
+pub struct Run {
+    record: Record,
+    ip: String,
+    task: Task,
+    number: u64,
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        let mut inner = self.record.lock();
+        if let Some(machine) = inner.machines.get_mut(&self.ip)
+            && machine.running.get(&self.task) == Some(&self.number)
+        {
+            machine.running.remove(&self.task);
+        }
+    }
 }
 
 fn now_ms(ctx: &SimContext) -> u64 {
@@ -173,16 +201,21 @@ fn disk_struck(ctx: &SimContext) -> bool {
     ctx.faults().count(struck) > 0
 }
 
-/// The name of `task` in the event stream of its journal.
+/// The name of `task` in the event stream of its journal. A cell counts its
+/// ids from one, and the tasks with an index count from the top.
 fn task_id(task: Task) -> TaskId {
     match task.role {
         Role::Matchmaker(id) => matchmaker_task(id),
         Role::Node(id) | Role::Controller(id) => node_task(id),
-        Role::Batcher(_) | Role::Unbatcher(_) | Role::ProxyLeader(_) => {
-            unreachable!("a cell books no stateless task")
-        }
+        Role::Batcher(index) => from_the_top(3 * index),
+        Role::Unbatcher(index) => from_the_top(3 * index + 1),
+        Role::ProxyLeader(index) => from_the_top(3 * index + 2),
         Role::Replica(_) => unreachable!("a cell books no replica"),
     }
+}
+
+fn from_the_top(n: usize) -> TaskId {
+    TaskId(u16::MAX - u16::try_from(n).expect("a journal has few tasks of a role"))
 }
 
 impl Record {
@@ -440,13 +473,12 @@ impl Record {
         let machine = inner.machines.entry(ip.to_owned()).or_default();
         machine.starts += 1;
         machine.cell = None;
+        machine.running.clear();
+        machine.fooled.clear();
         let disk_gone = wipes > machine.wipes;
         machine.wipes = wipes;
         if disk_gone {
-            let last = machine.id.take();
-            machine
-                .gone
-                .extend(last.map(|last| (last, ctx.time().now())));
+            machine.gone.extend(machine.id.take());
             machine.kept = false;
         }
         drop(inner);
@@ -468,9 +500,7 @@ impl Record {
         };
         let last = machine.id.replace(id);
         let last = last.filter(|last| *last != id);
-        machine
-            .gone
-            .extend(last.map(|last| (last, ctx.time().now())));
+        machine.gone.extend(last);
         machine.kept = found == Found::Manifest;
         if !right {
             let why = format!("one id: {me} is {:x} now, and it found {found:?}", id.0);
@@ -481,11 +511,58 @@ impl Record {
         }
     }
 
-    /// Since when `machine` has no disk: its address then started without it.
-    pub(crate) fn gone_since(&self, machine: MachineId) -> Option<Duration> {
-        let inner = self.lock();
-        let mut gone = inner.machines.values().flat_map(|one| &one.gone);
-        gone.find(|(id, _)| *id == machine).map(|(_, since)| *since)
+    /// The controller on the machine at `ip` ended a round of the health check
+    /// with `view`.
+    ///
+    /// A machine can answer the round that runs when it loses its disk. No
+    /// later round gets an answer from its id, so [`SILENT_AFTER`] rounds
+    /// later the controller must say that it is silent. The rounds are the
+    /// only measure here: the clock of a machine is its own, and a machine can
+    /// stop for a long time between two rounds.
+    ///
+    /// With `trusts` it reads the round of a controller that does not look at
+    /// the id in an answer ([`Break::HealthTrustsAddress`]).
+    ///
+    /// [`Break::HealthTrustsAddress`]: crate::planted::Break::HealthTrustsAddress
+    pub(crate) fn round(&self, ip: &str, view: &View, trusts: bool) {
+        let mut inner = self.lock();
+        let lost = |id: &MachineId| {
+            let mut machines = inner.machines.iter();
+            machines.find(|(_, one)| one.gone.contains(id))
+        };
+        let (mut fooled, mut silent) = (Vec::new(), 0);
+        for (id, seen) in view.machines() {
+            let Some((at, machine)) = lost(id) else {
+                continue;
+            };
+            // Another id is at its address now, and did not register.
+            let is_new = machine.id.is_some() && inner.up.contains(at);
+            match seen.health() {
+                _ if trusts && is_new => fooled.push(*id),
+                Health::Answers => fooled.push(*id),
+                Health::Silent if is_new => silent += 1,
+                Health::Silent | Health::Unknown => {}
+            }
+        }
+        if silent > 0 {
+            let count = inner
+                .counts
+                .entry("health of a machine that did not register");
+            *count.or_default() += silent;
+        }
+        let controller = inner.machines.entry(ip.to_owned()).or_default();
+        let mut reds = Vec::new();
+        for id in fooled {
+            let rounds = controller.fooled.entry(id).or_default();
+            *rounds += 1;
+            if *rounds == SILENT_AFTER + 1 {
+                reds.push(format!(
+                    "health: {ip} says for {rounds} rounds that {:x} answers, and its disk is lost",
+                    id.0
+                ));
+            }
+        }
+        inner.reds.extend(reds);
     }
 
     /// The control journal showed `records` from `from`.
@@ -527,12 +604,16 @@ impl Record {
         inner
             .machines
             .get(ip)
-            .map_or_default(|one| one.gone.iter().map(|(id, _)| *id).collect())
+            .map_or_default(|one| one.gone.clone())
     }
 
     /// The machine of `ctx` stopped.
     pub fn stops(&self, ip: &str) {
-        self.lock().up.remove(ip);
+        let mut inner = self.lock();
+        inner.up.remove(ip);
+        if let Some(machine) = inner.machines.get_mut(ip) {
+            machine.running.clear();
+        }
     }
 
     /// The machine of `ctx` lost its disk: every task that ran from it is
@@ -558,6 +639,10 @@ impl Record {
     }
 
     /// The store of `task` is lost.
+    ///
+    /// # Panics
+    ///
+    /// When `task` keeps nothing on disk.
     pub fn lose(&self, task: Task, ctx: &SimContext) {
         if !self.lock().lost.insert(task) {
             return;
@@ -566,17 +651,19 @@ impl Record {
         let recorder = self.recorder(task, ctx);
         match task.role {
             Role::Node(_) => recorder.wiped(),
-            _ => recorder.matchmaker_lost(),
+            Role::Matchmaker(_) => recorder.matchmaker_lost(),
+            role => panic!("a {} keeps nothing to lose", role.name()),
         }
     }
 
-    /// The machine of `ctx` runs `task` now.
-    pub fn runs(&self, task: Task, ctx: &SimContext) {
+    /// The machine of `ctx` runs `task` now, until the caller drops the [`Run`].
+    #[must_use]
+    pub fn runs(&self, task: Task, ctx: &SimContext) -> Run {
         self.note(ctx, format_args!("runs {}", task.name()));
         let me = ctx.my_ip();
         let created = self.created(task.journal);
+        let run = self.begin(task, me);
         let mut inner = self.lock();
-        inner.machines.entry(me.to_owned()).or_default().kept = true;
         if let Some(journal) = created {
             let here = address(socket(me), &task.name());
             let booked = journal.config().address(task.role) == Some(&here);
@@ -586,7 +673,7 @@ impl Record {
                 let why = format!("booked: {me} runs {}, which is not its task", task.name());
                 inner.reds.push(why);
             }
-            return;
+            return run;
         }
         inner.machines.entry(me.to_owned()).or_default().cell = Some(task.tenant);
         let other = inner
@@ -595,6 +682,63 @@ impl Record {
             .find(|(_, machine)| machine.cell.is_some_and(|cell| cell != task.tenant));
         let why = other.map(|(ip, _)| format!("one cell: {me} and {ip} hold two plans"));
         inner.reds.extend(why);
+        run
+    }
+
+    /// A new run of `task` on the machine at `ip`.
+    fn begin(&self, task: Task, ip: &str) -> Run {
+        let mut inner = self.lock();
+        inner.runs += 1;
+        let number = inner.runs;
+        let machine = inner.machines.entry(ip.to_owned()).or_default();
+        machine.kept = true;
+        machine.running.insert(task, number);
+        drop(inner);
+        Run {
+            record: self.clone(),
+            ip: ip.to_owned(),
+            task,
+            number,
+        }
+    }
+
+    /// Each journal of `cell` that has one proxy leader on a machine that runs
+    /// as the one it is booked on, and the index of this proxy leader.
+    #[must_use]
+    pub fn with_one_proxy_leader(&self, cell: &Cell) -> Vec<(JournalId, usize)> {
+        let inner = self.lock();
+        let runs = |on: MachineId| {
+            let ip = cell.machines()[&on].socket.ip().to_string();
+            let machine = inner.machines.get(&ip);
+            inner.up.contains(&ip) && machine.is_some_and(|one| one.id == Some(on))
+        };
+        let only = |booking: &Booking| {
+            let mut left = booking.tasks().filter_map(|(role, on)| match role {
+                Role::ProxyLeader(index) if runs(on) => Some(index),
+                _ => None,
+            });
+            let first = left.next()?;
+            left.next().is_none().then_some((booking.journal, first))
+        };
+        cell.bookings().filter_map(only).collect()
+    }
+
+    /// Whether the machine of `ctx` ran a task before on its disk.
+    #[must_use]
+    pub fn ran_before(&self, ctx: &SimContext) -> bool {
+        let inner = self.lock();
+        inner.machines.get(ctx.my_ip()).is_some_and(|one| one.kept)
+    }
+
+    /// Each task of `cell` with no store that must run now and does not.
+    #[must_use]
+    pub fn stopped(&self, cell: &Cell) -> Vec<Task> {
+        let inner = self.lock();
+        let now = |at: SocketAddr, task: &Task| {
+            let machine = inner.machines.get(&at.ip().to_string())?;
+            Some((machine.id?, machine.running.contains_key(task)))
+        };
+        shape::stopped(cell, now).collect()
     }
 
     /// Whether a journal of `plan` lost most of its first nodes or most of
@@ -729,6 +873,18 @@ mod tests {
         journal: JournalId(2),
         role: Role::Matchmaker(MatchmakerId(3)),
     };
+
+    #[test]
+    fn the_end_of_an_old_run_does_not_end_the_new_one() {
+        let record = Record::default();
+        let runs = || record.lock().machines["m"].running.contains_key(&TASK);
+        let old = record.begin(TASK, "m");
+        let new = record.begin(TASK, "m");
+        drop(old);
+        assert!(runs(), "the new run goes on");
+        drop(new);
+        assert!(!runs(), "no run is left");
+    }
 
     fn floor(round: u64) -> [MatchmakerWriteOp; 1] {
         let watermark = Ballot {

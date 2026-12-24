@@ -30,9 +30,9 @@ exit codes:
 The program raises its soft limit of open files to the hard one: each store
 holds about four files.
 
-Whoever runs the program starts it again after 75. `scripts/demo-cell.sh` has
-the loop, and runs five machines on one host. `docs/demo.md` is that demo, to
-type by hand.
+Whoever runs the program starts it again after 75. `scripts/cell.sh` has the
+loop, and keeps a cell of five machines on one host (`nix run .#cell`).
+`docs/demo.md` is a tour of it.
 
 The library:
 
@@ -94,9 +94,9 @@ again: a late write of the old process can still land.
 
 ## Examples
 
-`examples/cell_sim.rs` runs `parosctl` against a cell of three played machines
-under moonpool-sim. The controller dies after it wrote a journal and before it
-answers. Run it with `cargo run -p parosd --example cell_sim`.
+`examples/cell.rs` runs a program against a cell of five real machines under
+moonpool-sim. Two tenants use one journal name. Then one machine dies, and both
+journals go on. Run it with `cargo run -p parosd --example cell`.
 
 `examples/cell_journals.rs` asks the two journals of a running cell for their
 leader and for a read, on real sockets. `scripts/demo-cell.sh` runs it.
@@ -106,8 +106,6 @@ leader and for a read, on real sockets. `scripts/demo-cell.sh` runs it.
 - No credential and no encryption: use `127.0.0.1`, or a network that you trust.
 - Linux is the tested system. On macOS, a flush does not reach the drive, so a
   power cut can lose an acknowledged write.
-- The program says what it found on its disk when it starts, and logs nothing
-  more until its end.
 - A machine that starts with an empty or wrong `--data` directory at the address
   of another one takes its place for good.
 - A machine that formats or checks its stores does nothing else meanwhile. When

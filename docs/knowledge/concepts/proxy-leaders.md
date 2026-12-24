@@ -42,11 +42,12 @@ predicate, `AcceptorConfig::has_phase2_quorum_in`: there is no second Phase-2 ke
    leader (`Delegation::Colocated`).
 2. It sends the proxy one `Accept` whose `reply_to` names the proxy and whose `leader` names
    itself. On a matchmaker deployment the delegation also carries `C_b`, because a proxy takes
-   part in no Phase 1. Every delegation also carries the leader's chosen watermark
+   part in no Phase 1. On a grid it carries the column that the leader picked
+   (`Message::Accept::column`), because only the leader hears which acceptors answer. Every delegation also carries the leader's chosen watermark
    (`Message::Accept::chosen`): the proxy forgets each round below it. The leader also sends
    its beat (`Heartbeat`) to each proxy: its commit index forgets the rounds at or below it.
 3. The proxy opens the round and fans the same `Accept` out to the slot's addressees
-   (`phase2_addressees`, one column on a grid), `reply_to` still naming itself.
+   (`phase2_addressees`, the column of the delegation on a grid), `reply_to` still naming itself.
 4. Each acceptor answers `Accepted` to the proxy. The proxy folds only an addressee's answer, at
    the round's ballot and command.
 5. A Phase-2 quorum decides the round: the proxy emits `Commit { from: Party::Proxy(me), .. }` to
@@ -69,7 +70,9 @@ sequenceDiagram
     P->>R: Commit(b, 7, w) (the leader is a learner too)
 ```
 
-The leader now handles two messages per command, not `3f + 4` ([SRSM §3.1]).
+The leader of the paper now handles two messages per command, not `3f + 4` ([SRSM §3.1]). The
+leader of paros handles three as proposer and learner, and its node also votes (D17 of
+[`paper-departures.md`](../../design/paper-departures.md)).
 
 ## 5. Recovery flow
 
@@ -191,9 +194,10 @@ quorum chose (controls `code_belief` in `proxy-leader/` and `proxy_belief` in [`
 - The departures from SRSM are in [`paper-departures.md`](../../design/paper-departures.md):
   the proxy of a round follows the slot and the round, and the driver may name another (D1), a
   proxy forgets rounds (D3), a delegation carries its configuration (D4), some rounds run
-  on the leader (D10), and the leader skips a proxy that is behind (D14).
+  on the leader (D10), the leader skips a proxy that is behind (D14), and a proxy tells every
+  node, the leader included (D17).
 - frankenpaxos's proxy sends to a thrifty `f + 1` subset. paros's proxy addresses the whole
-  column or membership.
+  column or membership (D16).
 - On plain Multi-Paxos the proxy count is zero, and the wire carries exactly the plain
   deployment's messages.
 

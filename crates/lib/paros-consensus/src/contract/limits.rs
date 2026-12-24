@@ -94,7 +94,15 @@ pub const TABLE_PAGE: usize = 4096;
 // A table page that carries no row could never move its cursor.
 const _: () = assert!(TABLE_PAGE > 0);
 
-/// The most pages of lower trim points that a learner gets, with no page of
+/// The most pages of the client table that answer one `CatchUpRequest`,
+/// each in its own `TrimmedTo`. An answer holds at most [`TABLE_PAGE`] rows
+/// in all, so only a page smaller than that ceiling has company.
+pub const TABLE_ANSWER: usize = 32;
+
+// An answer with no page could never move the cursor of a learner.
+const _: () = assert!(TABLE_ANSWER > 0);
+
+/// The most answers of lower trim points that a learner gets, with no page of
 /// the trim point it gathers in between, before it gives that point up: the
 /// ceiling of [`Limits::table_patience`]. A learner that gets no page of the
 /// point for that long can also give up a point that a live peer serves: it
@@ -102,7 +110,7 @@ const _: () = assert!(TABLE_PAGE > 0);
 /// rest from there.
 pub const TABLE_PATIENCE: u32 = 32;
 
-// A learner that counts no page could never give a point up.
+// A learner that counts no answer could never give a point up.
 const _: () = assert!(TABLE_PATIENCE > 0);
 
 /// The page sizes and the page byte budget one deployment runs under (#330,
@@ -125,7 +133,7 @@ pub struct Limits {
     /// The most rows of the client table that one `TrimmedTo` carries, in
     /// `1..=TABLE_PAGE`.
     pub table_page: usize,
-    /// The pages of lower trim points that a learner gets before it gives up
+    /// The answers of lower trim points that a learner gets before it gives up
     /// the trim point whose client table it gathers, in
     /// `1..=TABLE_PATIENCE`. The only peer that serves that point can be
     /// lost for good.
@@ -199,7 +207,7 @@ impl Limits {
         );
         assert!(
             self.table_patience > 0,
-            "a learner gives a trim point up after at least one page"
+            "a learner gives a trim point up after at least one answer"
         );
         assert!(
             self.table_patience <= TABLE_PATIENCE,

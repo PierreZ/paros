@@ -12,7 +12,7 @@ use crate::paxos::view::{
     ReachView, SlotView, WorldFlavour, WorldView, control_kind, quorum_view, show_ballot,
     value_text,
 };
-use crate::paxos::world::quorum_name;
+use crate::paxos::world::{InFlight, quorum_name};
 use paros_consensus::Ballot;
 
 impl DecreeWorld {
@@ -29,11 +29,7 @@ impl DecreeWorld {
             flavour: WorldFlavour::Decree,
             clock: 0,
             nodes,
-            wire: self
-                .wire
-                .iter()
-                .map(|entry| entry.view(self.config.quorum_system()))
-                .collect(),
+            wire: self.wire.iter().map(InFlight::view).collect(),
             clients: Vec::<ClientView>::new(),
             matchmakers: Vec::<MatchmakerView>::new(),
             chosen: self.chosen.as_ref().map(|(ballot, command)| ChosenView {

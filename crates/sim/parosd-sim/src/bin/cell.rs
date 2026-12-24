@@ -11,8 +11,9 @@
 //!   `cell replay-waves <level> <seed>` when the report says `waves`.
 //! - `cell <break> <level> <seeds>`: machines that break a rule. A red seed is
 //!   expected. The breaks: `format-again`, `older-manifest`, `loses-manifest`,
-//!   `loses-store`, `stops-reading`, `leads-without-term`, `leads-late`, `stops-on-refusal`,
-//!   `new-id-on-repeat`, `never-silent`, `health-hides-task`, `health-trusts-address`,
+//!   `loses-store`, `no-diskless`, `two-proxy-leaders`, `stops-reading`,
+//!   `leads-without-term`, `leads-late`, `stops-on-refusal`, `new-id-on-repeat`,
+//!   `never-silent`, `health-hides-task`, `health-trusts-address`,
 //!   `status-trusts-silence`, `status-trusts-address`,
 //!   `status-keeps-controller`, `status-keeps-members`,
 //!   `status-has-no-limit`, `registers-unasked`.
@@ -33,7 +34,8 @@ fn main() -> ExitCode {
     let Some(campaign) = campaign else {
         eprintln!(
             "usage: cell run|waves|canary|canary-waves|format-again|older-manifest|loses-manifest|loses-store\
-             |stops-reading|leads-without-term|leads-late|stops-on-refusal|new-id-on-repeat|never-silent\
+             |no-diskless|two-proxy-leaders|stops-reading|leads-without-term|leads-late\
+             |stops-on-refusal|new-id-on-repeat|never-silent\
              |health-hides-task|health-trusts-address\
              |status-trusts-silence|status-trusts-address|status-keeps-controller\
              |status-keeps-members|status-has-no-limit|registers-unasked \
@@ -74,6 +76,8 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "older-manifest" => Break::OlderManifest,
                 "loses-manifest" => Break::LosesManifest,
                 "loses-store" => Break::LosesStore,
+                "no-diskless" => Break::NoDiskless,
+                "two-proxy-leaders" => Break::TwoProxyLeaders,
                 "stops-reading" => Break::StopsReading,
                 "leads-without-term" => Break::LeadsWithoutTerm,
                 "leads-late" => Break::LeadsLate,

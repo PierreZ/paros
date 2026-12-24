@@ -19,8 +19,8 @@ use paros_replicated_state_machine::journal::Journal;
 
 use super::Reigning;
 use super::create::{Asked, Next, What};
-use crate::answer;
 use crate::watch::Watch;
+use crate::{answer, events};
 
 impl Asked {
     /// The request to register a machine. A bad one gets its answer here.
@@ -38,6 +38,9 @@ impl Asked {
         };
         let what = What::Machine { machine, socket };
         let reply = move |outcome: Option<_>| {
+            if matches!(outcome, Some(Ok(Done::Registered))) {
+                events::took(socket);
+            }
             let _ = reply.send(&outcome.map_or_default(answer::registered));
         };
         Some(Self::new(what, Box::new(reply)))

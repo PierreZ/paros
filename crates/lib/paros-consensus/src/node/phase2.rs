@@ -23,7 +23,8 @@
 //! (`node/recover.rs`), and its ballot gives each slot the next pair of
 //! proxy leader and column (`AcceptorConfig::proxy_of`,
 //! `AcceptorConfig::column_of`), past a proxy leader that is behind
-//! (`node/proxies.rs`). Safety never rests on a proxy: a new
+//! (`node/proxies.rs`) and a late column (`node/columns.rs`).
+//! Safety never rests on a proxy: a new
 //! round's Phase 1 finds every vote.
 
 use super::{
@@ -143,7 +144,7 @@ impl ColocatedNode {
     }
 
     /// Self-accept (if our promise allows) and broadcast `Accept` for `slot`,
-    /// addressed to the column the active configuration derives for it, run
+    /// addressed to the column that the leader picks for it (`node/columns.rs`), run
     /// colocated or delegated per `delegation`.
     pub(super) fn start_accept_round(
         &mut self,
@@ -151,12 +152,10 @@ impl ColocatedNode {
         command: Command,
         delegation: Delegation,
     ) {
-        // The column this slot's Phase 2 is addressed to: a pure function of
-        // the slot and the ballot under the active configuration (nothing
-        // under a majority), so a proxy derives the same column without
-        // carrying it, and a new round moves the slot to another pair of
-        // proxy and column.
-        let column = self.belief.config().column_of(slot, self.ballot.round);
+        // The column this slot's Phase 2 is addressed to (nothing under a
+        // majority). A new round moves the slot to another pair of proxy and
+        // column.
+        let column = self.pick_column(slot);
         // A grid addresses every slot to one column; a majority to the whole membership (#269).
         assert!(
             column.is_some()
@@ -170,7 +169,7 @@ impl ColocatedNode {
     }
 
     /// Self-accept (if our promise allows) and broadcast `Accept` for `slot`
-    /// to `column` — the configuration's own column for the slot, or the
+    /// to `column` — the leader's pick for the slot, or the
     /// one the driver named ([`ColocatedNode::propose_in`]) — or hand the
     /// round to the proxy `delegation` resolves to.
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, slot = slot.0, column = ?column)))]
@@ -371,14 +370,15 @@ impl ColocatedNode {
             );
         }
         // A delegation carries the leader's chosen watermark, so the proxy
-        // forgets its rounds below it; an acceptor-bound `Accept` carries
-        // none.
-        let (audience, reply_to, config, chosen) = match proxy {
+        // forgets its rounds below it, and the column that the leader picked;
+        // an acceptor-bound `Accept` carries neither.
+        let (audience, reply_to, config, chosen, named) = match proxy {
             Some(proxy) => (
                 Audience::Proxy(proxy),
                 Party::Proxy(proxy),
                 self.wire_config(),
                 self.first_unchosen(),
+                column,
             ),
             None => (
                 Audience::AcceptorsOf {
@@ -388,6 +388,7 @@ impl ColocatedNode {
                 Party::Node(me),
                 None,
                 Slot(0),
+                None,
             ),
         };
         // Every slot below the watermark is chosen, and a round opens only
@@ -406,6 +407,7 @@ impl ColocatedNode {
                 command,
                 config,
                 chosen,
+                column: named,
             },
         ));
     }

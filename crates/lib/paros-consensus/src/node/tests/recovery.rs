@@ -817,6 +817,7 @@ fn the_floor_point_of_the_beats_closes_a_learned_blocked_slot() {
         floor: None,
         watermark: None,
         chosen_watermark: Slot(1),
+        beat: 0,
     };
     let mut q = Vec::new();
     for _ in 0..2 {
@@ -891,6 +892,7 @@ fn a_leader_stalled_at_a_blocked_slot_keeps_its_ballot_until_the_repair_timeout(
         floor: None,
         watermark: None,
         chosen_watermark: Slot(0),
+        beat: 0,
     };
     let mut ticks = 0;
     while n.is_leader() {

@@ -67,6 +67,34 @@ fn delegation_with(
         command,
         config,
         chosen: Slot(chosen),
+        column: None,
+    }
+}
+
+/// The delegation `message`, for a round in `column` of its grid.
+fn in_column(message: Message, column: usize) -> Message {
+    let Message::Accept {
+        reply_to,
+        leader,
+        ballot,
+        slot,
+        command,
+        config,
+        chosen,
+        ..
+    } = message
+    else {
+        panic!("a delegation is an Accept");
+    };
+    Message::Accept {
+        reply_to,
+        leader,
+        ballot,
+        slot,
+        command,
+        config,
+        chosen,
+        column: Some(column),
     }
 }
 
@@ -137,6 +165,7 @@ fn a_delegated_round_is_fanned_out_folded_and_committed() {
                 command: cmd(7),
                 config: None,
                 chosen: Slot(0),
+                column: None
             }
         )]
     );
@@ -472,20 +501,48 @@ fn a_proxy_batch_is_empty_until_a_delegation() {
     assert!(proxy.ready().is_empty());
 }
 
-/// On a grid the proxy fans a round out to the column of the pair rule
-/// alone, and counts only the votes of that column (#907 (core unit
+/// A delegation whose column its configuration does not have opens no round,
+/// and the proxy counts it: no column on a grid, a column past the last one,
+/// and a column under a majority. The next good one opens its round.
+#[test]
+fn a_delegation_with_no_column_of_its_configuration_is_ignored() {
+    let grid = AcceptorConfig::new(
+        vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
+        QuorumSystem::grid(2, 2),
+    );
+    let mut on_grid = ProxyLeader::new(ProxyId(0), &plain(&grid));
+    on_grid.step(delegation(0, ballot(1, 0), 0, cmd(0)));
+    assert_eq!(on_grid.counters().ignored, 1);
+    on_grid.step(in_column(delegation(0, ballot(1, 0), 0, cmd(0)), 2));
+    assert_eq!(on_grid.counters().ignored, 2);
+    assert_eq!(drain(&mut on_grid), []);
+    assert_eq!(on_grid.pending_rounds(), []);
+    assert_eq!(on_grid.highest(), Ballot::zero());
+    on_grid.step(in_column(delegation(0, ballot(1, 0), 0, cmd(0)), 1));
+    assert!(on_grid.is_pending(Slot(0), ballot(1, 0)));
+    assert_eq!(on_grid.counters().ignored, 2);
+
+    let mut on_majority = ProxyLeader::new(ProxyId(0), &plain(&majority(&[0, 1, 2])));
+    on_majority.step(in_column(delegation(0, ballot(1, 0), 0, cmd(0)), 0));
+    assert_eq!(on_majority.counters().ignored, 1);
+    assert_eq!(on_majority.pending_rounds(), []);
+}
+
+/// On a grid the proxy fans a round out to the column of its delegation
+/// alone, also when the pair rule gives another one, and counts only the votes of that column (#907 (core unit
 /// tests)): a vote from another column is not the round's, and the full
 /// column decides.
 #[test]
 fn a_grid_round_is_fanned_out_and_folded_in_its_column() {
-    // A 2 x 2 grid, members in row order: slot 7 at round 4 is column
-    // (7 + 4) % 2 = 1, nodes 1 and 3.
+    // A 2 x 2 grid, members in row order. The pair rule gives slot 7 at
+    // round 5 to column 0; the leader picked column 1, nodes 1 and 3.
     let grid = AcceptorConfig::new(
         vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
         QuorumSystem::grid(2, 2),
     );
     let mut proxy = ProxyLeader::new(ProxyId(0), &plain(&grid));
-    proxy.step(delegation(0, ballot(4, 0), 7, cmd(7)));
+    assert_eq!(grid.column_of(Slot(7), 5), Some(0));
+    proxy.step(in_column(delegation(0, ballot(5, 0), 7, cmd(7)), 1));
     let out = drain(&mut proxy);
     assert_eq!(out.len(), 1);
     assert_eq!(
@@ -496,23 +553,23 @@ fn a_grid_round_is_fanned_out_and_folded_in_its_column() {
         },
         "a grid round goes to its column"
     );
-    proxy.step(accepted(0, ballot(4, 0), 7, &cmd(7)));
-    proxy.step(accepted(2, ballot(4, 0), 7, &cmd(7)));
+    proxy.step(accepted(0, ballot(5, 0), 7, &cmd(7)));
+    proxy.step(accepted(2, ballot(5, 0), 7, &cmd(7)));
     assert!(
         drain(&mut proxy).is_empty(),
         "the votes of another column never decide the round"
     );
-    proxy.step(accepted(1, ballot(4, 0), 7, &cmd(7)));
+    proxy.step(accepted(1, ballot(5, 0), 7, &cmd(7)));
     assert!(
         drain(&mut proxy).is_empty(),
         "half a column does not decide"
     );
     assert_eq!(
-        proxy.voters(Slot(7), ballot(4, 0)).map(BTreeSet::len),
+        proxy.voters(Slot(7), ballot(5, 0)).map(BTreeSet::len),
         Some(1)
     );
-    proxy.step(accepted(3, ballot(4, 0), 7, &cmd(7)));
-    assert_eq!(commits(&drain(&mut proxy)), vec![(ballot(4, 0), Slot(7))]);
+    proxy.step(accepted(3, ballot(5, 0), 7, &cmd(7)));
+    assert_eq!(commits(&drain(&mut proxy)), vec![(ballot(5, 0), Slot(7))]);
 }
 
 // ---- feedback (#1564 (journal controller, version 1)) -----------------------
