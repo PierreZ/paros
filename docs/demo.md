@@ -164,8 +164,9 @@ It ends with code 75 when its disk or its network failed, and whoever runs it th
 starts it again. `parosctl init` forms the cell one time. The README of `parosd`
 (`crates/bin/parosd/README.md`) has the flags and the codes.
 
-`scripts/demo-cell.sh` is the test of the two programs in CI. It runs each
-`parosctl` command of this page and checks what it prints.
+`scripts/demo-compose.sh` does this tour by itself, on a cell of its own that it
+deletes at the end. `scripts/demo-cell.sh` does it on processes, with no frozen
+machine and no cut of the network, and CI runs that one. Both run each `parosctl` command of this page and check what it prints.
 
 ## Not yet
 

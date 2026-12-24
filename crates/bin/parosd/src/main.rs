@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use clap::Parser;
 use futures::future::{Either, select};
 use moonpool_core::TokioProviders;
+use paros_client::variables;
 use paros_control::cell::MachineId;
 use parosd::flags::Flags;
 use parosd::{Found, MachineError, Reports, Settings};
@@ -26,19 +27,25 @@ use tracing::{error, info, warn};
 /// The disk or the network failed: start the program again (`EX_TEMPFAIL`).
 const AGAIN: u8 = 75;
 
-/// A wrong flag or a bug: the same start fails again (`EX_SOFTWARE`).
+/// A wrong flag, a wrong variable or a bug: the same start fails again (`EX_SOFTWARE`).
 const BROKEN: u8 = 70;
 
 fn main() -> ExitCode {
-    let flags = match Flags::try_parse() {
+    let flags = Flags::try_parse();
+    let helps = matches!(&flags, Err(error) if !error.use_stderr());
+    if !helps && let Err(error) = variables::check(std::env::vars_os().map(|(name, _)| name)) {
+        eprintln!("ERROR: {error}");
+        return ExitCode::from(BROKEN);
+    }
+    let flags = match flags {
         Ok(flags) => flags,
         Err(error) => {
             // `--help` is an error of clap too, and it goes to stdout.
             let _ = error.print();
-            return if error.use_stderr() {
-                ExitCode::from(BROKEN)
-            } else {
+            return if helps {
                 ExitCode::SUCCESS
+            } else {
+                ExitCode::from(BROKEN)
             };
         }
     };
