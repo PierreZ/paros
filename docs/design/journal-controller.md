@@ -302,8 +302,8 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   and the journal goes on writing. The node campaigns above it at once (`ColocatedNode::campaign_above`), as a
   frankenpaxos leader campaigns above the round of a `MatchmakerNack`. A later step of the
   leader's own round is its own move and does not count. A campaign whose node feedback is late
-  is taken as stopped too, which costs at most one election. No model checked it (Pierre,
-  2026-12-21).
+  is taken as stopped too, which costs at most one election. No model checked it, and Pierre
+  accepted that on 2026-12-21.
   A step-down changes no promise and no record, so it is safe at any time. The papers have no
   such node: Matchmaker Paxos and frankenpaxos run proposers apart from acceptors, and judge no
   configuration. FoundationDB has the same shape of answer: a recovery reads the generation

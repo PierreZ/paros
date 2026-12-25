@@ -31,4 +31,6 @@ commit. Their `*Trace.tla` read the same events as the traces above.
 A change to a protocol rule merges on a simulation judge with a red control (the root
 `AGENTS.md`, "Follow the papers"). What its tests leave out goes to #1949 (questions for a
 model check, <https://github.com/PierreZ/paros/issues/1949>): the check that must pass with the
-rule, and the control that must fail without it.
+rule, and the control that must fail without it. Two rules of the parosd MVP, and no other, add no
+question there (Pierre's choice): when a machine takes over as cell controller, and when a
+machine formats a store.

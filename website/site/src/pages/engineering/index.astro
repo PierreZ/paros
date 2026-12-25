@@ -236,6 +236,7 @@ const mustDie = (r: Claim) => ([
   <aside class="callout" data-tag="What it does not do">
     <ul>
       <li>TLC checks small instances. Only the last row holds at every size, under the hypotheses of each proof, and on the models, not the Rust.</li>
+      <li>No model is checked against the traces today, so nothing kills a mutant of the "trace" kind.</li>
       <li>The table is written by hand. The build does not read it from <code>checks.txt</code>.</li>
       <li>It judges the core only. The service above the core is not built.</li>
     </ul>

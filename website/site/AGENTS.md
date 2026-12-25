@@ -27,7 +27,8 @@ The top bar (`src/nav.ts`) is `Paxos · Consensus · parosd · Engineering`.
 
 Old URLs (the Zola book, the mdbook `.html` pages, `/play/`, `/sandbox/`, `/playground/`,
 `/docs/`, the old `/parosd/*` pages, the removed Engineering pages) redirect in
-`astro.config.mjs`. Add a redirect when a page moves.
+`astro.config.mjs`. Add a redirect when a page moves. The page of a tool that the project
+removed gets no redirect.
 
 ## Rules of the pages
 

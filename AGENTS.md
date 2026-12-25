@@ -119,8 +119,8 @@ Each line points to the file that owns the detail.
 - **Follow the papers.** paros builds a protocol as its paper and reference implementation
   give it, and uses the paper's names (proxy leader, acceptor grid, matchmaker, batcher).
   A change to a protocol merges on green CI, an independent review and a simulation judge,
-  with a control without the rule that turns the judge red. Its pull request adds the question
-  that no judge answers to #1949 (questions for a model check,
+  with a control without the rule that turns the judge red. Its pull request adds its question
+  to #1949 (questions for a model check,
   <https://github.com/PierreZ/paros/issues/1949>). Do not argue safety in prose: show it with the
   judge. A rule that Compartmentalized Paxos does not give gets its entry in
   `docs/design/paper-departures.md`, in the PR that adds it.

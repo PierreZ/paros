@@ -3,7 +3,7 @@ layout: ../../layouts/Doc.astro
 kicker: Consensus
 section: consensus/
 title: How it is checked
-description: Each flavor of paros-consensus, with the walks that run the code with faults on, and the trace view that a model is checked against.
+description: Each flavor of paros-consensus, with the walks that run the code with faults on, and the trace view that a model can read.
 ---
 
 ## The problem
@@ -41,7 +41,7 @@ Each flavor of `for_each_flavor!` has its row, or the build fails.
 
 <aside class="callout" data-tag="What it does not do">
 <ul>
-<li>No model is checked against the traces on a pull request. The hand TLA+ models stopped at commit <code>301b57d</code>.</li>
+<li>No model is checked against the traces today. The hand TLA+ models stopped at commit <code>301b57d</code>.</li>
 <li>A walk runs the core alone, with a test driver. No driver that does real I/O is checked.</li>
 <li>The walks cover the branches of the core, not the states of a model.</li>
 </ul>
