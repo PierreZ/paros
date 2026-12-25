@@ -96,6 +96,9 @@ pub mod reach {
     pub const ORDERED_RESTART: &str = "cluster: a leader rebooted in the move it was ordered";
     /// A follower stored the order that a leader moves on.
     pub const ORDERED_FOLLOWER: &str = "cluster: a follower stored a controller's order";
+    /// A node with no leader replaced its campaign configuration with the
+    /// registered one that a controller gave it (rule 1b).
+    pub const CONTROL_ADOPTED: &str = "cluster: a node adopted a controller's registration";
     /// A node retired on a controller's order.
     pub const CONTROL_RETIRED: &str = "cluster: a node retired on a controller's order";
     /// A node retired at its driver once the matchmakers checked it, with no
@@ -1350,10 +1353,7 @@ impl Cluster {
             .map(|id| MatchmakerSite::new(*id, bootstrap.clone(), cluster.flavor.limits))
             .collect();
         cluster.proxies = (0..cluster.flavor.proxies)
-            .map(|i| {
-                let id = ProxyId(i);
-                ProxySite::new(id, &cluster.proxy_config())
-            })
+            .map(|i| ProxySite::new(ProxyId(i), &cluster.proxy_config()))
             .collect();
         for id in cluster.pool.clone() {
             cluster.boot_node(id, false, cx);

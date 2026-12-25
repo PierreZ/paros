@@ -145,6 +145,11 @@ Two facts paros asserts make this hold:
   The rule only changes which configuration a node takes for its own ballot: the dead
   registration stays in `H_b`, so Phase 1 still asks a quorum of it. The model is [`specs/tla/retire-takeover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-takeover/)
   ([Configuration GC and retirement](configuration-gc.md)).
+  The journal controller heals the same state from outside (rule 1b of
+  `docs/design/journal-controller.md`, #1875): with no leader, it gives the lowest blocked node
+  the newest registration that a voter of the set in force keeps and that no quorum refuses
+  (`ColocatedNode::adopt_registered`, bound `Heard(at)`). Sim gate:
+  `"cluster: a node adopted a controller's registration"`.
 - One matchmaker serves one journal (#1430 (tenant catalog in the cell), 2026-11-26): its state
   is one registry, and no matchmaking message names a journal. A host that serves many journals
   runs one `Matchmaker` for each and routes by key, above the core. The paper has one
