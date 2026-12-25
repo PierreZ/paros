@@ -59,7 +59,7 @@ use paros_consensus::NodeId;
 use paros_consensus::journal::{JournalId, JournalView, Seq};
 use paros_consensus::membership::AcceptorConfig;
 use paros_control::cell::{
-    Booking, Cell, Description, IndexRole, MachineId, Plan, Shape, Task, TenantName,
+    Booking, Cell, CellIds, Description, IndexRole, MachineId, Plan, Shape, Task, TenantName,
 };
 use paros_journal::config::{JournalConfig, Role};
 use paros_journal::handle::{CallError, Handle};
@@ -248,8 +248,14 @@ impl Workload for Program {
             // one that surely loses an answer.
             moonpool_sim::set_activation(LOSES_ITS_ANSWER, true);
         }
-        // On the other seeds the cell forms while the machines restart.
-        if ctx.random().random_bool(0.25) {
+        // On the other seeds the cell forms while the machines restart. With long
+        // downs these are more, so that `cell init` gives up on some.
+        let forms_late = if self.level == Level::LongDown {
+            0.5
+        } else {
+            0.25
+        };
+        if ctx.random().random_bool(forms_late) {
             return Ok(());
         }
         let record = Record::of(ctx);
@@ -355,7 +361,9 @@ impl Program {
         let record = Record::of(ctx);
         record.quiet(ctx);
         record.note(ctx, "the faults stopped");
-        if line::has_every_attack() {
+        // All of them can strike only where machines restart, and `replaces` has
+        // no late call and no silence.
+        if self.level >= Level::Reboot && !self.replaces && line::has_every_attack() {
             record.count("seed with every attack on the controller");
         }
         let (driver, runtime) = Runtime::listen(ctx, self.level, 6002, self.planted).await?;
@@ -419,6 +427,17 @@ pub(crate) fn seen<T>(answer: Result<T, ClientError>) -> SimulationResult<Option
         Err(ClientError::NoAnswer | ClientError::NotReady) => Ok(None),
         Err(error) => Err(failed(format!("one state: {error}"))),
     }
+}
+
+/// `plan` with the ids of its two journals exchanged ([`Break::InitChangesThePlan`]).
+fn with_other_ids(plan: &Plan) -> Plan {
+    let ids = CellIds {
+        tenant: plan.control().tenant,
+        control: plan.election().journal,
+        election: plan.control().journal,
+    };
+    let machines = plan.machines().iter().map(|(id, at)| (*id, *at));
+    Plan::new(ids, machines, LIMITS).expect("a plan with the same parts")
 }
 
 /// The two journals of `cell` itself, as they are now.
@@ -558,10 +577,6 @@ impl Runtime {
     async fn learn_plan(&self) {
         if let Ok(plan) = join::plan(&self.calls(self.machines())).await {
             self.record.count("cell formed");
-            if self.record.plan().is_some_and(|held| held != plan) {
-                self.record
-                    .red("one plan: another run of cell init changed it".to_owned());
-            }
             self.record.formed(plan);
         }
     }
@@ -656,19 +671,43 @@ impl Runtime {
     }
 
     /// An operator runs `cell init` again on the formed cell, at random moments
-    /// until `end`. It must find the cell formed, or give up when a machine is
-    /// down. Not where machines lose their disks: the plan then names machines
-    /// that are gone.
+    /// until `end`. It must find the cell formed with the same plan, or give up
+    /// when a machine is down. Not where machines lose their disks: the plan then
+    /// names machines that are gone.
     async fn init_again(&self, end: Duration) -> SimulationResult<()> {
         if self.level >= Level::Wipe || self.record.is_replacing() {
             return Ok(());
         }
-        while !self.over(end) {
+        loop {
             self.sleep_up_to(INIT_AGAIN).await?;
-            self.formed(self.client.init(LIMITS).await).await?;
+            if self.over(end) {
+                return Ok(());
+            }
+            let machines = match self.client.init(LIMITS).await {
+                Ok(machines) => machines,
+                Err(InitError::NoAnswer(_) | InitError::Busy) => {
+                    self.record.count("init on a formed cell gave up");
+                    continue;
+                }
+                Err(error) => {
+                    return Err(failed(format!("cell init on a formed cell: {error}")));
+                }
+            };
+            let lost = |formed: &Formed| *formed == Formed::LostItsDisk;
+            if machines.iter().any(|(_, formed)| lost(formed)) {
+                return Err(failed("cell init on a formed cell: no disk was lost"));
+            }
+            let Ok(mut plan) = join::plan(&self.calls(self.machines())).await else {
+                continue;
+            };
+            if self.planted == Some(Break::InitChangesThePlan) {
+                plan = with_other_ids(&plan);
+            }
+            if self.record.plan() != Some(plan) {
+                return Err(failed("one plan: cell init on a formed cell changed it"));
+            }
             self.record.count("init on a formed cell");
         }
-        Ok(())
     }
 
     /// Runs `parosctl status` at random moments until `end`, and at the start

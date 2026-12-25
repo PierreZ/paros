@@ -212,7 +212,8 @@ tasks lost their store (`StatusForgetsLostTasks`), and has no time limit
 name, whatever the tenant. `StoresAnotherValue` is a node of the control journal
 whose store holds another value than its vote: the judges of the other journals
 stay green. `ForgetsARecord` is a journal whose nodes answer a read without its last
-record. `ChainKeepsItsEnd` is a client that takes the place
+record. `InitChangesThePlan` is a second `cell init` that gives another plan.
+`ChainKeepsItsEnd` is a client that takes the place
 again and links to the last block that it wrote. `ChainTrustsSilence` is one that
 takes a write with no answer for one that landed. `RegistersUnasked` writes the
 registration of an id that no machine has. `StopsWithNoFault` is a

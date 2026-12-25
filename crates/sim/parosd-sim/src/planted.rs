@@ -133,6 +133,9 @@ pub enum Break {
     /// After the faults stop, a node of a created journal answers a read of its
     /// end without the last record, as if the journal never had it.
     ForgetsARecord,
+    /// `cell init` on a formed cell gives the two journals of the cell the id of
+    /// each other. The harness changes the plan that it reads.
+    InitChangesThePlan,
 }
 
 impl Break {
@@ -174,7 +177,8 @@ impl Break {
             | Self::StopsWithNoFault
             | Self::OpensByNameAlone
             | Self::StoresAnotherValue
-            | Self::ForgetsARecord => false,
+            | Self::ForgetsARecord
+            | Self::InitChangesThePlan => false,
         }
     }
 

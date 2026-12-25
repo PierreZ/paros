@@ -493,7 +493,7 @@ impl<J: Journal> Journal for Line<J> {
             reigns.mutes(is_lost.then_some(leader));
         }
         if is_mute {
-            if !is_held {
+            if !is_held && self.record.has_faults() {
                 self.record
                     .count("truncate with no answer while faults ran");
             }

@@ -80,6 +80,7 @@ const WANTED: [Wanted; 11] = [
         machines: MACHINES,
         counts: &[
             "init stopped in the middle",
+            "init on a formed cell",
             "reign goes on in the same term",
             "takeover that outlives its lease",
             "read that outlives the lease",
@@ -93,6 +94,8 @@ const WANTED: [Wanted; 11] = [
             "whole cell restarted",
             "controller stopped before its answer",
             "controller stopped before it wrote a new journal",
+            "controller stopped after a write that it owes an answer for",
+            "controller stopped after a checkpoint",
             "chain: write with no controller",
             "journal created while the faults run",
             "tenant with no journal asked for one",
@@ -115,7 +118,11 @@ const WANTED: [Wanted; 11] = [
     Wanted {
         level: Level::LongDown,
         machines: MACHINES,
-        counts: &["init gave up", "status in a move"],
+        counts: &[
+            "init gave up",
+            "init on a formed cell gave up",
+            "status in a move",
+        ],
     },
     Wanted {
         level: Level::Wipe,
@@ -234,7 +241,6 @@ pub fn of(level: Level, machines: usize) -> Vec<&'static str> {
     must
 }
 
-/// The last line of a report. A run that was cut does not have it.
 /// What a night must do at some level. One seed in eight has every attack of
 /// `src/line.rs`, and a truncate while faults run needs a checkpoint.
 const NIGHT: [&str; 2] = [
@@ -242,6 +248,7 @@ const NIGHT: [&str; 2] = [
     "truncate with no answer while faults ran",
 ];
 
+/// The last line of a report. A run that was cut does not have it.
 pub(crate) const END: &str = "end of the report";
 
 /// The counts that no run of a night reached. `reports` holds the name and the

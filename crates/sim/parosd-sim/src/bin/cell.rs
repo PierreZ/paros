@@ -25,7 +25,7 @@
 //!   `status-has-no-limit`, `registers-unasked`, `chain-keeps-its-end`,
 //!   `chain-trusts-silence`, `never-truncates`, `truncates-at-once`,
 //!   `stops-with-no-fault`, `never-seats`, `few-spares`, `opens-by-name-alone`,
-//!   `stores-another-value`, `forgets-a-record`.
+//!   `stores-another-value`, `forgets-a-record`, `init-changes-the-plan`.
 
 use std::process::ExitCode;
 
@@ -64,7 +64,8 @@ fn main() -> ExitCode {
              |registers-unasked|chain-keeps-its-end|chain-trusts-silence\
              |never-truncates|truncates-at-once|stops-with-no-fault\
              |never-seats|few-spares\
-             |opens-by-name-alone|stores-another-value|forgets-a-record \
+             |opens-by-name-alone|stores-another-value|forgets-a-record\
+             |init-changes-the-plan \
              <level> <seeds> [<machines>] \
              | cell replay|replay-waves|replay-replaces <level> <seed> [<machines>] \
              | cell judge <report>..."
@@ -160,6 +161,7 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "never-truncates" => Break::NeverTruncates,
                 "truncates-at-once" => Break::TruncatesAtOnce,
                 "stops-with-no-fault" => Break::StopsWithNoFault,
+                "init-changes-the-plan" => Break::InitChangesThePlan,
                 "opens-by-name-alone" => Break::OpensByNameAlone,
                 "stores-another-value" => Break::StoresAnotherValue,
                 "forgets-a-record" => Break::ForgetsARecord,

@@ -398,6 +398,11 @@ fn a_machine_that_opens_by_the_name_alone_turns_red() {
 }
 
 #[test]
+fn an_init_that_changes_the_plan_turns_red() {
+    turns_red(Level::Calm, Break::InitChangesThePlan, &["one plan:"]);
+}
+
+#[test]
 fn a_journal_that_forgets_a_record_turns_red() {
     turns_red(
         Level::Calm,
