@@ -242,8 +242,8 @@ jobs:
           nix develop --command cargo nextest run --profile ci -E "$filter"
 
   # The campaigns of election-sim, journal-sim, parosd-sim and
-  # replicated-state-machine-sim, and the calls of a client of parosd
-  # (`CAMPAIGNS`), in the `campaigns` profile (release with debug assertions
+  # replicated-state-machine-sim, the calls of a client of parosd and its test
+  # of a half healed cell (`CAMPAIGNS`), in the `campaigns` profile (release with debug assertions
   # and overflow checks): each runs dozens of seeds of the whole journal, and in debug they took most of the 30
   # minutes of the `test` job. Its inputs are those of `test` (every crate
   # the journal builds on, the consensus core included), so it runs when

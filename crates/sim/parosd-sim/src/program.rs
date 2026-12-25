@@ -699,6 +699,7 @@ impl Runtime {
                 return Ok(());
             }
             let ended = self.client.init(LIMITS).await;
+            let is_ready = ended.is_ok();
             match &ended {
                 Ok(machines) => {
                     let lost = |(_, formed): &(SocketAddr, Formed)| *formed == Formed::LostItsDisk;
@@ -708,7 +709,6 @@ impl Runtime {
                         }
                         self.record.count("init said ready after a lost disk");
                     }
-                    self.is_one_plan().await?;
                     self.record.count("init on a formed cell");
                 }
                 Err(InitError::NoAnswer(_) | InitError::Busy) => {
@@ -719,7 +719,11 @@ impl Runtime {
                 }
                 Err(_) => {}
             }
+            // First, because it looks at the stores that are lost now.
             self.formed(ended).await?;
+            if is_ready {
+                self.is_one_plan().await?;
+            }
         }
     }
 

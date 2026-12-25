@@ -259,7 +259,8 @@ controller that keeps its turn after a refusal and does nothing more.
 `NeverSilent` is a controller that never says that a machine is silent.
 `HealthHidesTask` is one that says nothing of one task of each machine.
 `HealthTrustsAddress` is one that takes the answer of a new machine for the one of
-the machine that had its address before.
+the machine that had its address before, and the new machine is never registered, so
+that it stays there.
 The names in `Status` are a `parosctl status` that takes no answer for an answer
 (`StatusTrustsSilence`), does not look which machine has an address
 (`StatusTrustsAddress`), believes the first controller or the first members of a
