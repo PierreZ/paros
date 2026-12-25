@@ -191,7 +191,7 @@ fn every_fault_strikes_a_controller_that_serves() {
 fn a_cell_outlives_every_first_machine() {
     // Two seeds: such a seed is long.
     reaches(
-        || Campaign::new(Level::Calm, 2).replaces(),
+        || vec![Campaign::new(Level::Calm, 2).replaces()],
         &must_reach::REPLACES,
     );
 }

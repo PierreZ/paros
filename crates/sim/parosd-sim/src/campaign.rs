@@ -42,6 +42,26 @@ impl Tally {
     }
 }
 
+/// How the faults of a run come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// In one long window.
+    Long,
+    /// In [`waves`] ([`Campaign::in_waves`]).
+    Waves,
+    /// In waves, with no timed restart ([`Campaign::aimed`]).
+    Aimed,
+    /// In one long window, and every first machine loses its disk
+    /// ([`Campaign::replaces`]).
+    Replaces,
+}
+
+impl Mode {
+    fn is_in_waves(self) -> bool {
+        matches!(self, Self::Waves | Self::Aimed)
+    }
+}
+
 /// The run of many seeds at one level.
 #[derive(Clone, Copy, Debug)]
 pub struct Campaign {
@@ -50,9 +70,7 @@ pub struct Campaign {
     seeds: usize,
     replay: Option<u64>,
     canary: bool,
-    waves: bool,
-    aimed: bool,
-    replaces: bool,
+    mode: Mode,
     planted: Option<Break>,
 }
 
@@ -61,12 +79,8 @@ pub struct Campaign {
 pub struct Report {
     /// The fault level.
     pub level: Level,
-    /// Did the faults come in waves?
-    pub waves: bool,
-    /// Did only aimed stops strike a machine ([`Campaign::aimed`])?
-    pub aimed: bool,
-    /// Did every first machine lose its disk in turn?
-    pub replaces: bool,
+    /// How the faults came.
+    pub mode: Mode,
     /// How many seeds ran.
     pub seeds: usize,
     /// Each seed that failed or stalled, with the cause.
@@ -87,9 +101,7 @@ impl Campaign {
             seeds,
             replay: None,
             canary: false,
-            waves: false,
-            aimed: false,
-            replaces: false,
+            mode: Mode::Long,
             planted: None,
         }
     }
@@ -113,7 +125,7 @@ impl Campaign {
     /// because the cell works between two windows.
     #[must_use]
     pub fn in_waves(mut self) -> Self {
-        self.waves = true;
+        self.mode = Mode::Waves;
         self
     }
 
@@ -125,15 +137,15 @@ impl Campaign {
     /// those of [`Campaign::in_waves`], which have every fault.
     #[must_use]
     pub fn aimed(mut self) -> Self {
-        self.aimed = true;
-        self.in_waves()
+        self.mode = Mode::Aimed;
+        self
     }
 
     /// Every first machine loses its disk, one after the other, beside the
     /// faults of the level ([`replacements`]). Such a seed is long too.
     #[must_use]
     pub fn replaces(mut self) -> Self {
-        self.replaces = true;
+        self.mode = Mode::Replaces;
         self
     }
 
@@ -161,9 +173,7 @@ impl Campaign {
         };
         let mut report = Report {
             level: self.level,
-            waves: self.waves,
-            aimed: self.aimed,
-            replaces: self.replaces,
+            mode: self.mode,
             seeds: 0,
             red: Vec::new(),
             counts: Counts::new(),
@@ -186,11 +196,10 @@ impl Campaign {
         let Self {
             level,
             planted,
-            waves,
-            aimed,
-            replaces,
+            mode,
             ..
         } = *self;
+        let (waves, replaces) = (mode.is_in_waves(), mode == Mode::Replaces);
         // At every level a machine loses its disk in this mode.
         let mut kinds = if replaces {
             level.max(Level::Wipe)
@@ -198,7 +207,7 @@ impl Campaign {
             level
         }
         .kinds();
-        if aimed {
+        if mode == Mode::Aimed {
             kinds.retain(|kind| !matches!(kind, Kind::Reboot | Kind::Wipe));
         }
         let use_for = if replaces {
@@ -288,12 +297,15 @@ impl Report {
     #[must_use]
     pub fn text(&self) -> String {
         let mut level = format!("{:?}", self.level).to_lowercase();
-        if self.waves {
-            level.insert_str(0, if self.aimed { "aimed " } else { "waves " });
-        }
-        if self.replaces {
-            level.insert_str(0, "replaces ");
-        }
+        level.insert_str(
+            0,
+            match self.mode {
+                Mode::Long => "",
+                Mode::Waves => "waves ",
+                Mode::Aimed => "aimed ",
+                Mode::Replaces => "replaces ",
+            },
+        );
         let mut text = String::new();
         for line in &self.story {
             let _ = writeln!(text, "{line}");
