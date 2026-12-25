@@ -7,6 +7,7 @@
 //! they copy no type of a paros crate.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use moonpool_sim::StateHandle;
 
@@ -57,6 +58,75 @@ pub struct Snapshot {
 /// A member: the number of its process. The new member at the end of the
 /// run takes the next number.
 pub type MemberId = usize;
+
+/// An amount of work of the members of a run together.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    /// The transfers that applied, and whose member learned their place.
+    pub transfers: u64,
+    /// The calls that ended with a checkpoint that the fold took.
+    pub checkpoints: u64,
+    /// The truncates.
+    pub truncates: u64,
+}
+
+/// One kind of the [`Work`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A transfer.
+    Transfer,
+    /// A checkpoint.
+    Checkpoint,
+    /// A truncate.
+    Truncate,
+}
+
+/// The work that a seed asks of the members, and what they did of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Progress {
+    asked: Work,
+    done: Work,
+}
+
+impl Progress {
+    /// Each kind of work: its name, how much is done, and how much is asked.
+    fn kinds(&self) -> [(Kind, &'static str, u64, u64); 3] {
+        let Self { asked, done } = self;
+        [
+            (Kind::Transfer, "transfers", done.transfers, asked.transfers),
+            (
+                Kind::Checkpoint,
+                "checkpoints",
+                done.checkpoints,
+                asked.checkpoints,
+            ),
+            (Kind::Truncate, "truncates", done.truncates, asked.truncates),
+        ]
+    }
+
+    /// The first kind of work that is not done.
+    #[must_use]
+    pub fn next(&self) -> Option<Kind> {
+        let mut kinds = self.kinds().into_iter();
+        kinds.find_map(|(kind, _, done, asked)| (done < asked).then_some(kind))
+    }
+
+    /// The transfers that applied so far.
+    #[must_use]
+    pub fn transfers(&self) -> u64 {
+        self.done.transfers
+    }
+
+    /// What is not done, for a person.
+    #[must_use]
+    pub fn left(&self) -> Vec<String> {
+        let kinds = self.kinds().into_iter();
+        kinds
+            .filter(|(_, _, done, asked)| done < asked)
+            .map(|(_, name, done, asked)| format!("{done} of {asked} {name}"))
+            .collect()
+    }
+}
 
 /// One event of a run. `since` is the place in the stream where a call
 /// started ([`Registry::len`]).
@@ -127,8 +197,13 @@ pub enum Event {
     Resumed(MemberId),
     /// The member truncated the journal.
     Truncated(MemberId),
-    /// The faults of the journal stopped, and the moves of the members
-    /// stop now.
+    /// The work that the seed asks of the members.
+    Asked(Work),
+    /// The attacks stop: the members only do the work that is left, and the
+    /// line between a member and its handle loses nothing.
+    Finish,
+    /// The faults of the journal stopped, the run ended, and the moves of
+    /// the members stop now.
     Quiet,
     /// The quiet tail gives the turn to a member: it takes the writer,
     /// applies one transfer, writes a checkpoint and truncates.
@@ -158,12 +233,16 @@ const REGISTRY: &str = "replicated-state-machine-sim registry";
 /// What the members do now, and what the quiet tail asks of them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Phase {
+    /// The attacks of the members and of their lines stopped.
+    pub finishes: bool,
     /// The faults and the moves of the members stopped.
     pub quiet: bool,
+    /// The work of the run.
+    pub work: Progress,
     /// The member that stopped after a write, until it goes on, starts
     /// again, or another member truncated the journal.
     pub stopped: Option<MemberId>,
-    /// The member that won the writer last.
+    /// The member that won the writer last, until it starts again.
     pub led: Option<MemberId>,
     /// The member that has the turn.
     pub turn: Option<MemberId>,
@@ -178,6 +257,8 @@ struct Stream {
     events: Vec<Event>,
     phase: Phase,
     next_id: u64,
+    /// How long each answered write of a transfer took, the shortest first.
+    writes: Vec<Duration>,
 }
 
 /// The event stream of a run. A clone shares the same stream.
@@ -201,8 +282,19 @@ impl Registry {
         let mut stream = self.lock();
         if let Event::Boot(member) = &event {
             stream.phase.joining &= !(1 << member);
+            if stream.phase.led == Some(*member) {
+                stream.phase.led = None;
+            }
+        }
+        let done = &mut stream.phase.work.done;
+        match &event {
+            Event::Applied { .. } => done.transfers += 1,
+            Event::Count(crate::CHECKPOINT) => done.checkpoints += 1,
+            Event::Truncated(_) => done.truncates += 1,
+            _ => {}
         }
         match &event {
+            Event::Asked(work) => stream.phase.work.asked = *work,
             Event::Stopped(member) => stream.phase.stopped = Some(*member),
             Event::Resumed(member) | Event::Boot(member)
                 if stream.phase.stopped == Some(*member) =>
@@ -213,7 +305,11 @@ impl Registry {
                 stream.phase.stopped = None;
             }
             Event::Led { member, .. } => stream.phase.led = Some(*member),
-            Event::Quiet => stream.phase.quiet = true,
+            Event::Finish => stream.phase.finishes = true,
+            Event::Quiet => {
+                stream.phase.finishes = true;
+                stream.phase.quiet = true;
+            }
             Event::Joins(member, true) => stream.phase.joining |= 1 << member,
             Event::Joins(member, false) => stream.phase.joining &= !(1 << member),
             Event::Turn(member) => stream.phase.turn = Some(*member),
@@ -248,6 +344,20 @@ impl Registry {
         let mut stream = self.lock();
         stream.next_id += 1;
         stream.next_id
+    }
+
+    /// A write of a transfer got its answer after `took`.
+    pub fn wrote_in(&self, took: Duration) {
+        let mut stream = self.lock();
+        let at = stream.writes.partition_point(|write| *write < took);
+        stream.writes.insert(at, took);
+    }
+
+    /// How long an answered write takes: the median so far.
+    #[must_use]
+    pub fn write_time(&self) -> Option<Duration> {
+        let stream = self.lock();
+        stream.writes.get(stream.writes.len() / 2).copied()
     }
 
     /// Every event so far.

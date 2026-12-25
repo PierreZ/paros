@@ -14,6 +14,7 @@ use journal_sim::level::Level;
 use journal_sim::operation::Writers;
 use journal_sim::system::{Connection, System};
 use journal_sim::under_test::ParosJournal;
+use journal_sim::workload::work::FAULTS_FOR;
 use moonpool_sim::{GroupFaults, SimContext, SimulationBuilder, SimulationResult};
 
 use crate::member::{GROUP, MemberProcess, RECORD_FLOOR};
@@ -51,11 +52,13 @@ impl Members {
 #[must_use]
 pub fn campaign(level: Level, writers: Writers, planted: Option<Break>) -> Campaign {
     let members = Members::new(writers, planted);
-    Campaign::new(members, level).workload(move |_, level, tally| {
-        let mut journal = members.journal;
-        journal.at_level(level);
-        Box::new(MembersWorkload::new(journal, writers, planted, tally))
-    })
+    Campaign::new(members, level)
+        .faults_for(FAULTS_FOR)
+        .workload(move |_, level, tally| {
+            let mut journal = members.journal;
+            journal.at_level(level);
+            Box::new(MembersWorkload::new(journal, writers, planted, tally))
+        })
 }
 
 #[async_trait]

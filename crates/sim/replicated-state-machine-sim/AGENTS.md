@@ -13,11 +13,13 @@ red seed is a finding.
   type of a paros crate.
 - `src/judge.rs`: the five judges. A judge is never made less strict to pass
   a level.
-- `src/member.rs`: the program of a member (`Program`): `any_move` until the
-  quiet tail, `turn` in it. `life` ends a member before the quiet tail, at
+- `src/member.rs`: the program of a member (`Program`): `any_move` until its
+  attacks stop, `finish` until the work of the run is done, `turn` in the quiet
+  tail. `life` ends a member before its attacks stop, at
   the levels reboot to cuts. Every answer of a call has an arm: one that the
   contract excludes becomes `Event::Broken`. `Pace` and `call_timeout` are
   drawn once per seed, and the size of the chunks once per member.
+  `turns` estimates how long the slowest turns take.
 - `src/member/many.rs`: the moves with many writers.
 - `src/line.rs`: the faults between a member and its handle: a lost
   write, a lost answer, and a stop after a write. While a member is stopped, another one takes the
@@ -26,7 +28,10 @@ red seed is a finding.
 - `src/foreign.rs`: records of no member, which the fold must void.
 - `src/planted.rs`: the planted breaks. A new judge needs one, with its test
   in `tests/campaigns.rs`.
-- `src/workload.rs`: the phases. The quiet tail uses `journal_sim::workload::settle`.
+- `src/workload.rs`: the phases. The run ends 15 s after the faults, or later when
+  work that the seed drew (`Work`) is left then
+  (`journal_sim::workload::work::until_done`). The
+  quiet tail uses `journal_sim::workload::settle`.
 - `src/system.rs`: the journal and the group of the members as one `System`
   of `journal-sim`; `campaign` makes the campaign of a level.
 - `src/lib.rs`: `unreached`, the moves that a campaign of each writer mode must
