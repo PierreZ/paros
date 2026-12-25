@@ -9,6 +9,8 @@
 //! that it gave. The reboots of a level come every few seconds on
 //! some seeds, and then no controller serves, or they do not come. This stop is
 //! a crash of the machine as any other, on seeds where a controller serves too.
+//! With faults in waves, most seeds also stop the controller that serves when the
+//! last window opens ([`crate::reigns::Reigns::strike`]).
 //!
 //! On some seeds the control journal answers **no truncate** while faults run,
 //! and then in the quiet tail until a creation landed. The controller must
@@ -233,7 +235,7 @@ impl<J: Journal> Line<J> {
             return false;
         }
         let (reigns, random) = (self.record.reigns(), self.ctx.random());
-        if reigns.is_struck(self.life) {
+        if self.has_reboots && reigns.is_struck(self.life) {
             self.stops().await;
         }
         let call = Tunables::DEFAULT.call_timeout;

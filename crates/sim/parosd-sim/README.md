@@ -36,8 +36,9 @@ all of them, a controller seldom serves long enough to change the cell. One seed
 in eight still has them all.
 
 The faults come in one long window, or in waves: two windows with a pause
-between them. A machine restarts every few seconds in most windows, and a
-controller needs about 25 seconds to serve. So in a long window few controllers
+between them. Where machines restart, most seeds stop the machine of the
+controller that serves when the last window opens. A machine restarts every few
+seconds in most windows, and a controller needs about 25 seconds to serve. So in a long window few controllers
 serve, and only a seed in waves surely strikes one that does.
 
 So a long window seldom creates a journal. On three seeds of four the program forms
@@ -123,8 +124,9 @@ state.
   does not read back what it wrote, or two nodes hold two values, two
   configurations or two sets of matchmakers where the protocol allows one.
 - **Wall** (`src/wall.rs`): a machine opens or lists a journal for a tenant that
-  does not have it. Every journal of a run has the same name, and a stranger asks
-  for it in a tenant with no journal, while the faults run and after them.
+  does not have it. Every journal of a run has the same name. A stranger asks for
+  that name in a tenant with no journal: on half of the seeds while the faults
+  run, and on each seed after them.
 - **Ledger**: a journal gives a record more times than it was sent, gives one
   that nobody sent, or loses an acknowledged one.
 - **Chain**: a block of a created journal does not carry its position, or does

@@ -327,7 +327,7 @@ impl Workload for Program {
             }
             if plan.is_some() {
                 let used = runtime.write_all(start + waves::most());
-                future::try_join(Box::pin(used), runtime.sees_the_windows()).await?;
+                future::try_join(Box::pin(used), runtime.sees_the_last_window()).await?;
             }
             Ok(())
         };
@@ -1040,25 +1040,12 @@ impl Runtime {
         }
     }
 
-    /// Looks at the controller that serves when a window of faults opens, and
-    /// counts it when the faults of that window take its turn.
-    async fn sees_the_windows(&self) -> SimulationResult<()> {
-        loop {
-            self.sees_a_window().await?;
-            while in_chaos() {
-                self.ctx.time().sleep(POLL).await.map_err(failed)?;
-            }
-            if waves::is_last() {
-                return Ok(());
-            }
-            while !in_chaos() {
-                self.ctx.time().sleep(POLL).await.map_err(failed)?;
-            }
+    /// Looks at the controller that serves when the last window of faults
+    /// opens, and counts it when the faults of that window take its turn.
+    async fn sees_the_last_window(&self) -> SimulationResult<()> {
+        while !waves::is_last() {
+            self.ctx.time().sleep(POLL).await.map_err(failed)?;
         }
-    }
-
-    /// [`Runtime::sees_the_windows`], for the window that is open.
-    async fn sees_a_window(&self) -> SimulationResult<()> {
         let reigns = self.record.reigns();
         let Some(life) = reigns.serving().filter(|_| in_chaos()) else {
             return Ok(());
