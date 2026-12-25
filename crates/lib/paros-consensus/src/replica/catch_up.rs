@@ -5,6 +5,11 @@
 //! and hands it in. It also gathers the pages of the client table of one
 //! trim point ([`CatchUp::take_page`]): a learner jumps only once it holds
 //! all of them.
+//!
+//! It also sets the pace of the pages ([`CatchUp::next_page`]): a learner
+//! that a beat told of a higher chosen index asks for the next page as soon
+//! as a page moves its prefix, with at most one such request in flight, and
+//! the next beat is the retry.
 
 pub(crate) mod serve;
 
@@ -31,6 +36,11 @@ pub(crate) struct CatchUp {
     table: Option<Box<Pages>>,
     /// The beat that this learner compared its chosen prefix with last.
     beat: Option<(Ballot, u64)>,
+    /// The highest chosen index that a beat told this learner of.
+    heard: Option<Slot>,
+    /// The slot that the request for the next page asked from, while the
+    /// learner waits for its answer ([`CatchUp::next_page`]).
+    chained: Option<Slot>,
 }
 
 /// The pages of the client table of one trim point that a learner holds.
@@ -161,6 +171,43 @@ impl CatchUp {
         }
         self.beat = Some((ballot, number));
         !copy
+    }
+
+    /// A beat told this learner that its sender has chosen up to `commit`.
+    /// The beat is the retry of every pull, so it also ends the wait for
+    /// the answer of a request for the next page: a lost answer stops the
+    /// chain of pages until the next beat. A leader gets no beat: a chain
+    /// it left open stays closed while it leads, and it learns one page for
+    /// each push of a peer, as without the chain.
+    pub(crate) fn heard_beat(&mut self, commit: Option<Slot>) {
+        self.heard = self.heard.max(commit);
+        self.chained = None;
+    }
+
+    /// Whether the learner asks for the next page at once, after a page
+    /// whose first slot is `first` moved its chosen index from `before` to
+    /// `after`. It does when the page moved the index, a beat told of a
+    /// higher one, and the page answers the last request for a next page
+    /// (or no such request waits). So each answer brings at most one
+    /// request, a copy of a page moves nothing and asks nothing, and at most
+    /// one request for a next page is in flight between two beats.
+    pub(crate) fn next_page(
+        &mut self,
+        first: Option<Slot>,
+        before: Option<Slot>,
+        after: Option<Slot>,
+    ) -> bool {
+        let answers = self.chained.is_none_or(|asked| first == Some(asked));
+        let next = answers && after > before && self.heard > after;
+        if answers && !next {
+            self.chained = None;
+        }
+        next
+    }
+
+    /// The learner asked for the next page from `from_slot`.
+    pub(crate) fn chained(&mut self, from_slot: Slot) {
+        self.chained = Some(from_slot);
     }
 
     /// The open request, if it still asks for a slot at or above `need`
