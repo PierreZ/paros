@@ -25,7 +25,8 @@ const ROUNDS: usize = 10;
 /// Runs green rounds at `level` until each count of [`must_reach::of`] was
 /// reached. Where machines restart, a controller seldom serves under faults that
 /// never pause, so few journals are created before the quiet tail. There, two
-/// more seeds of each round have their faults in waves.
+/// more seeds of each round have their faults in waves. At level reboot, two aimed
+/// ones come too.
 fn holds(level: Level) {
     holds_with(MACHINES, level);
 }
@@ -37,7 +38,9 @@ fn holds_with(machines: usize, level: Level) {
     for _ in 0..ROUNDS {
         let seeds = |count| Campaign::new(level, count).machines(machines);
         let waves = (level != Level::Calm).then(|| seeds(2).in_waves());
-        for round in [seeds(ROUND)].into_iter().chain(waves) {
+        // The timed restarts of this level leave few creations and checkpoints.
+        let aimed = (level == Level::Reboot).then(|| seeds(2).aimed());
+        for round in [seeds(ROUND)].into_iter().chain(waves).chain(aimed) {
             let report = round.run();
             println!("{}", report.text());
             assert!(report.is_green(), "{}", report.text());
