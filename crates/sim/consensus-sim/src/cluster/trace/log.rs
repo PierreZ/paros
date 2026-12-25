@@ -1,10 +1,11 @@
-//! The events of a cluster walk as steps of the Quint model of the log,
-//! `paros-consensus/models/Log.qnt`.
+//! The events of a cluster walk as steps of the Quint models of
+//! `paros-consensus/models/`: the log (`Log.qnt`), and the handover of the
+//! matchmaker set (`Handover.qnt`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use moonpool_machine::{Label, Value, label, record};
-use paros_consensus::membership::QuorumSystem;
+use paros_consensus::membership::{MatchmakerId, QuorumSystem};
 use paros_consensus::{Ballot, NodeId, Slot};
 
 use super::{ClusterEvent, Cmd, Flavor};
@@ -227,6 +228,9 @@ fn matchmaker_step(flavor: &Flavor, names: &Names, event: &ClusterEvent) -> Opti
         ClusterEvent::Register { matchmaker, ballot } => {
             label!("Register", m = matchmaker.0, b = names.ballot(*ballot))
         }
+        ClusterEvent::MmStop { .. } | ClusterEvent::MmActivate { .. } => {
+            return set_step(names, event);
+        }
         ClusterEvent::GcAsk { ballot } => label!("Collect", b = names.ballot(*ballot)),
         ClusterEvent::GcAck { matchmaker, ballot } => {
             label!("Forget", m = matchmaker.0, b = names.ballot(*ballot))
@@ -275,4 +279,111 @@ fn node_step(names: &mut Names, event: &ClusterEvent) -> Option<Label> {
         ClusterEvent::StepDown { node } => label!("StepDown", n = node.0),
         _ => return None,
     })
+}
+
+fn matchmakers<'a>(ids: impl IntoIterator<Item = &'a MatchmakerId>) -> Value {
+    Value::set(ids.into_iter().map(|id| id.0))
+}
+
+/// The initial state of `Handover.qnt` for a walk of `flavor`, then the step of
+/// that model for each event that is one.
+#[must_use]
+pub fn handover_labels(flavor: &Flavor, events: &[ClusterEvent]) -> Vec<Label> {
+    let names = Names::new(events);
+    // The ballots of the decrees, in their order.
+    let votes: BTreeSet<Ballot> = events
+        .iter()
+        .filter_map(|event| match event {
+            ClusterEvent::MmVote { ballot, .. } => Some(*ballot),
+            _ => None,
+        })
+        .collect();
+    let votes: BTreeMap<Ballot, u64> = votes.into_iter().zip(1..).collect();
+    let all = flavor.matchmakers + flavor.matchmaker_spares;
+    let first = Value::set(0..flavor.matchmakers);
+    let start = label!("start", names = Value::set(0..all), first = first);
+    let steps = events
+        .iter()
+        .filter_map(|event| handover_step(&names, &votes, event));
+    std::iter::once(start).chain(steps).collect()
+}
+
+/// The step of a matchmaker in a handover, or between two.
+fn handover_step(
+    names: &Names,
+    votes: &BTreeMap<Ballot, u64>,
+    event: &ClusterEvent,
+) -> Option<Label> {
+    Some(match event {
+        ClusterEvent::Register { matchmaker, ballot } => {
+            label!("Register", m = matchmaker.0, b = names.ballot(*ballot))
+        }
+        ClusterEvent::GcAck { matchmaker, ballot } => {
+            label!("Forget", m = matchmaker.0, b = names.ballot(*ballot))
+        }
+        ClusterEvent::MmBoot {
+            matchmaker,
+            set,
+            floor,
+            registry,
+        } => label!(
+            "Boot",
+            m = matchmaker.0,
+            gen = set.generation.0,
+            members = matchmakers(set.members()),
+            floor = floor_of(names, floor),
+            held = held(names, registry)
+        ),
+        ClusterEvent::MmVote {
+            matchmaker,
+            generation,
+            ballot,
+            set,
+        } => label!(
+            "Vote",
+            m = matchmaker.0,
+            gen = *generation,
+            b = votes[ballot],
+            members = matchmakers(set)
+        ),
+        _ => return set_step(names, event),
+    })
+}
+
+/// The end of a matchmaker in one set, and its start in the next one.
+fn set_step(names: &Names, event: &ClusterEvent) -> Option<Label> {
+    Some(match event {
+        ClusterEvent::MmStop {
+            matchmaker,
+            generation,
+        } => label!("Stop", m = matchmaker.0, gen = *generation),
+        ClusterEvent::MmActivate {
+            matchmaker,
+            set,
+            floor,
+            registry,
+        } => label!(
+            "Serve",
+            m = matchmaker.0,
+            gen = set.generation.0,
+            members = matchmakers(set.members()),
+            floor = floor_of(names, floor),
+            held = held(names, registry)
+        ),
+        _ => return None,
+    })
+}
+
+/// The number of a floor. A matchmaker that forgot nothing has the floor 0.
+fn floor_of(names: &Names, floor: &Ballot) -> u64 {
+    if *floor == Ballot::zero() {
+        0
+    } else {
+        names.ballot(*floor)
+    }
+}
+
+/// The numbers of the ballots that a matchmaker holds.
+fn held(names: &Names, ballots: &[Ballot]) -> Value {
+    Value::set(ballots.iter().map(|b| names.ballot(*b)))
 }

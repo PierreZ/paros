@@ -13,7 +13,8 @@
 /// quorum of each of those groups, and its Phase 2 a quorum of its own. A leader
 /// moves to another group with a new ballot, and skips Phase 1 when no ballot
 /// can lie between the two (§3.6, §4.4). Without matchmakers, every ballot has
-/// the same group.
+/// the same group. The set of the matchmakers may change too (§6): `Handover.qnt`
+/// has the rules of that, and this model takes what it promises.
 ///
 /// Where it is not the papers, on purpose:
 /// - A leader that wins fills each slot that no vote was reported for, below
@@ -56,6 +57,8 @@ module Log {
     owner: int, group: Group, prior: Set[Group], asked: int, first: int, stage: str, front: int,
     next: int, heard: int -> Vote, won: bool, covered: bool,
   }
+  /// A matchmaker in a generation of the set.
+  type Seat = (int, int)
   /// The answer of a matchmaker: the ballots that it held, and its floor.
   type Answer = { held: Set[int], floor: int }
   /// The votes that an acceptor told a ballot of, and the first slot that it did
@@ -74,17 +77,19 @@ module Log {
 
   /// the acceptors of every ballot when there is no matchmaker
   var fixed: Group
-  /// the matchmakers: none, or a set whose majorities are its quorums
-  var matchmakers: Set[int]
-  /// matchmaker: the ballots that it registered
-  var registry: int -> Set[int]
-  /// matchmaker: it forgot every ballot below this one, and takes none
-  var forgot: int -> int
-  /// ballot: the answer of each matchmaker that registered it
-  var answers: int -> (int -> Answer)
-  /// a ballot that asked the matchmakers to forget the ballots below it: the
-  /// matchmakers that did
-  var collects: int -> Set[int]
+  /// generation: the set of the matchmakers, whose majorities are its quorums.
+  /// The first one is empty when there is no matchmaker
+  var sets: int -> Set[int]
+  /// the seats that take no request any more
+  var stopped: Set[Seat]
+  /// seat: the ballots that it registered
+  var registry: Seat -> Set[int]
+  /// seat: it forgot every ballot below this one, and takes none
+  var forgot: Seat -> int
+  /// ballot: the answer of each seat that registered it
+  var answers: int -> (Seat -> Answer)
+  /// the ballots that asked the matchmakers to forget the ballots below them
+  var collects: Set[int]
   /// acceptor: its promise, 0 for none
   var prom: int -> int
   /// acceptor: its last vote in each slot
@@ -129,14 +134,29 @@ module Log {
       if (ballot.owner == n) { ...ballot, stage: "ended" } else ballot
     })
 
+  /// Whether there is no matchmaker.
+  val alone = sets.get(0) == Set()
+  /// The last seat of the matchmaker `m`.
+  def seatOf(m: int): Seat = (max(registry.keys().filter(k => k._2 == m).map(k => k._1), 0), m)
+  /// The matchmaker `m` takes requests.
+  def serves(m: int): bool =
+    registry.keys().contains(seatOf(m)) and not(stopped.contains(seatOf(m)))
+  /// The floor that the matchmaker `m` has, 0 for one that never served.
+  def ownFloor(m: int): int =
+    if (registry.keys().contains(seatOf(m))) forgot.get(seatOf(m)) else 0
+  /// A majority of the generation `gen` is in `who`.
+  def most(gen: int, who: Set[int]): bool =
+    2 * who.intersect(sets.get(gen)).size() > sets.get(gen).size()
+
   /// The initial state: nothing happened.
   action start(names: Set[int], quorums: Group, helpers: Set[int]): bool = all {
     fixed' = quorums,
-    matchmakers' = helpers,
-    registry' = helpers.mapBy(_ => Set()),
-    forgot' = helpers.mapBy(_ => 0),
+    sets' = Map(0 -> helpers),
+    stopped' = Set(),
+    registry' = helpers.map(m => (0, m)).mapBy(_ => Set()),
+    forgot' = helpers.map(m => (0, m)).mapBy(_ => 0),
     answers' = Map(),
-    collects' = Map(),
+    collects' = Set(),
     prom' = names.mapBy(_ => 0),
     votes' = names.mapBy(_ => NO_VOTES),
     floors' = names.mapBy(_ => 0),
@@ -152,21 +172,21 @@ module Log {
   action keepAcceptors = all { prom' = prom, votes' = votes, floors' = floors }
   action keepLearners = all { learned' = learned, reported' = reported, gone' = gone }
   action keepMatchmakers = all {
-    fixed' = fixed, matchmakers' = matchmakers, registry' = registry, forgot' = forgot,
+    fixed' = fixed, sets' = sets, stopped' = stopped, registry' = registry, forgot' = forgot,
     answers' = answers, collects' = collects,
   }
 
   /// The node `p` picks the group `g` for its new ballot `b`, and asks the
   /// matchmakers. What it leads goes on.
   action Select(p: int, b: int, g: Group): bool = all {
-    matchmakers != Set(),
+    not(alone),
     not(ballots.keys().contains(b)),
     ballots' = ballots.put(b, {
       owner: p, group: g, prior: Set(), asked: 0, first: 0, stage: "matches", front: 0, next: 0,
       heard: NO_VOTES, won: false, covered: false,
     }),
     answers' = answers.put(b, Map()),
-    fixed' = fixed, matchmakers' = matchmakers, registry' = registry, forgot' = forgot,
+    fixed' = fixed, sets' = sets, stopped' = stopped, registry' = registry, forgot' = forgot,
     collects' = collects, keepLearners, promises' = promises, rounds' = rounds, chosen' = chosen,
     keepAcceptors,
   }
@@ -176,53 +196,104 @@ module Log {
   /// answers with the ballots that it holds.
   action Register(m: int, b: int): bool = all {
     ballots.keys().contains(b),
-    registry.get(m).forall(held => held < b),
-    forgot.get(m) <= b,
+    serves(m),
+    registry.get(seatOf(m)).forall(held => held < b),
+    forgot.get(seatOf(m)) <= b,
     ballots.get(b).group.members.intersect(gone) == Set(),
-    registry' = registry.setBy(m, held => held.union(Set(b))),
-    answers' = answers.setBy(b, told => told.put(m, { held: registry.get(m), floor: forgot.get(m) })),
-    fixed' = fixed, matchmakers' = matchmakers, forgot' = forgot, collects' = collects,
+    val seat = seatOf(m)
+    all {
+      registry' = registry.setBy(seat, held => held.union(Set(b))),
+      answers' = answers.setBy(b, told =>
+        told.put(seat, { held: registry.get(seat), floor: forgot.get(seat) })),
+    },
+    fixed' = fixed, sets' = sets, stopped' = stopped, forgot' = forgot, collects' = collects,
     ballots' = ballots, promises' = promises, rounds' = rounds,
     chosen' = chosen, keepAcceptors, keepLearners,
   }
 
+  /// The matchmaker `m` serves no more in the generation `gen`.
+  action Stop(m: int, gen: int): bool = all {
+    seatOf(m) == (gen, m),
+    serves(m),
+    stopped' = stopped.union(Set((gen, m))),
+    fixed' = fixed, sets' = sets, registry' = registry, forgot' = forgot, answers' = answers,
+    collects' = collects, ballots' = ballots, promises' = promises, rounds' = rounds,
+    chosen' = chosen, keepAcceptors, keepLearners,
+  }
+
+  /// The matchmaker `m` serves in the generation `gen`, whose set is `members`.
+  /// It has the floor `floor`, and holds the ballots `held`. This is what
+  /// `Handover.qnt` promises of a new set: each generation has one set, a majority
+  /// of the generation before stopped, and the state is what they held.
+  action Serve(m: int, gen: int, members: Set[int], floor: int, held: Set[int]): bool = all {
+    members.contains(m),
+    seatOf(m)._1 < gen,
+    sets.keys().contains(gen - 1),
+    sets.keys().contains(gen) implies sets.get(gen) == members,
+    stopped.filter(seat => seat._1 == gen - 1).powerset().exists(from => and {
+      most(gen - 1, from.map(seat => seat._2)),
+      floor == max(from.map(seat => forgot.get(seat)), ownFloor(m)),
+      held == from.map(seat => registry.get(seat)).flatten().filter(b => b >= floor),
+    }),
+    sets' = sets.put(gen, members),
+    registry' = registry.put((gen, m), held),
+    forgot' = forgot.put((gen, m), floor),
+    fixed' = fixed, stopped' = stopped, answers' = answers, collects' = collects,
+    ballots' = ballots, promises' = promises, rounds' = rounds, chosen' = chosen,
+    keepAcceptors, keepLearners,
+  }
+
+  /// The matchmaker `m` answered the ballot `x` in the generation `gen`, or still
+  /// can.
+  def answering(gen: int, m: int, x: int): bool = {
+    val seat = (gen, m)
+    or {
+      answers.get(x).keys().contains(seat),
+      not(registry.keys().contains(seat)),
+      and {
+        serves(m),
+        seatOf(m) == seat,
+        forgot.get(seat) <= x,
+        registry.get(seat).forall(held => held < x),
+      },
+    }
+  }
   /// The ballot `x` can never open its Phase 1: the matchmakers that answered it,
   /// or still can, are no majority.
   def stuck(x: int): bool =
-    2 * matchmakers.filter(m =>
-      answers.get(x).keys().contains(m)
-        or (forgot.get(m) <= x and registry.get(m).forall(held => held < x))
-    ).size() <= matchmakers.size()
+    sets.keys().forall(gen => not(most(gen, sets.get(gen).filter(m => answering(gen, m, x)))))
 
   /// The ballot `b` does not need the promises of the group `g`: each ballot that
   /// told it of the group is stuck, or its owner is in `who`, the nodes that
   /// promised `b`, and it never led. So none of them ever chose a value, and none
   /// will.
   def unused(b: int, g: Group, who: Set[int]): bool = and {
-    matchmakers != Set(),
-    answers.get(b).keys().map(m => answers.get(b).get(m).held).flatten()
+    not(alone),
+    answers.get(b).keys().map(seat => answers.get(b).get(seat).held).flatten()
       .filter(x => ballots.get(x).group == g)
       .forall(x => stuck(x) or (not(ballots.get(x).won) and who.contains(ballots.get(x).owner))),
   }
 
-  /// `prior` has the group of each ballot that some majority of the matchmakers
-  /// answered to the ballot `b`. It may leave out a group that `spare` allows. A
-  /// ballot below the highest floor of the answers does not count. An answer comes in pages, so a
-  /// late page can have the floor that its matchmaker has now.
+  /// `prior` has the group of each ballot that some majority of one set of
+  /// matchmakers answered to the ballot `b`. It may leave out a group that `spare`
+  /// allows. A ballot below the highest floor of the answers does not count. An
+  /// answer comes in pages, so a late page can have the floor that its matchmaker
+  /// has now.
   def matched(b: int, prior: Set[Group], spare: Group => bool): bool =
-    answers.get(b).keys().powerset().exists(who => {
-      val told = who.map(m => answers.get(b).get(m))
-      val least = max(told.map(t => t.floor), 0)
-      val later = who.map(m => forgot.get(m)).filter(f => least < f and f <= b)
-      and {
-        2 * who.size() > matchmakers.size(),
-        later.union(Set(least)).exists(floor => {
-          val named = told.map(t => t.held).flatten().filter(x => floor <= x)
-            .map(x => ballots.get(x).group)
-          prior.subseteq(named) and named.exclude(prior).forall(g => spare(g))
-        }),
-      }
-    })
+    sets.keys().exists(gen =>
+      answers.get(b).keys().filter(seat => seat._1 == gen).powerset().exists(who => {
+        val told = who.map(seat => answers.get(b).get(seat))
+        val least = max(told.map(t => t.floor), 0)
+        val later = who.map(seat => forgot.get(seat)).filter(f => least < f and f <= b)
+        and {
+          most(gen, who.map(seat => seat._2)),
+          later.union(Set(least)).exists(floor => {
+            val named = told.map(t => t.held).flatten().filter(x => floor <= x)
+              .map(x => ballots.get(x).group)
+            prior.subseteq(named) and named.exclude(prior).forall(g => spare(g))
+          }),
+        }
+      }))
 
   /// The node `p` opens Phase 1 of the ballot `b`: it asks the groups `prior` for
   /// the votes of every slot from `first` on, its own first slot. It is
@@ -232,7 +303,7 @@ module Log {
     first == floors.get(p),
     or {
       all {
-        matchmakers == Set(),
+        alone,
         not(ballots.keys().contains(b)),
         prior == Set(fixed),
       },
@@ -243,7 +314,7 @@ module Log {
         matched(b, prior, g => unused(b, g, Set(p))),
       },
     },
-    val mine = if (matchmakers == Set()) fixed else ballots.get(b).group
+    val mine = if (alone) fixed else ballots.get(b).group
     ballots' = ended(p).put(b, {
       owner: p, group: mine, prior: prior, asked: first, first: first, stage: "asks", front: first, next: first,
       heard: NO_VOTES, won: false, covered: false,
@@ -462,7 +533,7 @@ module Log {
   /// of its group must refuse the slots below its front, where an older group may
   /// have chosen a value, and enough of its own learners must hold them.
   action Collect(b: int): bool = all {
-    matchmakers != Set(),
+    not(alone),
     ballots.keys().contains(b),
     val mine = ballots.get(b)
     all {
@@ -471,9 +542,9 @@ module Log {
       phase2(mine.group, floors.keys().filter(a => floors.get(a) >= mine.front)),
       heldBy(mine.group, mine.front),
     },
-    not(collects.keys().contains(b)),
-    collects' = collects.put(b, Set()),
-    fixed' = fixed, matchmakers' = matchmakers, registry' = registry, forgot' = forgot,
+    not(collects.contains(b)),
+    collects' = collects.union(Set(b)),
+    fixed' = fixed, sets' = sets, stopped' = stopped, registry' = registry, forgot' = forgot,
     answers' = answers, ballots' = ballots, promises' = promises, rounds' = rounds,
     chosen' = chosen, keepAcceptors, keepLearners,
   }
@@ -481,23 +552,26 @@ module Log {
   /// The matchmaker `m` forgets each ballot below `b`. The model keeps them, and
   /// `matched` does not count them.
   action Forget(m: int, b: int): bool = all {
-    collects.keys().contains(b),
-    forgot' = forgot.setBy(m, floor => max(Set(b), floor)),
+    collects.contains(b),
+    serves(m),
+    forgot' = forgot.setBy(seatOf(m), floor => max(Set(b), floor)),
     registry' = registry,
-    collects' = collects.setBy(b, who => who.union(Set(m))),
-    fixed' = fixed, matchmakers' = matchmakers, answers' = answers,
+    collects' = collects,
+    fixed' = fixed, sets' = sets, stopped' = stopped, answers' = answers,
     ballots' = ballots, promises' = promises, rounds' = rounds,
     chosen' = chosen, keepAcceptors, keepLearners,
   }
 
-  /// The node `n` shuts down for good: a majority of the matchmakers forgot the
+  /// The node `n` shuts down for good: a majority of the last matchmakers forgot the
   /// ballots below some ballot, and none of them holds one from it on that names
   /// the node.
   action Retire(n: int): bool = all {
     not(gone.contains(n)),
-    collects.keys().exists(b => and {
-      2 * collects.get(b).size() > matchmakers.size(),
-      matchmakers.forall(m => registry.get(m).forall(x =>
+    val last = max(sets.keys(), 0)
+    collects.exists(b => and {
+      most(last, registry.keys().filter(seat => seat._1 == last and forgot.get(seat) >= b)
+        .map(seat => seat._2)),
+      registry.keys().forall(seat => registry.get(seat).forall(x =>
         x < b or not(ballots.get(x).group.members.contains(n)))),
     }),
     gone' = gone.union(Set(n)),
@@ -542,6 +616,10 @@ module Log {
   pure val STARTS = SLOTS.union(SLOTS.map(s => s + 1))
   /// With no matchmaker, every ballot has the first group.
   pure val MATCHMAKERS: Set[int] = Set()
+  /// The sets that a handover of the matchmakers may choose, and the last
+  /// generation.
+  pure val NEXT: Set[Set[int]] = Set()
+  pure val LAST = 1
   pure def group(names: Set[int]): Group =
     { members: names, rows: Set(), cols: Set(), learners: names, keep: (names.size() + 1) / 2 }
   pure val FIRST = group(NODES)
@@ -559,7 +637,7 @@ module Log {
   /// The sets of groups that the ballot `b` may ask.
   def heardOf(b: int): Set[Set[Group]] =
     if (answers.keys().contains(b))
-      answers.get(b).keys().map(m => answers.get(b).get(m).held).flatten()
+      answers.get(b).keys().map(seat => answers.get(b).get(seat).held).flatten()
         .map(x => ballots.get(x).group).powerset()
     else Set(Set(FIRST))
 
@@ -576,10 +654,10 @@ module Log {
       Select(OWNERS.get(b), b, g)
     },
     all {
-      matchmakers != Set(),
+      not(alone),
       nondet b = OWNERS.keys().oneOf()
-      nondet m = matchmakers.oneOf()
-      Register(m, b)
+      nondet seat = registry.keys().oneOf()
+      Register(seat._2, b)
     },
     {
       nondet b = OWNERS.keys().oneOf()
@@ -587,7 +665,7 @@ module Log {
       Prepare(OWNERS.get(b), b, floors.get(OWNERS.get(b)), prior)
     },
     all {
-      matchmakers != Set(),
+      not(alone),
       ballots.keys() != Set(),
       nondet b = ballots.keys().oneOf()
       nondet prior = heardOf(after(b)).oneOf()
@@ -631,7 +709,7 @@ module Log {
       }
     },
     all {
-      matchmakers != Set(),
+      not(alone),
       ballots.keys() != Set(),
       nondet b = ballots.keys().oneOf()
       Cover(b)
@@ -662,10 +740,25 @@ module Log {
       Collect(b)
     },
     all {
-      collects.keys() != Set(),
-      nondet b = collects.keys().oneOf()
-      nondet m = matchmakers.oneOf()
-      all { not(collects.get(b).contains(m)), Forget(m, b) }
+      collects != Set(),
+      nondet b = collects.oneOf()
+      nondet seat = registry.keys().oneOf()
+      all { forgot.get(seatOf(seat._2)) < b, Forget(seat._2, b) }
+    },
+    all {
+      NEXT != Set(),
+      nondet seat = registry.keys().oneOf()
+      Stop(seat._2, seat._1)
+    },
+    all {
+      NEXT != Set(),
+      nondet members = NEXT.oneOf()
+      nondet m = members.oneOf()
+      nondet gen = sets.keys().map(g => g + 1).oneOf()
+      nondet from = stopped.powerset().oneOf()
+      val floor = max(from.map(seat => forgot.get(seat)), ownFloor(m))
+      val held = from.map(seat => registry.get(seat)).flatten().filter(b => b >= floor)
+      all { gen <= LAST, Serve(m, gen, members, floor, held) }
     },
     all {
       COLLECTS,
@@ -706,6 +799,9 @@ module Log {
     ballot.heard.keys().contains(r._2) and not(ballot.prior.contains(ballot.group))
   })
   val ahead = chosen.exists(c => not(closedBelow(c.slot)))
+  /// A ballot leads with an answer of a later set of matchmakers.
+  val handed = answers.keys().exists(b =>
+    ballots.get(b).won and answers.get(b).keys().exists(seat => seat._1 > 0))
 
   /// The controls of the reachability claims: `quint run --invariant neverFilled`
   /// must find a run that breaks it.

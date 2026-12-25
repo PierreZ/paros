@@ -116,6 +116,18 @@ fn forget(m: u64, b: u64) -> Label {
     label!("Forget", m = m, b = b)
 }
 
+fn stop(m: u64, generation: u64) -> Label {
+    label!("Stop", m = m, gen = generation)
+}
+
+/// A matchmaker starts in a set with its state: its floor, and the ballots that it
+/// holds.
+fn serve(m: u64, generation: u64, set: &[u64], state: (u64, &[u64])) -> Label {
+    let (floor, held) = state;
+    let step = label!("Serve", m = m, gen = generation, members = set_of(set));
+    step.arg("floor", floor).arg("held", set_of(held))
+}
+
 fn retire(n: u64) -> Label {
     label!("Retire", n = n)
 }
@@ -782,6 +794,141 @@ fn each_rule_of_a_collection_has_its_control() {
         .refuses(&register(3, 4), "a floor never falls");
 }
 
+/// Three matchmakers and a leader at ballot 1, in the group of node 1. The
+/// matchmakers 1 and 2 hold it.
+fn led(chooses: bool) -> Script {
+    let mut run = start_with(3, majority(&[1, 2, 3]), 3);
+    run.takes(&select(1, 1, &[1]))
+        .takes(&register(1, 1))
+        .takes(&register(2, 1))
+        .takes(&ask(1, 1, 0, &[]))
+        .takes(&win(1, &[1], 0));
+    if chooses {
+        run.takes(&propose(1, 0, 7)).takes(&accept(1, 1, 0, 7));
+    }
+    run
+}
+
+/// Another set of matchmakers takes the place of the first one.
+#[test]
+fn each_rule_of_a_new_set_has_its_control() {
+    let one = majority(&[1]);
+    let mut run = led(true);
+    run.refuses(&stop(1, 1), "a matchmaker stops in its generation")
+        .refuses(&stop(4, 0), "a spare does not stop")
+        .takes(&stop(1, 0))
+        .refuses(&stop(1, 0), "a matchmaker stops once")
+        .takes(&select(2, 2, &[2]))
+        .refuses(
+            &register(1, 2),
+            "a matchmaker that stopped registers nothing",
+        )
+        .refuses(&serve(4, 1, &[4], (0, &[1])), "one of three is no majority")
+        .takes(&stop(2, 0))
+        .refuses(&serve(5, 1, &[4], (0, &[1])), "a member of the set serves")
+        .refuses(&serve(4, 1, &[4], (0, &[])), "the ballots are carried")
+        .refuses(&serve(4, 1, &[4], (0, &[1, 2])), "nobody held ballot 2")
+        .refuses(&serve(4, 1, &[4], (1, &[1])), "nobody has this floor")
+        .refuses(&serve(4, 2, &[4], (0, &[1])), "no generation is left out")
+        .takes(&serve(4, 1, &[4], (0, &[1])))
+        .refuses(&serve(4, 1, &[4], (0, &[1])), "a member serves once")
+        .refuses(&serve(5, 1, &[4, 5], (0, &[1])), "a generation has one set")
+        .takes(&register(4, 2))
+        .refuses(&ask(2, 2, 0, &[]), "the new set told of ballot 1")
+        .takes(&ask(2, 2, 0, std::slice::from_ref(&one)))
+        .takes(&promise(1, 2, 0, &[(0, 1, 7)]))
+        .takes(&win(2, &[1, 2], 1))
+        .holds("handed", &Value::Bool(true))
+        .takes(&propose(2, 0, 7))
+        .takes(&accept(2, 2, 0, 7))
+        .takes(&learn(2, 0, 7))
+        .takes(&hold(2, 1))
+        .takes(&raise(2, 1))
+        .takes(&collect(2))
+        .refuses(&forget(1, 2), "a matchmaker that stopped forgets nothing")
+        .refuses(&retire(1), "the new set did not forget ballot 1")
+        // The set in force is the one that counts.
+        .takes(&forget(4, 2))
+        .takes(&retire(1));
+    // A ballot counts the answers of one set.
+    let set = [3, 4, 5];
+    let mut run = led(true);
+    run.takes(&select(2, 2, &[2]))
+        .takes(&register(3, 2))
+        .takes(&stop(1, 0))
+        .takes(&stop(2, 0))
+        .takes(&serve(4, 1, &set, (0, &[1])))
+        .takes(&register(4, 2))
+        .refuses(
+            &ask(2, 2, 0, std::slice::from_ref(&one)),
+            "an answer of each set is no majority",
+        )
+        .takes(&serve(5, 1, &set, (0, &[1])))
+        .takes(&register(5, 2))
+        .takes(&ask(2, 2, 0, std::slice::from_ref(&one)));
+    // The new set has the highest floor, and a member of both sets its own one.
+    let mut run = led(false);
+    run.takes(&collect(1))
+        .takes(&select(1, 2, &[1]))
+        .takes(&register(1, 2))
+        .takes(&register(2, 2))
+        .takes(&ask(1, 2, 0, std::slice::from_ref(&one)))
+        .takes(&win(2, &[1], 0))
+        .takes(&collect(2))
+        .takes(&forget(2, 1))
+        .takes(&stop(1, 0))
+        .takes(&stop(2, 0))
+        .refuses(&serve(4, 1, &set, (0, &[1, 2])), "the highest floor counts")
+        .takes(&serve(4, 1, &set, (1, &[1, 2])))
+        .takes(&forget(3, 2))
+        .refuses(&serve(3, 1, &set, (1, &[1, 2])), "its own floor is higher")
+        .refuses(
+            &serve(3, 1, &set, (2, &[1, 2])),
+            "ballot 1 is below the floor",
+        )
+        .takes(&serve(3, 1, &set, (2, &[2])));
+}
+
+/// Whether a ballot can still open Phase 1, when the set of matchmakers changes.
+#[test]
+fn each_rule_of_an_answer_to_come_has_its_control() {
+    let three = [majority(&[3])];
+    // Matchmaker 1 answered ballot 1, matchmaker 2 holds ballot 2, and
+    // matchmaker 3 holds nothing.
+    let waits = || {
+        let mut run = start_with(3, majority(&[1, 2, 3]), 3);
+        run.takes(&select(1, 1, &[3]))
+            .takes(&register(1, 1))
+            .takes(&select(2, 2, &[2]))
+            .takes(&register(1, 2))
+            .takes(&register(2, 2))
+            .refuses(&ask(2, 2, 0, &[]), "matchmaker 3 can take ballot 1");
+        run
+    };
+    // It stops, so it answers no more.
+    waits().takes(&stop(3, 0)).takes(&ask(2, 2, 0, &[]));
+    // It serves in the next set, and answers no more in the first one.
+    let mut run = waits();
+    run.takes(&stop(3, 0))
+        .takes(&stop(2, 0))
+        .takes(&serve(3, 1, &[3], (0, &[2])))
+        .takes(&ask(2, 2, 0, &[]));
+    // Ballot 1 has one answer in the next set, and a member of it did not start.
+    let set = [4, 5, 6];
+    let mut run = start_with(3, majority(&[1, 2, 3]), 3);
+    run.takes(&stop(1, 0))
+        .takes(&stop(2, 0))
+        .takes(&serve(4, 1, &set, (0, &[])))
+        .takes(&serve(5, 1, &set, (0, &[])))
+        .takes(&select(1, 1, &[3]))
+        .takes(&register(4, 1))
+        .takes(&select(2, 2, &[2]))
+        .takes(&register(4, 2))
+        .takes(&register(5, 2))
+        .refuses(&ask(2, 2, 0, &[]), "matchmaker 6 can take ballot 1")
+        .takes(&ask(2, 2, 0, &three));
+}
+
 /// The rules of the model that are no guard, and a wrong text in their place.
 const CHANGES: &[(&str, &str)] = &[
     ("ballots' = ended(p).put(b", "ballots' = ballots.put(b"),
@@ -804,8 +951,8 @@ const CHANGES: &[(&str, &str)] = &[
     ),
     ("else s >= ballot.first and cmd == NOOP", "else cmd == NOOP"),
     (
-        "2 * who.size() > matchmakers.size()",
-        "2 * who.size() >= matchmakers.size()",
+        "who.intersect(sets.get(gen)).size() > sets",
+        "who.intersect(sets.get(gen)).size() >= sets",
     ),
     (
         "prior.forall(g => phase1(g, who) or",
@@ -821,9 +968,27 @@ const CHANGES: &[(&str, &str)] = &[
     ),
     ("not(ballots.get(x).won) and who", "who"),
     ("and who.contains(ballots.get(x).owner)", ""),
-    ("answers.get(x).keys().contains(m)\n        or ", ""),
-    ("(forgot.get(m) <= x and registry", "(registry"),
-    (" and registry.get(m).forall(held => held < x))", ")"),
+    ("      answers.get(x).keys().contains(seat),\n", ""),
+    ("      not(registry.keys().contains(seat)),\n", ""),
+    ("        serves(m),\n        seatOf", "        seatOf"),
+    ("        seatOf(m) == seat,\n", ""),
+    ("        forgot.get(seat) <= x,\n", ""),
+    ("        registry.get(seat).forall(held => held < x),\n", ""),
+    (".filter(seat => seat._1 == gen).powerset()", ".powerset()"),
+    ("most(gen - 1, from.map(seat => seat._2))", "from != Set()"),
+    (
+        "floor == max(from.map(seat => forgot.get(seat)), ownFloor(m))",
+        "floor == max(from.map(seat => forgot.get(seat)), 0)",
+    ),
+    (
+        "floor == max(from.map(seat => forgot.get(seat)), ",
+        "floor == max(Set(), ",
+    ),
+    (
+        "flatten().filter(b => b >= floor),\n    }),",
+        "flatten(),\n    }),",
+    ),
+    ("val last = max(sets.keys(), 0)", "val last = 0"),
     ("later.union(Set(least))", "Set(least)"),
     ("max(told.map(t => t.floor), 0)", "0"),
     (".filter(x => floor <= x)\n", "\n"),
@@ -844,12 +1009,12 @@ const CHANGES: &[(&str, &str)] = &[
     ("{ ...mine, first: floor }", "mine"),
     ("floor => max(Set(b), floor)", "_ => b"),
     (
-        "2 * collects.get(b).size() > matchmakers",
-        "2 * collects.get(b).size() >= 0 * matchmakers",
+        "most(last, registry.keys().filter(seat => seat._1 == last and forgot.get(seat) >= b)\n        .map(seat => seat._2))",
+        "true",
     ),
     ("x < b or not(ballots", "x < 0 or not(ballots"),
     (
-        "registry.get(m).forall(x =>\n        x < b or not(ballots.get(x).group.members.contains(n)))",
+        "registry.get(seat).forall(x =>\n        x < b or not(ballots.get(x).group.members.contains(n)))",
         "true",
     ),
     ("s >= reported.get(n) and ", ""),
@@ -922,6 +1087,8 @@ fn each_rule_of_the_model_has_a_script() {
             each_rule_of_a_page_has_its_control,
             each_rule_of_an_abandoned_ballot_has_its_control,
             each_rule_of_a_collection_has_its_control,
+            each_rule_of_a_new_set_has_its_control,
+            each_rule_of_an_answer_to_come_has_its_control,
         ],
     );
 }

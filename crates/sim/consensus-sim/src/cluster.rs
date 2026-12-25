@@ -78,7 +78,7 @@ pub use readers::READ_ANSWERED;
 pub use removed::REMOVED_LEADER_ENDS;
 pub use silent::{READ_PAST_SILENCE, ROW_SERVES};
 pub use steady::{PROXY_SERVES, STEADY_LEADER, WRITES_ADVANCE};
-pub use trace::{ClusterEvent, Cmd, Rule, Spec, TAUGHT, log_labels};
+pub use trace::{ClusterEvent, Cmd, Rule, Spec, TAUGHT, handover_labels, log_labels};
 pub use writers::WRITER_ANSWERED;
 
 /// The coverage sites of the cluster. A walk names the ones its flavor must

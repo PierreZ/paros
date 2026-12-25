@@ -87,7 +87,7 @@ use paros_consensus::membership::{MatchmakerId, MatchmakerSet, ProxyId};
 use paros_consensus::proposer::PromiseFold;
 use paros_consensus::{Ballot, ColocatedNode, Message, NodeId, Slot, WriteOp};
 
-pub use log::log_labels;
+pub use log::{handover_labels, log_labels};
 pub use rules::{Rule, TAUGHT};
 
 /// What the tracer reads of a matchmaker before a handover's request.
