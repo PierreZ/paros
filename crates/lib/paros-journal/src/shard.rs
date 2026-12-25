@@ -223,10 +223,6 @@ pub(crate) struct Ledger {
     /// The nodes of each configuration that a registration named, on their
     /// hosts.
     named: BTreeMap<Vec<NodeId>, Vec<Placed>>,
-    /// The ballot of the last declaration of the nodes that the ledger
-    /// admitted: the configuration that the pool knows in force is bound to
-    /// it.
-    led: Option<Ballot>,
     /// What the node pool stands on ([`node_pool`]).
     pool: Pool,
     /// Each node and each matchmaker whose store is lost: it never runs
@@ -414,11 +410,12 @@ impl Tier {
 /// spare that the move takes is no slack from then on.
 ///
 /// The booking ends when its leader is deposed, but a move that the leader
-/// registered before can still come into force: a later campaign finds it at
-/// the matchmakers and leads with it. So a registered configuration at a
-/// ballot above the last declaration of the nodes is a target too
-/// ([`Ledger::pending`]), until a floor passes it or a leader declares at a
-/// ballot that is not below it.
+/// registered before can still come into force: the leader stored the target,
+/// and a node campaigns with the configuration that it stores, also after
+/// another node led with the old one. So the configuration of each
+/// registration that stands is a target too ([`Ledger::registered`]), until a
+/// floor passes it, every matchmaker refuses it as released, or a boot finds
+/// that the disk never held it.
 ///
 /// The pool never counts more spares than can heal: a spare of the first
 /// configuration counts from the birth of the journal on, another one starts
@@ -725,13 +722,6 @@ impl Registered {
     fn replace(&mut self, generation: u64) -> bool {
         self.landed.retain(|reported, _| *reported >= generation);
         self.ended()
-    }
-
-    /// The highest ballot of its parts.
-    fn highest(&self) -> Option<Ballot> {
-        let heard = self.heard.map(|heard| heard.ballot);
-        let landed = self.landed.values().copied().max();
-        self.orders.last().copied().max(heard).max(landed)
     }
 
     /// Whether no part stands.
@@ -1120,22 +1110,12 @@ impl Ledger {
         }
     }
 
-    /// The nodes of each registered configuration that can still come into
-    /// force after the one that the highest leader declared last: a part of
-    /// its registration stands above that ballot, so a later campaign can
-    /// find it as the latest one at the matchmakers.
-    fn pending(&self) -> impl Iterator<Item = &Vec<Placed>> {
-        let registered = self.registered.iter();
-        registered
-            .filter(|(_, registered)| registered.highest() > self.led)
-            .filter_map(|((_, members), _)| self.named.get(members))
-    }
-
     /// The shard of the node pool, when it changed since the last
     /// declaration ([`Pool`]).
     fn pool_change(&mut self) -> Option<PoolShard> {
         let booked: Vec<&Vec<Placed>> = self.booked.values().collect();
-        let registered: Vec<&Vec<Placed>> = self.pending().collect();
+        let named = |(_, members): &RegistrationKey| self.named.get(members);
+        let registered: Vec<&Vec<Placed>> = self.registered.keys().filter_map(named).collect();
         let shard = self.pool.shard(&booked, &registered);
         self.pool.change(shard)
     }
@@ -1641,8 +1621,8 @@ fn shard_registration(
 /// never held ([`boot_node`]). Returns whether it declared a new shard: a
 /// floor above `ballot` hides the registration already, a shard that
 /// stands for it takes the higher ballot, and a campaign that every
-/// matchmaker refuses needs none ([`Ledger::register`]). The node pool takes
-/// the higher ballot too ([`Ledger::pending`]).
+/// matchmaker refuses needs none ([`Ledger::register`]). A new shard gives
+/// the node pool one more target ([`Pool`]).
 pub(crate) fn declare_registration(
     config: &JournalConfig,
     book: &AddressBook,
@@ -1656,8 +1636,8 @@ pub(crate) fn declare_registration(
     }) == Some(true);
     if new {
         shard_registration(config, book, node, members, host);
+        declare_node_pool(config);
     }
-    declare_node_pool(config);
     new
 }
 
@@ -1749,7 +1729,6 @@ pub(crate) fn declare_nodes(
             return false;
         }
         ledger.lead(sets);
-        ledger.led = ballot;
         let failures = sets
             .iter()
             .map(|set| config.quorum.tolerated_failures(set.len()))
@@ -2607,12 +2586,11 @@ pub(crate) mod tests {
         );
     }
 
-    /// A leader registers a move onto its only spare, and a later ballot
-    /// deposes it before it declares the end of the move. The booking ends,
-    /// but a later campaign can find the move at the matchmakers and lead
-    /// with it. So the spare stays no slack until a leader declares at a later
-    /// ballot. A node that still believes in the move can register it again
-    /// above that ballot: then the spare is no slack until a floor passes it.
+    /// A leader registers a move onto its only spare, and another node then
+    /// leads with the old configuration. The booking ends, and the leader
+    /// declares no move, but the first node still stores the target and can
+    /// campaign with it. So the spare stays no slack until a floor passes the
+    /// registration.
     #[test]
     fn a_registered_move_keeps_its_spare_after_its_booking() {
         let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -2655,31 +2633,25 @@ pub(crate) mod tests {
             step: 1,
             ..ballot(1, 2)
         };
+        // The leader declares the move and its registration, as
+        // `Node::declare_reconfiguration` does.
+        let led = Some(ballot(1, 2));
+        assert!(declare_nodes(&config, &[old.clone(), all], led));
         let book = AddressBook::new(&config);
-        let at = (next, None);
-        assert!(declare_registration(
-            &config,
-            &book,
-            NodeId(2),
-            at,
-            &target,
-            &host
-        ));
+        let register = |at| declare_registration(&config, &book, NodeId(2), at, &target, &host);
+        assert!(register((next, None)));
 
-        // The leader promises a later ballot: its booking ends, and the
-        // registered move still takes the spare.
+        // Node 3 leads with the old configuration: the booking ends, and its
+        // declaration names no move.
         Bookings::end_passed_by_owner(&config, NodeId(2), ballot(2, 3));
-        assert_eq!(need(), None);
-        // A later leader found no such move: its own ballot is the highest.
         assert!(declare_nodes(&config, &[old], Some(ballot(2, 3))));
-        assert_eq!(need(), Some(Keep::AtLeast(3)));
+        assert_eq!(need(), None, "the pool still keeps four copies");
 
-        // Node 2 campaigns with the move, whose shard still stands.
+        // Node 2 campaigns with the target that it stores.
         let again = ballot(3, 2);
-        let at = (again, Some(again));
-        let raised = declare_registration(&config, &book, NodeId(2), at, &target, &host);
-        assert!(!raised, "no new shard");
-        assert_eq!(need(), Some(Keep::AtLeast(4)));
+        assert!(!register((again, Some(again))), "no new shard");
+        assert_eq!(pass_floor(&config, ballot(3, 1)), 0);
+        assert_eq!(need(), None);
         assert_eq!(pass_floor(&config, ballot(4, 1)), 1);
         assert_eq!(need(), Some(Keep::AtLeast(3)));
     }

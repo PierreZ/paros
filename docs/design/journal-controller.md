@@ -450,9 +450,9 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   its start), asked to retire (from the call on) or a member, so a late feedback does not take the
   copy out after a fault struck a member on its account. A node that was asked to retire and that a
   move takes again is no spare, but the pool holds its copy from the booking on. A spare that a
-  registered configuration takes is no slack either, while that registration stands above the ballot
-  of the last leader that declared its nodes: a later campaign can still lead with it, also when the
-  booking of the move ended. A member that is
+  registered configuration takes is no slack either, for as long as the shard of that registration
+  stands: the node that registered it stores it, and can campaign with it after another node led
+  with the old one. A member that is
   gone leaves the pool, which still keeps as many copies as the configuration has members. Rule 6
   never retires a spare that the controller offers, or a node that waits because its machine holds a
   member or its store is not known whole. So it retires a node that left only when a matchmaker holds
