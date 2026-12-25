@@ -41,7 +41,7 @@ Test only: `publish = false`, never a dependency of another crate.
 - **A steer bends the walk, never the core.** A steer is a choice of the driver that makes a
   rare state likely: an aimed fault (`cluster/faults.rs` strikes the split floor), a
   flavor with a small quorum or small pages. It stays a legal move of a real deployment.
-- The moonpool version of `moonpool-walk`, `moonpool-assertions`, `moonpool-tla` and
+- The moonpool version of `moonpool-walk`, `moonpool-machine`, `moonpool-assertions`, `moonpool-tla` and
   `moonpool-explorer` here is the crates.io version of the `moonpool-assertions` line of
   `paros-consensus`, which the root `Cargo.toml` patches to one git commit: one copy of the
   assertion table.

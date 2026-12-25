@@ -25,7 +25,7 @@ exclude_re = []
 # The judge: cargo-mutants builds the mutated package, then runs the tests of
 # both packages except the coverage gate of consensus-sim
 # (`tests/coverage.rs`): it judges that the walks reach every probe, not what
-# the core does once there, and it is a 20-minute run. A mutant takes about 10 s of tests when it survives.
+# the core does once there, and it is a 20-minute run. A mutant takes about 20 s of tests when it survives.
 test_package = ["paros-consensus", "consensus-sim"]
 test_tool = "nextest"
 # The workspace builds paros-consensus with `serde` on (paros-wasm asks for

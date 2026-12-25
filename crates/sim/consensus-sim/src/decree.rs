@@ -61,6 +61,9 @@ pub mod reach {
     /// A second proposer reached Phase 2 after a value was chosen, and
     /// proposed that value.
     pub const LATE_PROPOSER: &str = "decree: a later ballot proposed the chosen value again";
+    /// A proposer heard of a vote after it heard of a higher one, and its
+    /// Phase 1 was not done: it must keep the higher one.
+    pub const LOWER_LAST: &str = "decree: Phase 1 heard a lower vote after a higher one";
 }
 
 /// The definitions of the model that the walks must make true, each with its
@@ -165,6 +168,20 @@ pub enum DecreeMutant {
     /// Phase 1 ignores a prior vote. The oracle [`ONE_VALUE`] catches it on a
     /// rare seed.
     IgnoreVote,
+    /// The driver gives a vote that came after a higher one as the highest: the
+    /// proposer takes the last vote that it was told.
+    LastVote,
+}
+
+/// A choice of the walk that makes a rare state likely.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecreeSteer {
+    /// None.
+    None,
+    /// Until the faults stop, the network loses each `Accept` of a ballot but
+    /// one. So acceptors hold votes of different ballots, no value is chosen,
+    /// and a later Phase 1 hears of more than one vote.
+    LoneVotes,
 }
 
 /// One step of `Decree.tla`, as the walk took it. A step is recorded only
@@ -233,6 +250,8 @@ struct ProposerSite {
     round: u64,
     up: bool,
     decree: Option<Decree<NodeId, Pick>>,
+    /// The highest vote that a promise reported to the decree.
+    heard: Ballot,
 }
 
 /// Single-decree Paxos under walk. See the module documentation.
@@ -241,6 +260,7 @@ pub struct DecreeModel {
     rule: Phase2Rule,
     phase1: Phase1Rule,
     mutant: DecreeMutant,
+    steer: DecreeSteer,
     beside: Option<Beside>,
     acceptors: Vec<AcceptorSite>,
     proposers: Vec<ProposerSite>,
@@ -433,11 +453,16 @@ impl ProposerSite {
 }
 
 /// A ballot of the walk as a number of the model, in the order of the ballots:
-/// 0 for the ballot that no proposer opens.
+/// 0 for the ballot that no proposer opens. No two ballots have one number.
 fn rank(ballot: Ballot) -> u64 {
-    if ballot.round == 0 {
+    if ballot == Ballot::zero() {
         0
     } else {
+        let proposers = PROPOSER_BASE..PROPOSER_BASE + PROPOSERS;
+        assert!(
+            ballot.round > 0 && ballot.step == 0 && proposers.contains(&ballot.node.0),
+            "{ballot:?} is a ballot of a proposer of the walk"
+        );
         ballot.round * PROPOSERS + (ballot.node.0 - PROPOSER_BASE)
     }
 }
@@ -501,6 +526,7 @@ impl DecreeModel {
             config,
             phase1,
             mutant,
+            steer: DecreeSteer::None,
             beside: None,
             acceptors: members
                 .iter()
@@ -516,12 +542,20 @@ impl DecreeModel {
                     round: 0,
                     up: true,
                     decree: None,
+                    heard: Ballot::zero(),
                 })
                 .collect(),
             votes: BTreeMap::new(),
             chosen: None,
             reported: Vec::new(),
         }
+    }
+
+    /// The walk with `steer`.
+    #[must_use]
+    pub fn steered(mut self, steer: DecreeSteer) -> Self {
+        self.steer = steer;
+        self
     }
 
     /// The walk with the model `beside` it: `Decree.qnt`, started for this run.
@@ -583,7 +617,11 @@ impl DecreeModel {
         }
         for site in &self.proposers {
             let id = site.id.0;
-            let last = rank(site.ballot());
+            let last = if site.round == 0 {
+                0
+            } else {
+                rank(site.ballot())
+            };
             let decree = site.decree.as_ref();
             views.push(view! {
                 last[id] = last,
@@ -649,6 +687,7 @@ impl DecreeModel {
         site.round = site.round.max(floor) + 1;
         let ballot = site.ballot();
         site.decree = Some(Decree::with_rule(ballot, config, value, phase1));
+        site.heard = Ballot::zero();
         let from = site.id;
         cx.record(DecreeEvent::Prepare { ballot });
         self.took(&label!("Open", p = from.0, b = rank(ballot), v = value.0));
@@ -658,10 +697,14 @@ impl DecreeModel {
     }
 
     fn retry(&mut self, cx: &mut Cx<'_, Self>) {
+        let lone = self.steer == DecreeSteer::LoneVotes && cx.phase() == Phase::Chaos;
         for site in &self.proposers {
             let Some(decree) = site.decree.as_ref().filter(|_| site.up) else {
                 continue;
             };
+            if lone && decree.value().is_some() {
+                continue;
+            }
             let ballot = decree.ballot();
             for to in decree.unanswered() {
                 cx.send(match decree.value() {
@@ -828,8 +871,8 @@ impl DecreeModel {
         if self.proposer(to).up {
             self.took(&promise_label("Count", Some(to), from, ballot, vote));
         }
-        // The mutant: Phase 1 does not hear of a prior vote.
-        let vote = vote.filter(|_| self.mutant != DecreeMutant::IgnoreVote);
+        let mutant = self.mutant;
+        let steer = self.steer;
         let site = self.proposer_mut(to);
         let Some(decree) = site
             .decree
@@ -838,10 +881,33 @@ impl DecreeModel {
         else {
             return;
         };
-        if let DecreePromise::Quorum(value) = decree.on_promise(from, vote) {
+        let open = decree.value().is_none() && decree.preempted().is_none();
+        let lower = open && vote.is_some_and(|(at, _)| at < site.heard);
+        sometimes!(lower, reach::LOWER_LAST);
+        let told = match mutant {
+            DecreeMutant::IgnoreVote => None,
+            // One step above the highest vote: no ballot of the walk has it.
+            DecreeMutant::LastVote if lower => vote.map(|(_, pick)| {
+                let step = site.heard.step + 1;
+                (Ballot { step, ..site.heard }, pick)
+            }),
+            _ => vote,
+        };
+        if open && told != vote {
+            cx.record(DecreeEvent::Planted);
+        }
+        site.heard = site.heard.max(vote.map_or(Ballot::zero(), |(at, _)| at));
+        if let DecreePromise::Quorum(value) = decree.on_promise(from, told) {
             sometimes!(decree.adopted_prior_vote(), reach::ADOPTED);
             cx.record(DecreeEvent::Propose { ballot, value });
-            let members = decree.acceptors().members().to_vec();
+            let mut members = decree.acceptors().members().to_vec();
+            if steer == DecreeSteer::LoneVotes && cx.phase() == Phase::Chaos {
+                let kept = cx
+                    .rng()
+                    .index(members.len())
+                    .expect("a decree has acceptors");
+                members = vec![members[kept]];
+            }
             for acceptor in members {
                 cx.send(DecreeMsg::Accept {
                     to: acceptor,

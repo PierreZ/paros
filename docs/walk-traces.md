@@ -24,11 +24,11 @@ cargo run --release -p consensus-sim --example walk-traces -- target/walk-traces
 
 A trace is checked after the run, by a tool. A Quint model can also follow the walk in the same
 process: after each step of the code, the model takes the same step, and both must have the same
-state. So each seed of the walk is judged, and a wrong step is red where it happens.
+state. So a wrong step is red where it happens, on each seed.
 
 The decree walk has one: `crates/lib/paros-consensus/models/Decree.qnt`, beside the crate of the
 role. `DecreeModel::beside` gives it to the walk, and `crates/sim/consensus-sim/tests/decree.rs`
-runs it. The other walks have no model yet
+runs it. The coverage gate and the trace harness walk the decree without it. The other walks have no model yet
 (<https://github.com/PierreZ/moonpool/issues/933>). The planted bugs of the decree
 (`DecreeMutant`), which the oracles miss on many seeds, each turn the model red.
 
@@ -38,12 +38,15 @@ are for a person, not for CI:
 
 ```sh
 cd crates/lib/paros-consensus/models
-quint run Decree.qnt --invariant safe            # random runs
-quint run Decree.qnt --invariant neverSplit      # must find a run: the state is reachable
-quint verify Decree.qnt --backend tlc --invariant safe   # every state; set BALLOTS to 1.to(2) first
+# Random runs.
+quint run Decree.qnt --invariant safe --max-steps 40 --max-samples 100000
+# This one must find a run that breaks it: the state is reachable.
+quint run Decree.qnt --invariant neverSplit --max-steps 40 --max-samples 100000
+# Every state. Set BALLOTS to 1.to(2) first.
+quint verify Decree.qnt --backend tlc --invariant safe
 ```
 
-With two ballots, three acceptors and two proposers, TLC explores every state in about six minutes.
+With two ballots, three acceptors and two proposers, TLC explores every state (6.3 million) in about four minutes on four cores.
 
 ## The hand models
 

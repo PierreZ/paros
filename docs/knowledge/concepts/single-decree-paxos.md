@@ -147,7 +147,7 @@ votes) and `decree.rs` (no separate kernel: a decree is the `Proposer` over one 
 **Judges today:**
 
 - The Quint model `crates/lib/paros-consensus/models/Decree.qnt` has the rules of §4 and §5,
-  under both `Phase1Rule`s. It follows each step of `consensus-sim`'s decree walk: after each
+  under both `Phase1Rule`s. It follows each step of the decree walks of `consensus-sim`'s `tests/decree.rs`: after each
   step, the promise and the vote of each acceptor, and the ballot, the value, the refusal and the
   open answers of each proposer, are the ones of the model. `tests/decree.rs` has the planted bugs
   that turn it red, and a control for each rule of the model.

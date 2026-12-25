@@ -3,6 +3,15 @@
 /// `paros_consensus::decree::Decree` and `paros_consensus::acceptor::Acceptor`
 /// must keep.
 ///
+/// Where it is not §2.2, on purpose:
+/// - A vote at a ballot is also a promise of it (`Vote` raises `prom`). The paper
+///   lets an acceptor that voted at 3 still promise 2; paros keeps one number.
+/// - An acceptor may promise the same ballot again: it repeats a lost answer.
+/// - An acceptor that refuses says so, with its promise (§2.5 suggests it for
+///   speed). After a refusal its proposer counts no promise, and still counts
+///   votes, because a refusal takes no vote back.
+/// - `every` is the second Phase-1 rule of paros: a quorum is not enough.
+///
 /// Every message ever sent stays in its set, so a message that is lost, late or
 /// repeated needs no step here. Ballots and values are positive, and 0 stands
 /// for "none".
@@ -139,7 +148,7 @@ module Decree {
   /// told none (the rule P2c).
   action Count(p: int, a: int, b: int, vb: int, vv: int): bool = {
     val d = decree.get(p)
-    val counts = d.bal == b and d.refused == 0 and d.value == 0 and not(d.promisedBy.contains(a))
+    val counts = d.bal == b and d.refused == 0 and d.value == 0
     val by = d.promisedBy.union(Set(a))
     val top = if (vb > d.vbal) { vbal: vb, vval: vv } else { vbal: d.vbal, vval: d.vval }
     val value = if (not(phase1Done(by))) 0 else if (top.vbal > 0) top.vval else d.own
@@ -173,7 +182,7 @@ module Decree {
   /// chosen. A vote counts after a refusal too: a refusal takes no vote back.
   action CountVote(p: int, a: int, b: int): bool = {
     val d = decree.get(p)
-    val counts = d.bal == b and d.value > 0
+    val counts = d.bal == b
     val by = d.votedBy.union(Set(a))
     all {
       votes.exists(v => v.acc == a and v.bal == b),
@@ -305,8 +314,9 @@ module Decree {
     .map(p => p.value)
 
   val agreement = chosen.size() <= 1
-  /// A reported value is chosen.
-  val reportsAreTrue = reported.forall(r => chosen.contains(r.value))
+  /// A quorum voted for a reported value, at the ballot of the report.
+  val reportsAreTrue = reported.forall(r =>
+    quorum(votes.filter(v => v.bal == r.bal and v.value == r.value).map(v => v.acc)))
   /// An acceptor votes at no ballot above its promise.
   val promiseCoversVote = acceptors.forall(a => vbal.get(a) <= prom.get(a))
   val oneValueForEachBallot = proposals.forall(p => proposals.forall(q =>
@@ -328,8 +338,9 @@ module Decree {
   /// The next proposer must take the value of the higher ballot.
   val split = chosen == Set() and acceptors.exists(a => acceptors.exists(c =>
     vbal.get(a) > 0 and vbal.get(c) > vbal.get(a) and vval.get(a) != vval.get(c)))
-  /// The controls of the reachability claims: `quint run --invariant neverSplit`
-  /// must find a run that breaks it.
+  /// The controls of the reachability claims. This must find a run that breaks it:
+  ///
+  ///     quint run Decree.qnt --invariant neverSplit --max-steps 40 --max-samples 100000
   val neverAdopted = not(adopted)
   val neverSplit = not(split)
 }

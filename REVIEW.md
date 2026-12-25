@@ -50,6 +50,7 @@ These paths are judges. Read each change to them line by line.
 | an `assert!` in `crates/lib/paros-consensus/` | an assertion deleted or made weaker with no Paxos rule named in its place |
 | `crates/sim/consensus-sim/src/harness.rs`, `cluster/trace/rules.rs` | a rule or a control deleted; a smaller search; a step that a view no longer keeps |
 | `crates/lib/paros-consensus/src/models/` (the model checkers) | a property deleted; fewer seeds or a shorter schedule |
+| `crates/lib/paros-consensus/models/` (the Quint models), `crates/sim/consensus-sim/tests/decree.rs` | a guard, a rule of an action or a part of `safe` removed or made wider; a value that a view no longer shows; a control step of the script deleted |
 | `.github/workflows/`, `scripts/check.sh`, `scripts/check-*.sh`, `scripts/ci-plan.py`, `.claude/settings.json`, `.claude/hooks/` | a job or a step removed; a new `paths-ignore` or plan rule that skips a job when one of its inputs changed (`AGENTS.md`, "A job runs only when it can find something"); `continue-on-error`; a retry; a deny rule or a step of the Stop hook removed |
 | `clippy.toml`, `[workspace.lints]`, a new `#[allow]` | a lint turned off |
 | a test | `#[ignore]`, a deleted test, a retry loop, a longer timeout, a weaker assertion |

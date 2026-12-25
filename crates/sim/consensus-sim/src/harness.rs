@@ -259,6 +259,7 @@ impl Control {
         let mut all = vec![
             Self::Decree(DecreeMutant::HideVote),
             Self::Decree(DecreeMutant::ForgetPromise),
+            Self::Decree(DecreeMutant::IgnoreVote),
             Self::BatcherReverseLane,
         ];
         for (spec, flavor, mutants, chaos) in cluster_views() {
