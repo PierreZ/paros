@@ -117,7 +117,8 @@ cargo run -p consensus-sim --example check-models -- decree  # the names with "d
 | `matchmakers-groups` | one matchmaker, groups of one node, three ballots | 0.2 million | nine rules: which groups Phase 1 asks, and the rules of the log over two groups |
 | `matchmakers-union` | one matchmaker, the groups {1} and {2, 3}, three ballots | 1.6 million | a majority of the union of the groups |
 | `matchmakers-majorities` | one matchmaker, the groups {1, 2, 3} and {2, 3, 4}, two ballots | 0.9 million | Phase 1 on the new group only, a candidate that wins after it promised a higher ballot |
-| `move`, `move-between`, `move-late` | one matchmaker, groups of one node, three ballots, of which two have one owner | 0.2 to 0.4 million | a move over a ballot of another node, from any slot, with no Phase 1 before it, with no matchmaker, or with no-ops in place of the open values |
+| `move`, `move-between`, `move-late` | one matchmaker, groups of one node, three ballots, of which two have one owner | 0.2 to 0.4 million | a move over a ballot of another node, from any slot, with no Phase 1 before it, with no matchmaker, or with no-ops in place of the open values; a ballot that still leads after a move |
+| `move-slots` | one matchmaker, groups of one node, two ballots of one owner, two slots | 0.2 million | a move from any slot, or with no-ops in place of the open values |
 | `collect-two-ballots` | `Log.qnt` with learners, floors and collection: one matchmaker, groups of one node, two ballots, one slot | 0.5 million | a floor that the learners of a ballot that never led hold |
 | `collect-three-ballots` | the same with three ballots, one group for each ballot, no crash | 0.6 million | eight rules: a no-op below the first slot, a collection that no acceptor floor or no learner covers, a floor above what the leader chose, a node that shuts down while a ballot names it, a Phase 1 that leaves out any group, an acceptor that hides its floor |
 | `new-set-one` | one matchmaker, then another one; groups of one node, two ballots | 38 thousand | a new set with no ballots, or before the old one stopped; a matchmaker that registers after it stopped |
@@ -133,7 +134,7 @@ What no size judges:
   a vote, the end of a journal, the order of a lane). The scripts judge these.
 - `Decree.qnt`: a majority of an even number of acceptors. The script and the walk with four
   acceptors judge it.
-- `Log.qnt`: more than one slot with matchmakers, groups of three nodes with more than one matchmaker,
+- `Log.qnt`: two slots with matchmakers and ballots of more than one node, groups of three nodes with more than one matchmaker,
   and a ballot that opens above a slot that is not chosen (it is safe, and it leaves a hole).
 - `Log.qnt`: a leader that asks to forget before its move is covered, and a node that shuts down when one
   matchmaker of three forgot. No run of these sizes breaks agreement without the two rules. The

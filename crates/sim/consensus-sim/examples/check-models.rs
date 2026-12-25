@@ -403,6 +403,13 @@ const CHECKS: &[Check] = &[
         ends: true,
         wrong: &[
             (
+                "the ballot before a move still leads",
+                &[(
+                    "ballots' = ended(old.owner).set(after(b)",
+                    "ballots' = ballots.set(after(b)",
+                )],
+            ),
+            (
                 "a move goes on from any slot",
                 &[("      front == old.next,\n", "")],
             ),
@@ -425,6 +432,27 @@ const CHECKS: &[Check] = &[
                     "    matched(after(b), prior, g => or {",
                     "    true or matched(after(b), prior, g => or {",
                 )],
+            ),
+        ],
+    },
+    Check {
+        name: "move-slots",
+        model: "Log",
+        size: &[
+            TWO_NODES,
+            ("Map(1 -> 1, 2 -> 2, 3 -> 3)", "Map(1 -> 1, 2 -> 1)"),
+            ONE_MATCHMAKER,
+            SINGLE_GROUPS,
+        ],
+        ends: true,
+        wrong: &[
+            (
+                "a move goes on from any slot",
+                &[("      front == old.next,\n", "")],
+            ),
+            (
+                "a move proposes no-ops again",
+                &[("cmd: rounds.get((b, s)).cmd }", "cmd: NOOP }")],
             ),
         ],
     },
