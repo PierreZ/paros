@@ -33,8 +33,8 @@ controller that writes. The state is always in a journal of a tenant: paros uses
 A catalog journal has no name, and no call opens or lists it. `status` shows it as a part of its
 namespace.
 
-A controller asks the level below through a call, and gets back what that level recorded. It never
-writes in the journal of another level.
+The levels talk through records (goal 4). A controller asks the level below to record something,
+and acts only on what that level recorded. It never writes in the journal of another level.
 
 **Who runs the controllers.** At first there is one election, the one of the cell, and its winner
 runs the three. Then each level gets its own election, the universe first
@@ -69,8 +69,8 @@ of them, or knows a journal of Paros:
 | Difference | Why | How |
 |---|---|---|
 | Nobody but Paros can use the name `paros`, or a tenant name that begins with `paros-` | A name that a person has cannot be reserved later | A call of a person always writes "a person" as the owner, and the fold refuses that with a reserved name |
-| A person cannot create or delete a journal or a namespace in this tenant, delete it, or write to its journals | A foreign record or a foreign writer in the control journal stops the cell | The owner never changes, so the controller refuses the call from the owner in "deployed here", before it writes anything. `open` answers with the owner, and the client library then gives a reader and no writer. The controllers and the candidates of an election take their writer from the description, with a call that is for machines only |
-| `init` of the first cell creates the tenant, with the universe: no call creates it | The first cell forms before a controller runs, and its journals need the id of their tenant | `init` draws the id of the universe and the id of this tenant, and puts both in the plan. The plan of a cell that joins has the same two ids, from the universe |
+| A person cannot create or delete a journal or a namespace in this tenant, delete it, or write to its journals | A foreign record or a foreign writer in the control journal stops the cell | The owner never changes, so the controller that gets the call refuses it before it writes anything: the directory and "deployed here" both hold the owner. `open` gives everybody the same description, with the owner in it, and the client library then gives a reader and no writer. The controllers and the candidates of an election build their writer from that description, so there is no call that only Paros has (goal 3) |
+| `init` of the first cell creates the tenant, with the universe: no call creates it | The first cell forms before a controller runs, and its journals need the id of their tenant | `init` draws the id of the universe and the id of this tenant, and puts both in the plan. The plan of a cell that joins has the same two ids, from the universe, and says that it makes no universe |
 | `control`, `election` and their catalog have no record of their creation. The plan of `init` books them | No controller runs before the control journal exists. So a machine finds the namespace of its cell on its own disk, with no directory | The folds of the control journal and of this catalog begin with what the plan says. From there on the entries are as any other |
 | Each machine keeps the newest description of `control` and `election` on its disk, and a new machine gets them with the plan. Lost seats of these two are given first | A machine must find the control journal before it can read anything, and each other journal waits for these two | As today: "How a cell works" in `docs/design/cell.md` |
 | The tenant and its namespaces are never `Creating` | The journal that would hold these records is the one that the birth makes | "The birth", below |
@@ -121,8 +121,8 @@ settles that for a move.
   cell with no move only when no namespace is in it.
 - Each tenant: its name, its id, its owner, the request that created it, and its namespaces. The
   tenant `paros` is here too, so a list of the tenants shows it.
-- Each namespace of a tenant: its name, the id of its catalog journal, whether it is pinned, its
-  **state** and its **incarnation**. The last two are of the namespace and not of the tenant,
+- Each namespace of a tenant: its name, the id of its catalog journal, the request that created it,
+  whether it is pinned, its **state** and its **incarnation**. The last two are of the namespace and not of the tenant,
   because the namespace is the unit that moves, and a tenant can have namespaces in many cells.
   - The state is `Creating` or `Live` ("A creation" below). It says nothing of a move: the row of
     the map does, and a fact has one place.
@@ -133,6 +133,8 @@ settles that for a move.
 - "This namespace is deployed here": the name, the id and the owner of the tenant, the name of the
   namespace, whether it is pinned, the request, and the booking of its catalog journal. So a machine
   finds the list of names of a namespace with no name.
+- "The birth of the universe began", in the first cell only ("The birth" below). It stays for ever,
+  also after `paros/universe` moved to another cell.
 - Each booking of a journal also holds its namespace and the request that asked for it. A cell
   books a journal only for a namespace that it holds.
 
@@ -147,8 +149,8 @@ have one shape:
 1. **It asks the cell if it can place a journal now.** When the cell cannot, nothing is written,
    and the answer is "not ready".
 2. **The upper level writes the name, as `Creating`**, with the ids that the controller drew and
-   the request. For a tenant this is the directory, with its namespace `default`. For a journal
-   this is the catalog.
+   the request. For a tenant this is the directory, with its namespace `default`. A later
+   namespace of the tenant is created in the same way. For a journal this is the catalog.
 3. **It asks the cell**, with these ids. The cell chooses the machines and writes one record:
    "deployed here" for a namespace, the booking for a journal. It gives the same answer to a
    repeat, which has the same journal id, namespace and request. For anything else with that
@@ -157,7 +159,8 @@ have one shape:
 
 A repeat of the request finds its record and gets the same ids. When nobody repeats it, the
 controller of the upper level goes on with each name that is `Creating`, until the cell places it.
-So after the faults stop, each name has its machines, and each booking has a name.
+So after the faults stop, each name has its machines, and each
+booking belongs to a name: the one of a journal, or the one of the namespace of a catalog.
 
 For the other calls: an `open` of a name that is `Creating` gets "not ready". Another request for
 a name that exists gets "name taken", and `list` shows a name that is `Creating` as such, so
@@ -204,26 +207,28 @@ the control journal is in the manifest of each machine. So no step waits for a l
    and the control journal gives its machines. It reads the directory. The catalog of
    `paros/universe` is not needed again while the machine runs.
 
-**What needs the directory:** to create a tenant, to list the tenants, and to say "no such tenant"
-or "no such namespace". A name that is not deployed here gets "not ready" while the directory does
+**What needs the directory:** to create or delete a tenant or a namespace, to list the tenants, and
+to say "no such tenant" or "no such namespace". A name that is not deployed here gets "not ready" while the directory does
 not answer. `open`, `list` and `create` in a namespace that is deployed here need the control
 journal and the catalog only. So the loss of the directory journal stops no namespace. A journal
 that is open needs none of the three for a write or a read.
 
 **The birth.** `parosctl init` forms the cell, and the tenant `paros` exists from then on. Its plan
 books two journals today, `control` and `election`, and will book three: the catalog of their
-namespace too. The first cell of a universe also makes the universe. The controller does this, in
-this order:
+namespace too. The first cell of a universe also makes the universe, and **the plan says so**: a
+cell that joins has a plan with the same two ids, so nothing else tells the two apart. In a cell
+whose plan says it, the controller does this, in this order:
 
-1. In the control journal, one record: `paros/universe` is deployed here, with the booking of its
-   catalog. The controller draws the id of the catalog.
+1. In the control journal, one record: the birth of the universe began, and `paros/universe` is
+   deployed here, with the booking of its catalog. The controller draws the id of the catalog.
 2. It creates the journal `directory` in `paros/universe`, as "A creation" says.
 3. In the directory journal, **one record**: the universe id and the cell of the plan (#2125), the
    tenant `paros` with its two namespaces as `Live`, one row that gives all the buckets to this
    cell, and one override for each of the two namespaces.
 
 The next winner of the election of the cell finishes what a dead one began: it looks for each of
-the three in its journal, and does only what is not there. The fold of the directory refuses a
+the three in its journal, and does only what is not there. The record of step 1 stays when
+`paros/universe` moves away, so no later winner makes a second universe. The fold of the directory refuses a
 second record of this kind, and refuses every other record before the first one. A machine that
 reads a directory with no record says "not ready", never "no such tenant".
 
@@ -271,9 +276,10 @@ keeps ready for them:
   its own records.
 - No call goes from one cell to another on the path of a write or a read.
 - A cell that joins gets the id of the universe and the id of the tenant `paros` from the universe
-  before it forms, and draws neither. It brings its own namespace, `paros/cell-<cell id>`. One
-  record of the directory adds the cell, this namespace in the tenant `paros`, and its override. The
-  directory refuses a cell whose id it knows already.
+  before it forms, and draws neither. It brings its own namespace, `paros/cell-<cell id>`. The
+  record that makes the cell usable adds the cell, this namespace in the tenant `paros` and its
+  override together. The records of a join, and what a crash between two of them leaves, are in
+  #2130. The directory refuses a cell whose id it knows already.
 - The namespace `paros/universe` moves as any other. While it moves, no tenant is created and
   nothing else moves, and the clients go on with the map that they have.
 
@@ -324,7 +330,8 @@ the tenant and the namespace.
 - The rule that gives a record to a level.
 - The names `paros/universe` and `paros/cell-<cell id>`, the two fields that are the flag (the owner
   of a tenant, and pinned for a namespace), and the differences of the table.
-- The three steps of the birth, and that the plan books the catalog of the namespace of the cell.
+- The three steps of the birth, the field of the plan that says which cell does them, and that the
+  plan books the catalog of the namespace of the cell.
 - A person can list and read the journals of this tenant, and not write to them.
 - The form `tenant/namespace/journal`, and the namespace `default`.
 - A tenant can be in many cells, so the "tenant controller" of his words is one controller
