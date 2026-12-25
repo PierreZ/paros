@@ -210,10 +210,11 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   writes its slot again, so a read at a replica waits for ever. The reader may be the only party
   that counts the orphan. paros: each member reports its vote watermark on its `HeartbeatAck`,
   and a settled leader proposes a `Noop` into each slot past its frontier up to a watermark it
-  hears, one recovery page at a time: a member's `HeartbeatAck` at its ballot, its own
+  hears, one page of `FILL_PAGE` (64) rounds at a time, whatever the recovery page: a member's `HeartbeatAck` at its ballot, its own
   acceptor's watermark when it answers a `PreRead`, the index of a linearizable read it holds,
   and on each tick the highest index of a held linearizable read (`fill_to_watermark`,
-  `node/quorum_reads.rs`, `node/replication.rs`; #1709 (orphan vote blocks reads)). Check:
+  `node/quorum_reads.rs`, `node/replication.rs`; #1709 (orphan vote blocks reads), #2158 (slow fill
+  of old empty slots)). Check:
   [`specs/tla/reads-live/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/reads-live/) (`live` passes; the control `live_no_fill` fails); the model feeds the
   fill only from the beat acks. A held read (`HeldReads`, `quorum_read.rs`) and a reader's read
   (`reader.rs`) also expire after `READ_TTL_TICKS` ticks, where the paper's replica waits: a

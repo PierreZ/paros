@@ -14,7 +14,7 @@
 //! [`Ready::read_states`]: crate::Ready::read_states
 
 use super::{ColocatedNode, Message, NodeRole, Slot};
-use crate::contract::limits::{READ_BATCH, READ_TTL_TICKS};
+use crate::contract::limits::{FILL_PAGE, READ_BATCH, READ_TTL_TICKS};
 use crate::contract::message::Audience;
 use crate::contract::message::ReadAt;
 use crate::journal::Command;
@@ -158,10 +158,12 @@ impl ColocatedNode {
     /// Without the fill, that orphan sits at the leader's frontier and every read at every
     /// member waits on it for ever.
     ///
-    /// One call opens at most `limits.recovery_page` rounds, as every other
-    /// bulk path of the node is paged: a far watermark is filled over
-    /// several calls, and [`ColocatedNode::tick_held_reads`] calls again
-    /// on each tick for the highest index a held read waits on.
+    /// One call opens at most [`FILL_PAGE`] rounds, as every other bulk path
+    /// of the node is paged: a far watermark is filled over several calls,
+    /// and [`ColocatedNode::tick_held_reads`] calls again on each tick for
+    /// the highest index a held read waits on. The page does not follow
+    /// `limits.recovery_page`, so that a small recovery page does not make a
+    /// read wait past its call.
     ///
     /// [`Command::Noop`]: crate::journal::Command::Noop
     pub(super) fn fill_to_watermark(&mut self, watermark: Option<Slot>) {
@@ -173,7 +175,7 @@ impl ColocatedNode {
         if self.role != NodeRole::Leader || !self.leadership_settled() {
             return;
         }
-        let page = self.limits.recovery_page;
+        let page = FILL_PAGE;
         let mut filled = 0_usize;
         while filled < page && self.proposer.next_slot() <= watermark {
             let opened = self.propose_command(Command::Noop, None, Delegation::Auto);
