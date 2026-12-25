@@ -415,10 +415,11 @@ impl Tier {
 /// another node led with the old one. So the pool keeps as many copies as the
 /// largest configuration of a registration that stands
 /// ([`Ledger::registered`]), until a floor passes it, every matchmaker refuses
-/// it as released, or a boot finds that the disk never held it. A member that
-/// such a configuration leaves out stays a copy: no booking runs that move, so
-/// the member is a spare once the configuration is in force. One that was asked
-/// to retire is none.
+/// it as released, the matchmaker set that alone held it is replaced, or a boot
+/// finds that the disk never held it. A member that such a configuration leaves
+/// out stays a copy while no booked or declared move leaves it out: it is a
+/// spare once the configuration is in force. One that was asked to retire is
+/// none.
 ///
 /// The pool never counts more spares than can heal: a spare of the first
 /// configuration counts from the birth of the journal on, another one starts
@@ -1654,7 +1655,9 @@ pub(crate) fn declare_registration(
 }
 
 /// Ends the shard of each registration of `ended`, and declares the node pool
-/// again: a move that can no longer come into force takes no spare.
+/// again: a move that can no longer come into force takes no spare. It does so
+/// also when none ended, since a report of a matchmaker can start one
+/// ([`report_matchmaker`]).
 fn end_registrations<'a>(
     config: &JournalConfig,
     ended: impl IntoIterator<Item = &'a RegistrationKey>,
@@ -2661,7 +2664,7 @@ pub(crate) mod tests {
 
         // Node 2 campaigns with the target that it stores.
         let again = ballot(3, 2);
-        assert!(!register((again, Some(again))), "no new shard");
+        assert!(!register((again, Some(next))), "no new shard");
         assert_eq!(pass_floor(&config, ballot(3, 1)), 0);
         assert_eq!(need(), None);
         assert_eq!(pass_floor(&config, ballot(4, 1)), 1);
