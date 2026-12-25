@@ -1,10 +1,14 @@
 # The cell
 
-A **cell** is a group of machines that serves journals by name: a client
-creates the journal `orders` of the tenant `acme`, opens it, and then reads and
-writes it with no help from the cell. This page is the design of the whole
-cell. `nix run .#compose` runs a cell of five containers on one host
-(`docs/demo.md`). The order in which to read the code is in `crates/lib/paros-control/README.md`.
+A **cell** is a group of machines that serves journals by name: a client creates
+the journal `orders` of the tenant `acme`, opens it, and then reads and writes
+it with no help from the cell. This page is the design of the whole cell.
+[`universe.md`](universe.md) is the design of the levels around it. When they
+are built, the tenants move from the control journal to the directory of the
+universe, and the names of the journals to the catalog of their namespace. The
+machines and the bookings stay here. `nix run .#compose` runs a cell of five
+containers on one host (`docs/demo.md`). The order in which to read the code is
+in `crates/lib/paros-control/README.md`.
 
 ## The crates
 
