@@ -26,7 +26,7 @@ use paros_client::{
 };
 use paros_consensus::NodeId;
 use paros_control::cell::health::TaskHealth;
-use paros_control::cell::{MachineId, Plan, Task, WriteLimits};
+use paros_control::cell::{Booking, MachineId, Plan, Task, WriteLimits};
 use paros_journal::config::Role;
 use paros_journal::shard;
 use paros_journal::wire::Members;
@@ -377,7 +377,7 @@ impl Workload for Operator {
             let plan = join::plan(&calls).await.map_err(failed)?;
             match self.1 {
                 Case::LostDisks => lost_disks(ctx, &self.0, &client, &calls, &plan).await,
-                Case::HealedCell => healed_cell(ctx, &self.0, &client, &plan).await,
+                Case::HealedCell => healed_cell(ctx, &self.0, &client, &calls, &plan).await,
                 Case::LostSpare => lost_spare(ctx, &self.0, &client, &plan).await,
                 Case::HalfHealedCell(halves) => {
                     half_healed_cell(ctx, &self.0, &client, &plan, halves).await
@@ -456,6 +456,10 @@ fn tasks(
 
 /// Waits until `machine` reports the id `id`, a copy of the cell, and
 /// `tasks`.
+///
+/// # Errors
+///
+/// With its last report, when it never reports them.
 async fn reports(
     ctx: &SimContext,
     calls: &Calls<SimProviders>,
@@ -463,21 +467,15 @@ async fn reports(
     id: MachineId,
     tasks: BTreeMap<String, TaskHealth>,
 ) -> SimulationResult<()> {
-    let end = ctx.time().now() + LONG;
-    loop {
+    let tasks = &tasks;
+    let missing = async || {
         let report = calls.report(machine, LONG).await;
-        if report
+        let is_it = report
             .as_ref()
-            .is_some_and(|one| one.machine == id && one.position.is_some() && one.tasks == tasks)
-        {
-            return Ok(());
-        }
-        assert!(
-            ctx.time().now() < end,
-            "{machine} reports {report:?}, not {tasks:?} of {id:?}"
-        );
-        ctx.time().sleep(POLL).await.map_err(failed)?;
-    }
+            .is_some_and(|one| one.machine == id && one.position.is_some() && one.tasks == *tasks);
+        (!is_it).then(|| format!("{machine} reports {report:?}, not {tasks:?} of {id:?}"))
+    };
+    converges(ctx, missing).await
 }
 
 /// Whether the simulation counts `machine` as a copy of the shard `name`.
@@ -553,14 +551,16 @@ async fn members_when(
     journal: &JournalHandle<SimProviders>,
     wanted: impl Fn(&Members) -> bool,
 ) -> Members {
-    let end = ctx.time().now() + 6 * LONG;
+    let end = ctx.time().now() + NEVER;
     loop {
-        if let Ok(members) = journal.members().await
-            && wanted(&members)
+        let said = journal.members().await;
+        if let Ok(members) = &said
+            && wanted(members)
         {
-            return members;
+            return members.clone();
         }
-        assert!(ctx.time().now() < end, "the control journal does not move");
+        let more = ctx.time().now() < end;
+        assert!(more, "the control journal never moves: {said:?}");
     }
 }
 
@@ -691,26 +691,71 @@ async fn healed_cell(
     ctx: &SimContext,
     machines: &Machines,
     client: &Client<SimProviders>,
+    calls: &Calls<SimProviders>,
     plan: &Plan,
 ) -> SimulationResult<()> {
     let new_disk = Life {
         dir: "second",
         ..FIRST
     };
-    let mut lost = BTreeSet::new();
-    for member in plan.control().nodes.members.values().take(2) {
-        let one = plan.machines()[member];
-        machines.start(ctx, one, new_disk).await?;
-        lost.insert(one);
-        // A spare takes the place of the lost node in this time.
-        ctx.time().sleep(LONG).await.map_err(failed)?;
-        let formed = client.init(WriteLimits::DEFAULT).await.map_err(failed)?;
-        for (machine, state) in formed {
-            let is_lost = lost.contains(&machine);
-            assert_eq!(state == Formed::LostItsDisk, is_lost, "{machine}");
+    let known = join::known(client.calls()).await.map_err(failed)?;
+    let handles = [plan.control(), plan.election()].map(|booking| {
+        let journals = &mut known.journals.iter();
+        let one = journals.find(|one| one.booking().journal == booking.journal);
+        client.handle(one.expect("a journal of the cell").config())
+    });
+    let [control, election] = handles;
+    let (control, control_receiver) = control.map_err(failed)?;
+    let (election, election_receiver) = election.map_err(failed)?;
+    let journals = [(plan.control(), control), (plan.election(), election)];
+    let case = async {
+        let mut lost = BTreeSet::new();
+        for member in plan.control().nodes.members.values().take(2) {
+            let one = plan.machines()[member];
+            machines.start(ctx, one, new_disk).await?;
+            lost.insert(one);
+            converges(ctx, || replacement_misses(ctx, calls, plan, *member, one)).await?;
+            // The next loss is a quorum lost while a journal still counts on the
+            // first one.
+            converges(ctx, || still_counts_on(&journals, *member)).await?;
+            let formed = client.init(WriteLimits::DEFAULT).await.map_err(failed)?;
+            for (machine, state) in formed {
+                let is_lost = lost.contains(&machine);
+                assert_eq!(state == Formed::LostItsDisk, is_lost, "{machine}");
+            }
+        }
+        Ok(())
+    };
+    let (control, election) = (pin!(control_receiver.run()), pin!(election_receiver.run()));
+    match select(pin!(case), select(control, election)).await {
+        Either::Left((done, _)) => done,
+        Either::Right((Either::Left((error, _)) | Either::Right((error, _)), _)) => {
+            Err(failed(error))
         }
     }
-    Ok(())
+}
+
+/// The journal of the cell that still has a node or a matchmaker of the lost
+/// machine `lost` in force.
+async fn still_counts_on(
+    journals: &[(&Booking, JournalHandle<SimProviders>)],
+    lost: MachineId,
+) -> Option<String> {
+    for (booking, journal) in journals {
+        let name = booking.journal;
+        let now = match journal.members().await {
+            Ok(now) => now,
+            Err(error) => return Some(format!("{name:?} does not say its members: {error:?}")),
+        };
+        let mut nodes = booking.nodes.all().filter(|(_, on)| *on == lost);
+        let node = nodes.any(|(one, _)| now.members.contains(&one));
+        let mut matchmakers = booking.matchmakers.all().filter(|(_, on)| *on == lost);
+        let matchmaker = matchmakers.any(|(one, _)| now.matchmakers.members().contains(&one));
+        if node || matchmaker || now.moving {
+            return Some(format!("{name:?} still counts on {lost:?}: {now:?}"));
+        }
+    }
+    None
 }
 
 /// Waits until the cell came to a state: `missing` says what it still misses.
@@ -914,7 +959,7 @@ async fn damaged_manifest(
     assert_eq!(held(), 0);
     // The journals replace the lost tasks. The fault engine fails the run
     // when a journal does not have all its copies at the end.
-    ctx.time().sleep(LONG).await.map_err(failed)
+    converges(ctx, || replacement_misses(ctx, calls, plan, first, machine)).await
 }
 
 async fn cut_deletion(ctx: &SimContext, machines: &Machines, plan: &Plan) -> SimulationResult<()> {
@@ -931,11 +976,9 @@ async fn cut_deletion(ctx: &SimContext, machines: &Machines, plan: &Plan) -> Sim
     assert_eq!(held(), whole, "a part of each store is left");
     // Its lost matchmaker is no copy, while the machine runs.
     let pool = shard::matchmaker_pool(plan.control().journal);
-    let end = ctx.time().now() + LONG;
-    while is_copy(ctx, &pool, machine) {
-        assert!(ctx.time().now() < end, "{pool} counts a lost store");
-        ctx.time().sleep(POLL).await.map_err(failed)?;
-    }
+    let counted =
+        async || is_copy(ctx, &pool, machine).then(|| format!("{pool} counts a lost store"));
+    converges(ctx, counted).await?;
     assert_eq!(machines.end(ctx, machine).await?, None, "the machine runs");
     // It deleted the rest of each lost store, and starts again without it.
     machines.start(ctx, machine, FIRST).await?;
@@ -963,8 +1006,9 @@ async fn no_majority(
         total: Duration::ZERO,
         ..Patience::DEFAULT
     };
-    let calls = |patience| Calls::new(providers.clone(), rpc.clone(), vec![up], patience);
-    let (one_try, calls) = (calls(once), calls(Patience::DEFAULT));
+    let calls = |at, patience| Calls::new(providers.clone(), rpc.clone(), at, patience);
+    let back = calls(nodes.clone(), once);
+    let (one_try, calls) = (calls(vec![up], once), calls(vec![up], Patience::DEFAULT));
     let list = async |calls: &Calls<SimProviders>| {
         calls
             .catalog(|at| at.list_tenants(), &ListTenantsRequest::default())
@@ -1002,7 +1046,12 @@ async fn no_majority(
     for node in &nodes {
         machines.start(ctx, *node, FIRST).await?;
     }
-    ctx.time().sleep(LONG).await.map_err(failed)?;
+    // A machine that was down reads the control journal: it has its majority.
+    let missing = async || {
+        let said = list(&back).await.err();
+        said.map(|error| format!("a machine that is back says: {error}"))
+    };
+    converges(ctx, missing).await?;
     let asked = ctx.time().now();
     assert!(list(&calls).await.is_ok(), "the machine reads again");
     let took = ctx.time().now().saturating_sub(asked);
