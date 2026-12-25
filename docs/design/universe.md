@@ -310,6 +310,8 @@ keeps ready for them:
   As namespaces are spread and may move, it feels like the right abstractions". "They should be
   flagged somehow in our system to mark their differences". And "Yes for the prefix", the reserved
   names that begin with `paros-`. "Create the paros tenant during creation" (2026-12-25).
+- He agreed that a cell that joins gets the id of this tenant from the universe, and that the catalog
+  of a namespace stays in that namespace, also for the tenant of a person (2026-12-25).
 - One election first, then one for each level: "do a first iteration of A, then we will do
   gradually B".
 
@@ -321,8 +323,7 @@ the tenant and the namespace.
 
 - The rule that gives a record to a level.
 - The names `paros/universe` and `paros/cell-<cell id>`, the two fields that are the flag (the owner
-  of a tenant, and pinned for a namespace), that a cell that joins gets the id of the tenant from
-  the universe, and the differences of the table.
+  of a tenant, and pinned for a namespace), and the differences of the table.
 - The three steps of the birth, and that the plan books the catalog of the namespace of the cell.
 - A person can list and read the journals of this tenant, and not write to them.
 - The form `tenant/namespace/journal`, and the namespace `default`.
