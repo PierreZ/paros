@@ -155,6 +155,24 @@ pub enum OrderResult {
     Refused(ReconfigureRefusal),
 }
 
+/// The outcome of [`ColocatedNode::adopt_registered`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdoptResult {
+    /// The node stores the registered configuration, bound to the ballot of
+    /// its registration: its next campaign registers it above that ballot.
+    /// A node whose campaign configuration is that configuration already
+    /// stores nothing and answers this too.
+    Stored,
+    /// The order comes from a view that the node left: it leads, its
+    /// retirement was checked, or what binds its next campaign is not what
+    /// the owner saw. Nothing changed.
+    Stale,
+    /// Refused; nothing changed: [`ReconfigureRefusal::NoMatchmakers`],
+    /// [`ReconfigureRefusal::UnknownMember`], [`ReconfigureRefusal::Retired`]
+    /// or [`ReconfigureRefusal::TierChange`].
+    Refused(ReconfigureRefusal),
+}
+
 impl ColocatedNode {
     /// **The owner's order** (#1777 (campaign with the stored
     /// configuration)): the configuration owner (the journal controller, the
@@ -242,6 +260,117 @@ impl ColocatedNode {
         );
         self.assert_invariants();
         result
+    }
+
+    /// **The owner's adoption** (rule 1b of `paros-controller`): with no
+    /// leader, the owner points this node to `config`, a configuration that
+    /// a matchmaker keeps registered at `at`, because the matchmakers refuse
+    /// the configuration of this node's next campaign. `seen` is what bound
+    /// that campaign in the owner's view ([`NodeFeedback::campaign_bound`]).
+    ///
+    /// An adoption is not an order: an order is a new configuration of the
+    /// owner, bound to no ballot; an adoption is bound to the ballot of the
+    /// registration it names (`Bound::Heard(at)`), so a matchmaker whose GC
+    /// floor passed `at` refuses it as released unless it keeps a
+    /// registration of the same configuration. The node raises its round
+    /// floor to `at`, so its next campaign opens above the registration. An
+    /// open campaign is not touched.
+    ///
+    /// [`NodeFeedback::campaign_bound`]: crate::contract::feedback::NodeFeedback::campaign_bound
+    ///
+    /// ```
+    /// use paros_consensus::contract::{Bound, MemStorage};
+    /// use paros_consensus::journal::JournalId;
+    /// use paros_consensus::membership::{AcceptorConfig, MatchmakerId, QuorumSystem};
+    /// use paros_consensus::node::AdoptResult;
+    /// use paros_consensus::{Ballot, ColocatedNode, Config, Limits, NodeId};
+    ///
+    /// // Node 0 of a deployment with matchmakers and a pool of six nodes.
+    /// let mut config = Config::new(NodeId(0), JournalId::UNSET)
+    ///     .with_peers([NodeId(0), NodeId(1), NodeId(2)]);
+    /// config.nodes = (0..6).map(NodeId).collect();
+    /// config.matchmakers = (0..3).map(MatchmakerId).collect();
+    /// let mut node = ColocatedNode::new(&MemStorage::new(config), Limits::DEFAULT);
+    ///
+    /// // The owner points it to {0, 4, 5}, registered at round 7.
+    /// let registered = AcceptorConfig::new(
+    ///     vec![NodeId(0), NodeId(4), NodeId(5)],
+    ///     QuorumSystem::Majority,
+    /// );
+    /// let at = Ballot { round: 7, node: NodeId(3), step: 0 };
+    /// let seen = node.feedback().campaign_bound;
+    /// assert_eq!(node.adopt_registered(seen, at, &registered), AdoptResult::Stored);
+    /// assert_eq!(node.feedback().campaign, registered);
+    /// assert_eq!(node.feedback().campaign_bound, Bound::Heard(at));
+    ///
+    /// // An order from a view the node left (another binding) is stale.
+    /// assert_eq!(node.adopt_registered(seen, at, &registered), AdoptResult::Stale);
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// If an internal invariant is broken (a programmer error, never an
+    /// operating condition — every refusal is a result value).
+    #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(node = self.config.id.0, round = at.round, members = config.members().len())))]
+    pub fn adopt_registered(
+        &mut self,
+        seen: Bound,
+        at: Ballot,
+        config: &AcceptorConfig,
+    ) -> AdoptResult {
+        self.assert_landed();
+        if !self.config.has_matchmakers() {
+            return AdoptResult::Refused(ReconfigureRefusal::NoMatchmakers);
+        }
+        if !config.is_drawn_from(&self.pool) {
+            return AdoptResult::Refused(ReconfigureRefusal::UnknownMember);
+        }
+        if self.quorum_refuses(config) {
+            return AdoptResult::Refused(ReconfigureRefusal::Retired);
+        }
+        if self.changes_the_tier(config) {
+            return AdoptResult::Refused(ReconfigureRefusal::TierChange);
+        }
+        if self.role == NodeRole::Leader
+            || self.retire_mark.checked
+            || self.campaign_bound() != seen
+        {
+            return AdoptResult::Stale;
+        }
+        let replaces = self.campaign_config() != *config;
+        if replaces {
+            probe!(
+                reachable,
+                "node: the owner's adoption replaces a campaign configuration"
+            );
+            self.store_config(StoredConfig {
+                bound: Bound::Heard(at),
+                config: config.clone(),
+            });
+            // The round floor is not durable: after a restart, the first
+            // campaign may open at or below `at`, until a matchmaker's
+            // refusal raises it again, as on the path of M11.
+            self.round_floor = self.round_floor.max(at.round);
+        }
+        // Postconditions: the next campaign registers the adopted
+        // configuration; a replacement binds it to its registration and
+        // opens above it.
+        assert!(
+            self.campaign_config() == *config,
+            "an adopted configuration is the next campaign's"
+        );
+        if replaces {
+            assert!(
+                self.campaign_bound() == Bound::Heard(at),
+                "an adoption is bound to the ballot of its registration"
+            );
+            assert!(
+                self.round_floor >= at.round,
+                "an adoption opens the next campaign above its registration"
+            );
+        }
+        self.assert_invariants();
+        AdoptResult::Stored
     }
 
     /// Whether `config` changes the size of the replica tier that the

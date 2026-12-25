@@ -30,7 +30,7 @@
 //! Run it with `cargo run -p paros-controller --example heal`.
 
 use paros_consensus::contract::feedback::{LeaderFeedback, MatchmakerFeedback, NodeFeedback};
-use paros_consensus::contract::write::RetireMark;
+use paros_consensus::contract::write::{Bound, RetireMark};
 use paros_consensus::membership::{
     AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, QuorumSystem,
 };
@@ -76,6 +76,8 @@ fn node(id: u64, config: &AcceptorConfig) -> NodeFeedback {
         since: SINCE,
         next_member: config.contains(NodeId(id)),
         pool: (1..=4).map(NodeId).collect(),
+        campaign: config.clone(),
+        campaign_bound: Bound::Heard(SINCE),
         retire_mark: RetireMark::default(),
         retirement_unchecked: None,
         matchmakers: Some(MatchmakerGeneration(0)),
@@ -110,6 +112,7 @@ fn matchmaker(id: u64, config: &AcceptorConfig, since: Ballot) -> MatchmakerFeed
         retired: Vec::new(),
         reconfigured: Some((since, config.clone())),
         registered: Some((since, config.clone())),
+        unretired: Some((since, config.clone())),
     }
 }
 
@@ -232,6 +235,7 @@ fn stuck_matchmaker(view: &mut View, next: &AcceptorConfig, bound: Ballot, spare
         active: false,
         reconfigured: None,
         registered: None,
+        unretired: None,
         ..matchmaker(3, next, bound)
     };
     for _ in 0..POLICY.install_ticks {
