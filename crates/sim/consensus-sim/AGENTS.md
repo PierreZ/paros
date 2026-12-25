@@ -107,7 +107,7 @@ has its own; read them before you change the module.
 - `tests/models/decree.rs`, `tests/models/batcher.rs`: the single decree and the batcher, each with its Quint
   model beside it, and the controls of the oracles, of the model and of each rule of the model. They
   run the program `quint` of the dev shell, and fail without it. `log.rs` has the scripts of
-  `Log.qnt`, which no walk follows yet. `script.rs` beside them loads a
+  `Log.qnt`, which the walks of the cell with no matchmaker and no faulty record follow (`cluster.rs`). `script.rs` beside them loads a
   model and scripts its steps, and `rules.rs` takes a rule out of it.
 - `examples/check-models.rs`: TLC over every state of a small size of each model, and the wrong
   rules that the size must refute. For a person, not for CI (`docs/walk-traces.md`).

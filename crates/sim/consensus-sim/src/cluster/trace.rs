@@ -65,6 +65,7 @@ mod compartments;
 mod encode;
 mod faults;
 mod handover;
+mod log;
 mod matchmaker;
 mod multi_paxos;
 mod node;
@@ -83,8 +84,9 @@ use paros_consensus::contract::write::AcceptorWrite;
 use paros_consensus::journal::{Command, command_fingerprint};
 use paros_consensus::matchmaker::{GcRequest, MatchPurpose, MatchRequest};
 use paros_consensus::membership::{MatchmakerId, MatchmakerSet, ProxyId};
-use paros_consensus::{Ballot, Message, NodeId, Slot, WriteOp};
+use paros_consensus::{Ballot, ColocatedNode, Message, NodeId, Slot, WriteOp};
 
+pub use log::log_labels;
 pub use rules::{Rule, TAUGHT};
 
 /// What the tracer reads of a matchmaker before a handover's request.
@@ -157,9 +159,10 @@ pub enum ClusterEvent {
     /// The owner of `ballot` won Phase 1; its allocator starts at
     /// `frontier` (`Win`). `known`: the slots below the frontier that the
     /// owner already knows chosen, which its recovery does not propose
-    /// again.
+    /// again. `who`: the nodes whose promises the owner counted.
     Win {
         ballot: Ballot,
+        who: BTreeSet<NodeId>,
         frontier: Slot,
         known: Vec<(Slot, Cmd)>,
     },
@@ -488,9 +491,26 @@ pub(super) struct Tracer {
     fences: BTreeMap<NodeId, Ballot>,
     /// The slots each node learned, as the tracer recorded them (`Learn`).
     learned: BTreeMap<NodeId, BTreeSet<Slot>>,
+    /// The promises that the open campaign of each node counted, with its
+    /// ballot.
+    counted: BTreeMap<NodeId, (Ballot, BTreeSet<NodeId>)>,
 }
 
 impl Tracer {
+    /// The node steps `message`. A campaign that wins on it is closed at the
+    /// next batch, so the promises that it counts are noted here.
+    pub(super) fn counts(&mut self, node: &ColocatedNode, message: &Message) {
+        let Message::Promise { from, .. } = message else {
+            return;
+        };
+        if let Some(election) = node.proposer().election() {
+            let mut who = election.promised().clone();
+            who.insert(*from);
+            let ballot = node.ballot();
+            self.counted.insert(ballot.node, (ballot, who));
+        }
+    }
+
     /// The events of one persisted batch of a node, in the order of the
     /// module documentation.
     pub(super) fn batch(&mut self, batch: &Batch<'_>) -> Vec<ClusterEvent> {
@@ -632,8 +652,12 @@ impl Tracer {
             return;
         }
         assert!(self.won.insert(ballot), "a ballot is won once");
+        // A campaign that asks nobody wins on the promise of its owner.
+        let counted = self.counted.remove(&id).filter(|(at, _)| *at == ballot);
+        let who = counted.map_or_else(|| BTreeSet::from([id]), |(_, who)| who);
         events.push(ClusterEvent::Win {
             ballot,
+            who,
             frontier,
             known: batch.known.clone(),
         });

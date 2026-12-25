@@ -78,7 +78,7 @@ pub use readers::READ_ANSWERED;
 pub use removed::REMOVED_LEADER_ENDS;
 pub use silent::{READ_PAST_SILENCE, ROW_SERVES};
 pub use steady::{PROXY_SERVES, STEADY_LEADER, WRITES_ADVANCE};
-pub use trace::{ClusterEvent, Cmd, Rule, Spec, TAUGHT};
+pub use trace::{ClusterEvent, Cmd, Rule, Spec, TAUGHT, log_labels};
 pub use writers::WRITER_ANSWERED;
 
 /// The coverage sites of the cluster. A walk names the ones its flavor must
@@ -845,7 +845,9 @@ impl Model for Cluster {
                         if let Message::Nack { from, floor, .. } = &msg {
                             self.tracer.taught(id, *from, *floor);
                         }
-                        let node = self.node_mut(id).live.as_mut().expect("a live node");
+                        let node = self.nodes[Self::index(id.0)].live.as_mut();
+                        let node = node.expect("a live node");
+                        self.tracer.counts(node, &msg);
                         node.step(msg);
                     }
                     Wire::MatchReply(reply) => {

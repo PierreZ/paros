@@ -2,6 +2,7 @@
 //! controls of each model.
 
 mod batcher;
+mod cluster;
 mod decree;
 mod log;
 mod rules;

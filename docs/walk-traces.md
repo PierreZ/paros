@@ -27,15 +27,17 @@ process: after each step of the code, the model takes the same step. The model m
 step, and the state that each party shows must be the one of the model. So a wrong step is red
 where it happens, on each seed.
 
-Two walks have one, beside the crate of the role in `crates/lib/paros-consensus/models/`:
+These walks have one, in the crate of the role (`crates/lib/paros-consensus/models/`):
 
 | Walk | Model | Test in `crates/sim/consensus-sim/tests/models/` |
 |---|---|---|
 | the single decree (`DecreeWalk::followed`) | `Decree.qnt` | `decree.rs` |
 | the batcher and the unbatcher (`BatcherWalk::followed`) | `Batcher.qnt` | `batcher.rs` |
+| the cell (`Cluster`), in each flavor with no matchmaker and no faulty record | `Log.qnt` | `cluster.rs` |
 
-The coverage gate and the trace harness run these walks without the model. The walks of the cell
-have no model yet (#2193 (a model for the cell walk)). The model takes each
+The coverage gate and the trace harness run these walks without the model. A walk of the cell runs
+first, and the model takes its events after it (`log_labels` gives the step of each event). The other
+flavors of the cell have no model yet (#2193 (a model for the cell walk)). The model takes each
 step of the code, so a planted bug that the oracles see on a rare seed only (`DecreeMutant::ForgetPromise`,
 `DecreeMutant::HideVote`, `BatchMutant::ReverseLane`) is red where it changes a step.
 
@@ -46,6 +48,10 @@ walk.
   and calls the acceptor in the order of its contract (`admit`, `set_promise`, `record_accepted`).
   The matchmaker handover has its own copy of these steps
   (`paros-consensus/src/matchmaker/generation.rs` and `reconfigurer.rs`), and no model follows it.
+- For the cell, the driver gives each message to the production `ColocatedNode`, and drops no refusal.
+  The model has no floor, no proxy leader, no replica and no read: the events of those take no
+  step in it, and the oracles judge them. The model does not know what an fsync covered, so a disk that loses its
+  chosen index (`Mutant::LoseChosenIndex`) is no wrong step in it.
 - For the batcher, the log and its client table are parties of the test. The table of the code is in
   `journal/state.rs`.
 
@@ -92,7 +98,6 @@ cargo run -p consensus-sim --example check-models -- decree  # the names with "d
 | `decree-three-ballots` | three acceptors, a quorum in Phase 1, no refusal, no crash | no end in an hour; the wrong rule falls in 4 minutes | the last vote, not the highest |
 | `batcher-two-clients` | two clients with one write each, one journal | 6.1 million | a lane over the limits, a write that runs again |
 | `batcher-two-journals` | one client with two writes, two journals | 2.4 million | the same two |
-
 | `log-two-slots` | `Log.qnt`, three nodes, two ballots, two slots | 1.5 million | a vote below the promise, any value in place of a reported one, a front below a reported vote |
 | `log-three-ballots` | three nodes, three ballots, one slot | 0.9 million | the lowest vote, a vote that is no promise, and two of the ones above |
 | `log-four-nodes` | four nodes, two ballots, one slot | 54 thousand | half of a group is a quorum |
