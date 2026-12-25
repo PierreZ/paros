@@ -96,8 +96,10 @@ pub enum Break {
     HealthHidesTask,
     /// A round of the health check takes the answer of a new machine for the
     /// one of the machine that had its address before. The harness changes what
-    /// the judge reads: it shows that the judge sees such a round. The check of
-    /// the id itself has its tests in paros-control.
+    /// the judge reads: it shows that the judge sees such a round. It also keeps
+    /// the record that registers the new machine from the control journal, so
+    /// that the machine stays at the old address. The check of the id itself has
+    /// its tests in paros-control.
     HealthTrustsAddress,
     /// `parosctl status` takes a machine that does not answer for one that
     /// does.

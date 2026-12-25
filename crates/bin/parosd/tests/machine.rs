@@ -57,6 +57,10 @@ const NEVER: Duration = Duration::from_mins(2);
 /// few calls that the network loses or that meet a slow read.
 const READS_AGAIN: Duration = Duration::from_secs(10);
 
+/// A `Settings::slow_read` above the call timeout of a journal (3 seconds):
+/// the failed read itself answers the requests that wait for it.
+const PATIENT_READ: Duration = Duration::from_secs(4);
+
 /// The time between two looks at [`Machines`].
 const POLL: Duration = Duration::from_millis(50);
 
@@ -77,6 +81,9 @@ struct Life {
     /// Whether it knows the other machines.
     others: bool,
     fault: Option<Fault>,
+    /// Whether a request waits longer for a read ([`PATIENT_READ`]) than the
+    /// read takes to fail.
+    patient: bool,
 }
 
 /// What is wrong with a start of a machine.
@@ -97,6 +104,7 @@ const FIRST: Life = Life {
     limits: WriteLimits::DEFAULT,
     others: true,
     fault: None,
+    patient: false,
 };
 
 /// What the operator asked of each machine, and how each machine ended.
@@ -248,9 +256,15 @@ impl Process for Machine {
                 let at = format!("{me}:4500").parse().map_err(failed)?;
                 let others = (1..=MACHINES).map(socket).filter(|other| *other != at);
                 let others = others.filter(|_| life.others).collect();
+                let settings = Settings::new(at, life.dir, others);
                 let settings = Settings {
                     limits: life.limits,
-                    ..Settings::new(at, life.dir, others)
+                    slow_read: if life.patient {
+                        PATIENT_READ
+                    } else {
+                        settings.slow_read
+                    },
+                    ..settings
                 };
                 if life.fault == Some(Fault::Damaged) {
                     damage(ctx, life.dir).await?;
@@ -337,6 +351,9 @@ enum Case {
     CutDeletion,
     /// The control journal has no majority.
     NoMajority,
+    /// The control journal has no majority, and a request waits for the read
+    /// that fails.
+    FailedRead,
 }
 
 struct Operator(Machines, Case);
@@ -387,6 +404,7 @@ impl Workload for Operator {
                 Case::OtherLimits => other_limits(ctx, &self.0).await,
                 Case::DamagedManifest => damaged_manifest(ctx, &self.0, &calls, &plan).await,
                 Case::CutDeletion => cut_deletion(ctx, &self.0, &plan).await,
+                Case::FailedRead => failed_read(ctx, &self.0, &providers, &rpc, &plan).await,
                 Case::NoMajority => no_majority(ctx, &self.0, &providers, &rpc, &plan).await,
             }
         };
@@ -987,6 +1005,68 @@ async fn cut_deletion(ctx: &SimContext, machines: &Machines, plan: &Plan) -> Sim
     Ok(())
 }
 
+/// The machines with a first node of the control journal, and one with none.
+fn around_control(plan: &Plan) -> (Vec<SocketAddr>, SocketAddr) {
+    let nodes = plan.control().nodes.members.values();
+    let nodes: Vec<SocketAddr> = nodes.map(|id| plan.machines()[id]).collect();
+    let mut sockets = plan.machines().values();
+    let other = sockets.find(|at| !nodes.contains(at));
+    let other = *other.expect("a machine with no first node of the control journal");
+    (nodes, other)
+}
+
+/// A machine whose read of the control journal fails answers "not ready" to
+/// the requests that wait for this read, and nothing from the state that it
+/// read before.
+async fn failed_read(
+    ctx: &SimContext,
+    machines: &Machines,
+    providers: &SimProviders,
+    rpc: &RpcHandle<SimProviders>,
+    plan: &Plan,
+) -> SimulationResult<()> {
+    let (nodes, up) = around_control(plan);
+    let patient = Life {
+        patient: true,
+        ..FIRST
+    };
+    machines.start(ctx, up, patient).await?;
+    // A request waits for two reads at most.
+    let patience = Patience {
+        call: 3 * PATIENT_READ,
+        ..Patience::DEFAULT
+    };
+    let once = Patience {
+        total: Duration::ZERO,
+        ..patience
+    };
+    let calls = |patience| Calls::new(providers.clone(), rpc.clone(), vec![up], patience);
+    let (one_try, calls) = (calls(once), calls(patience));
+    let list = async |calls: &Calls<SimProviders>| {
+        calls
+            .catalog(|at| at.list_tenants(), &ListTenantsRequest::default())
+            .await
+    };
+    // It has a state from a whole read.
+    let missing = async || {
+        let said = list(&calls).await.err();
+        said.map(|error| format!("{up} says: {error}"))
+    };
+    converges(ctx, missing).await?;
+    let down = Life {
+        fault: Some(Fault::Down),
+        ..FIRST
+    };
+    for node in &nodes {
+        machines.start(ctx, *node, down).await?;
+    }
+    for _ in 0..3 {
+        let said = list(&one_try).await.err();
+        assert_eq!(said, Some(CallError::NotReady));
+    }
+    Ok(())
+}
+
 /// A machine that cannot read the control journal says "not ready" before
 /// the call of the client ends.
 async fn no_majority(
@@ -996,12 +1076,7 @@ async fn no_majority(
     rpc: &RpcHandle<SimProviders>,
     plan: &Plan,
 ) -> SimulationResult<()> {
-    let nodes = plan.control().nodes.members.values();
-    let nodes: Vec<SocketAddr> = nodes.map(|id| plan.machines()[id]).collect();
-    let mut sockets = plan.machines().values();
-    let up = *sockets
-        .find(|at| !nodes.contains(at))
-        .expect("a machine with no first node of the control journal");
+    let (nodes, up) = around_control(plan);
     let once = Patience {
         total: Duration::ZERO,
         ..Patience::DEFAULT
@@ -1134,4 +1209,9 @@ fn a_machine_runs_after_a_stop_cut_the_deletion_of_a_store() {
 #[test]
 fn a_machine_says_not_ready_in_time_when_the_control_journal_has_no_majority() {
     run(Case::NoMajority);
+}
+
+#[test]
+fn a_machine_answers_nothing_from_an_old_state_when_its_read_fails() {
+    run(Case::FailedRead);
 }

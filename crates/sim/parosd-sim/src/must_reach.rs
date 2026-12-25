@@ -93,6 +93,7 @@ const WANTED: [Wanted; 11] = [
             "takeover that outlives its lease",
             "read that outlives the lease",
             "late register refused while faults ran",
+            "machine fails to read a new journal that a client opens",
         ],
     },
     Wanted {
@@ -113,7 +114,10 @@ const WANTED: [Wanted; 11] = [
     Wanted {
         level: Level::Messages,
         machines: MACHINES,
-        counts: &["init stopped in the middle"],
+        counts: &[
+            "init stopped in the middle",
+            "machine fails to read a new journal that a client opens",
+        ],
     },
     Wanted {
         level: Level::Cuts,
@@ -121,6 +125,7 @@ const WANTED: [Wanted; 11] = [
         counts: &[
             "init stopped in the middle",
             "takeover that outlives its lease",
+            "machine fails to read a new journal that a client opens",
         ],
     },
     Wanted {

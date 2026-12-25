@@ -511,7 +511,7 @@ impl Runtime {
             journals.clone(),
             me,
             machines,
-            Patience::DEFAULT,
+            Record::of(ctx).pace(ctx).patience,
         );
         let runtime = Self {
             ctx: ctx.clone(),
@@ -633,7 +633,7 @@ impl Runtime {
             self.journals.clone(),
             self.me,
             machines,
-            Patience::DEFAULT,
+            self.record.pace(&self.ctx).patience,
         )
     }
 
@@ -661,7 +661,7 @@ impl Runtime {
     fn calls_for(&self, machines: Vec<SocketAddr>, total: Duration) -> Calls<SimProviders> {
         let patience = Patience {
             total,
-            ..Patience::DEFAULT
+            ..self.record.pace(&self.ctx).patience
         };
         let providers = self.ctx.providers().clone();
         Calls::new(providers, self.rpc.clone(), machines, patience)
@@ -723,6 +723,7 @@ impl Runtime {
                 return Ok(());
             }
             let ended = self.client.init(LIMITS).await;
+            let is_ready = ended.is_ok();
             match &ended {
                 Ok(machines) => {
                     let lost = |(_, formed): &(SocketAddr, Formed)| *formed == Formed::LostItsDisk;
@@ -732,7 +733,6 @@ impl Runtime {
                         }
                         self.record.count("init said ready after a lost disk");
                     }
-                    self.is_one_plan().await?;
                     self.record.count("init on a formed cell");
                 }
                 Err(InitError::NoAnswer(_) | InitError::Busy) => {
@@ -743,7 +743,11 @@ impl Runtime {
                 }
                 Err(_) => {}
             }
+            // First, because it looks at the stores that are lost now.
             self.formed(ended).await?;
+            if is_ready {
+                self.is_one_plan().await?;
+            }
         }
     }
 
@@ -934,7 +938,8 @@ impl Runtime {
     ///
     /// A machine that did not read the creation says "not ready", and never
     /// that there is no such journal: neither to the client that created it,
-    /// nor to a new one, which names no position.
+    /// nor to a new one, which names no position. On some seeds every machine is
+    /// asked at the same time first: few of them are behind, and not for long.
     async fn knows(
         &self,
         machines: Vec<SocketAddr>,
@@ -946,7 +951,9 @@ impl Runtime {
         // names the creation, or a later record: the one that made the newest
         // description, which no older one may answer.
         let versions = self.record.reigns().described(id);
+        let asks_all = !self.record.is_quiet() && line::fails_reads();
         let position = match (self.ctx.random().random_range(0..4), versions.last()) {
+            _ if asks_all => None,
             (0 | 1, _) => None,
             (2, Some((newest, _))) => {
                 if versions.len() > 1 {
@@ -962,18 +969,42 @@ impl Runtime {
             name: journal_name().to_string(),
             position,
         };
-        let calls = self.calls(machines);
+        let refused = |error: &CallsError| {
+            failed(format!(
+                "one state: open {id:?} after its creation: {error}"
+            ))
+        };
+        let ask = |machine: SocketAddr| {
+            let (calls, request) = (self.calls_once(machine), &request);
+            // An `open` with a position gets "not ready" from an old state too.
+            let asked = position
+                .is_none()
+                .then_some((machine.ip(), created.entry.at));
+            async move {
+                let open = calls.catalog(|at| at.open(), request);
+                self.record.while_open_waits(asked, open).await
+            }
+        };
+        if asks_all {
+            for answer in future::join_all(machines.iter().copied().map(ask)).await {
+                match answer {
+                    Ok(_) | Err(CallsError::NoAnswer | CallsError::NotReady) => {}
+                    Err(error) => return Err(refused(&error)),
+                }
+            }
+        }
         let reply = loop {
-            match calls.catalog(|at| at.open(), &request).await {
+            // One known machine at a time, so that its read can fail.
+            let machine = machines[self.ctx.random().random_range(0..machines.len())];
+            match ask(machine).await {
                 Ok(reply) => break reply,
                 Err(CallsError::NoAnswer | CallsError::NotReady) if self.over(end) => {
                     return Ok(None);
                 }
-                Err(CallsError::NoAnswer | CallsError::NotReady) => {}
-                Err(error) => {
-                    let why = format!("one state: open {id:?} after its creation: {error}");
-                    return Err(failed(why));
+                Err(CallsError::NoAnswer | CallsError::NotReady) => {
+                    self.ctx.time().sleep(POLL).await.map_err(failed)?;
                 }
+                Err(error) => return Err(refused(&error)),
             }
         };
         let mut known = Description::from_bytes(&reply.description);

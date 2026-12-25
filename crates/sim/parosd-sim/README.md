@@ -21,7 +21,7 @@ each other, read ranges, truncate below the last block, and leave in the middle
 of a write. About half of them have no patience: after one call with
 no answer they open the journal again and make the call one time more.
 
-`src/line.rs` brings four faults more. The call of a controller that takes the
+`src/line.rs` brings five faults more. The call of a controller that takes the
 control journal gets no answer, comes late, and lands just before the call of
 the next controller. So a machine that has the turn is refused. A controller
 stops just after a write that it owes an answer for, or just before it writes a
@@ -29,7 +29,8 @@ new journal, which the fault engine already protects. And a controller hears
 nothing from the two journals until just after its lease ran out.
 On some seeds, the control journal answers no truncate while faults run, and in
 the quiet tail until a creation landed. On the others, one truncate in two gets
-no answer while faults run.
+no answer while faults run. And a machine fails to read the control journal while
+a client asks it for a new journal.
 Each seed draws which of these it has (moonpool's swarm of operations), and a
 silence at the takeover and one while the controller serves are two draws. With
 all of them, a controller seldom serves long enough to change the cell. One seed
@@ -258,7 +259,8 @@ controller that keeps its turn after a refusal and does nothing more.
 `NeverSilent` is a controller that never says that a machine is silent.
 `HealthHidesTask` is one that says nothing of one task of each machine.
 `HealthTrustsAddress` is one that takes the answer of a new machine for the one of
-the machine that had its address before.
+the machine that had its address before, and the new machine is never registered, so
+that it stays there.
 The names in `Status` are a `parosctl status` that takes no answer for an answer
 (`StatusTrustsSilence`), does not look which machine has an address
 (`StatusTrustsAddress`), believes the first controller or the first members of a
