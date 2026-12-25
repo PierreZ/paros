@@ -88,10 +88,11 @@ state.
   or none, as a new client.
 - **Format**: a matchmaker does not read back all that it wrote to its store,
   or a node or a matchmaker finds its store gone and no fault took it.
-- **Ready**: in the quiet tail, `cell init` does not say that the cell is ready.
-  Its journals healed then, also when they lost more first members with their
-  disks than a quorum can lose. No run brings a cell past its limit, so this
-  judge cannot see a "ready" for a dead cell: tests of parosd do.
+- **Ready**: `cell init` refuses the cell in the quiet tail: each journal answers
+  then, also one that moved away from all of its first machines. Or it says
+  "ready", at any time of the run, but a journal of the cell lost the stores of
+  more nodes or matchmakers in force than it can lose, and it stays so for 20
+  seconds.
 - **Lost task**: a task runs again after its machine lost its disk.
 - **One id**: a machine has another id than at its last start, and no fault took
   its manifest.
@@ -169,6 +170,9 @@ before it until it starts again with the seat. `TwoProxyLeaders` leaves a journa
 of two machines can end its writes.
 `PastTheEdge` stops two machines that carry members of one grid: that journal
 must not settle.
+`InitTrustsMachines` takes the disks of two matchmakers of one set at the end,
+and the harness reads the refusal of `cell init` as "ready". `InitTrustsPlan`
+reads its "ready" as a refusal when a journal lost a quorum of its first members.
 `RetiresNodes` makes the controllers of the journals ask each node to retire.
 `MatchmakersStay` loses what the controllers of the journals send to the
 matchmakers while a machine is held down: the sets stay on that machine.

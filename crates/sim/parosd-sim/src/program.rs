@@ -58,7 +58,7 @@ use paros_client::{
 };
 use paros_consensus::NodeId;
 use paros_consensus::journal::{JournalId, JournalView, Seq};
-use paros_consensus::membership::AcceptorConfig;
+use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
 use paros_control::cell::{
     Booking, Cell, Description, IndexRole, MachineId, Plan, Shape, Task, TenantName,
 };
@@ -141,6 +141,10 @@ const SAME_FOR: Duration = Duration::from_secs(5);
 
 /// More records than a checkpoint of the cell of a run has.
 const CHECKPOINT: u64 = 6;
+
+/// How long the harness looks at a journal of the cell that seems lost for
+/// good.
+const DEAD_FOR: Duration = Duration::from_secs(20);
 
 /// The time between two looks of the quiet tail.
 const POLL: Duration = Duration::from_millis(500);
@@ -519,6 +523,7 @@ impl Runtime {
                         self.record.count("init found a lost disk");
                     }
                 }
+                self.is_alive().await?;
                 self.learn_plan().await;
                 Ok(())
             }
@@ -1473,17 +1478,112 @@ impl Runtime {
         }
         // The journals of the cell answer now, also when they lost more
         // first machines than a quorum can.
-        let formed = self.client.init(LIMITS).await.map_err(failed)?;
+        let mut formed = self.client.init(LIMITS).await;
         if self.record.lost_quorum(plan) {
             self.record.count("init found a cell that healed");
+            if self.planted == Some(Break::InitTrustsPlan) {
+                formed = Err(InitError::NotHealed);
+            }
         }
+        let formed = formed.map_err(|error| {
+            failed(format!(
+                "ready: cell init refuses a cell that runs: {error}"
+            ))
+        })?;
+        self.is_alive().await?;
         let sockets: Vec<SocketAddr> = formed.iter().map(|(at, _)| *at).collect();
         let mut machines = self.machines();
         machines.sort_unstable();
         if sockets != machines {
             return Err(failed(format!("cell init answers for {sockets:?}")));
         }
+        if self.planted == Some(Break::InitTrustsMachines) {
+            return self.outlives_its_cell(end).await;
+        }
         Ok(())
+    }
+
+    /// `cell init` said "ready". Then no journal of the cell is lost for good.
+    ///
+    /// What the harness knows of a move can be some seconds old, and a lost
+    /// journal never comes back, so it looks for some time.
+    async fn is_alive(&self) -> SimulationResult<()> {
+        let end = self.ctx.time().now() + DEAD_FOR;
+        while let Some(why) = self.lost_for_good() {
+            if self.over(end) {
+                return Err(failed(format!(
+                    "ready: cell init says that the cell is ready, but {why}"
+                )));
+            }
+            self.ctx.time().sleep(POLL).await.map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    /// Why a journal of the cell can never have a new leader, if one cannot: the
+    /// stores of too many of its nodes or matchmakers in force are lost.
+    fn lost_for_good(&self) -> Option<String> {
+        let cell = self.record.reigns().cell()?;
+        [cell.control(), cell.election()]
+            .into_iter()
+            .find_map(|booking| {
+                let settle = self.settle(&cell, booking);
+                let nodes: BTreeSet<u64> = settle.members().iter().map(|id| id.0).collect();
+                let set: BTreeSet<u64> = settle.matchmakers().iter().map(|id| id.0).collect();
+                let lost = |role: &Role| self.record.is_lost(booking, *role);
+                let lost_nodes = (booking.nodes.all().map(|(id, _)| id))
+                    .filter(|id| nodes.contains(&u64::from(node_task(*id).0)))
+                    .filter(|id| lost(&Role::Node(*id)))
+                    .count();
+                let lost_matchmakers = (booking.matchmakers.all().map(|(id, _)| id))
+                    .filter(|id| set.contains(&u64::from(matchmaker_task(*id).0)))
+                    .filter(|id| lost(&Role::Matchmaker(*id)))
+                    .count();
+                let dead = lost_nodes > booking.shape.quorum.tolerated_failures(nodes.len())
+                    || lost_matchmakers > QuorumSystem::Majority.tolerated_failures(set.len());
+                dead.then(|| {
+                format!(
+                    "journal {:x} lost {lost_nodes} of its {} nodes and {lost_matchmakers} of its \
+                     {} matchmakers in force",
+                    booking.journal.0,
+                    nodes.len(),
+                    set.len(),
+                )
+            })
+            })
+    }
+
+    /// Takes the disks of two matchmakers in force of one journal of the cell at
+    /// the same time, and reads the refusal of `cell init` as "ready"
+    /// ([`Break::InitTrustsMachines`]).
+    async fn outlives_its_cell(&self, end: Duration) -> SimulationResult<()> {
+        let cell = self.cell();
+        let bookings = [cell.control(), cell.election()];
+        let booking = bookings[self.ctx.random().random_range(0..bookings.len())];
+        let on = self.matchmakers_on(&cell, booking);
+        let lost = on.iter().take(2);
+        let lost: Vec<_> = lost.map(|id| (*id, cell.machines()[id].socket)).collect();
+        for (_, at) in &lost {
+            let ip = at.ip().to_string();
+            self.record.doom_disk(&ip);
+            self.record.hold(&ip);
+        }
+        self.ctx.time().sleep(POLL).await.map_err(failed)?;
+        for (_, at) in &lost {
+            self.record.give_back(&at.ip().to_string());
+        }
+        for (id, at) in lost {
+            while self.id_at(at, end).await? == id {
+                self.ctx.time().sleep(POLL).await.map_err(failed)?;
+            }
+        }
+        self.record.count("planted break");
+        match self.client.init(LIMITS).await {
+            Err(InitError::NotHealed) => self.is_alive().await,
+            other => Err(failed(format!(
+                "planted break: a dead cell gives {other:?}"
+            ))),
+        }
     }
 
     /// A person runs `status` again and again after the machine at `at`

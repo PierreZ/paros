@@ -7,7 +7,8 @@ use async_trait::async_trait;
 use journal_sim::level::Level;
 use journal_sim::runner::disk_failed;
 use moonpool_sim::{
-    Process, RandomProvider, RebootKind, SimContext, SimulationResult, TimeProvider,
+    Process, RandomProvider, RebootKind, SimContext, SimulationResult, StorageProvider,
+    TimeProvider,
 };
 use paros_client::election::Config;
 use paros_control::cell::health::SILENT_AFTER;
@@ -164,6 +165,14 @@ impl Process for Machine {
                 let dir = format!("{DIR}/tasks/{}", task.name());
                 clear(ctx.storage(), &dir).await?;
                 record.lose(task, ctx);
+            }
+            if record.takes_doomed_disk(ctx.my_ip()) {
+                clear(ctx.storage(), &format!("{DIR}/manifest")).await?;
+                let tasks = format!("{DIR}/tasks");
+                for store in ctx.storage().list_dir(&tasks).await? {
+                    clear(ctx.storage(), &format!("{tasks}/{store}")).await?;
+                }
+                record.lose_disk(ctx);
             }
             let watch = Watched::new(ctx, &record, self.level, self.planted);
             let settings = settings(ctx, &record, self.planted);

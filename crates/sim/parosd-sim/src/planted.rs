@@ -7,7 +7,8 @@
 //! [`Break::TwoProxyLeaders`] give a task a network
 //! that carries nothing. [`Break::StopsWithNoFault`] ends the machine from
 //! outside. [`Break::PastTheEdge`] stops more machines than a
-//! journal can lose (`program.rs`). [`Break::MatchmakersStay`] loses what the
+//! journal can lose, and [`Break::InitTrustsMachines`] takes their disks
+//! (`program.rs`). [`Break::MatchmakersStay`] loses what the
 //! controllers of a journal send, and [`Break::RetiresNodes`] adds a call to it
 //! (`watch.rs`). The breaks of `status` change what
 //! `parosctl` read, and [`Break::HealthHidesTask`] what the judge of the health
@@ -57,6 +58,14 @@ pub enum Break {
     /// At the end, two machines stop that carry nodes of one journal. A grid of
     /// 2 x 2 has then no whole row or no whole column.
     PastTheEdge,
+    /// At the end, two machines that carry matchmakers in force of one journal of
+    /// the cell lose their disks, and the harness reads the refusal of `cell
+    /// init` as "ready". It shows that the judge sees a "ready" for a dead cell.
+    InitTrustsMachines,
+    /// The harness reads the "ready" of `cell init` as a refusal when a journal
+    /// of the cell lost a quorum of its first members, and healed. It shows that
+    /// the judge sees such a refusal.
+    InitTrustsPlan,
     /// While a machine is held down at the end, the controllers of the journals
     /// say nothing to a matchmaker, so no set of matchmakers moves.
     MatchmakersStay,
@@ -136,6 +145,8 @@ impl Break {
             | Self::WaitsForSeat
             | Self::TwoProxyLeaders
             | Self::PastTheEdge
+            | Self::InitTrustsMachines
+            | Self::InitTrustsPlan
             | Self::MatchmakersStay
             | Self::RetiresNodes
             | Self::LeadsWithoutTerm
