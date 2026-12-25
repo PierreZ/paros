@@ -259,8 +259,8 @@ fn a_cell_of_six_goes_on_without_two_machines() {
     );
 }
 
-/// The smallest cell. A journal has no spare node, so the fault engine takes no
-/// store of it. The machines restart, the network and the disks fail, and one
+/// The smallest cell. A journal has no spare node, so no fault takes the store
+/// of a node: only one of a matchmaker or of a replica. The machines restart, the network and the disks fail, and one
 /// machine is down at the end: the journals go on short of a node, and settle
 /// when it comes back.
 #[test]
@@ -293,6 +293,10 @@ fn a_cell_holds_on_rotting_disks() {
             "lost node found no store",
             "machine came back without the store of a node",
             "machine came back without the store of a matchmaker",
+            "machine came back without the store of a replica",
+            "replica store refused on damage",
+            "lost replica starts empty",
+            "lost replica holds again what it reported",
             "status with a lost store on a machine that answers",
         ],
     );
@@ -389,6 +393,22 @@ fn a_journal_with_two_proxy_leaders_turns_red_when_it_loses_both() {
         Level::Wipe,
         Break::TwoProxyLeaders,
         &["only proxy leader 0 of"],
+    );
+}
+
+#[test]
+fn a_machine_that_formats_a_replica_again_turns_red() {
+    let rule = "says that the store of a replica is lost before it formats a new one";
+    turns_red(Level::Reboot, Break::ReplicaFormatsAgain, &[rule]);
+}
+
+/// With one replica left of two, the move off the dead machine never ends.
+#[test]
+fn a_journal_with_two_replicas_turns_red_when_it_loses_one() {
+    turns_red(
+        Level::Calm,
+        Break::TwoReplicas,
+        &["status:", "changes its members"],
     );
 }
 

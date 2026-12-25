@@ -171,11 +171,6 @@ starts it again. `parosctl init` forms the cell one time. The README of `parosd`
 deletes at the end. `scripts/demo-cell.sh` does it on processes, with no frozen
 machine and no cut of the network, and CI runs that one. Both run each `parosctl` command of this page and check what it prints.
 
-## Not yet
-
-- The journal has no separate replicas yet
-  ([#1987](https://github.com/PierreZ/paros/issues/1987)).
-
 ## Limits
 
 - There is no TLS and no credential: who reaches a machine can do everything.

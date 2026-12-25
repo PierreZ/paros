@@ -106,9 +106,12 @@ step_first_record() {
 # The control: with these disks the records are gone, so the script fails here.
 step_forget() {
   local nodes lost n
-  echo "== the control: two nodes of the journal lose their disks at once"
-  # The first command after this one must not wait for long.
-  export PAROS_TIMEOUT=20
+  # All five die: a leader that lives can move the journal to its spare before
+  # it needs the two nodes, and then the replicas keep every record.
+  echo "== the control: all five die, and two nodes of the journal lose their disks"
+  # The next command fails after this time. It is several times what a cell that
+  # lost no disk needs to come back from a stop of all five.
+  export PAROS_TIMEOUT=60
   # The first node of each row: one whole column of the grid, and no row is left.
   nodes=$(parosctl show acme/orders | sed -n 's/^.*row [0-9]*: \([0-9.:]*\),.*/\1/p')
   lost=
@@ -117,8 +120,10 @@ step_forget() {
   done
   [ "$(wc -w <<<"$lost")" -eq 2 ] || fail "\`show' does not name two rows of nodes: $nodes"
   # shellcheck disable=SC2086
-  kill_machines $lost
-  for n in $lost; do wipe_machine "$n"; done
+  kill_machines $MACHINES
+  for n in $MACHINES; do
+    if [[ " $lost " == *" $n "* ]]; then wipe_machine "$n"; else start_machine "$n"; fi
+  done
   read_all
 }
 

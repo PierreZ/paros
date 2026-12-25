@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use election_sim::event::Life;
 use journal_sim::level::Level;
 use journal_sim::under_test::agreement::Agreement;
+use journal_sim::under_test::held::HeldSlots;
 use journal_sim::under_test::lossy::LostBase;
 use journal_sim::under_test::recorded::{
     RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage,
@@ -19,7 +20,7 @@ use paros_consensus::journal::WriterMode;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry, RegistryStorage, ToMatchmaker};
 use paros_control::cell::{Description, MachineId, Step, Task, View};
 use paros_journal::config::{Address, Role};
-use paros_journal::ports::{Network, Scrub, Storage};
+use paros_journal::ports::{Network, ReplicaImage, Scrub, Storage};
 use paros_journal::wire::{ClientCall, Packet};
 use paros_journal_moonpool::storage::{self, NodeImage};
 use paros_replicated_state_machine::journal::Journal;
@@ -44,9 +45,9 @@ pub struct Watched {
     life: Life,
     level: Level,
     planted: Option<Break>,
-    /// The judge of the reports of a whole store of each node, which its
-    /// store and its network share.
-    whole: Mutex<BTreeMap<Task, WholeReports>>,
+    /// The judge of the watermarks of each node and replica, which its store
+    /// and its network share. A node has the judge of its reports too.
+    judges: Mutex<BTreeMap<Task, (Option<WholeReports>, HeldSlots)>>,
 }
 
 /// The stores that a start of a machine opened, by their task: `false`
@@ -73,15 +74,22 @@ impl Watched {
             life: record.reigns().new_life(ctx.my_ip()),
             level,
             planted,
-            whole: Mutex::default(),
+            judges: Mutex::default(),
         }
     }
 
-    fn losing<S: Storage>(&self, task: Task, inner: S, blank: fn(&S::Image) -> bool) -> Losing<S> {
+    fn losing<S: Storage>(
+        &self,
+        task: Task,
+        inner: S,
+        blank: fn(&S::Image) -> bool,
+        empty: fn(&S::Image) -> bool,
+    ) -> Losing<S> {
         lock(&self.stores).insert(task, true);
         Losing {
             inner,
             blank,
+            empty,
             task,
             ctx: self.ctx.clone(),
             record: self.record.clone(),
@@ -102,6 +110,11 @@ impl Drop for Watched {
 impl Watch for Watched {
     type Node<S>
         = Losing<RecordedStorage<S>>
+    where
+        S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
+
+    type Replica<S>
+        = Losing<Reports<S>>
     where
         S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
 
@@ -133,16 +146,35 @@ impl Watch for Watched {
         let recorder = self.record.recorder(task, &self.ctx);
         let agreement = Agreement::node(&self.ctx, &recorder);
         let whole = WholeReports::new(&self.ctx, &recorder);
-        lock(&self.whole).insert(task, whole.clone());
+        let held = HeldSlots::default();
+        lock(&self.judges).insert(task, (Some(whole.clone()), held.clone()));
         let store = RecordedStorage {
             inner: store,
             whole,
+            held,
             recorder,
             agreement,
             sealed_damaged: false,
             base: LostBase::default(),
         };
-        self.losing(task, store, Option::is_none)
+        self.losing(task, store, Option::is_none, |_| false)
+    }
+
+    fn replica<S>(&self, task: Task, store: S) -> Self::Replica<S>
+    where
+        S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
+    {
+        let held = HeldSlots::default();
+        lock(&self.judges).insert(task, (None, held.clone()));
+        let store = Reports {
+            inner: store,
+            held,
+            task,
+            record: self.record.clone(),
+        };
+        self.losing(task, store, Option::is_none, |image| {
+            image.as_ref().is_some_and(ReplicaImage::is_new)
+        })
     }
 
     fn matchmaker<S>(&self, task: Task, store: S) -> Self::Matchmaker<S>
@@ -157,7 +189,7 @@ impl Watch for Watched {
             task,
             record: self.record.clone(),
         };
-        self.losing(task, store, |_| false)
+        self.losing(task, store, |_| false, |_| false)
     }
 
     fn journal<J: Journal>(&self, journal: &Description, handle: J) -> Line<J> {
@@ -212,8 +244,12 @@ impl Watch for Watched {
             self.record.count("planted break");
             return Seen::Mute(network, None);
         }
-        let first = Role::ProxyLeader(0);
-        if self.planted == Some(Break::TwoProxyLeaders) && task.role == first {
+        let silent = match self.planted {
+            Some(Break::TwoProxyLeaders) => Some(Role::ProxyLeader(0)),
+            Some(Break::TwoReplicas) => Some(Role::Replica(0)),
+            _ => None,
+        };
+        if silent == Some(task.role) {
             self.record.count("planted break");
             return Seen::Mute(network, Some(run));
         }
@@ -235,9 +271,14 @@ impl Watch for Watched {
         let retired = recorder.clone();
         let retiring = Arc::new(move || retired.retired());
         let network = RecordedNetwork::new(network, recorder, retiring);
-        let inner = if matches!(task.role, Role::Node(_)) {
-            let whole = lock(&self.whole).get(&task).cloned();
-            network.judging(whole.expect("a machine opens the store of a node before its network"))
+        let inner = if matches!(task.role, Role::Node(_) | Role::Replica(_)) {
+            let judges = lock(&self.judges).get(&task).cloned();
+            let (whole, held) = judges.expect("a machine opens a store before its network");
+            let network = network.holding(held);
+            match whole {
+                Some(whole) => network.judging(whole),
+                None => network,
+            }
         } else {
             network
         };
@@ -356,6 +397,8 @@ pub struct Losing<S: Storage> {
     inner: S,
     /// Whether an image says that there is no store.
     blank: fn(&S::Image) -> bool,
+    /// Whether an image is the one of a store that holds nothing yet.
+    empty: fn(&S::Image) -> bool,
     task: Task,
     ctx: SimContext,
     record: Record,
@@ -373,6 +416,7 @@ impl<S: Storage> Losing<S> {
         if result.as_ref().is_err_and(storage::is_damage) {
             self.record.count(match self.task.role {
                 Role::Node(_) => "node store refused on damage",
+                Role::Replica(_) => "replica store refused on damage",
                 _ => "matchmaker store refused on damage",
             });
             self.record.lose(self.task, &self.ctx);
@@ -395,7 +439,8 @@ impl<S: Storage> Storage for Losing<S> {
         if (self.blank)(&image) {
             self.gone();
         } else {
-            self.record.runs_from_store(self.task, &self.ctx);
+            let empty = (self.empty)(&image);
+            self.record.runs_from_store(self.task, empty, &self.ctx);
         }
         Ok(image)
     }
@@ -408,6 +453,46 @@ impl<S: Storage> Storage for Losing<S> {
     async fn scrub(&mut self, spare: bool) -> io::Result<Scrub> {
         let scrubbed = self.inner.scrub(spare).await;
         self.judge(scrubbed)
+    }
+}
+
+/// The store of a replica: it tells the record each durable report, and its
+/// judge what the store holds.
+pub struct Reports<S> {
+    inner: S,
+    held: HeldSlots,
+    task: Task,
+    record: Record,
+}
+
+impl<S> Storage for Reports<S>
+where
+    S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
+{
+    type Image = S::Image;
+    type Write = WriteOp;
+
+    async fn load(&mut self) -> io::Result<S::Image> {
+        let image = self.inner.load().await?;
+        if let Some(image) = &image {
+            self.held.opened(image);
+        }
+        Ok(image)
+    }
+
+    async fn persist(&mut self, writes: &[WriteOp]) -> io::Result<()> {
+        self.inner.persist(writes).await?;
+        self.held.persisted(writes);
+        for write in writes {
+            if let WriteOp::Report(watermark) = write {
+                self.record.reports(self.task, *watermark);
+            }
+        }
+        Ok(())
+    }
+
+    async fn scrub(&mut self, spare: bool) -> io::Result<Scrub> {
+        self.inner.scrub(spare).await
     }
 }
 
