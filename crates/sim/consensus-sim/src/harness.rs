@@ -21,6 +21,7 @@ use moonpool_walk::Walk;
 use paros_consensus::decree::Phase1Rule;
 
 use crate::batcher::{self, BatchEvent, BatchMutant, BatcherWalk, BatcherWorld};
+use crate::campaign::walk_of;
 use crate::cluster::{Cluster, ClusterEvent, Flavor, Mutant, Rule, Spec, Steer, TAUGHT};
 use crate::decree::{self, DecreeEvent, DecreeMutant, DecreeWalk, DecreeWorld};
 use crate::trace::Trace;
@@ -502,12 +503,9 @@ fn search<E, R: Met<E>>(
 
 /// Short decree walks with many crashes: a trace of a few dozen events.
 fn decree_walk(rule: Phase1Rule, mutant: DecreeMutant) -> Walk<DecreeWorld> {
-    DecreeWalk::new(rule)
-        .with(mutant)
-        .system()
-        .walk()
+    walk_of(DecreeWalk::new(rule).with(mutant).system())
         .chaos_steps(150)
-        .crash_weights(12, 12)
+        .crash_weights(12, 24)
         .env_prefix(None)
 }
 
@@ -526,9 +524,7 @@ const DECREE_RULES: &[EventRule<DecreeEvent>] = &[
 ];
 
 fn batcher_walk(mutant: BatchMutant) -> Walk<BatcherWorld> {
-    BatcherWalk::with(mutant)
-        .system()
-        .walk()
+    walk_of(BatcherWalk::with(mutant).system())
         .chaos_steps(60)
         .env_prefix(None)
 }

@@ -19,8 +19,9 @@
 //!   decree reports chosen is backed by a durable quorum at its ballot.
 //! - **Persist before send**
 //!   ([`PERSIST_BEFORE_SEND`]):
-//!   a promise or a vote leaves an acceptor only once its writes hold it, and
-//!   the disk of an acceptor that is up holds all that its memory holds.
+//!   a promise or a vote leaves an acceptor only once a write that the driver
+//!   syncs holds it, and the disk of an acceptor that is up holds all that its
+//!   memory holds.
 //!
 //! The liveness claim: once the faults stop, one proposer gets a value
 //! chosen.
@@ -155,16 +156,18 @@ pub enum Output {
 pub enum DecreeMutant {
     /// No bug.
     None,
-    /// The store does not sync a promise, so a crash may lose it. The oracle
-    /// [`ONE_VALUE`] sees it in a rare schedule only.
+    /// The store says that it synced a promise and did not, so a crash may lose
+    /// it. The oracle [`ONE_VALUE`] sees it in a rare schedule only.
     ForgetPromise,
+    /// The driver sends a vote and does not sync it. Caught by
+    /// [`PERSIST_BEFORE_SEND`].
+    LazyVote,
     /// The driver drops the vote from the promise it sends: the proposer
     /// does not see a prior vote. A model checked against the trace refuses
     /// the first such promise.
     HideVote,
     /// The driver drops the vote from the promise it gives to the proposer:
-    /// Phase 1 ignores a prior vote. The oracle [`ONE_VALUE`] catches it on a
-    /// rare seed.
+    /// Phase 1 ignores a prior vote. Caught by [`ONE_VALUE`].
     IgnoreVote,
     /// The driver gives a vote that came after a higher one as the highest: the
     /// proposer takes the last vote that it was told.
@@ -176,9 +179,10 @@ pub enum DecreeMutant {
 pub enum DecreeSteer {
     /// None.
     None,
-    /// Until the faults stop, the network loses each `Accept` of a ballot but
-    /// one. So acceptors hold votes of different ballots, no value is chosen,
-    /// and a later Phase 1 hears of more than one vote.
+    /// A proposer sends its `Accept` to one acceptor, and to the others only
+    /// when it sends again after the faults stop. So acceptors hold votes of
+    /// different ballots, no value is chosen during the faults, and a later
+    /// Phase 1 hears of more than one vote.
     LoneVotes,
 }
 
@@ -251,11 +255,14 @@ pub struct AcceptorDisk {
     vote: Vote,
 }
 
-/// A write of an acceptor, and whether the store syncs it.
+/// A write of an acceptor.
 #[derive(Clone, Debug)]
 pub struct Saved {
     write: AcceptorWrite<Pick>,
+    /// Whether the driver syncs it before it sends an answer.
     synced: bool,
+    /// Whether the store skips that sync ([`DecreeMutant::ForgetPromise`]).
+    skipped: bool,
 }
 
 impl Durable for AcceptorDisk {
@@ -276,7 +283,7 @@ impl Durable for AcceptorDisk {
     }
 
     fn relaxed(saved: &Saved) -> bool {
-        !saved.synced
+        !saved.synced || saved.skipped
     }
 }
 
@@ -367,12 +374,17 @@ impl Machine for AcceptorRole {
                 unreachable!("the walk sends an acceptor the messages of an acceptor")
             }
         };
-        let forget = self.setup.mutant == DecreeMutant::ForgetPromise;
-        Step::new()
-            .persist_all(writes.into_iter().map(|write| Saved {
-                synced: !(forget && matches!(write, AcceptorWrite::SetPromise(_))),
+        let mutant = self.setup.mutant;
+        let writes = writes.into_iter().map(|write| {
+            let promise = matches!(write, AcceptorWrite::SetPromise(_));
+            Saved {
                 write,
-            }))
+                synced: promise || mutant != DecreeMutant::LazyVote,
+                skipped: promise && mutant == DecreeMutant::ForgetPromise,
+            }
+        });
+        Step::new()
+            .persist_all(writes)
             .send(Output::Send { to, message })
             .send_all(planted.then_some(Output::Planted))
     }
@@ -549,7 +561,8 @@ impl ProposerRole {
             sometimes!(decree.adopted_prior_vote(), reach::ADOPTED);
             let mut to = self.setup.acceptors.members();
             if self.setup.walk.steer == DecreeSteer::LoneVotes {
-                let kept = usize::try_from(self.round).expect("small") % to.len();
+                let value = decree.value().map_or(0, |pick| pick.0);
+                let kept = usize::try_from(self.round + value).expect("small") % to.len();
                 to = &to[kept..=kept];
             }
             outputs = self.ask(to);
@@ -674,7 +687,7 @@ impl Modeled for ProposerRole {
 /// What the oracles remember of one run.
 #[derive(Debug, Default)]
 pub struct Ledger {
-    /// What each acceptor gave to its disk.
+    /// What each acceptor synced to its disk.
     saved: BTreeMap<NodeId, AcceptorDisk>,
     /// Every durable vote: ballot -> (value, voters).
     votes: BTreeMap<Ballot, (Pick, BTreeSet<NodeId>)>,
@@ -698,11 +711,9 @@ impl Ledger {
     fn on_acceptor(&mut self, id: NodeId, done: &Done<'_, AcceptorRole>) {
         let before = self.saved.entry(id).or_default().clone();
         let mut saved = before.clone();
-        let raised = done
-            .writes
-            .iter()
-            .any(|saved| matches!(saved.write, AcceptorWrite::SetPromise(_)));
-        for write in done.writes {
+        let mut raised = false;
+        for write in done.writes.iter().filter(|write| write.synced) {
+            raised |= matches!(write.write, AcceptorWrite::SetPromise(_));
             saved.apply(write);
         }
         self.saved.insert(id, saved.clone());
@@ -736,14 +747,16 @@ impl Ledger {
                     }
                     saved.promised >= *ballot
                 }
+                // The vote that the acceptor was asked for, with its value.
                 DecreeMsg::Accepted { ballot, .. } => {
-                    saved.vote.is_some_and(|(at, _)| at == *ballot)
+                    matches!(done.input, Some(DecreeMsg::Accept { value, .. })
+                        if saved.vote == Some((*ballot, *value)))
                 }
                 _ => true,
             };
             if !covered {
                 self.breaks(format!(
-                    "{PERSIST_BEFORE_SEND}: acceptor {} sent {message:?} and saved {saved:?}",
+                    "{PERSIST_BEFORE_SEND}: acceptor {} sent {message:?} and synced {saved:?}",
                     id.0
                 ));
             }

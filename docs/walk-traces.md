@@ -34,8 +34,9 @@ Two walks have one, beside the crate of the role in `crates/lib/paros-consensus/
 | the batcher and the unbatcher (`BatcherWalk::followed`) | `Batcher.qnt` | `batcher.rs` |
 
 The coverage gate and the trace harness run these walks without the model. The walks of the cell
-have no model yet (#2193 (a model for the cell walk)). The planted bugs of the two walks
-(`DecreeMutant`, `BatchMutant`), which the oracles miss on many seeds, each turn the model red.
+have no model yet (#2193 (a model for the cell walk)). The model takes each
+step of the code, so a planted bug that the oracles see on a rare seed only (`DecreeMutant::ForgetPromise`,
+`DecreeMutant::HideVote`, `BatchMutant::ReverseLane`) is red where it changes a step.
 
 A model file lives in the crate of its role, because it states the rules of that role, and more
 than one walk can use it. The program `quint` of the dev shell also runs it alone. These commands
@@ -53,7 +54,7 @@ quint verify Decree.qnt --backend tlc --invariant safe
 quint run Batcher.qnt --invariant safe --max-steps 60 --max-samples 50000
 quint run Batcher.qnt --invariant neverMerged --max-steps 60 --max-samples 50000
 quint run Batcher.qnt --invariant neverAnswered --max-steps 60 --max-samples 50000
-# Every state. Set the clients and the journals of `init`, and COUNTS, to one of the sizes below.
+# Every state. Set `init`, COUNTS and LANE to one of the sizes below.
 quint verify Batcher.qnt --backend tlc --invariant safe
 ```
 
@@ -62,8 +63,8 @@ TLC explores every state of these sizes, on four cores:
 | Model | Size | States | Time |
 |---|---|---|---|
 | `Decree.qnt` | two ballots, three acceptors, two proposers | 6.3 million | 4 min |
-| `Batcher.qnt` | two clients with one write each, one journal | 5.5 million | 6 min |
-| `Batcher.qnt` | one client with two writes, two journals | 0.2 million | 12 s |
+| `Batcher.qnt` | `start(Set(1, 2), Set(0), 1, 1)`, `COUNTS = 1.to(1)`, `LANE = 2`: two clients with one write each | 6.1 million | 6 min |
+| `Batcher.qnt` | `start(Set(1), Set(0, 1), 2, 2)`, `COUNTS = 1.to(2)`, `LANE = 2`: one client with two writes, two journals | 2.4 million | 2 min |
 
 ## The hand models
 

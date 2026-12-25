@@ -1,16 +1,17 @@
 // -*- mode: Bluespec; -*-
-/// The batcher and the unbatcher of Compartmentalized Paxos (§3.5): the rules
+/// The batcher (§4.1) and the unbatcher (§4.2) of Compartmentalized Paxos: the rules
 /// that `paros_consensus::batcher::{Batcher, Unbatcher}` must keep, with the
 /// clients on one side and the replicas on the other.
 ///
 /// The model has no Paxos: a batch that a leader takes lands whole at its
 /// journal, and each replica of the log would run it in the same way. A replica
-/// runs each write of a batch alone, in order, through the client table (§3.3):
-/// a write that its client already ran runs nothing.
+/// runs each write of a batch alone, in order.
 ///
 /// Where it is not the paper, on purpose:
 /// - A batcher has one lane for each journal, and a batch is of one journal.
 /// - A batch has limits. A write over the limits by itself goes alone.
+/// - A client sends a write again, so a write may land twice. A client table at
+///   the replica runs it once: a write that its client already ran runs nothing.
 /// - A node that does not lead refuses a batch, and the batcher holds it until
 ///   it learns of another leader (frankenpaxos `Batcher`).
 ///
@@ -115,9 +116,11 @@ module Batcher {
     keepLimits, keepClients, keepLog,
   }
 
-  /// The batch `ws` of the journal `j` leaves: the whole lane in the order the
+  /// The batch `ws` of the journal `j` leaves for the node `l`, that the batcher
+  /// thinks leads: the whole lane in the order the
   /// writes came, or one write over the limits, once its lane is empty.
-  action Flush(j: int, ws: List[int]): bool = all {
+  action Flush(l: int, j: int, ws: List[int]): bool = all {
+    l == guess,
     ws != List(),
     or {
       ws == lanes.get(j),
@@ -146,10 +149,12 @@ module Batcher {
   }
 
   /// The batcher hears that the node `l` leads. When it did not know, it sends
-  /// each held batch to `l`: `again`, in the order they came back.
-  action Learn(l: int, again: List[Batch]): bool = all {
+  /// each held batch to `l`: `again`, in the order they came back. `dests` has
+  /// the nodes that it sends to.
+  action Learn(l: int, dests: Set[int], again: List[Batch]): bool = all {
     led.contains(l),
     again == if (l == guess) List() else held,
+    dests == if (again == List()) Set() else Set(l),
     held' = if (l == guess) held else List(),
     guess' = l,
     lanes' = lanes,
@@ -257,12 +262,12 @@ module Batcher {
     },
     {
       nondet j = lanes.keys().oneOf()
-      Flush(j, lanes.get(j))
+      Flush(guess, j, lanes.get(j))
     },
     all {
       writes.keys() != Set(),
       nondet t = writes.keys().oneOf()
-      Flush(writes.get(t).jr, List(t))
+      Flush(guess, writes.get(t).jr, List(t))
     },
     all {
       batches != Set(),
@@ -272,7 +277,8 @@ module Batcher {
     },
     {
       nondet l = led.oneOf()
-      Learn(l, if (l == guess) List() else held)
+      val again = if (l == guess) List() else held
+      Learn(l, if (again == List()) Set() else Set(l), again)
     },
     CrashBatcher,
     { nondet l = Set(0, 1).oneOf() Elect(l) },

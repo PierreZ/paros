@@ -1,5 +1,5 @@
 //! The batcher and the unbatcher under the walk (#145 (batchers),
-//! Compartmentalized Paxos §3.5 and §4.1-§4.2).
+//! Compartmentalized Paxos §4.1-§4.2).
 //!
 //! Each party is a [`Machine`], and `moonpool-walk` owns the messages and the
 //! crashes. Writers are the clients ([`WriterRole`]): each has one write in
@@ -42,7 +42,7 @@
 //!
 //! **A Quint model follows the walk** ([`BatcherWalk::followed`]):
 //! `crates/lib/paros-consensus/models/Batcher.qnt`. It takes each step with its
-//! arguments: the writes of each batch in order, the held batches that go to a
+//! arguments: the writes of each batch in order and its node, the held batches that go to a
 //! new leader, the position and the results of each landing, and the answers of
 //! the unbatcher. The oracles above do not depend on it.
 
@@ -252,10 +252,10 @@ fn messages(outputs: &[Output]) -> impl Iterator<Item = &BatchMsg> {
     })
 }
 
-/// The batches of a step.
-fn batches(outputs: &[Output]) -> impl Iterator<Item = &Batch> {
+/// The batches of a step, each with the node that it goes to.
+fn batches(outputs: &[Output]) -> impl Iterator<Item = (u64, &Batch)> {
     messages(outputs).filter_map(|message| match message {
-        BatchMsg::Batch { batch, .. } => Some(batch),
+        BatchMsg::Batch { node, batch } => Some((*node, batch)),
         _ => None,
     })
 }
@@ -524,8 +524,8 @@ impl Networked for BatcherRole {
     }
 }
 
-fn flush_label(batch: &Batch) -> Label {
-    label!("Flush", j = batch.journal.0, ws = numbers(batch))
+fn flush_label((node, batch): (u64, &Batch)) -> Label {
+    label!("Flush", l = node, j = batch.journal.0, ws = numbers(batch))
 }
 
 impl Modeled for BatcherRole {
@@ -549,8 +549,10 @@ impl Modeled for BatcherRole {
                 // before the write joins holds fewer, the lane it joined holds
                 // that many. A lane may hold an earlier copy of the same write,
                 // so the writes do not tell the two apart.
-                let (after, before): (Vec<_>, Vec<_>) = batches(done.outputs)
-                    .partition(|batch| !alone && batch.requests.len() >= LIMITS.flush_requests);
+                let (after, before): (Vec<_>, Vec<_>) =
+                    batches(done.outputs).partition(|(_, batch)| {
+                        !alone && batch.requests.len() >= LIMITS.flush_requests
+                    });
                 let t = number(token_of(request.client, request.id));
                 let push = (!alone).then(|| label!("Push", t = t));
                 let before = before.into_iter().map(flush_label);
@@ -563,10 +565,11 @@ impl Modeled for BatcherRole {
                 vec![label!("Hold", j = batch.journal.0, ws = numbers(batch))]
             }
             BatchMsg::Leads { leader } => {
-                let again = Shown::list(batches(done.outputs).map(|batch| {
+                let dests = Shown::set(batches(done.outputs).map(|(node, _)| node));
+                let again = Shown::list(batches(done.outputs).map(|(_, batch)| {
                     record! { jr: batch.journal.0, ws: numbers(batch) }
                 }));
-                vec![label!("Learn", l = *leader, again = again)]
+                vec![label!("Learn", l = *leader, dests = dests, again = again)]
             }
             _ => Vec::new(),
         }
@@ -889,7 +892,7 @@ impl Ledger {
     /// Oracle: each batch as it leaves the batcher.
     fn on_batcher(&mut self, done: &Done<'_, BatcherRole>) {
         self.planted |= done.outputs.iter().any(|o| matches!(o, Output::Planted));
-        for batch in batches(done.outputs) {
+        for (_, batch) in batches(done.outputs) {
             for request in &batch.requests {
                 let token = token_of(request.client, request.id);
                 let write = &self.writes[&token];

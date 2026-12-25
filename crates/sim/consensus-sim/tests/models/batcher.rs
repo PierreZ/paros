@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use crate::script::{Script, load};
 use consensus_sim::batcher::{BatchMutant, BatcherWalk, RUN_ONCE, model_reach, reach as batch};
-use consensus_sim::campaign::{campaign, try_campaign};
+use consensus_sim::campaign::{campaign, try_campaign, walk_of};
 use moonpool_quint::{Follower, Label, Value, label, record};
 
 /// Seeds of the walk.
@@ -22,7 +22,7 @@ fn model() -> Follower {
 #[test]
 fn batcher() {
     let model = Rc::new(RefCell::new(model()));
-    let walk = BatcherWalk::default().followed(Rc::clone(&model)).walk();
+    let walk = walk_of(BatcherWalk::default().followed(Rc::clone(&model)));
     campaign(
         &walk.seeds(SEEDS),
         &[
@@ -79,7 +79,7 @@ fn the_model_refuses_each_planted_bug() {
         (BatchMutant::ReverseLane, "no step Flush("),
         (BatchMutant::NoTable, "no step Land("),
     ] {
-        let walk = BatcherWalk::with(mutant).followed(Rc::clone(&model)).walk();
+        let walk = walk_of(BatcherWalk::with(mutant).followed(Rc::clone(&model)));
         let walk = walk.seeds(SEEDS).env_prefix(None);
         let failure = try_campaign(&walk, &[]).expect_err("the model refuses the bug");
         let line = failure.lines().next().unwrap_or_default();
@@ -90,7 +90,7 @@ fn the_model_refuses_each_planted_bug() {
 
 #[test]
 fn a_batch_landed_with_no_client_table_is_caught_by_run_once() {
-    let walk = BatcherWalk::with(BatchMutant::NoTable).system().walk();
+    let walk = walk_of(BatcherWalk::with(BatchMutant::NoTable).system());
     let walk = walk.seeds(SEEDS).env_prefix(None);
     let failure = try_campaign(&walk, &[]).expect_err("the mutant is caught");
     assert!(failure.contains(RUN_ONCE), "{failure}");
@@ -107,8 +107,13 @@ fn push(t: u64) -> Label {
     label!("Push", t = t)
 }
 
+/// A batch to node 0, that the batcher thinks leads.
 fn flush(j: u64, ws: &[u64]) -> Label {
-    label!("Flush", j = j, ws = Value::list(ws.iter().copied()))
+    flush_to(0, j, ws)
+}
+
+fn flush_to(l: u64, j: u64, ws: &[u64]) -> Label {
+    label!("Flush", l = l, j = j, ws = Value::list(ws.iter().copied()))
 }
 
 fn hold(j: u64, ws: &[u64]) -> Label {
@@ -116,10 +121,16 @@ fn hold(j: u64, ws: &[u64]) -> Label {
 }
 
 fn learn(l: u64, again: &[(u64, &[u64])]) -> Label {
+    learn_and_send(l, l, again)
+}
+
+/// The batcher hears that `l` leads, and sends the batches to `to`.
+fn learn_and_send(l: u64, to: u64, again: &[(u64, &[u64])]) -> Label {
+    let dests = Value::set((!again.is_empty()).then_some(to));
     let again = again
         .iter()
         .map(|(j, ws)| record! { jr: *j, ws: Value::list(ws.iter().copied()) });
-    label!("Learn", l = l, again = Value::list(again))
+    label!("Learn", l = l, dests = dests, again = Value::list(again))
 }
 
 /// Ranges: a write, its position and its count of records.
@@ -174,6 +185,10 @@ fn each_rule_of_the_batcher_has_its_control() {
         .refuses(&flush(0, &[21, 11]), "a lane keeps the order")
         .refuses(&flush(0, &[11]), "a lane leaves whole")
         .refuses(&flush(1, &[11, 21]), "a lane is of one journal")
+        .refuses(
+            &flush_to(1, 0, &[11, 21]),
+            "a batch goes to the node that the batcher thinks leads",
+        )
         .takes(&flush(0, &[11, 21]))
         .holds("pending", &Value::from(0))
         .refuses(&flush(0, &[31]), "a write that fits goes with its lane");
@@ -216,6 +231,10 @@ fn each_rule_of_the_batcher_has_its_control() {
             "the held batches keep the order",
         )
         .refuses(&learn(1, &[(0, &[31])]), "every held batch goes")
+        .refuses(
+            &learn_and_send(1, 0, &[(0, &[31]), (1, &[22])]),
+            "the held batches go to the new leader",
+        )
         .takes(&learn(1, &[(0, &[31]), (1, &[22])]))
         .holds("holds", &Value::from(0));
     // A crash takes the lanes and the held batches.

@@ -8,12 +8,12 @@ use std::panic::catch_unwind;
 use std::rc::Rc;
 
 use crate::script::{Script, load};
-use consensus_sim::campaign::{campaign, try_campaign};
+use consensus_sim::campaign::{campaign, try_campaign, walk_of};
 use consensus_sim::decree::{
     DecreeMsg, DecreeMutant, DecreeSteer, DecreeWalk, DecreeWorld, Pick, ProposerInput,
     ProposerRole, model_reach, planted, reach as decree,
 };
-use consensus_sim::oracle::ledger::ONE_VALUE;
+use consensus_sim::oracle::ledger::{ONE_VALUE, PERSIST_BEFORE_SEND};
 use moonpool_quint::{Follower, Label, Value, label};
 use moonpool_walk::Harness;
 use paros_consensus::decree::Phase1Rule;
@@ -41,7 +41,7 @@ fn lone_votes(mutant: DecreeMutant) -> DecreeWalk {
 #[test]
 fn single_decree() {
     let model = Rc::new(RefCell::new(model()));
-    let followed = |walk: DecreeWalk| walk.followed(Rc::clone(&model)).walk().seeds(SEEDS);
+    let followed = |walk: DecreeWalk| walk_of(walk.followed(Rc::clone(&model))).seeds(SEEDS);
     for rule in [Phase1Rule::Quorum, Phase1Rule::EveryAcceptor] {
         campaign(
             &followed(DecreeWalk::new(rule)),
@@ -60,7 +60,7 @@ fn single_decree() {
     // the next one does not hear of the first.
     let sparse = followed(DecreeWalk::new(Phase1Rule::Quorum))
         .chaos_steps(150)
-        .crash_weights(20, 20)
+        .crash_weights(20, 40)
         .deliver_weights(20, 45);
     campaign(&sparse, &[model_reach::SPLIT]);
     let lone = followed(lone_votes(DecreeMutant::None));
@@ -110,7 +110,7 @@ fn the_model_refuses_each_planted_bug() {
         (quorum(DecreeMutant::IgnoreVote), "proposing["),
         (lone_votes(DecreeMutant::LastVote), "proposing["),
     ] {
-        let system = walk.followed(Rc::clone(&model)).walk();
+        let system = walk_of(walk.followed(Rc::clone(&model)));
         let system = system.seeds(CONTROL_SEEDS).env_prefix(None);
         let failure = try_campaign(&system, &[]).expect_err("the model refuses the bug");
         let line = failure.lines().next().unwrap_or_default();
@@ -119,15 +119,25 @@ fn the_model_refuses_each_planted_bug() {
     }
 }
 
+/// The oracle of the disk needs no model: alone, it catches a vote that leaves
+/// before its sync.
+#[test]
+fn persist_before_send_catches_a_lazy_vote_without_the_model() {
+    let walk = DecreeWalk::new(Phase1Rule::Quorum).with(DecreeMutant::LazyVote);
+    let walk = walk_of(walk.system()).seeds(CONTROL_SEEDS).env_prefix(None);
+    let failure = try_campaign(&walk, &[]).expect_err("the mutant is caught");
+    assert!(failure.contains(PERSIST_BEFORE_SEND), "{failure}");
+}
+
 /// The oracle over the durable votes needs no model: alone, it catches a prior
 /// vote that Phase 1 did not hear of.
 #[test]
 fn one_value_catches_an_ignored_vote_without_the_model() {
     let walk = DecreeWalk::new(Phase1Rule::Quorum).with(DecreeMutant::IgnoreVote);
-    let walk = walk.system().walk();
+    let walk = walk_of(walk.system());
     let walk = walk
         .seeds(CONTROL_SEEDS)
-        .crash_weights(12, 12)
+        .crash_weights(12, 24)
         .env_prefix(None);
     let failure = try_campaign(&walk, &[]).expect_err("the mutant is caught");
     assert!(failure.contains(ONE_VALUE), "{failure}");

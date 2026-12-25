@@ -29,7 +29,8 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use consensus_sim::campaign::{Coverage, try_campaign};
+use consensus_sim::batcher::BatcherWalk;
+use consensus_sim::campaign::{Coverage, try_campaign, walk_of};
 use consensus_sim::cluster::{Cluster, Flavor};
 use consensus_sim::decree::DecreeWalk;
 use consensus_sim::probes::core_probes;
@@ -235,17 +236,10 @@ fn run(name: &str) -> Reached {
             } else {
                 Phase1Rule::EveryAcceptor
             };
-            let walk = explore(DecreeWalk::new(rule).system().walk());
+            let walk = explore(walk_of(DecreeWalk::new(rule).system()));
             try_campaign(&walk, &[])
         }
-        "batcher" => try_campaign(
-            &explore(
-                consensus_sim::batcher::BatcherWalk::default()
-                    .system()
-                    .walk(),
-            ),
-            &[],
-        ),
+        "batcher" => try_campaign(&explore(walk_of(BatcherWalk::default().system())), &[]),
         other => panic!("no walk is called {other:?}"),
     };
     Reached::new(name, &walk_result(coverage), &|_| true)
