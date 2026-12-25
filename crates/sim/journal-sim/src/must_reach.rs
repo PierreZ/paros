@@ -95,7 +95,6 @@ pub const MUST_REACH: &[Must] = &[
         "too large",
         "a write above the limits is refused whole (#1708 (10 MB payloads))",
     ),
-    count("wrong mode", "a call with the unset leader uuid is refused"),
     count("unknown", "a call with no answer is judged both ways"),
     // The four calls, as a client hears them.
     mark(
@@ -131,8 +130,20 @@ pub const MUST_REACH: &[Must] = &[
         "a truncate is fenced like a write",
     ),
     mark(
-        "paros-journal: a client hears a call of the wrong mode",
-        "a call of a journal of many writers is refused",
+        "paros-journal: a client hears a release won",
+        "a release of the journal is decided by Paxos",
+    ),
+    mark(
+        "journal-sim: a claim shuts out a write under no leader",
+        "many writers write until one claims the journal, and then the others are refused",
+    ),
+    mark(
+        "journal-sim: one of many writers writes under its claim",
+        "a writer that claims a journal of many writers writes alone",
+    ),
+    mark(
+        "journal-sim: anyone writes again after a release",
+        "a release opens the journal to every writer again",
     ),
     mark(
         "paros-journal: a node answers a read with records",
@@ -757,8 +768,8 @@ pub const MUST_REACH: &[Must] = &[
         "a client sends a call again",
     ),
     mark(
-        "journal-sim: a many-writer write waits on its ticket again",
-        "a many-writer write sent again after Unknown under its ticket lands once",
+        "journal-sim: an unfenced write waits on its ticket again",
+        "a write under no leader sent again after Unknown under its ticket lands once",
     ),
     mark(
         "journal-sim: every writer of the quiet tail is answered",

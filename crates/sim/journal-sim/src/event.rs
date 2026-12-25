@@ -461,7 +461,7 @@ pub enum Event {
         /// The task.
         task: crate::topology::TaskId,
     },
-    /// The writer mode of the journal in this run. The workload records it
+    /// How the clients write the journal in this run. The workload records it
     /// once, before its first call. A stream without it has one writer.
     Writers(crate::operation::Writers),
     /// The longest window of beats of a leader, in milliseconds: the

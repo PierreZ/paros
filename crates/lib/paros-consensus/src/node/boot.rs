@@ -96,7 +96,6 @@ impl ColocatedNode {
             above: learned_above,
         } = LearnedLog::boot(storage, format_args!("node {}", config.id), first_unchosen);
         let mut replica = Replica::from_boot(
-            config.writer_mode,
             hard_state.chosen_index,
             learned.floor(),
             storage.sealed_state(),

@@ -3,7 +3,8 @@
 The simulation of one paros journal under moonpool-sim: clients make the
 four calls, an operator and journal controllers change the nodes and the
 matchmakers, faults stay on while they run, and judges read one event
-stream. A seed in three of eight runs a journal with many writers. `AGENTS.md` is the map of the code.
+stream. In three seeds of eight, many writers write the
+journal at once, and one of them claims it and releases it at times. `AGENTS.md` is the map of the code.
 
 ## The judges
 
@@ -23,9 +24,11 @@ rule.
   may lead again), no write or truncate of that writer sent after that
   event is accepted. A write is
   accepted only under a leader that a set leader that may have applied
-  named, or that a view showed.
-- **inputs**: each input that the journal must refuse (the unset leader
-  uuid, an empty write, a change outside the pool, a forged tag, and more)
+  named, or that a view showed. The same holds for "no leader": a claim ends
+  it, a release starts it again, and a write under no leader sent after its
+  last lead ended is not accepted.
+- **inputs**: each input that the journal must refuse (a set leader to
+  the unset uuid, an empty write, a change outside the pool, a forged tag, and more)
   gets exactly the refusal that the journal promises.
 - **votes**: an acceptor never takes back what it promised or voted, and
   never writes a vote below its promise, except a rewrite of the vote that
@@ -53,8 +56,9 @@ rule.
   left no copy of the last periods with no reply (departure D20).
 - **writers**: on a journal with many writers, each write lands once and
   whole, at the position that its answer names, and after every write that
-  was acknowledged before it was sent; a refused write never shows; no
-  answer is `Duplicate` or `Truncated`. In every writer mode, a client of
+  was acknowledged before it was sent; a refused write never shows; a
+  write under no leader is never answered `Duplicate` or `Truncated`. With one
+  writer or many, a client of
   the table never sends a request while an earlier one waits for its
   reply: the table would drop one, and nobody would answer it ([`specs/tla/many-writers/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/many-writers/)). In the quiet
   tail, three writers write at once, and each one must see its writes
@@ -182,7 +186,6 @@ node).
 | count | `trimmed` | a truncate of the leader applies |
 | count | `truncate refused` | a truncate of another leader is refused |
 | count | `too large` | a write above the limits is refused whole (#1708 (10 MB payloads)) |
-| count | `wrong mode` | a call with the unset leader uuid is refused |
 | count | `unknown` | a call with no answer is judged both ways |
 
 ### The four calls, as a client hears them
@@ -197,7 +200,10 @@ node).
 | mark | `paros-journal: a client hears a set leader refused` | a set leader is a compare and set that loses |
 | mark | `paros-journal: a client hears a truncate applied` | a truncate is decided by Paxos |
 | mark | `paros-journal: a client hears a truncate refused` | a truncate is fenced like a write |
-| mark | `paros-journal: a client hears a call of the wrong mode` | a call of a journal of many writers is refused |
+| mark | `paros-journal: a client hears a release won` | a release of the journal is decided by Paxos |
+| mark | `journal-sim: a claim shuts out a write under no leader` | many writers write until one claims the journal, and then the others are refused |
+| mark | `journal-sim: one of many writers writes under its claim` | a writer that claims a journal of many writers writes alone |
+| mark | `journal-sim: anyone writes again after a release` | a release opens the journal to every writer again |
 | mark | `paros-journal: a node answers a read with records` | a read at its linearizable point returns a page |
 | mark | `paros-journal: a node answers a read truncated` | a read below the first position is refused |
 | mark | `paros-journal: a node answers not leader` | a node that does not lead names the leader it knows |
@@ -383,7 +389,7 @@ node).
 | mark | `journal-sim: a move waits for members that lag` | a move does not end while too few of its members learned the log (#1962 (GC forgets the learners of the prefix)) |
 | mark | `journal-sim: the nodes that did not lag lose their disks` | after a move onto nodes that lagged, the nodes that did not lag lose their disks, and the journal keeps every slot |
 | mark | `journal-sim: a call is sent again` | a client sends a call again |
-| mark | `journal-sim: a many-writer write waits on its ticket again` | a many-writer write sent again after Unknown under its ticket lands once |
+| mark | `journal-sim: an unfenced write waits on its ticket again` | a write under no leader sent again after Unknown under its ticket lands once |
 | mark | `journal-sim: every writer of the quiet tail is answered` | many writers write at once after the faults stop, and each one sees its writes acknowledged |
 | mark | `journal-sim: the journal healed after a wipe` | the controller heals a wiped member onto a spare |
 | mark | `journal-sim: no spare is left after a wipe` | a wiped seed uses its last spare, and the journal still serves |

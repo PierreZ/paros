@@ -103,7 +103,7 @@ async fn four_calls(handle: &Handle<Wire, VirtualClock>) {
     // `Unknown` and never sends it again. The program sends it again: a set
     // leader that was applied is refused with this writer as the leader.
     let view = loop {
-        match handle.set_leader(writer, None).await {
+        match handle.set_leader(Some(writer), None).await {
             Ok(view) => break view,
             Err(CallError::LeaderRefused(view)) if view.leader == Some(writer) => break view,
             Err(CallError::Unknown) => println!("   no answer: ask again"),
@@ -165,7 +165,7 @@ async fn four_calls(handle: &Handle<Wire, VirtualClock>) {
     println!("== a new writer fences the old one");
     let next = LeaderUuid(42);
     handle
-        .set_leader(next, Some(writer))
+        .set_leader(Some(next), Some(writer))
         .await
         .expect("the new writer names the current one");
     let stale = handle

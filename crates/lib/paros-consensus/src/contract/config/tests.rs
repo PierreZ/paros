@@ -1,6 +1,5 @@
 use super::Config;
 use crate::journal::JournalId;
-use crate::journal::state::WriterMode;
 use crate::membership::{MatchmakerId, QuorumSystem};
 use crate::types::NodeId;
 
@@ -37,7 +36,6 @@ fn the_recorded_configuration_drops_only_the_counts() {
     let mut config = Config::new(NodeId(2), JournalId(6));
     config.peers = nodes([1, 2, 3]);
     config.nodes = nodes([1, 2, 3, 4]);
-    config.writer_mode = WriterMode::Multi;
     config.proxy_count = 3;
     config.replica_count = 2;
 

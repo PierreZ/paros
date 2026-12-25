@@ -227,7 +227,7 @@ fn start_small(cluster: &mut Cluster) {
     let slot = cluster.control(
         N1,
         Control::SetLeader {
-            new: WRITER,
+            new: Some(WRITER),
             old: None,
         },
     );

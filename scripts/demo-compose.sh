@@ -66,6 +66,7 @@ echo "== the image, and five containers"
 scripts/compose.sh up
 
 step_first_record
+step_claim
 [ "${DEMO_BREAK:-}" != forget ] || step_forget
 step_a_machine_dies
 

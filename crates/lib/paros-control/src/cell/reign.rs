@@ -155,9 +155,7 @@ impl Answer {
             | Error::Jumped { .. }
             | Error::NotTaken
             | Error::NoCheckpoint => Some(Self::Unknown),
-            Error::Journal(
-                CallError::WrongMode(_) | CallError::TooLarge | CallError::Unexpected,
-            )
+            Error::Journal(CallError::TooLarge | CallError::Unexpected)
             | Error::Fold(_)
             | Error::ManyWriters => None,
         }

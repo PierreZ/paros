@@ -1,13 +1,14 @@
 # Writer fence: the leader uuid, judged at apply
 
-Group: On the log. Status: verified 2026-10-31.
+Group: On the log. Status: verified 2026-12-23.
 
 Paxos decides **what** is in the log. It does not decide **who** may write: a client that lost
-its leadership can still send a write, and Paxos will happily choose it. A single-writer journal
-fences its writers with a **leader uuid**. `SetLeader(new, old)` is a compare-and-set recorded in
-the log, and every `Write` and `Truncate` carries the uuid. A small state machine judges each call
+its leadership can still send a write, and Paxos will happily choose it. A journal fences its
+writers with one **leader value**: a uuid, and then only its holder writes, or `None`, and then
+anyone writes. `SetLeader(new, old)` is a compare-and-set recorded in the log, and every `Write`
+and `Truncate` names the leader it runs under. A small state machine judges each call
 **at apply**, in slot order, on every node alike: a call under a superseded uuid is refused in
-place. The Paxos ballot fences machines; the leader uuid fences clients. The two never mix.
+place. So one journal has one writer or many, and changes between the two at any time. The Paxos ballot fences machines; the leader uuid fences clients. The two never mix.
 
 ## 1. Problem
 
@@ -25,6 +26,7 @@ place. The Paxos ballot fences machines; the leader uuid fences clients. The two
   every node in slot order.
 - Clients draw a fresh 128-bit uuid per leadership term. The journal trusts them to: a uuid named
   again wins again (decided on 2026-10-09, #241 (leader uuid fence)).
+- A call under no leader carries the unset uuid (`LeaderUuid::UNSET`), which never leads.
 - Who becomes the leader is decided outside the journal, by an election. The journal gives
   safety to writers; the election gives liveness ([`02-data-plane.md` §2.3 at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/02-data-plane.md)).
 
@@ -32,7 +34,7 @@ place. The Paxos ballot fences machines; the leader uuid fences clients. The two
 
 | Role | State | Durable? |
 |---|---|---|
-| Journal fold (`JournalState`) | the current leader uuid, a hidden term, `next_seq`, `first_seq` | refolded from the log; sealed when compaction drops its slots, carried by a trim-point jump |
+| Journal fold (`JournalState`) | the current leader (a uuid or `None`), a hidden term, `next_seq`, `first_seq` | refolded from the log; sealed when compaction drops its slots, carried by a trim-point jump |
 | Writer (`paros::client::Writer`, `Pipeline`) | its uuid for the term, the tail it knows | no |
 
 A client sees the `JournalView`: the same scalars without the term. Only an operator's `Inspect`
@@ -41,7 +43,7 @@ shows the term.
 ## 4. Normal flow
 
 1. A writer claims the journal: `SetLeader(new_uuid, old_uuid)`. It wins iff `old_uuid` is the
-   current leader (unset on a fresh journal); the term rises by one. The answer is the view after
+   current leader (`None` on a fresh journal); the term rises by one. The answer is the view after
    it, so the writer continues at `next_seq`. It is refused when `new_uuid` already leads or is
    the unset uuid; the refusal (`Outcome::LeaderRefused`) names the current leader.
 2. The writer sends `Write(uuid, expected_seq, batch)`. It is accepted iff `uuid` is the current
@@ -49,7 +51,13 @@ shows the term.
    + n)`.
 3. A retry below `next_seq` that is **exactly** the write accepted there is an idempotent ack
    (`Outcome::Duplicate`). Anything else is refused, and below `first_seq` it is `Truncated`.
+   This position is judged **before** the fence, so a writer learns the fate of a write that was
+   in flight when it lost or released the journal, and does not write it a second time.
 4. `Truncate(uuid, up_to_seq, seen)` is fenced the same way ([truncation](truncation.md)).
+5. The writer releases the journal: `SetLeader(None, uuid)`. Anyone may write from then on:
+   `Write(unset, _, batch)` is accepted at `next_seq` while there is no leader, whatever position
+   it names, and refused while there is one. The refusal names the leader.
+6. Anyone claims the journal again: `SetLeader(new_uuid, None)`.
 
 ```mermaid
 sequenceDiagram
@@ -91,9 +99,13 @@ sequenceDiagram
 - **The compare-and-set orders the writers.** A `SetLeader` is itself a decided log entry. Every
   call after it in the log sees the new uuid; every call before it saw the old one. There is no
   window where two uuids are current.
-- **The log is the deduplication table.** A retry is an ack only if it is byte-identical to the
-  write at that position, so a re-send can never write twice, and there is no session ledger to
-  expire.
+- **The log is the deduplication table of a write under a uuid.** A retry is an ack only if it is
+  byte-identical to the write at that position, so a re-send can never write twice.
+- **The client table covers what the log does not.** A write under no leader names no position,
+  and `None` comes back with each release, so a late copy of either could run again. The table
+  does not depend on the leader: it answers a copy of a request ([batchers](batchers.md)) the
+  same way before and after a `SetLeader`. So a write lands once and a claim leads once, whatever
+  slots Paxos chose their copies at.
 - **No clock.** The fence holds whatever the clocks do; MemoryDB's lease and self-demotion are
   not implemented in the journal ([`02-data-plane.md` §2.3 at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/02-data-plane.md)).
 
@@ -117,7 +129,7 @@ sequenceDiagram
 
 | What | Where |
 |---|---|
-| The state machine | `paros-consensus/src/journal/state.rs`: `JournalState`, `JournalView`, `Outcome`, `WriterMode` |
+| The state machine | `paros-consensus/src/journal/state.rs`: `JournalState`, `JournalView`, `Outcome` |
 | The fold at apply | `paros-consensus/src/replica.rs` |
 | The writer | `paros-client/src/writer.rs`: `Writer`; `paros-client/src/pipeline.rs`: `Pipeline` |
 | The decision | [`docs/journal/02-data-plane.md` at 1c225fd](https://github.com/PierreZ/paros/blob/1c225fd1f3b5ac57846a92bba8f8a375225fb071/docs/journal/02-data-plane.md) §J2.2–§2.4 |
@@ -133,7 +145,7 @@ sequenceDiagram
   fold (`paros-journal`) walked by `journal-sim`, were removed with the journal of design A on
   2026-11-24; they are at commit `1c225fd`.
 - **Many writers are checked** by [`specs/tla/many-writers/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/many-writers/) and the `many-writers` flavor of
-  `consensus-sim`. A multi-writer write has no expected position, so the log does not
+  `consensus-sim`. A write under no leader has no expected position, so the log does not
   deduplicate it: only the client table does. The model checks, through every outcome that
   Paxos allows for a request (chosen once, chosen at two slots, lost), that each write lands
   once (`OnceInJournal`), that an answer names the position of the writer's own record
@@ -145,16 +157,26 @@ sequenceDiagram
   flight and send it again, with the same id, to any leader; its oracles are
   `ONCE_IN_JOURNAL` (control `Mutant::ResendNewId`) and `WRITER_ANSWERED` (control
   `Mutant::Pipeline`).
-- **Many writers in the journal** (`paros-journal`, `JournalConfig::writer_mode`): the handle's
+- **The change between one writer and many** is checked by the same flavor: its writers claim the
+  journal, write under their uuid and release it, or release it for another one, while copies of
+  their requests arrive late. `LEADS_ONCE` turns red when a uuid takes the journal twice (control
+  `Mutant::ReclaimNewId`: a claim sent again under a new request id), and `JOURNAL_FOLD` judges
+  each call across the change. No model checked this rule: the TLA+ model
+  above fixes the writer mode, and the older model `multi-writer` at 1c225fd has a fresh tag for each
+  release where the core has the client table.
+- **Many writers in the journal** (`paros-journal`): the handle's
   `append` writes under the unset uuid at the next position, keeps one request in flight for each
-  pseudonym, and sends every copy under the same id. `journal-sim` runs a many-writer journal on
-  three seeds in eight; its judge `writers` turns red when a write lands twice or in pieces, after
+  pseudonym, and sends every copy under the same id. `journal-sim` runs many writers on
+  three seeds in eight, and they claim and release the journal; its judge `writers` turns red when a write lands twice or in pieces, after
   its refusal, or below a write acknowledged before it was sent, and when a client of the table
-  sends a request while an earlier one waits for its reply. Its quiet tail has three writers
+  sends a request while an earlier one waits for its reply. The judges `fence`, `fresh reads`
+  and `inputs` count each lead of a uuid and of "no leader", so a write under no leader sent after
+  a claim ended its last lead is red. Its quiet tail has three writers
   at once, each sending a new write after each `Unknown` until two are acknowledged. Its
-  controls are planted breaks of the handle's network: a copy under a new client of the table
-  (the write lands twice), and every pseudonym as one client (two requests in flight); both turn
-  red in `writers`. A caller never sends a write again after
+  controls are planted breaks of the handle's network: a copy of a write under a new client of
+  the table (it lands twice) and every pseudonym as one client (two requests in flight) turn red
+  in `writers`, and a copy of a `SetLeader` under a new client (a leader that ended leads again)
+  turns red in the judges of the leader. A caller never sends a write again after
   `Unknown`: the first copy may still land.
 
 **Divergences from the sources:**
@@ -166,14 +188,14 @@ sequenceDiagram
 - [PML §5.3]'s epoch is a database entry checked by every operation's guard. paros's uuid is the
   same idea, drawn by the client instead of a global number held in the database, so a writer can
   fence its own older writes by drawing a new one.
-- A **multi-writer** journal has no fence: an unfenced `Write` lands at apply, at-least-once
+- A journal with no leader has no fence: an unfenced `Write` lands at apply, at-least-once
   ([`02-data-plane.md` §2.4 at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/02-data-plane.md)),
   when its request names no client. A request that names its client runs once: the client table
-  answers a copy with the first outcome ([batchers](batchers.md)). A call shaped for the other mode is `Outcome::WrongMode`.
-- **The mode is fixed when the journal is created** (`WriterMode` in
-  `paros-consensus/src/journal/state.rs`): it is configuration, recorded in the store's format
-  marker, and nothing in the log changes it. A `SetLeader` on a multi-writer journal is
-  `Outcome::WrongMode`.
+  answers a copy with the first outcome ([batchers](batchers.md)).
+- **The leader value is the mode** (decided by Pierre on 2026-11-20 and again on 2026-12-23).
+  Nothing about the writers is configuration. The cost: any client that may call `SetLeader` can
+  fence a journal that a program shares, or release the fence of a writer. A program that needs
+  one writer checks the leader that each refusal names.
 
 ## 10. Pitfalls
 
@@ -183,10 +205,12 @@ sequenceDiagram
   made the leader uuid the one fence ([`02-data-plane.md` §2 at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/02-data-plane.md)).
 - **An unfenced truncate.** Anyone holding the tenant could truncate to a position that was not
   the leader's checkpoint (#228 (fenced Truncate)).
-- **A multi-writer re-send under a new request id.** A single writer may retry a write under a
-  new id, because its log answers the copy as a `Duplicate`. A multi-writer journal has no such
-  answer: the copy runs again and the write lands twice. A multi-writer client re-sends under the
-  same id ([`specs/tla/many-writers/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/many-writers/), control `retry_new`).
+- **A claim sent again under a new request id.** After a release its `old` (`None`) is in force
+  again, so the copy wins and fences the journal for a writer that let it go. Draw a new uuid for
+  each claim, and send one claim at a time.
+- **An unfenced re-send under a new request id.** A writer that leads may retry a write under a
+  new id, because the log answers the copy as a `Duplicate`. A write under no leader has no such
+  answer: the copy runs again and the write lands twice. Such a writer re-sends under the same id ([`specs/tla/many-writers/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/many-writers/), control `retry_new`).
 - **A batcher that merges fenced writes.** A re-send is an ack only if identical, so a batcher
   that re-merged a fenced write would make the journal refuse a write it holds. Fenced writes merge
   only in the client's `Pipeline` (#709 (merge fenced writes), [batchers](batchers.md)).

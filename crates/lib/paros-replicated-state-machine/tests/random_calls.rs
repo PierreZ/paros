@@ -11,8 +11,8 @@ use std::task::{Context, Poll, Waker};
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
 use paros_replicated_state_machine::journal::mem::{Limits, MemJournal};
-use paros_replicated_state_machine::journal::{CallError, Journal, Page, WriterMode, Written};
-use paros_replicated_state_machine::{Error, Member, StateMachine, Tunables};
+use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written};
+use paros_replicated_state_machine::{Error, Member, StateMachine, Tunables, WriterMode};
 
 /// Polls `future` once: every call on a `MemJournal` is ready at once.
 fn now<T>(future: impl Future<Output = T>) -> T {
@@ -144,7 +144,7 @@ impl Journal for Line<'_> {
 
     async fn set_leader(
         &self,
-        new: LeaderUuid,
+        new: Option<LeaderUuid>,
         old: Option<LeaderUuid>,
     ) -> Result<JournalView, CallError> {
         self.journal.set_leader(new, old).await
@@ -205,7 +205,7 @@ fn members_agree(mode: WriterMode, count: usize) {
     let mut taken = 0;
     for start in 0..200 {
         let draws = Draws(Cell::new(start));
-        let journal = MemJournal::with_limits(mode, Limits::DEFAULT);
+        let journal = MemJournal::with_limits(Limits::DEFAULT);
         let late = RefCell::default();
         let mut members: Vec<_> = [3, 5, 8, 1]
             .into_iter()

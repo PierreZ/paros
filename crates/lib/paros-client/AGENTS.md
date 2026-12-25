@@ -5,8 +5,10 @@ it stands on paros-journal-moonpool (layer 6).
 
 - `src/client.rs` → `Client`, `Tenant`, `ClientError`, `rpc_config`. Only the calls of a
   user: a call of a machine, such as `register`, lives in parosd.
-- `src/journal.rs` → `Journal`, `Receiving`, `JournalError`: the one writer of a
-  journal. A write whose outcome is not certain ends its place: keep that when
+- `src/journal.rs` → `Journal`, `Receiving`, `JournalError`: an open
+  journal, its appends and its one writer. A write whose outcome is not certain
+  ends the place of the writer. An append whose outcome is not certain keeps its
+  ticket, and the journal does not open again before it settles. Keep both when
   you change it. `crates/bin/parosd/tests/client/journal_calls.rs` judges it on
   real machines.
 - `src/init.rs` → `Client::init`, `Formed`, `InitError`: `cell init`. The

@@ -260,7 +260,7 @@ impl<J: Journal> Journal for Planted<J> {
 
     async fn set_leader(
         &self,
-        new: LeaderUuid,
+        new: Option<LeaderUuid>,
         old: Option<LeaderUuid>,
     ) -> Result<JournalView, CallError> {
         self.inner.set_leader(new, old).await
