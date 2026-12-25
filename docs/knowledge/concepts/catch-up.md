@@ -32,6 +32,7 @@ matter.
 |---|---|---|
 | Requester | its chosen index, its first unchosen slot | the chosen index is relaxed |
 | Requester | `pull_beats`, `pull_index`: how long it has pulled at one chosen index | no |
+| Requester | `CatchUp::heard` (the highest chosen index a beat told of) and `CatchUp::chained` (the slot its request for the next page asked from) | no |
 | Server | its chosen map, its floor (`first_slot`), the journal state below its floor (`journal_base`) | the records and the floor are durable |
 
 ## 4. Normal flow
@@ -50,7 +51,11 @@ matter.
    that would pass the byte budget `Limits::page_bytes` (no budget by default); the first one
    always goes in.
 4. The requester learns each entry (`on_catchup_response` → `mark_chosen`) and walks its prefix
-   on. If more is missing, the next beat pulls again.
+   on. If the page moved its chosen index and a beat told of a higher one, it asks the same peer
+   for the next page at once (`CatchUp::next_page`, #2178), so a long backlog drains at the pace
+   of the answers. At most one such request is in flight between two beats: only the answer of
+   the last one asks again, and a copy of a page moves nothing and asks nothing. A lost answer
+   stops the chain, and the next beat pulls again. A replica of the tier does the same.
 
 ```mermaid
 sequenceDiagram
@@ -97,7 +102,8 @@ leadership (the `on_heartbeat` comment).
 - **A leader with a stale chosen index.** A follower that is ahead replays the prefix to the
   leader. The leader then advertises the true prefix, and the followers that are behind pull.
   A replica of the tier only reports its watermark, so on a matchmaker deployment
-  a leader that is behind it pulls one page for each report (`on_chosen_watermark`, `node/watermark.rs`).
+  a leader that is behind it pulls one page for each report (`on_chosen_watermark`, `node/watermark.rs`),
+  and a page that answers no beat of its own asks for no next page while it leads.
 - **No leader.** A node whose election timer fires broadcasts a `CatchUpRequest` next to its
   `Prepare`s (`start_phase1`, `paros-consensus/src/node/election.rs`). It heals even if the election
   is lost.
@@ -123,7 +129,8 @@ Phase-1 answers stay what they were (`"a trim-point jump never moves the promise
 
 ## 7. Liveness
 
-- A follower behind a live leader catches up within a beat or two per page.
+- A follower behind a live leader catches up at the pace of the answers: each page that moves
+  its prefix below the beat's commit asks for the next one. A lost answer costs one beat.
 - A follower whose path to the leader is dead still catches up from any peer after the
   fallback (#641).
 - A leader behind its followers catches up through the push.
@@ -131,11 +138,12 @@ Phase-1 answers stay what they were (`"a trim-point jump never moves the promise
 
 ## 8. Costs
 
-- One request and one response per page of 64 slots; a backlog of `k` slots takes `⌈k/64⌉`
-  beats.
+- One request and one response per page of at most 64 slots (fewer when `page_bytes` cuts
+  it); a backlog of `k` pages takes about `k` round trips, plus one beat for each lost answer.
 - A trim-point jump costs one message and no bytes: the journal state is a small fold (paros
   runs no application, #186), not a snapshot of user data.
-- The per-beat cadence rate-limits the pulls and heals a lost request on its own.
+- At most one request for a next page is in flight between two beats, beside the beat's own
+  pull: only the answer of the last one asks again. The beat heals a lost request on its own.
 
 ## 9. In paros
 
@@ -143,6 +151,7 @@ Phase-1 answers stay what they were (`"a trim-point jump never moves the promise
 |---|---|
 | The beat's reconciliation, the pull and its fallback | `paros-consensus/src/node/replication.rs`: `on_heartbeat`, `pull_gap` |
 | Serving, learning, the jump | `paros-consensus/src/node/catch_up.rs`: `CATCHUP_BATCH`, `on_catchup_request`, `serve_catchup`, `on_catchup_response`, `on_trimmed_to` |
+| The pace of the pages | `paros-consensus/src/replica/catch_up.rs`: `CatchUp::heard_beat`, `CatchUp::next_page` |
 | The fallback bound | `paros-consensus/src/node.rs`: `PULL_FALLBACK_BEATS` |
 | The election's broadcast | `paros-consensus/src/node/election.rs`: `start_phase1` |
 | A replica of the tier as a server | `paros-consensus/src/replica/catch_up/serve.rs`: `serve` (a `ReplicaNode` answers the request from its learned records) |
@@ -160,6 +169,7 @@ and in the comments of `on_heartbeat`.
 - `"catch-up: a copy of a beat asks for nothing"`: a node reconciles its chosen prefix once with
   each numbered beat, because a leader sends copies of its last beat while it waits for its disk.
 - `"catch-up: a replay stops at the server's own faulty chosen record"`.
+- `"catch-up: a page asks for the next one before the beat"`.
 - `"catch-up: a trim-point jump resolves a repair probe's blocked slot"`.
 - `"catch-up: a trim point crosses in several pages of the client table"`.
 - `"catch-up: a learner gives up a trim point that no peer serves"`.
