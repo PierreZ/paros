@@ -246,8 +246,9 @@ By machine:
   10.0.1.3:4500          - node, matchmaker, controller, replica, batcher, unbatcher
   10.0.1.4:4500          - node, spare matchmaker, replica, proxy leader, batcher
 
-The cell booked these machines when it created the journal.
-`parosctl status details' prints the nodes that are its members now.
+The grid and the matchmakers are the first ones of the journal. A machine that lost its
+disk and joined again is also a spare here. `parosctl status details' prints the nodes
+that are its members now.
 ";
     assert_eq!(shown(4), expected);
     let text = shown(6);
@@ -284,8 +285,9 @@ By machine:
   10.0.1.4:4500          - node, spare matchmaker, batcher
   10.0.1.5:4500          - spare node, spare matchmaker, batcher, unbatcher
 
-The cell booked these machines when it created the journal.
-`parosctl status details' prints the nodes that are its members now.
+The grid and the matchmakers are the first ones of the journal. A machine that lost its
+disk and joined again is also a spare here. `parosctl status details' prints the nodes
+that are its members now.
 ";
     assert_eq!(
         show(

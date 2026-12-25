@@ -45,8 +45,9 @@ By machine:
   10.0.1.3:4500          - node, matchmaker, controller, replica, batcher, unbatcher
   10.0.1.4:4500          - node, spare matchmaker, replica, proxy leader, batcher (does not answer)
 
-The cell booked these machines when it created the journal.
-`parosctl status details' prints the nodes that are its members now.
+The grid and the matchmakers are the first ones of the journal. A machine that lost its
+disk and joined again is also a spare here. `parosctl status details' prints the nodes
+that are its members now.
 
 $ parosctl --cell 10.0.1.1:4500 write acme/orders first second
 Committed (positions 0 to 1)
@@ -70,7 +71,7 @@ Cell:
 
 Journals:
   Tenants                - 1
-  Count                  - 1
+  Count                  - 1, and 2 of the cell
   Health                 - Short (3 journals have a task that is down, and no spare for it)
   Fewest spares left     - 0
 
@@ -82,7 +83,9 @@ The cell is available. 3 journals have a replica or an unbatcher that is down: s
 not read prints as `unknown`. `status details` adds one line for each machine
 and one for each journal. The command ends in 12 seconds at most: what it did
 not read by then prints as `unknown`. With a `--timeout` below 12 seconds, the
-command can end with the error of the timeout and print no fact.
+command can end with the error of the timeout and print no fact. The exit code is
+0 when the last sentences begin with `The cell is available`, and 1 when they do not:
+a journal does not answer, or nobody could say.
 
 The fault tolerance is how many machines can stop, whichever they are, while the
 weakest journal keeps a quorum of its members, two replicas, and one task of each

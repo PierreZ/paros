@@ -76,7 +76,7 @@ breaks_and_heals() {
   echo "== $1: the journal goes on"
   # The journal is on its members, and status says which ones.
   says "^  Health  *- Healthy$" parosctl status
-  node=$(parosctl status details | sed -n 's|^  acme/orders  *healthy  *members \([^,]*\),.*|\1|p')
+  node=$(status details | sed -n 's|^  acme/orders  *healthy  *members \([^,]*\),.*|\1|p')
   n=$(for n in $MACHINES; do [ "$(socket_of "$n")" != "$node" ] || echo "$n"; done)
   [ -n "$n" ] || fail "\`status details' names no node of the journal"
   ${2//@/parosd$n}
@@ -94,7 +94,7 @@ breaks_and_heals "a cut of the network" \
 step_the_controller_dies
 # The spare node of each journal takes the place of the lost one, and the new
 # machine takes the seats of the old one.
-step_a_machine_loses_its_disk 'Healthy$'
+step_three_disks_are_lost
 
 echo "== kill of all five, and a start on the same disks"
 docker compose kill
