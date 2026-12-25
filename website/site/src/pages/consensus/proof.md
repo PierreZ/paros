@@ -36,7 +36,7 @@ Each flavor of `for_each_flavor!` has its row, or the build fails.
 | Retirement | `retire` | `retiring`; `retirement`, `slow_learners`, `old_leader`, `behind_replicas` (oracles only) |
 | Matchmaker set handover | `handover` | `handover`; `owner_heal` (a starved member healed by a handover of the set to itself); `later_wipe` (a lost disk at a later generation); `retiring_handover` (retirements across handovers, oracles only) |
 | Truncation | `truncation` | `compaction` |
-| Healing by the journal controller | `matchmaker` | `healing`; `healing_grid` (two dead members of a grid, replaced in one move, oracles only); `healing_grid_handover` (the matchmaker set moves during a heal, oracles only) |
+| Healing by the journal controller | `matchmaker` | `healing`; `healing_grid` (two dead members of a grid, replaced in one move, oracles only); `healing_grid_handover` (the matchmaker set moves during a heal, oracles only); `retiring_owner` (retirements block a campaign, the controller gives a node a registration) |
 | Many writers on a multi-writer journal | `multi_paxos`, `proxy_leader` | `many_writers` |
 | Disk faults (CTRL) | `faults` | `disk_faults`, `disk_faults_three`, `disk_faults_proxies` |
 
