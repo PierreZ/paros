@@ -336,6 +336,8 @@ fn a_cell_outlives_every_first_machine() {
         "whole cell restarted with no first machine",
         "init found a cell that healed",
         "init said ready after a lost disk",
+        "two machines lost at one address",
+        "machine crashed while a journal healed",
     ];
     // Two seeds: such a seed is long.
     reaches(|| Campaign::new(Level::Calm, 2).replaces(), &wanted);
