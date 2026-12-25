@@ -861,15 +861,17 @@ fn a_move_waits_for_members_that_lag() {
 const WRITER_SEEDS: usize = 40;
 
 /// The cause of the red seed `seed` names the chain only for blocks missing
-/// from the last reads of a seed that stalled.
-fn assert_chain_red_only_by_a_stall(seed: u64, cause: &str) {
+/// from the last reads of a seed that stalled, or for `effect`, what the
+/// break does to the chain.
+fn assert_chain_red_only_by(effect: Option<&str>, seed: u64, cause: &str) {
     let stalled = cause.contains("liveness:");
     for line in cause
         .split("; journal ")
         .filter(|line| line.contains("chain:"))
     {
         assert!(
-            stalled && line.contains("is missing from the last reads"),
+            effect.is_some_and(|effect| line.contains(effect))
+                || (stalled && line.contains("is missing from the last reads")),
             "red in the judge chain, seed {seed}: {cause}"
         );
     }
@@ -884,7 +886,10 @@ fn assert_chain_red_only_by_a_stall(seed: u64, cause: &str) {
 /// request again (#1844), so a seed may stall too. A stalled seed fails
 /// its last reads, and the chain then misses the blocks acknowledged in the
 /// quiet tail from those reads: that red comes only with the liveness
-/// error of the stall. No other judge of safety turns red.
+/// error of the stall. A truncate runs twice too: the first copy trims the
+/// journal, another writer takes the lead, and the second copy is refused. The
+/// caller hears only the refusal, and the chain then sees a `first_seq` that no
+/// accepted truncate explains. No other judge of safety turns red.
 #[test]
 fn a_write_sent_again_under_a_new_id_turns_red() {
     let report = Campaign::new(
@@ -901,8 +906,9 @@ fn a_write_sent_again_under_a_new_id_turns_red() {
         "no seed turned red on a write that lands twice: {:?}",
         report.red
     );
+    let twice = "and no truncate up to it was sent";
     for red in &report.red {
-        assert_chain_red_only_by_a_stall(red.seed, &red.cause);
+        assert_chain_red_only_by(Some(twice), red.seed, &red.cause);
         for judge in ["fence", "fresh reads", "inputs", "votes", "once"] {
             assert!(
                 !red.cause.contains(&format!("judge {judge}:")),
@@ -941,7 +947,7 @@ fn a_claim_sent_again_under_a_new_id_turns_red() {
             red.seed,
             red.cause
         );
-        assert_chain_red_only_by_a_stall(red.seed, &red.cause);
+        assert_chain_red_only_by(None, red.seed, &red.cause);
         for judge in ["writers", "votes", "once"] {
             assert!(
                 !red.cause.contains(&format!("judge {judge}:")),
