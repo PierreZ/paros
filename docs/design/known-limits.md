@@ -100,7 +100,7 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   node that believes one. A member of the set in force that lost its store cannot activate on
   that (it holds no bootstrap of the set), and item M2 hands the set over off it, or to itself
   when no spare answers. The quiet-tail judge of journal-sim now judges the members of the set
-  before the set in force too.
+  before the set in force too, except one whose machine the harness keeps off.
 - **L27. Bounds of the moonpool adapter and of a node's memory** (fresh review C5 of the stage 1
   close-out, 2026-12-12). These bounds are known and not checked at the call:
   - A node remembers each client call that it took for `pending_ticks` (L25), and holds each

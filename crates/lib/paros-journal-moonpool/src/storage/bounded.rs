@@ -264,8 +264,8 @@ pub(crate) mod tests {
     /// A clock on which every limit has passed while it is late, and none
     /// ever does while it is on time: both of its ways to wait agree. Its
     /// clones share the switch. It is a [`LocalTimeProvider`] by itself: the
-    /// one that moonpool makes of a `TimeProvider` polls the I/O before the
-    /// timer, and an I/O that is fast enough then wins over a late clock.
+    /// one that moonpool makes of a `TimeProvider` lets an I/O that is ready win
+    /// over a late clock.
     #[derive(Clone, Default)]
     pub(crate) struct Clock {
         late: Arc<AtomicBool>,

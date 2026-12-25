@@ -41,6 +41,9 @@ pub const MACHINES: u8 = 5;
 /// The time between two looks at what a test shares with its machines.
 pub const POLL: Duration = Duration::from_millis(50);
 
+/// More time than a cell or a journal needs to heal.
+pub const HEALS: Duration = Duration::from_mins(2);
+
 /// The time between two looks at the cuts that a test asks for.
 const CUT: Duration = Duration::from_millis(1);
 

@@ -229,12 +229,36 @@ fn keeps_diskless_without(booking: &Booking, gone: &BTreeSet<MachineId>) -> bool
 
 /// What the judge of the quiet tail reads of the nodes of `booking` on the
 /// machines of `down`: their stores are gone. The record of the run does not
-/// hold it, because these machines come back. [`Runtime::matchmakers_leave`]
-/// judges the matchmakers.
+/// hold it, because these machines come back. [`kept_off`] tells the
+/// matchmakers.
 fn away(booking: &Booking, down: &BTreeSet<MachineId>) -> Vec<Event> {
     let nodes = booking.nodes.all().filter(|(_, on)| down.contains(on));
     let events = nodes.map(|(id, _)| Event::Wiped {
         acceptor: AcceptorId(node_task(id).0.into()),
+    });
+    events.collect()
+}
+
+/// What the judge of the quiet tail reads of the tasks of `booking` on the
+/// machines that the harness keeps off. The stores of a machine that `left` for
+/// good are gone. The record of the run does not hold that, because `status` must
+/// say that this machine is silent, and not that it lost a store. Nobody can tell
+/// a set to a matchmaker of that machine, or of one that is `held` down, until it
+/// is back. [`Runtime::matchmakers_leave`] judges that the set in force leaves
+/// them.
+fn kept_off(
+    booking: &Booking,
+    left: impl Fn(MachineId) -> bool,
+    held: impl Fn(MachineId) -> bool,
+) -> Vec<Event> {
+    let events = booking.tasks().filter_map(|(role, on)| match role {
+        Role::Node(id) if left(on) => Some(Event::Wiped {
+            acceptor: AcceptorId(node_task(id).0.into()),
+        }),
+        Role::Matchmaker(id) if left(on) || held(on) => Some(Event::MatchmakerDown {
+            matchmaker: MatchmakerRef(matchmaker_task(id).0.into()),
+        }),
+        _ => None,
     });
     events.collect()
 }
@@ -2309,10 +2333,7 @@ impl Runtime {
             .filter(|booking| !self.record.heals_without(booking, &gone))
             .map(|booking| booking.journal)
             .collect();
-        let is_held = |on: &MachineId| {
-            let machine = &cell.machines()[on];
-            machine.in_service && self.record.is_held(&machine.socket.ip().to_string())
-        };
+        let is_held = |on: &MachineId| self.is_held(cell, *on);
         let back: BTreeSet<MachineId> = (gone.iter().copied())
             .filter(|on| !short.is_empty() && is_held(on) && !away.contains(on))
             .collect();
@@ -2598,7 +2619,7 @@ impl Runtime {
     ) -> SimulationResult<()> {
         let mut judge = Settle::default();
         let mut read = 0;
-        let mut away = [away, &self.departed(config.journal)].concat();
+        let mut away = [away, &self.kept_off(config.journal)].concat();
         loop {
             registry.record(self.now_ms(), Event::Poll);
             for event in registry.since(read) {
@@ -2638,26 +2659,20 @@ impl Runtime {
         }
     }
 
-    /// What the judge of the quiet tail reads of the tasks of `journal` on the
-    /// machine that is gone for good: their stores are gone. The record of the
-    /// run does not hold it, because `status` must say that this machine is
-    /// silent, and not that it lost a store.
-    fn departed(&self, journal: JournalId) -> Vec<Event> {
+    /// What [`kept_off`] says of `journal` now.
+    fn kept_off(&self, journal: JournalId) -> Vec<Event> {
         let cell = self.cell();
         let mut bookings = cell.bookings();
         let booking = bookings.find(|one| one.journal == journal);
-        let tasks = booking.expect("a journal of the cell").tasks();
-        let tasks = tasks.filter(|(_, on)| self.is_on_the_departed(&cell, *on));
-        let events = tasks.filter_map(|(role, _)| match role {
-            Role::Node(id) => Some(Event::Wiped {
-                acceptor: AcceptorId(node_task(id).0.into()),
-            }),
-            Role::Matchmaker(id) => Some(Event::MatchmakerLost {
-                matchmaker: MatchmakerRef(matchmaker_task(id).0.into()),
-            }),
-            _ => None,
-        });
-        events.collect()
+        let booking = booking.expect("a journal of the cell");
+        let left = |on| self.is_on_the_departed(&cell, on);
+        kept_off(booking, left, |on| self.is_held(&cell, on))
+    }
+
+    /// Whether the harness holds `machine` down now.
+    fn is_held(&self, cell: &Cell, machine: MachineId) -> bool {
+        let one = &cell.machines()[&machine];
+        one.in_service && self.record.is_held(&one.socket.ip().to_string())
     }
 
     /// Whether `machine` had the address of the machine that is gone for good.
@@ -2712,4 +2727,54 @@ async fn view(journal: &SimHandle) -> SimulationResult<Option<JournalView>> {
 /// A refusal that a correct journal never gives to this program.
 fn refused(error: &CallError) -> SimulationError {
     failed(format!("a journal refused a correct call: {error:?}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use paros_control::cell::{TenantId, WriteLimits};
+
+    use super::*;
+
+    #[test]
+    fn a_matchmaker_is_down_while_its_machine_is_kept_off() {
+        let ids = CellIds {
+            tenant: TenantId(1),
+            control: JournalId(2),
+            election: JournalId(3),
+        };
+        let machines = (1..=5).map(|n| {
+            let ip = [10, 0, 0, u8::try_from(n).expect("small")];
+            (MachineId(n), SocketAddr::from((ip, 4500)))
+        });
+        let plan = Plan::new(ids, machines, WriteLimits::DEFAULT).expect("a plan");
+        let cell = Cell::formed(&plan);
+        let booking = cell.control();
+        let none = |_| false;
+        assert_eq!(kept_off(booking, none, none), Vec::new());
+
+        for machine in (1..=5).map(MachineId) {
+            let is_it = |on| on == machine;
+            let nodes = booking.nodes.all().filter(|(_, on)| *on == machine);
+            let nodes = nodes.map(|(id, _)| Event::Wiped {
+                acceptor: AcceptorId(node_task(id).0.into()),
+            });
+            let nodes: Vec<Event> = nodes.collect();
+            let matchmakers = booking.matchmakers.all();
+            let matchmakers = matchmakers.filter(|(_, on)| *on == machine);
+            let matchmakers = matchmakers.map(|(id, _)| Event::MatchmakerDown {
+                matchmaker: MatchmakerRef(matchmaker_task(id).0.into()),
+            });
+            let matchmakers: Vec<Event> = matchmakers.collect();
+            assert_eq!(kept_off(booking, none, is_it), matchmakers);
+            let left = kept_off(booking, is_it, none);
+            assert_eq!(left.len(), nodes.len() + matchmakers.len());
+            assert!(
+                nodes
+                    .iter()
+                    .chain(&matchmakers)
+                    .all(|one| left.contains(one))
+            );
+            assert_eq!(away(booking, &BTreeSet::from([machine])), nodes);
+        }
+    }
 }
