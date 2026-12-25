@@ -14,7 +14,7 @@ parked. Goals 2 and 11 also guide the journal controller. The website reads this
 | 1 | **A journal service for tenants** | Four calls: `Write`, `Read`, `Truncate`, `SetLeader`. A durable, ordered, fenced log. paros owns the log, never the state. |
 | 2 | **The cell heals with nobody watching** | After the faults stop, each journal and each set is whole again within one bound, or reports a true reason. |
 | 3 | **paros eats its own food** | State is in journals, who acts is an election on a journal, agreement is a Paxos flavor of the core. The control plane gets no call that a tenant does not have. |
-| 4 | **One shape at every level** | Universe, cell and namespace are each a control journal, a pure fold and one coordinator. Levels talk only through records. |
+| 4 | **One shape at every level** | Universe, cell and namespace are each a journal, a pure fold and one controller. Levels talk only through records. |
 | 5 | **The person says what, the system says where** | A person types names and what a journal must survive. The system chooses machines and ids, and refuses what it cannot place. |
 | 6 | **Everything can move** | A namespace moves to another cell with no change of protocol, and a cell is rolled out by evacuation. |
 | 7 | **Layers that stand alone** | Each layer is a crate that a program that is not paros can use alone. A layer depends only on the layers below it. The core has no tenant. |

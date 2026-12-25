@@ -26,7 +26,7 @@ controller that writes. The state is always in a journal of a tenant: paros uses
 
 | Level | Journal | In the tenant | The fold holds |
 |---|---|---|---|
-| Cell (exists) | control journal | the cell tenant | machines, bookings, the namespaces that it holds |
+| Cell | control journal (exists) | the cell tenant | machines, bookings. New: the namespaces that it holds |
 | Universe | directory journal | the system tenant, `paros` | the cells, the map from a namespace to its cell, the tenants |
 | Namespace | catalog journal | the namespace itself | the journals of the namespace |
 
@@ -35,8 +35,12 @@ There are two special tenants, because one of them cannot move:
 - **The cell tenant.** Each cell has one, and it exists today. It has no name, so no client
   reaches it. It holds the control journal and the journal of the election. It never moves,
   because it is the cell.
-- **The system tenant.** The universe has one, with the name `paros`. A person cannot create a
-  tenant with that name. Its journals are booked, heal and later move as those of any tenant.
+- **The system tenant.** The universe has one, with the name `paros`. Its journals are booked,
+  heal and later move as those of any tenant. A person cannot create a tenant with that name, and
+  a call of a person that names this tenant is refused.
+
+The directory journal and the catalog journals have no name. No call opens or lists them, so no
+client can take one with `SetLeader`.
 
 A controller asks the level below through a call, and gets back what that level recorded. It never
 writes in the journal of another level.
@@ -53,87 +57,117 @@ before it, whoever won which election.
 A person names a journal `tenant/namespace/journal`, never its cell. A tenant is born with the
 namespace `default`. A name of a journal is unique in its namespace.
 
-A namespace has a name and no id. The tasks keep the names that they have today, made of the
-tenant id and the journal id. That is enough, because a journal id is unique in its cell and not
-only in its tenant (`new_journal_id` in `crates/lib/paros-control/src/cell/state.rs`). The name of
-a task has no room for one more id: it takes up to 61 of the 64 bytes of the network.
+A namespace has no id of its own: **the id of its catalog journal is its identity.** Two births of
+one name have two ids. A record or a call between two levels names a namespace by that id, so a
+late call of an old controller never touches a newer namespace with the same name.
 
-A record that speaks of a namespace names it by the tenant id and the name of the namespace. Two
-births of one name are two different catalog journals, so the id of the catalog journal tells them
-apart.
+The tasks keep the names that they have today, made of the tenant id and the journal id. That is
+enough in one cell, because a journal id is unique in its cell and not only in its tenant
+(`new_journal_id` in `crates/lib/paros-control/src/cell/state.rs`). The name of a task has no room
+for one more id: it takes up to 61 of the 64 bytes of the network. Two cells can have the same
+journal id, and [#1433](https://github.com/PierreZ/paros/issues/1433) (the move of a namespace)
+settles that for a move.
 
 ## The records
 
 **Of the directory journal:**
 
-- The universe id, and the id of each cell.
+- The universe id.
+- Each cell: its id, the id of its cell tenant, and the addresses of some of its machines. A
+  client or another cell makes its first call there. The addresses are hints, not the place of a
+  journal.
 - The **map**: a version, a table that gives the cell of each of 16384 buckets, and a table of
-  overrides. A row of either is `Assigned` to a cell. A move will add `Moving`
-  ([#1433](https://github.com/PierreZ/paros/issues/1433) (the move of a namespace)).
+  overrides. A row of either is `Assigned` to a cell. A move will add `Moving`. A row changes its
+  cell with no move only when no namespace is in it.
 - Each tenant: its name, its id, the request that created it, and its namespaces.
-- Each namespace of a tenant: its name, its **state** and its **incarnation**. Both are of the
-  namespace and not of the tenant, because the namespace is the unit that moves, and a tenant can
-  have namespaces in many cells.
+- Each namespace of a tenant: its name, the id of its catalog journal, its **state** and its
+  **incarnation**. The last two are of the namespace and not of the tenant, because the namespace
+  is the unit that moves, and a tenant can have namespaces in many cells.
   - The state is `Creating` or `Live` ("A creation" below). It says nothing of a move: the row of
     the map does, and a fact has one place.
   - The incarnation counts the moves of the namespace. It is 0 until a move exists.
 
-**Of the control journal**, beside what it holds today: "this namespace is deployed here", with
-the name and the id of the tenant, the name of the namespace, and the id and the booking of its
-**first journal**. A cell creates a journal only for a namespace that it holds.
+**Of the control journal**, beside what it holds today:
 
-The first journal is how a machine finds the names of a namespace: it needs no name to find the
-list of names. For the namespace of a tenant it is the catalog journal. The system tenant has one
-namespace, `default`, and its first journal is the directory journal itself, which also holds the
-names of the other journals of that namespace. So the directory has no catalog before it, and the
-start below has no more steps than the levels.
+- "This namespace is deployed here": the name and the id of the tenant, the name of the namespace,
+  the request, and the booking of its catalog journal. So a machine finds the list of names of a
+  namespace with no name.
+- Each booking of a journal also holds its namespace and the request that asked for it. A cell
+  books a journal only for a namespace that it holds.
 
 **Of a catalog journal:** each journal of the namespace: its name, its id, the request that
 created it, and `Creating` or `Live`.
+
+The system tenant has one namespace, `default`. In place of a catalog journal it has the directory
+journal, which also holds the names of the other journals of that namespace, for example the
+one of the election of the universe. So the directory has no catalog before it.
 
 ## A creation
 
 A creation writes at two levels, so the controller can die between the two records. Both creations
 have one shape:
 
-1. **The upper level writes the name, as `Creating`.** The record holds the id that the controller
-   drew and the id of the request. For a tenant this is the directory, with `default` as
-   `Creating`. For a journal this is the catalog.
-2. **It asks the cell**, with these ids. The cell chooses the machines and writes one record:
-   "deployed here" for a namespace, the booking for a journal. The same ids get the same answer.
-3. **The upper level writes `Live`**, and the client gets its answer.
+1. **It asks the cell if it can place a journal now.** When the cell cannot, nothing is written,
+   and the answer is "not ready".
+2. **The upper level writes the name, as `Creating`**, with the ids that the controller drew and
+   the request. For a tenant this is the directory, with its namespace `default`. For a journal
+   this is the catalog.
+3. **It asks the cell**, with these ids. The cell chooses the machines and writes one record:
+   "deployed here" for a namespace, the booking for a journal. It gives the same answer to a
+   repeat, which has the same journal id, namespace and request. For anything else with that
+   journal id, it says that the id is used.
+4. **The upper level writes `Live`**, and the client gets its answer.
 
 A repeat of the request finds its record and gets the same ids. When nobody repeats it, the
-controller of the upper level goes on with each name that is `Creating`. So after the faults stop,
-each name has its machines, and each booking has a name. A call on a name that is `Creating` gets
-"not ready", and `list` does not show it.
+controller of the upper level goes on with each name that is `Creating`, until the cell places it.
+So after the faults stop, each name has its machines, and each booking has a name.
+
+For the other calls: an `open` of a name that is `Creating` gets "not ready". Another request for
+a name that exists gets "name taken", and `list` shows a name that is `Creating` as such, so
+nobody meets a taken name that they cannot see.
+
+When the cell says that the id of a journal is used, the controller of the upper level writes
+another id in its record and asks again. The client gets an id only at `Live`, so it never sees
+two.
 
 The name comes first because a booking is never withdrawn
-(`crates/lib/paros-control/src/cell/state.rs`): a booking with no name would stay for ever. When
-the cell refuses the id of a journal, because it used it before, the namespace controller writes
-another id in its record and asks again.
+(`crates/lib/paros-control/src/cell/state.rs`): a booking with no name would stay for ever.
+
+**A delete** ([#1426](https://github.com/PierreZ/paros/issues/1426)) goes the same way: the upper
+level writes `Deleting`, the cell records that the id is gone, and the upper level removes the
+name. The cell records that also for an id that it never booked, so a late call of an old
+controller books nothing.
 
 ## The start
 
-The directory says which cell, and **never which machines**. The bookings of all the journals,
-those of the system tenant included, are in the control journal, and the place of the control
-journal is in the manifest of each machine. So no step waits for a later one:
+The directory says which cell, and **never which machines carry a journal**. The bookings of all
+the journals, those of the system tenant included, are in the control journal, and the place of
+the control journal is in the manifest of each machine. So no step waits for a later one:
 
-1. The machine reads its manifest and starts the tasks that it names. No journal is read.
-2. It reads the control journal, from the place that the manifest gives.
-3. It finds there the first journal of the system tenant, with its booking, and reads the
-   directory.
-4. It answers calls by name. For one, it reads the catalog of that namespace. It does not follow
-   the catalogs of all the namespaces.
+1. The machine reads its manifest and starts the tasks that it names. No journal is read. A
+   machine with an empty disk first asks another one for the plan, as today.
+2. It reads the control journal, from the place that the manifest gives. It now knows the
+   namespaces of the cell. For a call on one of them, it reads the catalog of that namespace. It
+   does not follow all the catalogs.
+3. It finds the booking of the directory journal in the control journal, and reads the directory.
 
-Before a step ended, a call that needs it gets "not ready". The journals that are open go on: a
-write and a read of a journal need no controller, no directory and no catalog.
+**What needs the directory:** to create a tenant, to list the tenants, and to say "no such
+tenant" or "no such namespace". A name that is not deployed here gets "not ready" while the directory does not answer.
+`open`, `list` and `create` in a namespace that is deployed here need the control journal and the
+catalog only. So the loss of the directory journal stops no namespace. A journal that is open
+needs none of the three for a write or a read.
 
-**The birth.** `parosctl init` forms the cell as today. The first controller then writes "deployed
-here" for the system tenant, and the first directory: the universe id, this cell, each bucket on
-this cell, and one override for `paros/default`. The next controller finishes what a dead one
-began: it looks for the system tenant in the control journal, then for a first record in the
-directory journal, and writes only what is not there.
+**The birth.** `parosctl init` forms the cell as today. The first controller then writes two
+records:
+
+1. In the control journal: "deployed here" for the system tenant, with an id that it draws.
+2. In the directory journal, **in one record**: the universe id and the cell of the plan
+   ([#2125](https://github.com/PierreZ/paros/issues/2125) (ids on every call)), the tenant `paros`
+   with its id and its namespace `default` as `Live`, one row that gives all the buckets to this
+   cell, and one override for `paros/default`. The fold refuses a second one.
+
+The next controller finishes what a dead one began: it looks for the system tenant in the control
+journal, then for the first record of the directory, and writes only what is not there.
 
 ## The lookup
 
@@ -149,16 +183,19 @@ The client library finds the cell of a namespace. There is no proxy on the path 
 The hash never changes. A new cell changes rows of the table only. With one cell, every row names
 it.
 
-A client holds the map and not the list of the tenants, so what it holds does not grow with them.
-Any machine gives the map. A machine that is asked for a namespace of another cell answers "not
-here", with the version of the map that it knows. A client with an older map reads it again, and
-asks again one time.
+A client holds the map, with the addresses of each cell, and not the list of the tenants. So what
+it holds does not grow with them. Any machine gives the map. A machine that is asked for a
+namespace of another cell answers "not here", with the version of the map that it knows:
+
+- The client has an older map: it reads the map again, and asks again one time.
+- The client has a newer map: it takes the answer as "not ready", and asks another machine.
 
 **"No such" is never said from an old state.** Decision 8 of `docs/design/cell.md` holds for each
 journal: a machine says "no such tenant" from a read of the directory that began after the call,
-and "no such journal" from such a read of the catalog. The position that a creation answers is in
-the journal of the upper level, so a client keeps one for the directory and one for each catalog.
-A machine that read a name as `Live` and not yet its booking says "not ready".
+and "no such journal" from such a read of the catalog. The answer of a creation gives the position
+of the `Live` record. A client keeps one position for the directory and one for each catalog, by
+the id of the catalog journal, which each answer gives. A machine that read a name as `Live` and
+not yet its booking says "not ready".
 
 ## With many cells
 
@@ -168,9 +205,8 @@ cell joins)) and the move ([#1433](https://github.com/PierreZ/paros/issues/1433)
 keeps ready for them:
 
 - A cell that does not hold the system tenant keeps the last map that it read, with its version,
-  in its own control journal. It serves the namespaces that it holds when the cell of the
-  directory is down. It needs only the map: the names of its namespaces are in its own records. A
-  name that it does not know then gets "not ready".
+  in its own control journal. It needs only the map, because the names of its namespaces are in
+  its own records.
 - No call goes from one cell to another on the path of a write or a read.
 - The system tenant moves as any other. While it moves, no tenant is created and nothing else
   moves, and the clients go on with the map that they have.
@@ -183,6 +219,10 @@ keeps ready for them:
 - The post of Pierre needs no write for a new tenant: its hash lands in a bucket that has a cell.
   paros writes a record, because a tenant has an id that is unique in the universe, and a wrong
   name must get "no such tenant". So a tenant is not created while the directory does not answer.
+- After each election the winner takes and reads every catalog, to find the names that are
+  `Creating`. It does this in the background, a few at a time, and takes a catalog at once when a
+  call needs it. So a new controller costs one `SetLeader` and one read for each namespace. #2138
+  measures that too.
 - The directory grows with the number of tenants and namespaces. It is in one journal, so it has
   the limits of one.
 
@@ -196,7 +236,7 @@ keeps ready for them:
   prepared for multi cell".
 - "Store the tenant info a special tenants, always dogfooding". "Universe and tenants will need a
   controller storing data in a tenant".
-- The namespace is the unit that is placed in a cell: "that's a good idea".
+- "Namespace? Is it the unit that is placed in a cell? If so, that's a good idea".
 - One election first, then one for each level: "do a first iteration of A, then we will do
   gradually B".
 
@@ -206,14 +246,17 @@ the tenant and the namespace.
 
 **Our choices, not said by Pierre:**
 
-- Two special tenants, and the name `paros`.
+- The rule that gives a record to a level.
+- Two special tenants, the name `paros`, and that no person reaches the system tenant.
 - The form `tenant/namespace/journal`, and the namespace `default`.
 - The catalog belongs to the namespace, not to the tenant, because a tenant can be in many cells.
   So the "tenant controller" of his words is one controller for each namespace.
-- The state and the incarnation belong to the namespace.
-- "Deployed here" names the first journal, and the directory journal is the first journal of the
-  system tenant.
-- A namespace has no id.
-- The client library is the router, and CRC16-XMODEM is the variant of the hash.
-- A creation writes the name first, as `Creating`. A client keeps one position for each journal
-  that it creates in.
+- The state and the incarnation belong to the namespace, and its identity is the id of its catalog
+  journal.
+- The directory journal takes the place of a catalog for the system tenant.
+- The election of the universe comes before those of the namespaces.
+- The client library is the router, CRC16-XMODEM is the variant of the hash, "not here" has one
+  repeat, and the system tenant is a reason for an override.
+- A namespace works while the directory is down, and another cell keeps the map only.
+- A creation writes the name first, as `Creating`, and the controller finishes it. A client keeps
+  one position for each journal that it creates in.
