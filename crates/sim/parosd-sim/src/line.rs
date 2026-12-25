@@ -233,6 +233,9 @@ impl<J: Journal> Line<J> {
             return false;
         }
         let (reigns, random) = (self.record.reigns(), self.ctx.random());
+        if reigns.is_struck(self.life) {
+            self.stops().await;
+        }
         let call = Tunables::DEFAULT.call_timeout;
         let late = self.planted == Some(Break::LeadsLate);
         let odds = match reigns.last_step(self.life) {
@@ -278,6 +281,11 @@ impl<J: Journal> Line<J> {
             return;
         }
         self.record.count(at);
+        self.stops().await;
+    }
+
+    /// Stops the machine.
+    async fn stops(&self) {
         self.ctx
             .crash_self(RebootKind::Crash, Some(restart_delay(&self.ctx)))
             .expect("a machine crashes itself");

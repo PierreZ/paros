@@ -135,9 +135,15 @@ impl Stranger {
         Ok(true)
     }
 
-    /// Asks machines at random moments until `end`, while the faults run.
+    /// Asks machines at random moments until `end`, while the faults run. On half
+    /// of the seeds it asks none: a machine that is asked reads the control journal
+    /// at once, and that hides one that never reads by itself
+    /// ([`Break::StopsReading`]).
     pub(crate) async fn work(&self, end: Duration) -> SimulationResult<()> {
         let (time, random) = (self.ctx.time(), self.ctx.random());
+        if random.random_bool(0.5) {
+            return Ok(());
+        }
         while time.now() < end {
             let pause = PAUSE.mul_f64(random.random_ratio());
             time.sleep(pause).await.map_err(failed)?;
