@@ -181,8 +181,8 @@ jobs:
       # The programs parosd and parosctl on real sockets and a real disk: five machines form a
       # cell, one dies, the controller dies, and all five die together and come back. No record
       # is lost. It runs each parosctl command of `docs/demo.md` (`scripts/check-demo.sh`).
-      # The control deletes the disks of two machines at once, which no cell can heal: the read
-      # after it must fail.
+      # The control kills all five and deletes the disks of two nodes of the journal, which no
+      # cell can heal: the read after it must fail.
       - name: Run a cell of five processes
         run: |
           nix develop --command cargo build -p parosd -p parosctl --bins --example cell_journals
@@ -248,7 +248,7 @@ jobs:
   # the journal builds on, the consensus core included), so it runs when
   # `test` runs. A campaign runs its seeds on every core, and the campaigns
   # split over twelve shards (`--partition count`): their sum fills four cores
-  # for about 90 minutes, one shard can take twice as long as another, and the
+  # for about 130 minutes, one shard can take twice as long as another, and the
   # same shard takes up to twice as long on a slow runner. Keep the slowest
   # shard under 20 minutes on a normal runner: a job has 30, and about 6 of
   # them go to its build. A runner so holds up to cores x cores

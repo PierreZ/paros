@@ -93,8 +93,10 @@ The rules of a cell are in `crates/lib/paros-control`, and the design is in
    It finds its old id at its own address, and answers that the nodes of that id
    are lost. The journals heal on their spares. It also runs the proxy leaders,
    the batchers and the unbatchers of that id at once, because they keep nothing on
-   disk. It registers its new id with the
-   controller, and then it gets new journals.
+   disk. It registers its new id with the controller, which gives it the seats of
+   the old id. It runs a replica only with its seat, from an empty store, and then
+   it gets new journals. A machine that finds only the store of a replica damaged
+   formats that store again, and keeps its id.
 6. When its old disk comes back after that, the machine reads that another one
    took its address, and stops with `MachineError::Broken`.
 

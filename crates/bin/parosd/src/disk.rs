@@ -142,8 +142,23 @@ impl<S: LocalStorageProvider> Disk<S> {
                 let of = journal_id(task.journal, StoreKind::Matchmaker, id.0);
                 MatchmakerStore::format(storage, &dir, of, store).await?;
             }
-            // A controller keeps nothing.
-            _ => {}
+            Role::Replica(index) => {
+                let config = journal.config();
+                let on = journal
+                    .booking()
+                    .tasks()
+                    .filter(|(role, _)| *role == task.role);
+                if on.count() > 1 {
+                    // This machine takes the seat of a lost one, whose store
+                    // can have held the log. The new store is no copy until it
+                    // caught up, so the simulation hears first that the old one
+                    // is lost.
+                    paros_journal::shard::lose_replica(&config, index);
+                }
+                Box::pin(format_replica(storage, &dir, store, task, &config, index)).await?;
+            }
+            // These keep nothing.
+            Role::Controller(_) | Role::ProxyLeader(_) | Role::Batcher(_) | Role::Unbatcher(_) => {}
         }
         let entry = Entry::Formatted {
             role: task.role,
@@ -158,6 +173,24 @@ impl<S: LocalStorageProvider> Disk<S> {
     pub(crate) async fn scrub(&mut self) -> Result<(), MachineError> {
         Ok(self.list.scrub().await?)
     }
+}
+
+/// Formats the store in `dir` of the replica `task`, with the index `index` in
+/// the journal of `config`.
+///
+/// When an earlier store of this index is lost, the caller says that first
+/// ([`paros_journal::shard::lose_replica`]).
+pub(crate) async fn format_replica<S: LocalStorageProvider>(
+    storage: S,
+    dir: &str,
+    store: JournalConfig,
+    task: Task,
+    config: &paros_journal::config::JournalConfig,
+    index: usize,
+) -> io::Result<()> {
+    let replica = config.replica_config(index);
+    let of = journal_id(task.journal, StoreKind::Replica, index as u64);
+    NodeStore::format(storage, dir, of, store, replica).await
 }
 
 fn manifest_dir(dir: &str) -> String {
