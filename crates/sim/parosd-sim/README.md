@@ -5,7 +5,8 @@ The simulation of a cell. Test only.
 Five machines (four and six in one campaign each) run `parosd::run` on the simulated network and disks of
 moonpool-sim, under the nine fault levels of journal-sim. A program forms the
 cell with `Client::init`. It stops `cell init` in the middle and starts it
-again, or runs two at the same time.
+again, or runs two at the same time. At the levels where no disk is lost, it runs
+`cell init` again while the cell is in use.
 
 Then the program asks the controller of the cell for tenants and up to two
 journals, with real calls. The controller is the one of `parosd`: every machine
@@ -23,31 +24,52 @@ no answer they open the journal again and make the call one time more.
 `src/line.rs` brings five faults more. The call of a controller that takes the
 control journal gets no answer, comes late, and lands just before the call of
 the next controller. So a machine that has the turn is refused. A controller
-stops just after a write that it owes an answer for. And a controller hears
+stops just after a write that it owes an answer for, or just before it writes a
+new journal, which the fault engine already protects. And a controller hears
 nothing from the two journals until just after its lease ran out.
 On some seeds, the control journal answers no truncate while faults run, and in
-the quiet tail until a creation landed. And a machine fails to read the control
-journal while a client asks it for a new journal.
+the quiet tail until a creation landed. On the others, one truncate in two gets
+no answer while faults run. And a machine fails to read the control journal while
+a client asks it for a new journal.
+Each seed draws which of these it has (moonpool's swarm of operations), and a
+silence at the takeover and one while the controller serves are two draws. With
+all of them, a controller seldom serves long enough to change the cell. One seed
+in eight still has them all.
 
 The faults come in one long window, or in waves: two windows with a pause
 between them. A machine restarts every few seconds in most windows, and
 after a controller died the cell needs 14 to 19 seconds before the next one can
 start. So in a long window few controllers serve, and only a seed in waves
-surely strikes one that does.
+surely strikes one that does. Where machines restart, most of these seeds stop the
+machine of the controller that serves when the last window opens. With timed
+restarts the journal of the election then seldom has a quorum for long enough to
+give the turn to another machine. So a few more seeds in waves (`cell aimed`) have
+no restart, power loss or wipe by the fault engine: a machine stops only when
+`src/line.rs` stops it, or when its own disk failed. The network, the disks, the
+clocks and the CPU fail as at each level.
+
+So a long window seldom creates a journal. On three seeds of four the program forms
+the cell before the machines restart, and on most of them creates a first journal. With one long
+window it waits up to two minutes for it, and its clients use it for 20 seconds. The
+network and `src/line.rs` already fail then, but a count of a case under faults
+starts only when machines can restart. On the other seeds the cell forms while they
+restart.
 
 In a third kind of run (`src/replacements.rs`), every first machine loses its
 disk, one after the other, and then the whole cell restarts. After that, no
-machine that the plan names is left. `src/line.rs` cuts, stalls and delays no
-controller there, because the cell needs one that serves after each loss. It
-still stops one just after a write, and loses the answers of truncates. The
+machine that the plan names is left. One loss in two goes to the machine whose
+controller serves. `src/line.rs` cuts, stalls and delays no controller there,
+because the cell needs one that serves after each loss. On the
+seeds that draw it, it still stops one just after a write or before a new journal,
+and it loses the answers of truncates. The
 fault engine decides whether a machine can lose its disk, so a hard level can
 end before the last first machine is gone. The test at `Calm` requires that it
 gets there (`a_cell_outlives_every_first_machine`).
 
 moonpool's fault engine chooses the faults. It takes down and wipes as many
 machines as the journals can lose, never more. After the faults stop, the cell
-must form if it did not (or `cell init` must say that a journal lost too many
-of its first members), each journal must settle, take a write and give back
+must form if it did not, and `cell init` must say that it is ready, also when a
+journal moved away from all of its first members. Each journal must settle, take a write and give back
 every write that it acknowledged. A client that has only the name of a created
 journal must read it. Every machine is then in service, under the id
 that it has, and the cell has a created journal. Every machine must give the same
@@ -81,6 +103,15 @@ state.
   the controller.
 - **Spares**: a node of a cell gets the call to retire. Nobody asks for it, the
   matchmakers refuse the node for ever, and its machine gets no other one.
+- **Whole** (`src/whole.rs`): after the faults stop, the cell is whole on the
+  machines that run. It has six parts: one controller serves and stays; every
+  journal has its members on machines that run, and takes a write; the cell creates
+  a tenant and a journal; every journal gives each record that a client got an
+  answer for; every machine gives the same plan, tenants and journals; and the
+  controller and `status` say the truth of each machine. The report counts how
+  often each part held, and an error of the quiet tail starts with its part
+  (`whole: one state: ...`), when the machines formed a cell. The
+  names below say how a part is judged.
 - **Shape**: two tasks of one role of a journal are on one machine in service.
 - **Whole again**: after the faults stop, a machine does not run a task that is
   booked on it and that keeps nothing on disk, or a replica. A task that ended
@@ -99,15 +130,31 @@ state.
 - **Format**: a matchmaker does not read back all that it wrote to its store,
   or a node, a matchmaker or a replica finds its store gone or new and no fault
   took it.
-- **Ready**: `cell init` says that the cell is ready, but a journal lost more of
-  its first members with their disks than its quorums can lose, or the reverse.
+- **Ready**: after the faults, when each journal settled, `cell init` refuses the
+  cell: also a journal that moved away from all of its first machines answers
+  then. Or it says "ready", also while faults run, but a journal of the cell lost
+  the stores of more nodes or matchmakers in force than it can lose, and the
+  harness knows nothing newer for 20 seconds. The faults of a run never bring a
+  cell that far, so only the control shows that second half red. It reads the
+  newest configuration alone, not the older ones that a move still needs: the
+  tests of `parosd` judge those (`init_never_says_ready_for_a_cell_that_healed_by_half`).
+  A person runs `cell init` again and again in every run whose cell forms while
+  faults run. With a machine gone for good, it says anything else than that this
+  machine did not answer.
 - **Lost task**: a task runs again after its machine lost its disk.
 - **One id**: a machine has another id than at its last start, and no fault took
   its manifest.
 - **Service**: the cell replaces a machine that still has its disk, or takes the
   `register` of an id that no machine has. The program sends such calls from the
   time that the cell is formed, and again in the quiet tail.
-- **Votes** (the judge of journal-sim): a node forgets a vote.
+- **Votes**, **stores** and **agreement** (the judges of journal-sim, on each
+  journal of the cell alone, `src/journals.rs`): a node forgets a vote, a store
+  does not read back what it wrote, or two nodes hold two values, two
+  configurations or two sets of matchmakers where the protocol allows one.
+- **Wall** (`src/wall.rs`): a machine opens or lists a journal for a tenant that
+  does not have it. Every journal of a run has the same name. A stranger asks for
+  that name in a tenant with no journal: on half of the seeds while the faults
+  run, and on each seed after them.
 - **Ledger**: a journal gives a record more times than it was sent, gives one
   that nobody sent, or loses an acknowledged one.
 - **Chain**: a block of a created journal does not carry its position, or does
@@ -123,8 +170,9 @@ state.
   first round of a run to the last one. After the faults stop, the controller
   says of a machine that it answers when it does not, or the reverse. Or it names
   other tasks of a machine than the cell books on it, or a lost task as one that
-  runs. The harness
-  holds one machine down for this judge: on half of the seeds with a whole cell,
+  runs. The
+  judge looks at the cell as the faults leave it. Then the harness
+  holds one machine down, and the judge looks again: on half of the seeds with a whole cell,
   and always when another machine lost its disk before, or when some journals can
   heal without a machine and others cannot. It takes only a machine that every
   journal can heal without or go on without: the nodes in force that are left are
@@ -153,6 +201,15 @@ state.
 - A machine stops with no fault of its disk, or an assert fails. Any fault of its
   disk since its start, or damage that is there, explains a stop: the judge does
   not compare it with the error.
+
+At the levels with long down times, in half of the windows with faults,
+`src/departure.rs` stops a machine that never starts again, at most one in a run.
+The fault engine refuses the stop when a journal cannot lose the machine. No
+machine takes its address, so the cell gives its seats to nobody, and must be
+whole with one machine less. A run that replaces every first machine has no
+departure, because it needs each address again. An aimed run has none, because
+only the stops that hit the controller strike there. On half of the seeds the
+departure also takes a machine that lost its disk, before its new id registers.
 
 At the levels with rot, `src/rot.rs` also damages every copy of one record of
 a node. The store of that node then refuses to load, and its machine must
@@ -187,6 +244,9 @@ configuration goes only when `f + 1` replicas hold the log (Matchmaker Paxos §4
 deploys `2f + 1` replicas). `status` says for ever that the journal changes its members.
 `PastTheEdge` stops two machines that carry members of one grid: that journal
 must not settle.
+`InitTrustsMachines` takes the disks of two nodes or two matchmakers in force of
+one journal at the end, and the harness reads the refusal of `cell init` as "ready". `InitTrustsPlan`
+reads its "ready" as a refusal when a journal lost a quorum of its first members.
 `RetiresNodes` makes the controllers of the journals ask each node to retire.
 `MatchmakersStay` loses what the controllers of the journals send to the
 matchmakers while a machine is held down: the sets stay on that machine.
@@ -205,12 +265,20 @@ The names in `Status` are a `parosctl status` that takes no answer for an answer
 (`StatusTrustsAddress`), believes the first controller or the first members of a
 journal for ever (`StatusKeepsController`, `StatusKeepsMembers`), does not know which
 tasks lost their store (`StatusForgetsLostTasks`), does not look at the roles with
-an index (`StatusForgetsRoles`), and has no time limit (`StatusHasNoLimit`). `ChainKeepsItsEnd` is a client that takes the place
+an index (`StatusForgetsRoles`), and has no time limit (`StatusHasNoLimit`).
+`OpensByNameAlone` is a machine that opens a journal by its
+name, whatever the tenant. `StoresAnotherValue` is a node of the control journal
+whose store holds another value than its vote: the judges of the other journals
+stay green. `ForgetsARecord` is a journal whose nodes answer a read without its last
+record. `InitChangesThePlan` is a second `cell init` that gives another plan.
+`ChainKeepsItsEnd` is a client that takes the place
 again and links to the last block that it wrote. `ChainTrustsSilence` is one that
 takes a write with no answer for one that landed. `RegistersUnasked` writes the
 registration of an id that no machine has. `StopsWithNoFault` is a
 machine that stops as if its disk had failed. `NeverSeats` loses
-each record that gives the seats of a lost machine. `FewSpares` books one new
+each record that gives the seats of a lost machine. `NeverBooks` loses each record
+that creates a journal. `ListsAnOldState` is a machine that lists the tenants
+without the last one. `FewSpares` books one new
 journal in two with no spares. `OpensOld` gives for ever the
 first description of a created journal. `NeverTruncates` writes no checkpoint.
 `TruncatesAtOnce` tries a truncate with no answer again before it takes a request. A judge
@@ -230,6 +298,8 @@ target/campaigns/cell older-manifest reboot 8
 ```
 
 `tests/campaigns.rs` runs each level and each control on new seeds.
+`src/must_reach.rs` lists the rare cases that they wait for. The nightly run
+is red when none of its seeds reached one of them (`cell judge`).
 
 ## Limits
 

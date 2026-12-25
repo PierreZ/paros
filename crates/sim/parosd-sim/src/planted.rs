@@ -5,11 +5,14 @@
 //! [`Break::TruncatesAtOnce`] change the settings of the machine.
 //! [`Break::NoDiskless`], [`Break::WaitsForSeat`], [`Break::TwoProxyLeaders`]
 //! and [`Break::TwoReplicas`] give a task a network that carries nothing.
-//! [`Break::StopsWithNoFault`] ends the machine from outside.
-//! [`Break::PastTheEdge`] stops more machines than a
-//! journal can lose (`program.rs`). [`Break::MatchmakersStay`] loses what the
-//! controllers of a journal send, and [`Break::RetiresNodes`] adds a call to it
-//! (`watch.rs`). The breaks of `status` change what
+//! [`Break::StopsWithNoFault`] ends the machine from
+//! outside. [`Break::StoresAnotherValue`] changes what a store writes,
+//! [`Break::ForgetsARecord`] what a node answers (`journals.rs`), and
+//! [`Break::OpensByNameAlone`] what a client asks (`wall.rs`).
+//! [`Break::PastTheEdge`] stops more machines than a journal can lose, and
+//! [`Break::InitTrustsMachines`] takes their disks (`program.rs`). [`Break::MatchmakersStay`] loses what the controllers of a
+//! journal send, and [`Break::RetiresNodes`] adds a call to it (`watch.rs`).
+//! The breaks of `status` change what
 //! `parosctl` read, and [`Break::HealthHidesTask`] what the judge of the health
 //! read (`status.rs`). The breaks of the chain are in its clients (`chain.rs`).
 //! The other ones change the calls of the control journal ([`crate::line`]). The
@@ -62,6 +65,14 @@ pub enum Break {
     /// At the end, two machines stop that carry nodes of one journal. A grid of
     /// 2 x 2 has then no whole row or no whole column.
     PastTheEdge,
+    /// At the end, two machines that carry nodes or matchmakers in force of one
+    /// journal of the cell lose their disks, and the harness reads the refusal of `cell
+    /// init` as "ready". It shows that the judge sees a "ready" for a dead cell.
+    InitTrustsMachines,
+    /// The harness reads the "ready" of `cell init` as a refusal when a journal
+    /// of the cell lost a quorum of its first members, and healed. It shows that
+    /// the judge sees such a refusal.
+    InitTrustsPlan,
     /// While a machine is held down at the end, the controllers of the journals
     /// say nothing to a matchmaker, so no set of matchmakers moves.
     MatchmakersStay,
@@ -119,6 +130,8 @@ pub enum Break {
     /// No record of a controller that gives seats lands, and the controller gets
     /// no answer.
     NeverSeats,
+    /// No record that creates a journal lands, and the controller gets no answer.
+    NeverBooks,
     /// The controller books a new journal with no spares, one time in two.
     FewSpares,
     /// A machine gives for ever the first description of a created journal. The
@@ -132,6 +145,22 @@ pub enum Break {
     TruncatesAtOnce,
     /// A machine stops as if its disk had failed, at a random moment.
     StopsWithNoFault,
+    /// A machine opens a journal by its name alone, whatever the tenant. The
+    /// harness changes the question: it shows that the judge sees such an
+    /// answer.
+    OpensByNameAlone,
+    /// A machine lists the tenants without the last one. The harness changes the
+    /// answer: it shows that the judge sees such an answer.
+    ListsAnOldState,
+    /// The store of one node of the control journal holds another value than
+    /// the one that the node voted for.
+    StoresAnotherValue,
+    /// After the faults stop, a node of a created journal answers a read of its
+    /// end without the last record, as if the journal never had it.
+    ForgetsARecord,
+    /// `cell init` on a formed cell gives the two journals of the cell the id of
+    /// each other. The harness changes the plan that it reads.
+    InitChangesThePlan,
 }
 
 impl Break {
@@ -151,6 +180,8 @@ impl Break {
             | Self::TwoProxyLeaders
             | Self::TwoReplicas
             | Self::PastTheEdge
+            | Self::InitTrustsMachines
+            | Self::InitTrustsPlan
             | Self::MatchmakersStay
             | Self::OpensOld
             | Self::RetiresNodes
@@ -172,10 +203,16 @@ impl Break {
             | Self::ChainTrustsSilence
             | Self::RegistersUnasked
             | Self::NeverSeats
+            | Self::NeverBooks
             | Self::FewSpares
             | Self::NeverTruncates
             | Self::TruncatesAtOnce
-            | Self::StopsWithNoFault => false,
+            | Self::StopsWithNoFault
+            | Self::OpensByNameAlone
+            | Self::ListsAnOldState
+            | Self::StoresAnotherValue
+            | Self::ForgetsARecord
+            | Self::InitChangesThePlan => false,
         }
     }
 

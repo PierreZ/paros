@@ -10,9 +10,12 @@ use std::time::Duration;
 
 use journal_sim::campaign::spread;
 use journal_sim::level::Level;
+use moonpool_sim::engine::Kind;
 use moonpool_sim::{GroupFaults, SimulationBuilder};
 
+use crate::departure::Departure;
 use crate::machine::Machine;
+use crate::must_reach;
 use crate::planted::Break;
 use crate::program::{FORM_FOR, Program, USE_FOR, waves};
 use crate::replacements::{self, Replacements};
@@ -40,6 +43,26 @@ impl Tally {
     }
 }
 
+/// How the faults of a run come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// In one long window.
+    Long,
+    /// In [`waves`] ([`Campaign::in_waves`]).
+    Waves,
+    /// In waves, with no timed restart ([`Campaign::aimed`]).
+    Aimed,
+    /// In one long window, and every first machine loses its disk
+    /// ([`Campaign::replaces`]).
+    Replaces,
+}
+
+impl Mode {
+    fn is_in_waves(self) -> bool {
+        matches!(self, Self::Waves | Self::Aimed)
+    }
+}
+
 /// The run of many seeds at one level.
 #[derive(Clone, Copy, Debug)]
 pub struct Campaign {
@@ -48,8 +71,7 @@ pub struct Campaign {
     seeds: usize,
     replay: Option<u64>,
     canary: bool,
-    waves: bool,
-    replaces: bool,
+    mode: Mode,
     planted: Option<Break>,
 }
 
@@ -58,10 +80,8 @@ pub struct Campaign {
 pub struct Report {
     /// The fault level.
     pub level: Level,
-    /// Did the faults come in waves?
-    pub waves: bool,
-    /// Did every first machine lose its disk in turn?
-    pub replaces: bool,
+    /// How the faults came.
+    pub mode: Mode,
     /// How many seeds ran.
     pub seeds: usize,
     /// Each seed that failed or stalled, with the cause.
@@ -82,8 +102,7 @@ impl Campaign {
             seeds,
             replay: None,
             canary: false,
-            waves: false,
-            replaces: false,
+            mode: Mode::Long,
             planted: None,
         }
     }
@@ -107,7 +126,21 @@ impl Campaign {
     /// because the cell works between two windows.
     #[must_use]
     pub fn in_waves(mut self) -> Self {
-        self.waves = true;
+        self.mode = Mode::Waves;
+        self
+    }
+
+    /// Runs the faults in [`waves`], and the fault engine restarts and wipes no
+    /// machine: no timed restart, no power loss, no crash at a hint or after
+    /// rot. A machine stops only when `line.rs` aims at the controller, or when
+    /// its own disk failed. The faults of the network, the disks, the clocks and
+    /// the CPU stay as the level gives them. With timed restarts the
+    /// journal of the election seldom has a quorum for long, so no other machine
+    /// takes the turn of a controller that stopped. These seeds come beside
+    /// those of [`Campaign::in_waves`], which have every fault.
+    #[must_use]
+    pub fn aimed(mut self) -> Self {
+        self.mode = Mode::Aimed;
         self
     }
 
@@ -115,7 +148,7 @@ impl Campaign {
     /// faults of the level ([`replacements`]). Such a seed is long too.
     #[must_use]
     pub fn replaces(mut self) -> Self {
-        self.replaces = true;
+        self.mode = Mode::Replaces;
         self
     }
 
@@ -143,8 +176,7 @@ impl Campaign {
         };
         let mut report = Report {
             level: self.level,
-            waves: self.waves,
-            replaces: self.replaces,
+            mode: self.mode,
             seeds: 0,
             red: Vec::new(),
             counts: Counts::new(),
@@ -167,17 +199,26 @@ impl Campaign {
         let Self {
             level,
             planted,
-            waves,
-            replaces,
+            mode,
             ..
         } = *self;
+        let (waves, replaces) = (mode.is_in_waves(), mode == Mode::Replaces);
         // At every level a machine loses its disk in this mode.
-        let kinds = if replaces {
+        let mut kinds = if replaces {
             level.max(Level::Wipe)
         } else {
             level
         }
         .kinds();
+        // A run that replaces every first machine needs each of them back. An
+        // aimed run has only the stops that hit the controller.
+        let departs = level >= Level::LongDown && matches!(mode, Mode::Long | Mode::Waves);
+        if departs {
+            kinds.push(Kind::Stop);
+        }
+        if mode == Mode::Aimed {
+            kinds.retain(|kind| !matches!(kind, Kind::Reboot | Kind::Wipe));
+        }
         let use_for = if replaces {
             replacements::USE_FOR
         } else {
@@ -186,7 +227,10 @@ impl Campaign {
         let builder = SimulationBuilder::new()
             .processes(self.machines, move || Box::new(Machine { level, planted }))
             .faults(GroupFaults::Dynamic)
-            .only(&kinds);
+            .only(&kinds)
+            // Each seed has some of the moves of `line.rs`. With all of them, a
+            // controller seldom serves long enough to change the cell.
+            .swarm_operations();
         let tally = tally.clone();
         let builder = level
             .apply_to(true, &[GROUP], None, builder)
@@ -197,6 +241,7 @@ impl Campaign {
                     level,
                     replaces,
                     planted,
+                    early: None,
                 })
             });
         let builder = if waves {
@@ -210,6 +255,11 @@ impl Campaign {
         };
         let builder = if replaces {
             builder.fault_factory(|| Box::new(Replacements))
+        } else {
+            builder
+        };
+        let builder = if departs {
+            builder.fault_factory(|| Box::new(Departure))
         } else {
             builder
         };
@@ -261,12 +311,15 @@ impl Report {
     #[must_use]
     pub fn text(&self) -> String {
         let mut level = format!("{:?}", self.level).to_lowercase();
-        if self.waves {
-            level.insert_str(0, "waves ");
-        }
-        if self.replaces {
-            level.insert_str(0, "replaces ");
-        }
+        level.insert_str(
+            0,
+            match self.mode {
+                Mode::Long => "",
+                Mode::Waves => "waves ",
+                Mode::Aimed => "aimed ",
+                Mode::Replaces => "replaces ",
+            },
+        );
         let mut text = String::new();
         for line in &self.story {
             let _ = writeln!(text, "{line}");
@@ -280,6 +333,7 @@ impl Report {
         for (what, count) in &self.counts {
             let _ = writeln!(text, "  {count:>6} {what}");
         }
+        let _ = writeln!(text, "{}", must_reach::END);
         text
     }
 }
