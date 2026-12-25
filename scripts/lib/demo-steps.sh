@@ -67,11 +67,14 @@ read_all() {
   echo "the journal holds its ${#written[@]} records"
 }
 
+# The text of `status', also when its code says that the cell is not available.
+status() { parosctl status "$@" || true; }
+
 # The number of the machine that `status' names as the controller.
 controller() {
   local at n
   says "^  Controller  *- [0-9][0-9.:]*$" parosctl status
-  at=$(parosctl status | sed -n 's/^  Controller  *- //p')
+  at=$(status | sed -n 's/^  Controller  *- //p')
   for n in $MACHINES; do [ "$(socket_of "$n")" != "$at" ] || echo "$n"; done
 }
 
@@ -100,15 +103,18 @@ step_first_record() {
   says "^  1. acme/orders$" parosctl list acme
   parosctl show acme/orders
   says "^The cell is available\.$" parosctl status
-  parosctl status
+  parosctl status || fail "\`status' of an available cell ends with code $?"
 }
 
 # The control: with these disks the records are gone, so the script fails here.
 step_forget() {
-  local nodes lost n
-  echo "== the control: two nodes of the journal lose their disks at once"
-  # The first command after this one must not wait for long.
-  export PAROS_TIMEOUT=20
+  local nodes lost n at first now
+  # All five die: a leader that lives still knows every record, and it can answer
+  # a read before it stops, or move the journal to its spare.
+  echo "== the control: all five die, and two nodes of the journal lose their disks"
+  # The next command fails after this time. It is several times what a cell that
+  # lost no disk needs to come back from a stop of all five.
+  export PAROS_TIMEOUT=60
   # The first node of each row: one whole column of the grid, and no row is left.
   nodes=$(parosctl show acme/orders | sed -n 's/^.*row [0-9]*: \([0-9.:]*\),.*/\1/p')
   lost=
@@ -116,9 +122,19 @@ step_forget() {
     ! grep -qxF "$(socket_of "$n")" <<<"$nodes" || lost="$lost $n"
   done
   [ "$(wc -w <<<"$lost")" -eq 2 ] || fail "\`show' does not name two rows of nodes: $nodes"
+  # `status details' names the members of a journal that is whole.
+  says "^  Health  *- Healthy$" parosctl status
+  # `show' names the first members. After a move, these two could be in one row.
+  at='\([0-9.]*:[0-9]*\)'
+  first=$(parosctl show acme/orders | sed -n "s/^.*row [0-9]*: $at, $at\$/\1\n\2/p" | sort)
+  now=$(status details | sed -n 's/^  acme\/orders  *healthy  *members \(.*\)   spares.*/\1/p')
+  [ "$(tr -d ' ' <<<"$now" | tr , '\n' | sort)" = "$first" ] ||
+    fail "the journal moved before the loss: from ${first//$'\n'/, } to $now"
   # shellcheck disable=SC2086
-  kill_machines $lost
-  for n in $lost; do wipe_machine "$n"; done
+  kill_machines $MACHINES
+  for n in $MACHINES; do
+    if [[ " $lost " == *" $n "* ]]; then wipe_machine "$n"; else start_machine "$n"; fi
+  done
   read_all
 }
 
@@ -153,25 +169,28 @@ step_the_controller_dies() {
   says "^The cell is available\.$" parosctl status
 }
 
-# step_a_machine_loses_its_disk HEALTH: it joins again as a new machine, and then
-# `status' gives the health of the journals as HEALTH.
-step_a_machine_loses_its_disk() {
-  local began health=$1
-  echo "== a machine loses its disk: it joins again as a new machine"
-  # The journals must heal between two losses.
-  says "^  Health  *- Healthy$" parosctl status
-  began=$(now)
-  wipe_machine 4
-  # `status details' says that the address answers once the cell holds the new
-  # machine there.
-  says "^  $(socket_of 4)  *answers" parosctl status details
-  echo "the cell took the new machine $(since "$began") after the start of the wipe"
-  says "^  Health  *- $health" parosctl status
-  echo "\`status' says '$health' $(since "$began") after the start of the wipe"
-  says "^The cell is available\.$" parosctl status
-  wrote parosctl write acme/orders "a disk is lost"
+# Three of the five machines lose their disks, one after the other: more than the
+# spares of a journal at its birth, so the controller must give new ones. Each
+# machine joins again as a new one, and the journals are healthy before the next.
+step_three_disks_are_lost() {
+  local began n
+  for n in 4 1 2; do
+    echo "== machine $n loses its disk: it joins again as a new machine"
+    # The journals must heal between two losses.
+    says "^  Health  *- Healthy$" parosctl status
+    began=$(now)
+    wipe_machine "$n"
+    # `status details' says that the address answers once the cell holds the new
+    # machine there.
+    says "^  $(socket_of "$n")  *answers" parosctl status details
+    echo "the cell took the new machine $(since "$began") after the start of the wipe"
+    says "^  Health  *- Healthy$" parosctl status
+    echo "\`status' says Healthy $(since "$began") after the start of the wipe"
+    says "^The cell is available\.$" parosctl status
+    wrote parosctl write acme/orders "disk $n is lost"
+    read_all
+  done
   parosctl create acme/refunds
   parosctl write acme/refunds "on a new disk"
   [ "$(parosctl read acme/refunds)" = "on a new disk" ] || fail "the new journal lost its record"
-  read_all
 }

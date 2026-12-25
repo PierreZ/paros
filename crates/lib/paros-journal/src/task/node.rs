@@ -8,7 +8,6 @@ mod patience;
 mod repeat;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
 
 use moonpool_buggify::{buggify_fault_with_prob, buggify_with_prob, hint};
 use paros_consensus::contract::feedback::MatchmakerFeedback;
@@ -24,11 +23,13 @@ use paros_consensus::{Ballot, ColocatedNode, Message, NodeId, Slot, WriteOp};
 use self::patience::Patience;
 use self::repeat::LastBeat;
 use crate::config::{Address, AddressBook, JournalConfig, Replication, Role};
-use crate::ports::{Clock, Network, Random, Scrubbed, Storage};
+use crate::ports::{Clock, Network, Random, Storage};
 use crate::race::{First, first};
 use crate::shard;
 use crate::task::counted::Counted;
 use crate::task::reads::{Reads, Taken, page};
+use crate::task::relaxed::Relaxed;
+use crate::task::rests::Rests;
 use crate::task::{
     TAKE_AT_ONCE, TaskError, announce_to, ask_for_members, next_beat_after, send_results,
 };
@@ -108,6 +109,10 @@ struct Moving {
     since: u64,
 }
 
+/// The most ticks for which a simulation holds the garbage collection of
+/// one ballot of a node ([`Node::holds_gc`]): 10 s at the default tick.
+const GC_HOLD_TICKS: u64 = 200;
+
 /// Where a move started at `moving` stands for a node at `ballot` that
 /// leads or not ([`Node::answer_moves`]).
 #[derive(Debug, PartialEq, Eq)]
@@ -154,6 +159,8 @@ struct Node<'a, S, N, C> {
     book: AddressBook,
     core: ColocatedNode,
     storage: S,
+    /// The learned slots that wait for the next sync.
+    relaxed: Relaxed,
     network: N,
     clock: C,
     /// The last beat that this node sent as a leader.
@@ -187,13 +194,9 @@ struct Node<'a, S, N, C> {
     /// The passes of the scrub that must still end before the node reports
     /// its store whole.
     passes: Passes,
-    /// The scrub rests until this time
-    /// ([`Tunables::scrub_rest`](crate::config::Tunables::scrub_rest)).
-    rests_until: Duration,
-    /// A pass of the scrub found no damage: the next one starts at this time
-    /// ([`Tunables::scrub_pass_rest`](crate::config::Tunables::scrub_pass_rest)),
-    /// or at once when the node owes a pass.
-    next_pass: Duration,
+    /// The rests of the scrub. A node that owes a pass does not rest after
+    /// a whole one.
+    rests: Rests,
     /// The storage read nothing at the last scrub, although a pass was due
     /// soon: it waits for a write, and keeps the pace of a member.
     waits: bool,
@@ -219,8 +222,9 @@ struct Node<'a, S, N, C> {
     /// the first draw.
     drawn: Option<Place>,
     /// The ballot at which a simulation last drew whether this node holds
-    /// its garbage collection, and the draw; `None` before the first.
-    gc_hold: Option<(Ballot, bool)>,
+    /// its garbage collection, the draw, and the tick of the draw; `None`
+    /// before the first.
+    gc_hold: Option<(Ballot, bool, u64)>,
     /// Whether the node drained a batch since it last opened a page
     /// ([`Node::drain_and_open_page`]): the core may have one more.
     drained: bool,
@@ -334,6 +338,7 @@ where
         book: AddressBook::new(config),
         core,
         storage,
+        relaxed: Relaxed::default(),
         network,
         clock,
         last_beat: LastBeat::default(),
@@ -345,8 +350,7 @@ where
         grid_columns: BTreeSet::new(),
         retiring: BTreeSet::new(),
         passes: Passes::after_load(spare),
-        rests_until: Duration::ZERO,
-        next_pass: Duration::ZERO,
+        rests: Rests::default(),
         waits: false,
         asked: BTreeMap::new(),
         learned: None,
@@ -426,7 +430,8 @@ where
     /// batch back at once, with its hint of the leader, which it keeps only
     /// in memory: it never waits for a persist.) Any other packet answers
     /// at once from the state of the node (a read, a call, a feedback), so
-    /// the node first persists what it took before it.
+    /// the node first persists what it took before it (its learned slots can
+    /// wait, [`Relaxed`]: what they hold is chosen, and stays so).
     async fn take_waiting(&mut self) -> Result<Flow, TaskError> {
         for _ in 1..TAKE_AT_ONCE {
             let First::Left(packet) = first(self.network.receive(), std::future::ready(())).await
@@ -564,11 +569,11 @@ where
     async fn scrub(&mut self) -> Result<(), TaskError> {
         let soon = self.passes.begin(!self.core.is_acceptor());
         let start = self.clock.now();
-        if (!soon || self.waits) && start < self.rests_until {
+        if (!soon || self.waits) && self.rests.scrub_rest_at(start) {
             probe!(reachable, "paros-journal: a node rests from its scrub");
             return Ok(());
         }
-        if !self.passes.owes() && start < self.next_pass {
+        if !self.passes.owes() && self.rests.pass_rest_at(start) {
             probe!(reachable, "paros-journal: a node rests after a whole scrub");
             return Ok(());
         }
@@ -584,17 +589,8 @@ where
         let scrub = scrub.map_err(TaskError::Storage)?;
         self.passes.end(scrub.found);
         self.waits = soon && !scrub.read;
-        // A call that read nothing says nothing about the disk.
-        if scrub.read {
-            let tunables = &self.config.tunables;
-            let end = self.clock.now();
-            let took = end.saturating_sub(start);
-            let rest = took.saturating_mul(tunables.scrub_rest);
-            self.rests_until = end.saturating_add(rest.min(tunables.scrub_rest_most));
-            if scrub.found == Scrubbed::Pass {
-                self.next_pass = end.saturating_add(tunables.scrub_pass_rest);
-            }
-        }
+        let end = self.clock.now();
+        self.rests.end((start, end), scrub, &self.config.tunables);
         Ok(())
     }
 
@@ -922,12 +918,33 @@ where
             .any(|floor| self.core.may_retire(*floor))
     }
 
+    /// Writes `writes` as one batch, and repeats the last beat while the disk
+    /// is slow. Whether there was something to write.
+    async fn persist(&mut self, writes: &[WriteOp]) -> Result<bool, TaskError> {
+        if writes.is_empty() {
+            return Ok(false);
+        }
+        self.last_beat
+            .repeated_in(
+                &self.core,
+                (&self.network, &self.clock),
+                self.config.tunables.repeats(),
+                self.storage.persist(writes),
+            )
+            .await
+            .map_err(TaskError::Storage)?;
+        Ok(true)
+    }
+
     /// What each beat does, and whether the node retired at it.
     async fn beat_and_scrub(&mut self) -> Result<Flow, TaskError> {
         self.beat();
         self.announce().await;
-        // The beat leaves before the node waits for its scrub.
+        // The beat leaves before the node waits for its disk.
         self.drain().await?;
+        let wait = self.config.tunables.learned_wait;
+        let waited = self.relaxed.beat(self.clock.now(), wait);
+        self.persist(&waited).await?;
         self.scrub().await?;
         if self.retires_on_its_own().await {
             return Ok(Flow::Retired);
@@ -1165,20 +1182,23 @@ where
     /// Whether this node holds its garbage collection now. A simulation
     /// draws it once for each ballot of the node, and only while the faults
     /// run: the registrations of the campaigns stay above the watermark for
-    /// one leadership, so that a handover of the matchmakers hands over a
-    /// registry of many pages. A late collection is inside the contract
-    /// (it is liveness only), and the core asks again at each `resend_gc`.
+    /// at most [`GC_HOLD_TICKS`] ticks of that ballot, so that a handover of
+    /// the matchmakers can hand over a registry of many pages. A late
+    /// collection is inside the contract (it is liveness only), and the core
+    /// asks again at each `resend_gc`. The hold ends on its own, so a
+    /// leadership that lasts for ever still ends the move it started.
     fn holds_gc(&mut self) -> bool {
-        let ballot = self.core.ballot();
-        let held = match self.gc_hold {
-            Some((drawn, held)) if drawn == ballot => held,
+        let (ballot, now) = (self.core.ballot(), self.core.ticks());
+        let (held, since) = match self.gc_hold {
+            Some((drawn, held, since)) if drawn == ballot => (held, since),
             _ => {
                 let held = buggify_fault_with_prob!(0.3);
-                self.gc_hold = Some((ballot, held));
-                held
+                self.gc_hold = Some((ballot, held, now));
+                (held, now)
             }
         };
-        held && !moonpool_buggify::buggify_is_recovering()
+        held && now.saturating_sub(since) < GC_HOLD_TICKS
+            && !moonpool_buggify::buggify_is_recovering()
     }
 
     /// The beat: one tick of the core, with the re-sends around it (the
@@ -1661,7 +1681,7 @@ where
     /// was about to decide the log.
     ///
     /// The page is drained at once, so what the node answers between two
-    /// pages comes from a durable state.
+    /// pages comes from a durable state, or from slots that a quorum chose.
     async fn drain_and_open_page(&mut self) -> Result<(), TaskError> {
         self.drain().await?;
         if std::mem::take(&mut self.drained) {
@@ -1677,7 +1697,8 @@ where
     /// await, as the contract of `Ready` asks of an async driver ("Async
     /// drivers"). The core then holds the flight rule itself: it panics on
     /// any input until [`ColocatedNode::durable`] gives the flight back,
-    /// and the loop gives it back only after the persist.
+    /// and the loop gives it back only after the persist, or at once for a
+    /// batch that needs none ([`Relaxed`]).
     async fn drain(&mut self) -> Result<(), TaskError> {
         loop {
             // The set that the core believes in force names where its
@@ -1705,17 +1726,14 @@ where
                 .collect();
             let flight = ready.release();
             // 1. Persist. From here the batch survives a crash.
+            //    Learned slots alone wait for the next sync ([`Relaxed`]).
             if !writes.is_empty() {
-                self.last_beat
-                    .repeated_in(
-                        &self.core,
-                        (&self.network, &self.clock),
-                        self.config.tunables.repeats(),
-                        self.storage.persist(&writes),
-                    )
-                    .await
-                    .map_err(TaskError::Storage)?;
-                hint!("paros-journal: a node batch is durable, not sent").await;
+                let writes = self.relaxed.join(writes, self.clock.now());
+                if self.persist(&writes).await? {
+                    hint!("paros-journal: a node batch is durable, not sent").await;
+                } else {
+                    hint!("paros-journal: the learned slots of a node wait for a sync").await;
+                }
             }
             self.core.durable(flight);
             // A move or a campaign that this batch started, and a view
@@ -1999,6 +2017,7 @@ mod tests {
     use std::rc::Rc;
     use std::sync::Mutex;
     use std::task::{Context, Poll, Waker};
+    use std::time::Duration;
 
     use paros_consensus::Value;
     use paros_consensus::contract::{AcceptorWrite, MemStorage, Party};
@@ -3104,12 +3123,57 @@ mod tests {
         step: 0,
     };
 
-    /// A walk over many pages, here the apply of 200 slots that the decision
+    /// A clock that moves only when the node sleeps, by the time that it asked.
+    struct Sleeper<'a>(&'a Cell<Duration>);
+
+    impl Clock for Sleeper<'_> {
+        fn now(&self) -> Duration {
+            self.0.get()
+        }
+
+        async fn sleep(&self, duration: Duration) {
+            NextPoll.sleep(duration).await;
+            self.0.set(self.0.get() + duration);
+        }
+    }
+
+    /// The learned slots of a quiet journal wait for no vote: the node writes
+    /// them once they waited for `learned_wait`, and not before.
+    #[test]
+    fn a_quiet_node_writes_its_learned_slots_after_their_wait() {
+        let mut config = journal(1);
+        // The node does not campaign: a promise would bring a sync.
+        config.tunables.election_ticks = (1000, 1000);
+        let (persists, now) = (Cell::new(0), Cell::new(Duration::ZERO));
+        let script = Script {
+            inbox: Mutex::new((0..3).map(|slot| (0, decided(slot))).collect()),
+            sent: Mutex::default(),
+            persists: &persists,
+        };
+        let storage = Sink {
+            image: Some(MemStorage::new(config.node_config(NodeId(1)))),
+            persists: &persists,
+        };
+        let run = run_node(&config, NodeId(1), storage, &script, Sleeper(&now), Unused);
+        let mut run = pin!(run);
+        let wait = config.tunables.learned_wait;
+        poll_until(run.as_mut(), || now.get() >= wait / 2);
+        assert!(script.inbox.lock().unwrap().is_empty(), "it took the slots");
+        assert_eq!(persists.get(), 0, "the slots wait for a sync");
+        poll_until(run.as_mut(), || {
+            now.get() >= wait + 2 * config.tunables.tick
+        });
+        assert_eq!(persists.get(), 1, "one write holds them");
+    }
+
+    /// A walk over many pages, here the apply of 4096 slots that the decision
     /// of the first one releases, does not keep a packet waiting until its
     /// last page.
     #[test]
     fn a_packet_goes_between_two_pages_of_a_recovery() {
-        let packets = (0..200).rev().map(|slot| (0, decided(slot)));
+        // Learned slots alone go to the disk after 16 batches: four
+        // persists store the slots, and the walk makes four more.
+        let packets = (0..4096).rev().map(|slot| (0, decided(slot)));
         let (persists, sent) = run_script(
             &journal(1),
             Duration::ZERO,
@@ -3154,17 +3218,20 @@ mod tests {
                 beat: 1,
             },
         };
-        // The node stores the decisions in about 30 persists, then applies
-        // them in 30 pages and more. The leader beats once in each of the
+        // The node stores the decisions in a few persists, since learned slots
+        // wait for a sync, then applies them in 60 pages: a report at each beat
+        // makes a page a persist. The leader beats once in each of the
         // first `BEATS` persists, so until then the node may not campaign.
-        let slots = 30 * 64;
+        let slots = 60 * 64;
         let packets = (0..slots).rev().flat_map(|slot| {
             let beat = (slot % 32 == 0).then(|| (0, beat()));
             std::iter::once((0, decided(slot))).chain(beat)
         });
-        let beats = (0..BEATS).map(|persists| (persists, beat()));
+        // Two more beats let the walk pass that point.
+        let beats = (0..BEATS + 2).map(|persists| (persists, beat()));
         let slow = config.tunables.tick + Duration::from_millis(10);
         let (persists, sent) = run_script(&config, slow, packets.chain(beats));
+
         assert!(persists > BEATS, "only {persists} persists");
         let campaign = sent.iter().find(|(_, packet, done)| {
             *done <= BEATS

@@ -59,7 +59,10 @@ bounds of L21, L25 and L27.
    matchmaker loops take one input, step their role, write the batch, and
    only then send. A role holds its inputs while a batch is in flight. A
    node also steps the peer messages and batches that already wait, and
-   writes them in one batch (a group commit). The
+   writes them in one batch (a group commit). A node and a replica keep a
+   batch of learned slots alone in memory until the next batch that needs a
+   sync, until 1,024 writes wait, or until the first beat after `Tunables::learned_wait`
+   (`src/task/relaxed.rs`). The
    controller persists nothing: each beat it asks for feedback and carries
    the order of the rules; it runs the matchmaker handovers itself.
 5. `src/wire.rs`: the ten calls of the protocol, which carry the types of

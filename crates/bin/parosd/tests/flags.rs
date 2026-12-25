@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::net::SocketAddr;
+use std::net::TcpListener;
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::process::Command;
@@ -150,4 +151,18 @@ fn a_known_variable_with_a_wrong_value_gets_the_error_of_the_value() {
         assert_eq!(code, Some(70), "{printed}");
         assert!(printed.contains(error), "{name}: {printed}");
     }
+}
+
+#[test]
+fn an_address_that_another_process_has_is_named() {
+    let taken = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let listen = taken.local_addr().expect("an address").to_string();
+    let dir = std::env::temp_dir().join(format!("parosd-taken-{}", std::process::id()));
+    let data = dir.to_str().expect("a path of UTF-8");
+    let (code, printed) = start(&["--listen", &listen, "--data", data], "PAROSD_LOG", "info");
+    std::fs::remove_dir_all(&dir).expect("parosd made its directory");
+    // A start after the other process ended works.
+    assert_eq!(code, Some(75), "{printed}");
+    let error = format!("another process listens on {listen}\n");
+    assert!(printed.ends_with(&error), "{printed}");
 }

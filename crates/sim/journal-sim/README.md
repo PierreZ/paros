@@ -43,6 +43,11 @@ rule.
   (departure M12): a record under a misdirected, torn or lost write is not
   among them. It judges inside the process of the node, at each report
   (`src/under_test/whole.rs`).
+- **held**: a node or a replica reports its watermark only when each slot
+  below it is on its disk: the garbage collection counts on that report. It
+  judges inside the process of the learner, at each batch with a report (a
+  leader counts its own one) and at each message that carries one
+  (`src/under_test/held.rs`).
 - **silent batchers**: a handle sends no copy of a request to a batcher that
   just left one with no reply for a re-send period, while another batcher
   left no copy of the last periods with no reply (departure D20).
@@ -220,6 +225,9 @@ node).
 | mark | `paros-journal: a matchmaker announces itself to the controllers` | a matchmaker tells each controller that did not ask it for feedback for two controller beats where it is |
 | mark | `paros-journal: a node gives a batch back` | a node that does not lead gives a batch back to its sender, with a hint |
 | mark | `paros-journal: a node persists the packets that wait at once` | a node steps the packets that wait behind its input, and persists them once (group commit) |
+| mark | `paros-journal: learned slots waited their whole time` | a quiet task writes the learned slots that waited for a sync (`Tunables::learned_wait`) |
+| mark | `paros-journal: many learned slots go to the disk with no sync` | a task writes many learned slots before a sync comes (a buggify lowers the number) |
+| mark | `journal-sim: a crash takes learned slots that waited` | a crash takes learned slots that no report named: the task learns them again |
 | mark | `paros-journal: a replica persists the packets that wait at once` | a replica steps the packets that wait behind its input, and persists them once (group commit) |
 | mark | `paros-journal: a lost replica holds again what it reported` | a replica whose store was lost is a whole copy of the tier again (`shard::replicas`) |
 | mark | `paros-journal: a proxy leader runs the Phase 2 of a slot` | a proxy leader sends the `Accept`s of a slot that a leader delegated, or its `Commit` (§3.1) |
@@ -291,6 +299,8 @@ node).
 | mark | `paros-journal: a node at its read bound refuses a read` | a node that holds `held_calls` reads or readers answers a new read busy (L27) |
 | mark | `paros-journal: a node rests from its scrub` | a member leaves its disk to the journal after a scrub (`Tunables::scrub_rest`) |
 | mark | `paros-journal: a node rests after a whole scrub` | a node whose store a pass found whole waits before the next pass (`Tunables::scrub_pass_rest`) |
+| mark | `paros-journal: a replica rests from its scrub` | a replica leaves its disk to the journal after a scrub (`Tunables::scrub_rest`) |
+| mark | `paros-journal: a replica rests after a whole scrub` | a replica whose store a pass found whole waits before the next pass (`Tunables::scrub_pass_rest`) |
 | mark | `paros-journal: a leader repeats its beat during a disk wait` | a call of the storage of a leader outlasts a tick (`Tunables::repeated_beats`) |
 
 ### Each step of a matchmaker handover (MMP §5)
@@ -434,6 +444,8 @@ node).
 | mark | `journal-sim: a peer heals a damaged sealed state` | a node that lost its sealed state takes it again from the trim point of a peer |
 | mark | `journal-sim: an older sealed state ends no damage` | a node that lost its sealed state took an older one from a peer that lags: the state goes beside the damaged entry, and the node does not report its store whole (#2068 (an older state ends the damage)) |
 | mark | `journal-sim: learned slots end the loss of a state` | a node that lost its sealed state holds an older one, and learned every slot from there up to the lost floor: its store is whole again with no new truncate |
+| mark | `journal-sim: a scrub writes the base of a node again` | a node that lost its sealed state learned every slot below the lost floor with no new truncate: the scrub of its store ends the damage |
+| mark | `journal-sim: a node boots from a base that lost its metainfo` | a node learned every slot below the floor of its damaged state, and a crash stopped the scrub that wrote the base again after the entry and before the metainfo: the node boots from that base, with the slots above it (#2104 (an old base above cleared slots)) |
 | mark | `journal-sim: the journal healed after a damage` | the journal settles after rot lost the state of a node |
 | count | `damaged` | a node that lost its state to rot never runs again under its id |
 

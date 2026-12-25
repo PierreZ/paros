@@ -235,18 +235,20 @@ fn show_prints_the_machines() {
   Matchmakers            - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
   Spare matchmakers      - 10.0.1.4:4500
   Controllers            - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
-  Proxy leaders          - 10.0.1.4:4500, 10.0.1.1:4500, 10.0.1.2:4500
-  Batchers               - 10.0.1.3:4500, 10.0.1.4:4500, 10.0.1.1:4500
-  Unbatchers             - 10.0.1.2:4500, 10.0.1.3:4500, 10.0.1.4:4500
+  Replicas               - 10.0.1.4:4500, 10.0.1.3:4500, 10.0.1.2:4500
+  Proxy leaders          - 10.0.1.1:4500, 10.0.1.4:4500, 10.0.1.2:4500
+  Batchers               - 10.0.1.1:4500, 10.0.1.3:4500, 10.0.1.4:4500
+  Unbatchers             - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
 
 By machine:
-  10.0.1.1:4500          - node, matchmaker, controller, proxy leader, batcher
-  10.0.1.2:4500          - node, matchmaker, controller, proxy leader, unbatcher
-  10.0.1.3:4500          - node, matchmaker, controller, batcher, unbatcher
-  10.0.1.4:4500          - node, spare matchmaker, proxy leader, batcher, unbatcher
+  10.0.1.1:4500          - node, matchmaker, controller, proxy leader, batcher, unbatcher
+  10.0.1.2:4500          - node, matchmaker, controller, replica, proxy leader, unbatcher
+  10.0.1.3:4500          - node, matchmaker, controller, replica, batcher, unbatcher
+  10.0.1.4:4500          - node, spare matchmaker, replica, proxy leader, batcher
 
-The cell booked these machines when it created the journal.
-`parosctl status details' prints the nodes that are its members now.
+The grid and the matchmakers are the first ones of the journal. A machine that lost its
+disk and joined again is also a spare here. `parosctl status details' prints the nodes
+that are its members now.
 ";
     assert_eq!(shown(4), expected);
     let text = shown(6);
@@ -283,8 +285,9 @@ By machine:
   10.0.1.4:4500          - node, spare matchmaker, batcher
   10.0.1.5:4500          - spare node, spare matchmaker, batcher, unbatcher
 
-The cell booked these machines when it created the journal.
-`parosctl status details' prints the nodes that are its members now.
+The grid and the matchmakers are the first ones of the journal. A machine that lost its
+disk and joined again is also a spare here. `parosctl status details' prints the nodes
+that are its members now.
 ";
     assert_eq!(
         show(
