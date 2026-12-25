@@ -109,9 +109,10 @@ fn broken(what: impl fmt::Display) -> MachineError {
 /// Runs the machine until it fails, or until a signal stops the process.
 fn machine(flags: &Flags) -> Result<(), MachineError> {
     let settings = flags.settings().map_err(broken)?;
-    // The system frees the lock when the process is gone. A write of a store runs
-    // on a thread, and the system keeps the process until that call ends, so
-    // the next process never meets a write of this one.
+    // The system frees the lock when the process is gone, and no write of this
+    // process lands on the next one. A direct write runs on a thread, and the
+    // process stays until that call ends. A buffered write only changes the page
+    // cache, which the next process reads too.
     std::mem::forget(lock(&settings.dir)?);
     wait_for_port(flags.listen).map_err(MachineError::Failed)?;
     info!("parosd {} in {}", settings.socket, settings.dir);

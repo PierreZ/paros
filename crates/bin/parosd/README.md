@@ -25,8 +25,8 @@ list is `paros_client::variables`. Kubernetes adds such variables for a service
 with the name `paros`: `enableServiceLinks: false` in the pod stops that.
 
 SIGINT and SIGTERM end the program at once with code 0. A start waits up to ten
-seconds for the lock, because the process before it can still end. The other
-exit codes:
+seconds for the lock and one second for the port, because the process before it
+can still end. The other exit codes:
 
 | Code | Meaning |
 |---|---|
@@ -36,8 +36,8 @@ exit codes:
 The program raises its soft limit of open files to the hard one: each store
 holds about four files.
 
-On Linux the program runs on `io_uring` only. When the system refuses it, the
-program ends with code 70 and names what can forbid it: the seccomp profile of the
+On Linux the program runs on `io_uring` only. When the system refuses
+`io_uring_setup`, the program ends with code 70 and names what can forbid it: the seccomp profile of the
 container must allow `io_uring_setup`, `io_uring_enter` and `io_uring_register`
 (the default one of Docker does not, `compose.seccomp.json` does), or the sysctl
 `kernel.io_uring_disabled` of the host. When the runtime cannot start for another
