@@ -87,7 +87,9 @@ test them.
   the journal of the election then loses each controller before it gives a seat
   (#2149 (a cell with no controller on slow disks)). A node, a matchmaker and a controller of a journal wait for the
   seat, which gives them a new id: a store that is empty never answers for a
-  lost one.
+  lost one. A replica keeps its index but it answers for a store, so it waits for the
+  seat too. Until then one slot in three of that journal gets no answer, and the
+  client asks again (L39 of `docs/design/known-limits.md`).
 - **It then registers its new id.** Before the controller writes that, it asks
   the address of the machine for its id. So the late first call of an id that
   lost its disk replaces nobody. A machine that reads that its own id was
@@ -95,7 +97,7 @@ test them.
 - **A booking carries its shape.** The shape is the quorum system of the
   journal and the count of each role. Every new journal has the shape
   `Shape::CELL`: four nodes on an acceptor grid of two rows and two columns,
-  three matchmakers, up to two spares of each, and three controllers, proxy
+  three matchmakers, up to two spares of each, and three replicas, controllers, proxy
   leaders, batchers and unbatchers. A later
   default never changes a journal that exists.
 - **A journal heals itself.** Each journal has its own controllers and up to
@@ -165,16 +167,26 @@ test them.
 - The matchmakers are on the three members that carry the fewest members of other
   journals. The spare matchmakers are on the other machines of the team, the
   spares of the team last.
-- The controllers, the proxy leaders, the batchers and the unbatchers hold no
-  data. Role by role, each goes to the machine of the team that answers and has
-  the fewest tasks.
+- The replicas, the controllers, the proxy leaders, the batchers and the
+  unbatchers go, role by role, to the machine of the team that answers and has the
+  fewest tasks. On a tie, a replica goes to the last one of the team, where the
+  spare node is: a member also keeps its votes, and a spare node has none.
 - A shape survives the loss of one machine, or the cell refuses it.
 
-A proxy leader, a batcher and an unbatcher have an index in place of an id.
-The machine that replaces a lost one gets its index, at the same address, so the
-configuration of the journal does not change.
-One of each role is enough to work, so three of each live through the loss of two
-machines, as the nodes of a journal with two spares do.
+A replica, a proxy leader, a batcher and an unbatcher have an index in place of
+an id. When their machine lost its disk, a new machine at the address runs the
+same index, and the configuration of the journal does not change. It runs a
+proxy leader, a batcher and an unbatcher at once, but a replica only with its
+seat, because a replica answers for a store. One proxy leader, one batcher and one unbatcher are
+enough to work, so three of each live through the loss of two machines, as the
+nodes of a journal with two spares do.
+
+A journal has three replicas, `2f + 1` for the loss of one machine (Matchmaker
+Paxos §4.5). They hold every chosen record and answer the writes. A handle reads from the nodes. The nodes
+drop their votes on a record once two replicas hold it. A replica makes no promise and casts no vote. So when a replica
+finds its own store damaged, its machine deletes the store and runs it again with
+an empty one, under the same index, and it learns the records again from the nodes
+and the other replicas.
 
 The four nodes are the grid of Compartmentalized Paxos (§3.2), in the order of
 their ids: two rows of two. A write needs one whole column, and a new leader
@@ -334,8 +346,20 @@ library in its own machine, and the journal of the election is the only server.
   refuse a cell that healed.
 - The fault tolerance of `parosctl status` counts only the nodes and the
   matchmakers of a journal, until #1987 adds the other roles. After the loss of
-  two machines, a journal can have one proxy leader left, and `status` does not
-  say that its machine must not stop.
+  two machines, a journal can have one proxy leader or one replica left, and
+  `status` does not say that its machine must not stop.
+- While the machine of one replica is down, a client waits for its own re-send,
+  0.5 s or more, on about every second write, and on each write when it takes the
+  lead every time, as `parosctl write` does. No write is lost
+  (#2090 (a silent replica slows writes)).
+- A second machine that is gone for good can take the second of the three
+  replicas of a journal. The journal still takes writes, but its next move does
+  not end, because `f + 1` replicas must hold the log. It ends when one of the
+  two machines comes back with its disk, or when a new machine at the address of
+  one takes the seat of the replica and learns the log. No campaign covers this
+  case after the replicas reported: it is one loss more than `2f + 1` replicas
+  live through, and the fault engine never makes it then. Before the first
+  report no vote was dropped, and both machines can start from an empty store.
 - The leader takes the unbatchers in turn and skips no lost one: with one of three
   gone, one copy of a write in three gets no answer, and the client sends a new copy until one
   does. A client passes over a batcher that does not answer (D20 of

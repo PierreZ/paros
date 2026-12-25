@@ -25,6 +25,8 @@ use crate::ports::{Clock, Network, ReplicaImage, Storage};
 use crate::race::{First, first};
 use crate::task::counted::Counted;
 use crate::task::reads::{Reads, Taken, page};
+use crate::task::relaxed::Relaxed;
+use crate::task::rests::Rests;
 use crate::task::{TAKE_AT_ONCE, TaskError, next_beat_after, send_results};
 use crate::wire::{ClientAnswer, Packet};
 
@@ -82,14 +84,7 @@ where
             of,
         });
     }
-    // The format marker records no count: the core boots with the counts
-    // of the journal now.
-    let counted = Counted {
-        image: &image,
-        proxy_count: config.proxy_leaders.len(),
-        replica_count: config.replicas.len(),
-    };
-    let core = ReplicaNode::new(rank, &counted, config.core_limits());
+    let core = boot(config, rank, &image);
     let new = image.is_new();
     drop(image);
     assert!(
@@ -102,12 +97,37 @@ where
         book: AddressBook::new(config),
         core,
         storage,
+        relaxed: Relaxed::default(),
         network,
         reads: Reads::default(),
         ticks: 0,
+        rests: Rests::default(),
         id,
     };
     replica.run(clock).await
+}
+
+/// The core of replica `rank` of the journal, from what its store holds.
+///
+/// The format marker records no count, so the core boots with the counts of the
+/// journal now. The caller can give a configuration that is newer than the
+/// store: its new nodes are in the book already, so no message of them admits
+/// them to the pool ([`Replica::learn_members`]), and the replica would refuse
+/// such a node when it leads.
+fn boot<I: paros_consensus::Storage>(
+    config: &JournalConfig,
+    rank: ReplicaId,
+    image: &I,
+) -> ReplicaNode {
+    let counted = Counted {
+        image,
+        proxy_count: config.proxy_leaders.len(),
+        replica_count: config.replicas.len(),
+    };
+    let mut core = ReplicaNode::new(rank, &counted, config.core_limits());
+    let nodes: Vec<_> = config.nodes.keys().copied().collect();
+    core.extend_pool(&nodes);
+    core
 }
 
 /// A replica and what it holds for the readers.
@@ -119,12 +139,16 @@ struct Replica<'a, S, N> {
     book: AddressBook,
     core: ReplicaNode,
     storage: S,
+    /// The learned slots that wait for the next sync.
+    relaxed: Relaxed,
     network: N,
     /// The readers that sent a `PreRead` or a `Read`, and the reads that
     /// the core holds.
     reads: Reads,
     /// The beats since the task started.
     ticks: u64,
+    /// The rests of the scrub.
+    rests: Rests,
     /// The id of this replica in the messages of the core
     /// ([`replica_node_id`]).
     id: paros_consensus::NodeId,
@@ -144,13 +168,13 @@ where
             // One page of an apply walk after each batch, as a node opens
             // one page of its recovery: packets that keep coming never
             // hold the walk back, and the replica beats between two pages.
-            let more = self.drain().await?;
+            let more = self.drain(&clock).await?;
             if more {
                 self.core.advance_recovery();
             }
             let wait = next_beat.saturating_sub(clock.now());
             if wait.is_zero() {
-                self.beat().await?;
+                self.beat(&clock).await?;
                 next_beat = next_beat_after(next_beat, tick, clock.now());
                 continue;
             }
@@ -166,7 +190,7 @@ where
                 }
                 First::Right(()) if more => {}
                 First::Right(()) => {
-                    self.beat().await?;
+                    self.beat(&clock).await?;
                     next_beat = next_beat_after(next_beat, tick, clock.now());
                 }
             }
@@ -195,7 +219,7 @@ where
 
     /// One beat: a tick of the core, the end of the reads that waited one
     /// read window, and a check of a part of the store.
-    async fn beat(&mut self) -> Result<(), TaskError> {
+    async fn beat(&mut self, clock: &impl Clock) -> Result<(), TaskError> {
         self.core.tick();
         self.ticks = self.ticks.saturating_add(1);
         let window = self
@@ -204,11 +228,45 @@ where
             .pending_ticks
             .max(paros_consensus::contract::limits::READ_TTL_TICKS);
         self.reads.expire(self.core_ticks(), window);
-        self.storage
-            .scrub(false)
-            .await
-            .map_err(TaskError::Storage)?;
+        let wait = self.config.tunables.learned_wait;
+        let waited = self.relaxed.beat(clock.now(), wait);
+        self.persist(&waited).await?;
+        self.scrub(clock).await
+    }
+
+    /// Checks a part of the store ([`Storage::scrub`]), with the rests of a
+    /// member of the journal
+    /// ([`Tunables::scrub_rest`](crate::config::Tunables::scrub_rest),
+    /// [`Tunables::scrub_pass_rest`](crate::config::Tunables::scrub_pass_rest)):
+    /// the nodes and the replicas of many journals share one disk.
+    async fn scrub(&mut self, clock: &impl Clock) -> Result<(), TaskError> {
+        let start = clock.now();
+        if self.rests.scrub_rest_at(start) {
+            probe!(reachable, "paros-journal: a replica rests from its scrub");
+            return Ok(());
+        }
+        if self.rests.pass_rest_at(start) {
+            probe!(
+                reachable,
+                "paros-journal: a replica rests after a whole scrub"
+            );
+            return Ok(());
+        }
+        let scrub = self.storage.scrub(false).await;
+        let scrub = scrub.map_err(TaskError::Storage)?;
+        let tunables = &self.config.tunables;
+        self.rests.end((start, clock.now()), scrub, tunables);
         Ok(())
+    }
+
+    /// Writes `writes` as one batch. Whether there was something to write.
+    async fn persist(&mut self, writes: &[WriteOp]) -> Result<bool, TaskError> {
+        if writes.is_empty() {
+            return Ok(false);
+        }
+        let durable = self.storage.persist(writes).await;
+        durable.map_err(TaskError::Storage)?;
+        Ok(true)
     }
 
     /// The beats of this replica, the clock of the reads.
@@ -283,7 +341,7 @@ where
     /// Drains one batch of the core: persist, then send, answer the clients
     /// of its slots and the reads that it served. Returns whether the batch
     /// held anything: then the next page of an apply walk may open.
-    async fn drain(&mut self) -> Result<bool, TaskError> {
+    async fn drain(&mut self, clock: &impl Clock) -> Result<bool, TaskError> {
         let ready = self.core.ready();
         if ready.is_empty() {
             ready.advance();
@@ -299,13 +357,15 @@ where
             .collect();
         ready.advance();
         // 1. Persist. From here the batch survives a crash.
+        //    Learned slots alone wait for the next sync ([`Relaxed`]).
         if !writes.is_empty() {
-            self.storage
-                .persist(&writes)
-                .await
-                .map_err(TaskError::Storage)?;
-            self.reported(&writes);
-            hint!("paros-journal: a replica batch is durable, not sent").await;
+            let writes = self.relaxed.join(writes, clock.now());
+            if self.persist(&writes).await? {
+                self.reported(&writes);
+                hint!("paros-journal: a replica batch is durable, not sent").await;
+            } else {
+                hint!("paros-journal: the learned slots of a replica wait for a sync").await;
+            }
         }
         // 2. Send.
         for (audience, message) in messages {
@@ -350,20 +410,26 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
     use std::future::Future;
     use std::io;
+    use std::pin::pin;
+    use std::rc::Rc;
+    use std::task::{Context, Poll, Waker};
+    use std::time::Duration;
 
-    use paros_consensus::contract::MemStorage;
-    use paros_consensus::journal::JournalId;
-    use paros_consensus::membership::MatchmakerId;
-    use paros_consensus::{NodeId, ReplicaNode, WriteOp};
+    use paros_consensus::contract::{MemStorage, Party};
+    use paros_consensus::journal::{Command, JournalId};
+    use paros_consensus::membership::{MatchmakerId, ReplicaId};
+    use paros_consensus::{Ballot, Message, NodeId, Slot, Storage as _, WriteOp};
 
-    use super::Replica;
+    use super::{Replica, boot};
     use crate::config::{Address, AddressBook, JournalConfig, endpoint_of, replica_node_id};
-    use crate::ports::{Network, Scrub, Storage};
-    use crate::task::counted::Counted;
+    use crate::ports::{Clock, Network, Scrub, Scrubbed, Storage};
     use crate::task::reads::Reads;
+    use crate::task::relaxed::Relaxed;
+    use crate::task::rests::Rests;
     use crate::wire::Packet;
 
     /// A store that takes every batch and holds nothing.
@@ -403,36 +469,53 @@ mod tests {
         }
     }
 
+    /// A journal whose nodes are `nodes`: the first three are its members.
+    fn journal<const N: usize>(nodes: [u64; N]) -> JournalConfig {
+        let nodes = nodes.map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let mut config = JournalConfig::new(JournalId(1), nodes, matchmakers)
+            .with_replicas([Address::from("replica-0"), Address::from("replica-1")]);
+        config.members.truncate(3);
+        config
+    }
+
+    /// Replica 0 of `config`, which starts from `image`.
+    fn booted<'a, S, N>(
+        config: &'a JournalConfig,
+        image: &MemStorage,
+        (storage, network): (S, N),
+    ) -> Replica<'a, S, N> {
+        Replica {
+            index: 0,
+            config,
+            book: AddressBook::new(config),
+            core: boot(config, ReplicaId(0), image),
+            storage,
+            relaxed: Relaxed::default(),
+            network,
+            reads: Reads::default(),
+            ticks: 0,
+            rests: Rests::default(),
+            id: replica_node_id(0),
+        }
+    }
+
+    /// The replica starts again from its store with a configuration that names
+    /// node 9, which joined the journal after the store was formatted.
+    #[test]
+    fn a_replica_starts_with_the_nodes_of_a_newer_configuration() {
+        let storage = MemStorage::new(journal([1, 2, 3]).replica_config(0));
+        let core = boot(&journal([1, 2, 3, 9]), ReplicaId(0), &storage);
+        assert!(core.config().pool().contains(&NodeId(9)));
+    }
+
     /// A configuration that names node 9, which joined the journal under a
     /// new id, teaches the replica where it is and adds it to its pool.
     #[test]
     fn a_replica_takes_a_node_that_joined_into_its_pool() {
-        let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
-        let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
-        let config = JournalConfig::new(JournalId(1), nodes, matchmakers)
-            .with_replicas([Address::from("replica-0"), Address::from("replica-1")]);
+        let config = journal([1, 2, 3]);
         let storage = MemStorage::new(config.replica_config(0));
-        let counted = Counted {
-            image: &storage,
-            proxy_count: 0,
-            replica_count: 2,
-        };
-        let core = ReplicaNode::new(
-            paros_consensus::membership::ReplicaId(0),
-            &counted,
-            config.core_limits(),
-        );
-        let mut replica = Replica {
-            index: 0,
-            config: &config,
-            book: AddressBook::new(&config),
-            core,
-            storage: Taken,
-            network: Idle,
-            reads: Reads::default(),
-            ticks: 0,
-            id: replica_node_id(0),
-        };
+        let mut replica = booted(&config, &storage, (Taken, Idle));
         assert!(!replica.core.config().pool().contains(&NodeId(9)));
         let members = [1, 2, 9].map(NodeId);
         let endpoints: BTreeMap<NodeId, _> = members
@@ -446,5 +529,232 @@ mod tests {
         replica.learn_members(&moved);
         assert!(replica.core.config().pool().contains(&NodeId(9)));
         assert_eq!(replica.book.get(NodeId(9)), Some(&Address::from("node-9")));
+    }
+
+    /// A disk that outlives the task: what a crash leaves.
+    #[derive(Clone)]
+    struct Disk(Rc<RefCell<MemStorage>>);
+
+    impl Storage for Disk {
+        type Image = ();
+        type Write = WriteOp;
+
+        fn load(&mut self) -> impl Future<Output = io::Result<()>> {
+            std::future::ready(Ok(()))
+        }
+
+        fn persist(&mut self, writes: &[WriteOp]) -> impl Future<Output = io::Result<()>> {
+            self.0.borrow_mut().apply(writes);
+            std::future::ready(Ok(()))
+        }
+
+        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<Scrub>> {
+            std::future::ready(Ok(Scrub::UNCHECKED))
+        }
+    }
+
+    /// A network that keeps each watermark that leaves, with the first slot
+    /// that the disk lacks at that time.
+    struct Reports {
+        disk: Disk,
+        sent: RefCell<Vec<(Slot, Slot)>>,
+    }
+
+    impl Network for &Reports {
+        fn send(&self, _to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
+            if let Packet::Peer {
+                message: Message::ChosenWatermark { watermark, .. },
+                ..
+            } = packet
+            {
+                let held = first_missing(&self.disk);
+                self.sent.borrow_mut().push((watermark, held));
+            }
+            std::future::ready(Ok(()))
+        }
+
+        fn receive(&self) -> impl Future<Output = io::Result<Packet>> {
+            std::future::pending()
+        }
+
+        fn host(&self, address: &Address) -> String {
+            address.0.clone()
+        }
+    }
+
+    fn first_missing(disk: &Disk) -> Slot {
+        let disk = disk.0.borrow();
+        (0..64)
+            .map(Slot)
+            .find(|slot| disk.learned(*slot).is_none())
+            .expect("a disk ends")
+    }
+
+    /// A clock that shows one time.
+    struct Stopped(Duration);
+
+    const START: Duration = Duration::from_secs(5);
+
+    impl Clock for Stopped {
+        fn now(&self) -> Duration {
+            self.0
+        }
+
+        fn sleep(&self, _duration: Duration) -> impl Future<Output = ()> {
+            std::future::pending()
+        }
+    }
+
+    /// Runs `work`, which waits for nothing, to its end.
+    fn ended<T>(work: impl Future<Output = T>) -> T {
+        match pin!(work).poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(value) => value,
+            Poll::Pending => panic!("a replica waits for nothing here"),
+        }
+    }
+
+    const BALLOT: Ballot = Ballot {
+        round: 1,
+        node: NodeId(1),
+        step: 0,
+    };
+
+    fn commit(slot: u64) -> Message {
+        Message::Commit {
+            from: Party::Node(NodeId(1)),
+            ballot: BALLOT,
+            slot: Slot(slot),
+            command: Command::Noop,
+        }
+    }
+
+    fn heartbeat(commit: u64, beat: u64) -> Message {
+        Message::Heartbeat {
+            from: NodeId(1),
+            ballot: BALLOT,
+            commit: Some(Slot(commit)),
+            config: None,
+            fence: None,
+            gc_floor: None,
+            floor: Slot(0),
+            beat,
+        }
+    }
+
+    /// A crash between a learn and the next sync takes the learned slots. No
+    /// report named them, so no other copy left for them, and the replica
+    /// learns them again. The report that names them leaves after their sync.
+    #[test]
+    fn a_crash_takes_only_learned_slots_that_no_report_named() {
+        let config = journal([1, 2, 3]);
+        let disk = Disk(Rc::new(RefCell::new(MemStorage::new(
+            config.replica_config(0),
+        ))));
+        let network = Reports {
+            disk: disk.clone(),
+            sent: RefCell::default(),
+        };
+        let image = disk.0.borrow().clone();
+        let mut replica = booted(&config, &image, (disk.clone(), &network));
+        for slot in 0..2 {
+            replica.core.step(commit(slot));
+            assert!(ended(replica.drain(&Stopped(START))).is_ok());
+        }
+        assert_eq!(replica.core.chosen_commands().count(), 2);
+        assert_eq!(first_missing(&disk), Slot(0), "the learned slots wait");
+
+        // The crash.
+        drop(replica);
+        let image = disk.0.borrow().clone();
+        let mut replica = booted(&config, &image, (disk.clone(), &network));
+        assert_eq!(replica.core.chosen_commands().count(), 0, "both are lost");
+        assert!(network.sent.borrow().is_empty(), "no report named them");
+
+        for slot in 0..2 {
+            replica.core.step(commit(slot));
+            assert!(ended(replica.drain(&Stopped(START))).is_ok());
+        }
+        replica.core.step(heartbeat(1, 1));
+        assert!(ended(replica.drain(&Stopped(START))).is_ok());
+        assert_eq!(*network.sent.borrow(), [(Slot(2), Slot(2))]);
+
+        // A quiet journal: the slot of the last commit waits for no vote.
+        replica.core.step(commit(2));
+        assert!(ended(replica.drain(&Stopped(START))).is_ok());
+        assert_eq!(first_missing(&disk), Slot(2));
+        let wait = config.tunables.learned_wait;
+        assert!(ended(replica.beat(&Stopped(START + wait / 2))).is_ok());
+        assert_eq!(first_missing(&disk), Slot(2));
+        assert!(ended(replica.beat(&Stopped(START + wait))).is_ok());
+        assert_eq!(first_missing(&disk), Slot(3));
+    }
+
+    /// A time that each scrub of [`Whole`] moves by 10 ms.
+    struct Time<'a>(&'a Cell<Duration>);
+
+    impl Clock for Time<'_> {
+        fn now(&self) -> Duration {
+            self.0.get()
+        }
+
+        fn sleep(&self, _duration: Duration) -> impl Future<Output = ()> {
+            std::future::pending()
+        }
+    }
+
+    /// A store whose every scrub takes 10 ms and ends a pass with no damage.
+    struct Whole<'a> {
+        now: &'a Cell<Duration>,
+        scrubs: &'a Cell<usize>,
+    }
+
+    impl Storage for Whole<'_> {
+        type Image = ();
+        type Write = WriteOp;
+
+        fn load(&mut self) -> impl Future<Output = io::Result<()>> {
+            std::future::ready(Ok(()))
+        }
+
+        fn persist(&mut self, _writes: &[WriteOp]) -> impl Future<Output = io::Result<()>> {
+            std::future::ready(Ok(()))
+        }
+
+        fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<Scrub>> {
+            self.now.set(self.now.get() + Duration::from_millis(10));
+            self.scrubs.set(self.scrubs.get() + 1);
+            let found = Scrubbed::Pass;
+            std::future::ready(Ok(Scrub { read: true, found }))
+        }
+    }
+
+    /// A replica rests as a node does: after a scrub for `scrub_rest` times
+    /// the time that it took, and after a whole pass for `scrub_pass_rest`.
+    #[test]
+    fn a_replica_rests_between_two_scrubs() {
+        for (rest, pass_rest, wait) in [(15, 0, 150), (0, 2000, 2000)] {
+            let mut config = journal([1, 2, 3]);
+            config.tunables.scrub_rest = rest;
+            config.tunables.scrub_pass_rest = Duration::from_millis(pass_rest);
+            let formatted = MemStorage::new(config.replica_config(0));
+            let (now, scrubs) = (Cell::new(Duration::ZERO), Cell::new(0));
+            let store = Whole {
+                now: &now,
+                scrubs: &scrubs,
+            };
+            let mut replica = booted(&config, &formatted, (store, Idle));
+            let mut beat_at = |at: Duration| {
+                now.set(at);
+                let beat =
+                    pin!(replica.beat(&Time(&now))).poll(&mut Context::from_waker(Waker::noop()));
+                assert!(matches!(beat, Poll::Ready(Ok(()))));
+                scrubs.get()
+            };
+            assert_eq!(beat_at(Duration::ZERO), 1);
+            // The first scrub ended at 10 ms.
+            let due = 10 + wait;
+            assert_eq!(beat_at(Duration::from_millis(due - 1)), 1, "it rests");
+            assert_eq!(beat_at(Duration::from_millis(due)), 2, "the rest is over");
+        }
     }
 }

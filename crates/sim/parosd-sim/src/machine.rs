@@ -176,7 +176,7 @@ impl Process for Machine {
             }
             let watch = Watched::new(ctx, &record, self.level, self.planted);
             let settings = settings(ctx, &record, self.planted);
-            let run = parosd::run(ctx.providers().clone(), &settings, &watch);
+            let run = Box::pin(parosd::run(ctx.providers().clone(), &settings, &watch));
             if self.planted != Some(Break::StopsWithNoFault) {
                 return Err::<(), _>(run.await);
             }

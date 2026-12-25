@@ -63,7 +63,7 @@ use paros_client::{CallError, Calls, Patience, forming, rpc_config};
 use paros_control::cell::health::{SILENT_AFTER, TaskHealth};
 use paros_control::cell::reign::Rules;
 use paros_control::cell::{Cell, Description, Plan, Start, Task, WriteLimits, lost, work};
-use paros_journal::config::Role;
+use paros_journal::config::{Role, Tunables};
 use paros_journal::task::{Policy, TaskError};
 use paros_journal_moonpool::storage::{self, JournalConfig};
 use paros_journal_moonpool::{Bounded, JournalRpc};
@@ -104,7 +104,9 @@ pub struct Settings {
     pub patience: Patience,
     /// The thresholds of the controllers of the journals.
     pub policy: Policy,
-    /// The time between two checks of the manifest. Floor: above zero.
+    /// The time between two checks of the manifest. On a slow disk it is longer:
+    /// the machine rests from a check as a node rests from its scrub
+    /// (`Tunables::rest_after`). Floor: above zero.
     pub scrub: Duration,
     /// The time between two reads of the control journal. Floor: above zero.
     pub follow: Duration,
@@ -312,6 +314,15 @@ struct Machine<'a, S: LocalStorageProvider> {
 }
 
 impl<S: LocalStorageProvider> Machine<'_, S> {
+    /// Checks the manifest. Answers how long the machine rests before the next
+    /// check.
+    async fn check<P: RpcProviders>(&mut self, providers: &P) -> Result<Duration, MachineError> {
+        let start = providers.time().now();
+        self.disk.scrub().await?;
+        let took = providers.time().now().saturating_sub(start);
+        Ok(rest(self.settings.scrub, took))
+    }
+
     async fn serve<P: RpcProviders, W: Watch>(
         mut self,
         on: &Machinery<'_, P, W>,
@@ -406,15 +417,15 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                 }
                 (task, why) = ended_tasks.select_next_some() => {
                     events::ended(self.disk.manifest(), self.cell.as_ref(), task, why);
-                    if why != Ended::Retired {
+                    if matches!(why, Ended::Lost | Ended::Damaged) {
                         self.running.insert(task, TaskHealth::Lost);
                     }
                 }
                 error = following => return Err(error),
                 error = controlling => return Err(error),
                 _ = checked => {
-                    self.disk.scrub().await?;
-                    checked.set(providers.time().sleep(scrub).fuse());
+                    let next = self.check(providers).await?;
+                    checked.set(providers.time().sleep(next).fuse());
                 }
             }
         }
@@ -642,4 +653,28 @@ async fn learn<P: RpcProviders>(
     ticket: Option<u64>,
 ) -> (Option<u64>, Result<Known, CallError>) {
     (ticket, join::known(calls).await)
+}
+
+/// The time to the next check of the manifest, after one that waited `took`
+/// for the disk. The nodes and the replicas of every journal of the machine
+/// write to the same disk.
+fn rest(scrub: Duration, took: Duration) -> Duration {
+    scrub.max(Tunables::DEFAULT.rest_after(took))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A check of a fast disk keeps the pace of the settings. One that waited
+    /// long for its disk leaves the disk to the journals for longer.
+    #[test]
+    fn the_machine_rests_from_a_slow_check_of_its_manifest() {
+        let scrub = Duration::from_secs(2);
+        assert_eq!(rest(scrub, Duration::from_millis(10)), scrub);
+        let slow = Duration::from_millis(400);
+        assert_eq!(rest(scrub, slow), Duration::from_secs(6));
+        let most = Tunables::DEFAULT.scrub_rest_most;
+        assert_eq!(rest(scrub, Duration::from_mins(1)), most);
+    }
 }

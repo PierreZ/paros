@@ -14,7 +14,8 @@
 //! - `cell <command> <level> <seeds> <machines>`: a cell of that many machines.
 //! - `cell <break> <level> <seeds>`: machines that break a rule. A red seed is
 //!   expected. The breaks: `format-again`, `older-manifest`, `loses-manifest`,
-//!   `loses-store`, `no-diskless`, `waits-for-seat`, `two-proxy-leaders`, `past-the-edge`,
+//!   `loses-store`, `no-diskless`, `waits-for-seat`, `two-proxy-leaders`,
+//!   `two-replicas`, `replica-formats-again`, `past-the-edge`,
 //!   `init-trusts-machines`, `init-trusts-plan`,
 //!   `matchmakers-stay`, `retires-nodes`, `stops-reading`, `leads-without-term`,
 //!   `leads-late`, `stops-on-refusal`, `new-id-on-repeat`,
@@ -46,7 +47,8 @@ fn main() -> ExitCode {
     let Some(campaign) = campaign else {
         eprintln!(
             "usage: cell run|waves|replaces|canary|canary-waves|format-again|older-manifest|loses-manifest|loses-store\
-             |no-diskless|waits-for-seat|two-proxy-leaders|past-the-edge|init-trusts-machines|init-trusts-plan|matchmakers-stay|retires-nodes|stops-reading\
+             |no-diskless|waits-for-seat|two-proxy-leaders|two-replicas|replica-formats-again\
+             |past-the-edge|init-trusts-machines|init-trusts-plan|matchmakers-stay|retires-nodes|stops-reading\
              |leads-without-term|leads-late\
              |stops-on-refusal|new-id-on-repeat|never-silent\
              |health-hides-task|health-trusts-address\
@@ -97,9 +99,15 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "no-diskless" => Break::NoDiskless,
                 "waits-for-seat" => Break::WaitsForSeat,
                 "two-proxy-leaders" => Break::TwoProxyLeaders,
+                "replica-formats-again" => Break::ReplicaFormatsAgain,
+                "two-replicas" => Break::TwoReplicas,
                 "past-the-edge" => Break::PastTheEdge,
                 "init-trusts-machines" => Break::InitTrustsMachines,
-                "init-trusts-plan" => Break::InitTrustsPlan,
+                "init-trusts-plan" => {
+                    // Only a cell that lost all its first machines shows it.
+                    let campaign = Campaign::new(level, seeds).replaces();
+                    return Some(campaign.plant(Break::InitTrustsPlan));
+                }
                 "matchmakers-stay" => Break::MatchmakersStay,
                 "retires-nodes" => Break::RetiresNodes,
                 "stops-reading" => Break::StopsReading,

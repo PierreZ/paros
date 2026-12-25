@@ -16,9 +16,11 @@
 //! - The matchmakers are on the members that carry the fewest members of
 //!   other journals. The spare matchmakers are on the other machines of the
 //!   team, the spares of the team last.
-//! - The controllers and the tasks with an index hold no data. Role by role,
-//!   each goes to the machine of the team that answers and has the fewest
-//!   tasks.
+//! - The replicas, the controllers and the other tasks with an index go, role
+//!   by role, to the machines of the team that answer and have the fewest
+//!   tasks. Of two such machines, a replica goes to the later one of the team,
+//!   and a spare comes after the members: a member also keeps its votes, and
+//!   a spare node has none.
 //!
 //! A journal lives on one team of machines, as a key range of
 //! `FoundationDB` lives on one server team. A team is a copyset: when enough
@@ -28,6 +30,7 @@
 //! et al., 2013, and `DDTeamCollection` of `FoundationDB`). The module `team`
 //! holds the rules.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -40,7 +43,7 @@ use paros_journal::wire::Members;
 use super::health::{Report, TaskHealth};
 use super::id::{MachineId, TaskId, TenantId};
 use super::machine::Task;
-use super::shape::{IndexSeat, Shape};
+use super::shape::{IndexRole, IndexSeat, Shape};
 use super::team::{Loads, Now, choose};
 
 /// The machines of one kind of task of a journal.
@@ -287,17 +290,25 @@ pub(super) fn place<'a>(
     let mut quiet = Quiet {
         machines: team
             .machines()
-            .map(|on| (loads.silent(on), loads.tasks(on), on))
+            .enumerate()
+            .map(|(at, on)| (loads.silent(on), loads.tasks(on), on, at))
             .collect(),
     };
     let with_data = nodes.all().map(|(_, on)| on);
     quiet.add(with_data.chain(matchmakers.all().map(|(_, on)| on)));
-    let controllers = seats(&quiet.take(Shape::CONTROLLERS), || NodeId(id()));
     let mut places = BTreeMap::new();
-    for (role, count) in wanted.shape.counts() {
-        let on = quiet.take(usize::try_from(count).ok()?);
+    let mut place = |(role, count): (IndexRole, u32), on: Vec<MachineId>| {
         let on = (0..count).zip(on);
         places.extend(on.map(|(index, on)| (IndexSeat { role, index }, vec![on])));
+    };
+    let (replicas, others): (Vec<_>, Vec<_>) =
+        (wanted.shape.counts()).partition(|(role, _)| *role == IndexRole::Replica);
+    for (role, count) in replicas {
+        place((role, count), quiet.last(usize::try_from(count).ok()?));
+    }
+    let controllers = seats(&quiet.take(Shape::CONTROLLERS), || NodeId(id()));
+    for (role, count) in others {
+        place((role, count), quiet.take(usize::try_from(count).ok()?));
     }
     Some(Booking {
         tenant: wanted.tenant,
@@ -323,8 +334,9 @@ fn seats<'a, I: Ord>(
 
 /// The machines of a team, to find the ones with the fewest tasks.
 struct Quiet {
-    /// Whether the machine is silent, its tasks, and its id.
-    machines: Vec<(bool, usize, MachineId)>,
+    /// Whether the machine is silent, its tasks, its id, and its place in the
+    /// team.
+    machines: Vec<(bool, usize, MachineId, usize)>,
 }
 
 impl Quiet {
@@ -332,7 +344,7 @@ impl Quiet {
     fn add(&mut self, on: impl Iterator<Item = MachineId>) {
         for on in on {
             let mut machines = self.machines.iter_mut();
-            if let Some((_, tasks, _)) = machines.find(|(.., one)| *one == on) {
+            if let Some((_, tasks, ..)) = machines.find(|(_, _, one, _)| *one == on) {
                 *tasks += 1;
             }
         }
@@ -342,9 +354,20 @@ impl Quiet {
     /// then the ones with the fewest tasks. It counts the new tasks.
     fn take(&mut self, count: usize) -> Vec<MachineId> {
         self.machines.sort_unstable();
+        self.first(count)
+    }
+
+    /// As [`Quiet::take`], with the later ones of the team first on a tie.
+    fn last(&mut self, count: usize) -> Vec<MachineId> {
+        self.machines
+            .sort_unstable_by_key(|(silent, tasks, _, at)| (*silent, *tasks, Reverse(*at)));
+        self.first(count)
+    }
+
+    fn first(&mut self, count: usize) -> Vec<MachineId> {
         let taken = self.machines.iter_mut().take(count);
         taken
-            .map(|(_, tasks, on)| {
+            .map(|(_, tasks, on, _)| {
                 *tasks += 1;
                 *on
             })
