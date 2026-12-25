@@ -655,7 +655,7 @@ configuration"). A node also takes a configuration from a matchmaker's `Released
   contact: the node takes no configuration, no ballot and no matchmaker set from it, and it counts in
   no quorum. The pool of the core grows by these names, and the pool decides only with whom a node
   talks and which names it knows: a configuration still comes from the leader, the owner, or a match
-  answer or a refusal of the node's own campaign (M4, M11). Why: when every node of its
+  answer or a refusal of the node's own campaign (M4). Why: when every node of its
   `JournalConfig` is lost, a new node knows no live node, and a refusal below the floor names no
   configuration, so the leader and the new node never meet. Check:
   `a_node_that_knows_only_lost_nodes_finds_the_members_through_the_matchmakers` and the journal simulation, whose settle judge turned red without it.

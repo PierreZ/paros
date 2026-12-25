@@ -173,8 +173,9 @@
 //! that quorum needs a stuck member, no campaign wins until a handover drops
 //! the records of the check: the successor keeps a node retired only when
 //! each member that the stop froze recorded it (`paper-departures.md`, M2).
-//! When the records alone leave no quorum, the nodes take another
-//! configuration instead (`paper-departures.md`, M11). Item M2 comes before
+//! When the records alone leave no quorum, the journal controller orders
+//! the nodes to adopt another configuration (rule 1b, [`Order::Adopt`]).
+//! Item M2 comes before
 //! item M3 there, as it does under a leader: a member that never activates
 //! is told in vain. A handover off `S` can leave a frozen member of the set
 //! before `S` that knows no successor, and item M3 tells such a member only
