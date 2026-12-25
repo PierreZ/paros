@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use election_sim::event::{Act, Event, Life, Turn};
-use election_sim::judge::{Run, reds};
+use election_sim::judge::{Run, may_end, reds};
 use election_sim::truth::Truth;
 
 fn join(life: Life) -> Act {
@@ -411,6 +411,26 @@ fn the_truth_follows_the_rules_of_the_election() {
     // A record of a session that ended does nothing.
     let late = [join(1), Act::Resign { session: 0 }, join(1), expire(0, 0)];
     assert_eq!(turns(&late)[4], Some((2, 1)));
+}
+
+#[test]
+fn the_tail_goes_on_while_a_record_is_missing() {
+    let events = good();
+    let mut records: BTreeMap<u64, Act> = (0..).zip(records()).collect();
+    let ends = |records: &BTreeMap<u64, Act>| {
+        may_end(Run {
+            events: &events,
+            records,
+            seen: &BTreeMap::new(),
+        })
+    };
+    assert!(ends(&records));
+    // The last record showed, and the read of the one below it is under way.
+    let last = records.len() as u64 - 1;
+    let below = records.remove(&(last - 1)).expect("a record");
+    assert!(!ends(&records));
+    records.insert(last - 1, below);
+    assert!(ends(&records));
 }
 
 #[test]

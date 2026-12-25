@@ -26,7 +26,10 @@ new candidate.
    go on, so every level reaches the moves that need many calls.
 3. **Quiet tail.** A candidate now only leads when it has the turn. The journal
    settles, and a new candidate starts from the checkpoint at the floor. The
-   run ends when one leader stayed and the journal got shorter twice.
+   run ends when one leader stayed, the journal got shorter twice, and a read
+   showed every record. A member reads several pages at once, so the last
+   record can show before the one below it. A record that never shows keeps the
+   run open to its last second, and `truth` turns red.
 
 ## The judges
 
