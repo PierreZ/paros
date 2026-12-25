@@ -1,0 +1,11 @@
+[package]
+name = "follow-poc"
+version = "0.0.0"
+edition = "2024"
+publish = false
+[workspace]
+[dependencies]
+paros-consensus = { path = "/home/user/paros/crates/lib/paros-consensus" }
+quint_evaluator = { path = "/home/user/ext/quint-src/evaluator" }
+itf = "0.3"
+serde_json = "1"
