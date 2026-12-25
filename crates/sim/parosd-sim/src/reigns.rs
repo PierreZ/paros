@@ -104,6 +104,8 @@ struct Inner {
     struck: Option<Life>,
     /// The writers whose call was late.
     came_late: BTreeSet<LeaderUuid>,
+    /// See [`Reigns::strikes`].
+    strikes: usize,
     /// The requests that a start of a machine wrote, and that got no answer.
     open: BTreeMap<RequestId, Life>,
     /// The writer of the checkpoint that covers the records up to each
@@ -522,6 +524,7 @@ impl Reigns {
             return false;
         }
         inner.late = Some(taking);
+        inner.strikes += 1;
         inner.cut = cut;
         inner.came_late.insert(taking.new);
         true
@@ -547,8 +550,9 @@ impl Reigns {
 
     /// The start `life` hears nothing until `past` the start of its lease.
     /// Does nothing when it is so already. Each machine has its own clock, so
-    /// this compares times of one start only.
-    pub fn stall(&self, life: Life, past: Duration) {
+    /// this compares times of one start only. Answers whether it does it.
+    #[must_use]
+    pub fn stall(&self, life: Life, past: Duration) -> bool {
         let mut inner = self.lock();
         if let Some(sent) = inner.joined.get(&life).copied()
             && inner
@@ -556,7 +560,17 @@ impl Reigns {
                 .is_none_or(|(one, until)| one != life || until < sent)
         {
             inner.stall = Some((life, sent + past));
+            inner.strikes += 1;
+            return true;
         }
+        false
+    }
+
+    /// How many late calls and silences struck since a controller last answered
+    /// for a creation.
+    #[must_use]
+    pub fn strikes(&self) -> usize {
+        self.lock().strikes
     }
 
     /// How long the start `life` still hears nothing.
@@ -727,7 +741,9 @@ impl Reigns {
 
     /// The caller of `asked` got its answer.
     pub fn answered(&self, asked: RequestId) {
-        self.lock().open.remove(&asked);
+        let mut inner = self.lock();
+        inner.open.remove(&asked);
+        inner.strikes = 0;
     }
 
     /// The machine of `life` stopped. Did it owe an answer?

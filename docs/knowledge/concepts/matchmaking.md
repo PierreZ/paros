@@ -137,19 +137,15 @@ Two facts paros asserts make this hold:
   (no leader after a check of a named node)). [MMP §3.2] has no retirement record, so a
   proposer takes the configuration it chose. In paros a matchmaker that holds a node retired
   refuses each registration that names it (`MatchRefusal::Retired`). A node records which
-  matchmaker refused for which node (`RetiredHeard`). The refusal also names the newest
-  registration the matchmaker keeps that names no node it holds retired; once no matchmaker
-  quorum can take the node's campaign configuration, the node stores that configuration for
-  its next campaign, since its own can never register again (a choice of configuration that MMP leaves free: `Belief` of [`specs/tla/owner-config` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/owner-config)). Sim gate:
-  `"matchmaking: a refusal naming a retired node stores the configuration a matchmaker keeps"`.
-  The rule only changes which configuration a node takes for its own ballot: the dead
-  registration stays in `H_b`, so Phase 1 still asks a quorum of it. The model is [`specs/tla/retire-takeover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-takeover/)
-  ([Configuration GC and retirement](configuration-gc.md)).
-  The journal controller heals the same state from outside (rule 1b of
-  `docs/design/journal-controller.md`, #1875): with no leader, it gives the lowest blocked node
+  matchmaker refused for which node (`RetiredHeard`), and its campaign ends once no matchmaker
+  quorum can take its configuration. The node picks no other configuration itself, as in [MMP
+  §4.2] the owner chooses: with no leader, or while rule 2 holds on `LeadershipMoves`, the journal controller gives the lowest blocked node
   the newest registration that a voter of the set in force keeps and that no quorum refuses
-  (`ColocatedNode::adopt_registered`, bound `Heard(at)`). Sim gate:
-  `"cluster: a node adopted a controller's registration"`.
+  (rule 1b of `docs/design/journal-controller.md`, #1875; `ColocatedNode::adopt_registered`,
+  bound `Heard(at)`). The dead registration stays in `H_b`, so Phase 1 still asks a quorum of
+  it ([Configuration GC and retirement](configuration-gc.md)). Sim gate:
+  `"cluster: a node adopted a controller's registration"`; the control `Mutant::NoAdopt` turns
+  `HEALED` red.
 - One matchmaker serves one journal (#1430 (tenant catalog in the cell), 2026-11-26): its state
   is one registry, and no matchmaking message names a journal. A host that serves many journals
   runs one `Matchmaker` for each and routes by key, above the core. The paper has one
@@ -160,8 +156,7 @@ Two facts paros asserts make this hold:
 The departures from Matchmaker Paxos that this card touches are entries of
 [`paper-departures.md`](../../design/paper-departures.md): M4 (a stored configuration that every GC
 floor passed is refused), M5 (configurations that only abandoned ballots registered are dropped),
-M6 (Phase 1 bypassing seals the old configurations), M10 (answers come in pages) and M11 (a node
-replaces a configuration held dead for a retired node).
+M6 (Phase 1 bypassing seals the old configurations) and M10 (answers come in pages).
 
 ## 10. Pitfalls
 

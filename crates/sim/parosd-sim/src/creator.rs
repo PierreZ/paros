@@ -23,7 +23,7 @@ use std::time::Duration;
 use futures::future::{self, Either};
 use moonpool_sim::{
     RandomProvider, SimContext, SimProviders, SimulationResult, TimeProvider, chaos_window,
-    in_chaos,
+    in_chaos, swarm_op_enabled,
 };
 use paros_client::{CallError, Calls};
 use paros_control::cell::{Cell, JournalEntry, JournalName, RequestId, TenantName};
@@ -32,8 +32,22 @@ use paros_protocol::{CreateReply, CreateRequest, CreateTenantRequest, Status};
 use crate::failed;
 use crate::record::Record;
 
-/// The most journals that a run creates.
+/// The count of the tenants that the controller answered for.
+pub(crate) const TENANT: &str = "tenant created";
+
+/// The count of the ones that it answered for while the faults ran.
+pub(crate) const TENANT_UNDER_FAULTS: &str = "tenant created while the faults run";
+
+/// How many journals a run creates.
 pub(crate) const JOURNALS: usize = 2;
+
+/// The swarm id of a run that creates all of [`JOURNALS`] before the quiet tail.
+const BOTH: u8 = 26;
+
+/// How many journals the program asks for before the quiet tail: one or two.
+pub(crate) fn asked_journals() -> usize {
+    if swarm_op_enabled(BOTH) { JOURNALS } else { 1 }
+}
 
 /// How long the program asks for a journal before it does something else: the
 /// cell can have too few machines for it.
@@ -154,7 +168,7 @@ impl Creator {
         };
         while !self.over(end) {
             journals(&self.cell()).for_each(&mut give);
-            let few = journals(&self.cell()).count() < JOURNALS;
+            let few = journals(&self.cell()).count() < asked_journals();
             if few && self.ctx.random().random_bool(0.6) {
                 self.waits_for_a_loss(end).await?;
                 let some = self.ctx.time().now() + JOURNAL_FOR;
@@ -218,8 +232,16 @@ impl Creator {
         if !made {
             return Err(failed(format!("create: no tenant at its place: {reply:?}")));
         }
-        self.record.count("tenant created");
+        self.record.count(TENANT);
+        if self.record.has_faults() {
+            self.record.count(TENANT_UNDER_FAULTS);
+        }
         Ok(true)
+    }
+
+    /// Whether the program asked for a journal and does not know the end of it.
+    pub(crate) fn waits_for_a_journal(&self) -> bool {
+        self.record.asks().with(|state| state.journal.is_some())
     }
 
     /// Creates a journal in a tenant that has none, and answers it. `None`

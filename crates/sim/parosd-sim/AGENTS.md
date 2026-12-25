@@ -8,8 +8,13 @@ recorders and the judges of journal-sim, and the truth of election-sim.
 - `src/watch.rs` → `Watched`, the `Watch` of a machine: it records what each
   task does. `src/record.rs` → `Record`, outside the machines: the judges of
   the format rule, of one plan, of a lost task and of one id for one disk.
-- `src/program.rs` → the workload and the quiet tail. A wait while the faults
-  run has a time limit; only the quiet tail asks for progress. In waves
+- `src/program.rs` → the workload and the quiet tail. The seed draws the work of
+  a run (`Work`), and `run` tries each operation again until the cell did all of
+  it: a wait ends on what the cell holds, never on a time that stands for "healed
+  by now". The faults stop at a cap, the attacks of `src/line.rs` some time
+  later, and one far limit covers all from the last fault to a healthy cell: the rest of the
+  work, and the judges of the quiet tail. In the exercises after that, each wait has
+  its own limit. In waves
   (`Campaign::in_waves`) the faults come in two windows with a gap, so that the
   second one strikes a controller that serves.
 - `src/chain.rs` → `Chain`, the clients of a created journal, which write one

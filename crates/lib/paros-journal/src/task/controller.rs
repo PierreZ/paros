@@ -191,7 +191,11 @@ struct Controller<'a, N> {
     /// ballot is that of an old registration, not of a leader, so a
     /// leader fence read above it ends neither its proof nor its call
     /// ([`Self::pass_leader_fence`]); the answer of the node ends it, and
-    /// so does a fresh leader, which replaces every campaign configuration.
+    /// so does a fresh leader that no fresh node is above, which replaces
+    /// every campaign configuration. While a fresh node stays above every
+    /// fresh leader, only the node's answer ends it, and a later adoption
+    /// of the same target reuses its proof (`called`). Nothing waits on
+    /// it: the next call replaces `adopting`.
     adoptions: BTreeSet<(Ballot, Vec<NodeId>)>,
     /// The latest fence that this controller booked from its view
     /// ([`shard::Bookings`]). A leader bound to a later configuration ends
@@ -780,14 +784,19 @@ impl<'a, N: Network> Controller<'a, N> {
     /// configuration is a prior configuration of the leader, which the
     /// leader reports while it is in force, so the belief adds nothing,
     /// and a node that left by that move is a spare again.
+    /// The feedback of the nodes that reported within the policy's age.
+    fn fresh_feedback(
+        &self,
+    ) -> impl Iterator<Item = &paros_consensus::contract::feedback::NodeFeedback> {
+        self.view
+            .nodes()
+            .values()
+            .filter(|aged| aged.age <= self.policy.max_age)
+            .map(|aged| &aged.feedback)
+    }
+
     fn members(&self) -> BTreeSet<NodeId> {
-        let fresh = || {
-            self.view
-                .nodes()
-                .values()
-                .filter(|aged| aged.age <= self.policy.max_age)
-                .map(|aged| &aged.feedback)
-        };
+        let fresh = || self.fresh_feedback();
         let led = fresh()
             .filter(|node| node.leading.is_some())
             .map(|node| (node.ballot, node.since))
@@ -1004,13 +1013,15 @@ impl<'a, N: Network> Controller<'a, N> {
             self.called.retain(|target, _| keep(target));
             self.booked.retain(|target, _| keep(target));
         }
-        // A fresh leader replaces every campaign configuration: no
-        // adoption is needed any more.
-        let led = self
-            .view
-            .nodes()
-            .values()
-            .any(|aged| aged.age <= self.policy.max_age && aged.feedback.leading.is_some());
+        // A fresh leader that no fresh node is above replaces every
+        // campaign configuration: no adoption is needed any more. A node
+        // above it refuses its beats, and rule 1b may still adopt for it.
+        let fresh = || self.fresh_feedback();
+        let led = fresh()
+            .filter(|node| node.leading.is_some())
+            .map(|node| node.ballot)
+            .max()
+            .is_some_and(|top| fresh().all(|node| node.ballot <= top));
         if led {
             for target in std::mem::take(&mut self.adoptions) {
                 self.called.remove(&target);
@@ -1305,7 +1316,7 @@ fn mark_decision(decision: &Decision) {
         // member that answers gets the set back from a handover of the set
         // to itself. The journal-sim seeds keep a spare matchmaker, so they
         // never hold there. The tests of paros-controller reach the hold.
-        // consensus-sim judges an adoption (`retiring_owner`): no journal
+        // consensus-sim judges an adoption (`retiring`): no journal
         // walk builds a matchmaker that holds a named node retired.
         Decision::Hold(
             HoldReason::SpareNotAdmitted { .. } | HoldReason::NoSpareMatchmaker { .. },
@@ -2473,6 +2484,54 @@ mod tests {
         assert!(
             controller.called.is_empty(),
             "the rules may give the adoption again from a fresh view"
+        );
+    }
+
+    /// A fresh leader ends an adoption in flight only once no fresh node
+    /// is above it: a node above it refuses its beats, so its campaign
+    /// configuration is not replaced (rule 1b while rule 2 holds).
+    #[test]
+    fn a_fresh_leader_below_a_fresh_node_keeps_the_adoption() {
+        let config = journal();
+        let mut controller = controller(&config);
+        let adopted = majority([1, 2, 4]);
+        done(controller.carry(Order::Adopt {
+            node: NodeId(3),
+            bound: Bound::Heard(Ballot::zero()),
+            at: Ballot::zero(),
+            config: adopted.clone(),
+        }));
+        let target = (Ballot::zero(), adopted.members().to_vec());
+        assert!(controller.adoptions.contains(&target));
+        let mut leader = feedback(&config, 1);
+        leader.ballot = later();
+        leader.leading = Some(LeaderFeedback {
+            settled: true,
+            prior: Vec::new(),
+            prior_cut: 0,
+            gc_effective: None,
+            missed: Vec::new(),
+        });
+        take(&mut controller, node_packet(leader));
+        let mut above = feedback(&config, 3);
+        above.ballot = Ballot {
+            round: 9,
+            node: NodeId(3),
+            step: 0,
+        };
+        take(&mut controller, node_packet(above));
+        controller.pass_leader_fence();
+        assert!(
+            controller.adoptions.contains(&target),
+            "a node above the leader keeps the adoption"
+        );
+        let mut follows = feedback(&config, 3);
+        follows.ballot = later();
+        take(&mut controller, node_packet(follows));
+        controller.pass_leader_fence();
+        assert!(
+            controller.adoptions.is_empty(),
+            "a leader that no node is above ends it"
         );
     }
 

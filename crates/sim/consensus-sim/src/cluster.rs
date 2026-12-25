@@ -3124,8 +3124,9 @@ impl Cluster {
     /// reconfiguration and the retirement of a node it left out go on.
     /// Once the operator retires a node, the cut ends and the node
     /// campaigns at once (`Cluster::held_back_campaigns`): its campaign
-    /// names the retired node, each matchmaker that holds the node retired
-    /// refuses it, and the refusals teach the configuration they keep. A
+    /// names the retired node, and each matchmaker that holds the node
+    /// retired refuses it. The journal controller's rule 1b then gives the
+    /// node a registered configuration (`Order::Adopt`). A
     /// node otherwise hears the new configuration within a beat, and a
     /// retirement needs a floor and a check first.
     fn hold_back(&mut self, leader: NodeId, cx: &mut Cx<'_, Self>) {

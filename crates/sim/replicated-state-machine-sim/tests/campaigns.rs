@@ -16,9 +16,9 @@ const PLANTED_ROUND: usize = 4;
 /// The most seeds of a planted break.
 const PLANTED_SEEDS: usize = 12;
 
-/// The seeds of the deaf member and of the one that forgets its run: the break
-/// strikes nearly every seed, and each one runs its quiet tail to the last
-/// second.
+/// The seeds of the deaf member, of the one that forgets its run and of the ones
+/// that only read: the break strikes nearly every seed, and each one runs to the
+/// last second of a limit.
 const STUCK_SEEDS: usize = 4;
 
 /// The most seeds of the member that waits for each part. About one seed in
@@ -42,7 +42,7 @@ fn green_at(level: Level, writers: Writers) {
 /// level calm. The first round with such a seed is the last one.
 fn red_with(planted: Break, writers: Writers, judge: &str) {
     let most = match planted {
-        Break::Deaf | Break::ForgetsRun => STUCK_SEEDS,
+        Break::Deaf | Break::ForgetsRun | Break::OnlyReads => STUCK_SEEDS,
         Break::WaitsForEachPart => EACH_PART_SEEDS,
         _ => PLANTED_SEEDS,
     };
@@ -212,6 +212,11 @@ fn a_member_that_forgets_its_checkpoint_run_turns_converge_red() {
 #[test]
 fn a_member_that_waits_for_each_part_turns_converge_red() {
     red_with(Break::WaitsForEachPart, Writers::Many, "converge");
+}
+
+#[test]
+fn members_that_only_read_turn_work_red() {
+    red_with(Break::OnlyReads, Writers::One, "work");
 }
 
 #[test]

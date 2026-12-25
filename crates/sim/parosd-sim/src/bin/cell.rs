@@ -169,8 +169,9 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "never-silent" => Break::NeverSilent,
                 "health-hides-task" => Break::HealthHidesTask,
                 "health-trusts-address" => {
-                    // In waves a controller serves for longer.
-                    let campaign = Campaign::new(level, seeds).in_waves();
+                    // A controller must serve while a machine is back on a new
+                    // disk and did not register.
+                    let campaign = Campaign::new(level, seeds).replaces();
                     return Some(campaign.plant(Break::HealthTrustsAddress));
                 }
                 "status-trusts-silence" => Break::StatusTrustsSilence,
