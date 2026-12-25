@@ -332,6 +332,7 @@ fn a_cell_outlives_every_first_machine() {
         "created journal lost more machines than its first spares",
         "controller stopped after it gave seats",
         "register of a replaced machine",
+        "journal opened at its newest description",
         "whole cell restarted with no first machine",
     ];
     // Two seeds: such a seed is long.
@@ -473,6 +474,16 @@ fn a_controller_that_gives_no_seat_turns_red() {
 #[test]
 fn a_controller_that_books_no_spares_turns_red() {
     turns_red(Level::Calm, Break::FewSpares, &["spare nodes, and"]);
+}
+
+#[test]
+fn a_machine_that_opens_a_journal_as_it_was_turns_red() {
+    // Each first machine is replaced, so each journal gets new seats.
+    turn_red(
+        || Campaign::new(Level::Calm, 2).replaces(),
+        Break::OpensOld,
+        &["opens as"],
+    );
 }
 
 #[test]
