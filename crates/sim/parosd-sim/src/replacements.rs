@@ -63,13 +63,17 @@ impl FaultInjector for Replacements {
                 continue;
             }
             let some = if restarted { every } else { first };
-            let ip = &some[ctx.random().random_range(0..some.len())];
+            let any = &some[ctx.random().random_range(0..some.len())];
             if can_lose_one(ctx) {
-                ctx.reboot(ip, RebootKind::CrashAndWipe)?;
+                // By chance alone, few of these machines run the controller.
+                let serving = record.reigns().serving_ip();
+                let serving = serving.filter(|ip| some.contains(ip));
+                let serving = serving.filter(|_| ctx.random().random_bool(0.5));
+                ctx.reboot(serving.as_ref().unwrap_or(any), RebootKind::CrashAndWipe)?;
             } else if ctx.random().random_range(0..HEALS_IN_PEACE) == 0 {
-                let ran = !ctx.is_dead(ip);
-                ctx.reboot(ip, RebootKind::Crash)?;
-                if ran && ctx.is_dead(ip) {
+                let ran = !ctx.is_dead(any);
+                ctx.reboot(any, RebootKind::Crash)?;
+                if ran && ctx.is_dead(any) {
                     record.count("machine crashed while a journal healed");
                 }
             }

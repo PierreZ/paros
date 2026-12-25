@@ -19,6 +19,8 @@
 //! - [`reigns`]: what the machines did with the two journals of the cell, and
 //!   the judge of the controller.
 //! - [`line`]: stands between a machine and these two journals.
+//! - `journals`: the judges of journal-sim on each journal of the cell.
+//! - `wall`: the judge of what a tenant sees of the other ones.
 //! - [`ledger`]: what somebody wrote to a journal, and its judge.
 //! - [`planted`]: the breaks that a judge must turn red.
 //! - `status`: the judge of `parosctl status`.
@@ -30,9 +32,11 @@
 pub mod campaign;
 mod chain;
 mod creator;
+mod journals;
 pub mod ledger;
 pub mod line;
 pub mod machine;
+pub mod must_reach;
 pub mod planted;
 pub mod program;
 pub mod record;
@@ -42,6 +46,7 @@ pub mod rot;
 pub mod seats;
 pub mod shape;
 mod status;
+mod wall;
 pub mod watch;
 
 use std::net::SocketAddr;

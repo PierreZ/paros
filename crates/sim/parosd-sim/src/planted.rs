@@ -5,11 +5,14 @@
 //! [`Break::TruncatesAtOnce`] change the settings of the machine.
 //! [`Break::NoDiskless`], [`Break::WaitsForSeat`], [`Break::TwoProxyLeaders`]
 //! and [`Break::TwoReplicas`] give a task a network that carries nothing.
-//! [`Break::StopsWithNoFault`] ends the machine from outside.
-//! [`Break::PastTheEdge`] stops more machines than a
-//! journal can lose (`program.rs`). [`Break::MatchmakersStay`] loses what the
-//! controllers of a journal send, and [`Break::RetiresNodes`] adds a call to it
-//! (`watch.rs`). The breaks of `status` change what
+//! [`Break::StopsWithNoFault`] ends the machine from
+//! outside. [`Break::StoresAnotherValue`] changes what a store writes,
+//! [`Break::ForgetsARecord`] what a node answers (`journals.rs`), and
+//! [`Break::OpensByNameAlone`] what a client asks (`wall.rs`).
+//! [`Break::PastTheEdge`] stops more machines than a journal can lose
+//! (`program.rs`). [`Break::MatchmakersStay`] loses what the controllers of a
+//! journal send, and [`Break::RetiresNodes`] adds a call to it (`watch.rs`).
+//! The breaks of `status` change what
 //! `parosctl` read, and [`Break::HealthHidesTask`] what the judge of the health
 //! read (`status.rs`). The breaks of the chain are in its clients (`chain.rs`).
 //! The other ones change the calls of the control journal ([`crate::line`]). The
@@ -132,6 +135,19 @@ pub enum Break {
     TruncatesAtOnce,
     /// A machine stops as if its disk had failed, at a random moment.
     StopsWithNoFault,
+    /// A machine opens a journal by its name alone, whatever the tenant. The
+    /// harness changes the question: it shows that the judge sees such an
+    /// answer.
+    OpensByNameAlone,
+    /// The store of one node of the control journal holds another value than
+    /// the one that the node voted for.
+    StoresAnotherValue,
+    /// After the faults stop, a node of a created journal answers a read of its
+    /// end without the last record, as if the journal never had it.
+    ForgetsARecord,
+    /// `cell init` on a formed cell gives the two journals of the cell the id of
+    /// each other. The harness changes the plan that it reads.
+    InitChangesThePlan,
 }
 
 impl Break {
@@ -175,7 +191,11 @@ impl Break {
             | Self::FewSpares
             | Self::NeverTruncates
             | Self::TruncatesAtOnce
-            | Self::StopsWithNoFault => false,
+            | Self::StopsWithNoFault
+            | Self::OpensByNameAlone
+            | Self::StoresAnotherValue
+            | Self::ForgetsARecord
+            | Self::InitChangesThePlan => false,
         }
     }
 

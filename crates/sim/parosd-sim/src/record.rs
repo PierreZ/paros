@@ -65,6 +65,19 @@ pub struct Record {
     inner: Arc<Mutex<Inner>>,
 }
 
+/// The phase of a run.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Phase {
+    /// Before the run: the network and the harness already fail, and moonpool
+    /// restarts no machine yet.
+    Early,
+    /// Every fault of the level can strike.
+    #[default]
+    Faults,
+    /// The faults stopped for good.
+    Quiet,
+}
+
 /// What a run does to the first machines of the cell.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum FirstMachines {
@@ -98,7 +111,7 @@ struct Inner {
     reigns: Reigns,
     asks: Asks,
     pace: Option<Pace>,
-    quiet: bool,
+    phase: Phase,
     /// Do the faults come in waves?
     waves: bool,
     first_machines: FirstMachines,
@@ -359,7 +372,7 @@ impl Record {
     pub fn journal(&self, journal: JournalId, ctx: &SimContext) -> Registry {
         let registry = Registry::of(ctx.state(), JournalRef(journal.0));
         // A journal that starts after the faults stopped.
-        if self.lock().quiet && !registry.quiet() {
+        if self.lock().phase == Phase::Quiet && !registry.quiet() {
             registry.record(now_ms(ctx), Event::Quiet);
         }
         registry
@@ -367,7 +380,7 @@ impl Record {
 
     /// The faults stopped.
     pub fn quiet(&self, ctx: &SimContext) {
-        self.lock().quiet = true;
+        self.lock().phase = Phase::Quiet;
         for registry in Registry::all(ctx.state()).values() {
             registry.record(now_ms(ctx), Event::Quiet);
         }
@@ -412,6 +425,22 @@ impl Record {
     /// The faults of this run come in waves.
     pub fn comes_in_waves(&self) {
         self.lock().waves = true;
+    }
+
+    /// The program works before moonpool restarts a machine.
+    pub fn starts_early(&self) {
+        self.lock().phase = Phase::Early;
+    }
+
+    /// From now on, moonpool restarts machines.
+    pub fn ends_early(&self) {
+        self.lock().phase = Phase::Faults;
+    }
+
+    /// Whether every fault of the level can strike now.
+    #[must_use]
+    pub fn has_faults(&self) -> bool {
+        in_chaos() && self.lock().phase == Phase::Faults
     }
 
     /// Each first machine of this run loses its disk in turn.
@@ -532,14 +561,14 @@ impl Record {
     /// [`Self::is_quiet`] is `true`.
     #[must_use]
     pub fn is_over(&self) -> bool {
-        self.lock().quiet || (self.in_a_gap() && waves::is_last())
+        self.lock().phase == Phase::Quiet || (self.in_a_gap() && waves::is_last())
     }
 
     /// Did the faults stop, for good or until the next wave? The faults that
     /// this crate makes itself stop with the ones of moonpool.
     #[must_use]
     pub fn is_quiet(&self) -> bool {
-        self.lock().quiet || self.in_a_gap()
+        self.lock().phase == Phase::Quiet || self.in_a_gap()
     }
 
     /// The most time between two writes to a created journal. With no fault a

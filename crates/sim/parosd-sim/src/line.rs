@@ -5,9 +5,12 @@
 //! without help.
 //!
 //! The controller **stops** just after a write that it owes an answer for,
-//! or just after a checkpoint or the seats that it gave. The reboots of a level come every few seconds on
+//! just before it writes a new journal, or just after a checkpoint or the seats
+//! that it gave. The reboots of a level come every few seconds on
 //! some seeds, and then no controller serves, or they do not come. This stop is
 //! a crash of the machine as any other, on seeds where a controller serves too.
+//! With faults in waves, most seeds also stop the controller that serves when the
+//! last window opens ([`crate::reigns::Reigns::strike`]).
 //!
 //! On some seeds the control journal answers **no truncate** while faults run,
 //! and then in the quiet tail until a creation landed. The controller must
@@ -41,18 +44,25 @@ use crate::machine::restart_delay;
 use crate::planted::Break;
 use crate::record::Record;
 use crate::reigns::{
-    Taking, instead_of_request, other_request, registers, seats_one, without_spares,
+    Taking, creates_one, instead_of_request, other_request, registers, seats_one, without_spares,
 };
 use crate::{GROUP, socket};
 
-/// The swarm id of the late call.
+/// The swarm id of the late call. Each seed has about half of the moves with an
+/// id. The odds of a stop count on that. The late call and the silence strike again
+/// at each takeover: with higher odds, no controller gets to serve.
 const LATE: u8 = 14;
 
 /// The swarm id of the stop just after a write.
 const HALT: u8 = 15;
 
-/// The swarm id of the controller that hears nothing.
-const STALL: u8 = 17;
+/// The swarm id of the controller that hears nothing when it takes the control
+/// journal.
+const TAKE_STALL: u8 = 17;
+
+/// The swarm id of the controller that hears nothing while it serves. On a seed
+/// that has both, few controllers get to serve.
+const SERVE_STALL: u8 = 18;
 
 /// The odds that a controller hears nothing from a read on, when it takes the
 /// control journal.
@@ -61,25 +71,58 @@ const TAKE_STALLS: f64 = 0.5;
 /// The same odds for a controller that serves, which reads all the time.
 const SERVE_STALLS: f64 = 0.05;
 
-/// The swarm id of the truncates of the control journal with no answer.
-pub(crate) const MUTE: u8 = 16;
+/// The swarm id of the truncates of the control journal with no answer: none
+/// gets one while faults run.
+const MUTE: u8 = 16;
+
+/// A seed that draws each of these has every attack at once: one in eight.
+const EVERY: [u8; 3] = [19, 20, 21];
+
+/// Does this seed have every attack at once?
+pub(crate) fn has_every_attack() -> bool {
+    EVERY.into_iter().all(swarm_op_enabled)
+}
+
+/// Does this seed have the attack `id`?
+fn has(id: u8) -> bool {
+    has_every_attack() || swarm_op_enabled(id)
+}
+
+/// Does this seed answer no truncate of the control journal while faults run?
+pub(crate) fn is_mute() -> bool {
+    has(MUTE)
+}
+
+/// The odds of a truncate with no answer on the other seeds.
+const MUTE_ODDS: f64 = 0.5;
 
 /// The odds that a controller stops between a write and its answer.
-const HALT_ODDS: f64 = 0.1;
+const HALT_ODDS: f64 = 0.2;
 
 /// The same odds between a checkpoint and its truncate. A controller writes few
 /// checkpoints while faults run.
-const CHECKPOINT_HALT_ODDS: f64 = 0.4;
+const CHECKPOINT_HALT_ODDS: f64 = 0.8;
 
 /// The same odds after it gave the seats of a journal, which is as rare.
-const SEATS_HALT_ODDS: f64 = 0.4;
+const SEATS_HALT_ODDS: f64 = 0.8;
 
 /// What the odds become in a run that replaces every machine: it gives seats
 /// about thirty times, and each stop costs one election.
 const REPLACING: f64 = 0.25;
 
+/// The same odds before the write of a new journal. A run creates few of them.
+const BOOKING_HALT_ODDS: f64 = 0.6;
+
+/// The odds of each of the four stops above until the first one of its kind in a
+/// run. A controller
+/// serves for a short time between the restarts of a level.
+const FIRST_HALT_ODDS: f64 = 0.9;
+
 /// The odds that a call which takes the control journal is late.
 const ODDS: f64 = 0.4;
+
+/// The same odds until one call was late: a healthy cell makes few such calls.
+const FIRST_ODDS: f64 = 0.8;
 
 /// How far the timer of a machine, which measures the lease, is from its clock:
 /// the largest drift of moonpool, and one millisecond for the rounding.
@@ -165,9 +208,14 @@ impl<J: Journal> Line<J> {
             // The break shows only after a refusal, so each seed brings some.
             return reigns.is_late(taking) || reigns.delay(taking, true);
         }
+        let odds = if reigns.had_a_late_call() {
+            ODDS
+        } else {
+            FIRST_ODDS
+        };
         reigns.is_late(taking)
-            || (swarm_op_enabled(LATE)
-                && self.ctx.random().random_bool(ODDS)
+            || (has(LATE)
+                && self.ctx.random().random_bool(odds)
                 && reigns.delay(taking, self.ctx.random().random_bool(0.5)))
     }
 }
@@ -192,15 +240,18 @@ impl<J: Journal> Line<J> {
             return false;
         }
         let (reigns, random) = (self.record.reigns(), self.ctx.random());
+        if self.has_reboots && reigns.is_struck(self.life) {
+            self.stops().await;
+        }
         let call = Tunables::DEFAULT.call_timeout;
         let late = self.planted == Some(Break::LeadsLate);
         let odds = match reigns.last_step(self.life) {
             Some(Step::Lead(_)) if late => 1.0,
-            Some(Step::Lead(_)) => TAKE_STALLS,
-            Some(Step::Serve) if !late => SERVE_STALLS,
+            Some(Step::Lead(_)) if has(TAKE_STALL) => TAKE_STALLS,
+            Some(Step::Serve) if !late && has(SERVE_STALL) => SERVE_STALLS,
             _ => 0.0,
         };
-        if (late || swarm_op_enabled(STALL)) && random.random_bool(odds) {
+        if random.random_bool(odds) {
             // After a short time the same machine wins again, after a long
             // one another machine has the turn.
             let longest = if random.random_bool(0.5) { 0.2 } else { 0.9 };
@@ -222,21 +273,28 @@ impl<J: Journal> Line<J> {
         false
     }
 
-    /// On some tries (`odds`), stops the machine just after a write. `after` is
-    /// the count of such stops.
-    async fn halts(&self, odds: f64, after: &'static str) {
+    /// On some tries (`odds`, and more until the first such stop), stops the
+    /// machine. `at` is the count of such stops.
+    async fn halts(&self, odds: f64, at: &'static str) {
         let random = self.ctx.random();
         let odds = if self.record.is_replacing() {
             odds * REPLACING
+        } else if self.has_reboots && !self.record.counts().contains_key(at) {
+            odds.max(FIRST_HALT_ODDS)
         } else if self.has_reboots {
             odds
         } else {
             return;
         };
-        if self.record.is_quiet() || !swarm_op_enabled(HALT) || !random.random_bool(odds) {
+        if self.record.is_quiet() || !has(HALT) || !random.random_bool(odds) {
             return;
         }
-        self.record.count(after);
+        self.record.count(at);
+        self.stops().await;
+    }
+
+    /// Stops the machine.
+    async fn stops(&self) {
         self.ctx
             .crash_self(RebootKind::Crash, Some(restart_delay(&self.ctx)))
             .expect("a machine crashes itself");
@@ -279,6 +337,15 @@ impl<J: Journal> Journal for Line<J> {
             && records.iter().any(|one| seats_one(one.as_bytes()))
         {
             return Err(CallError::Unknown);
+        }
+        if self.is_control && records.iter().any(|one| creates_one(one.as_bytes())) {
+            // The journal is declared to the fault engine. The next controller
+            // must take that back.
+            self.halts(
+                BOOKING_HALT_ODDS,
+                "controller stopped before it wrote a new journal",
+            )
+            .await;
         }
         for record in &mut records {
             if self.planted == Some(Break::FewSpares)
@@ -433,14 +500,20 @@ impl<J: Journal> Journal for Line<J> {
         self.changes();
         let reigns = self.record.reigns();
         let is_held = reigns.holds_truncates();
-        let is_mute =
-            self.is_control && (is_held || !self.record.is_quiet() && swarm_op_enabled(MUTE));
+        let is_mute = self.is_control
+            && (is_held
+                || !self.record.is_quiet()
+                    && (is_mute() || self.ctx.random().random_bool(MUTE_ODDS)));
         // On some tries it lands, and only the answer is lost.
         let is_lost = is_mute && (is_held || self.ctx.random().random_bool(0.8));
         if self.is_control {
             reigns.mutes(is_lost.then_some(leader));
         }
         if is_mute {
+            if !is_held && self.record.has_faults() {
+                self.record
+                    .count("truncate with no answer while faults ran");
+            }
             if !is_lost {
                 self.ledger.truncates(up_to.0);
                 let _ = self.inner.truncate(leader, up_to, seen).await;
