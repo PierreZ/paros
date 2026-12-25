@@ -6,6 +6,7 @@
 //! rounds. A red seed of any round fails the test.
 
 use std::collections::BTreeMap;
+use std::panic::resume_unwind;
 use std::thread::{self, ScopedJoinHandle};
 
 use journal_sim::level::Level;
@@ -54,7 +55,7 @@ fn holds_with(machines: usize, level: Level) {
 /// another seed, answered a creation in a later wave, and what
 /// [`must_reach::waves`] asks of the level.
 fn holds_in_waves(level: Level) {
-    // One seed for each core: such a seed is long. The aimed ones come on top.
+    // A seed in waves is long, so a round has few of them.
     let wanted = must_reach::waves(level);
     let round = || {
         vec![
@@ -76,11 +77,14 @@ fn reaches(campaigns: impl Fn() -> Vec<Campaign>, wanted: &[&str]) {
             let running: Vec<_> = running.collect();
             let ended = running.into_iter().map(ScopedJoinHandle::join);
             ended
-                .map(|report| report.expect("a campaign does not panic"))
+                .map(|report| report.unwrap_or_else(|panic| resume_unwind(panic)))
                 .collect()
         });
-        for report in reports {
+        // Every red seed of the round, before the first one ends the test.
+        for report in &reports {
             println!("{}", report.text());
+        }
+        for report in reports {
             assert!(report.is_green(), "{}", report.text());
             for (what, count) in report.counts {
                 *seen.entry(what).or_insert(0) += count;
