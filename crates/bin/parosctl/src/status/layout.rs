@@ -24,16 +24,6 @@ const NAME: usize = 22;
 pub(super) struct Page(String);
 
 impl Page {
-    /// Whether `thing` works, then its issues.
-    pub(super) fn new(thing: &str, available: bool, issues: &[String]) -> Self {
-        let state = match (available, issues.is_empty()) {
-            (true, true) => "is available",
-            (true, false) => "is available, but has issues",
-            (false, _) => "is degraded",
-        };
-        Self::says(&format!("The {thing} {state}."), issues)
-    }
-
     /// `sentence`, then the issues.
     pub(super) fn says(sentence: &str, issues: &[String]) -> Self {
         let mut text = format!("{sentence}\n");

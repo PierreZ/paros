@@ -509,7 +509,7 @@ pub async fn types(
     let line = line.iter().chain(words);
     let cli = Cli::try_parse_from(line).map_err(failed)?;
     let ended = program::run(ctx.providers().clone(), &cli, person).await;
-    if let Err(program::Error::Command(CommandError::Journal(JournalError::Unexpected(error)))) =
+    if let Err(program::Error::Command(CommandError::Journal(_, JournalError::Unexpected(error)))) =
         &ended
     {
         return Err(failed(format!("parosctl {words:?}: {error:?}")));

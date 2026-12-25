@@ -1,4 +1,4 @@
-//! The calls of `status`: they fill [`Facts`]. `show` takes [`who`] from here.
+//! The calls of `status`: they fill [`Facts`].
 //!
 //! ```text
 //! who answers -> machines, plan, controller, tenants -> journals -> members
@@ -12,16 +12,15 @@ use std::net::SocketAddr;
 use std::pin::pin;
 use std::time::Duration;
 
-use futures::future::{Either, join, join_all, join4, select};
+use futures::future::{join, join_all, join4, select};
 use futures::stream::{self, StreamExt};
 use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::RpcProviders;
 use paros_client::known::known;
 use paros_client::{
-    Client, ClientError, Description, JournalName, MachineId, Named, Patience, Seq, TenantName, Who,
+    Client, Description, JournalName, MachineId, Named, Patience, Seq, TenantName, Who,
 };
-use paros_journal::handle::CallError;
-use paros_journal::wire::Members;
+use paros_journal::handle::{CallError, Page};
 use paros_protocol::{Health, MachinesRequest};
 
 use super::{Asked, Controller, ControllerFact, Facts, JournalFact, MachineFact};
@@ -125,7 +124,7 @@ fn every<F: Future>(each: impl Iterator<Item = F>) -> impl Future<Output = Vec<F
 
 /// What answers at each address of `sockets`. It takes no longer than the wait
 /// for one machine that is silent.
-pub async fn who<P: RpcProviders>(
+async fn who<P: RpcProviders>(
     client: &Client<P>,
     sockets: impl Iterator<Item = SocketAddr>,
 ) -> BTreeMap<SocketAddr, Asked> {
@@ -240,48 +239,36 @@ async fn tenants<P: RpcProviders>(near: &Until<P>) -> Option<Tenants> {
     Some(all)
 }
 
-/// The journal of `description`, with the members that it answers.
+/// The journal of `description`, with the members and the positions that it
+/// answers. There is one call for each node, and a call after one with no answer
+/// asks the next node.
 async fn journal<P: RpcProviders>(near: &Until<P>, description: Description) -> JournalFact {
-    let answers = near.get(members(&near.client, &description)).await;
-    let (members, records) = match answers {
-        Some(Ok((members, records))) => (Some(Ok::<_, ClientError>(members)), records),
-        Some(Err(error)) => (Some(Err(error)), None),
-        None => (None, None),
-    };
-    JournalFact {
-        records,
-        silent: matches!(members, Some(Ok(None))),
-        description: Some(description),
-        members: members.and_then(Result::ok).flatten(),
-    }
-}
-
-/// The members in force and the positions, or `None` when no leader says them. There is one call
-/// for each node, and a call after one with no answer asks the next node.
-async fn members<P: RpcProviders>(
-    client: &Client<P>,
-    description: &Description,
-) -> Result<(Option<Members>, Option<(u64, u64)>), ClientError> {
+    let mut fact = JournalFact::default();
     let mut config = description.config();
     config.tunables.call_timeout = NODE;
-    let (handle, receiver) = client.handle(config)?;
-    let asks = async {
-        for _ in description.booking().nodes.all() {
-            if let Ok(members) = handle.members().await {
-                let view = match handle.read(Seq(0), 1).await {
-                    Ok(page) => Some(page.view),
-                    Err(CallError::Truncated(view)) => Some(view),
-                    Err(_) => None,
+    if let Ok((handle, receiver)) = near.client.handle(config) {
+        let asks = async {
+            for _ in description.booking().nodes.all() {
+                let Some(members) = near.get(handle.members()).await else {
+                    return;
                 };
-                let records = view.map(|view| (view.first_seq.0, view.next_seq.0));
-                return (Some(members), records);
+                if let Ok(members) = members {
+                    fact.members = Some(members);
+                    // The members stay known when the time ends in this call.
+                    fact.records = match near.get(handle.read(Seq(0), 1)).await {
+                        Some(Ok(Page { view, .. }) | Err(CallError::Truncated(view))) => {
+                            Some((view.first_seq.0, view.next_seq.0))
+                        }
+                        Some(Err(_)) | None => None,
+                    };
+                    return;
+                }
             }
-        }
-        (None, None)
-    };
-    match select(pin!(asks), pin!(receiver.run())).await {
-        Either::Left((answers, _)) => Ok(answers),
-        // The runtime of the tool failed: that says nothing of the journal.
-        Either::Right((error, _)) => Err(ClientError::Runtime(error)),
+            fact.silent = true;
+        };
+        // A runtime of the tool that failed says nothing of the journal.
+        select(pin!(asks), pin!(receiver.run())).await;
     }
+    fact.description = Some(description);
+    fact
 }

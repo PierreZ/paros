@@ -82,15 +82,15 @@ impl fmt::Display for InitError {
             Self::NoAnswer(machine) => write!(f, "{machine} did not answer in time"),
             Self::TwoCells(a, b) => write!(f, "{a} and {b} belong to two cells"),
             Self::OtherMachines(machine) => {
-                write!(f, "{machine} belongs to a cell of other machines")
+                write!(f, "{machine} belongs to a cell of other nodes")
             }
             Self::Plan(error) => error.fmt(f),
             Self::Refused(machine) => write!(f, "{machine} runs with other write limits"),
             Self::LostQuorum => f.write_str(
-                "too many first machines of a journal lost their disks: the cell works only if the \
-                 journal moved to other machines before",
+                "too many first nodes of a journal lost their disks: the cell works only if the \
+                 journal moved to other nodes before",
             ),
-            Self::Busy => f.write_str("the machines changed meanwhile, try again"),
+            Self::Busy => f.write_str("the nodes changed meanwhile, try again"),
             Self::Version => f.write_str("this program and the cell have different versions"),
         }
     }

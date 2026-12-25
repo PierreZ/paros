@@ -1121,6 +1121,7 @@ dependencies = [
  "paros-journal",
  "paros-journal-moonpool",
  "paros-protocol",
+ "paros-replicated-state-machine",
  "serde_json",
  "tokio",
 ]

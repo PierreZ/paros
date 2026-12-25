@@ -254,7 +254,9 @@ The names in `Status` are a `parosctl status` that takes no answer for an answer
 (`StatusTrustsAddress`), believes the first controller or the first members of a
 journal for ever (`StatusKeepsController`, `StatusKeepsMembers`), does not know which
 tasks lost their store (`StatusForgetsLostTasks`), does not look at the roles with
-an index (`StatusForgetsRoles`), and has no time limit (`StatusHasNoLimit`).
+an index (`StatusForgetsRoles`), shows the spares of a machine that lost its disk
+(`StatusKeepsLostSpares`), gives the first number of records for ever
+(`StatusKeepsRecords`), and has no time limit (`StatusHasNoLimit`).
 `OpensByNameAlone` is a machine that opens a journal by its
 name, whatever the tenant. `StoresAnotherValue` is a node of the control journal
 whose store holds another value than its vote: the judges of the other journals

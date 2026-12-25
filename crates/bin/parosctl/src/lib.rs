@@ -175,6 +175,24 @@ pub fn completion(shell: Shell) -> String {
     String::from_utf8_lossy(&text).into_owned()
 }
 
+/// Prints the answer of [`Command::Completion`], which needs no cell.
+pub(crate) fn print_completion(
+    shell: Shell,
+    terminal: &impl Terminal,
+    json: bool,
+) -> Result<(), CommandError> {
+    let script = completion(shell);
+    let text = if json {
+        format!(
+            "{}\n",
+            json!({"shell": shell.to_string(), "script": script})
+        )
+    } else {
+        script
+    };
+    terminal.print(&text).map_err(CommandError::Terminal)
+}
+
 /// A command on a cell.
 #[derive(Clone, Debug, PartialEq, Eq, Subcommand)]
 pub enum CellCommand {
@@ -292,8 +310,8 @@ pub enum TenantCommand {
 pub enum CommandError {
     /// A call of the cell failed.
     Client(ClientError),
-    /// A call of a journal failed.
-    Journal(JournalError),
+    /// A call of this journal failed.
+    Journal(Box<JournalPath>, JournalError),
     /// The tenant to create is there already.
     TenantExists(TenantName),
     /// The journal to create is there already.
@@ -311,8 +329,8 @@ pub enum CommandError {
     NoNode(SocketAddr),
     /// The state of the cell is not known well enough to answer.
     Unknown(&'static str),
-    /// The write of [`JournalCommand::Write`] has no answer.
-    MaybeWritten,
+    /// The write to this journal has no answer.
+    MaybeWritten(JournalPath),
     /// This line of the input is larger than one write.
     LineTooLarge(u64),
     /// The network of the program failed.
@@ -353,17 +371,17 @@ impl CommandError {
             Self::Client(ClientError::NoAnswer) => "cell_no_answer",
             Self::Client(ClientError::NotReady) => "cell_not_ready",
             Self::Client(_) => "cell",
-            Self::Journal(JournalError::NoAnswer) => "journal_no_answer",
-            Self::Journal(JournalError::Deposed) => "writer_replaced",
-            Self::Journal(JournalError::Trimmed(_)) => "records_gone",
-            Self::Journal(_) => "journal",
+            Self::Journal(_, JournalError::NoAnswer) => "journal_no_answer",
+            Self::Journal(_, JournalError::Deposed) => "writer_replaced",
+            Self::Journal(_, JournalError::Trimmed(_)) => "records_gone",
+            Self::Journal(..) => "journal",
             Self::TenantExists(_) => "tenant_exists",
             Self::JournalExists(_) => "journal_exists",
             Self::NoTenant(_) => "tenant_not_found",
             Self::NoJournal { .. } => "journal_not_found",
             Self::NoNode(_) => "node_not_found",
             Self::Unknown(_) => "unknown",
-            Self::MaybeWritten => "maybe_written",
+            Self::MaybeWritten(_) => "maybe_written",
             Self::LineTooLarge(_) => "line_too_large",
             Self::Network(_) => "network",
             Self::Terminal(_) => "input_or_output",
@@ -389,13 +407,13 @@ impl CommandError {
                 ))
             }
             Self::NoNode(_) => Some("See all: parosctl status cell".to_owned()),
-            Self::Unknown(_) | Self::Journal(JournalError::NoAnswer) => Some(STATUS.to_owned()),
+            Self::Unknown(_) | Self::Journal(_, JournalError::NoAnswer) => Some(STATUS.to_owned()),
             Self::Client(ClientError::NotReady) => Some(format!(
                 "{STATUS}\nForm a cell of new nodes: parosctl cell init\nA new journal needs {} nodes that are up.",
                 Shape::CELL.least_machines()
             )),
-            Self::MaybeWritten => Some(format!(
-                "{STATUS}\nLook for the records: parosctl journal read"
+            Self::MaybeWritten(path) => Some(format!(
+                "{STATUS}\nLook for the records: parosctl journal read {path}"
             )),
             _ => None,
         }
@@ -406,15 +424,16 @@ impl fmt::Display for CommandError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Client(error) => error.fmt(f),
-            Self::Journal(error) => error.fmt(f),
+            Self::Journal(path, error) => write!(f, "journal {path}: {error}"),
             Self::TenantExists(tenant) => write!(f, "tenant {tenant} exists already"),
             Self::JournalExists(path) => write!(f, "journal {path} exists already"),
             Self::NoTenant(tenant) => write!(f, "tenant {tenant} does not exist"),
             Self::NoJournal { path, .. } => write!(f, "journal {path} does not exist"),
             Self::NoNode(node) => write!(f, "the cell has no node {node}"),
             Self::Unknown(what) => write!(f, "nobody could say {what}"),
-            Self::MaybeWritten => f.write_str(
-                "the journal did not say that it took the records: they can be in it, now or later",
+            Self::MaybeWritten(path) => write!(
+                f,
+                "journal {path} did not say that it took the records: they can be in it, now or later"
             ),
             Self::LineTooLarge(line) => write!(
                 f,
@@ -433,7 +452,7 @@ impl std::error::Error for CommandError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Client(error) => Some(error),
-            Self::Journal(error) => Some(error),
+            Self::Journal(_, error) => Some(error),
             Self::TenantExists(_)
             | Self::JournalExists(_)
             | Self::NoTenant(_)
@@ -441,7 +460,7 @@ impl std::error::Error for CommandError {
             | Self::NoNode(_)
             | Self::Unknown(_)
             | Self::LineTooLarge(_)
-            | Self::MaybeWritten
+            | Self::MaybeWritten(_)
             | Self::NotAvailable => None,
             Self::Network(error) | Self::Terminal(error) => Some(error),
         }
@@ -457,12 +476,6 @@ impl From<ClientError> for CommandError {
 impl From<InitError> for CommandError {
     fn from(error: InitError) -> Self {
         Self::Client(error.into())
-    }
-}
-
-impl From<JournalError> for CommandError {
-    fn from(error: JournalError) -> Self {
-        Self::Journal(error)
     }
 }
 
@@ -611,8 +624,7 @@ impl Command {
                 return data::read(client, out, journal, range).await;
             }
             Self::Completion { shell } => {
-                let printed = out.terminal.print(&completion(*shell));
-                return printed.map_err(CommandError::Terminal);
+                return print_completion(*shell, out.terminal, out.json);
             }
             Self::Status(level) => {
                 let facts = status::gather(client, status::FACTS).await;

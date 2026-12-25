@@ -45,7 +45,7 @@ use paros_journal::config::Role;
 use paros_journal::wire::Members;
 use paros_protocol::Health;
 
-pub use gather::{FACTS, LONGEST, gather, who};
+pub use gather::{FACTS, LONGEST, gather};
 pub use views::{cell, view};
 
 /// What stands for the tenant of the two journals of the cell.
@@ -174,6 +174,9 @@ pub enum Healing {
 /// One machine of a [`Report`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MachineLine {
+    /// Its id. Two machines can have one address: the one that lost its disk,
+    /// and the one that took its place.
+    pub id: MachineId,
     /// Its address.
     pub socket: SocketAddr,
     /// Its state.
@@ -210,6 +213,49 @@ pub struct JournalLine {
     /// role. It counts no spare. `None` while the journal moves (see the
     /// module), and zero for a journal that is unavailable.
     pub tolerance: Option<usize>,
+    /// Its tasks and their machines, or `None` when nobody said them.
+    pub roles: Option<Vec<RoleLine>>,
+}
+
+/// What a task of a journal does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Duty {
+    /// It holds the records.
+    Acceptor,
+    /// It holds the members of the journal.
+    Matchmaker,
+    /// It has a role with an index.
+    Index(IndexRole),
+    /// It moves the journal.
+    Controller,
+}
+
+/// One task of a journal, on its machine. A spare or a controller on a machine
+/// that lost its disk is no task: nothing brings it back, and nothing takes its
+/// place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoleLine {
+    /// What it does.
+    pub duty: Duty,
+    /// It waits to take the place of one in force.
+    pub spare: bool,
+    /// Its machine.
+    pub on: MachineId,
+    /// The address of the machine.
+    pub socket: SocketAddr,
+    /// The state of the machine.
+    pub state: MachineState,
+    /// The machine answers, and says that the store of the task is gone.
+    pub lost: bool,
+    /// The row of the grid of an acceptor in force, from 1.
+    pub row: Option<usize>,
+}
+
+impl RoleLine {
+    /// Whether the task runs with its store, or may do so.
+    fn may_work(&self) -> bool {
+        !self.lost && matches!(self.state, MachineState::Answers | MachineState::Unknown)
+    }
 }
 
 /// Who controls the cell.
@@ -359,7 +405,8 @@ impl Seats {
             of_role.push(placed(seat.task(), on));
         }
         let set = now.matchmakers.members();
-        let spare_nodes = now.pool.iter().filter(|id| !now.members.contains(id));
+        let pool: BTreeSet<_> = now.pool.iter().collect();
+        let spare_nodes = pool.into_iter().filter(|id| !now.members.contains(id));
         let spare_matchmakers = matchmakers.iter().filter(|(id, _)| !set.contains(id));
         Some(Self {
             spare_nodes: with_store(
@@ -437,6 +484,11 @@ impl Seats {
         let every = self.spare_nodes.iter().chain(&self.spare_matchmakers);
         every.copied()
     }
+}
+
+/// A task on the machine `on` that has its store, or needs none.
+fn whole(on: MachineId) -> Seat {
+    Seat { on, lost: false }
 }
 
 /// The machines of the `spares` that have their store.
@@ -545,6 +597,7 @@ impl Facts {
             };
             let at = self.controller.as_ref().map(|one| one.socket);
             MachineLine {
+                id: *id,
                 socket: machine.socket,
                 state,
                 journals: seats.map(count),
@@ -556,6 +609,53 @@ impl Facts {
         Some(lines)
     }
 
+    /// Each task of `seats`, those in force before the spares of their role.
+    fn roles(&self, description: &Description, seats: &Seats) -> Vec<RoleLine> {
+        let line = |duty, seat: Seat, spare| {
+            let socket = description.machines()[&seat.on];
+            RoleLine {
+                duty,
+                spare,
+                on: seat.on,
+                socket,
+                state: self.machine(seat.on, socket),
+                lost: seat.lost,
+                row: None,
+            }
+        };
+        // Such a machine never comes back, and nobody waits for it.
+        let stays =
+            |on: MachineId| line(Duty::Controller, whole(on), false).state != MachineState::Lost;
+        let spares = |duty, on: &[MachineId]| {
+            let on = on.iter().filter(|on| stays(**on));
+            on.map(|on| line(duty, whole(*on), true))
+                .collect::<Vec<_>>()
+        };
+        let booking = description.booking();
+        let mut roles = Vec::new();
+        for (n, seat) in seats.nodes.values().enumerate() {
+            let mut acceptor = line(Duty::Acceptor, *seat, false);
+            if let QuorumSystem::Grid { cols, .. } = booking.shape.quorum {
+                acceptor.row = Some(n / cols + 1);
+            }
+            roles.push(acceptor);
+        }
+        roles.extend(spares(Duty::Acceptor, &seats.spare_nodes));
+        let matchmakers = seats.matchmakers.values();
+        roles.extend(matchmakers.map(|seat| line(Duty::Matchmaker, *seat, false)));
+        roles.extend(spares(Duty::Matchmaker, &seats.spare_matchmakers));
+        for (role, seats) in &seats.index {
+            roles.extend(
+                seats
+                    .iter()
+                    .map(|seat| line(Duty::Index(*role), *seat, false)),
+            );
+        }
+        let controllers = booking.controllers.values().filter(|on| stays(**on));
+        roles.extend(controllers.map(|on| line(Duty::Controller, whole(*on), false)));
+        roles
+    }
+
     fn journal(&self, name: String, fact: &JournalFact, seats: Option<&Seats>) -> JournalLine {
         let mut line = JournalLine {
             name,
@@ -564,6 +664,7 @@ impl Facts {
             down: BTreeSet::new(),
             spares: None,
             tolerance: None,
+            roles: None,
         };
         let (Some(description), Some(now)) = (&fact.description, &fact.members) else {
             if fact.silent {
@@ -574,6 +675,7 @@ impl Facts {
         let Some(seats) = seats else {
             return line;
         };
+        line.roles = Some(self.roles(description, seats));
         let sockets = description.machines();
         let state = |on: MachineId| self.machine(on, sockets[&on]);
         let answers = |on: MachineId| state(on) == MachineState::Answers;

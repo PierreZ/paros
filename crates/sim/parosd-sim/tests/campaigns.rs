@@ -436,6 +436,18 @@ fn a_status_that_forgets_the_roles_with_an_index_turns_red() {
 }
 
 #[test]
+fn a_status_that_keeps_the_spares_of_a_lost_disk_turns_red() {
+    let rule = ["status: the truth is"];
+    turns_red(Level::Wipe, Break::StatusKeepsLostSpares, &rule);
+}
+
+#[test]
+fn a_status_that_keeps_an_old_number_of_records_turns_red() {
+    let rule = ["records, and a write at"];
+    turns_red(Level::Calm, Break::StatusKeepsRecords, &rule);
+}
+
+#[test]
 fn a_status_with_no_time_limit_turns_red() {
     turns_red(Level::LongDown, Break::StatusHasNoLimit, &["is the limit"]);
 }

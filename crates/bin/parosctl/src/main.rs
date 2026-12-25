@@ -143,7 +143,7 @@ fn main() -> ExitCode {
     // The line can be wrong, and its reader still wants JSON.
     let json = std::env::args_os().any(|word| word == "--json");
     let usage = |text: &str| {
-        let error = serde_json::json!({"code": "usage", "message": text, "hint": null});
+        let error = serde_json::json!({"code": "usage", "message": text, "hint": "See the options: --help"});
         eprintln!("{}", serde_json::json!({ "error": error }));
     };
     if !helps && let Err(error) = variables::check(std::env::vars_os().map(|(name, _)| name)) {
@@ -158,7 +158,9 @@ fn main() -> ExitCode {
         Ok(cli) => cli,
         Err(error) => {
             if json && error.use_stderr() {
-                usage(error.to_string().trim_end());
+                let text = error.to_string();
+                let first = text.lines().next().unwrap_or_default();
+                usage(first.strip_prefix("error: ").unwrap_or(first));
             } else {
                 let _ = error.print();
             }

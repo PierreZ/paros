@@ -231,16 +231,18 @@ fn what_it_said(records: &[String], printed: Result<String, String>) -> Simulati
         }
         Err(error) => error,
     };
+    let path = || ORDERS.parse().expect("a path");
+    let of = |error| CommandError::Journal(Box::new(path()), error).to_string();
     let not_sent = [
-        JournalError::NoAnswer.to_string(),
+        of(JournalError::NoAnswer),
         ClientError::NoAnswer.to_string(),
         ClientError::NotReady.to_string(),
     ];
-    if error == JournalError::Deposed.to_string() {
+    if error == of(JournalError::Deposed) {
         Ok(Said::Deposed)
-    } else if error == JournalError::Busy.to_string() {
+    } else if error == of(JournalError::Busy) {
         Ok(Said::Busy)
-    } else if error == CommandError::MaybeWritten.to_string() {
+    } else if error == CommandError::MaybeWritten(path()).to_string() {
         Ok(Said::MaybeWritten)
     } else if not_sent.contains(&error) {
         Ok(Said::NotSent)
@@ -975,7 +977,7 @@ async fn time_limit(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
         timed(short, &["journal", "read", ORDERS]).await?,
         ended(false)
     );
-    let maybe = Err(CommandError::MaybeWritten.to_string());
+    let maybe = Err(CommandError::MaybeWritten(ORDERS.parse().expect("a path")).to_string());
     assert_eq!(
         timed(short, &["journal", "write", ORDERS, "one"]).await?,
         maybe

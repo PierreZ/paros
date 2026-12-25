@@ -17,7 +17,7 @@ use paros_client::{Client, ClientError, Patience, WriteLimits, rpc_config};
 use paros_journal_moonpool::JournalRpc;
 
 use crate::terminal::Terminal;
-use crate::{Cli, Command, CommandError, JournalCommand, NoCell, completion};
+use crate::{Cli, Command, CommandError, JournalCommand, NoCell, print_completion};
 
 #[cfg(test)]
 mod tests;
@@ -215,8 +215,7 @@ pub async fn run<P: RpcProviders>(
     terminal: &impl Terminal,
 ) -> Result<(), Error> {
     if let Command::Completion { shell } = cli.command {
-        let printed = terminal.print(&completion(shell));
-        return printed.map_err(|error| Error::Command(CommandError::Terminal(error)));
+        return print_completion(shell, terminal, cli.json).map_err(Error::Command);
     }
     let nodes = cli.reach.nodes().map_err(Error::NoCell)?;
     let listen = cli.reach.listen.unwrap_or(LOCAL);
@@ -258,14 +257,14 @@ pub async fn run<P: RpcProviders>(
     let limit = terminal.limit(after, speaks);
     match select(pin!(ended), pin!(limit)).await {
         Either::Left((ended, _)) => ended,
-        Either::Right(_)
-            if matches!(cli.command, Command::Journal(JournalCommand::Write { .. })) =>
-        {
-            Err(Error::Command(CommandError::MaybeWritten))
-        }
-        Either::Right(_) => Err(Error::TimedOut {
-            after,
-            changes: cli.command.changes(),
+        Either::Right(_) => Err(match &cli.command {
+            Command::Journal(JournalCommand::Write { journal, .. }) => {
+                Error::Command(CommandError::MaybeWritten(journal.clone()))
+            }
+            command => Error::TimedOut {
+                after,
+                changes: command.changes(),
+            },
         }),
     }
 }

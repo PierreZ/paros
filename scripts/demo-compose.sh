@@ -81,7 +81,7 @@ breaks_and_heals() {
   n=$(for n in $MACHINES; do [ "$(socket_of "$n")" != "$node" ] || echo "$n"; done)
   [ -n "$n" ] || fail "\`status journal' names no acceptor of the journal"
   ${2//@/parosd$n}
-  says "^  $node  *(\(DOWN\|unknown\);" parosctl status cell
+  says "^  $node  *(DOWN;" parosctl status cell
   wrote parosctl journal write acme/orders "$1"
   read_all
   ${3//@/parosd$n}

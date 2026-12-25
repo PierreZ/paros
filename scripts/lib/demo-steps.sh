@@ -67,8 +67,8 @@ read_all() {
   echo "the journal holds its ${#written[@]} records"
 }
 
-# The address that `status cell' names as the controller, in its JSON.
-CONTROLLER='"controller":"\([0-9.:]*\)"'
+# The controller that answers, in the JSON of `status cell'.
+CONTROLLER='"controller":"\([0-9.:]*\)","controller_state":"up"'
 
 # The number of the machine that is the controller.
 controller() {
@@ -86,9 +86,9 @@ controller_is_not() {
   wait_until "$command" "$CONTROLLER" "$LIMIT"
 }
 
-# The first line of `status cell' for a cell that works, and the line of one
+# The first line of `status cell' for a cell with nothing wrong, and the line of one
 # with nothing to heal.
-AVAILABLE="^The cell is available"
+AVAILABLE="^The cell is available\\.$"
 HEALTHY="^  Journal health  *- Healthy$"
 
 # A tenant, a journal and its first records.

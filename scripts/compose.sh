@@ -75,7 +75,7 @@ $end"
 # Whether the cell answers and has a controller.
 available() {
   docker compose exec -T shell parosctl status cell --json 2>/dev/null |
-    grep '"available":true' | grep -qv '"controller":null'
+    grep '"available":true' | grep -q '"controller_state":"up"'
 }
 
 wipe() {

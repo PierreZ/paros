@@ -8,15 +8,14 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
-use paros_client::MachineId;
 use paros_consensus::membership::QuorumSystem;
 use paros_control::cell::{IndexRole, Shape};
 use serde_json::{Value as Json, json};
 
 use super::layout::Page;
 use super::{
-    Controller, Facts, Healing, JournalFact, JournalLine, JournalState, MachineLine, MachineState,
-    Report, Seat, report,
+    Controller, Duty, Facts, Healing, JournalFact, JournalLine, JournalState, MachineLine,
+    MachineState, Report, RoleLine, report,
 };
 use crate::{Answer, CommandError, JournalPath, Level};
 
@@ -33,7 +32,7 @@ pub fn view(level: &Level, facts: &Facts) -> Result<(Answer, bool), CommandError
     match level {
         Level::Universe => Ok((universe(&report), report.is_available())),
         Level::Cell => Ok((cell(&report, records(facts)), report.is_available())),
-        Level::Node { node } => self::node(*node, facts, &report),
+        Level::Node { node } => self::node(*node, &report),
         Level::Tenant { tenant } => {
             let tenants = facts.tenants.as_ref();
             let tenants = tenants.ok_or(CommandError::Unknown("which tenants the cell has"))?;
@@ -63,7 +62,7 @@ fn no_answer(report: &Report) -> Answer {
     }
 }
 
-/// The word for a state, in the text and in the JSON.
+/// The word for a state, in the JSON and in most of the text.
 fn word(state: JournalState) -> &'static str {
     match state {
         JournalState::Healthy => "healthy",
@@ -71,24 +70,50 @@ fn word(state: JournalState) -> &'static str {
         JournalState::Healing(_) => "healing",
         JournalState::CannotHeal => "stuck",
         JournalState::Unavailable => "unavailable",
-        JournalState::NoAnswer | JournalState::Unknown => "unknown",
+        JournalState::NoAnswer => "no_answer",
+        JournalState::Unknown => "unknown",
     }
 }
 
-/// The value of a line on the health: a state that is not healthy says why.
-fn health(state: JournalState) -> String {
-    let why = match state {
-        JournalState::Healthy => return "Healthy".to_owned(),
-        JournalState::Unknown => return "unknown".to_owned(),
+/// Why the journal of `line` is not healthy, or `None` when it is, or when
+/// nobody could say.
+fn reason(line: &JournalLine) -> Option<&'static str> {
+    Some(match line.state {
+        JournalState::Healthy | JournalState::Unknown => return None,
         JournalState::Short => "a role that has no spare is down",
         JournalState::Healing(Healing::Moving) => "it moves to other nodes",
-        JournalState::Healing(Healing::Silent) => "a spare takes the place of a node that is down",
+        JournalState::Healing(Healing::Silent) => {
+            "a spare takes the place of a member that is down or lost its disk"
+        }
         JournalState::Healing(Healing::Unknown) => "the state of a node is unknown",
-        JournalState::CannotHeal => "no spare is left for a node that is down",
+        JournalState::CannotHeal if few_replicas(line) => "too few replicas are up to move it",
+        JournalState::CannotHeal => "no spare is left for a member that is down or lost its disk",
         JournalState::Unavailable => "too many nodes are down",
-        JournalState::NoAnswer => return "unknown: no node of it answered".to_owned(),
+        JournalState::NoAnswer => "no leader of it answered",
+    })
+}
+
+/// Whether too few replicas can be up to end a move.
+fn few_replicas(line: &JournalLine) -> bool {
+    let replica = Duty::Index(IndexRole::Replica);
+    let roles = line.roles.iter().flatten();
+    let replicas: Vec<_> = roles.filter(|role| role.duty == replica).collect();
+    let up = replicas.iter().filter(|role| role.may_work()).count();
+    up < IndexRole::Replica.needs(replicas.len())
+}
+
+/// The value of a line on the health of the worst journal, or of the one.
+fn health(worst: Option<&JournalLine>) -> String {
+    let state = worst.map_or(JournalState::Healthy, |line| line.state);
+    let word = match state {
+        JournalState::Healthy => "Healthy".to_owned(),
+        JournalState::NoAnswer | JournalState::Unknown => "unknown".to_owned(),
+        state => word(state).to_uppercase(),
     };
-    format!("{}: {why}", word(state).to_uppercase())
+    let Some(why) = worst.and_then(reason) else {
+        return word;
+    };
+    format!("{word}: {why}")
 }
 
 /// How bad a state is: the worst one is the state of the cell.
@@ -104,17 +129,67 @@ fn rank(state: JournalState) -> u8 {
     }
 }
 
-fn worst(states: impl Iterator<Item = JournalState>) -> JournalState {
-    let worst = states.max_by_key(|state| rank(*state));
-    worst.unwrap_or(JournalState::Healthy)
+/// The line of the worst journal.
+fn worst(lines: &[JournalLine]) -> Option<&JournalLine> {
+    lines.iter().max_by_key(|line| rank(line.state))
 }
 
 /// The state of the cell: the one of its worst journal. A journal that no list
 /// names can be in any state.
 fn overall(report: &Report) -> JournalState {
-    let states = report.journals.iter().map(|line| line.state);
-    let not_listed = report.count.is_none().then_some(JournalState::Unknown);
-    worst(states.chain(not_listed))
+    let state = worst(&report.journals).map_or(JournalState::Healthy, |line| line.state);
+    if report.count.is_none() && rank(state) < rank(JournalState::Unknown) {
+        JournalState::Unknown
+    } else {
+        state
+    }
+}
+
+/// The health of the journals of the cell, as [`overall`] gives it.
+fn cell_health(report: &Report) -> String {
+    let worst = worst(&report.journals);
+    if worst.map(|line| line.state) == Some(overall(report)) {
+        health(worst)
+    } else {
+        "unknown: nobody could list all the journals".to_owned()
+    }
+}
+
+/// The first sentence on a `thing` that has the journals `lines`, which are
+/// `all` of them or not. An answer that is not there is never an outage.
+fn verdict(thing: &str, lines: &[JournalLine], all: bool, issues: &[String]) -> String {
+    let of = |state| lines.iter().filter(|line| line.state == state).count();
+    let dead = of(JournalState::Unavailable);
+    let silent = of(JournalState::NoAnswer);
+    let mut why = Vec::new();
+    if dead > 0 {
+        why.push(count(
+            dead,
+            "journal is unavailable",
+            "journals are unavailable",
+        ));
+    }
+    if silent > 0 {
+        why.push(count(
+            silent,
+            "journal does not answer",
+            "journals do not answer",
+        ));
+    }
+    if !why.is_empty() {
+        format!("The {thing} is degraded: {}.", why.join(", "))
+    } else if !all || of(JournalState::Unknown) > 0 {
+        format!("Nobody could say if the {thing} is available.")
+    } else if issues.is_empty() {
+        format!("The {thing} is available.")
+    } else {
+        format!("The {thing} is available, but has issues.")
+    }
+}
+
+/// The sentence on the levels that show the whole cell.
+fn cell_verdict(thing: &str, report: &Report, issues: &[String]) -> String {
+    verdict(thing, &report.journals, report.count.is_some(), issues)
 }
 
 fn count(n: usize, one: &str, many: &str) -> String {
@@ -134,16 +209,22 @@ fn number(value: Option<impl ToString>) -> String {
     value.map_or_else(|| "unknown".to_owned(), |value| value.to_string())
 }
 
-/// How many records `fact` has.
-fn held(fact: &JournalFact) -> Option<u64> {
-    fact.records.map(|(first, next)| next - first)
+impl JournalFact {
+    /// How many records it has.
+    fn len(&self) -> Option<u64> {
+        self.records.map(|(first, next)| next - first)
+    }
 }
 
 /// How many records the journals of the tenants have.
 fn records(facts: &Facts) -> Option<u64> {
     let journals = facts.tenants.as_ref()?.values();
     let of_tenant = |journals: &Option<BTreeMap<_, JournalFact>>| {
-        journals.as_ref()?.values().map(held).sum::<Option<u64>>()
+        journals
+            .as_ref()?
+            .values()
+            .map(JournalFact::len)
+            .sum::<Option<u64>>()
     };
     journals.map(of_tenant).sum()
 }
@@ -179,14 +260,14 @@ fn universe(report: &Report) -> Answer {
         )]
     };
     let details = vec![
-        word(state).to_owned(),
+        word(state).replace('_', " "),
         up.map_or_else(
             || "nodes unknown".to_owned(),
             |(up, of)| format!("{up} of {of} nodes up"),
         ),
         can_lose(report.tolerance),
     ];
-    let page = Page::new("universe", report.is_available(), &issues)
+    let page = Page::says(&cell_verdict("universe", report, &issues), &issues)
         .section(
             "Universe",
             [
@@ -210,6 +291,7 @@ fn universe(report: &Report) -> Answer {
             "journals": report.count,
             "can_lose_nodes": report.tolerance,
         }],
+        "issues": issues,
     });
     Answer {
         text: page.end(),
@@ -256,7 +338,7 @@ pub fn cell(report: &Report, records: Option<u64>) -> Answer {
     let issues = issues(report);
     let shown = shown(report);
     let details = shown.iter().map(|line| {
-        let journals = line.journals.map(|(members, spares)| members + spares);
+        let journals = held(report, line).map(|held| held.len());
         let journals = journals.map(|n| count(n, "journal", "journals"));
         let mut facts = vec![
             node_state(line.state).to_owned(),
@@ -278,7 +360,7 @@ pub fn cell(report: &Report, records: Option<u64>) -> Answer {
         let of_cell = report.journals.len() - count;
         format!("{count}, and {of_cell} of the cell")
     });
-    let page = Page::new("cell", report.is_available(), &issues)
+    let page = Page::says(&cell_verdict("cell", report, &issues), &issues)
         .section("Configuration", configuration())
         .section(
             "Cell",
@@ -291,7 +373,7 @@ pub fn cell(report: &Report, records: Option<u64>) -> Answer {
         .section(
             "Data",
             [
-                ("Journal health", health(state)),
+                ("Journal health", cell_health(report)),
                 ("Tenants", number(report.tenants)),
                 ("Journals", number(journals)),
                 ("Records", number(records)),
@@ -304,7 +386,7 @@ pub fn cell(report: &Report, records: Option<u64>) -> Answer {
         json!({
             "node": line.socket.to_string(),
             "state": node_word(line.state),
-            "journals": line.journals.map(|(members, spares)| members + spares),
+            "journals": held(report, line).map(|held| held.len()),
         })
     });
     let each: Vec<Json> = each.collect();
@@ -312,6 +394,7 @@ pub fn cell(report: &Report, records: Option<u64>) -> Answer {
         json!({
             "journal": line.name,
             "state": word(line.state),
+            "reason": reason(line),
             "can_lose_nodes": line.tolerance,
             "spares": line.spares,
         })
@@ -321,9 +404,21 @@ pub fn cell(report: &Report, records: Option<u64>) -> Answer {
         "state": word(state),
         "can_lose_nodes": report.tolerance,
         "controller": match report.controller {
-            Controller::At(node) => Some(node.to_string()),
-            _ => None,
+            Controller::At(node) | Controller::Silent(node) => Some(node.to_string()),
+            Controller::None | Controller::Unknown => None,
         },
+        "controller_state": match report.controller {
+            Controller::At(_) => "up",
+            Controller::Silent(_) => "down",
+            Controller::None => "none",
+            Controller::Unknown => "unknown",
+        },
+        "new_journals": {
+            "acceptors": Shape::CELL.members(),
+            "replicas": replicas(),
+            "most_spares": Shape::SPARES,
+        },
+        "fewest_spares": report.spares,
         "tenants": report.tenants,
         "records": records,
         "nodes": report.machines.as_ref().map(|_| each),
@@ -344,14 +439,18 @@ fn configuration() -> Vec<(&'static str, String)> {
         QuorumSystem::Majority => members.to_string(),
         QuorumSystem::Grid { rows, cols } => format!("{members} (grid {rows} x {cols})"),
     };
-    let replicas = Shape::CELL.counts();
-    let replicas = replicas.filter(|(role, _)| *role == IndexRole::Replica);
-    let replicas: u32 = replicas.map(|(_, count)| count).sum();
     vec![
         ("Acceptors per journal", acceptors),
-        ("Replicas per journal", replicas.to_string()),
+        ("Replicas per journal", replicas().to_string()),
         ("Spares per journal", format!("up to {}", Shape::SPARES)),
     ]
+}
+
+/// The replicas of a new journal.
+fn replicas() -> u32 {
+    let counts = Shape::CELL.counts();
+    let replicas = counts.filter(|(role, _)| *role == IndexRole::Replica);
+    replicas.map(|(_, count)| count).sum()
 }
 
 /// The nodes in service, with those that are not up.
@@ -457,9 +556,14 @@ fn sick(report: &Report) -> Vec<String> {
             0 => String::new(),
             more => format!(" and {more} more"),
         };
-        let who = count(lines.len(), "journal is", "journals are");
-        let state = word(lines[0].state);
-        format!("{who} {state}: {}{more}.", names.join(", "))
+        let n = lines.len();
+        let what = if lines[0].state == JournalState::NoAnswer {
+            count(n, "journal does not answer", "journals do not answer")
+        } else {
+            let state = word(lines[0].state);
+            format!("{} {state}", count(n, "journal is", "journals are"))
+        };
+        format!("{what}: {}{more}.", names.join(", "))
     };
     states.values().rev().map(line).collect()
 }
@@ -484,28 +588,43 @@ fn no_spare_left(report: &Report) -> Option<String> {
     ))
 }
 
-fn node(node: SocketAddr, facts: &Facts, report: &Report) -> Result<(Answer, bool), CommandError> {
+/// The roles of the machine of `line` in each journal where it has one. `None`
+/// when a journal is not known.
+fn held<'a>(report: &'a Report, line: &MachineLine) -> Option<Vec<(&'a str, Vec<&'a RoleLine>)>> {
+    report.count?;
+    let of = |journal: &'a JournalLine| {
+        let roles = journal.roles.as_ref()?.iter();
+        let roles: Vec<_> = roles.filter(|role| role.on == line.id).collect();
+        Some((journal.name.as_str(), roles))
+    };
+    let mut held = report.journals.iter().map(of).collect::<Option<Vec<_>>>()?;
+    held.retain(|(_, roles)| !roles.is_empty());
+    Some(held)
+}
+
+fn node(node: SocketAddr, report: &Report) -> Result<(Answer, bool), CommandError> {
     let machines = report.machines.as_ref();
     machines.ok_or(CommandError::Unknown("which nodes the cell has"))?;
     let shown = shown(report);
     let line = shown.into_iter().find(|line| line.socket == node);
     let line = line.ok_or(CommandError::NoNode(node))?;
-    let mut held = Vec::new();
+    let mut known: Vec<(String, Vec<String>)> = Vec::new();
     let mut unknown = Vec::new();
-    for (name, fact) in facts.named() {
-        let Some(roles) = roles(facts, fact) else {
-            unknown.push(name);
+    for journal in &report.journals {
+        let Some(roles) = &journal.roles else {
+            unknown.push(journal.name.as_str());
             continue;
         };
-        let here = roles.into_iter().filter(|role| role.on == node);
+        let here = roles.iter().filter(|role| role.on == line.id);
         let here: Vec<String> = here
             .map(|role| {
                 let spare = if role.spare { "spare " } else { "" };
-                format!("{spare}{}", role.title)
+                let lost = if role.lost { ", lost its store" } else { "" };
+                format!("{spare}{}{lost}", title(role.duty))
             })
             .collect();
         if !here.is_empty() {
-            held.push((name, here));
+            known.push((journal.name.clone(), here));
         }
     }
     let sentence = match line.state {
@@ -515,15 +634,30 @@ fn node(node: SocketAddr, facts: &Facts, report: &Report) -> Result<(Answer, boo
         MachineState::Lost => format!("The node {node} lost its disk."),
         MachineState::Unknown => format!("Nobody could say if the node {node} is up."),
     };
-    let issues = if unknown.is_empty() {
-        Vec::new()
-    } else {
-        vec![format!(
-            "Nobody could say its roles in: {}.",
-            unknown.join(", ")
-        )]
+    let mut issues = Vec::new();
+    if !unknown.is_empty() {
+        let unknown = unknown.join(", ");
+        issues.push(format!("Nobody could say its roles in: {unknown}."));
+    }
+    if report.count.is_none() {
+        issues.push("Nobody could list all the journals of the cell.".to_owned());
+    }
+    let every = held(report, line).map(|held| held.len());
+    let journals = match every {
+        Some(every) => every.to_string(),
+        None => format!("{} known, and others can be there", known.len()),
     };
-    let controller = if line.controller { "yes" } else { "no" };
+    let controls = match report.controller {
+        Controller::At(at) | Controller::Silent(at) => Some(at == node),
+        Controller::None => Some(false),
+        Controller::Unknown => None,
+    };
+    let controller = match (controls, report.controller) {
+        (Some(true), Controller::Silent(_)) => "yes, and it does not answer",
+        (Some(true), _) => "yes",
+        (Some(false), _) => "no",
+        (None, _) => "unknown",
+    };
     let page = Page::says(&sentence, &issues)
         .section(
             "Node",
@@ -531,15 +665,17 @@ fn node(node: SocketAddr, facts: &Facts, report: &Report) -> Result<(Answer, boo
                 ("Address", node.to_string()),
                 ("State", node_state(line.state).to_owned()),
                 ("Controls the cell", controller.to_owned()),
-                ("Journals", held.len().to_string()),
+                ("Journals", journals),
             ],
         )
-        .details("Role details", Some(held.clone()));
+        .details("Role details", Some(known.clone()));
     let json = json!({
         "node": node.to_string(),
         "state": node_word(line.state),
-        "controller": line.controller,
-        "journals": held.iter().map(|(name, roles)| json!({
+        "controller": controls,
+        "every_journal_is_known": every.is_some(),
+        "issues": issues,
+        "journals": known.iter().map(|(name, roles)| json!({
             "journal": name,
             "roles": roles,
         })).collect::<Vec<_>>(),
@@ -562,31 +698,43 @@ fn tenant(tenant: &str, facts: &Facts, report: &Report) -> (Answer, bool) {
         ..report.clone()
     };
     let lines = &of.journals;
-    let state = worst(lines.iter().map(|line| line.state));
+    let worst = worst(lines);
+    let state = worst.map_or(JournalState::Healthy, |line| line.state);
     let every: Option<Vec<usize>> = lines.iter().map(|line| line.tolerance).collect();
-    let tolerance = every.map(|every| every.into_iter().min());
-    let tolerance = match tolerance {
+    let least = every.map(|every| every.into_iter().min());
+    let tolerance = match least {
         // No journal is there to lose.
         Some(None) => "no journals".to_owned(),
         Some(tolerance) => nodes(tolerance),
         None => nodes(None),
     };
     let details = lines.iter().map(|line| {
-        let records = number(held(facts[&line.name]));
+        let records = facts[&line.name].len();
         let of = vec![
-            word(line.state).to_owned(),
-            format!("{records} records"),
+            word(line.state).replace('_', " "),
+            records.map_or_else(
+                || "records unknown".to_owned(),
+                |n| {
+                    if n == 1 {
+                        "1 record".to_owned()
+                    } else {
+                        format!("{n} records")
+                    }
+                },
+            ),
             can_lose(line.tolerance),
         ];
         (line.name.clone(), of)
     });
     let available = lines.iter().all(|line| line.state.works());
-    let records = facts.values().map(|fact| held(fact)).sum::<Option<u64>>();
-    let page = Page::new(&format!("tenant {tenant}"), available, &sick(&of))
+    let records = facts.values().map(|fact| fact.len()).sum::<Option<u64>>();
+    let issues = sick(&of);
+    let sentence = verdict(&format!("tenant {tenant}"), lines, true, &issues);
+    let page = Page::says(&sentence, &issues)
         .section(
             "Tenant",
             [
-                ("Journal health", health(state)),
+                ("Journal health", health(worst)),
                 ("Journals", lines.len().to_string()),
                 ("Records", number(records)),
                 ("Fault tolerance", tolerance),
@@ -597,11 +745,14 @@ fn tenant(tenant: &str, facts: &Facts, report: &Report) -> (Answer, bool) {
         "tenant": tenant,
         "available": available,
         "state": word(state),
+        "reason": worst.and_then(reason),
+        "can_lose_nodes": least.flatten(),
+        "issues": issues,
         "records": records,
         "journals": lines.iter().map(|line| json!({
             "journal": line.name,
             "state": word(line.state),
-            "records": held(facts[&line.name]),
+            "records": facts[&line.name].len(),
             "can_lose_nodes": line.tolerance,
         })).collect::<Vec<_>>(),
     });
@@ -609,62 +760,31 @@ fn tenant(tenant: &str, facts: &Facts, report: &Report) -> (Answer, bool) {
     (Answer { text, json }, available)
 }
 
-/// One task of a journal, on its node.
-struct Role {
-    title: &'static str,
-    on: SocketAddr,
-    spare: bool,
-    state: MachineState,
-    /// The row of the grid, from 1.
-    row: Option<usize>,
-}
-
-/// The tasks that the journal has now, or `None` when nobody said them.
-fn roles(facts: &Facts, fact: &JournalFact) -> Option<Vec<Role>> {
-    let description = fact.description.as_ref()?;
-    let seats = facts.seats(fact)?;
-    let booking = description.booking();
-    let role = |role, on: MachineId, spare| {
-        let socket = description.machines()[&on];
-        Role {
-            title: role,
-            on: socket,
-            spare,
-            state: facts.machine(on, socket),
-            row: None,
+/// What is wrong with the nodes of `roles`, one line for each node.
+fn away(roles: &[RoleLine]) -> Vec<String> {
+    let mut nodes: BTreeMap<SocketAddr, &RoleLine> = BTreeMap::new();
+    for role in roles {
+        if role.lost || role.state != MachineState::Answers {
+            nodes.entry(role.socket).or_insert(role);
+        }
+    }
+    let line = |(node, role): (&SocketAddr, &&RoleLine)| match role.state {
+        MachineState::Silent => format!("Node {node} is DOWN: parosctl status node {node}"),
+        MachineState::Unknown => format!("Nobody could say if node {node} is up."),
+        MachineState::Lost | MachineState::New => {
+            format!(
+                "Node {node} lost its disk, and a task of the journal with it: {}.",
+                title(role.duty)
+            )
+        }
+        MachineState::Answers => {
+            format!(
+                "Node {node} is up, and its {} lost its store.",
+                title(role.duty)
+            )
         }
     };
-    let of = |name, seat: &Seat| {
-        let mut role = role(name, seat.on, false);
-        if seat.lost {
-            role.state = MachineState::Lost;
-        }
-        role
-    };
-    let mut roles = Vec::new();
-    for (n, seat) in seats.nodes.values().enumerate() {
-        let mut acceptor = of("acceptor", seat);
-        if let QuorumSystem::Grid { cols, .. } = booking.shape.quorum {
-            acceptor.row = Some(n / cols + 1);
-        }
-        roles.push(acceptor);
-    }
-    let spares = seats.spare_nodes.iter();
-    roles.extend(spares.map(|on| role("acceptor", *on, true)));
-    roles.extend(
-        seats
-            .matchmakers
-            .values()
-            .map(|seat| of("matchmaker", seat)),
-    );
-    let spares = seats.spare_matchmakers.iter();
-    roles.extend(spares.map(|on| role("matchmaker", *on, true)));
-    for (name, seats) in &seats.index {
-        roles.extend(seats.iter().map(|seat| of(title(*name), seat)));
-    }
-    let controllers = booking.controllers.values();
-    roles.extend(controllers.map(|on| role("controller", *on, false)));
-    Some(roles)
+    nodes.iter().map(line).collect()
 }
 
 fn journal(
@@ -690,45 +810,44 @@ fn journal(
         Some((first, next)) if first < next => {
             format!("{} (positions {first} to {})", next - first, next - 1)
         }
-        _ => number(held(fact)),
+        _ => number(fact.len()),
     };
-    let roles = roles(facts, fact);
-    let away = roles
-        .iter()
-        .flatten()
-        .filter(|role| role.state != MachineState::Answers);
-    let mut away: Vec<SocketAddr> = away.map(|role| role.on).collect();
-    away.sort_unstable();
-    away.dedup();
-    let mut issues: Vec<String> = away
-        .into_iter()
-        .map(|node| format!("Node {node} is not up: parosctl status node {node}"))
-        .collect();
-    if roles.is_none() {
+    let mut issues = line.roles.as_deref().map_or_default(away);
+    if line.roles.is_none() {
         issues.push("Nobody could say which nodes have its roles.".to_owned());
     }
     if issues.is_empty() && line.state != JournalState::Healthy {
-        issues.push(health(line.state));
+        issues.push(health(Some(line)));
     }
-    let page = Page::new(&format!("journal {path}"), line.state.works(), &issues).section(
+    let sentence = match line.state {
+        JournalState::Unavailable => format!("The journal {path} is unavailable."),
+        JournalState::NoAnswer => format!("The journal {path} does not answer."),
+        _ => verdict(
+            &format!("journal {path}"),
+            std::slice::from_ref(line),
+            true,
+            &issues,
+        ),
+    };
+    let page = Page::says(&sentence, &issues).section(
         "Journal",
         [
-            ("Health", health(line.state)),
+            ("Health", health(Some(line))),
             ("Records", records),
             ("Fault tolerance", nodes(line.tolerance)),
             ("Spares left", number(line.spares)),
         ],
     );
-    let page = match &roles {
+    let page = match &line.roles {
         Some(roles) => page.section("Roles", role_lines(roles)),
         None => page,
     };
-    let object = |role: &Role| -> Json {
+    let object = |role: &RoleLine| -> Json {
         json!({
-            "role": role.title,
-            "node": role.on.to_string(),
+            "role": title(role.duty),
+            "node": role.socket.to_string(),
             "spare": role.spare,
-            "state": node_word(role.state),
+            "state": role_word(role),
             "grid_row": role.row,
         })
     };
@@ -736,31 +855,45 @@ fn journal(
         "journal": name,
         "available": line.state.works(),
         "state": word(line.state),
+        "reason": reason(line),
+        "issues": issues,
         "can_lose_nodes": line.tolerance,
         "spares": line.spares,
         "first_position": fact.records.map(|records| records.0),
         "next_position": fact.records.map(|records| records.1),
-        "roles": roles.map(|roles| roles.iter().map(object).collect::<Vec<_>>()),
+        "roles": line.roles.as_ref().map(|roles| roles.iter().map(object).collect::<Vec<_>>()),
     });
     let text = page.end();
     Ok((Answer { text, json }, line.state.works()))
 }
 
+/// The state of a task for a program. The disk of its own machine is gone when
+/// another machine answers at the address.
+fn role_word(role: &RoleLine) -> &'static str {
+    match role.state {
+        MachineState::Answers if role.lost => "lost its store",
+        MachineState::New => node_word(MachineState::Lost),
+        state => node_word(state),
+    }
+}
+
 /// One line for each role, one for each row of the grid, and one for the
 /// spares of a role.
-fn role_lines(roles: &[Role]) -> Vec<(String, String)> {
+fn role_lines(roles: &[RoleLine]) -> Vec<(String, String)> {
     let mut lines: Vec<(String, String)> = Vec::new();
     for role in roles {
+        let name = title(role.duty);
         let title = match (role.spare, role.row) {
-            (true, _) => format!("Spare {}s", role.title),
-            (false, Some(row)) => format!("{}s, grid row {row}", capital(role.title)),
-            (false, None) => format!("{}s", capital(role.title)),
+            (true, _) => format!("Spare {name}s"),
+            (false, Some(row)) => format!("{}s, grid row {row}", capital(name)),
+            (false, None) => format!("{}s", capital(name)),
         };
-        let state = match role.state {
-            MachineState::Answers => String::new(),
-            state => format!(" ({})", node_state(state)),
+        let state = match (role.state, role_word(role)) {
+            (_, "up") => String::new(),
+            (MachineState::Silent, _) => format!(" ({})", node_state(role.state)),
+            (_, word) => format!(" ({word})"),
         };
-        let node = format!("{}{state}", role.on);
+        let node = format!("{}{state}", role.socket);
         match lines.last_mut() {
             Some((last, nodes)) if *last == title => {
                 nodes.push_str(", ");
@@ -778,12 +911,15 @@ fn capital(word: &str) -> String {
     format!("{}{rest}", first.to_uppercase())
 }
 
-/// The name of one task of `role`.
-fn title(role: IndexRole) -> &'static str {
-    match role {
-        IndexRole::Replica => "replica",
-        IndexRole::ProxyLeader => "proxy leader",
-        IndexRole::Batcher => "batcher",
-        IndexRole::Unbatcher => "unbatcher",
+/// The name of one task.
+fn title(duty: Duty) -> &'static str {
+    match duty {
+        Duty::Acceptor => "acceptor",
+        Duty::Matchmaker => "matchmaker",
+        Duty::Index(IndexRole::Replica) => "replica",
+        Duty::Index(IndexRole::ProxyLeader) => "proxy leader",
+        Duty::Index(IndexRole::Batcher) => "batcher",
+        Duty::Index(IndexRole::Unbatcher) => "unbatcher",
+        Duty::Controller => "controller",
     }
 }

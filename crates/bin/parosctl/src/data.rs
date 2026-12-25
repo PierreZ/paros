@@ -19,6 +19,10 @@ use crate::{Answer, CommandError, JournalPath, Out, Range};
 /// How often `read --follow` looks for new records at the end of a journal.
 const LOOK: Duration = Duration::from_millis(250);
 
+fn failed(path: &JournalPath, error: JournalError) -> CommandError {
+    CommandError::Journal(Box::new(path.clone()), error)
+}
+
 /// Takes the place of the writer of `path`, and writes `records` in one
 /// write.
 pub(crate) async fn write<P: RpcProviders, T: Terminal>(
@@ -30,7 +34,8 @@ pub(crate) async fn write<P: RpcProviders, T: Terminal>(
     let values = records.iter().map(|record| Value::from(record.as_bytes()));
     let values: Vec<Value> = values.collect();
     on_journal(client, path, async |journal| {
-        journal.take_over().await?;
+        let taken = journal.take_over().await;
+        taken.map_err(|error| failed(path, error))?;
         write_one(out, path, journal, values).await
     })
     .await
@@ -81,12 +86,18 @@ pub(crate) async fn write_input<P: RpcProviders, T: Terminal>(
             }
             lines += values.len() as u64 - 1;
             if journal.writer().is_none() {
-                journal.take_over().await?;
+                let taken = journal.take_over().await;
+                taken.map_err(|error| failed(path, error))?;
             }
             write_one(out, path, journal, values).await?;
         }
         if journal.writer().is_none() {
             out.terminal.note("No record came: nothing is written\n");
+            if out.json {
+                let nothing = json!({"journal": path.to_string(), "records": 0});
+                let printed = out.terminal.print(&format!("{nothing}\n"));
+                printed.map_err(CommandError::Terminal)?;
+            }
         }
         Ok(())
     })
@@ -104,9 +115,9 @@ async fn write_one<P: RpcProviders, T: Terminal>(
     let start = out.clock();
     let at = journal.write(values).await.map_err(|error| match error {
         JournalError::NoAnswer | JournalError::Open(_) | JournalError::Trimmed(_) => {
-            CommandError::MaybeWritten
+            CommandError::MaybeWritten(path.clone())
         }
-        error => error.into(),
+        error => failed(path, error),
     })?;
     out.say(&committed(
         path,
@@ -127,10 +138,11 @@ pub(crate) async fn read<P: RpcProviders, T: Terminal>(
 ) -> Result<(), CommandError> {
     let time = client.calls().providers().time();
     on_journal(client, path, async |journal| {
-        let view = journal.view().await?;
+        let view = journal.view().await;
+        let view = view.map_err(|error| failed(path, error))?;
         let start = range.from.map_or(view.first_seq, Seq);
         if start < view.first_seq {
-            return Err(JournalError::Trimmed(view.first_seq).into());
+            return Err(failed(path, JournalError::Trimmed(view.first_seq)));
         }
         let last = |from: Seq, count: u64| Seq(from.0.saturating_add(count));
         let mut end = if range.follow {
@@ -162,7 +174,7 @@ pub(crate) async fn read<P: RpcProviders, T: Terminal>(
             };
             let records = match read {
                 Err(JournalError::NoAnswer | JournalError::Open(_)) if range.follow => continue,
-                read => read?,
+                read => read.map_err(|error| failed(path, error))?,
             };
             if away {
                 away = false;

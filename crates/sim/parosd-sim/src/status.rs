@@ -7,14 +7,16 @@
 //! unless the cell knows the new one. No journal with a member, a replica, a proxy
 //! leader, a batcher or an unbatcher on such a machine is healthy.
 //!
+//! The records of a journal hold each write that had its answer before the calls.
+//!
 //! A `status` never takes longer than [`LONGEST`].
 //!
 //! **In the quiet tail**, `status` must come to the truth: each machine that
 //! runs answers, the others do not, the controller is the machine that has the
 //! turn, and every journal is there, in its true state, with its members in force. The
 //! judge compares the whole [`Report`] with the one that the harness makes
-//! ([`truth`]): also the spares, the fault tolerance, and the members and the
-//! spares of each machine.
+//! ([`truth`]): also the spares, the fault tolerance, each task of a journal with
+//! its machine, and the members and the spares of each machine.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
@@ -23,11 +25,13 @@ use std::time::Duration;
 
 use moonpool_sim::{LocalTimeProvider, RandomProvider, SimContext, SimProviders};
 use paros_client::{Client, MachineId};
+use paros_consensus::journal::JournalId;
+use paros_consensus::membership::QuorumSystem;
 use paros_control::cell::{Booking, Cell, IndexRole, Machine, Shape};
 use paros_protocol::{Health, MachineHealth};
 use parosctl::status::{
-    Asked, Controller, ControllerFact, FACTS, Facts, JournalFact, JournalLine, JournalState,
-    LONGEST, MachineLine, MachineState, Report, cell, gather, report,
+    Asked, Controller, ControllerFact, Duty, FACTS, Facts, JournalFact, JournalLine, JournalState,
+    LONGEST, MachineLine, MachineState, Report, RoleLine, cell, gather, report,
 };
 
 use crate::planted::Break;
@@ -46,6 +50,8 @@ pub(crate) struct Looker {
     first: Mutex<Option<ControllerFact>>,
     /// The first answer of the journal of the election that it saw.
     election: Mutex<Option<JournalFact>>,
+    /// The first positions of each journal that it saw.
+    records: Mutex<BTreeMap<JournalId, (u64, u64)>>,
 }
 
 impl Looker {
@@ -57,12 +63,14 @@ impl Looker {
             names_only: planted == Some(Break::StatusForgetsRoles) && ctx.random().random_bool(0.5),
             first: Mutex::default(),
             election: Mutex::default(),
+            records: Mutex::default(),
         }
     }
 
     /// One `status`, judged as one that runs with the faults.
     pub(crate) async fn look(&self, client: &Client<SimProviders>) -> Report {
         let before = self.record.presence();
+        let written = self.record.written();
         let began = self.ctx.time().timer();
         let facts_for = match self.planted {
             Some(Break::StatusHasNoLimit) => Duration::from_secs(3_600),
@@ -76,6 +84,9 @@ impl Looker {
         }
         self.change(&mut facts);
         let mut said = report(&facts);
+        if self.planted == Some(Break::StatusKeepsLostSpares) {
+            keep_lost_spares(&facts, &mut said);
+        }
         if self.planted == Some(Break::StatusForgetsRoles) {
             for line in &mut said.journals {
                 line.down.clear();
@@ -87,9 +98,16 @@ impl Looker {
             said.tolerance = said.journals.iter().filter_map(|line| line.tolerance).min();
         }
         self.record.count("status");
-        let tenants = facts.tenants.iter().flat_map(BTreeMap::values).flatten();
-        let journals = tenants.flat_map(BTreeMap::values);
-        let mut journals = journals.chain([&facts.control, &facts.election]);
+        for (id, (first, next)) in journals(&facts).filter_map(positions) {
+            let last = written.get(&id).copied().flatten();
+            if let Some(at) = last.filter(|at| *at >= next) {
+                self.record.red(format!(
+                    "status: {id:?} has {} records, and a write at {at} had its answer",
+                    next - first
+                ));
+            }
+        }
+        let mut journals = journals(&facts);
         // The quiet tail has its own counts, so that it does not stand for a
         // look while the faults run. A look between two waves, or before the
         // machines can restart, stands for none.
@@ -201,7 +219,58 @@ impl Looker {
                     facts.election = first.get_or_insert(facts.election.clone()).clone();
                 }
             }
+            Some(Break::StatusKeepsRecords) => {
+                let mut first = self.records.lock().unwrap_or_else(PoisonError::into_inner);
+                let tenants = facts.tenants.iter_mut().flat_map(BTreeMap::values_mut);
+                for fact in tenants.flatten().flat_map(BTreeMap::values_mut) {
+                    if let Some((id, now)) = positions(fact) {
+                        fact.records = Some(*first.entry(id).or_insert(now));
+                    }
+                }
+            }
             _ => {}
+        }
+    }
+}
+
+/// Every journal of `facts`.
+fn journals(facts: &Facts) -> impl Iterator<Item = &JournalFact> {
+    let tenants = facts.tenants.iter().flat_map(BTreeMap::values).flatten();
+    let journals = tenants.flat_map(BTreeMap::values);
+    journals.chain([&facts.control, &facts.election])
+}
+
+/// The id of the journal of `fact`, with its first position and its next one.
+fn positions(fact: &JournalFact) -> Option<(JournalId, (u64, u64))> {
+    Some((fact.description.as_ref()?.booking().journal, fact.records?))
+}
+
+/// The planted [`Break::StatusKeepsLostSpares`].
+fn keep_lost_spares(facts: &Facts, said: &mut Report) {
+    let machines = facts.machines.iter().flatten();
+    let gone: BTreeMap<MachineId, SocketAddr> = machines
+        .filter(|(_, machine)| !machine.in_service)
+        .map(|(id, machine)| (*id, machine.socket))
+        .collect();
+    let of_cell = [&facts.control, &facts.election];
+    for (line, fact) in said.journals.iter_mut().zip(of_cell) {
+        let (Some(roles), Some(description)) = (&mut line.roles, &fact.description) else {
+            continue;
+        };
+        for (_, on) in description.booking().nodes.all() {
+            if let Some(socket) = gone.get(&on)
+                && !roles.iter().any(|role| role.on == on)
+            {
+                roles.push(RoleLine {
+                    duty: Duty::Acceptor,
+                    spare: true,
+                    on,
+                    socket: *socket,
+                    state: MachineState::Lost,
+                    lost: false,
+                    row: None,
+                });
+            }
         }
     }
 }
@@ -300,6 +369,49 @@ pub(crate) struct InForce {
     /// The machine of each task with an index, now, and whether the task lost
     /// its store.
     pub(crate) index: Vec<(IndexRole, MachineId, bool)>,
+    /// The machine of each controller.
+    pub(crate) controllers: Vec<MachineId>,
+}
+
+impl InForce {
+    /// Each task, as `status` must show it. A spare without its store and a
+    /// spare or a controller on a machine that is gone are no tasks.
+    fn roles(&self, cell: &Cell, state: &dyn Fn(&MachineId) -> MachineState) -> Vec<RoleLine> {
+        let QuorumSystem::Grid { cols, .. } = Shape::CELL.quorum else {
+            panic!("the journals of a cell have a grid");
+        };
+        let task = |duty, spare, on: &MachineId, lost: bool| RoleLine {
+            duty,
+            spare,
+            on: *on,
+            socket: cell.machines()[on].socket,
+            state: state(on),
+            lost: lost && state(on) == MachineState::Answers,
+            row: None,
+        };
+        let there = |role: &RoleLine| !role.lost && role.state != MachineState::Lost;
+        let mut roles = Vec::new();
+        for (n, on) in self.nodes.iter().enumerate() {
+            let mut acceptor = task(Duty::Acceptor, false, on, self.lost_nodes.contains(on));
+            acceptor.row = Some(n / cols + 1);
+            roles.push(acceptor);
+        }
+        let spares = self.spare_nodes.iter();
+        let spares = spares.map(|on| task(Duty::Acceptor, true, on, self.lost_nodes.contains(on)));
+        roles.extend(spares.filter(there));
+        let lost = |on| self.lost_matchmakers.contains(on);
+        let matchmakers = self.matchmakers.iter();
+        roles.extend(matchmakers.map(|on| task(Duty::Matchmaker, false, on, lost(on))));
+        let spares = self.spare_matchmakers.iter();
+        let spares = spares.map(|on| task(Duty::Matchmaker, true, on, lost(on)));
+        roles.extend(spares.filter(there));
+        let index = self.index.iter();
+        roles.extend(index.map(|(role, on, lost)| task(Duty::Index(*role), false, on, *lost)));
+        let controllers = self.controllers.iter();
+        let controllers = controllers.map(|on| task(Duty::Controller, false, on, false));
+        roles.extend(controllers.filter(there));
+        roles
+    }
 }
 
 /// The report of a cell that is `cell`, whose machines are in `states` and
@@ -331,6 +443,7 @@ pub(crate) fn truth(
             _ => journals,
         };
         MachineLine {
+            id: *id,
             socket: machine.socket,
             state: state(id),
             journals: Some((
@@ -390,6 +503,7 @@ pub(crate) fn truth(
             down: index_down,
             spares: Some(spares.min(ready(&one.spare_matchmakers, &one.lost_matchmakers))),
             tolerance: tolerance.map(|nodes| spare_tasks.map_or(nodes, |tasks| nodes.min(tasks))),
+            roles: Some(one.roles(cell, &state)),
         }
     };
     let lines: Vec<JournalLine> = journals.iter().map(line).collect();

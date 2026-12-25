@@ -241,7 +241,7 @@ named() {
     return
   fi
   if [ "$m" = controller ]; then
-    m=$("$programs/parosctl" status cell --json | sed -n 's/.*"controller":"\([^"]*\)".*/\1/p')
+    m=$("$programs/parosctl" status cell --json | sed -n 's/.*"controller":"\([^"]*\)","controller_state":"up".*/\1/p')
   fi
   for n in $MACHINES; do
     if [ "$m" = "$n" ] || [ "$m" = "$(socket_of "$n")" ]; then
@@ -286,7 +286,7 @@ up() {
   "$programs/parosctl" cell init || fail "the cell is not ready. The logs are $dir/1.log to 5.log"
   # The first leaders and the first controller come after init.
   until=$((SECONDS + LIMIT))
-  until printed=$("$programs/parosctl" status cell --json 2>&1) && ! grep -q '"controller":null' <<<"$printed"; do
+  until printed=$("$programs/parosctl" status cell --json 2>&1) && grep -q '"controller_state":"up"' <<<"$printed"; do
     if [ "$SECONDS" -ge "$until" ]; then
       echo "$printed" >&2
       fail "the cell is not available after $LIMIT seconds"

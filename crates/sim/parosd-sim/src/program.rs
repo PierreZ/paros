@@ -799,6 +799,7 @@ impl Runtime {
                 spare_matchmakers,
                 lost_nodes,
                 lost_matchmakers,
+                controllers: booking.controllers.values().copied().collect(),
             }
         };
         let mut all = vec![

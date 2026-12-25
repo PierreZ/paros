@@ -7,14 +7,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 
-use paros_client::{Description, JournalName, MachineId, TenantId, TenantName, WriteLimits};
+use paros_client::{Description, JournalName, MachineId, Seq, TenantId, TenantName, WriteLimits};
 use paros_consensus::journal::{JournalId, WriterMode};
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_consensus::{Ballot, NodeId};
-use paros_control::cell::{Booking, Cell, CellIds, IndexRole, IndexSeat, Plan, Seats, Shape, Task};
+use paros_control::cell::{
+    Booking, Cell, CellIds, Command, IndexRole, IndexSeat, Plan, Seats, Shape, Task,
+};
 use paros_journal::config::Role;
 use paros_journal::wire::Members;
 use paros_protocol::Health;
+use paros_replicated_state_machine::StateMachine as _;
 use parosctl::status::{
     Asked, Controller, ControllerFact, Facts, Healing, JournalFact, JournalLine, JournalState,
     MachineFact, MachineState, Report, cell, report, view,
@@ -37,8 +40,8 @@ fn places(members: [u8; 4]) -> BTreeMap<IndexSeat, Vec<MachineId>> {
     seats.map(|seat| (seat, vec![id(on(seat))])).collect()
 }
 
-/// `booking` with the addresses of the cell.
-fn described(booking: &Booking) -> Description {
+/// The five machines.
+fn first_cell() -> Cell {
     let ids = CellIds {
         tenant: TenantId(1),
         control: JournalId(2),
@@ -46,7 +49,12 @@ fn described(booking: &Booking) -> Description {
     };
     let machines = (1..=5).map(|n| (id(n), socket(n)));
     let plan = Plan::new(ids, machines, WriteLimits::DEFAULT).expect("a plan");
-    Cell::formed(&plan).describe(booking)
+    Cell::formed(&plan)
+}
+
+/// `booking` with the addresses of the cell.
+fn described(booking: &Booking) -> Description {
+    first_cell().describe(booking)
 }
 
 /// A journal on a 2 x 2 grid: its nodes on `members`, its matchmakers on the
@@ -253,7 +261,7 @@ Cell:
   Fault tolerance        - 0 nodes
 
 Data:
-  Journal health         - HEALING: a spare takes the place of a node that is down
+  Journal health         - HEALING: a spare takes the place of a member that is down or lost its disk
   Tenants                - 2
   Journals               - 3, and 2 of the cell
   Records                - 9
@@ -274,6 +282,7 @@ Node details:
     assert_eq!(json["nodes"][3], four);
     let users = json!({
         "journal": "acme/users", "state": "healing", "can_lose_nodes": 0, "spares": 1,
+        "reason": "a spare takes the place of a member that is down or lost its disk",
     });
     assert_eq!(json["journals"][3], users);
 }
@@ -337,7 +346,7 @@ The tenant acme is available, but has issues.
 1 journal is healing: acme/users.
 
 Tenant:
-  Journal health         - HEALING: a spare takes the place of a node that is down
+  Journal health         - HEALING: a spare takes the place of a member that is down or lost its disk
   Journals               - 2
   Records                - 6
   Fault tolerance        - 0 nodes
@@ -364,10 +373,10 @@ fn the_status_of_a_journal_gives_the_nodes_of_each_role() {
     let expected = "\
 The journal acme/users is available, but has issues.
 
-Node 10.0.0.4:4500 is not up: parosctl status node 10.0.0.4:4500
+Node 10.0.0.4:4500 is DOWN: parosctl status node 10.0.0.4:4500
 
 Journal:
-  Health                 - HEALING: a spare takes the place of a node that is down
+  Health                 - HEALING: a spare takes the place of a member that is down or lost its disk
   Records                - 3 (positions 0 to 2)
   Fault tolerance        - 0 nodes
   Spares left            - 1
@@ -639,10 +648,11 @@ fn a_journal_that_gave_no_answer_is_never_healthy() {
         ..users(&mut facts).clone()
     };
     assert_eq!(state(&facts, "acme/users"), JournalState::NoAnswer);
-    assert_eq!(summary(&facts), is(false, "unknown", "unknown"));
+    assert_eq!(summary(&facts), is(false, "no_answer", "unknown"));
     assert_eq!(report(&facts).spares, None);
     let users = json!({
-        "journal": "acme/users", "state": "unknown", "can_lose_nodes": null, "spares": null,
+        "journal": "acme/users", "state": "no_answer", "can_lose_nodes": null, "spares": null,
+        "reason": "no leader of it answered",
     });
     assert_eq!(answer(&facts).1["journals"][3], users);
 }
@@ -719,7 +729,7 @@ fn a_journal_with_no_spare_for_a_dead_member_cannot_heal() {
     kill(&mut facts, 3);
     assert_eq!(state(&facts, "acme/users"), JournalState::CannotHeal);
     assert_eq!(summary(&facts), is(true, "stuck", "0 nodes"));
-    let stuck = "STUCK: no spare is left for a node that is down";
+    let stuck = "STUCK: no spare is left for a member that is down or lost its disk";
     assert_eq!(value(&facts, "Journal health"), stuck);
 
     // A move is under way: the target can hold the last spare already.
@@ -842,6 +852,9 @@ fn a_journal_with_one_replica_left_cannot_heal() {
     kill(&mut facts, 4);
     lose(&mut facts, Role::Replica(1));
     assert_eq!(state(&facts, "acme/users"), JournalState::CannotHeal);
+    // Its spares are there: they are not the reason.
+    let stuck = "STUCK: too few replicas are up to move it";
+    assert_eq!(value(&facts, "Journal health"), stuck);
     // A move does not end either.
     users(&mut facts).members.as_mut().expect("members").moving = true;
     assert_eq!(state(&facts, "acme/users"), JournalState::CannotHeal);
@@ -934,7 +947,7 @@ fn an_unavailable_journal_is_worse_than_a_silent_one() {
     let unavailable = "1 journal is unavailable: acme/users.";
     assert_eq!(
         issues[2..4],
-        [unavailable, "1 journal is unknown: (cell)/election."]
+        [unavailable, "1 journal does not answer: (cell)/election."]
     );
 }
 
@@ -967,9 +980,12 @@ fn the_fault_tolerance_is_the_one_of_the_weakest_journal() {
 fn a_journal_of_the_cell_counts_as_every_other_one() {
     let mut facts = well();
     (facts.election.members, facts.election.silent) = (None, true);
-    assert_eq!(summary(&facts), is(false, "unknown", "unknown"));
+    assert_eq!(summary(&facts), is(false, "no_answer", "unknown"));
     assert_eq!(value(&facts, "Journals"), "3, and 2 of the cell");
-    assert_eq!(issues(&facts), ["1 journal is unknown: (cell)/election."]);
+    assert_eq!(
+        issues(&facts),
+        ["1 journal does not answer: (cell)/election."]
+    );
 }
 
 #[test]
@@ -1012,8 +1028,11 @@ fn a_cell_with_no_controller_says_what_still_works() {
         silent: true,
         ..users(&mut facts).clone()
     };
-    assert_eq!(summary(&facts), is(false, "unknown", "unknown"));
-    assert_eq!(issues(&facts), ["1 journal is unknown: acme/users.", none]);
+    assert_eq!(summary(&facts), is(false, "no_answer", "unknown"));
+    assert_eq!(
+        issues(&facts),
+        ["1 journal does not answer: acme/users.", none]
+    );
 }
 
 #[test]
@@ -1056,4 +1075,178 @@ Nodes that were asked:
         assert_eq!(answer.json["state"], "no_answer");
     }
     assert!(!report(&facts).is_available());
+}
+
+/// Machine 4 lost its disk, and the cell healed: machine 6 took its address, its
+/// seats with an index, and new spares, and the spares of `users` took the
+/// place of its members.
+fn replaced() -> Facts {
+    let mut facts = well();
+    let machines = facts.machines.as_mut().expect("the machines");
+    machines.get_mut(&id(4)).expect("machine 4").in_service = false;
+    let new = MachineFact {
+        socket: socket(4),
+        in_service: true,
+    };
+    machines.insert(id(6), new);
+    facts.asked.insert(socket(4), Asked::Is(id(6)));
+    let controller = facts.controller.as_mut().expect("a controller");
+    controller.health.remove(&id(4));
+    controller.health.insert(id(6), Health::Answers);
+
+    let mut cell = first_cell();
+    let register = Command::Register {
+        machine: id(6),
+        socket: socket(4),
+        replaces: Some(id(4)),
+    };
+    let registered = cell.apply(Seq(0), register);
+    registered.expect("the new machine registers");
+    let users = users(&mut facts);
+    let description = users.description.as_ref().expect("a description");
+    let mut booking = description.booking().clone();
+    booking.nodes.spares.insert(NodeId(6), id(6));
+    booking.matchmakers.spares.insert(MatchmakerId(16), id(6));
+    for on in booking.places.values_mut() {
+        if on.last() == Some(&id(4)) {
+            on.push(id(6));
+        }
+    }
+    users.description = Some(cell.describe(&booking));
+    let now = users.members.as_mut().expect("the members");
+    now.members = [1, 2, 3, 5].map(NodeId).to_vec();
+    now.pool = (1..=6).map(NodeId).collect();
+    let set = [11, 12, 15].map(MatchmakerId).to_vec();
+    now.matchmakers = MatchmakerSet::new(MatchmakerGeneration::default(), set);
+    facts
+}
+
+#[test]
+fn a_healed_journal_forgets_the_machine_that_lost_its_disk() {
+    let facts = replaced();
+    let (users, _) = view(&users_level(), &facts).expect("an answer");
+    let expected = "\
+The journal acme/users is available.
+
+Journal:
+  Health                 - Healthy
+  Records                - 3 (positions 0 to 2)
+  Fault tolerance        - 1 node
+  Spares left            - 1
+
+Roles:
+  Acceptors, grid row 1  - 10.0.0.1:4500, 10.0.0.2:4500
+  Acceptors, grid row 2  - 10.0.0.3:4500, 10.0.0.5:4500
+  Spare acceptors        - 10.0.0.4:4500
+  Matchmakers            - 10.0.0.1:4500, 10.0.0.2:4500, 10.0.0.5:4500
+  Spare matchmakers      - 10.0.0.3:4500, 10.0.0.4:4500
+  Replicas               - 10.0.0.1:4500, 10.0.0.4:4500, 10.0.0.5:4500
+  Proxy leaders          - 10.0.0.1:4500, 10.0.0.4:4500, 10.0.0.5:4500
+  Batchers               - 10.0.0.1:4500, 10.0.0.4:4500, 10.0.0.5:4500
+  Unbatchers             - 10.0.0.1:4500, 10.0.0.4:4500, 10.0.0.5:4500
+  Controllers            - 10.0.0.1:4500, 10.0.0.5:4500
+";
+    assert_eq!(users.text, expected);
+    assert_eq!(users.json["issues"], json!([]));
+
+    // The new machine has its own roles, and none of the old one.
+    let (node, up) = view(&Level::Node { node: socket(4) }, &facts).expect("an answer");
+    assert!(up);
+    let of_users = "acme/users             \
+                    (spare acceptor; spare matchmaker; replica; proxy leader; batcher; unbatcher)";
+    assert!(node.text.contains(of_users), "{}", node.text);
+    assert!(!node.text.contains("acme/orders"), "{}", node.text);
+    assert!(node.text.contains("  Journals               - 1\n"));
+}
+
+#[test]
+fn a_journal_that_did_not_heal_yet_names_the_lost_disk() {
+    let mut facts = replaced();
+    users_now(&mut facts).members = [1, 4, 5, 2].map(NodeId).to_vec();
+    let (users, _) = view(&users_level(), &facts).expect("an answer");
+    let lost = "Node 10.0.0.4:4500 lost its disk, and a task of the journal with it: acceptor.";
+    assert!(users.text.contains(lost), "{}", users.text);
+    assert!(users.text.contains("10.0.0.4:4500 (lost its disk)"));
+    // The member is not one of the new machine.
+    let (node, _) = view(&Level::Node { node: socket(4) }, &facts).expect("an answer");
+    assert!(!node.text.contains("(acceptor"), "{}", node.text);
+}
+
+#[test]
+fn a_task_that_lost_its_store_shows_on_a_node_that_is_up() {
+    let mut facts = well();
+    lose(&mut facts, Role::Node(NodeId(4)));
+    let (users, _) = view(&users_level(), &facts).expect("an answer");
+    let lost = "Node 10.0.0.4:4500 is up, and its acceptor lost its store.";
+    assert!(users.text.contains(lost), "{}", users.text);
+    let (node, _) = view(&Level::Node { node: socket(4) }, &facts).expect("an answer");
+    assert!(
+        node.text.contains("(acceptor, lost its store; matchmaker;"),
+        "{}",
+        node.text
+    );
+}
+
+#[test]
+fn a_node_never_hides_what_is_not_known() {
+    let of = |facts: &Facts, n| {
+        let (node, _) = view(&Level::Node { node: socket(n) }, facts).expect("an answer");
+        (node.text, node.json)
+    };
+    let mut facts = well();
+    facts.controller = None;
+    facts.named = Controller::Silent(socket(2));
+    let (text, json) = of(&facts, 2);
+    assert!(text.contains("- yes, and it does not answer\n"), "{text}");
+    assert_eq!(json["controller"], true);
+    assert_eq!(of(&facts, 1).1["controller"], false);
+    assert_eq!(answer(&facts).1["controller_state"], "down");
+    facts.named = Controller::Unknown;
+    let (text, json) = of(&facts, 2);
+    assert!(
+        text.contains("  Controls the cell      - unknown\n"),
+        "{text}"
+    );
+    assert_eq!(json["controller"], Json::Null);
+
+    // One journal is not known.
+    facts.election = JournalFact::default();
+    let (text, json) = of(&facts, 2);
+    assert!(
+        text.contains("- 4 known, and others can be there\n"),
+        "{text}"
+    );
+    assert_eq!(json["every_journal_is_known"], false);
+}
+
+#[test]
+fn the_first_sentence_never_calls_an_unknown_state_an_outage() {
+    let first = |level: &Level, facts: &Facts| {
+        let (answer, available) = view(level, facts).expect("an answer");
+        assert!(!available);
+        answer.text.lines().next().expect("a line").to_owned()
+    };
+    let acme = Level::Tenant {
+        tenant: tenant("acme"),
+    };
+    // The two states of a journal that gave no members.
+    let mut facts = well();
+    (users(&mut facts).members, users(&mut facts).silent) = (None, true);
+    let silent = "is degraded: 1 journal does not answer.";
+    assert_eq!(first(&Level::Cell, &facts), format!("The cell {silent}"));
+    assert_eq!(first(&acme, &facts), format!("The tenant acme {silent}"));
+    let of = "The journal acme/users does not answer.";
+    assert_eq!(first(&users_level(), &facts), of);
+
+    users(&mut facts).silent = false;
+    let nobody = |thing| format!("Nobody could say if the {thing} is available.");
+    assert_eq!(first(&Level::Cell, &facts), nobody("cell"));
+    assert_eq!(first(&acme, &facts), nobody("tenant acme"));
+    assert_eq!(first(&users_level(), &facts), nobody("journal acme/users"));
+
+    let mut facts = well();
+    kill(&mut facts, 4);
+    kill(&mut facts, 5);
+    let of = "The journal acme/users is unavailable.";
+    assert_eq!(first(&users_level(), &facts), of);
 }
