@@ -6,6 +6,8 @@
 //!   replays. `cell canary-waves <level> <seeds>` does it in waves.
 //! - `cell replaces <level> <seeds>`: seeds where every first machine loses its
 //!   disk in turn. `cell replay-replaces <level> <seed>` replays one.
+//! - `cell beside <level> <seeds>`: two cells in one run ([`Campaign::beside`]).
+//!   `cell replay-beside <level> <seed>` replays one.
 //! - `cell waves <level> <seeds>`: seeds whose faults come in waves, so that
 //!   they strike a controller that serves. It fails also when no window of
 //!   faults opened on such a controller.
@@ -32,7 +34,8 @@
 //!   `stops-with-no-fault`, `never-seats`, `never-books`, `few-spares`,
 //!   `opens-old`,
 //!   `opens-by-name-alone`, `lists-an-old-state`, `stores-another-value`,
-//!   `forgets-a-record`, `init-changes-the-plan`.
+//!   `forgets-a-record`, `init-changes-the-plan`, `serves-any-cell`,
+//!   `names-no-cell`.
 
 use std::process::ExitCode;
 
@@ -61,7 +64,7 @@ fn main() -> ExitCode {
     };
     let Some(campaign) = campaign else {
         eprintln!(
-            "usage: cell run|waves|aimed|replaces|canary|canary-waves|format-again|older-manifest|loses-manifest|loses-store\
+            "usage: cell run|beside|waves|aimed|replaces|canary|canary-waves|format-again|older-manifest|loses-manifest|loses-store\
              |no-diskless|waits-for-seat|two-proxy-leaders|two-replicas|replica-formats-again\
              |past-the-edge|init-trusts-machines|init-trusts-plan|matchmakers-stay|retires-nodes|stops-reading\
              |leads-without-term|leads-late\
@@ -74,9 +77,9 @@ fn main() -> ExitCode {
              |never-truncates|truncates-at-once|stops-with-no-fault\
              |never-seats|never-books|few-spares|opens-old\
              |opens-by-name-alone|lists-an-old-state|stores-another-value|forgets-a-record\
-             |init-changes-the-plan \
+             |init-changes-the-plan|serves-any-cell|names-no-cell \
              <level> <seeds> [<machines>] \
-             | cell replay|replay-waves|replay-aimed|replay-replaces <level> <seed> [<machines>] \
+             | cell replay|replay-beside|replay-waves|replay-aimed|replay-replaces <level> <seed> [<machines>] \
              | cell judge <report>..."
         );
         return ExitCode::FAILURE;
@@ -134,6 +137,8 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
         "replay-aimed" => Some(Campaign::new(level, 1).aimed().replay(number)),
         "replaces" => Some(Campaign::new(level, seeds).replaces()),
         "replay-replaces" => Some(Campaign::new(level, 1).replaces().replay(number)),
+        "beside" => Some(Campaign::new(level, seeds).beside()),
+        "replay-beside" => Some(Campaign::new(level, 1).beside().replay(number)),
         "canary" => Some(Campaign::new(level, seeds).check_determinism()),
         "canary-waves" => Some(Campaign::new(level, seeds).in_waves().check_determinism()),
         "replay" => Some(Campaign::new(level, 1).replay(number)),
@@ -170,6 +175,15 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                     // disk and did not register.
                     let campaign = Campaign::new(level, seeds).replaces();
                     return Some(campaign.plant(Break::HealthTrustsAddress));
+                }
+                // Only a run with two cells shows these two.
+                "serves-any-cell" | "names-no-cell" => {
+                    let planted = if command == "names-no-cell" {
+                        Break::NamesNoCell
+                    } else {
+                        Break::ServesAnyCell
+                    };
+                    return Some(Campaign::new(level, seeds).beside().plant(planted));
                 }
                 "status-trusts-silence" => Break::StatusTrustsSilence,
                 "status-trusts-address" => Break::StatusTrustsAddress,

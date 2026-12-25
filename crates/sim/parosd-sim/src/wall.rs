@@ -25,6 +25,7 @@ use paros_protocol::{ListRequest, OpenRequest, Status};
 
 use crate::creator::{journal_name, journals};
 use crate::failed;
+use crate::neighbour;
 use crate::planted::Break;
 use crate::record::Record;
 
@@ -160,7 +161,8 @@ impl Stranger {
                 continue;
             };
             let (_, calls) = &self.machines[random.random_range(0..self.machines.len())];
-            if self.ask(calls, &tenant).await? && self.record.has_faults() {
+            let asked = self.ask(calls, &tenant).await?;
+            if asked && self.record.has_faults() {
                 self.record.count("tenant with no journal asked for one");
             }
         }
@@ -179,6 +181,9 @@ impl Stranger {
                     return Err(failed(why));
                 }
             }
+        }
+        if !neighbour::others(&self.ctx).is_empty() {
+            self.record.count(neighbour::MUST[4]);
         }
         self.record.count("every machine keeps the tenants apart");
         Ok(())

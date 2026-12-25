@@ -370,9 +370,7 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
                 Step::Unbook => {
                     // Without a state, nothing says which journals are booked.
                     if let Some(cell) = self.member.state() {
-                        let held = cell.bookings().map(|one| one.journal);
-                        let held: BTreeSet<JournalId> = held.collect();
-                        forming::unbook_others(|journal| held.contains(&journal));
+                        forming::unbook_others(cell);
                     }
                     self.declared = None;
                     self.rules.ended(Answer::Done, self.now());

@@ -9,6 +9,7 @@
 //! outside. [`Break::StoresAnotherValue`] changes what a store writes,
 //! [`Break::ForgetsARecord`] what a node answers (`journals.rs`), and
 //! [`Break::OpensByNameAlone`] what a client asks (`wall.rs`).
+//! [`Break::ServesAnyCell`] and [`Break::NamesNoCell`] need a second cell (`neighbour.rs`).
 //! [`Break::PastTheEdge`] stops more machines than a journal can lose, and
 //! [`Break::InitTrustsMachines`] takes their disks (`program.rs`). [`Break::MatchmakersStay`] loses what the controllers of a
 //! journal send, and [`Break::RetiresNodes`] adds a call to it (`watch.rs`).
@@ -151,6 +152,13 @@ pub enum Break {
     /// harness changes the question: it shows that the judge sees such an
     /// answer.
     OpensByNameAlone,
+    /// A machine serves a call that names another cell. The harness changes the id of
+    /// the call: it shows that the judge sees such an answer. The check itself has the
+    /// test `a_machine_and_a_call_for_another_cell_are_refused` of parosd.
+    ServesAnyCell,
+    /// The operator gives a machine the machines of two cells and not the id of its
+    /// own one. An empty machine can then enter the other cell.
+    NamesNoCell,
     /// A machine lists the tenants without the last one. The harness changes the
     /// answer: it shows that the judge sees such an answer.
     ListsAnOldState,
@@ -212,6 +220,8 @@ impl Break {
             | Self::StopsWithNoFault
             | Self::OpensByNameAlone
             | Self::ListsAnOldState
+            | Self::ServesAnyCell
+            | Self::NamesNoCell
             | Self::StoresAnotherValue
             | Self::ForgetsARecord
             | Self::InitChangesThePlan => false,

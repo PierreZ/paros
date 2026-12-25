@@ -260,7 +260,9 @@ covers the first three of this list, and `every_first_machine_is_replaced`,
 `create_right_after_a_takeover`, `machine_reads_an_old_state`,
 `machine_dies_before_its_manifest`, `machine_loses_its_disk`,
 `machine_joins_with_no_controller`, `first_machine_loses_its_disk` and
-`open_while_the_journal_heals`. The machines run the real controller, so it
+`open_while_the_journal_heals`. One campaign runs two
+cells beside each other, whose machines and clients know the addresses of both: no call
+and no machine crosses. The machines run the real controller, so it
 also covers `create_answer_is_lost`, `controller_dies_after_its_write`,
 `controller_is_slow_not_dead`, `controllers_race_for_the_takeover`,
 `reference_of_a_dead_process` and `late_register_of_a_lost_machine`. A test of

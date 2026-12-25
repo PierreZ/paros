@@ -75,6 +75,12 @@ fault engine decides whether a machine can lose its disk, so a hard level can
 end before the last first machine is gone. The test at `Calm` requires that it
 gets there (`a_cell_outlives_every_first_machine`).
 
+In a fourth kind of run (`src/neighbour.rs`), a second whole cell is beside the
+first one on the same network, with its own program, faults and judges. Each machine starts
+with the addresses of both cells in a random order, and with the id of its cell as soon as
+there is one. A lost caller sends each call of a cell, with the id of its own cell, to
+machines of the other one. A client gets the addresses of both cells and one id.
+
 moonpool's fault engine chooses the faults. It takes down and wipes as many
 machines as the journals can lose, never more. After the faults stop, `cell init` must say that it is ready, also when a
 journal moved away from all of its first members. Each journal must settle, take a write and give back
@@ -163,6 +169,9 @@ state.
   does not have it. Every journal of a run has the same name. A stranger asks for
   that name in a tenant with no journal: on half of the seeds while the faults
   run, and on each seed after them.
+- **Cell** (`src/neighbour.rs`): a machine or a controller does a call that names
+  another cell, or answers it with anything else than the refusal. Or a machine of one
+  cell is in the state of the other one.
 - **Ledger**: a journal gives a record more times than it was sent, gives one
   that nobody sent, or loses an acknowledged one.
 - **Chain**: a block of a created journal does not carry its position, or does
@@ -277,7 +286,9 @@ journal for ever (`StatusKeepsController`, `StatusKeepsMembers`), does not know 
 tasks lost their store (`StatusForgetsLostTasks`), does not look at the roles with
 an index (`StatusForgetsRoles`), and has no time limit (`StatusHasNoLimit`).
 `OpensByNameAlone` is a machine that opens a journal by its
-name, whatever the tenant. `StoresAnotherValue` is a node of the control journal
+name, whatever the tenant. `ServesAnyCell` is a machine that does not look at the cell
+that a call names. `NamesNoCell` is an empty machine that starts with no cell id and the
+addresses of two cells: it enters the first one that answers. `StoresAnotherValue` is a node of the control journal
 whose store holds another value than its vote: the judges of the other journals
 stay green. `ForgetsARecord` is a journal whose nodes answer a read without its last
 record. `InitChangesThePlan` is a second `cell init` that gives another plan.
@@ -304,6 +315,7 @@ target/campaigns/cell replay wipe <seed>
 target/campaigns/cell waves wipe 4
 target/campaigns/cell replay-waves wipe <seed>
 target/campaigns/cell replaces calm 4
+target/campaigns/cell beside wipe 4
 target/campaigns/cell older-manifest reboot 8
 ```
 

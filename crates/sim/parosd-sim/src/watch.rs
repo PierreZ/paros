@@ -26,9 +26,9 @@ use paros_journal_moonpool::storage::{self, NodeImage};
 use paros_replicated_state_machine::journal::Journal;
 use parosd::{Found, Watch};
 
-use crate::GROUP;
 use crate::journals::{Voted, forgets};
 use crate::line::Line;
+use crate::neighbour;
 use crate::planted::Break;
 use crate::record::{LATE_REGISTER, Record, Run};
 use crate::seats::INHERITS;
@@ -66,7 +66,7 @@ impl Watched {
     #[must_use]
     pub fn new(ctx: &SimContext, record: &Record, level: Level, planted: Option<Break>) -> Self {
         record.starts(ctx);
-        let machines = ctx.topology().ips_in_group(GROUP);
+        let machines = neighbour::machines(ctx);
         let first = machines.first().is_some_and(|ip| ip == ctx.my_ip());
         let mute = planted == Some(Break::NoDiskless) && first && record.ran_before(ctx);
         Self {
@@ -138,6 +138,9 @@ impl Watch for Watched {
         self.record.note(&self.ctx, what);
         self.record.finds(&self.ctx, machine, found);
         if matches!(found, Found::New { .. }) {
+            if self.record.plan().is_some() && !neighbour::others(&self.ctx).is_empty() {
+                self.record.count(neighbour::EMPTY_AMONG_BOTH);
+            }
             if self.served_before {
                 self.record.count("machine of the controller lost its disk");
             }

@@ -315,7 +315,7 @@ impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
             .filter(|(id, _)| view.answers(**id))
             .map(|(_, one)| one.socket.to_string())
             .collect();
-        forming::book(&cell.describe(booking).config(), |host| {
+        forming::book(cell, &cell.describe(booking).config(), |host| {
             with_id.contains(host)
         });
         let machines = booking.tasks().map(|(_, machine)| machine);

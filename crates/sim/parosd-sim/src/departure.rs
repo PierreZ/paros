@@ -19,7 +19,7 @@ use async_trait::async_trait;
 use moonpool_sim::{FaultContext, FaultInjector, RandomProvider, SimulationResult};
 
 use crate::GROUP;
-use crate::record::{KEY, Record};
+use crate::record::Record;
 
 /// The time before the first try, in milliseconds.
 const WAIT_MS: std::ops::Range<u64> = 5_000..30_000;
@@ -32,7 +32,7 @@ const AGAIN_MS: std::ops::Range<u64> = 2_000..8_000;
 const LOOK: Duration = Duration::from_millis(50);
 
 fn record_of(ctx: &FaultContext) -> Option<Record> {
-    ctx.state().get::<Record>(KEY)
+    Record::known(ctx.state(), GROUP)
 }
 
 /// The departure of a run ([module docs](self)).

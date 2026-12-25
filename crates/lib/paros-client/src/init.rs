@@ -194,7 +194,7 @@ pub(crate) async fn init<P: RpcProviders>(
             return Err(InitError::WaitsFor(socket, cell));
         }
         if let Some(formed) = give(calls, &known, &plan).await? {
-            forming::formed();
+            forming::formed(&plan);
             // The plan names the first members only. A journal can have moved to
             // its spares since, so only the journals know what a loss took.
             let lost = |(_, state): &(SocketAddr, Formed)| *state == Formed::LostItsDisk;

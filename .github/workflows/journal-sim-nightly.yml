@@ -16,8 +16,8 @@
 # The part `journal` runs journal-sim: 1200 seeds, the canary, and 50 seeds
 # of two journals on the same machines. The parts `cell-1` and `cell-2` run
 # parosd-sim: each has half of the 100 seeds with five machines. The part
-# `cell-long` runs the long seeds: 8 in waves, 3 with an aimed stop and 3 that
-# replace every first machine. It also runs 26 seeds with four machines. The part
+# `cell-long` runs the long seeds: 8 in waves, 3 with an aimed stop, 3 that
+# replace every first machine and 3 with two cells. It also runs 26 seeds with four machines. The part
 # `users` runs 26 seeds of the cell with six machines, the members of
 # `replicated-state-machine-sim` (100 seeds with one writer, 100 with many) and
 # the candidates of `election-sim` (100 seeds).
@@ -111,6 +111,8 @@ jobs:
             # Every first machine loses its disk in turn: a few seeds, each
             # one is long.
             record -cell-replaces target/campaigns/cell replaces "$LEVEL" "$((CELL_SEEDS / 50 + 1))"
+            # Two cells in one run: a few seeds, each one is long.
+            record -cell-beside target/campaigns/cell beside "$LEVEL" "$((CELL_SEEDS / 50 + 1))"
             # The smallest cell.
             of_size 4
             ;;
@@ -177,7 +179,7 @@ jobs:
           # A report that is not there or that was cut fails here too.
           reports=()
           for level in calm reboot messages cuts longdown wipe tornwrite rot top; do
-            for run in cell cell-more cell-4 cell-6 cell-waves cell-aimed cell-replaces; do
+            for run in cell cell-more cell-4 cell-6 cell-waves cell-aimed cell-replaces cell-beside; do
               reports+=("target/nightly/$level-$run.log")
             done
           done

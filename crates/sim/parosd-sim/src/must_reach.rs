@@ -14,6 +14,7 @@ use journal_sim::level::Level;
 use crate::MACHINES;
 use crate::creator::TENANT_UNDER_FAULTS;
 use crate::line::{BEFORE_IT_SERVES, IN_A_ROW, WHILE_IT_SERVES};
+use crate::neighbour;
 use crate::program::DONE_UNDER_FAULTS;
 use crate::whole::Part;
 
@@ -305,6 +306,7 @@ pub fn unreached(reports: &[(String, String)]) -> Result<Vec<&'static str>, Stri
     let seen: BTreeSet<&str> = lines.filter_map(count).collect();
     let levels = WANTED.iter().flat_map(|one| of(one.level, one.machines));
     let runs = levels.chain(waves(Level::Top)).chain(REPLACES);
+    let runs = runs.chain(neighbour::MUST);
     let night: BTreeSet<_> = runs.chain(NIGHT).collect();
     Ok(night
         .into_iter()
@@ -335,7 +337,8 @@ mod tests {
     #[test]
     fn a_night_that_misses_one_count_names_it() {
         let levels = WANTED.iter().flat_map(|one| of(one.level, one.machines));
-        let all: Vec<_> = levels.chain(WAVES).chain(NIGHT).collect();
+        let all = levels.chain(WAVES).chain(NIGHT);
+        let all: Vec<_> = all.chain(neighbour::MUST).collect();
         let missed = "whole cell restarted with no first machine";
         let rest = REPLACES.into_iter().filter(|one| *one != missed);
         let mut night = vec![report(all.into_iter()), report(rest)];

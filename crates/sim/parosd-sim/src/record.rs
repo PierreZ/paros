@@ -33,7 +33,7 @@ use journal_sim::runner::{Recorder, disk_failed};
 use journal_sim::topology::TaskId;
 use journal_sim::under_test::{matchmaker_task, node_task};
 use moonpool_sim::{
-    RandomProvider, SimContext, SimFaultEvent, SimFaultRecord, TimeProvider, in_chaos,
+    RandomProvider, SimContext, SimFaultEvent, SimFaultRecord, StateHandle, TimeProvider, in_chaos,
 };
 use paros_consensus::journal::{JournalId, Seq};
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry};
@@ -49,12 +49,13 @@ use parosd::Found;
 use crate::creator::{Asks, journals};
 use crate::ledger::Ledger;
 use crate::machine::Pace;
+use crate::neighbour;
 use crate::program::waves;
 use crate::reigns::Reigns;
 use crate::whole::{Longest, keep_longest};
 use crate::{seats, shape, socket};
 
-pub(crate) const KEY: &str = "parosd-sim record";
+const KEY: &str = "parosd-sim record";
 
 /// The count of the calls `register` that a controller refused, because the
 /// address of the machine answers with another id.
@@ -325,15 +326,25 @@ fn from_the_top(n: usize) -> TaskId {
 }
 
 impl Record {
-    /// The record of this iteration, made on the first call.
+    /// The record of the cell of `ctx` in this iteration, made on the first call.
     #[must_use]
     pub fn of(ctx: &SimContext) -> Self {
-        if let Some(record) = ctx.state().get::<Self>(KEY) {
+        Self::in_group(ctx.state(), neighbour::group(ctx))
+    }
+
+    /// The record of the cell whose machines are `group`, made on the first call.
+    pub(crate) fn in_group(state: &StateHandle, group: &str) -> Self {
+        if let Some(record) = Self::known(state, group) {
             return record;
         }
         let record = Self::default();
-        ctx.state().publish(KEY, record.clone());
+        state.publish(&format!("{KEY} {group}"), record.clone());
         record
+    }
+
+    /// The record of the cell whose machines are `group`, once there is one.
+    pub(crate) fn known(state: &StateHandle, group: &str) -> Option<Self> {
+        state.get::<Self>(&format!("{KEY} {group}"))
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {

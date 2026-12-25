@@ -52,7 +52,7 @@ use crate::record::Record;
 use crate::reigns::{
     Taking, creates_one, instead_of_request, other_request, registers, seats_one, without_spares,
 };
-use crate::{GROUP, socket};
+use crate::{neighbour, socket};
 
 /// The swarm id of the late call. Each seed has about half of the moves with an
 /// id. The odds of a stop count on that. After some late calls and
@@ -368,7 +368,7 @@ impl<J: Journal> Line<J> {
     /// write it.
     fn unasked(&self, record: &[u8]) -> Option<Vec<u8>> {
         let cell = self.record.reigns().cell()?;
-        let there = self.ctx.topology().ips_in_group(GROUP);
+        let there = neighbour::machines(&self.ctx);
         let there = &there[self.ctx.random().random_range(0..there.len())];
         let machine = MachineId(self.ctx.random().random());
         let joins = cell.join(machine, socket(there)).ok()??;

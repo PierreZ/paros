@@ -76,13 +76,14 @@ use crate::chain::{self, Chain, Writer};
 use crate::creator::{Created, Creator, JOURNALS, TENANT, asked_journals, journal_name, journals};
 use crate::journals;
 use crate::line;
+use crate::neighbour::{self, LostCaller, NEIGHBOUR_PROGRAM, PROGRAM};
 use crate::planted::Break;
 use crate::record::{LATE_REGISTER, Record};
 use crate::shape::{self, diskless};
 use crate::status::{self, InForce, Looker};
 use crate::wall::Stranger;
 use crate::whole::Part;
-use crate::{GROUP, LIMITS, failed, socket};
+use crate::{LIMITS, failed, socket};
 use crate::{replacements, seats};
 
 /// The longest time that one late call of `register` goes on: a cell gives
@@ -207,6 +208,8 @@ struct Work {
 
 /// The program.
 pub struct Program {
+    /// Is it the program of the second cell ([`crate::neighbour`])?
+    pub(crate) neighbour: bool,
     pub(crate) tally: Tally,
     /// Do the faults come in [`waves`]? Else they come in one long window.
     pub(crate) waves: bool,
@@ -306,7 +309,11 @@ fn kept_off(
 #[async_trait]
 impl Workload for Program {
     fn name(&self) -> &'static str {
-        "program"
+        if self.neighbour {
+            NEIGHBOUR_PROGRAM
+        } else {
+            PROGRAM
+        }
     }
 
     async fn setup(&mut self, ctx: &SimContext) -> SimulationResult<()> {
@@ -365,6 +372,22 @@ impl Workload for Program {
     }
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
+        let ended = self.run_alone(ctx).await;
+        neighbour::ends_together(ctx).await?;
+        ended
+    }
+
+    async fn check(&mut self, ctx: &SimContext) -> SimulationResult<()> {
+        if self.waves {
+            return Ok(());
+        }
+        self.settle(ctx, self.early.is_some()).await
+    }
+}
+
+impl Program {
+    /// The run of its own cell.
+    async fn run_alone(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         if self.early.is_some() && !self.waves {
             return Ok(());
         }
@@ -444,13 +467,6 @@ impl Workload for Program {
             (worked, judged) => worked.and(judged),
         }
     }
-
-    async fn check(&mut self, ctx: &SimContext) -> SimulationResult<()> {
-        if self.waves {
-            return Ok(());
-        }
-        self.settle(ctx, self.early.is_some()).await
-    }
 }
 
 impl Program {
@@ -484,6 +500,8 @@ impl Program {
         let mut reds = record.reds();
         reds.extend(self.early.iter().map(ToString::to_string));
         reds.extend(journals::reds(ctx, &record));
+        let cell = record.reigns().cell();
+        reds.extend(cell.and_then(|cell| neighbour::red(ctx, &cell)));
         reds.extend(ended.err().map(|error| {
             // Why a journal may have stopped: the reader of a red sees it, and
             // the control with two proxy leaders asks for it.
@@ -587,7 +605,7 @@ impl Runtime {
         let listening = RpcDriver::listen(providers.clone(), &at, config.clone());
         let (driver, rpc) = listening.await.map_err(failed)?;
         let journals = JournalRpc::register(&rpc, &config).map_err(failed)?;
-        let machines = ctx.topology().ips_in_group(GROUP);
+        let machines = neighbour::machines(ctx);
         let machines = machines.iter().map(|ip| socket(ip)).collect();
         let client = Client::new(
             providers,
@@ -699,7 +717,7 @@ impl Runtime {
     }
 
     fn machines(&self) -> Vec<SocketAddr> {
-        let machines = self.ctx.topology().ips_in_group(GROUP);
+        let machines = neighbour::machines(&self.ctx);
         machines.iter().map(|ip| socket(ip)).collect()
     }
 
@@ -761,7 +779,16 @@ impl Runtime {
     fn stranger(&self) -> Stranger {
         let machines = self.running().into_iter();
         let machines = machines.map(|machine| (machine, self.calls_once(machine)));
-        Stranger::new(&self.ctx, machines.collect(), self.planted)
+        let mut machines: Vec<_> = machines.collect();
+        // One client has the machines of two cells, and the id of its own one.
+        let near = neighbour::others(&self.ctx);
+        if let Some(plan) = self.record.plan().filter(|_| !near.is_empty()) {
+            let own = self.running();
+            let calls = self.calls_for([near, own.clone()].concat(), Duration::ZERO);
+            calls.keep_to(plan.cell()).expect("new calls have no cell");
+            machines.push((own[0], calls));
+        }
+        Stranger::new(&self.ctx, machines, self.planted)
     }
 
     /// Creates journals, writes to them, and reads every journal, until
@@ -784,10 +811,12 @@ impl Runtime {
         let users = self.use_all(tenants, end);
         let late = Box::pin(self.register_late(end));
         let stranger = self.stranger();
-        let look = Box::pin(future::try_join3(
+        let lost = LostCaller::new(&self.ctx, &self.rpc, self.planted);
+        let look = Box::pin(future::try_join4(
             self.look_often(end),
             stranger.work(end),
             self.init_again(end),
+            lost.work(end),
         ));
         future::try_join5(Box::pin(create), read, users, late, look)
             .await
@@ -1433,6 +1462,9 @@ impl Runtime {
         self.step(State, "each machine has one state", same).await?;
         let stranger = self.stranger();
         self.step(State, "a stranger learns nothing", stranger.after(end))
+            .await?;
+        LostCaller::new(&self.ctx, &self.rpc, self.planted)
+            .after()
             .await?;
         let shared = cell.bookings().filter_map(|one| shape::crowded(&cell, one));
         let shared: Vec<_> = shared.collect();
@@ -3001,13 +3033,15 @@ fn refused(error: &CallError) -> SimulationError {
 
 #[cfg(test)]
 mod tests {
-    use paros_control::cell::{TenantId, WriteLimits};
+    use paros_control::cell::{CellId, TenantId, UniverseId, WriteLimits};
 
     use super::*;
 
     #[test]
     fn a_matchmaker_is_down_while_its_machine_is_kept_off() {
         let ids = CellIds {
+            universe: UniverseId(0x0A11),
+            cell: CellId(0xCE),
             tenant: TenantId(1),
             control: JournalId(2),
             election: JournalId(3),
