@@ -74,7 +74,7 @@ Journals:
   Health                 - Short (3 journals have a task that is down, and no spare for it)
   Fewest spares left     - 0
 
-The cell is available. 1 journal has a replica or an unbatcher that is down: some writes are slow. 1 machine needs attention:
+The cell is available. 3 journals have a replica or an unbatcher that is down: some writes are slow. 1 machine needs attention:
   10.0.2.4:4500 does not answer
 ```
 
@@ -85,16 +85,18 @@ not read by then prints as `unknown`. With a `--timeout` below 12 seconds, the
 command can end with the error of the timeout and print no fact.
 
 The fault tolerance is how many machines can stop, whichever they are, while the
-weakest journal takes writes and can still change its members. `status` does not
-judge the controllers of a journal: when one is down, another one acts. `Health` is
+weakest journal keeps a quorum of its members, two replicas, and one task of each
+other role. It does not count the spares: `Fewest spares left` says whether a
+journal can replace a lost member. `status` does not judge the controllers of a journal: when one is down, another one acts. `Health` is
 the state of the worst journal:
 
 - `Healthy`: every member, replica, proxy leader, batcher and unbatcher answers. A
   spare can be down: see `Fewest spares left`.
 - `Short`: a replica, a proxy leader, a batcher or an unbatcher is down. These
   have no spare: the journal works with the others, and is whole when the
-  machine is back. A new machine at the address takes their seats. `status
-  details` names the roles.
+  machine is back. A new machine at the address takes their seats. Until
+  then, `status` counts them as down, also when the new machine runs a proxy leader,
+  a batcher or an unbatcher already. `status details` names the roles.
 - `Healing`: the journal changes its members, or must, or the state of a machine is
   unknown.
 - `Cannot heal`: the journal works, and it has no spare for a member that is

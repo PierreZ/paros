@@ -18,8 +18,9 @@
 //!   leaders, the batchers and the unbatchers, each on its machine. A node or a
 //!   matchmaker that lost its store never answers again, also when its machine
 //!   does: it is no spare. A task with an index has no spare: it comes back with
-//!   its machine, or with the new machine at the address, which takes its seat. A
-//!   replica that starts again from an empty store counts as whole while it
+//!   its machine, or with the new machine at the address, which takes its seat.
+//!   Before that seat it counts as down, also when the new machine runs it
+//!   already, because no call says so. A replica that starts again from an empty store counts as whole while it
 //!   catches up, because no call tells it apart.
 //! - **The fault tolerance** is the one of the weakest journal, the two
 //!   journals of the cell included: the machines that can stop with no
@@ -196,9 +197,10 @@ pub struct JournalLine {
     /// nodes and of the matchmakers. A spare that left the journal for good
     /// still counts, because no call tells it apart.
     pub spares: Option<usize>,
-    /// The machines that can stop, whichever they are, while the journal takes
-    /// writes and can still change its members. `None` while the journal moves (see the module), and zero
-    /// for a journal that is unavailable.
+    /// The machines that can stop, whichever they are, while the journal keeps
+    /// a quorum of its members and [`IndexRole::needs`] tasks of each other
+    /// role. It counts no spare. `None` while the journal moves (see the
+    /// module), and zero for a journal that is unavailable.
     pub tolerance: Option<usize>,
 }
 

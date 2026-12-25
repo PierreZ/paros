@@ -4,13 +4,14 @@
 //! so the judge holds only what no moment of the calls can excuse. A machine
 //! that was down for all of them never shows as one that answers. Neither does
 //! a machine that lost its disk before them, whose address a new machine has,
-//! unless the cell knows the new one. No journal with such a member is healthy.
+//! unless the cell knows the new one. No journal with a member, a replica, a proxy
+//! leader, a batcher or an unbatcher on such a machine is healthy.
 //!
 //! A `status` never takes longer than [`LONGEST`].
 //!
 //! **In the quiet tail**, `status` must come to the truth: each machine that
 //! runs answers, the others do not, the controller is the machine that has the
-//! turn, and every journal is there, healthy, with its members in force. The
+//! turn, and every journal is there, in its true state, with its members in force. The
 //! judge compares the whole [`Report`] with the one that the harness makes
 //! ([`truth`]): also the spares, the fault tolerance, and the members and the
 //! spares of each machine.
@@ -20,7 +21,7 @@ use std::net::SocketAddr;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use moonpool_sim::{LocalTimeProvider, SimContext, SimProviders};
+use moonpool_sim::{LocalTimeProvider, RandomProvider, SimContext, SimProviders};
 use paros_client::{Client, MachineId};
 use paros_control::cell::{Booking, Cell, IndexRole, Machine, Shape};
 use paros_protocol::{Health, MachineHealth};
@@ -37,6 +38,10 @@ pub(crate) struct Looker {
     ctx: SimContext,
     record: Record,
     planted: Option<Break>,
+    /// The planted [`Break::StatusForgetsRoles`] keeps the state of the journal
+    /// and forgets only which roles are down. No journal is then falsely
+    /// healthy, so only the comparison with the truth can see it.
+    names_only: bool,
     /// The first controller that a planted break saw.
     first: Mutex<Option<ControllerFact>>,
     /// The first answer of the journal of the election that it saw.
@@ -49,6 +54,7 @@ impl Looker {
             ctx: ctx.clone(),
             record: Record::of(ctx),
             planted,
+            names_only: planted == Some(Break::StatusForgetsRoles) && ctx.random().random_bool(0.5),
             first: Mutex::default(),
             election: Mutex::default(),
         }
@@ -73,7 +79,7 @@ impl Looker {
         if self.planted == Some(Break::StatusForgetsRoles) {
             for line in &mut said.journals {
                 line.down.clear();
-                if line.state == JournalState::Short {
+                if line.state == JournalState::Short && !self.names_only {
                     line.state = JournalState::Healthy;
                     line.tolerance = Some(Shape::CELL.tolerates());
                 }

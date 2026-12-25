@@ -345,6 +345,9 @@ library in its own machine, and the journal of the election is the only server.
   lead every time, as `parosctl write` does. No write is lost
   (#2090 (a silent replica slows writes)). `parosctl status` says that some
   writes are slow.
+- A new machine runs the proxy leaders, the batchers and the unbatchers of the
+  one that it replaces before it has their seats. `parosctl status` counts them as
+  down until the seats are there: no call says that they run.
 - `parosctl status` counts a replica that starts again from an empty store as
   whole while it catches up: no call says how much of the log a replica holds.
 - A second machine that is gone for good can take the second of the three
