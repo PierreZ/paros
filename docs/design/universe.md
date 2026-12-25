@@ -122,8 +122,9 @@ settles that for a move.
 - Each tenant: its name, its id, its owner, the request that created it, and its namespaces. The
   tenant `paros` is here too, so a list of the tenants shows it.
 - Each namespace of a tenant: its name, the id of its catalog journal, the request that created it,
-  whether it is pinned, its **state** and its **incarnation**. The last two are of the namespace and not of the tenant,
-  because the namespace is the unit that moves, and a tenant can have namespaces in many cells.
+  whether it is pinned, its **state** and its **incarnation**. The last two are of the namespace and
+  not of the tenant, because the namespace is the unit that moves, and a tenant can have namespaces
+  in many cells.
   - The state is `Creating` or `Live` ("A creation" below). It says nothing of a move: the row of
     the map does, and a fact has one place.
   - The incarnation counts the moves of the namespace. It is 0 until a move exists.
@@ -208,10 +209,10 @@ the control journal is in the manifest of each machine. So no step waits for a l
    `paros/universe` is not needed again while the machine runs.
 
 **What needs the directory:** to create or delete a tenant or a namespace, to list the tenants, and
-to say "no such tenant" or "no such namespace". A name that is not deployed here gets "not ready" while the directory does
-not answer. `open`, `list` and `create` in a namespace that is deployed here need the control
-journal and the catalog only. So the loss of the directory journal stops no namespace. A journal
-that is open needs none of the three for a write or a read.
+to say "no such tenant" or "no such namespace". A name that is not deployed here gets "not ready"
+while the directory does not answer. `open`, `list` and `create` in a namespace that is deployed
+here need the control journal and the catalog only. So the loss of the directory journal stops no
+namespace. A journal that is open needs none of the three for a write or a read.
 
 **The birth.** `parosctl init` forms the cell, and the tenant `paros` exists from then on. Its plan
 books two journals today, `control` and `election`, and will book three: the catalog of their
@@ -228,9 +229,9 @@ whose plan says it, the controller does this, in this order:
 
 The next winner of the election of the cell finishes what a dead one began: it looks for each of
 the three in its journal, and does only what is not there. The record of step 1 stays when
-`paros/universe` moves away, so no later winner makes a second universe. The fold of the directory refuses a
-second record of this kind, and refuses every other record before the first one. A machine that
-reads a directory with no record says "not ready", never "no such tenant".
+`paros/universe` moves away, so no later winner makes a second universe. The fold of the directory
+refuses a second record of this kind, and refuses every other record before the first one. A machine
+that reads a directory with no record says "not ready", never "no such tenant".
 
 ## The lookup
 
