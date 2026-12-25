@@ -27,7 +27,11 @@ parosd=$programs/parosd
 parosctl=$programs/parosctl
 journals=$programs/examples/cell_journals
 for program in "$parosd" "$parosctl" "$journals"; do
-  [ -x "$program" ] || { echo "demo-cell: no program $program: build it first" >&2; exit 1; }
+  [ -x "$program" ] || {
+    echo "demo-cell: no program $program. This builds it:" >&2
+    echo "  nix develop --command cargo build --release -p parosd -p parosctl --bins --examples" >&2
+    exit 1
+  }
 done
 
 logs=
@@ -269,9 +273,8 @@ wait_until "parosctl init" "$(socket_of 1) .*lost its disk" "$LIMIT"
 journals_work
 read_all
 
-# It is the second lost disk, and each journal has one spare node: the new machine
-# took the seats of the first loss.
-step_a_machine_loses_its_disk 'Healthy$'
+# Machine 1 lost its disk above, so these are losses two to four.
+step_three_disks_are_lost
 
 echo "== SIGTERM ends each parosd with code 0"
 # shellcheck disable=SC2086

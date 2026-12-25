@@ -37,7 +37,7 @@ use std::collections::BTreeMap;
 pub use self::counters::{MembershipCounters, NodeCounters, RepairCounters};
 pub use self::matchmaking::{MatchStep, MatchmakerStep};
 pub use self::ready::{Flight, Ready};
-pub use self::reconfigure::{OrderResult, ReconfigureRefusal, ReconfigureResult};
+pub use self::reconfigure::{AdoptResult, OrderResult, ReconfigureRefusal, ReconfigureResult};
 use self::recover::RecoverClock;
 pub use self::replication::HEARTBEAT_TICKS;
 use crate::acceptor::Acceptor;

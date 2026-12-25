@@ -54,8 +54,8 @@ A cell of five parosd on this host.
   restart M        kill it, and start it again
   pause M          freeze a machine: it is there, and it does not answer
   resume M         end the pause
-  wipe M           kill a machine, delete its disk, and start it empty. Wait
-                   for `Healthy' before the next one
+  wipe M           kill a machine, delete its disk, and start it empty. The
+                   cell must be Healthy, or give --force after M
 
 M is 1 to 5, an address as parosctl prints it, `controller' or `all'.
 TEXT
@@ -166,8 +166,16 @@ lives() {
 }
 
 must_live() {
+  local cell="nix run .#cell --"
   lives "$1" && return
+  # The command that the person types must name this cell, not the default one.
+  [ -z "${CELL_DIR:-}" ] || cell="CELL_DIR=$(printf %q "$dir") CELL_PORT=$base $cell"
   tail -n 4 "$dir/$1.log" >&2
+  if tail -n 4 "$dir/$1.log" | grep -q "of another version"; then
+    fail "the disk of machine $1 is of another version of paros, and this version cannot read it." \
+      "\`$cell clean' deletes the cell and its records, then run this command again." \
+      "When the other disks are good, \`$cell wipe $1 --force' empties this one only"
+  fi
   fail "machine $1 does not stay up on $(socket_of "$1"). Its log is $dir/$1.log." \
     "When another cell has the port, give this one its own CELL_DIR and CELL_PORT (4600)"
 }
@@ -361,7 +369,7 @@ TEXT
 command=${1:-}
 case "$command" in
   kill | stop | start | restart | pause | resume | wipe)
-    [ $# -eq 2 ] || fail "\`$command' takes one machine: 1 to 5, an address, \`controller' or \`all'"
+    [ $# -eq 2 ] || [ "$1 $# ${3:-}" = "wipe 3 --force" ] || fail "\`$command' takes one machine: 1 to 5, an address, \`controller' or \`all'"
     ;;
 esac
 case "$command" in
@@ -372,7 +380,7 @@ case "$command" in
   up)
     up
     echo
-    echo "The cell runs. \`nix run .#cell' gives a shell on it, or type:"
+    echo "The cell runs. The same command with no \`up' gives a shell on it, or type:"
     echo "  export PATH=\"$(real "$programs"):\$PATH\" PAROS_CELL=$PAROS_CELL"
     ;;
   shell) in_a_shell ;;
@@ -388,6 +396,13 @@ case "$command" in
   resume) each signal CONT "goes on" "$2" ;;
   wipe)
     [ "$2" != all ] || fail "a wipe of every machine loses the cell: \`clean' does that"
+    needs_a_cell
+    # A machine that has just lost its disk runs, so only the cell can say that
+    # the records of this disk are on the other ones.
+    [ "${3:-}" = --force ] ||
+      { "$programs/parosctl" status || true; } | grep '^  Health  *- Healthy$' >/dev/null ||
+      fail "the cell is not Healthy, so a wipe now can delete records for ever: \`parosctl status' says why." \
+        "\`wipe $2 --force' does it anyway"
     each wipe "$2"
     ;;
   machine-loop) machine_loop "$2" ;;

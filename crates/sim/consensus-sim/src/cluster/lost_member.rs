@@ -282,8 +282,8 @@ impl Cluster {
     }
 
     /// The [`Mutant::PairRuleInTurns`] bug: the write of this tick goes to the
-    /// column of the pair rule in every second run of rounds, as if a proxy leader
-    /// stood between `leader` and the acceptors.
+    /// column of the pair rule in every second run of rounds, as a leader that skips
+    /// only in turns.
     fn plant_pair_rule(&mut self, leader: NodeId, cx: &mut Cx<'_, Self>) -> bool {
         if self.flavor.mutant != Some(Mutant::PairRuleInTurns) {
             return false;

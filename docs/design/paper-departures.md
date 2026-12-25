@@ -210,10 +210,11 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   writes its slot again, so a read at a replica waits for ever. The reader may be the only party
   that counts the orphan. paros: each member reports its vote watermark on its `HeartbeatAck`,
   and a settled leader proposes a `Noop` into each slot past its frontier up to a watermark it
-  hears, one recovery page at a time: a member's `HeartbeatAck` at its ballot, its own
+  hears, one page of `FILL_PAGE` (64) rounds at a time, whatever the recovery page: a member's `HeartbeatAck` at its ballot, its own
   acceptor's watermark when it answers a `PreRead`, the index of a linearizable read it holds,
   and on each tick the highest index of a held linearizable read (`fill_to_watermark`,
-  `node/quorum_reads.rs`, `node/replication.rs`; #1709 (orphan vote blocks reads)). Check:
+  `node/quorum_reads.rs`, `node/replication.rs`; #1709 (orphan vote blocks reads), #2158 (slow fill
+  of old empty slots)). Check:
   [`specs/tla/reads-live/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/reads-live/) (`live` passes; the control `live_no_fill` fails); the model feeds the
   fill only from the beat acks. A held read (`HeldReads`, `quorum_read.rs`) and a reader's read
   (`reader.rs`) also expire after `READ_TTL_TICKS` ticks, where the paper's replica waits: a
@@ -241,15 +242,16 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   them again once it answers the newest beat too. With none ahead of the others, the pair rule (D1)
   stands (`node/proxies.rs`). Why: with one proxy leader of `p` down or slow, one slot in `p`
   waits for a new round, so the leader campaigns again for as long as the clients write. The
-  rounds alternate: for `proxies * cols` rounds the leader skips, and for as many it does not, so
-  that a stalled slot still meets every pair. Without that, a proxy leader that answers first and
+  rounds alternate: the leader skips in one round and not in the next one, in a pattern that gives
+  each slot every pair in `2 * proxies * cols` rounds (`round_skips`). Without that, a proxy leader that answers first and
   reaches no acceptor takes every slot of every round. No timeout
   is part of the rule: a round ends too late when it outlasts the shortest patience of any
   learner, which the leader does not know. The cost: in the rounds that skip, a proxy
   leader whose answers always come a beat after the first ones gets no slot, also when it is fast
   enough for a round, so the nearest ones carry the load alone. A smaller difference has the same
-  effect in the part of a beat before the others answer. A leader that starts in the
-  other rounds campaigns up to `proxies * cols` times before it skips. A proxy leader contributes nothing to a
+  effect in the part of a beat before the others answer. At most two
+  rounds in a row do not skip: a leader that starts there campaigns once or twice before it skips.
+  A longer run costs too much, because each campaign can read a long log. A proxy leader contributes nothing to a
   decision, so the choice changes no safety rule. Check: the walk `lost-proxy` of `consensus-sim`,
   with the controls `DeafToProxies` (the leader hears no answer), `PromptBeats` (an answer hides
   that the proxy leader is slow), `DeafToReturned` (a proxy leader that comes back gets no
@@ -295,13 +297,13 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   row of `C_b`, and a later Phase 1 needs a row of every configuration that its history holds. So it
   meets the column that decided, whichever one the leader picked, also after a change of members. A member
   that joins counts from the first beat that it is sent.
-  With proxy leaders the rounds alternate as for D14 (with none the leader skips in each one): the leader skips in `proxies * cols` rounds, and the pair rule
-  stands in the next `proxies * cols`. An answer to a beat does not show that a proxy leader reaches the
+  With proxy leaders the rounds alternate as for D14 (with none the leader skips in each one): the leader skips in one round, and the pair rule
+  stands in the next one. An answer to a beat does not show that a proxy leader reaches the
   member. A column with such a member decides nothing, and it would take every slot when the
   other column has a member that is only slow; the pair rule moves each slot past it. The cost: a
   member whose answers come two beats late or more gives its column no slot in the rounds that
-  skip, also when it is fast enough for a round, and a leader that starts in the other rounds
-  campaigns up to `proxies * cols` times before it skips. Check: the walks `lost-member` and
+  skip, also when it is fast enough for a round, and a leader that starts in a round that does
+  not skip campaigns once or twice before it skips. Check: the walks `lost-member` and
   `lost-member-direct` (no proxy leader) of `consensus-sim`, with the controls `AnswersForTheLost` (the leader never knows that the member is
   late), `PairColumn` (a proxy leader derives the column), `SkipsEveryRound` (the pair rule never
   stands), `PairRuleInTurns` (on `lost-member-direct`: the leader skips only in turns) and `DeafToTheReturnedMember` (the column of a member that comes back gets no slot). No
@@ -556,6 +558,8 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   owner that orders only through a leader. A removal of this rule needs a simulation
   judge with a red control first. The liveness check of `owner-config/` with per-node stored
   configurations, beats and `Released` refusals is a question for a later Specular run (#1949).
+  The owner does the same from outside (rule 1b of the journal controller, `Order::Adopt`,
+  `ColocatedNode::adopt_registered`; #1875 (the owner orders a node directly)).
 - **M12. A node is a spare only once a scrub read its whole store.** Neither paper says anything on
   it: both take stable storage that keeps what it wrote. MMP reuses a node that left (M3). paros: a
   node reports in its feedback that its store is whole (`Feedback::Node::whole`) once a scrub read
