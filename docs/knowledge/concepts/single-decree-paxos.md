@@ -146,11 +146,16 @@ votes) and `decree.rs` (no separate kernel: a decree is the `Proposer` over one 
 
 **Judges today:**
 
+- The Quint model `crates/lib/paros-consensus/models/Decree.qnt` has the rules of §4 and §5,
+  under both `Phase1Rule`s. It follows each step of `consensus-sim`'s decree walk: after each
+  step, the promise and the vote of each acceptor, and the ballot, the value, the refusal and the
+  open answers of each proposer, are the ones of the model. `tests/decree.rs` has the planted bugs
+  that turn it red, and a control for each rule of the model.
 - The model [`specs/tla/decree/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/decree/), with its inductive invariant `Inv` checked by TLC and proved
   with TLAPS at every size (`DecreeProof.tla`).
 - `consensus-sim`'s decree walk (`src/decree.rs`) must reach "decree: a value was chosen",
   "decree: Phase 1 adopted a prior vote", "decree: a proposal was preempted" and "decree: a later
-  ballot proposed the chosen value again"; each walk is traced against the model.
+  ballot proposed the chosen value again", and four more states that the Quint model names.
 - In the walks of a `Cluster`, `ONE_VALUE` ("at most one value is chosen per slot") and
   `PERSIST_BEFORE_SEND` (`oracle/ledger.rs`) judge every step; their controls are
   `Mutant::ForgetVotes` and `Mutant::SkipPersist`.

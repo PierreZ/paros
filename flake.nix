@@ -96,6 +96,11 @@
             binaryen
             nodejs_22
 
+            # The Quint models of the roles: `quint compile` gives a model the
+            # form that moonpool-quint reads (the walks of consensus-sim). Its
+            # simulator and its model checkers run by hand.
+            quint
+
             # The scripts of `scripts/`.
             python3
           ];

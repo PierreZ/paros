@@ -311,19 +311,6 @@ fn a_writer_with_two_requests_in_flight_is_caught_by_the_liveness_judge() {
 }
 
 #[test]
-fn a_decree_acceptor_that_forgets_its_promise_is_caught_by_one_value() {
-    use consensus_sim::decree::{DecreeModel, DecreeMutant};
-    use paros_consensus::decree::Phase1Rule;
-    let walk = Walk::<DecreeModel>::new()
-        .seeds(SEEDS)
-        .crash_weights(12, 12)
-        .env_prefix(None)
-        .model(|_| DecreeModel::build(Phase1Rule::Quorum, DecreeMutant::ForgetPromise));
-    let failure = try_campaign(&walk, &[]).expect_err("the mutant is caught");
-    assert!(failure.contains(ONE_VALUE), "{failure}");
-}
-
-#[test]
 fn a_site_longer_than_the_table_keeps_is_refused() {
     use consensus_sim::batcher::BatchModel;
     let walk = Walk::<BatchModel>::new().seeds(1).env_prefix(None);

@@ -20,6 +20,31 @@ accepts the trace, or it names the first step that it does not allow.
 cargo run --release -p consensus-sim --example walk-traces -- target/walk-traces
 ```
 
+## A model that follows a walk
+
+A trace is checked after the run, by a tool. A Quint model can also follow the walk in the same
+process: after each step of the code, the model takes the same step, and both must have the same
+state. So each seed of the walk is judged, and a wrong step is red where it happens.
+
+The decree walk has one: `crates/lib/paros-consensus/models/Decree.qnt`, beside the crate of the
+role. `DecreeModel::beside` gives it to the walk, and `crates/sim/consensus-sim/tests/decree.rs`
+runs it. The other walks have no model yet
+(<https://github.com/PierreZ/moonpool/issues/933>). The planted bugs of the decree
+(`DecreeMutant`), which the oracles miss on many seeds, each turn the model red.
+
+A model file lives in the crate of its role, because it states the rules of that role, and more
+than one walk can use it. The program `quint` of the dev shell also runs it alone. These commands
+are for a person, not for CI:
+
+```sh
+cd crates/lib/paros-consensus/models
+quint run Decree.qnt --invariant safe            # random runs
+quint run Decree.qnt --invariant neverSplit      # must find a run: the state is reachable
+quint verify Decree.qnt --backend tlc --invariant safe   # every state; set BALLOTS to 1.to(2) first
+```
+
+With two ballots, three acceptors and two proposers, TLC explores every state in about six minutes.
+
 ## The hand models
 
 The hand TLA+ models, trace specs and proofs are at commit `301b57d`. A comment or a document

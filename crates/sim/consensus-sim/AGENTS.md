@@ -54,6 +54,13 @@ Test only: `publish = false`, never a dependency of another crate.
   `examples/walk-traces.rs` writes their traces as NDJSON
   (`harness::ndjson`). A new event kind gets its encoding in
   `cluster/trace/encode.rs` and the `Spec`s that keep it, in the same PR.
+- **A Quint model follows the decree walk** (`DecreeModel::beside`, `tests/decree.rs`): it takes
+  each step of the code, and both must have the same state. The model is in the crate of the role,
+  `crates/lib/paros-consensus/models/`. Write it from the paper, never from the code. Build the
+  label of a step from what the driver sent or wrote, never from what it should send. Each rule of
+  the model has its control in `each_rule_of_the_model_has_its_control`, and each planted bug of the
+  driver turns the model red. The model is one more judge: no oracle depends on it, and there is no
+  list of steps that it may skip.
 - **A tool of this crate is an example, never a bin target.** The coverage job builds
   `tests/coverage.rs` with `paros-consensus` instrumented, and cargo links every bin of the
   package for it; a bin cannot link the sancov runtime, a dev-dependency (moonpool-explorer).
@@ -91,10 +98,12 @@ has its own; read them before you change the module.
 
 ## Tests and seeds
 
-- `tests/flavors.rs`: one walk for each flavor, plus the single decree and the batcher. The
+- `tests/decree.rs`: the single decree, with its Quint model beside it, and the controls of both. It
+  runs the program `quint` of the dev shell, and fails without it.
+- `tests/flavors.rs`: one walk for each flavor, plus the batcher. The
   `proxy-leaders`, `lost-proxy` and `lost-member` walks are the judges of the proxy leader, which has no other
   model in Rust.
-- `tests/mutants.rs`: each oracle catches its mutant.
+- `tests/mutants.rs`: each oracle catches its mutant (`tests/decree.rs` for the decree).
 - `tests/differential.rs`: every flavor walks 12 fixed seeds and the digest of every batch is
   compared with `tests/differential.txt`. A change that says it changes no behaviour of the core
   leaves the file as it is. A pull request that changes the core's behaviour or a walk on

@@ -1,0 +1,335 @@
+// -*- mode: Bluespec; -*-
+/// Single-decree Paxos, after "Paxos Made Simple" §2.2: the rules that
+/// `paros_consensus::decree::Decree` and `paros_consensus::acceptor::Acceptor`
+/// must keep.
+///
+/// Every message ever sent stays in its set, so a message that is lost, late or
+/// repeated needs no step here. Ballots and values are positive, and 0 stands
+/// for "none".
+///
+/// A walk of the code gives each of its steps to this model
+/// (`crates/sim/consensus-sim/src/decree.rs`), so each action takes every
+/// choice as a parameter. `step` picks them for the simulator and the model
+/// checkers of Quint:
+///
+///     quint run Decree.qnt --invariant safe
+module Decree {
+  type Opened = { prop: int, bal: int }
+  type Promised = { acc: int, bal: int, vbal: int, vval: int }
+  type Proposed = { bal: int, value: int, own: int }
+  type Voted = { acc: int, bal: int, value: int }
+  type Refused = { prop: int, promised: int }
+  type Reported = { prop: int, bal: int, value: int }
+  /// A decree in the memory of its proposer.
+  type InFlight = {
+    // its ballot, 0 when the proposer runs none
+    bal: int,
+    // the value that the proposer wants
+    own: int,
+    // the acceptors whose promise it counted
+    promisedBy: Set[int],
+    // the highest vote that a counted promise reported
+    vbal: int,
+    vval: int,
+    // the value of its Phase 2, 0 before Phase 1 is done
+    value: int,
+    // the acceptors whose vote it counted
+    votedBy: Set[int],
+    // the highest promise that refused it, 0 when none did
+    refused: int,
+  }
+
+  /// the acceptors of this run
+  var acceptors: Set[int]
+  /// Phase 1 is done only once every acceptor promised (`Phase1Rule`)
+  var every: bool
+  /// acceptor, on disk: the highest ballot that it promised or voted at
+  var prom: int -> int
+  /// acceptor, on disk: the ballot and the value of its last vote
+  var vbal: int -> int
+  var vval: int -> int
+  /// proposer, on disk: the last ballot that it opened
+  var last: int -> int
+  /// proposer, in memory: its decree
+  var decree: int -> InFlight
+  /// the messages sent
+  var opened: Set[Opened]
+  var promises: Set[Promised]
+  var proposals: Set[Proposed]
+  var votes: Set[Voted]
+  var refusals: Set[Refused]
+  /// each choice that a proposer reported
+  var reported: Set[Reported]
+
+  pure val NO_DECREE: InFlight = {
+    bal: 0, own: 0, promisedBy: Set(), vbal: 0, vval: 0, value: 0, votedBy: Set(), refused: 0,
+  }
+
+  def quorum(s: Set[int]): bool =
+    s.subseteq(acceptors) and 2 * s.size() > acceptors.size()
+
+  /// The promises of `s` end Phase 1.
+  def phase1Done(s: Set[int]): bool = quorum(s) and (every implies s == acceptors)
+
+  action start(names: Set[int], proposers: Set[int], all_promise: bool): bool = all {
+    acceptors' = names,
+    every' = all_promise,
+    prom' = names.mapBy(_ => 0),
+    vbal' = names.mapBy(_ => 0),
+    vval' = names.mapBy(_ => 0),
+    last' = proposers.mapBy(_ => 0),
+    decree' = proposers.mapBy(_ => NO_DECREE),
+    opened' = Set(),
+    promises' = Set(),
+    proposals' = Set(),
+    votes' = Set(),
+    refusals' = Set(),
+    reported' = Set(),
+  }
+  /// The checkers of Quint explore the two rules of Phase 1.
+  action init = {
+    nondet rule = Set(false, true).oneOf()
+    start(Set(0, 1, 2), Set(10, 11), rule)
+  }
+
+  action keepRun = all { acceptors' = acceptors, every' = every }
+  action keepAcceptors = all { prom' = prom, vbal' = vbal, vval' = vval }
+  action keepProposers = all { last' = last, decree' = decree, reported' = reported }
+
+  /// The proposer `p` opens the ballot `b` for its value `v`. No proposer used
+  /// `b` before, and `b` is above each ballot that `p` used.
+  action Open(p: int, b: int, v: int): bool = all {
+    v > 0,
+    b > last.get(p),
+    not(opened.exists(o => o.bal == b)),
+    last' = last.set(p, b),
+    decree' = decree.set(p, { ...NO_DECREE, bal: b, own: v }),
+    opened' = opened.union(Set({ prop: p, bal: b })),
+    promises' = promises, proposals' = proposals, votes' = votes,
+    refusals' = refusals, reported' = reported,
+    keepRun, keepAcceptors,
+  }
+
+  /// The acceptor `a` promises the ballot `b`, and reports its vote.
+  action Promise(a: int, b: int, vb: int, vv: int): bool = all {
+    opened.exists(o => o.bal == b),
+    b >= prom.get(a),
+    vb == vbal.get(a),
+    vv == vval.get(a),
+    prom' = prom.set(a, b),
+    vbal' = vbal, vval' = vval,
+    promises' = promises.union(Set({ acc: a, bal: b, vbal: vb, vval: vv })),
+    opened' = opened, proposals' = proposals, votes' = votes, refusals' = refusals,
+    keepRun, keepProposers,
+  }
+
+  /// The acceptor `a` refuses the ballot `b` of the proposer `p`, and names its
+  /// promise `n`.
+  action Refuse(a: int, p: int, b: int, n: int): bool = all {
+    opened.contains({ prop: p, bal: b }),
+    b < prom.get(a),
+    n == prom.get(a),
+    refusals' = refusals.union(Set({ prop: p, promised: n })),
+    opened' = opened, promises' = promises, proposals' = proposals, votes' = votes,
+    keepRun, keepAcceptors, keepProposers,
+  }
+
+  /// The proposer `p` takes a promise. When Phase 1 is done, it proposes the
+  /// value of the highest vote that it was told, or its own value when it was
+  /// told none (the rule P2c).
+  action Count(p: int, a: int, b: int, vb: int, vv: int): bool = {
+    val d = decree.get(p)
+    val counts = d.bal == b and d.refused == 0 and d.value == 0 and not(d.promisedBy.contains(a))
+    val by = d.promisedBy.union(Set(a))
+    val top = if (vb > d.vbal) { vbal: vb, vval: vv } else { vbal: d.vbal, vval: d.vval }
+    val value = if (not(phase1Done(by))) 0 else if (top.vbal > 0) top.vval else d.own
+    all {
+      promises.contains({ acc: a, bal: b, vbal: vb, vval: vv }),
+      decree' = if (counts)
+        decree.set(p, { ...d, promisedBy: by, vbal: top.vbal, vval: top.vval, value: value })
+        else decree,
+      proposals' = if (counts and value > 0)
+        proposals.union(Set({ bal: b, value: value, own: d.own })) else proposals,
+      last' = last, reported' = reported,
+      opened' = opened, promises' = promises, votes' = votes, refusals' = refusals,
+      keepRun, keepAcceptors,
+    }
+  }
+
+  /// The acceptor `a` votes for the proposal of `v` at the ballot `b`, unless
+  /// it promised a higher ballot.
+  action Vote(a: int, b: int, v: int): bool = all {
+    proposals.exists(p => p.bal == b and p.value == v),
+    b >= prom.get(a),
+    prom' = prom.set(a, b),
+    vbal' = vbal.set(a, b),
+    vval' = vval.set(a, v),
+    votes' = votes.union(Set({ acc: a, bal: b, value: v })),
+    opened' = opened, promises' = promises, proposals' = proposals, refusals' = refusals,
+    keepRun, keepProposers,
+  }
+
+  /// The proposer `p` takes the vote of `a`. With a quorum it reports its value
+  /// chosen. A vote counts after a refusal too: a refusal takes no vote back.
+  action CountVote(p: int, a: int, b: int): bool = {
+    val d = decree.get(p)
+    val counts = d.bal == b and d.value > 0
+    val by = d.votedBy.union(Set(a))
+    all {
+      votes.exists(v => v.acc == a and v.bal == b),
+      decree' = if (counts) decree.set(p, { ...d, votedBy: by }) else decree,
+      reported' = if (counts and quorum(by))
+        reported.union(Set({ prop: p, bal: b, value: d.value })) else reported,
+      last' = last,
+      opened' = opened, promises' = promises, proposals' = proposals,
+      votes' = votes, refusals' = refusals,
+      keepRun, keepAcceptors,
+    }
+  }
+
+  /// The proposer `p` takes a refusal that names the promise `n`.
+  action CountRefusal(p: int, n: int): bool = {
+    val d = decree.get(p)
+    all {
+      refusals.contains({ prop: p, promised: n }),
+      decree' = if (d.bal > 0 and n > d.bal and n > d.refused)
+        decree.set(p, { ...d, refused: n }) else decree,
+      last' = last, reported' = reported,
+      opened' = opened, promises' = promises, proposals' = proposals,
+      votes' = votes, refusals' = refusals,
+      keepRun, keepAcceptors,
+    }
+  }
+
+  /// The acceptor `a` crashes. Its promise and its vote are on its disk, so it
+  /// loses nothing.
+  action CrashAcceptor(a: int): bool = all {
+    acceptors.contains(a),
+    opened' = opened, promises' = promises, proposals' = proposals,
+    votes' = votes, refusals' = refusals,
+    keepRun, keepAcceptors, keepProposers,
+  }
+
+  /// The proposer `p` crashes: its decree is lost, its last ballot is not.
+  action CrashProposer(p: int): bool = all {
+    decree' = decree.set(p, NO_DECREE),
+    last' = last, reported' = reported,
+    opened' = opened, promises' = promises, proposals' = proposals,
+    votes' = votes, refusals' = refusals,
+    keepRun, keepAcceptors,
+  }
+
+  /// The ballots of `step`.
+  pure val BALLOTS = 1.to(3)
+
+  /// Each choice of a step. A message that changes nothing (a promise counted
+  /// before, a refusal that is not higher) is left out: it leads to the same state.
+  action step = any {
+    all {
+      BALLOTS.exists(b => not(opened.exists(o => o.bal == b))),
+      nondet p = decree.keys().oneOf()
+      nondet b = BALLOTS.filter(b => not(opened.exists(o => o.bal == b))).oneOf()
+      Open(p, b, b)
+    },
+    all {
+      opened != Set(),
+      nondet a = acceptors.oneOf()
+      nondet o = opened.oneOf()
+      Promise(a, o.bal, vbal.get(a), vval.get(a))
+    },
+    all {
+      opened != Set(),
+      nondet a = acceptors.oneOf()
+      nondet o = opened.oneOf()
+      Refuse(a, o.prop, o.bal, prom.get(a))
+    },
+    {
+      nondet p = decree.keys().oneOf()
+      val d = decree.get(p)
+      val fresh = promises.filter(m =>
+        m.bal == d.bal and d.value == 0 and d.refused == 0 and not(d.promisedBy.contains(m.acc)))
+      all {
+        fresh != Set(),
+        nondet m = fresh.oneOf()
+        Count(p, m.acc, m.bal, m.vbal, m.vval),
+      }
+    },
+    all {
+      proposals != Set(),
+      nondet a = acceptors.oneOf()
+      nondet m = proposals.oneOf()
+      Vote(a, m.bal, m.value)
+    },
+    {
+      nondet p = decree.keys().oneOf()
+      val d = decree.get(p)
+      val fresh = votes.filter(m => m.bal == d.bal and not(d.votedBy.contains(m.acc)))
+      all {
+        fresh != Set(),
+        nondet m = fresh.oneOf()
+        CountVote(p, m.acc, m.bal),
+      }
+    },
+    {
+      nondet p = decree.keys().oneOf()
+      val d = decree.get(p)
+      val higher = refusals.filter(m => m.prop == p and d.bal > 0 and m.promised > d.bal and m.promised > d.refused)
+      all {
+        higher != Set(),
+        nondet m = higher.oneOf()
+        CountRefusal(p, m.promised),
+      }
+    },
+    { nondet a = acceptors.oneOf() CrashAcceptor(a) },
+    { nondet p = decree.keys().oneOf() CrashProposer(p) },
+  }
+
+  /// What a proposer still waits for: the acceptors that a repeated message
+  /// goes to (`Decree::unanswered`).
+  val waits: int -> Set[int] = decree.keys().mapBy(p => {
+    val d = decree.get(p)
+    if (d.bal == 0 or d.refused > 0) Set()
+    else if (d.value == 0) acceptors.exclude(d.promisedBy)
+    else acceptors.exclude(d.votedBy)
+  })
+  /// The value of the Phase 2 of each proposer, 0 when it has none.
+  val proposing: int -> int = decree.keys().mapBy(p => decree.get(p).value)
+  /// The ballot of the decree of each proposer, 0 when it has none.
+  val running: int -> int = decree.keys().mapBy(p => decree.get(p).bal)
+  /// The highest promise that refused each proposer, 0 when none did.
+  val refused: int -> int = decree.keys().mapBy(p => decree.get(p).refused)
+
+  /// The values that a quorum voted for at one ballot.
+  val chosen: Set[int] = proposals
+    .filter(p => quorum(votes.filter(v => v.bal == p.bal).map(v => v.acc)))
+    .map(p => p.value)
+
+  val agreement = chosen.size() <= 1
+  /// A reported value is chosen.
+  val reportsAreTrue = reported.forall(r => chosen.contains(r.value))
+  /// An acceptor votes at no ballot above its promise.
+  val promiseCoversVote = acceptors.forall(a => vbal.get(a) <= prom.get(a))
+  val oneValueForEachBallot = proposals.forall(p => proposals.forall(q =>
+    p.bal == q.bal implies p.value == q.value))
+  /// When Phase 1 hears every acceptor, no vote is hidden from a later ballot, so
+  /// two values never have votes.
+  val everyVoteIsHeard = every implies votes.forall(v => votes.forall(w => v.value == w.value))
+  val safe = and {
+    agreement, reportsAreTrue, promiseCoversVote, oneValueForEachBallot, everyVoteIsHeard,
+  }
+
+  /// Reachability: a proposer took the value of a vote that it was told.
+  val adopted = proposals.exists(p => p.value != p.own)
+  /// Reachability: a refusal stopped a decree.
+  val preempted = decree.keys().exists(p => decree.get(p).refused > 0)
+  /// Reachability: a proposer knows that its value is chosen.
+  val learned = reported != Set()
+  /// Reachability: two acceptors hold votes for two values, and none is chosen.
+  /// The next proposer must take the value of the higher ballot.
+  val split = chosen == Set() and acceptors.exists(a => acceptors.exists(c =>
+    vbal.get(a) > 0 and vbal.get(c) > vbal.get(a) and vval.get(a) != vval.get(c)))
+  /// The controls of the reachability claims: `quint run --invariant neverSplit`
+  /// must find a run that breaks it.
+  val neverAdopted = not(adopted)
+  val neverSplit = not(split)
+}

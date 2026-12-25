@@ -9,6 +9,10 @@ resolver = "3"
 [workspace.dependencies]
 paros-consensus = { path = "crates/lib/paros-consensus", version = "0.3.0", default-features = false }
 paros-controller = { path = "crates/lib/paros-controller", version = "0.3.0", default-features = false }
+# Tests only: a Quint model that follows a walk. It is not on crates.io,
+# because the evaluator of Quint is not, so no published crate names it. Its
+# commit is the commit of the patch below.
+moonpool-quint = { git = "https://github.com/PierreZ/moonpool", rev = "6c743c9c7227b5ffba9908147a9bee5a925d5757" }
 
 
 # moonpool is pinned to a commit of its main branch (Pierre, 2026-12-11): the
@@ -27,6 +31,7 @@ moonpool-buggify = { git = "https://github.com/PierreZ/moonpool", rev = "6c743c9
 moonpool-core = { git = "https://github.com/PierreZ/moonpool", rev = "6c743c9c7227b5ffba9908147a9bee5a925d5757" }
 moonpool-explorer = { git = "https://github.com/PierreZ/moonpool", rev = "6c743c9c7227b5ffba9908147a9bee5a925d5757" }
 moonpool-journal = { git = "https://github.com/PierreZ/moonpool", rev = "6c743c9c7227b5ffba9908147a9bee5a925d5757" }
+moonpool-machine = { git = "https://github.com/PierreZ/moonpool", rev = "6c743c9c7227b5ffba9908147a9bee5a925d5757" }
 moonpool-rpc = { git = "https://github.com/PierreZ/moonpool", rev = "6c743c9c7227b5ffba9908147a9bee5a925d5757" }
 moonpool-sim = { git = "https://github.com/PierreZ/moonpool", rev = "6c743c9c7227b5ffba9908147a9bee5a925d5757" }
 moonpool-tla = { git = "https://github.com/PierreZ/moonpool", rev = "6c743c9c7227b5ffba9908147a9bee5a925d5757" }
@@ -47,6 +52,13 @@ categories = ["algorithms", "network-programming"]
 pedantic = { level = "warn", priority = -1 }
 disallowed_types = "deny"
 
+
+# The Quint evaluator takes each step of a walk beside the code: without
+# optimization it costs more than the walk itself.
+[profile.dev.package.quint_evaluator]
+opt-level = 3
+[profile.dev.package.imbl]
+opt-level = 3
 
 # The build of a mutant (`.cargo/mutants.toml`): release code, so the walks run
 # fast, built incrementally in many units, so a mutant that edits one function

@@ -6,7 +6,7 @@ use consensus_sim::cluster::{Cluster, Flavor, reach};
 use moonpool_walk::Walk;
 use paros_consensus::journal::WriterMode;
 
-/// Seeds of the decree and batcher walks.
+/// Seeds of the batcher walk.
 const SEEDS: u64 = 2 * consensus_sim::cluster::SEEDS;
 
 /// The sites every flavor of the cluster reaches.
@@ -71,26 +71,6 @@ macro_rules! walks {
 }
 
 consensus_sim::for_each_flavor!(walks);
-
-#[test]
-fn single_decree() {
-    use consensus_sim::decree::{DecreeModel, DecreeMutant, reach as decree};
-    use paros_consensus::decree::Phase1Rule;
-    for rule in [Phase1Rule::Quorum, Phase1Rule::EveryAcceptor] {
-        let walk = Walk::<DecreeModel>::new()
-            .seeds(SEEDS)
-            .model(move |_| DecreeModel::build(rule, DecreeMutant::None));
-        campaign(
-            &walk,
-            &[
-                decree::CHOSEN,
-                decree::ADOPTED,
-                decree::PREEMPTED,
-                decree::LATE_PROPOSER,
-            ],
-        );
-    }
-}
 
 #[test]
 fn batcher() {
