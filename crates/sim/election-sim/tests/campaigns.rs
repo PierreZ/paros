@@ -16,6 +16,10 @@ const PLANTED_SEEDS: usize = 12;
 /// quiet tail to the last second.
 const SLOW_SEEDS: usize = 3;
 
+/// The seeds of a journal that nobody truncates, against the rule `work`: one
+/// seed of four asks for no truncate.
+const WORK_SEEDS: usize = 8;
+
 /// Runs [`SEEDS`] seeds at `level`: every seed is green, and the members did
 /// each move on some seed.
 fn green_at(level: Level) {
@@ -33,6 +37,7 @@ fn green_at(level: Level) {
 /// no fault of the journal.
 fn red_with(planted: Break, judge: &str) {
     let seeds = match planted {
+        Break::NoTruncate if judge == "work" => WORK_SEEDS,
         Break::TruncateIntoRun
         | Break::Mute
         | Break::NoExpiry
@@ -150,4 +155,9 @@ fn a_checkpoint_that_never_ends_turns_short_red() {
 #[test]
 fn a_journal_that_nobody_truncates_turns_short_red() {
     red_with(Break::NoTruncate, "short");
+}
+
+#[test]
+fn a_journal_that_nobody_truncates_turns_work_red() {
+    red_with(Break::NoTruncate, "work");
 }

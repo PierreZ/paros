@@ -29,9 +29,21 @@ pub mod workload;
 use journal_sim::campaign::Report;
 use journal_sim::level::Level;
 
+/// A candidate won the turn before the faults stopped.
+const WON_UNDER_FAULTS: &str = "won while the faults run";
+
+/// The journal let records go before the faults stopped.
+const CUT_UNDER_FAULTS: &str = "truncate landed while the faults run";
+
+/// The members did all the work of the run before the faults stopped.
+const DONE_UNDER_FAULTS: &str = "all of the work done while the faults run";
+
 /// What the members and the journal must do on some seed of a campaign, at
 /// every level.
-const MOVES: [&str; 30] = [
+const MOVES: [&str; 33] = [
+    WON_UNDER_FAULTS,
+    CUT_UNDER_FAULTS,
+    DONE_UNDER_FAULTS,
     // The candidates.
     "won",
     "leader resigned",
