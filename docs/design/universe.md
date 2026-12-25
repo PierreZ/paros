@@ -327,8 +327,8 @@ the tenant and the namespace.
 - The three steps of the birth, and that the plan books the catalog of the namespace of the cell.
 - A person can list and read the journals of this tenant, and not write to them.
 - The form `tenant/namespace/journal`, and the namespace `default`.
-- The catalog belongs to the namespace, not to the tenant, because a tenant can be in many cells.
-  So the "tenant controller" of his words is one controller for each namespace.
+- A tenant can be in many cells, so the "tenant controller" of his words is one controller
+  for each namespace.
 - The state and the incarnation belong to the namespace, and its identity is the id of its catalog
   journal.
 - The namespaces of Paros have a catalog too, so that no reader of a name has a second way.
