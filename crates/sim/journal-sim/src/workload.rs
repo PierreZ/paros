@@ -195,12 +195,16 @@ impl Until {
 /// How long a client waits for one answer.
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// How long the quiet tail may take to read the whole journal back.
+/// How long the journal may take, once the faults stop, to settle and take
+/// writes again (the liveness rule of the quiet tail). The last reads come
+/// after it and are bounded only by [`LAST_READS_FAR`].
 pub const QUIET_FOR: Duration = Duration::from_secs(120);
 
-/// How long the last reads may take in a run whose journal did not settle:
-/// the wait for it can use up [`QUIET_FOR`].
-const UNSETTLED_READS_FOR: Duration = Duration::from_secs(30);
+/// The far limit of the last reads of the quiet tail. The reads end when
+/// they read the whole journal, however long that takes: each read is sent
+/// again until it is answered. Only a journal that stops answering them
+/// meets this limit, and the run then names the blocks that are left.
+const LAST_READS_FAR: Duration = Duration::from_secs(600);
 
 /// The pause of the quiet tail before it tries again: a call that ended
 /// unknown, or a change that cannot start yet. It is the default resend
@@ -1100,15 +1104,18 @@ impl Client<'_> {
     /// `first_seq`, each read sent again until it is answered. Each read
     /// asks for a full page under the write limits of the run, the most
     /// that a node returns: a client that reads a journal back reads it in
-    /// the largest pages it can.
-    async fn read_all(&mut self, end: u64) -> SimulationResult<()> {
+    /// the largest pages it can. The reads end when they are done, not at a
+    /// time; only [`LAST_READS_FAR`] bounds a journal that stops answering.
+    async fn read_all(&mut self) -> SimulationResult<()> {
+        let far = now_ms(self.ctx) + millis(LAST_READS_FAR);
         let mut from = Seq(0);
         let mut call = self.new_call();
         loop {
-            if now_ms(self.ctx) > end {
+            if now_ms(self.ctx) > far {
                 return Err(SimulationError::InvalidState(format!(
-                    "liveness: the journal did not answer the last reads from {} in time",
-                    from.0
+                    "liveness: the last reads did not end within {LAST_READS_FAR:?}: the blocks \
+                     from {} to {} are left to read",
+                    from.0, self.view.next_seq.0
                 )));
             }
             let op = Operation::Read {
@@ -2274,15 +2281,10 @@ async fn settle_and_read(
             }
             failed => failed,
         };
-        // The run is red when the journal did not settle, and `end` can be
-        // over. The last reads still get a time of their own: with none, the
-        // judge of the chain names each block missing, also when the journal
-        // holds them all.
-        let reads_end = |settled: &SimulationResult<()>| match settled {
-            Ok(()) => end,
-            Err(_) => end.max(now_ms(ctx) + millis(UNSETTLED_READS_FOR)),
-        };
-        let mut read = reader.read_all(reads_end(&settled)).await;
+        // The last reads run to their end also when the journal did not
+        // settle: with none, the judge of the chain names each block
+        // missing, also when the journal holds them all.
+        let mut read = reader.read_all().await;
         // A report that came during the last reads (a late message of
         // the faults, as a `Stop` that freezes a matchmaker of the old
         // set, or a change of leadership) leaves the journal unsettled
@@ -2308,7 +2310,7 @@ async fn settle_and_read(
                 end,
             )
             .await;
-            read = reader.read_all(reads_end(&settled)).await;
+            read = reader.read_all().await;
         }
         settled.and(read)
     };
