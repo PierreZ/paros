@@ -779,6 +779,14 @@ impl Registry {
         self.lock().get(from..).map_or_else(Vec::new, <[_]>::to_vec)
     }
 
+    /// Calls `read` with the events from index `from` on, under the lock,
+    /// with no copy: a reader that comes back often keeps a cursor and reads
+    /// only what is new. `read` must not record.
+    pub fn read<R>(&self, from: usize, read: impl FnOnce(&[Stamped]) -> R) -> R {
+        let events = self.lock();
+        read(events.get(from..).unwrap_or(&[]))
+    }
+
     /// `H` after block `n` of the chain, as the last acknowledged write of
     /// that block recorded it ([`Event::AppendBlock`]); [`Digest::EMPTY`]
     /// for `n = 0`. A writer learns it here when a truncate let every

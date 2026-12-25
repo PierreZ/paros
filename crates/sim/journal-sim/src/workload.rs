@@ -1292,6 +1292,47 @@ struct Operator<'a> {
     /// asks each one again at each round until it retires, since a restart
     /// forgets the check of a node.
     retiring: BTreeSet<TaskId>,
+    /// What the operator learned from the events of the run so far.
+    seen: std::sync::Mutex<Seen>,
+}
+
+/// What the operator learned from the events of the run, read once each
+/// with a cursor: it asks at each turn, and a run has many events.
+#[derive(Default)]
+struct Seen {
+    /// The index of the next event to read.
+    cursor: usize,
+    /// The matchmakers that lost their store ([`Event::MatchmakerLost`]).
+    lost_matchmakers: BTreeSet<TaskId>,
+    /// The nodes that a matchmaker reported it holds retired.
+    held_retired: BTreeSet<TaskId>,
+    /// The last `whole` of each node's report.
+    whole: BTreeMap<AcceptorId, bool>,
+    /// The nodes whose store refused on damage or whose disk was wiped.
+    lost_nodes: BTreeSet<TaskId>,
+}
+
+impl Seen {
+    /// Learns from `event`.
+    fn learn(&mut self, event: &Event) {
+        let task = |id: u64| u16::try_from(id).ok().map(TaskId);
+        match event {
+            Event::MatchmakerLost { matchmaker } => {
+                self.lost_matchmakers.extend(task(matchmaker.0));
+            }
+            Event::MatchmakerReport { report, .. } => {
+                self.held_retired
+                    .extend(report.retired.iter().filter_map(|node| task(node.0)));
+            }
+            Event::NodeReport { acceptor, report } => {
+                self.whole.insert(*acceptor, report.whole);
+            }
+            Event::Damaged { acceptor } | Event::Wiped { acceptor } => {
+                self.lost_nodes.extend(task(acceptor.0));
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The configuration in force, as the operator read it in one round.
@@ -1467,6 +1508,7 @@ impl Operator<'_> {
             retiring: BTreeSet::new(),
             edges: ChangeEdges::draw(ctx.random(), moves, hand_over),
             taken: BTreeSet::new(),
+            seen: std::sync::Mutex::default(),
         })
     }
 
@@ -1784,19 +1826,9 @@ impl Operator<'_> {
     /// did not lose its store ([`Event::MatchmakerLost`]). An operator
     /// knows that such a machine lost its disk.
     fn free_matchmakers(&self, pool: &[TaskId]) -> Vec<TaskId> {
-        let lost: BTreeSet<TaskId> = self
-            .registry
-            .since(0)
-            .iter()
-            .filter_map(|event| match event.event {
-                Event::MatchmakerLost { matchmaker } => {
-                    u16::try_from(matchmaker.0).ok().map(TaskId)
-                }
-                _ => None,
-            })
-            .collect();
+        let seen = self.seen();
         pool.iter()
-            .filter(|id| !lost.contains(id))
+            .filter(|id| !seen.lost_matchmakers.contains(id))
             .copied()
             .collect()
     }
@@ -1913,16 +1945,7 @@ impl Operator<'_> {
     /// The nodes that a matchmaker reported it holds retired, in any
     /// report of the run: the record is durable and crosses a handover.
     fn held_retired(&self) -> BTreeSet<TaskId> {
-        self.registry
-            .since(0)
-            .iter()
-            .filter_map(|event| match &event.event {
-                Event::MatchmakerReport { report, .. } => Some(report.retired.clone()),
-                _ => None,
-            })
-            .flatten()
-            .filter_map(|acceptor| u16::try_from(acceptor.0).ok().map(TaskId))
-            .collect()
+        self.seen().held_retired.clone()
     }
 
     /// The nodes of [`Self::free`] that a move that starts may name: the
@@ -1945,14 +1968,10 @@ impl Operator<'_> {
     /// M12): rot that struck a node out of every configuration stays unread
     /// until its scrub ends a pass.
     fn whole_nodes(&self) -> BTreeSet<TaskId> {
-        let mut last = BTreeMap::new();
-        for event in self.registry.since(0) {
-            if let Event::NodeReport { acceptor, report } = &event.event {
-                last.insert(*acceptor, report.whole);
-            }
-        }
-        last.into_iter()
-            .filter(|(_, whole)| *whole)
+        self.seen()
+            .whole
+            .iter()
+            .filter(|(_, whole)| **whole)
             .filter_map(|(acceptor, _)| u16::try_from(acceptor.0).ok().map(TaskId))
             .collect()
     }
@@ -1960,16 +1979,24 @@ impl Operator<'_> {
     /// The nodes whose store refused on damage or whose disk was wiped in
     /// this run: neither runs again under its id.
     fn lost_nodes(&self) -> BTreeSet<TaskId> {
-        self.registry
-            .since(0)
-            .iter()
-            .filter_map(|event| match event.event {
-                Event::Damaged { acceptor } | Event::Wiped { acceptor } => {
-                    u16::try_from(acceptor.0).ok().map(TaskId)
-                }
-                _ => None,
-            })
-            .collect()
+        self.seen().lost_nodes.clone()
+    }
+
+    /// What the operator learned from the events of the run, after it read
+    /// the events that are new since it last asked.
+    fn seen(&self) -> std::sync::MutexGuard<'_, Seen> {
+        let mut seen = self
+            .seen
+            .lock()
+            .expect("the operator's lock: a prior task panicked");
+        let cursor = seen.cursor;
+        self.registry.read(cursor, |events| {
+            for event in events {
+                seen.learn(&event.event);
+            }
+            seen.cursor += events.len();
+        });
+        seen
     }
 
     /// A sorted draw of `n` of `from`, with `n` drawn among the `sizes`
@@ -2537,8 +2564,7 @@ pub async fn settle(
 ) -> SimulationResult<()> {
     loop {
         registry.record(now_ms(ctx), Event::Poll);
-        let events = registry.since(0);
-        let judge = Settle::of(&events);
+        let judge = registry.read(0, Settle::of);
         let mut open = judge.unsettled();
         if open.is_empty() {
             let stale = system.stale_shards(ctx);
@@ -2560,7 +2586,7 @@ pub async fn settle(
             // The journal settled: what it healed from counts now, also
             // when the tail then moves it onto a node that left (the move
             // of the heal is then no longer the configuration in force).
-            settled_marks(ctx, system, &events, &judge);
+            settled_marks(ctx, system, &registry.since(0), &judge);
             tail.proven.extend(
                 judge
                     .members()
@@ -2578,7 +2604,7 @@ pub async fn settle(
             .filter(|node| !tail.proven.contains(node) && system.may_book(ctx, &[*node]))
             .collect();
         if open.is_empty() && unproven.is_empty() && judge.steady() {
-            settled_marks(ctx, system, &events, &judge);
+            settled_marks(ctx, system, &registry.since(0), &judge);
             return Ok(());
         }
         if !unproven.is_empty() {
