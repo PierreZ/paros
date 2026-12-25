@@ -29,9 +29,10 @@ On some seeds, the control journal answers no truncate while faults run, and in
 the quiet tail until a creation landed.
 
 The faults come in one long window, or in waves: two windows with a pause
-between them. A machine restarts every few seconds in most windows, and a
-controller needs about 25 seconds to serve. So in a long window few controllers
-serve, and only a seed in waves surely strikes one that does.
+between them. A machine restarts every few seconds in most windows, and
+after a controller died the cell needs 14 to 19 seconds before the next one can
+start. So in a long window few controllers serve, and only a seed in waves
+surely strikes one that does.
 
 In a third kind of run (`src/replacements.rs`), every first machine loses its
 disk, one after the other, and then the whole cell restarts. After that, no

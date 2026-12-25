@@ -297,6 +297,15 @@ library in its own machine, and the journal of the election is the only server.
   renewal that landed, by its own clock. The lease is shorter than the timeout,
   so a leader that is cut stops before the others replace it, while the two
   clocks run at about the same speed.
+  By default a lease is 14 s and the timeout is 17 s. A renewal is two calls to
+  the journal: the write, and the read that shows what it did. The lease holds
+  two renewals and the pauses and reads between them, when one write lands but
+  its answer is lost (3 s) and each other call takes up to three quarters of
+  that (`Config::lease_for`). What it does not cover is L39 in
+  `docs/design/known-limits.md`. The price: when the machine of the controller
+  dies, the cell usually has a new one after 16 to 18 s.
+  Writes to the journals go on in that time. A controller that stops in order
+  resigns, and the next one does not wait.
   A candidate that waited can have little of its lease left when its turn
   comes: then it renews once before it leads.
 - **A candidate that cannot read.** Its writes can still land, and they alone
@@ -324,8 +333,8 @@ library in its own machine, and the journal of the election is the only server.
 ## Limits
 
 - After the controller dies, `create` says "not ready" until the election ends
-  the silent session and the next controller read the control journal: about 12
-  seconds with the default times. A client asks for longer than that.
+  the silent session and the next controller read the control journal:
+  usually 16 to 18 seconds with the default times. A client asks for longer than that.
 - The placement knows only what its caller says about the machines that
   answer. A machine that dies right after that can be a member of the new
   journal, and the spares then heal it.
