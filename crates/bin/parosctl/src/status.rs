@@ -755,19 +755,24 @@ fn health(report: &Report) -> String {
     };
     let unavailable = of(JournalState::Unavailable);
     let silent_too = of(JournalState::NoAnswer);
-    let unknown = silent_too + of(JournalState::Unknown);
+    let unknown = of(JournalState::Unknown);
     let stuck = of(JournalState::CannotHeal);
     let short = of(JournalState::Short);
     let [silent, unsure, moving] = [Healing::Silent, Healing::Unknown, Healing::Moving]
         .map(|why| of(JournalState::Healing(why)));
-    if unavailable > 0 {
+    if unavailable + silent_too > 0 {
         // The same number as in the last sentences.
+        let state = if unavailable > 0 {
+            "Unavailable"
+        } else {
+            "Unknown"
+        };
         let who = count(
             unavailable + silent_too,
             "journal does not",
             "journals do not",
         );
-        format!("Unavailable ({who} answer)")
+        format!("{state} ({who} answer)")
     } else if unknown > 0 {
         let who = count(unknown, "journal", "journals");
         format!("Unknown (the state of {who})")

@@ -76,7 +76,7 @@ breaks_and_heals() {
   echo "== $1: the journal goes on"
   # The journal is on its members, and status says which ones.
   says "^  Health  *- Healthy$" parosctl status
-  node=$(parosctl status details | sed -n 's|^  acme/orders  *healthy  *members \([^,]*\),.*|\1|p')
+  node=$(status details | sed -n 's|^  acme/orders  *healthy  *members \([^,]*\),.*|\1|p')
   n=$(for n in $MACHINES; do [ "$(socket_of "$n")" != "$node" ] || echo "$n"; done)
   [ -n "$n" ] || fail "\`status details' names no node of the journal"
   ${2//@/parosd$n}

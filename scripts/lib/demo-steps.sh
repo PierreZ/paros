@@ -67,11 +67,14 @@ read_all() {
   echo "the journal holds its ${#written[@]} records"
 }
 
+# The text of `status', also when its code says that the cell is not available.
+status() { parosctl status "$@" || true; }
+
 # The number of the machine that `status' names as the controller.
 controller() {
   local at n
   says "^  Controller  *- [0-9][0-9.:]*$" parosctl status
-  at=$(parosctl status | sed -n 's/^  Controller  *- //p')
+  at=$(status | sed -n 's/^  Controller  *- //p')
   for n in $MACHINES; do [ "$(socket_of "$n")" != "$at" ] || echo "$n"; done
 }
 
@@ -100,7 +103,7 @@ step_first_record() {
   says "^  1. acme/orders$" parosctl list acme
   parosctl show acme/orders
   says "^The cell is available\.$" parosctl status
-  parosctl status
+  parosctl status || fail "\`status' of an available cell ends with code $?"
 }
 
 # The control: with these disks the records are gone, so the script fails here.
@@ -119,10 +122,12 @@ step_forget() {
     ! grep -qxF "$(socket_of "$n")" <<<"$nodes" || lost="$lost $n"
   done
   [ "$(wc -w <<<"$lost")" -eq 2 ] || fail "\`show' does not name two rows of nodes: $nodes"
+  # `status details' names the members of a journal that is whole.
+  says "^  Health  *- Healthy$" parosctl status
   # `show' names the first members. After a move, these two could be in one row.
   at='\([0-9.]*:[0-9]*\)'
   first=$(parosctl show acme/orders | sed -n "s/^.*row [0-9]*: $at, $at\$/\1\n\2/p" | sort)
-  now=$(parosctl status details | sed -n 's/^  acme\/orders  *healthy  *members \(.*\)   spares.*/\1/p')
+  now=$(status details | sed -n 's/^  acme\/orders  *healthy  *members \(.*\)   spares.*/\1/p')
   [ "$(tr -d ' ' <<<"$now" | tr , '\n' | sort)" = "$first" ] ||
     fail "the journal moved before the loss: from ${first//$'\n'/, } to $now"
   # shellcheck disable=SC2086
