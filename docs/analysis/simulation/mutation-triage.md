@@ -128,7 +128,7 @@ The survivors #343 lists, each now judged or gone:
 `Truncate`. It is checked apart from `compaction_target`, at both callers
 (`ColocatedNode` and `ReplicaNode`):
 
-- Safety: every retained single-writer retry still holds the record it was
+- Safety: every retained retry of a write still holds the record it was
   judged against ("a compaction keeps every record a retained retry reads").
   This is the #204 shape without the refold: a floor that drops the record
   fails at once, not only after a reboot or a trim-point jump.

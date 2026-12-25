@@ -23,8 +23,12 @@
 //! and one handle in one process, on a storage and a network in memory and
 //! a small executor of its own.
 //!
-//! This version is for the simulation only: one journal, one writer or
-//! many (`JournalConfig::writer_mode`), a majority, and a fixed set of matchmakers. The nodes change: an
+//! The leader of the journal says who writes it: one writer that claimed it
+//! ([`handle::Handle::set_leader`]), or anyone while nobody leads, as on a
+//! new journal.
+//!
+//! This version is for the simulation only: one journal, a majority, and a
+//! fixed set of matchmakers. The nodes change: an
 //! operator moves the journal onto spare nodes and retires the nodes that
 //! left ([`handle::Handle::reconfigure`], [`handle::Handle::retire`]). The
 //! only crate outside the workspace is `moonpool-buggify`: its `hint!`

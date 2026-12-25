@@ -8,9 +8,11 @@ paros-client and the crates below it, never on parosd.
 - `src/program.rs` → `program::run`: the network runtime, the client and one
   command, on any providers. `src/main.rs` → tokio, the two outputs and the
   exit code, and nothing else.
-- `src/data.rs` → `write` and `read`: the calls and their text.
-- `src/show.rs` → `show`: the machines of each role of a journal, from its
-  booking, and which machines answer as the booked ones. It is pure.
+- `src/data.rs` → `write`, `claim`, `release` and `read`: the calls and their
+  text. `writer`: the call of `show`.
+- `src/show.rs` → `show`: who writes a journal, the machines of each role of
+  a journal, from its booking, and which machines answer as the booked ones. It
+  is pure.
 - `src/status.rs` → what `status` says: `Facts`, `report`, `print`,
   `print_details`. It is pure: a call never goes in this file.
 - `src/status/gather.rs` → the calls of `status`, which fill `Facts`, and `who`,

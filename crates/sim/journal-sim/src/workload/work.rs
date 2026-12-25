@@ -12,7 +12,7 @@ use moonpool_sim::{
     SimContext, SimulationError, SimulationResult, TimeProvider, chaos_ended_at, in_chaos,
 };
 
-use super::{QUIET_FOR, now_ms, record_quiet};
+use super::{QUIET_FOR, record_quiet};
 use crate::event::Registry;
 use crate::system::System;
 
@@ -24,6 +24,9 @@ pub const FAULTS_FOR: Duration = Duration::from_secs(45);
 /// under the highest fault levels answers few calls, so the
 /// moves and the attacks of a library that need many calls happen here.
 pub const ATTACKS_FOR: Duration = Duration::from_secs(15);
+
+/// How much longer than its limit the quiet tail runs.
+const LATE: Duration = Duration::from_secs(10);
 
 /// The time between two looks at the work.
 const POLL: Duration = Duration::from_millis(200);
@@ -72,19 +75,24 @@ pub fn quiet(ctx: &SimContext, system: &dyn System) {
     }
 }
 
-/// When the journal must have settled: [`QUIET_FOR`] after the faults stopped, in
-/// milliseconds of simulated time. The work that was left then costs a part of
-/// it.
+/// The far limit of the quiet tail that starts now, in milliseconds of simulated
+/// time: [`QUIET_FOR`] after the faults stopped. The work that was left then costs
+/// a part of it. After a run that `failed` to end its work the library still gets
+/// the time of a whole tail, so the judges say more: the seed is red all the
+/// same.
 #[must_use]
-pub fn settled_by() -> u64 {
-    chaos_ended_at().map_or(u64::MAX, |stopped| {
-        u64::try_from((stopped + QUIET_FOR).as_millis()).unwrap_or(u64::MAX)
-    })
+pub fn tail_end(ctx: &SimContext, failed: bool) -> u64 {
+    let end = if failed {
+        ctx.time().now() + QUIET_FOR.saturating_sub(ATTACKS_FOR)
+    } else {
+        chaos_ended_at().map_or(Duration::MAX, |stopped| stopped + QUIET_FOR)
+    };
+    u64::try_from(end.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// When the quiet tail that starts now must have ended, in milliseconds of
-/// simulated time.
+/// How long a tail with the far limit `end` runs at most: a little past it, so
+/// that the last calls of a journal that did not settle end.
 #[must_use]
-pub fn end_of(ctx: &SimContext, tail: Duration) -> u64 {
-    now_ms(ctx) + u64::try_from(tail.as_millis()).unwrap_or(u64::MAX)
+pub fn tail_for(ctx: &SimContext, end: u64) -> Duration {
+    Duration::from_millis(end).saturating_sub(ctx.time().now()) + LATE
 }

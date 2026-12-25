@@ -27,10 +27,12 @@ use journal_sim::under_test::{JournalHandle, Opened, ParosJournal};
 use moonpool_sim::{
     Process, RandomProvider, SimContext, SimulationResult, TimeProvider, in_chaos, swarm_op_enabled,
 };
-use paros_consensus::journal::{JournalView, LeaderUuid, Seq, WriterMode};
+use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
 use paros_replicated_state_machine::journal::{CallError, Journal};
 use paros_replicated_state_machine::record::Record;
-use paros_replicated_state_machine::{Applied, Error, Member, Settled, StateMachine, Tunables};
+use paros_replicated_state_machine::{
+    Applied, Error, Member, Settled, StateMachine, Tunables, WriterMode,
+};
 
 use crate::APPLIED_UNDER_FAULTS;
 use crate::event::{Event, Kind, MemberId, Outcome, Registry, Transfer, Work};
@@ -619,7 +621,7 @@ impl<'a> Program<'a> {
     fn foreign_wrote(&self, answer: &Result<(), CallError>) {
         match answer {
             Ok(()) => self.count("foreign records"),
-            Err(CallError::Unexpected | CallError::WrongMode(_) | CallError::TooLarge) => {
+            Err(CallError::Unexpected | CallError::TooLarge) => {
                 self.broken("a foreign write", &"in a refusal of its shape");
             }
             Err(_) => {}

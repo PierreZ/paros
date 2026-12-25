@@ -231,7 +231,7 @@ impl<J: Journal> Line<J> {
     /// Sends `taking` to the journal.
     async fn take(&self, taking: Taking) -> Result<JournalView, CallError> {
         self.record.reigns().sends(taking);
-        let answer = self.inner.set_leader(taking.new, taking.old).await;
+        let answer = self.inner.set_leader(Some(taking.new), taking.old).await;
         match &answer {
             Ok(view) => {
                 self.judge(self.record.reigns().sees(view));
@@ -582,7 +582,7 @@ impl<J: Journal> Journal for Line<J> {
         if self.planted == Some(Break::LeadsLate)
             && let Some(Step::Lead(new)) = reigns.last_step(self.life)
         {
-            let _ = self.set_leader(new, page.view.leader).await;
+            let _ = self.set_leader(Some(new), page.view.leader).await;
         }
         if self.planted == Some(Break::LeadsWithoutTerm)
             && !reigns.has_turn(self.life)
@@ -598,16 +598,22 @@ impl<J: Journal> Journal for Line<J> {
                 self.judge(reigns.step(self.life, Step::Lead(taking.new)));
             }
             // The next writer sees what this one did.
-            let _ = self.set_leader(taking.new, taking.old).await;
+            let _ = self.set_leader(Some(taking.new), taking.old).await;
         }
         Ok(page)
     }
 
     async fn set_leader(
         &self,
-        new: LeaderUuid,
+        new: Option<LeaderUuid>,
         old: Option<LeaderUuid>,
     ) -> Result<JournalView, CallError> {
+        let Some(new) = new else {
+            // Then anyone could write the control journal.
+            self.record
+                .red("a machine released a journal of the cell".to_owned());
+            return self.inner.set_leader(None, old).await;
+        };
         let life = self.life;
         let taking = Taking { life, new, old };
         let reigns = self.record.reigns();

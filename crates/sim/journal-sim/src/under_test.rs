@@ -123,7 +123,7 @@ use moonpool_sim::{
     assert_sometimes,
 };
 use paros_consensus::contract::Limits;
-use paros_consensus::journal::{JournalId, LeaderUuid, Seq as CoreSeq, WriterMode};
+use paros_consensus::journal::{JournalId, LeaderUuid, Seq as CoreSeq};
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, QuorumSystem};
 use paros_consensus::{NodeId, Value};
 use paros_journal::config::{Address, JournalConfig};
@@ -448,7 +448,7 @@ pub struct ParosJournal {
     /// The planted break of a writer rule ([`writers`]), if any. Such a
     /// journal has many writers on every seed.
     writer_break: Option<WriterBreak>,
-    /// The writer mode of every seed ([`ParosJournal::of_program`]). `None`:
+    /// How the clients of every seed write ([`ParosJournal::of_program`]). `None`:
     /// each seed draws it.
     writers: Option<Writers>,
     /// The least size of a record that one write always holds, in bytes:
@@ -645,15 +645,14 @@ impl ParosJournal {
         }
     }
 
-    /// The writer mode of the seed: many writers on every seed of a planted
-    /// break of a writer rule, else drawn once.
+    /// How the clients of the seed write: as many writers on every seed of a
+    /// planted break of a writer rule, else drawn once.
     fn writers(self, ctx: &SimContext) -> Writers {
         let forced = self.writer_break.map(|_| Writers::Many).or(self.writers);
         writers::mode(ctx, self.journal, forced)
     }
 
-    /// The journal of a program that needs the writer mode `writers`: every
-    /// seed has it. The write limits of every seed hold a record of
+    /// The journal of a program that writes it as `writers`, on every seed. The write limits of every seed hold a record of
     /// `record_floor` bytes: a program has a record that it cannot split.
     #[must_use]
     pub fn of_program(writers: Writers, record_floor: u64) -> Self {
@@ -674,7 +673,7 @@ impl ParosJournal {
             .iter()
             .filter(|task| task.role == REPLICA)
             .map(task_address);
-        let mut config = journal_config(ctx, self.id(), topology, self.writers(ctx))
+        let mut config = journal_config(ctx, self.id(), topology)
             .with_quorum(quorum_of(ctx, self.journal))
             .with_replicas(replicas);
         let floor = usize::try_from(self.record_floor).expect("a record of a few bytes");
@@ -1238,12 +1237,7 @@ fn task_address(task: &Task) -> Address {
 /// the spares are the pool, the nodes the first configuration; the
 /// matchmakers and the spare matchmakers are the matchmaker pool, the
 /// matchmakers the first set.
-fn journal_config(
-    ctx: &SimContext,
-    journal: JournalId,
-    topology: &Topology,
-    writers: Writers,
-) -> JournalConfig {
+fn journal_config(ctx: &SimContext, journal: JournalId, topology: &Topology) -> JournalConfig {
     let limits = WriteLimits::of(ctx);
     let tasks = |roles: &'static [&'static str]| {
         topology
@@ -1273,10 +1267,6 @@ fn journal_config(
     config.tunables.batch_delay =
         batch_delay(ctx, config.tunables.batch_delay, config.tunables.tick);
     config.limits = core_pages(ctx);
-    config.writer_mode = match writers {
-        Writers::One => WriterMode::Single,
-        Writers::Many => WriterMode::Multi,
-    };
     config
 }
 
@@ -2643,7 +2633,6 @@ fn refusal(error: CallError) -> Answer {
         CallError::LeaderRefused(at) => Answer::LeaderRefused(view(at)),
         CallError::TruncateRefused(at) => Answer::TruncateRefused(view(at)),
         CallError::Unknown => Answer::Unknown,
-        CallError::WrongMode(at) => Answer::WrongMode(view(at)),
         CallError::TooLarge => Answer::TooLarge,
         error @ (CallError::Unexpected(_)
         | CallError::Unfit(_)
@@ -2705,8 +2694,8 @@ impl ParosClient {
                 }
             }
             Operation::SetLeader { new, old } => {
-                let old = old.map(|old| LeaderUuid(old.0));
-                match handle.set_leader(LeaderUuid(new.0), old).await {
+                let uuid = |leader: SimLeader| LeaderUuid(leader.0);
+                match handle.set_leader(new.map(uuid), old.map(uuid)).await {
                     Ok(at) => Answer::Leader(view(at)),
                     Err(error) => refusal(error),
                 }
@@ -2729,8 +2718,8 @@ impl ParosClient {
 }
 
 impl ParosClient {
-    /// A write of `records` at `seq` under the unset uuid (a many-writer
-    /// journal takes it at its next position, whatever `seq` names): under
+    /// A write of `records` at `seq` under the unset uuid (a journal
+    /// with no leader takes it at its next position, whatever `seq` names): under
     /// the ticket of the same write that ended unknown, or a new one. A
     /// wait that the call timeout of the workload drops keeps the ticket.
     async fn unfenced(
@@ -2747,7 +2736,7 @@ impl ParosClient {
         let ticket = if let Some(ticket) = held {
             assert_sometimes!(
                 true,
-                "journal-sim: a many-writer write waits on its ticket again"
+                "journal-sim: an unfenced write waits on its ticket again"
             );
             self.waits.fetch_add(1, Ordering::Relaxed);
             ticket

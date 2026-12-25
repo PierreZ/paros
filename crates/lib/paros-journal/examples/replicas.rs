@@ -19,7 +19,7 @@
 )]
 mod common;
 
-use paros_consensus::journal::{JournalId, Seq, WriterMode};
+use paros_consensus::journal::{JournalId, Seq};
 use paros_consensus::membership::MatchmakerId;
 use paros_consensus::{NodeId, Value};
 use paros_journal::config::{Address, JournalConfig};
@@ -37,8 +37,7 @@ fn main() {
     let replicas = [Address::from("replica-0"), Address::from("replica-1")];
     let config = JournalConfig::new(JournalId(9), nodes, matchmakers)
         .with_controllers([(NodeId(100), Address::from("controller"))])
-        .with_replicas(replicas.clone())
-        .with_writer_mode(WriterMode::Multi);
+        .with_replicas(replicas.clone());
 
     println!("== the tasks of the journal");
     let machines = Machines::new(config);

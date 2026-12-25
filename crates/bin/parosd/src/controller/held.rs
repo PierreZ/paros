@@ -72,7 +72,7 @@ impl<J: Journal, T: LocalTimeProvider> Journal for Held<'_, J, T> {
 
     async fn set_leader(
         &self,
-        new: LeaderUuid,
+        new: Option<LeaderUuid>,
         old: Option<LeaderUuid>,
     ) -> Result<JournalView, CallError> {
         self.holding.check()?;

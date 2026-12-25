@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::SocketAddr;
 
-use paros_consensus::journal::{JournalId, WriterMode};
+use paros_consensus::journal::JournalId;
 use paros_journal::config::Tunables;
 
 use super::bytes::{Reader, Writer};
@@ -164,11 +164,10 @@ impl Plan {
         if machines.len() != count {
             return Err(PlanError::Repeated);
         }
-        let place = |journal, writers, booked: &[Booking], next| {
+        let place = |journal, booked: &[Booking], next| {
             let wanted = Wanted {
                 tenant: ids.tenant,
                 journal,
-                writers,
                 shape: Shape::CELL,
             };
             placement::place(
@@ -180,12 +179,12 @@ impl Plan {
             )
             .ok_or(PlanError::TooFewMachines)
         };
-        let control = place(ids.control, WriterMode::Single, &[], FIRST_ID)?;
+        let control = place(ids.control, &[], FIRST_ID)?;
         let next = control
             .ids_from(FIRST_ID)
             .map_err(|_| PlanError::BadBooking)?;
         let booked = std::slice::from_ref(&control);
-        let election = place(ids.election, WriterMode::Multi, booked, next)?;
+        let election = place(ids.election, booked, next)?;
         let plan = Self {
             machines,
             limits,
@@ -210,9 +209,6 @@ impl Plan {
             || election.journal == JournalId(0);
         if zero || control.journal == election.journal || control.tenant != election.tenant {
             return Err(PlanError::BadIds);
-        }
-        if (control.writers, election.writers) != (WriterMode::Single, WriterMode::Multi) {
-            return Err(PlanError::BadBooking);
         }
         self.next_id().map(|_| ())
     }
