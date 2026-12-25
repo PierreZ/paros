@@ -2598,8 +2598,8 @@ fn a_member_of_the_set_in_force_that_does_not_serve_it_is_red() {
 }
 
 #[test]
-fn a_matchmaker_that_is_lost_learns_no_set_until_it_reports_again() {
-    let lost = |id| Event::MatchmakerLost {
+fn a_matchmaker_that_is_held_down_learns_no_set_until_it_reports_again() {
+    let down = |id| Event::MatchmakerDown {
         matchmaker: MatchmakerRef(id),
     };
     let next = MatchmakerReport {
@@ -2620,26 +2620,26 @@ fn a_matchmaker_that_is_lost_learns_no_set_until_it_reports_again() {
         .matchmaker(12, frozen.clone());
     // Matchmaker 12 of the set before froze, and then its machine is off.
     let off = quiet(&Journal::new(), &after, |h| {
-        h.push(lost(12));
+        h.push(down(12));
     });
     assert_eq!(off.verdict("settle"), Verdict::Green);
     // It is back, and nobody tells it the set in force.
     let back = quiet(&Journal::new(), &after, |h| {
-        h.push(lost(12));
+        h.push(down(12));
         h.push(Event::MatchmakerReport {
             matchmaker: MatchmakerRef(12),
             report: frozen.clone(),
         });
     });
     back.assert_unsettled("matchmaker 12 froze generation 0 and never learned");
-    // Without its successor, the set in force itself is frozen, and a lost
-    // member does not excuse a handover that was left half done.
+    // Without its successor, the set in force itself is frozen, and a member
+    // that is down does not excuse a handover that was left half done.
     let half = (10..13).fold(Journal::new(), |journal, id| {
         journal.matchmaker(id, frozen.clone())
     });
     let half = quiet(&Journal::new(), &half, |h| {
         for id in 10..13 {
-            h.push(lost(id));
+            h.push(down(id));
         }
     });
     half.assert_unsettled("a handover was left half done");

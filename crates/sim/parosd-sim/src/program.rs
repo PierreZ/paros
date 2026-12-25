@@ -223,9 +223,9 @@ fn keeps_diskless_without(booking: &Booking, gone: &BTreeSet<MachineId>) -> bool
 }
 
 /// What the judge of the quiet tail reads of the nodes and the matchmakers of
-/// `booking` on the machines of `down`: their stores are gone. The record of the
-/// run does not hold it, because these machines come back, and then the judge
-/// wants all of them again. [`Runtime::matchmakers_leave`] judges that the set
+/// `booking` on the machines of `down`: a node lost its store, and nobody tells a
+/// matchmaker a set. The record of the run does not hold it, because these
+/// machines come back, and then the judge wants all of them again. [`Runtime::matchmakers_leave`] judges that the set
 /// in force leaves these machines.
 fn away(booking: &Booking, down: &BTreeSet<MachineId>) -> Vec<Event> {
     let nodes = booking.nodes.all().filter(|(_, on)| down.contains(on));
@@ -234,7 +234,7 @@ fn away(booking: &Booking, down: &BTreeSet<MachineId>) -> Vec<Event> {
     });
     let matchmakers = booking.matchmakers.all();
     let matchmakers = matchmakers.filter(|(_, on)| down.contains(on));
-    let matchmakers = matchmakers.map(|(id, _)| Event::MatchmakerLost {
+    let matchmakers = matchmakers.map(|(id, _)| Event::MatchmakerDown {
         matchmaker: MatchmakerRef(matchmaker_task(id).0.into()),
     });
     nodes.chain(matchmakers).collect()
@@ -2575,7 +2575,7 @@ mod tests {
         assert_eq!(nodes.count(), booking.nodes.all().count());
         for (id, _) in booking.matchmakers.all() {
             let matchmaker = MatchmakerRef(matchmaker_task(id).0.into());
-            assert!(every.contains(&Event::MatchmakerLost { matchmaker }));
+            assert!(every.contains(&Event::MatchmakerDown { matchmaker }));
         }
     }
 }
