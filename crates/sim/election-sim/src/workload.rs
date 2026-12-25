@@ -6,8 +6,8 @@
 //! Then the quiet tail starts: every candidate only leads when it has the
 //! turn. The tail waits until the journal settled, as journal-sim does
 //! ([`journal_sim::workload::settle`]), and starts a new candidate. It ends
-//! when one leader stayed, the journal got shorter and a read showed every
-//! record ([`judge::may_end`]), or at its last second.
+//! when one leader stayed, the journal got shorter and no record is missing
+//! below one that a read showed ([`judge::may_end`]), or at its last second.
 
 use std::time::Duration;
 
