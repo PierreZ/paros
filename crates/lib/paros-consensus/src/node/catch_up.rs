@@ -121,8 +121,25 @@ impl ColocatedNode {
         }
         let chosen = self.replica.chosen_index();
         let floor = self.learned.floor();
+        let first = entries.keys().next().copied();
         for (slot, (ballot, command)) in entries {
             self.mark_chosen(slot, &command, ballot);
+        }
+        // A page that moved the prefix while a beat told of more asks for
+        // the next one at once, from the same peer: a long backlog drains
+        // at the pace of the answers, not one page per beat.
+        if self
+            .catch_up
+            .next_page(first, chosen, self.replica.chosen_index())
+        {
+            probe!(
+                reachable,
+                "catch-up: a page asks for the next one before the beat"
+            );
+            let from_slot = self.first_unchosen();
+            let request = self.catch_up_request(from_slot);
+            self.send(from, request);
+            self.catch_up.chained(from_slot);
         }
         // Learning history only ever extends it.
         assert!(
