@@ -4,11 +4,13 @@
 #
 #   nix run .#compose            build the image, start the cell, open a shell
 #   nix run .#compose -- up      the same with no shell
-#   nix run .#compose -- wipe N  give machine N (1 to 5) an empty disk
+#   nix run .#compose -- wipe N  give machine N (1 to 5) an empty disk, when the
+#                                cell is Healthy, or with --force after N
 #
 # `docker compose', in the checkout, does everything else.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+self=scripts/compose.sh
 
 fail() {
   echo "compose: $*" >&2
@@ -61,7 +63,7 @@ $end"
       ;;
     1)
       fail "the disk of ${old[0]} is of another version of paros, and this version cannot read it.
-\`nix run .#compose -- wipe ${old[0]#parosd}' gives it an empty disk"
+\`nix run .#compose -- wipe ${old[0]#parosd} --force' gives it an empty disk"
       ;;
     *)
       fail "the disks of ${old[*]} are of another version of paros, and this version cannot read them.
@@ -77,14 +79,14 @@ available() {
 }
 
 wipe() {
-  local n=$1 other up
+  local n=$1
   [[ "$n" = [1-5] ]] || fail "\`wipe' takes one machine, 1 to 5"
-  # The records that this disk holds must be on the other ones.
-  up=$(docker compose ps --status running --services)
-  for other in 1 2 3 4 5; do
-    [ "$other" = "$n" ] || grep -qx "parosd$other" <<<"$up" ||
-      fail "parosd$other does not run, and a wipe of parosd$n too can delete records for ever: start it first"
-  done
+  # A machine that has just lost its disk runs, so only the cell can say that
+  # the records of this disk are on the other ones.
+  [ "${2:-}" = --force ] ||
+    { docker compose exec -T shell parosctl status || true; } | grep '^  Health  *- Healthy$' >/dev/null ||
+    fail "the cell is not Healthy, so a wipe now can delete records for ever: \`parosctl status' says why.
+\`nix run .#compose -- wipe $n --force' does it anyway"
   docker compose rm --stop --force "parosd$n"
   docker volume rm "${COMPOSE_PROJECT_NAME:-paros}_disk$n"
   docker compose up --detach "parosd$n"
@@ -110,7 +112,7 @@ TEXT
     exec docker compose exec shell bash
     ;;
   up) up ;;
-  wipe) wipe "${2:-}" ;;
-  help | -h | --help) sed -n '2,/^set /s/^# \{0,1\}//p' "$0" ;;
+  wipe) wipe "${2:-}" "${3:-}" ;;
+  help | -h | --help) sed -n '2,/^set /s/^# \{0,1\}//p' "$self" ;;
   *) fail "no command \`$1': give nothing, \`up' or \`wipe N'. \`docker compose' does the rest" ;;
 esac

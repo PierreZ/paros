@@ -124,8 +124,8 @@ machine was the controller, all this takes about twenty seconds more.
 
 So you can wipe every machine, one after the other. **Wipe one machine at a
 time, and only when `parosctl status` says `Healthy`.** Two at once can delete the
-records of a journal for ever, so `wipe` refuses while another machine is down.
-In a cell of five machines a journal has one
+records of a journal for ever, so `wipe` refuses
+before that (`--force` does it anyway). In a cell of five machines a journal has one
 spare node, and `status` shows it.
 
 ## Kill all five
@@ -168,7 +168,8 @@ cell clean                               # the records are deleted
 (`CELL_DIR=/tmp/other CELL_PORT=4600`).
 
 A machine is one process, and a cell needs neither of these scripts. `cargo build
---release` puts the programs in `target/release`. Start one `parosd` for each
+--release` puts the programs in `target/release`: add it to your
+`PATH`. Start one `parosd` for each
 machine, at least four, each with its own port and directory, then form the cell
 with the addresses of all of them:
 
@@ -193,15 +194,16 @@ uses a cell of five machines, on a simulated network.
 
 ## The roles in `show` and `status`
 
-All but the controller are names of the Compartmentalized Paxos and Matchmaker Paxos
-papers.
+These are the roles of the Compartmentalized Paxos and Matchmaker Paxos papers, and
+the controller of paros.
 
-- **Node** (acceptor): it votes and keeps the records. The nodes are the grid.
+- **Node** (acceptor): it votes, keeps the records and serves the reads. The
+  nodes are the grid.
 - **Matchmaker**: it remembers which nodes a journal has used, so nodes can change.
 - **Batcher**: it puts several writes in one round of votes.
 - **Proxy leader**: it sends the rounds of the leader to the nodes and counts
   their votes.
-- **Replica**: it applies the records in order, and serves the reads.
+- **Replica**: it applies the records in order, and gives the result of each write.
 - **Unbatcher**: it gives each writer its own answer.
 - **Controller**: the one of the cell, in `status`, gives machines to journals. The
   ones of a journal, in `show`, move that journal from a lost machine to a spare.
