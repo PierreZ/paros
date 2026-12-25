@@ -5,7 +5,8 @@ use std::net::SocketAddr;
 
 use paros_consensus::journal::{JournalId, Seq};
 use paros_control::cell::{
-    Cell, CellIds, Command, Done, MachineId, Plan, Refusal, TenantId, WriteLimits,
+    Cell, CellId, CellIds, Command, Done, MachineId, Plan, Refusal, TenantId, UniverseId,
+    WriteLimits,
 };
 use paros_replicated_state_machine::StateMachine;
 
@@ -17,6 +18,8 @@ fn socket(n: u8) -> SocketAddr {
 fn cell() -> Cell {
     let machines = (1..=5).map(|n| (MachineId(u64::from(n)), socket(n)));
     let ids = CellIds {
+        universe: UniverseId(0x0A11),
+        cell: CellId(0xCE),
         tenant: TenantId(0xCE11),
         control: JournalId(0xC0),
         election: JournalId(0xE1),

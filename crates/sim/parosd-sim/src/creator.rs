@@ -173,6 +173,7 @@ impl Creator {
         let ask = Ask::Tenant(CreateTenantRequest {
             name: format!("tenant-{number}"),
             request: request.0.to_le_bytes().to_vec(),
+            ..CreateTenantRequest::default()
         });
         let Some(reply) = self.ask(&ask, request, end).await? else {
             return Ok(false);
@@ -207,6 +208,7 @@ impl Creator {
             name: journal_name().to_string(),
             request: request.0.to_le_bytes().to_vec(),
             position: None,
+            ..CreateRequest::default()
         });
         let Some(reply) = self.ask(&ask, request, end).await? else {
             return Ok(None);

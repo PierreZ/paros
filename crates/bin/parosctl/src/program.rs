@@ -202,6 +202,10 @@ pub async fn run<P: RpcProviders>(
     };
     let time = providers.time().clone();
     let client = Client::new(providers, rpc, journals, me, machines, patience);
+    if let Some(cell) = cli.reach.cell_id {
+        // It fails only for a client that knows another cell, and this one is new.
+        let _ = client.calls().keep_to(cell);
+    }
     let terminal = Watched {
         inner: terminal,
         time: &time,

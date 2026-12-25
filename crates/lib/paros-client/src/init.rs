@@ -24,6 +24,11 @@
 //!   machine. Either one holds the plan, or the answers ended each ticket
 //!   under which the plan could still come.
 //!
+//! **The ids.** The plan holds the random ids of the cell and of its universe, so
+//! a run that goes on with a plan gives the same ones. A new machine that waits
+//! for one cell takes no plan of another one: the run then gives the plan to no
+//! machine.
+//!
 //! So each run must name the same machines. A run that finds a plan for
 //! other machines is refused.
 
@@ -35,7 +40,7 @@ use moonpool_core::RandomProvider;
 use moonpool_rpc::RpcProviders;
 use paros_consensus::journal::JournalId;
 use paros_control::cell::plan::PlanError;
-use paros_control::cell::{CellIds, MachineId, Plan, TenantId, WriteLimits};
+use paros_control::cell::{CellId, CellIds, MachineId, Plan, TenantId, UniverseId, WriteLimits};
 use paros_protocol::{FormRequest, IdentifyRequest, Status};
 
 use crate::calls::Calls;
@@ -61,6 +66,14 @@ pub enum InitError {
     TwoCells(SocketAddr, SocketAddr),
     /// A machine belongs to a cell that has other first machines.
     OtherMachines(SocketAddr),
+    /// The machines are in this cell, and the caller named another one.
+    OtherCell(CellId),
+    /// The machines are new ones, and the caller named a cell. A new cell draws
+    /// its id.
+    NoSuchCell(CellId),
+    /// This machine is a new one that waits for this cell, and the plan is for
+    /// another one.
+    WaitsFor(SocketAddr, CellId),
     /// The machines give no plan.
     Plan(PlanError),
     /// The machine refused the plan: it runs with other write limits.
@@ -84,6 +97,16 @@ impl fmt::Display for InitError {
             Self::OtherMachines(machine) => {
                 write!(f, "{machine} belongs to a cell of other machines")
             }
+            Self::OtherCell(cell) => write!(f, "the machines are in the cell {cell} already"),
+            Self::NoSuchCell(cell) => write!(
+                f,
+                "the machines are not in the cell {cell}: they are in no cell, and a new cell \
+                 draws its own id"
+            ),
+            Self::WaitsFor(machine, cell) => write!(
+                f,
+                "{machine} waits for the cell {cell} (`parosd --cell-id'), and takes no other one"
+            ),
             Self::Plan(error) => error.fmt(f),
             Self::Refused(machine) => write!(f, "{machine} runs with other write limits"),
             Self::LostQuorum => f.write_str(
@@ -104,6 +127,7 @@ struct Known {
     machine: MachineId,
     ticket: u64,
     plan: Option<Plan>,
+    waits_for: Option<CellId>,
 }
 
 /// Forms the cell of the machines of `calls`, or finishes a run that
@@ -122,7 +146,12 @@ pub(crate) async fn init<P: RpcProviders>(
     loop {
         let known = identify(calls).await?;
         let plan = if let Some(held) = held(&known)? {
+            if calls.cell().is_some_and(|cell| cell != held.cell()) {
+                return Err(InitError::OtherCell(held.cell()));
+            }
             held
+        } else if let Some(cell) = calls.cell() {
+            return Err(InitError::NoSuchCell(cell));
         } else {
             let first = || known.iter().map(|one| (one.machine, one.socket));
             let fits = |plan: &Plan| {
@@ -149,6 +178,13 @@ pub(crate) async fn init<P: RpcProviders>(
                 }
             }
         };
+        let waits = known.iter().find_map(|one| {
+            let cell = one.waits_for.filter(|cell| *cell != plan.cell())?;
+            one.plan.is_none().then_some((one.socket, cell))
+        });
+        if let Some((socket, cell)) = waits {
+            return Err(InitError::WaitsFor(socket, cell));
+        }
         if let Some(formed) = give(calls, &known, &plan).await? {
             forming::formed();
             let kept: BTreeSet<SocketAddr> = formed
@@ -160,7 +196,11 @@ pub(crate) async fn init<P: RpcProviders>(
             if !plan.keeps_quorums(keeps) {
                 return Err(InitError::LostQuorum);
             }
-            return Ok(formed);
+            return match calls.keep_to(plan.cell()) {
+                Ok(()) => Ok(formed),
+                // Another call of the same client learned it meanwhile.
+                Err(_) => Err(InitError::OtherCell(plan.cell())),
+            };
         }
         // Another run asked the machines, or one of them started again.
         if !calls.pause(end).await {
@@ -194,6 +234,7 @@ async fn identify<P: RpcProviders>(calls: &Calls<P>) -> Result<Vec<Known>, InitE
             machine: MachineId(reply.machine),
             ticket: reply.ticket,
             plan,
+            waits_for: reply.waits_for.map(CellId),
         });
     }
     Ok(known)
@@ -229,6 +270,8 @@ fn draw<P: RpcProviders>(
 ) -> Result<Plan, InitError> {
     let random = calls.providers().random();
     let ids = CellIds {
+        universe: UniverseId(random.random()),
+        cell: CellId(random.random()),
         tenant: TenantId(random.random()),
         control: JournalId(random.random()),
         election: JournalId(random.random()),
@@ -257,8 +300,8 @@ async fn give<P: RpcProviders>(
         let reply = asked.ok_or(InitError::NoAnswer(one.socket))?;
         match Status::try_from(reply.status) {
             Ok(Status::Done) => formed.push((one.socket, Formed::Ready)),
-            // It holds another plan since the round asked it, or the
-            // ticket ended.
+            // It holds another plan since the round asked it, it started again
+            // to wait for a cell, or the ticket ended.
             Ok(Status::OtherCell | Status::NotReady) => return Ok(None),
             Ok(Status::BadRequest) => return Err(InitError::Refused(one.socket)),
             _ => return Err(InitError::Version),

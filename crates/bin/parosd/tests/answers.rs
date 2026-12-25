@@ -7,8 +7,8 @@ use moonpool_rpc::{AccessClass, Endpoint, EndpointToken, Incarnation};
 use paros_consensus::journal::{JournalId, Seq};
 use paros_control::cell::health::TaskHealth;
 use paros_control::cell::{
-    Cell, CellIds, Created, Creation, Description, Done, JournalName, MachineId, Manifest, Plan,
-    Refusal, Report, RequestId, Task, TenantId, TenantName, View, WriteLimits,
+    Cell, CellId, CellIds, Created, Creation, Description, Done, JournalName, MachineId, Manifest,
+    Plan, Refusal, Report, RequestId, Task, TenantId, TenantName, UniverseId, View, WriteLimits,
 };
 use paros_protocol::{
     CatalogRef, CellControllerRef, CreateRequest, FormationRef, Health, ListRequest,
@@ -24,6 +24,8 @@ fn socket(n: u8) -> SocketAddr {
 fn plan(limits: WriteLimits) -> Plan {
     let machines = (1..=5).map(|n| (MachineId(u64::from(n)), socket(n)));
     let ids = CellIds {
+        universe: UniverseId(0x0A11),
+        cell: CellId(0xCE),
         tenant: TenantId(1),
         control: JournalId(2),
         election: JournalId(3),
@@ -69,6 +71,7 @@ fn page_after(after: &str) -> ListRequest {
         after: after.to_owned(),
         tenant: "acme".to_owned(),
         position: None,
+        ..ListRequest::default()
     }
 }
 
@@ -83,6 +86,7 @@ fn a_machine_that_read_nothing_never_says_not_found() {
         tenant: "acme".to_owned(),
         name: "orders".to_owned(),
         position: None,
+        ..OpenRequest::default()
     };
     assert_eq!(answer::open(None, &open).status(), Status::NotReady);
     let list = answer::list(None, &page_after(""));
@@ -102,6 +106,7 @@ fn open_answers_the_journal() {
         tenant: "acme".to_owned(),
         name: name.to_owned(),
         position: None,
+        ..OpenRequest::default()
     };
     let reply = answer::open(Some(&cell), &ask("orders"));
     assert_eq!(reply.status(), Status::Done);
@@ -158,6 +163,7 @@ fn a_tenant_sees_only_its_journals() {
             tenant: tenant.to_owned(),
             name: "orders".to_owned(),
             position: None,
+            ..OpenRequest::default()
         };
         assert_eq!(answer::open(Some(&cell), &request).status(), status);
     }
@@ -174,6 +180,7 @@ fn a_bad_request_is_refused() {
         name: name.to_owned(),
         request: vec![1; bytes],
         position: None,
+        ..CreateRequest::default()
     };
     let id = RequestId(u128::from_le_bytes([1; 16]));
     let good = answer::creation(&create("orders", 16));
@@ -183,6 +190,7 @@ fn a_bad_request_is_refused() {
     let register = |socket: &str| RegisterRequest {
         machine: 9,
         socket: socket.to_owned(),
+        ..RegisterRequest::default()
     };
     let good = answer::registration(&register("10.0.1.9:4500"));
     assert_eq!(good, Some((MachineId(9), socket(9))));
@@ -234,6 +242,7 @@ fn a_machine_behind_the_client_is_not_ready() {
             tenant: "acme".to_owned(),
             name: "orders".to_owned(),
             position,
+            ..OpenRequest::default()
         };
         assert_eq!(answer::open(Some(&cell), &open).status(), status);
         // The controller asks the same before it places a journal.
@@ -355,11 +364,12 @@ fn where_is_names_the_controller_of_the_election() {
     let catalog = CatalogRef::new(endpoint(1), AccessClass::Public);
     let controller = CellControllerRef::new(endpoint(2), AccessClass::Public);
     let formation = FormationRef::new(endpoint(3), AccessClass::Public);
-    let nobody = answer::where_is(&catalog, &formation, None);
+    let nobody = answer::where_is(&catalog, &formation, None, None);
     assert_eq!(
         (nobody.catalog, nobody.controller),
         (Some(catalog.clone()), None)
     );
-    let elected = answer::where_is(&catalog, &formation, Some(&controller));
+    let elected = answer::where_is(&catalog, &formation, Some(&controller), Some(CellId(0xCE)));
     assert_eq!(elected.controller, Some(controller));
+    assert_eq!((nobody.cell, elected.cell), (None, Some(0xCE)));
 }

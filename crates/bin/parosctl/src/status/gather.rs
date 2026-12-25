@@ -18,7 +18,8 @@ use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::RpcProviders;
 use paros_client::known::known;
 use paros_client::{
-    Client, ClientError, Description, JournalName, MachineId, Named, Patience, TenantName, Who,
+    Client, ClientError, Description, JournalName, MachineId, Named, Patience, TenantName,
+    UniverseId, Who,
 };
 use paros_journal::wire::Members;
 use paros_protocol::{Health, MachinesRequest};
@@ -73,10 +74,12 @@ impl<P: RpcProviders> Until<P> {
 pub async fn gather<P: RpcProviders>(client: &Client<P>, facts_for: Duration) -> Facts {
     let mut asked = who(client, client.calls().machines().iter().copied()).await;
     let up: Vec<SocketAddr> = (asked.iter())
-        .filter(|(_, asked)| **asked != Asked::Silent)
+        .filter(|(_, asked)| !asked.is_silent())
         .map(|(socket, _)| *socket)
         .collect();
     let mut facts = Facts {
+        cell: None,
+        universe: None,
         asked: BTreeMap::new(),
         machines: None,
         controller: None,
@@ -95,7 +98,7 @@ pub async fn gather<P: RpcProviders>(client: &Client<P>, facts_for: Duration) ->
                 .saturating_add(facts_for),
             client: client.reaching(up, TRY),
         };
-        let (machines, (controller, named), journals, tenants) = Box::pin(join4(
+        let (machines, (controller, named), (universe, journals), tenants) = Box::pin(join4(
             machines(&near),
             controller(&near),
             of_the_cell(&near),
@@ -108,9 +111,11 @@ pub async fn gather<P: RpcProviders>(client: &Client<P>, facts_for: Duration) ->
         asked.extend(who(client, more).await);
         (facts.machines, facts.controller, facts.tenants) = (machines, controller, tenants);
         facts.named = named;
+        facts.universe = universe;
         [facts.control, facts.election] = journals;
     }
     facts.asked = asked;
+    facts.cell = client.calls().cell();
     facts
 }
 
@@ -133,6 +138,7 @@ pub async fn who<P: RpcProviders>(
             Who::Silent => Asked::Silent,
             Who::Answers => Asked::Answers,
             Who::Machine(id) => Asked::Is(id),
+            Who::OtherCell(cell) => Asked::OtherCell(cell),
         };
         (socket, asked)
     };
@@ -143,7 +149,8 @@ pub async fn who<P: RpcProviders>(
 
 async fn machines<P: RpcProviders>(near: &Until<P>) -> Option<BTreeMap<MachineId, MachineFact>> {
     let calls = near.client.calls();
-    let asked = calls.catalog(|at| at.machines(), &MachinesRequest {});
+    let request = MachinesRequest::default();
+    let asked = calls.catalog(|at| at.machines(), &request);
     let reply = near.get(asked).await?;
     let fact = |one: paros_protocol::MachineOf| {
         let fact = MachineFact {
@@ -188,15 +195,16 @@ async fn controller<P: RpcProviders>(near: &Until<P>) -> (Option<ControllerFact>
     (Some(controller), Controller::At(socket))
 }
 
-/// The control journal and the one of the election.
-async fn of_the_cell<P: RpcProviders>(near: &Until<P>) -> [JournalFact; 2] {
+/// The universe of the cell, the control journal and the one of the election.
+async fn of_the_cell<P: RpcProviders>(near: &Until<P>) -> (Option<UniverseId>, [JournalFact; 2]) {
     // The plan names the first tasks only.
     let Some(Ok(known)) = near.get(known(near.client.calls())).await else {
         return Default::default();
     };
+    let universe = Some(known.plan.universe());
     let [control, election] = known.journals;
     let (control, election) = join(journal(near, control), journal(near, election)).await;
-    [control, election]
+    (universe, [control, election])
 }
 
 type Tenants = BTreeMap<TenantName, Option<BTreeMap<JournalName, JournalFact>>>;

@@ -28,7 +28,8 @@ use std::time::Duration;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use moonpool_rpc::RpcProviders;
 use paros_client::{
-    Client, ClientError, Formed, InitError, JournalError, JournalName, TenantName, WriteLimits,
+    CellId, Client, ClientError, Formed, InitError, JournalError, JournalName, TenantName,
+    WriteLimits,
 };
 use paros_control::cell::Shape;
 
@@ -71,6 +72,10 @@ pub struct Reach {
         value_parser = address
     )]
     pub machines: Vec<SocketAddr>,
+    /// The id of the cell, as `parosctl status` prints it. With it, the command
+    /// works with no other cell, also when --cell names the wrong machines.
+    #[arg(long, global = true, env = "PAROS_CELL_ID", value_name = "ID")]
+    pub cell_id: Option<CellId>,
     /// The address where the machines reach this command: a journal sends
     /// its answers there. The default is the address of this host on the
     /// network of the first machine, with a free port.
@@ -269,6 +274,22 @@ impl CommandError {
                 "{STATUS} `parosctl init' forms a cell of new machines. A new journal needs {} machines that answer.",
                 Shape::CELL.least_machines()
             )),
+            Self::Client(
+                ClientError::OtherCell(_) | ClientError::Init(InitError::OtherCell(_)),
+            ) => Some(
+                "`--cell' or PAROS_CELL names the machines, and `--cell-id' or PAROS_CELL_ID \
+                 names the cell. One of the two is wrong."
+                    .to_owned(),
+            ),
+            Self::Client(ClientError::Init(InitError::WaitsFor(..))) => Some(
+                "Name the machines of that cell, or start this machine again without \
+                 `parosd --cell-id' and PAROS_CELL_ID."
+                    .to_owned(),
+            ),
+            Self::Client(ClientError::Init(InitError::NoSuchCell(_))) => Some(
+                "`parosctl init' without `--cell-id' and PAROS_CELL_ID forms a new cell."
+                    .to_owned(),
+            ),
             Self::Journal(JournalError::NoAnswer) => Some(STATUS.to_owned()),
             Self::MaybeWritten => Some(format!(
                 "{STATUS} A `parosctl read' that shows the records ends the doubt."

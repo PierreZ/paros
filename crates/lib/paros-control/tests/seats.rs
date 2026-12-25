@@ -10,9 +10,9 @@ use paros_consensus::membership::MatchmakerId;
 use paros_control::cell::placement::Fault;
 use paros_control::cell::state::Missing;
 use paros_control::cell::{
-    Booking, Cell, CellIds, Command, Creation, Description, Done, Entry, IndexSeat, JournalName,
-    MachineId, Manifest, Plan, Refusal, RequestId, Shape, Start, Task, TenantId, TenantName,
-    WriteLimits, lost, work,
+    Booking, Cell, CellId, CellIds, Command, Creation, Description, Done, Entry, IndexSeat,
+    JournalName, MachineId, Manifest, Plan, Refusal, RequestId, Shape, Start, Task, TenantId,
+    TenantName, UniverseId, WriteLimits, lost, work,
 };
 use paros_journal::config::Role;
 use paros_replicated_state_machine::StateMachine;
@@ -29,6 +29,8 @@ fn socket(n: u8) -> SocketAddr {
 fn plan(machines: u8) -> Plan {
     let machines = (1..=machines).map(|n| (MachineId(u64::from(n)), socket(n)));
     let ids = CellIds {
+        universe: UniverseId(0x0A11),
+        cell: CellId(0xCE),
         tenant: CELL,
         control: CONTROL,
         election: ELECTION,

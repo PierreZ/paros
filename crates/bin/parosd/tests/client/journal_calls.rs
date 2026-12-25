@@ -387,7 +387,7 @@ impl Workload for First {
     }
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
-        let done = self.commands(ctx).await;
+        let done = Box::pin(self.commands(ctx)).await;
         // Also after a failure: the second client waits for the journal.
         self.0.lock().over = true;
         done
@@ -410,7 +410,7 @@ impl First {
                 typed.judge(&read_all(ctx).await?).map_err(failed)
             }
             Case::ManyPages => many_pages(ctx).await,
-            Case::InputAndFollow => input_and_follow(ctx, run).await,
+            Case::InputAndFollow => Box::pin(input_and_follow(ctx, run)).await,
             Case::Deposed { again } => deposed(ctx, again).await,
             Case::OneMachineDies => one_machine_dies(ctx, run).await,
             Case::NoAnswer => no_answer(ctx, run).await,

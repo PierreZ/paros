@@ -36,7 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 
-use paros_client::{Description, JournalName, MachineId, TenantName};
+use paros_client::{CellId, Description, JournalName, MachineId, TenantName, UniverseId};
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
 use paros_control::cell::{IndexRole, Shape, Task};
 use paros_journal::config::Role;
@@ -48,6 +48,10 @@ pub use gather::{FACTS, LONGEST, gather, who};
 /// What the calls answered.
 #[derive(Clone, Debug)]
 pub struct Facts {
+    /// The cell that answered.
+    pub cell: Option<CellId>,
+    /// The universe of the cell.
+    pub universe: Option<UniverseId>,
     /// Each address that the tool asked, and what answered there.
     pub asked: BTreeMap<SocketAddr, Asked>,
     /// Every machine of the cell, or `None` when no machine gave them.
@@ -74,6 +78,15 @@ pub enum Asked {
     Answers,
     /// This machine.
     Is(MachineId),
+    /// A machine of another cell.
+    OtherCell(CellId),
+}
+
+impl Asked {
+    /// Whether no machine of this cell answered.
+    fn is_silent(self) -> bool {
+        matches!(self, Self::Silent | Self::OtherCell(_))
+    }
 }
 
 /// One machine, as the cell holds it.
@@ -220,8 +233,15 @@ pub enum Controller {
 /// The state of a cell.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
-    /// Each address that the tool asked, and whether it answered.
+    /// The cell, or `None` when no machine said it.
+    pub cell: Option<CellId>,
+    /// The universe of the cell.
+    pub universe: Option<UniverseId>,
+    /// Each address that the tool asked, and whether a machine of the cell
+    /// answered.
     pub asked: BTreeMap<SocketAddr, bool>,
+    /// The addresses where a machine of another cell answered.
+    pub others: BTreeMap<SocketAddr, CellId>,
     /// Every machine, in the order of the addresses. A machine that lost its
     /// disk comes after the one that took its address.
     pub machines: Option<Vec<MachineLine>>,
@@ -294,10 +314,17 @@ pub fn report(facts: &Facts) -> Report {
     };
     let at = facts.controller.as_ref().map(|one| one.socket);
     let controller = at.map_or(facts.named, Controller::At);
+    let other = |(socket, asked): (&SocketAddr, &Asked)| match asked {
+        Asked::OtherCell(cell) => Some((*socket, *cell)),
+        Asked::Silent | Asked::Answers | Asked::Is(_) => None,
+    };
     Report {
+        cell: facts.cell,
+        universe: facts.universe,
         asked: (facts.asked.iter())
-            .map(|(socket, asked)| (*socket, *asked != Asked::Silent))
+            .map(|(socket, asked)| (*socket, !asked.is_silent()))
             .collect(),
+        others: facts.asked.iter().filter_map(other).collect(),
         machines: facts.machine_lines(known.as_deref()),
         controller,
         tenants: facts.tenants.as_ref().map(BTreeMap::len),
@@ -477,6 +504,10 @@ impl Facts {
             return MachineState::Lost;
         }
         let health = (self.controller.as_ref()).map(|controller| controller.health.get(&id));
+        let is_silent = self
+            .asked
+            .get(&socket)
+            .is_some_and(|asked| asked.is_silent());
         match (health, self.asked.get(&socket)) {
             // The controller knows the other one, so the list of the machines
             // is an old one.
@@ -484,12 +515,11 @@ impl Facts {
                 MachineState::Unknown
             }
             (_, Some(Asked::Is(other))) if *other != id => MachineState::New,
-            (Some(Some(Health::Silent)), _) | (None, Some(Asked::Silent)) => MachineState::Silent,
+            (Some(Some(Health::Silent)), _) => MachineState::Silent,
+            (None, _) if is_silent => MachineState::Silent,
             (None, Some(Asked::Is(_))) if known.is_some() => MachineState::Answers,
             // The controller sees the death of a machine a little later.
-            (Some(Some(Health::Answers)), asked) if asked != Some(&Asked::Silent) => {
-                MachineState::Answers
-            }
+            (Some(Some(Health::Answers)), _) if !is_silent => MachineState::Answers,
             _ => MachineState::Unknown,
         }
     }
@@ -652,9 +682,40 @@ pub fn print_details(report: &Report) -> String {
 
 /// The whole text when no machine answered: nothing else is known.
 fn no_machine_answered(report: &Report) -> String {
-    let asked: Vec<String> = report.asked.keys().map(ToString::to_string).collect();
-    let who = list(&asked);
-    format!("The cell is unavailable. No machine answered:\n{who}")
+    let others = in_other_cells(report);
+    let silent = report.asked.keys();
+    let silent = silent.filter(|socket| !report.others.contains_key(socket));
+    let silent: Vec<String> = silent.map(ToString::to_string).collect();
+    let cell = match report.cell {
+        Some(cell) => format!("The cell {cell}"),
+        None => "The cell".to_owned(),
+    };
+    let mut text = format!("{cell} is unavailable. ");
+    if silent.is_empty() {
+        text.push_str("None of its machines was asked.");
+    } else {
+        write!(text, "No machine answered:\n{}", list(&silent)).expect("a String takes every text");
+    }
+    if !others.is_empty() {
+        if silent.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&others);
+    }
+    text
+}
+
+/// The lines for the machines of other cells that the tool asked, or nothing.
+fn in_other_cells(report: &Report) -> String {
+    if report.others.is_empty() {
+        return String::new();
+    }
+    let others = report.others.iter();
+    let lines: Vec<String> = others
+        .map(|(socket, cell)| format!("{socket} is in the cell {cell}"))
+        .collect();
+    let who = count(lines.len(), "address is", "addresses are");
+    format!("{who} in another cell:\n{}", list(&lines))
 }
 
 /// Lines with two spaces before each one.
@@ -694,6 +755,8 @@ fn summary(report: &Report) -> String {
         (
             "Cell",
             vec![
+                ("Id", or_unknown(report.cell)),
+                ("Universe", or_unknown(report.universe)),
                 ("Machines", machines(report)),
                 ("Controller", controller),
                 ("Fault tolerance", or_unknown(tolerance)),
@@ -880,7 +943,8 @@ fn last_sentences(report: &Report) -> String {
         wrong.collect()
     } else {
         text.push_str(" The list of its machines is unknown.");
-        let asked = report.asked.iter().filter(|(_, answered)| !**answered);
+        let asked = report.asked.iter();
+        let asked = asked.filter(|(at, answered)| !**answered && !report.others.contains_key(at));
         asked.map(|(socket, _)| silent(socket)).collect()
     };
     if !attention.is_empty() {
@@ -890,6 +954,7 @@ fn last_sentences(report: &Report) -> String {
     text.push('\n');
     text.push_str(&list(&attention));
     text.push_str(&no_spare_left(report));
+    text.push_str(&in_other_cells(report));
     text
 }
 

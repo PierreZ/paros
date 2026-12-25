@@ -65,6 +65,8 @@ Configuration:
   Spares per journal     - up to 2
 
 Cell:
+  Id                     - 00000000000000ce
+  Universe               - 0000000000000a11
   Machines               - 5 (1 does not answer)
   Controller             - 10.0.2.3:4500
   Fault tolerance        - 0 machines
@@ -120,7 +122,9 @@ seconds: with a `--timeout` of a few seconds, the command can end with the error
 of the timeout.
 
 `--cell` takes several machines with commas between them. The variable
-`PAROS_CELL` stands for it, and `PAROS_TIMEOUT` for `--timeout`. A variable
+`PAROS_CELL` stands for it, and `PAROS_TIMEOUT` for `--timeout`. `--cell-id`, or
+`PAROS_CELL_ID`, is the id of the cell that `status` prints. It is not needed: with
+it, a command never works with another cell. A variable
 `PAROS_*`, `PAROSD_*` or `PAROSCTL_*` that no program of paros reads is an error.
 
 A command gives up after 30 seconds, or after `--timeout SECONDS`. The error

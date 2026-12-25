@@ -341,6 +341,8 @@ fn cell() -> Cell {
 
 fn plan() -> Plan {
     let ids = CellIds {
+        universe: UniverseId(0x0A11),
+        cell: CellId(0xCE),
         tenant: CELL,
         control: JournalId(0xC0),
         election: JournalId(0xE1),

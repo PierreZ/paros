@@ -50,7 +50,7 @@ mod tests;
 pub use command::{Command, Created, Done, Refusal};
 pub use description::Description;
 pub use health::{Health, Report, View};
-pub use id::{JournalName, MachineId, RequestId, TenantId, TenantName};
+pub use id::{BadId, CellId, JournalName, MachineId, RequestId, TenantId, TenantName, UniverseId};
 pub use machine::{Entry, Manifest, Start, Task, Work, lost, work};
 pub use placement::{Booking, Seats};
 pub use plan::{CellIds, Plan, WriteLimits};

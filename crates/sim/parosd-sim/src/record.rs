@@ -1202,7 +1202,7 @@ mod tests {
     use paros_consensus::matchmaker::MatchmakerHardState;
     use paros_consensus::membership::MatchmakerId;
     use paros_consensus::{Ballot, NodeId};
-    use paros_control::cell::{CellIds, WriteLimits};
+    use paros_control::cell::{CellId, CellIds, UniverseId, WriteLimits};
 
     use super::*;
 
@@ -1267,6 +1267,8 @@ mod tests {
     fn a_machine_held_down_runs_nothing_and_must_run_again_after() {
         let machines = (1..=5).map(|n| (MachineId(n), socket(&format!("10.0.1.{n}"))));
         let ids = CellIds {
+            universe: UniverseId(0x0A11),
+            cell: CellId(0xCE),
             tenant: TenantId(7),
             control: JournalId(1),
             election: JournalId(2),

@@ -400,7 +400,10 @@ async fn is_gone(
     let end = ctx.time().now() + HEALS;
     while ctx.time().now() < end {
         let call = Patience::DEFAULT.call;
-        match old.try_get_reply_within(&PlanRequest {}, call).await {
+        match old
+            .try_get_reply_within(&PlanRequest::default(), call)
+            .await
+        {
             Ok(_) => return Err(failed("a dead process answers")),
             Err(error) if error.reason() == &ErrorReason::StaleIncarnation => return Ok(()),
             // The process starts, or the call was refused for another reason.

@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use moonpool_sim::{LocalTimeProvider, RandomProvider, SimContext, SimProviders};
 use paros_client::{Client, MachineId};
-use paros_control::cell::{Booking, Cell, IndexRole, Machine, Shape};
+use paros_control::cell::{Booking, Cell, IndexRole, Machine, Plan, Shape};
 use paros_protocol::{Health, MachineHealth};
 use parosctl::status::{
     Asked, Controller, ControllerFact, FACTS, Facts, JournalFact, JournalLine, JournalState,
@@ -302,11 +302,12 @@ pub(crate) struct InForce {
     pub(crate) index: Vec<(IndexRole, MachineId, bool)>,
 }
 
-/// The report of a cell that is `cell`, whose machines are in `states` and
+/// The report of the cell of `plan` that is `cell`, whose machines are in `states` and
 /// whose `journals` are healthy, short of a node that no spare can replace, or
 /// short of a task with an index:
 /// the two of the cell, then the ones of the tenants. `controller` has the turn.
 pub(crate) fn truth(
+    plan: Option<&Plan>,
     cell: &Cell,
     states: &BTreeMap<MachineId, MachineState>,
     journals: &[InForce],
@@ -394,6 +395,9 @@ pub(crate) fn truth(
     };
     let lines: Vec<JournalLine> = journals.iter().map(line).collect();
     Report {
+        cell: plan.map(Plan::cell),
+        universe: plan.map(Plan::universe),
+        others: BTreeMap::new(),
         // A new machine answers too, at the address of the one that it replaces.
         asked: (states.iter())
             .map(|(id, state)| (cell.machines()[id].socket, *state != MachineState::Silent))

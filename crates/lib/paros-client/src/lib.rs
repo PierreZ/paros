@@ -30,5 +30,6 @@ pub use journal::{Journal, JournalError, Receiving};
 pub use paros_consensus::Value;
 pub use paros_consensus::journal::{JournalId, JournalView, LeaderUuid, Seq};
 pub use paros_control::cell::{
-    Description, JournalName, MachineId, RequestId, TenantId, TenantName, WriteLimits,
+    BadId, CellId, Description, JournalName, MachineId, RequestId, TenantId, TenantName,
+    UniverseId, WriteLimits,
 };

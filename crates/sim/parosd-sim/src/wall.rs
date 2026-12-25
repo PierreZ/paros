@@ -115,6 +115,7 @@ impl Stranger {
             tenant: asked.as_ref().unwrap_or(tenant).to_string(),
             name: journal_name().to_string(),
             position: None,
+            ..OpenRequest::default()
         };
         match calls.catalog(|at| at.open(), &request).await {
             Err(CallError::Refused(Status::NotFound)) => {}
@@ -131,6 +132,7 @@ impl Stranger {
             after: String::new(),
             tenant: tenant.to_string(),
             position: None,
+            ..ListRequest::default()
         };
         let listed = calls.catalog(|at| at.list(), &request).await;
         let Some(listed) = answered(listed)? else {

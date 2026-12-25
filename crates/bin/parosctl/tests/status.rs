@@ -6,12 +6,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
+use std::ops::RangeInclusive;
 
 use paros_client::{Description, JournalName, MachineId, TenantId, TenantName, WriteLimits};
 use paros_consensus::journal::{JournalId, WriterMode};
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_consensus::{Ballot, NodeId};
-use paros_control::cell::{Booking, Cell, CellIds, IndexRole, IndexSeat, Plan, Seats, Shape, Task};
+use paros_control::cell::{
+    Booking, Cell, CellId, CellIds, IndexRole, IndexSeat, Plan, Seats, Shape, Task, UniverseId,
+};
 use paros_journal::config::Role;
 use paros_journal::wire::Members;
 use paros_protocol::Health;
@@ -38,6 +41,8 @@ fn places(members: [u8; 4]) -> BTreeMap<IndexSeat, Vec<MachineId>> {
 /// `booking` with the addresses of the cell.
 fn described(booking: &Booking) -> Description {
     let ids = CellIds {
+        universe: UniverseId(0x0A11),
+        cell: CellId(0xCE),
         tenant: TenantId(1),
         control: JournalId(2),
         election: JournalId(3),
@@ -109,6 +114,8 @@ fn well() -> Facts {
         (id(n), fact)
     };
     Facts {
+        cell: Some(CellId(0xCE)),
+        universe: Some(UniverseId(0x0A11)),
         asked: (1..=5).map(|n| (socket(n), Asked::Is(id(n)))).collect(),
         machines: Some((1..=5).map(machine).collect()),
         controller: Some(ControllerFact {
@@ -192,6 +199,8 @@ Configuration:
   Spares per journal     - up to 2
 
 Cell:
+  Id                     - 00000000000000ce
+  Universe               - 0000000000000a11
   Machines               - 5 (1 does not answer)
   Controller             - 10.0.0.2:4500
   Fault tolerance        - 0 machines
@@ -856,17 +865,63 @@ fn a_journal_that_nobody_asked_is_unknown() {
     );
 }
 
+/// The address `n`, which another cell has.
+fn move_away(facts: &mut Facts, n: u8) {
+    let other = Asked::OtherCell(CellId(0xCF));
+    facts.asked.insert(socket(n), other);
+}
+
 #[test]
-fn a_dead_cell_has_no_good_value() {
-    let facts = Facts {
-        asked: (1..=2).map(|n| (socket(n), Asked::Silent)).collect(),
+fn an_address_of_another_cell_is_no_dead_machine() {
+    let mut facts = well();
+    for (n, who) in [(6, "1 address is"), (7, "2 addresses are")] {
+        move_away(&mut facts, n);
+        let lines = (6..=n).map(|n| format!("  10.0.0.{n}:4500 is in the cell 00000000000000cf\n"));
+        let expected = format!("{who} in another cell:\n{}", lines.collect::<String>());
+        let ending = ending(&facts);
+        assert!(ending.starts_with("The cell is available."), "{ending}");
+        assert!(ending.ends_with(&expected), "{ending}");
+        assert!(!ending.contains("does not answer"), "{ending}");
+    }
+}
+
+#[test]
+fn a_dead_cell_beside_another_cell() {
+    let mut facts = Facts {
+        cell: Some(CellId(0xCE)),
+        ..dead(1..=2)
+    };
+    move_away(&mut facts, 2);
+    let other = "1 address is in another cell:\n  10.0.0.2:4500 is in the cell 00000000000000cf\n";
+    let expected = format!(
+        "The cell 00000000000000ce is unavailable. No machine answered:\n  10.0.0.1:4500\n{other}"
+    );
+    assert_eq!(print(&report(&facts)), expected);
+    facts.asked.remove(&socket(1));
+    let expected = format!(
+        "The cell 00000000000000ce is unavailable. None of its machines was asked.\n{other}"
+    );
+    assert_eq!(print(&report(&facts)), expected);
+}
+
+/// A cell where no machine of `asked` answers.
+fn dead(asked: RangeInclusive<u8>) -> Facts {
+    Facts {
+        cell: None,
+        universe: None,
+        asked: asked.map(|n| (socket(n), Asked::Silent)).collect(),
         machines: None,
         controller: None,
         named: Controller::Unknown,
         control: JournalFact::default(),
         election: JournalFact::default(),
         tenants: None,
-    };
+    }
+}
+
+#[test]
+fn a_dead_cell_has_no_good_value() {
+    let facts = dead(1..=2);
     // Nothing of the tool itself, such as the shape of a new journal, prints as
     // if the cell had said it.
     let text = "The cell is unavailable. No machine answered:\n  10.0.0.1:4500\n  10.0.0.2:4500\n";

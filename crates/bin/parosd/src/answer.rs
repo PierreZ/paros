@@ -4,6 +4,9 @@
 //! then answers [`Status::NotReady`], never "no such journal". A copy of the
 //! cell below the position of the request answers the same.
 //!
+//! A machine that has a plan serves only the requests for its own cell
+//! ([`is_for`]). Every other one gets [`Status::OtherCell`].
+//!
 //! An answer that says what the cell does not hold (no such journal, no such
 //! tenant, a list of names) comes from a read that began after the request: any client
 //! may have created the journal since the last read.
@@ -15,30 +18,104 @@ use moonpool_rpc::IncomingRequest;
 use paros_consensus::journal::Seq;
 use paros_control::cell::health::TaskHealth;
 use paros_control::cell::{
-    self, Cell, Done, JournalName, MachineId, Manifest, Refusal, RequestId, Task, TenantName, View,
+    self, Cell, CellId, Done, JournalName, MachineId, Manifest, Refusal, RequestId, Task,
+    TenantName, View,
 };
 use paros_protocol::{
-    CatalogRef, CatalogRequest, CellControllerRef, CreateReply, CreateRequest, CreateTenantRequest,
-    FormationRef, Health, HealthReply, ListReply, ListRequest, ListTenantsRequest, Listed,
-    MachineHealth, MachineOf, MachinesReply, OpenReply, OpenRequest, PlanReply, RegisterReply,
-    RegisterRequest, ReportReply, Status, TaskReport, WhereReply,
+    CatalogRef, CatalogRequest, CellControllerRef, CellControllerRequest, CreateReply,
+    CreateRequest, CreateTenantRequest, FormationRef, Health, HealthReply, ListReply, ListRequest,
+    ListTenantsRequest, Listed, MachineHealth, MachineOf, MachinesReply, OpenReply, OpenRequest,
+    PlanReply, RegisterReply, RegisterRequest, ReportReply, Status, TaskReport, ToCell, WhereReply,
 };
 
 /// The most names of one page of [`list`] and [`list_tenants`].
 pub const PAGE: usize = 1000;
 
 /// The answer to `WhereIs` of the machine that serves `catalog` and
-/// `formation`. `controller` is what the election says.
+/// `formation`, in `cell`. `controller` is what the election says.
 #[must_use]
 pub fn where_is(
     catalog: &CatalogRef,
     formation: &FormationRef,
     controller: Option<&CellControllerRef>,
+    cell: Option<CellId>,
 ) -> WhereReply {
     WhereReply {
         catalog: Some(catalog.clone()),
         controller: controller.cloned(),
         formation: Some(formation.clone()),
+        cell: cell.map(|cell| cell.0),
+    }
+}
+
+/// Whether a machine in `cell` serves `request`. A machine in no cell has no id
+/// to check.
+#[must_use]
+pub fn is_for(cell: Option<CellId>, request: &impl ToCell) -> bool {
+    cell.is_none_or(|cell| cell.0 == request.cell())
+}
+
+/// Gives the answer [`Status::OtherCell`] in place of the one of the call.
+macro_rules! other_cell {
+    ($reply:expr, $type:ident) => {{
+        // A caller that left does not read its answer.
+        let _ = $reply.send(&$type {
+            status: Status::OtherCell.into(),
+            ..$type::default()
+        });
+        None
+    }};
+}
+
+/// `request`, when a machine in `cell` serves it. Any other one gets its answer
+/// here.
+pub(crate) fn catalog_of(cell: Option<CellId>, request: CatalogRequest) -> Option<CatalogRequest> {
+    let is_for = match &request {
+        CatalogRequest::Open(asked) => is_for(cell, &asked.request),
+        CatalogRequest::List(asked) => is_for(cell, &asked.request),
+        CatalogRequest::ListTenants(asked) => is_for(cell, &asked.request),
+        CatalogRequest::Plan(asked) => is_for(cell, &asked.request),
+        CatalogRequest::Report(asked) => is_for(cell, &asked.request),
+        CatalogRequest::Machines(asked) => is_for(cell, &asked.request),
+    };
+    if is_for {
+        return Some(request);
+    }
+    match request {
+        CatalogRequest::Open(asked) => other_cell!(asked.reply, OpenReply),
+        CatalogRequest::List(asked) => other_cell!(asked.reply, ListReply),
+        CatalogRequest::ListTenants(asked) => other_cell!(asked.reply, ListReply),
+        CatalogRequest::Plan(asked) => other_cell!(asked.reply, PlanReply),
+        CatalogRequest::Report(asked) => other_cell!(asked.reply, ReportReply),
+        CatalogRequest::Machines(asked) => other_cell!(asked.reply, MachinesReply),
+    }
+}
+
+/// As [`catalog_of`], for the requests to the controller of `cell`.
+pub(crate) fn controller_of(
+    cell: CellId,
+    request: CellControllerRequest,
+) -> Option<CellControllerRequest> {
+    let cell = Some(cell);
+    let is_for = match &request {
+        CellControllerRequest::Create(asked) => is_for(cell, &asked.request),
+        CellControllerRequest::CreateTenant(asked) => is_for(cell, &asked.request),
+        CellControllerRequest::Register(asked) => is_for(cell, &asked.request),
+        CellControllerRequest::Health(asked) => is_for(cell, &asked.request),
+    };
+    if is_for {
+        return Some(request);
+    }
+    match request {
+        CellControllerRequest::Create(asked) => other_cell!(asked.reply, CreateReply),
+        CellControllerRequest::CreateTenant(asked) => other_cell!(asked.reply, CreateReply),
+        CellControllerRequest::Register(asked) => {
+            let _ = asked.reply.send(&RegisterReply {
+                status: Status::OtherCell.into(),
+            });
+            None
+        }
+        CellControllerRequest::Health(asked) => other_cell!(asked.reply, HealthReply),
     }
 }
 
@@ -59,6 +136,7 @@ pub fn report(
         machine: machine.0,
         position: cell.map(|cell| cell.position().0),
         tasks,
+        status: Status::Done.into(),
     }
 }
 

@@ -434,6 +434,8 @@ pub(crate) fn seen<T>(answer: Result<T, ClientError>) -> SimulationResult<Option
 /// `plan` with the ids of its two journals exchanged ([`Break::InitChangesThePlan`]).
 fn with_other_ids(plan: &Plan) -> Plan {
     let ids = CellIds {
+        universe: plan.universe(),
+        cell: plan.cell(),
         tenant: plan.control().tenant,
         control: plan.election().journal,
         election: plan.control().journal,
@@ -802,7 +804,14 @@ impl Runtime {
             }
         }
         let holder = self.record.reigns().holder();
-        status::truth(cell, states, &all, holder.map(|ip| socket(&ip)))
+        let plan = self.record.plan();
+        status::truth(
+            plan.as_ref(),
+            cell,
+            states,
+            &all,
+            holder.map(|ip| socket(&ip)),
+        )
     }
 
     /// Whether a machine of `states` that answers lost the store of a task.
@@ -911,6 +920,7 @@ impl Runtime {
             tenant: created.tenant.to_string(),
             name: journal_name().to_string(),
             position,
+            ..OpenRequest::default()
         };
         let calls = self.calls(machines);
         let reply = loop {
@@ -1712,8 +1722,9 @@ impl Runtime {
         // It answers so, and goes on: a view that changes for no reason is wrong.
         let calls = self.calls(self.machines());
         let mut since = None;
+        let request = HealthRequest::default();
         loop {
-            let asked = calls.controller(|at| at.health(), &HealthRequest {});
+            let asked = calls.controller(|at| at.health(), &request);
             let mut said = match asked.await {
                 Ok(reply) => reply.machines,
                 Err(CallsError::NotReady) => Vec::new(),

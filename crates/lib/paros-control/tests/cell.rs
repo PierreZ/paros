@@ -11,9 +11,9 @@ use paros_control::cell::placement::Fault;
 use paros_control::cell::plan::PlanError;
 use paros_control::cell::team::TEAMS_PER_MACHINE;
 use paros_control::cell::{
-    Booking, Cell, CellIds, Command, Created, Creation, Description, Done, Entry, IndexRole,
-    IndexSeat, JournalEntry, JournalName, MachineId, Manifest, Plan, Refusal, RequestId, Start,
-    Task, TenantId, TenantName, WriteLimits, lost, work,
+    BadId, Booking, Cell, CellId, CellIds, Command, Created, Creation, Description, Done, Entry,
+    IndexRole, IndexSeat, JournalEntry, JournalName, MachineId, Manifest, Plan, Refusal, RequestId,
+    Start, Task, TenantId, TenantName, UniverseId, WriteLimits, lost, work,
 };
 use paros_journal::config::Role;
 use paros_replicated_state_machine::StateMachine;
@@ -32,6 +32,8 @@ const CELL: TenantId = TenantId(0xCE11);
 
 /// The ids of the cell.
 const IDS: CellIds = CellIds {
+    universe: UniverseId(0x0A11),
+    cell: CellId(0xCE),
     tenant: CELL,
     control: JournalId(0xC0),
     election: JournalId(0xE1),
@@ -188,6 +190,14 @@ fn a_plan_books_the_two_journals_of_the_cell() {
     assert_eq!(writers(cell.election()), WriterMode::Multi);
     let zero = JournalId(0);
     for ids in [
+        CellIds {
+            universe: UniverseId(0),
+            ..IDS
+        },
+        CellIds {
+            cell: CellId(0),
+            ..IDS
+        },
         CellIds {
             tenant: TenantId(0),
             ..IDS
@@ -1107,5 +1117,23 @@ fn a_plan_and_a_description_read_back_from_their_bytes() {
     assert_eq!(Plan::from_bytes(&bytes), Some(plan(5)));
     for cut in 0..bytes.len() {
         assert_eq!(Plan::from_bytes(&bytes[..cut]), None, "cut at {cut}");
+    }
+}
+
+#[test]
+fn the_text_of_a_cell_id_reads_back() {
+    for id in [CellId(1), CellId(0xCE), CellId(u64::MAX)] {
+        assert_eq!(id.to_string().len(), 16);
+        assert_eq!(id.to_string().parse(), Ok(id));
+        assert_eq!(id.to_string().to_uppercase().parse(), Ok(id));
+    }
+    for bad in [
+        "",
+        "ce",
+        "0000000000000000",
+        "+0000000000000ce",
+        "00000000000000ce0",
+    ] {
+        assert_eq!(bad.parse::<CellId>(), Err(BadId), "{bad}");
     }
 }

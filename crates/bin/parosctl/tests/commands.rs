@@ -11,7 +11,7 @@ use clap::{CommandFactory, Parser};
 use paros_client::{Formed, MachineId, Seq, TenantId, TenantName, Value, WriteLimits};
 use paros_consensus::journal::JournalId;
 use paros_consensus::membership::QuorumSystem;
-use paros_control::cell::{Cell, CellIds, IndexRole, Plan, Shape};
+use paros_control::cell::{Cell, CellId, CellIds, IndexRole, Plan, Shape, UniverseId};
 use parosctl::data::{committed, escaped, lines};
 use parosctl::show::show;
 use parosctl::status::Asked;
@@ -33,6 +33,8 @@ fn path(text: &str) -> JournalPath {
 fn cell(count: u8) -> Cell {
     let machines = (1..=count).map(|n| (MachineId(u64::from(n)), socket(n)));
     let ids = CellIds {
+        universe: UniverseId(0x0A11),
+        cell: CellId(0xCE),
         tenant: TenantId(1),
         control: JournalId(2),
         election: JournalId(3),
@@ -131,7 +133,11 @@ fn a_person_types_a_command() {
         let line = format!("parosctl --cell 10.0.1.1:4500,10.0.1.2:4500 {line}");
         let machines = vec![socket(1), socket(2)];
         let listen = None;
-        let reach = Reach { machines, listen };
+        let reach = Reach {
+            machines,
+            cell_id: None,
+            listen,
+        };
         let cli = Cli {
             reach,
             timeout: Duration::from_secs(30),

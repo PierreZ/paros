@@ -63,6 +63,7 @@ pub fn show(
             // The machine that the cell booked lost its disk. The new one
             // there runs only the roles that keep nothing on disk.
             Some(Asked::Is(_)) => format!(" ({NEW})"),
+            Some(Asked::OtherCell(_)) => " (a machine of another cell is there)".to_owned(),
             Some(Asked::Silent) => " (does not answer)".to_owned(),
             Some(Asked::Answers) | None => " (unknown)".to_owned(),
         };

@@ -29,6 +29,11 @@
 //! election can be too slow without them to keep one. A node or a matchmaker
 //! never runs so: the machine formats a store only for its own id.
 //!
+//! **One cell.** A machine is in the cell of its plan for ever. It serves only the
+//! calls of the catalog and of the controller that carry the id of that cell
+//! ([`answer::is_for`]), and each of its own calls to them carries it. A machine that was started with the id of a cell
+//! ([`Settings::cell`]) takes no plan of another one.
+//!
 //! It then registers its new id with the controller of the cell, which gives
 //! it new journals from there on. The old id is out of service for ever. When
 //! the old disk comes back, its machine reads that and stops for good.
@@ -57,12 +62,14 @@ use futures::future::Fuse;
 use futures::stream::{FuturesUnordered, StreamExt};
 use moonpool_buggify::buggify_named;
 use moonpool_core::{LocalStorageProvider, LocalTimeProvider, RandomProvider};
-use moonpool_rpc::{AccessClass, IncomingRequest, RpcConfig, RpcDriver, RpcError, RpcProviders};
+use moonpool_rpc::{
+    AccessClass, IncomingRequest, RpcConfig, RpcDriver, RpcError, RpcHandle, RpcProviders,
+};
 use paros_client::election::{self, Leader};
 use paros_client::{CallError, Calls, Patience, forming, rpc_config};
 use paros_control::cell::health::{SILENT_AFTER, TaskHealth};
 use paros_control::cell::reign::Rules;
-use paros_control::cell::{Cell, Description, Plan, Start, Task, WriteLimits, lost, work};
+use paros_control::cell::{Cell, CellId, Description, Plan, Start, Task, WriteLimits, lost, work};
 use paros_journal::config::{Role, Tunables};
 use paros_journal::task::{Policy, TaskError};
 use paros_journal_moonpool::storage::{self, JournalConfig};
@@ -93,6 +100,9 @@ pub struct Settings {
     /// Other machines of the cell. A machine that lost its disk asks them
     /// for the plan.
     pub others: Vec<SocketAddr>,
+    /// The one cell that the machine enters. With `None` it takes the plan of
+    /// any cell.
+    pub cell: Option<CellId>,
     /// The write limits of the cell: the network sizes its frames from
     /// them. The machine refuses a plan with other limits.
     pub limits: WriteLimits,
@@ -150,6 +160,7 @@ impl Settings {
             socket,
             dir: dir.to_owned(),
             others,
+            cell: None,
             limits: WriteLimits::DEFAULT,
             rpc: RpcConfig::default(),
             store: JournalConfig::default(),
@@ -272,12 +283,7 @@ async fn life<P: RpcProviders, W: Watch>(
         ended: tell_ended,
     };
     let (jobs, started) = unbounded();
-    let calls = Calls::new(
-        providers.clone(),
-        rpc.clone(),
-        settings.others.clone(),
-        settings.patience,
-    );
+    let calls = calls(&providers, &rpc, settings);
     let machine = Machine {
         disk,
         settings,
@@ -304,6 +310,12 @@ async fn life<P: RpcProviders, W: Watch>(
         error = tasks => Err(error),
         ended = served => ended,
     }
+}
+
+/// New calls to the other machines of `settings`, which know no cell yet.
+fn calls<P: RpcProviders>(providers: &P, rpc: &RpcHandle<P>, settings: &Settings) -> Calls<P> {
+    let others = settings.others.clone();
+    Calls::new(providers.clone(), rpc.clone(), others, settings.patience)
 }
 
 /// The part of a machine that owns its manifest.
@@ -339,12 +351,17 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         on: &Machinery<'_, P, W>,
         mut ended_tasks: UnboundedReceiver<(Task, Ended)>,
     ) -> Result<Infallible, MachineError> {
-        let (providers, rpc, calls) = (on.providers, on.rpc, on.calls);
+        let (providers, rpc) = (on.providers, on.rpc);
         self.start().await?;
         let public = AccessClass::Public;
         let mut catalog = CatalogServer::register(rpc, public)?;
         let mut formation = FormationServer::register(rpc, public)?;
-        let mut here = answer::where_is(&catalog.interface_ref(), &formation.interface_ref(), None);
+        let mut here = answer::where_is(
+            &catalog.interface_ref(),
+            &formation.interface_ref(),
+            None,
+            self.cell_id(),
+        );
         let (_, mut asked) = rpc.register_well_known::<WhereIs>(WHERE_IS, public)?;
         let gone = || MachineError::Failed(io::Error::other("the network stopped"));
         let mut learning = FuturesUnordered::new();
@@ -365,6 +382,10 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                 && let (Some(plan), Some(journals)) = (manifest.plan(), manifest.cell_journals())
                 && let Some(requests) = to_reader.take()
             {
+                here.cell = Some(plan.cell().0);
+                on.calls
+                    .keep_to(plan.cell())
+                    .expect("the first cell of these calls");
                 let cell = Cell::formed(plan);
                 let follow = follow(
                     on,
@@ -378,7 +399,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                 controlling = Box::pin(control).fuse();
             }
             if self.disk.manifest().plan().is_none() && learning.is_empty() {
-                learning.push(learn(calls, self.ticket));
+                learning.push(learn(self.new_calls(on), self.ticket));
             }
             if self.is_new()? && !is_registered && registering.is_empty() {
                 registering.push(self.register(on));
@@ -401,24 +422,13 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                     }
                 },
                 request = catalog.next().fuse() => {
-                    let request = request.ok_or_else(gone)?;
-                    match (self.cell.as_ref(), request) {
-                        (cell, CatalogRequest::Report(IncomingRequest { reply, .. })) => {
-                            let machine = self.disk.manifest().machine();
-                            let _ = reply.send(&answer::report(machine, cell, &self.running));
-                        }
-                        // The reader runs as long as the machine.
-                        (Some(cell), request) if !answer::is_enough(cell, &request) => {
-                            let _ = ask.unbounded_send(request);
-                        }
-                        (cell, request) => {
-                            answer::catalog(cell, Some(self.disk.manifest()), request);
-                        }
-                    }
+                    self.answer(request.ok_or_else(gone)?, &ask);
                 }
                 (ticket, known) = learning.select_next_some() => {
-                    if let Ok(known) = known {
-                        self.join(ticket, known).await?;
+                    match known {
+                        Ok(known) => self.join(ticket, known).await?,
+                        // It asks again.
+                        Err(error) => self.finds(error)?,
                     }
                 }
                 done = registering.select_next_some() => is_registered = is_taken(done)?,
@@ -442,6 +452,26 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         }
     }
 
+    /// Answers `request`, or gives it to the reader of the control journal, which
+    /// takes the requests of `ask`.
+    fn answer(&self, request: CatalogRequest, ask: &UnboundedSender<CatalogRequest>) {
+        let Some(request) = answer::catalog_of(self.cell_id(), request) else {
+            return;
+        };
+        match (self.cell.as_ref(), request) {
+            (cell, CatalogRequest::Report(IncomingRequest { reply, .. })) => {
+                let machine = self.disk.manifest().machine();
+                // A caller that left does not read its answer.
+                let _ = reply.send(&answer::report(machine, cell, &self.running));
+            }
+            // The reader runs as long as the machine.
+            (Some(cell), request) if !answer::is_enough(cell, &request) => {
+                let _ = ask.unbounded_send(request);
+            }
+            (cell, request) => answer::catalog(cell, Some(self.disk.manifest()), request),
+        }
+    }
+
     /// Who the machine is. Its answer carries `ticket`, a new one.
     fn identify(&mut self, ticket: u64) -> IdentifyReply {
         self.ticket = Some(ticket);
@@ -450,6 +480,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             machine: manifest.machine().0,
             ticket,
             plan: manifest.plan().map(Plan::to_bytes),
+            waits_for: self.settings.cell.map(|cell| cell.0),
         }
     }
 
@@ -469,11 +500,20 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                 Status::OtherCell
             });
         }
+        if let Some(mine) = self.settings.cell.filter(|cell| *cell != plan.cell()) {
+            tracing::warn!(
+                "refused the plan of the new cell {} from `parosctl init`: \
+                 this machine waits for the cell {mine}",
+                plan.cell()
+            );
+            return Ok(Status::OtherCell);
+        }
         if self.ticket != Some(request.ticket) || !self.is_named(&plan) {
             return Ok(Status::NotReady);
         }
         self.disk.take(plan).await?;
-        tracing::info!("took the plan of a new cell from `parosctl init`");
+        let cell = self.cell_id().expect("the plan is on the disk");
+        tracing::info!("took the plan of the new cell {cell} from `parosctl init`");
         Ok(Status::Done)
     }
 
@@ -494,8 +534,9 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             for journal in journals {
                 self.disk.grew(journal).await?;
             }
+            let cell = plan.cell();
             self.disk.take(plan).await?;
-            tracing::info!("took the plan of the cell from another machine");
+            tracing::info!("took the plan of the cell {cell} from another machine");
             self.start().await?;
         }
         Ok(())
@@ -557,8 +598,51 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         }
     }
 
-    /// The network of the machine carries the writes of a cell with `plan`.
+    /// The cell of the machine, once it has a plan.
+    fn cell_id(&self) -> Option<CellId> {
+        self.disk.manifest().plan().map(Plan::cell)
+    }
+
+    /// The calls of a machine with no plan. Each try learns the cell again,
+    /// because `cell init` can give the machine to another cell meanwhile.
+    fn new_calls<P: RpcProviders, W>(&self, on: &Machinery<'_, P, W>) -> Calls<P> {
+        let calls = calls(on.providers, on.rpc, self.settings);
+        if let Some(cell) = self.settings.cell {
+            calls.keep_to(cell).expect("new calls have no cell");
+        }
+        calls
+    }
+
+    /// The other machines gave no plan. A machine for one cell stops when each of
+    /// them is in another one: the flags are wrong. When some are silent, they can
+    /// be the right ones, so it goes on.
+    fn finds(&self, error: CallError) -> Result<(), MachineError> {
+        let (Some(mine), None) = (self.settings.cell, self.cell_id()) else {
+            return Ok(());
+        };
+        match error {
+            CallError::OtherCell(other) => Err(MachineError::Broken(format!(
+                "the machine is for the cell {mine}, and it finds the cell {other}"
+            ))),
+            CallError::NoneOfCell(other) => {
+                tracing::warn!(
+                    "waits for a machine of the cell {mine}. One that answers is in the cell {other}"
+                );
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The machine may be in the cell of `plan`: it was not started for another
+    /// one, and its network carries the writes of the cell.
     fn fits(&self, plan: &Plan) -> Result<(), MachineError> {
+        if let Some(mine) = self.settings.cell.filter(|cell| *cell != plan.cell()) {
+            return Err(MachineError::Broken(format!(
+                "the machine is for the cell {mine}, and its disk is of the cell {}",
+                plan.cell()
+            )));
+        }
         if plan.limits() == self.settings.limits {
             return Ok(());
         }
@@ -655,7 +739,12 @@ fn is_taken(done: Result<(), JoinError>) -> Result<bool, MachineError> {
             Ok(true)
         }
         // The controller did not take it yet.
-        Err(JoinError::Call(_)) => Ok(false),
+        Err(JoinError::Call(error)) => {
+            if let CallError::OtherCell(_) | CallError::NoneOfCell(_) = error {
+                tracing::warn!("cannot register in the cell: {error}");
+            }
+            Ok(false)
+        }
         Err(error) => Err(MachineError::Broken(error.to_string())),
     }
 }
@@ -668,10 +757,10 @@ fn controller(leader: &Leader) -> Option<CellControllerRef> {
 /// Asks the other machines for what they know of the cell. Answers `ticket`
 /// with it.
 async fn learn<P: RpcProviders>(
-    calls: &Calls<P>,
+    calls: Calls<P>,
     ticket: Option<u64>,
 ) -> (Option<u64>, Result<Known, CallError>) {
-    (ticket, join::known(calls).await)
+    (ticket, join::known(&calls).await)
 }
 
 /// The time to the next check of the manifest, after one that waited `took`

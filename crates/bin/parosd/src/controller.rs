@@ -51,7 +51,7 @@ use paros_client::election::{Error as ElectionError, Leader, Lost};
 use paros_client::{Calls, Election, forming};
 use paros_consensus::journal::Seq;
 use paros_consensus::journal::{JournalId, LeaderUuid, WriterMode};
-use paros_control::cell::{Answer, Cell, Description, Reign, Step};
+use paros_control::cell::{Answer, Cell, CellId, Description, Reign, Step};
 use paros_journal_moonpool::JournalRpc;
 use paros_protocol::{
     CellControllerRequest, CellControllerServer, CreateReply, HealthReply, RegisterReply,
@@ -61,9 +61,9 @@ use paros_replicated_state_machine::{Error, Member, Tunables};
 use prost::Message;
 
 use crate::events::Office;
-use crate::journal;
 use crate::machine::{MachineError, Settings};
 use crate::watch::Watch;
+use crate::{answer, journal};
 use create::{Asked, Declared};
 use health::Checks;
 use held::{Held, Holding};
@@ -76,7 +76,8 @@ pub struct Machinery<'a, P: RpcProviders, W> {
     pub rpc: &'a RpcHandle<P>,
     /// The journals on that runtime.
     pub journals: &'a JournalRpc<P>,
-    /// How the controller asks the other machines.
+    /// How the controller asks the other machines. They know their cell
+    /// ([`Calls::cell`]).
     pub calls: &'a Calls<P>,
     /// How the machine runs.
     pub settings: &'a Settings,
@@ -95,7 +96,8 @@ pub struct Machinery<'a, P: RpcProviders, W> {
 ///
 /// # Panics
 ///
-/// When `Settings::checkpoint_every` is zero: a programmer error.
+/// When `Settings::checkpoint_every` is zero, or when [`Machinery::calls`] know no
+/// cell: a programmer error.
 pub async fn run_cell_controller<P: RpcProviders, W: Watch>(
     on: &Machinery<'_, P, W>,
     formed: Cell,
@@ -114,9 +116,10 @@ pub async fn run_cell_controller<P: RpcProviders, W: Watch>(
         (Err(error), ..) => return error.into(),
         (_, Err(error), _) | (.., Err(error)) => return MachineError::Failed(error),
     };
+    let cell = on.calls.cell().expect("a controller has a cell");
     let candidate = Candidate {
         on,
-        server,
+        server: Requests { server, cell },
         control: &control.0,
         formed: &formed,
     };
@@ -145,6 +148,24 @@ fn election_ended(error: &ElectionError) -> MachineError {
     }
 }
 
+/// The requests to the controller of one cell.
+struct Requests {
+    server: CellControllerServer,
+    cell: CellId,
+}
+
+impl Requests {
+    /// The next request for this cell. One for another cell gets its answer here.
+    async fn next(&mut self) -> Option<CellControllerRequest> {
+        loop {
+            let request = self.server.next().await?;
+            if let Some(request) = answer::controller_of(self.cell, request) {
+                return Some(request);
+            }
+        }
+    }
+}
+
 /// Answers `request` that this machine cannot serve it now.
 fn refuse(request: CellControllerRequest) {
     // A caller that left does not read its answer.
@@ -165,10 +186,7 @@ fn refuse(request: CellControllerRequest) {
 }
 
 /// Does `work`, and refuses each request that comes meanwhile.
-async fn busy<T>(
-    server: &mut CellControllerServer,
-    work: impl Future<Output = T>,
-) -> Result<T, MachineError> {
+async fn busy<T>(server: &mut Requests, work: impl Future<Output = T>) -> Result<T, MachineError> {
     let mut work = pin!(work.fuse());
     loop {
         futures::select_biased! {
@@ -181,7 +199,7 @@ async fn busy<T>(
 /// One machine of the cell, as a candidate for the controller.
 struct Candidate<'a, P: RpcProviders, W, J> {
     on: &'a Machinery<'a, P, W>,
-    server: CellControllerServer,
+    server: Requests,
     control: &'a J,
     formed: &'a Cell,
 }
@@ -193,7 +211,7 @@ impl<P: RpcProviders, W: Watch, J: Journal> Candidate<'_, P, W, J> {
         turns: impl Journal,
         leaders: UnboundedSender<Option<Leader>>,
     ) -> MachineError {
-        let me = self.server.interface_ref().encode_to_vec();
+        let me = self.server.server.interface_ref().encode_to_vec();
         let config = self.on.settings.election;
         let mut election = Election::new(self.on.providers.clone(), turns, me, config);
         election.tell(leaders);
@@ -260,7 +278,7 @@ impl<P: RpcProviders, W: Watch, J: Journal> Candidate<'_, P, W, J> {
 /// The reign of one term.
 struct Reigning<'a, P: RpcProviders, W, J> {
     on: &'a Machinery<'a, P, W>,
-    server: &'a mut CellControllerServer,
+    server: &'a mut Requests,
     holding: &'a Holding<P::Time>,
     rules: Reign,
     /// Which machines answer, new for each reign.

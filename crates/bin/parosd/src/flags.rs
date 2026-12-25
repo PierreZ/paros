@@ -12,6 +12,7 @@ use clap::Parser;
 use tracing::level_filters::LevelFilter;
 
 use crate::machine::Settings;
+use paros_control::cell::CellId;
 
 /// Runs one machine of a parosd cell.
 ///
@@ -36,6 +37,10 @@ pub struct Flags {
         value_delimiter = ','
     )]
     pub cell: Vec<SocketAddr>,
+    /// The id of the cell, as `parosctl status` prints it. With it, a new
+    /// machine enters no other cell, also when --cell names the wrong machines.
+    #[arg(long, env = "PAROS_CELL_ID", value_name = "ID")]
+    pub cell_id: Option<CellId>,
     /// How much the machine logs on stderr: off, error, warn, info, debug or
     /// trace.
     #[arg(
@@ -88,6 +93,9 @@ impl Flags {
         let dir = dir.to_str().ok_or_else(bad)?;
         let others = self.cell.iter().copied();
         let others = others.filter(|other| *other != listen).collect();
-        Ok(Settings::new(listen, dir, others))
+        Ok(Settings {
+            cell: self.cell_id,
+            ..Settings::new(listen, dir, others)
+        })
     }
 }
