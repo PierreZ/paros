@@ -49,7 +49,8 @@ test them.
 - **Tenants.** Each journal belongs to one tenant, and its name is unique in
   that tenant. A tenant and a journal have a name, a string, and an id, a
   `u64`. The two journals of the cell belong to the **cell tenant**, which has
-  no name: no client reaches them.
+  no name today: no client reaches them. It becomes an ordinary tenant with a name
+  ("The tenants of Paros" in [`universe.md`](universe.md)).
 - **`cell init` forms it.** The operator runs it one time and names every
   machine. It draws one plan and gives it to each of them. The plan names the
   first machines by their random ids, and only `cell init` makes a machine
