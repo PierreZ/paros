@@ -261,9 +261,12 @@ impl CommandError {
             Self::NoTenant(tenant) => {
                 Some(format!("`parosctl tenant create {tenant}' creates it."))
             }
-            Self::NoJournal(path) => Some(format!("`parosctl create {path}' creates it.")),
+            Self::NoJournal(path) => Some(format!(
+                "`parosctl list {}' gives the journals, and `parosctl create {path}' creates this one.",
+                path.tenant
+            )),
             Self::Client(ClientError::NotReady) => Some(format!(
-                "{STATUS} A new journal needs {} machines that answer.",
+                "{STATUS} `parosctl init' forms a cell of new machines. A new journal needs {} machines that answer.",
                 Shape::CELL.least_machines()
             )),
             Self::Journal(JournalError::NoAnswer) => Some(STATUS.to_owned()),
@@ -434,7 +437,7 @@ pub fn formed(machines: &[(SocketAddr, Formed)]) -> String {
     for (socket, formed) in machines {
         let state = match formed {
             Formed::Ready => "ready",
-            Formed::LostItsDisk => "lost its disk, joins as a new machine",
+            Formed::LostItsDisk => "a new machine since it lost its disk",
         };
         let socket = socket.to_string();
         writeln!(text, "  {socket:<22} - {state}").expect("a String takes every text");

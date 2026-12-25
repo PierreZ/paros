@@ -113,6 +113,11 @@ const REPLACING: f64 = 0.25;
 /// The same odds before the write of a new journal. A run creates few of them.
 const BOOKING_HALT_ODDS: f64 = 0.6;
 
+/// The odds of each of the four stops above until the first one of its kind in a
+/// run. A controller
+/// serves for a short time between the restarts of a level.
+const FIRST_HALT_ODDS: f64 = 0.9;
+
 /// The odds that a call which takes the control journal is late.
 const ODDS: f64 = 0.4;
 
@@ -268,12 +273,14 @@ impl<J: Journal> Line<J> {
         false
     }
 
-    /// On some tries (`odds`), stops the machine. `at` is the count of such
-    /// stops.
+    /// On some tries (`odds`, and more until the first such stop), stops the
+    /// machine. `at` is the count of such stops.
     async fn halts(&self, odds: f64, at: &'static str) {
         let random = self.ctx.random();
         let odds = if self.record.is_replacing() {
             odds * REPLACING
+        } else if self.has_reboots && !self.record.counts().contains_key(at) {
+            odds.max(FIRST_HALT_ODDS)
         } else if self.has_reboots {
             odds
         } else {

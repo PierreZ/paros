@@ -48,7 +48,7 @@ no restart, power loss or wipe by the fault engine: a machine stops only when
 clocks and the CPU fail as at each level.
 
 So a long window seldom creates a journal. On three seeds of four the program forms
-the cell before the machines restart, and creates a first journal. With one long
+the cell before the machines restart, and on most of them creates a first journal. With one long
 window it waits up to two minutes for it, and its clients use it for 20 seconds. The
 network and `src/line.rs` already fail then, but a count of a case under faults
 starts only when machines can restart. On the other seeds the cell forms while they
