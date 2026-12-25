@@ -1,0 +1,343 @@
+//! What the runs of the cell must reach: each rare case that a campaign counts,
+//! and that a green run does not show by itself.
+//!
+//! A test of `tests/campaigns.rs` waits for the counts of its own level. A night
+//! (`.github/workflows/journal-sim-nightly.yml`) runs many more seeds, and
+//! `cell judge` reads the reports of all its runs: a night where no seed reached
+//! one of these counts is red. No entry is optional. A count that no seed
+//! reaches gets a move of the walk.
+
+use std::collections::BTreeSet;
+
+use journal_sim::level::Level;
+
+use crate::MACHINES;
+use crate::whole::Part;
+
+/// What every level must do.
+const ALWAYS: [&str; 40] = [
+    "chain: a client lost its place",
+    "chain: a client left in a write",
+    "chain: a write with no answer was there",
+    "chain: a write with no answer was not there",
+    "chain: range read",
+    "chain: truncate",
+    "cell formed",
+    "journal created",
+    "task of a created journal",
+    "created journal opened by name",
+    "two tenants use one name",
+    "control write",
+    "election write",
+    "whole read",
+    "two inits at the same time",
+    "truncate",
+    "late call of an old controller",
+    "holder of the turn refused by a late call",
+    "controller gave its turn up",
+    "create during a takeover",
+    "create sent again after a lost answer",
+    "create sent again by a client that left",
+    "created journal read by name after the faults",
+    "health showed a machine that is down",
+    "health showed a whole cell",
+    "status showed a machine that is down",
+    "status showed a whole cell",
+    "status with no controller",
+    "status of a journal short of a role after the faults",
+    "late register of a lost machine",
+    "control journal truncated",
+    "read starts at a checkpoint",
+    "creation while the truncate waits",
+    "every machine keeps the tenants apart",
+    Part::Controller.line(),
+    Part::Journals.line(),
+    Part::Creation.line(),
+    Part::Records.line(),
+    Part::State.line(),
+    Part::Health.line(),
+];
+
+/// What `status` must say of a journal with a member that is down, in a cell of
+/// `machines` machines: while the faults run, and after them. With four, a
+/// journal has no spare node.
+fn with_a_member_down(machines: usize) -> [&'static str; 2] {
+    if machines == 4 {
+        [
+            "status of a journal that cannot heal",
+            "status of a journal that cannot heal after the faults",
+        ]
+    } else {
+        [
+            "status of a healing journal",
+            "status of a healing journal after the faults",
+        ]
+    }
+}
+
+/// What some level must do too, in a cell of `machines` machines.
+struct Wanted {
+    level: Level,
+    machines: usize,
+    counts: &'static [&'static str],
+}
+
+const WANTED: [Wanted; 11] = [
+    Wanted {
+        level: Level::Calm,
+        machines: MACHINES,
+        counts: &[
+            "init stopped in the middle",
+            "init on a formed cell",
+            "reign goes on in the same term",
+            "takeover that outlives its lease",
+            "read that outlives the lease",
+            "late register refused while faults ran",
+        ],
+    },
+    Wanted {
+        level: Level::Reboot,
+        machines: MACHINES,
+        counts: &[
+            "whole cell restarted",
+            "controller stopped before its answer",
+            "controller stopped before it wrote a new journal",
+            "controller stopped after a write that it owes an answer for",
+            "controller stopped after a checkpoint",
+            "chain: write with no controller",
+            "journal created while the faults run",
+            "tenant with no journal asked for one",
+            "truncate to the checkpoint of another controller",
+        ],
+    },
+    Wanted {
+        level: Level::Messages,
+        machines: MACHINES,
+        counts: &["init stopped in the middle"],
+    },
+    Wanted {
+        level: Level::Cuts,
+        machines: MACHINES,
+        counts: &[
+            "init stopped in the middle",
+            "takeover that outlives its lease",
+        ],
+    },
+    Wanted {
+        level: Level::LongDown,
+        machines: MACHINES,
+        counts: &[
+            "init gave up",
+            "init on a formed cell gave up",
+            "status in a move",
+            "machine gone for good",
+        ],
+    },
+    Wanted {
+        level: Level::Wipe,
+        machines: MACHINES,
+        counts: &[
+            "machine lost its disk",
+            "journal got the seats of a lost machine",
+            "empty machine ran a task of the machine before it",
+            "lost node answers",
+            "lost node of a created journal answers",
+            "journals went on without one machine",
+            "journals went on without two machines",
+            "health of a machine that did not register",
+            "status showed a machine that did not register",
+            "health showed a replaced machine and one that is down",
+            "status showed a replaced machine and one that is down",
+            "machine registered",
+            "machine with a new id starts at a checkpoint",
+            "one more machine held down after the journals healed",
+            "late register refused while faults ran",
+            "machine with a matchmaker in force held down",
+            "cell settled with its machine back",
+            "register of a machine that left before its new id",
+        ],
+    },
+    Wanted {
+        level: Level::Wipe,
+        machines: 6,
+        counts: &[
+            "machine lost its disk",
+            "journals went on without two machines",
+            "one more machine held down after the journals healed",
+            "journal went on with one proxy leader",
+            "health showed a replaced machine and one that is down",
+            "status showed a replaced machine and one that is down",
+            "machine registered",
+        ],
+    },
+    Wanted {
+        level: Level::Top,
+        machines: 4,
+        counts: &[
+            "machine asked for a restart",
+            "status with no answer",
+            "journal went on short of a node",
+            "machine with a matchmaker in force held down",
+            "cell settled with its machine back",
+        ],
+    },
+    Wanted {
+        level: Level::TornWrite,
+        machines: MACHINES,
+        counts: &["machine asked for a restart"],
+    },
+    Wanted {
+        level: Level::Rot,
+        machines: MACHINES,
+        counts: &[
+            "machine lost its disk",
+            "node store refused on damage",
+            "lost node found no store",
+            "machine came back without the store of a node",
+            "machine came back without the store of a matchmaker",
+            "machine came back without the store of a replica",
+            "replica store refused on damage",
+            "lost replica starts empty",
+            "lost replica holds again what it reported",
+            "status with a lost store on a machine that answers",
+        ],
+    },
+    Wanted {
+        level: Level::Top,
+        machines: MACHINES,
+        counts: &["machine asked for a restart", "status with no answer"],
+    },
+];
+
+/// What the faults in waves must do at each level, with the aimed seeds beside the
+/// ones that have every fault: a wave took the turn from a controller that
+/// served when it began, and a cell, maybe of another seed, answered a creation
+/// in a later wave.
+const WAVES: [&str; 2] = [
+    "faults take the turn from a controller that served",
+    "creation answered in a later wave",
+];
+
+/// What the runs at `level` with the faults in waves must do.
+#[must_use]
+pub fn waves(level: Level) -> Vec<&'static str> {
+    let mut must = WAVES.to_vec();
+    if level == Level::Top {
+        must.push("register of a replaced machine");
+    }
+    must
+}
+
+/// What the runs that replace every first machine must do.
+pub const REPLACES: [&str; 13] = [
+    "journal got the seats of a lost machine",
+    "first member of the control journal lost its disk",
+    "control journal lost more machines than its first spares",
+    "created journal lost more machines than its first spares",
+    "controller stopped after it gave seats",
+    "machine of the controller lost its disk",
+    "register of a replaced machine",
+    "journal opened at its newest description",
+    "whole cell restarted with no first machine",
+    "init found a cell that healed",
+    "init said ready after a lost disk",
+    "two machines lost at one address",
+    "machine crashed while a journal healed",
+];
+
+/// What the runs at `level` must do in a cell of `machines` machines. A calm level
+/// has no faults, so a member is down only after them.
+#[must_use]
+pub fn of(level: Level, machines: usize) -> Vec<&'static str> {
+    let [under_faults, after] = with_a_member_down(machines);
+    let mut must = [&ALWAYS[..], &[after]].concat();
+    if level != Level::Calm {
+        must.extend([under_faults, "chain: write while the faults run"]);
+    }
+    let own = WANTED
+        .iter()
+        .filter(|one| one.level == level && one.machines == machines);
+    must.extend(own.flat_map(|one| one.counts));
+    must
+}
+
+/// What a night must do at some level. One seed in eight has every attack of
+/// `src/line.rs`, and a truncate while faults run needs a checkpoint.
+const NIGHT: [&str; 2] = [
+    "seed with every attack on the controller",
+    "truncate with no answer while faults ran",
+];
+
+/// The last line of a report. A run that was cut does not have it.
+pub(crate) const END: &str = "end of the report";
+
+/// The counts that no run of a night reached. `reports` holds the name and the
+/// text of each run ([`crate::campaign::Report::text`]).
+///
+/// # Errors
+///
+/// It names each report that does not end with its last line: the run was cut.
+pub fn unreached(reports: &[(String, String)]) -> Result<Vec<&'static str>, String> {
+    let cut = reports
+        .iter()
+        .filter(|(_, text)| text.lines().last() != Some(END));
+    let cut: Vec<&str> = cut.map(|(name, _)| name.as_str()).collect();
+    if !cut.is_empty() {
+        return Err(format!("a run did not end: {}", cut.join(", ")));
+    }
+    let lines = reports.iter().flat_map(|(_, text)| text.lines());
+    let seen: BTreeSet<&str> = lines.filter_map(count).collect();
+    let levels = WANTED.iter().flat_map(|one| of(one.level, one.machines));
+    let runs = levels.chain(waves(Level::Top)).chain(REPLACES);
+    let night: BTreeSet<_> = runs.chain(NIGHT).collect();
+    Ok(night
+        .into_iter()
+        .filter(|one| !seen.contains(one))
+        .collect())
+}
+
+/// The name of the count on `line` of a report.
+fn count(line: &str) -> Option<&str> {
+    let (number, name) = line.trim_start().split_once(' ')?;
+    number.parse::<u64>().ok().map(|_| name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report(counts: impl Iterator<Item = &'static str>) -> (String, String) {
+        let lines = counts.map(|one| format!("       1 {one}"));
+        let lines: Vec<_> = ["calm: 1 seeds, 0 red".to_owned()]
+            .into_iter()
+            .chain(lines)
+            .chain([END.to_owned()])
+            .collect();
+        ("a run".to_owned(), lines.join("\n"))
+    }
+
+    #[test]
+    fn a_night_that_misses_one_count_names_it() {
+        let levels = WANTED.iter().flat_map(|one| of(one.level, one.machines));
+        let all: Vec<_> = levels.chain(WAVES).chain(NIGHT).collect();
+        let missed = "whole cell restarted with no first machine";
+        let rest = REPLACES.into_iter().filter(|one| *one != missed);
+        let mut night = vec![report(all.into_iter()), report(rest)];
+        assert_eq!(unreached(&night), Ok(vec![missed]));
+        night.push(report([missed].into_iter()));
+        assert_eq!(unreached(&night), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn a_run_that_was_cut_is_an_error_that_names_it() {
+        let whole = report(WAVES.into_iter());
+        let among_the_counts = whole.1.replace(END, "");
+        let empty = ("wipe.log".to_owned(), String::new());
+        let cut = ("rot.log".to_owned(), among_the_counts);
+        let judged = unreached(&[whole, empty, cut]);
+        assert_eq!(
+            judged,
+            Err("a run did not end: wipe.log, rot.log".to_owned())
+        );
+    }
+}

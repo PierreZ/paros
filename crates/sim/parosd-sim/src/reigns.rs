@@ -92,6 +92,8 @@ struct Inner {
     joined: BTreeMap<Life, Duration>,
     /// A controller that hears nothing, and until when.
     stall: Option<(Life, Duration)>,
+    /// The controller whose machine stops at its next read.
+    struck: Option<Life>,
     /// The writers whose call was late.
     came_late: BTreeSet<LeaderUuid>,
     /// The requests that a start of a machine wrote, and that got no answer.
@@ -103,6 +105,8 @@ struct Inner {
     mute: Option<LeaderUuid>,
     /// See [`Reigns::hold_truncates`].
     holds_truncates: bool,
+    /// The machines whose last start served to its end.
+    served: BTreeSet<String>,
 }
 
 /// The request of a record of the control journal.
@@ -326,6 +330,13 @@ impl Reigns {
         holder.filter(|life| inner.steps.get(life) == Some(&Step::Serve))
     }
 
+    /// The ip of the machine whose controller serves now.
+    #[must_use]
+    pub fn serving_ip(&self) -> Option<String> {
+        let life = self.serving()?;
+        self.lock().ips.get(&life).cloned()
+    }
+
     /// Did the controller of `life` give its turn up itself?
     #[must_use]
     pub fn resigned(&self, life: Life) -> bool {
@@ -460,6 +471,24 @@ impl Reigns {
         inner.cut = cut;
         inner.came_late.insert(taking.new);
         true
+    }
+
+    /// Was a call that takes the control journal late in this run?
+    #[must_use]
+    pub fn had_a_late_call(&self) -> bool {
+        !self.lock().came_late.is_empty()
+    }
+
+    /// The machine of the controller of `life` stops at the next read of it.
+    pub fn strike(&self, life: Life) {
+        self.lock().struck = Some(life);
+    }
+
+    /// Must the machine of `life` stop now ([`Reigns::strike`])? It answers yes
+    /// one time.
+    #[must_use]
+    pub fn is_struck(&self, life: Life) -> bool {
+        self.lock().struck.take_if(|one| *one == life).is_some()
     }
 
     /// The start `life` hears nothing until `past` the start of its lease.
@@ -610,6 +639,23 @@ impl Reigns {
         inner.open.len() < before
     }
 
+    /// The start `life` of a machine ends, so its controller serves no more.
+    pub fn ends(&self, life: Life) {
+        if self.serving() == Some(life) {
+            let mut inner = self.lock();
+            inner.steps.remove(&life);
+            let ip = inner.ips[&life].clone();
+            inner.served.insert(ip);
+        }
+    }
+
+    /// Did the controller of the start before this one serve until its machine
+    /// at `ip` stopped? Each start of a machine asks it one time.
+    #[must_use]
+    pub fn served_before(&self, ip: &str) -> bool {
+        self.lock().served.remove(ip)
+    }
+
     /// Whether the control journal holds the record of `asked`.
     #[must_use]
     pub fn holds(&self, asked: RequestId) -> bool {
@@ -624,6 +670,12 @@ impl Reigns {
 fn encoded(command: &Command) -> Vec<u8> {
     let record = Record::Command(Cell::encode(command)).encode();
     record.as_bytes().to_vec()
+}
+
+/// Whether `record` books a new journal.
+#[must_use]
+pub fn creates_one(record: &[u8]) -> bool {
+    matches!(command(record), Some(Command::Create { .. }))
 }
 
 /// Whether `record` registers a machine.
