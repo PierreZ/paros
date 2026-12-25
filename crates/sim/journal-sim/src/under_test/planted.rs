@@ -18,11 +18,9 @@ use std::time::Duration;
 use moonpool_sim::{Keep, SimContext, TimeProvider, shard};
 use paros_consensus::journal::JournalId;
 use paros_consensus::matchmaker::{MatchPurpose, ReconfigurePurpose, ToMatchmaker};
-use paros_consensus::membership::QuorumSystem;
 use paros_consensus::{Ballot, Message, NodeId, Slot};
 use paros_journal::config::Address;
 use paros_journal::ports::Network;
-use paros_journal::shard::keep_for;
 use paros_journal::wire::Packet;
 
 use super::starvation::teaches;
@@ -241,10 +239,9 @@ pub enum Edge {
     /// engine may take one store of a configuration more than the quorum
     /// system of the journal tolerates (`Keep::AllBut(f + 1)` of a grid).
     /// The node pool keeps the rule of the journal, so the break is the
-    /// rule of each configuration alone. The rule counts the members that
-    /// a shard declares: a booking or a registration that leaves out lost
-    /// members declares fewer hosts, and the break then asks one copy
-    /// fewer of those hosts.
+    /// rule of each configuration alone. A shard names no lost member and
+    /// still needs what the whole configuration asks, so the break takes one
+    /// copy off that number, whatever is lost.
     OneMore,
 }
 
@@ -276,26 +273,43 @@ impl Edge {
         match self {
             Edge::Within => keep,
             Edge::NoCopy => NO_COPY,
-            Edge::OneMore => Keep::AtLeast(keep.needs(members).saturating_sub(1)),
+            // A number of copies is the one of the whole configuration, also
+            // when the sets name fewer: `needs` would cut it down to them.
+            Edge::OneMore => Keep::AtLeast(match keep {
+                Keep::AtLeast(copies) => copies.saturating_sub(1),
+                keep => keep.needs(members).saturating_sub(1),
+            }),
         }
     }
 }
 
 /// The planted break of a fault rule past the edge: declares each shard of
 /// the nodes of `journal` that [`Edge::breaks`] names again, with the same
-/// members and the rule of `edge` in place of the rule that the quorum
-/// system `quorum` of the journal gives (`keep_for`), so the fault engine
+/// members and the rule of `edge` in place of the rule that the journal
+/// declared last, so the fault engine
 /// may take more stores of a configuration than the journal can heal. The
 /// journal, its machines and the shards of the matchmakers do not change.
 /// Each controller process runs it until the iteration ends, so the rule
 /// still holds after the quiet tail, when the engine checks each shard.
-/// The rule follows from `quorum` and the members alone, so two controllers
+/// The rule follows from the call of the journal alone, so two controllers
 /// that run it declare the same rule, and a shard that the journal declares
 /// again gets it again.
-pub async fn past_the_edge(ctx: &SimContext, journal: JournalId, edge: Edge, quorum: QuorumSystem) {
+///
+/// # Panics
+///
+/// Panics when a shard of the nodes has a state and no call of the journal.
+pub async fn past_the_edge(ctx: &SimContext, journal: JournalId, edge: Edge) {
     let prefix = format!("journal {} ", journal.0);
     let matchmakers = paros_journal::shard::matchmaker_family(journal);
     loop {
+        // The calls of the journal: those of this break come from this file.
+        let events = ctx.shards().events();
+        let declared = |name: &str| {
+            let mut calls = events.iter().rev().filter(|event| {
+                event.name == name && !event.stale && !event.site.starts_with(file!())
+            });
+            calls.find_map(|event| event.keep)
+        };
         for name in ctx.shards().names() {
             if !name.starts_with(&prefix)
                 || name.starts_with(&matchmakers)
@@ -307,13 +321,32 @@ pub async fn past_the_edge(ctx: &SimContext, journal: JournalId, edge: Edge, quo
                 continue;
             };
             let members = state.sets.iter().map(Vec::len).max().unwrap_or(0);
-            let keep = edge.rule(keep_for(quorum, members), members);
+            let keep = edge.rule(declared(&name).expect("the call of the journal"), members);
             if state.keep != keep {
                 shard!(name, keep = keep, sets = state.sets);
             }
         }
         if ctx.time().sleep(PAST_THE_EDGE_POLL).await.is_err() {
             return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Edge, Keep};
+
+    /// A loss takes a member off the sets and keeps the number of copies, so
+    /// the break stays one copy past the edge after each one.
+    #[test]
+    fn one_past_the_edge_is_one_copy_after_each_loss() {
+        for (whole, members, copies) in [(Keep::Majority, 3, 2), (Keep::AllBut(1), 4, 3)] {
+            let past = Keep::AtLeast(copies - 1);
+            assert_eq!(Edge::OneMore.rule(whole, members), past);
+            for lost in 1..=members {
+                let listed = members - lost;
+                assert_eq!(Edge::OneMore.rule(Keep::AtLeast(copies), listed), past);
+            }
         }
     }
 }
