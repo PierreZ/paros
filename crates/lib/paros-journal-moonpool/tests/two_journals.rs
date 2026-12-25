@@ -539,8 +539,8 @@ async fn settled(
             loop {
                 match network.receive().await {
                     Ok(Packet::Feedback { ask, feedback }) if ask == round => match feedback {
-                        Feedback::Node { node, .. } => nodes.push(node),
-                        Feedback::Matchmaker(matchmaker) => matchmakers.push(matchmaker),
+                        Feedback::Node { node, .. } => nodes.push(*node),
+                        Feedback::Matchmaker(matchmaker) => matchmakers.push(*matchmaker),
                         other => break failed(format!("a feedback: {other:?}")),
                     },
                     // The answer to an earlier round.

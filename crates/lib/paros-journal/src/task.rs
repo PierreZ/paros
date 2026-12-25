@@ -258,16 +258,16 @@ pub(crate) fn learn_matchmaker_sets(
 /// members, and a floor can drop every reconfiguration. An address of an old
 /// member costs a message and decides nothing.
 pub(crate) fn learn_members(book: &mut AddressBook, feedback: &Feedback) {
-    let Feedback::Matchmaker(MatchmakerFeedback {
+    let Feedback::Matchmaker(matchmaker) = feedback else {
+        return;
+    };
+    let MatchmakerFeedback {
         registered,
         reconfigured,
         set,
         successor,
         ..
-    }) = feedback
-    else {
-        return;
-    };
+    } = &**matchmaker;
     learn_matchmaker_sets(book, set, successor.as_ref());
     for (_, config) in registered.iter().chain(reconfigured) {
         if !book.learn(config).is_empty() {
@@ -318,7 +318,7 @@ pub(crate) mod tests {
             .with_endpoints([(NodeId(9), endpoint_of(&Address::from("node-9")))].into());
         Packet::Feedback {
             ask: 0,
-            feedback: Feedback::Matchmaker(MatchmakerFeedback {
+            feedback: Feedback::Matchmaker(Box::new(MatchmakerFeedback {
                 id: MatchmakerId(0),
                 set: MatchmakerSet::new(MatchmakerGeneration(0), vec![MatchmakerId(0)]),
                 active: true,
@@ -326,9 +326,10 @@ pub(crate) mod tests {
                 successor: None,
                 lost: false,
                 reconfigured: None,
-                registered: Some((Ballot::default(), config)),
+                registered: Some((Ballot::default(), config.clone())),
+                unretired: Some((Ballot::default(), config)),
                 retired: Vec::new(),
-            }),
+            })),
         }
     }
 
