@@ -28,11 +28,11 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   campaigns again; a round that jumps (a refusal raises the round floor) can land on the same pair
   again. When a proxy leader that reaches no acceptor answers before all the others, or when
   the best column has a member that no proxy leader reaches and each other column is late, every slot goes
-  there for `p * cols` rounds, and nothing is chosen in them; in the next `p * cols` rounds the
+  there in the rounds that skip, and nothing is chosen in them; in the rounds between them the
   pair rule gives it one slot in `p`, or the column one in `cols`, and the journal advances. Each such round lasts one election
   timeout. Before the skip starts, a new leader gives slots to the lost column for two beats, so a
-  lost member costs the first leader that meets it one new round in the rounds that skip, and up to
-  `p * cols` in the others (D19). A leader whose own round trip is
+  lost member costs the first leader that meets it up to three new rounds: the next
+  round that skips is at most three later (D19). A leader whose own round trip is
   longer than its election timeout campaigns again and again, whatever the column: the timeout of a
   deployment must be above it.
 

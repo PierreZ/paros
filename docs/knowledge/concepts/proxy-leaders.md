@@ -89,7 +89,7 @@ leader of paros handles three as proposer and learner, and its node also votes (
   and a stalled log asks for a new round. Liveness is the leader's, never a proxy's. The next
   slots skip that proxy: a proxy answers each beat of the leader (`ProxyHeartbeatAck`), and the
   leader hands no round to one while another one answered a newer beat. It gets slots again once
-  it answers the newest beat too. Every `p * cols` rounds the leader stops or starts to skip, so
+  it answers the newest beat too. The leader skips in every other round, so
   that a slot also gets past a proxy that answers first and reaches no acceptor (`node/proxies.rs`, D14 of [`paper-departures.md`](../../design/paper-departures.md)).
 - **A round that never decides.** It stays pending until a delegation or a beat carries a
   chosen watermark above its slot, until a later ballot reaches the proxy, or until the proxy
@@ -134,7 +134,7 @@ quorum chose (controls `code_belief` in `proxy-leader/` and `proxy_belief` in [`
 ## 7. Liveness
 
 - Proxies are embarrassingly parallel: add them until they are not the bottleneck ([SRSM §3.1]).
-- A dead proxy costs up to `p * cols` new rounds until the leader skips it, then one or two for the
+- A dead proxy costs one or two new rounds until the leader skips it, then one or two for the
   slots it held, never a stuck slot, while at least one proxy lives (the paper deploys `f + 1`
   proxies, [SRSM §3.1]).
 - More machines shorten the expected time to `f` failures ([SRSM §3.1]); a proxy's failure costs
