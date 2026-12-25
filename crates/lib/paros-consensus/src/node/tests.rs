@@ -307,6 +307,29 @@ fn make_leader(nodes: &mut [ColocatedNode], idx: usize) {
     pump(nodes, idx);
 }
 
+/// Node 0 leads `nodes` at a round that skips a proxy leader that is behind
+/// and a late column (`node/proxies.rs`): the rounds alternate, and round 1 does
+/// not skip.
+fn lead_at_a_round_that_skips(nodes: &mut [ColocatedNode]) {
+    make_leader(nodes, 0);
+    nodes[0].step_down();
+    make_leader(nodes, 0);
+}
+
+/// `node` campaigns again until its round is one that skips: three campaigns
+/// at most.
+fn campaign_to_a_round_that_skips(node: &mut ColocatedNode) {
+    for _ in 0..3 {
+        node.step_down();
+        node.campaign();
+        let _ = drain(node);
+        if node.round_skips() {
+            return;
+        }
+    }
+    panic!("one of three rounds in a row skips");
+}
+
 /// Drive a fresh 3-node cluster with node 0 as leader and get slots 0..=2 chosen
 /// everywhere, then return the cluster (`chosen_index` is `Some(Slot(2))`).
 fn cluster_with_three_chosen() -> [ColocatedNode; 3] {
