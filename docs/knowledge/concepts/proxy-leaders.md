@@ -134,8 +134,8 @@ quorum chose (controls `code_belief` in `proxy-leader/` and `proxy_belief` in [`
 ## 7. Liveness
 
 - Proxies are embarrassingly parallel: add them until they are not the bottleneck ([SRSM §3.1]).
-- A dead proxy costs one or two new rounds until the leader skips it, then one or two for the
-  slots it held, never a stuck slot, while at least one proxy lives (the paper deploys `f + 1`
+- A dead proxy costs up to three new rounds: the last one skips it and recovers the slots that it
+  held. It leaves no stuck slot, while at least one proxy lives (the paper deploys `f + 1`
   proxies, [SRSM §3.1]).
 - More machines shorten the expected time to `f` failures ([SRSM §3.1]); a proxy's failure costs
   only latency, because a stalled node's `Recover` opens a new round, which goes to the next proxy, or

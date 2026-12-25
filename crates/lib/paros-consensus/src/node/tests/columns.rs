@@ -22,25 +22,10 @@ fn leader_of(rows: usize, cols: usize, proxies: usize) -> ColocatedNode {
             ColocatedNode::new(&storage, Limits::DEFAULT)
         })
         .collect();
-    make_leader(&mut nodes, 0);
-    // The rounds alternate, and round 1 does not skip.
-    nodes[0].step_down();
-    make_leader(&mut nodes, 0);
+    lead_at_a_round_that_skips(&mut nodes);
     let mut leader = nodes.swap_remove(0);
     let _ = drain(&mut leader);
     leader
-}
-
-/// `node` campaigns again until its round is one that skips.
-fn campaign_to_a_round_that_skips(node: &mut ColocatedNode) {
-    loop {
-        node.step_down();
-        node.campaign();
-        let _ = drain(node);
-        if node.round_skips() {
-            return;
-        }
-    }
 }
 
 /// Member `from` answers the beat of `node` that is `age` beats old.

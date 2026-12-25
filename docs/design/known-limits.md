@@ -32,7 +32,9 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   pair rule gives it one slot in `p`, or the column one in `cols`, and the journal advances. Each such round lasts one election
   timeout. Before the skip starts, a new leader gives slots to the lost column for two beats, so a
   lost member costs the first leader that meets it up to three new rounds: the next
-  round that skips is at most three later (D19). A leader whose own round trip is
+  round that skips is at most three later (D19). That counts rounds, not campaigns: another candidate
+  that raises the round between two campaigns of one leader can keep that leader on rounds of one
+  kind, until a random election timeout changes the order. A leader whose own round trip is
   longer than its election timeout campaigns again and again, whatever the column: the timeout of a
   deployment must be above it.
 
