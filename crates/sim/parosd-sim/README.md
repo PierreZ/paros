@@ -29,9 +29,10 @@ On some seeds, the control journal answers no truncate while faults run, and in
 the quiet tail until a creation landed.
 
 The faults come in one long window, or in waves: two windows with a pause
-between them. A machine restarts every few seconds in most windows, and a
-controller needs about 25 seconds to serve. So in a long window few controllers
-serve, and only a seed in waves surely strikes one that does.
+between them. A machine restarts every few seconds in most windows, and
+after a controller died the cell needs 14 to 19 seconds before the next one can
+start. So in a long window few controllers serve, and only a seed in waves
+surely strikes one that does.
 
 In a third kind of run (`src/replacements.rs`), every first machine loses its
 disk, one after the other, and then the whole cell restarts. After that, no
@@ -89,8 +90,11 @@ state.
   leaves it, names a slot that its store does not hold (`HeldSlots` of
   journal-sim, which has the controls).
 - **One state**: a machine that is asked for a created journal says that there is
-  none, or gives another booking. The client names the position of the creation,
-  or none, as a new client.
+  none, or gives a description that the control journal never held, or held only
+  before the position that the client names. The client names no position, as a new
+  client, or the position of the creation or of the newest description. A booking grows when a machine is replaced,
+  so a machine that is behind may give an older description. At the end of a run,
+  each machine must give the last one.
 - **Format**: a matchmaker does not read back all that it wrote to its store,
   or a node, a matchmaker or a replica finds its store gone or new and no fault
   took it.
@@ -143,8 +147,8 @@ state.
 - **Status**: `parosctl status` shows as one that answers a machine that was
   down for the whole command, or one whose address a new machine has. After the
   faults stop, it does not come to the truth: the machines with their members
-  and spares, the controller, and each journal with its members, its spares and
-  its fault tolerance. Or it takes longer than its time limit.
+  and spares, the controller, and each journal with its members, its spares, its
+  roles that are down and its fault tolerance. Or it takes longer than its time limit.
 - A machine stops with no fault of its disk, or an assert fails. Any fault of its
   disk since its start, or damage that is there, explains a stop: the judge does
   not compare it with the error.
@@ -199,14 +203,15 @@ The names in `Status` are a `parosctl status` that takes no answer for an answer
 (`StatusTrustsSilence`), does not look which machine has an address
 (`StatusTrustsAddress`), believes the first controller or the first members of a
 journal for ever (`StatusKeepsController`, `StatusKeepsMembers`), does not know which
-tasks lost their store (`StatusForgetsLostTasks`), and has no time limit
-(`StatusHasNoLimit`). `ChainKeepsItsEnd` is a client that takes the place
+tasks lost their store (`StatusForgetsLostTasks`), does not look at the roles with
+an index (`StatusForgetsRoles`), and has no time limit (`StatusHasNoLimit`). `ChainKeepsItsEnd` is a client that takes the place
 again and links to the last block that it wrote. `ChainTrustsSilence` is one that
 takes a write with no answer for one that landed. `RegistersUnasked` writes the
 registration of an id that no machine has. `StopsWithNoFault` is a
 machine that stops as if its disk had failed. `NeverSeats` loses
 each record that gives the seats of a lost machine. `FewSpares` books one new
-journal in two with no spares. `NeverTruncates` writes no checkpoint.
+journal in two with no spares. `OpensOld` gives for ever the
+first description of a created journal. `NeverTruncates` writes no checkpoint.
 `TruncatesAtOnce` tries a truncate with no answer again before it takes a request. A judge
 must turn each one red.
 

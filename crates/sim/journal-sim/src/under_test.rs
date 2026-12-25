@@ -84,6 +84,7 @@
 pub mod agreement;
 pub mod aimed_loss;
 pub mod aimed_rot;
+mod base_again;
 pub mod column_wipe;
 pub mod disks;
 pub mod full_disk;
@@ -2288,7 +2289,8 @@ fn refused_blank(ran: Result<(), TaskError>, id: NodeId, task: &Task) -> Result<
 /// where a node store refuses on damage), and aim rot at the records of a
 /// node in an order of crashes that reaches the rare heals of a faulty
 /// record (`aimed_rot`), or that makes a node take an older sealed state from
-/// a peer (`older_state`), in each of `journals`.
+/// a peer (`older_state`), or that makes the scrub of a node write its base
+/// again (`base_again`), in each of `journals`.
 fn nemeses(
     mut builder: SimulationBuilder,
     level: Level,
@@ -2324,6 +2326,11 @@ fn nemeses(
                 .fault_factory(move || Box::new(record_rot::RecordRot { journal }))
                 .fault_factory(move || Box::new(aimed_rot::AimedRot { journal }))
                 .fault_factory(move || Box::new(older_state::OlderState { journal }));
+            // A run that aims keeps its time for its own strike.
+            if aim.is_none() {
+                builder =
+                    builder.fault_factory(move || Box::new(base_again::BaseAgain { journal }));
+            }
         }
     }
     builder

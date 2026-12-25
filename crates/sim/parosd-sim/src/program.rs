@@ -82,16 +82,18 @@ use crate::{GROUP, LIMITS, failed, socket};
 use crate::{replacements, seats};
 
 /// The longest time that one late call of `register` goes on: a cell gives
-/// itself a new controller in that time on most seeds.
-const REGISTER_FOR: Duration = Duration::from_secs(15);
+/// itself a new controller in that time on most seeds. The others end the silent
+/// session of a controller that died after 14 to 19 seconds.
+const REGISTER_FOR: Duration = Duration::from_secs(22);
 
 /// How long the program tries to form the cell while the faults run.
 pub const FORM_FOR: Duration = Duration::from_secs(30);
 
-/// How long the program uses a cell that is formed while the faults run. The
-/// first controller of a cell serves after about 25 seconds, because the lease
-/// of the election is above two call timeouts of a journal. So a shorter time
-/// shows the controller almost only after the faults stopped.
+/// How long the program uses a cell that is formed while the faults run. With
+/// no fault, the first controller of a cell serves after about 3 seconds. But
+/// after a controller died, the others wait 14 to 19 seconds before they end
+/// its session. So a shorter time shows the controller almost only after the
+/// faults stopped.
 pub const USE_FOR: Duration = Duration::from_secs(60);
 
 /// The windows of faults of a run in waves. The cell forms in the first one.
@@ -682,8 +684,13 @@ impl Runtime {
             let lost_nodes = lost(&mut all.map(|(id, on)| (Role::Node(id), on)));
             let all = booking.matchmakers.all();
             let lost_matchmakers = lost(&mut all.map(|(id, on)| (Role::Matchmaker(id), on)));
+            let index = booking.places.iter().map(|(seat, on)| {
+                let on = *on.last().expect("a machine");
+                (seat.role, on, self.record.is_lost(booking, seat.task()))
+            });
             InForce {
                 name,
+                index: index.collect(),
                 nodes,
                 matchmakers,
                 spare_nodes,
@@ -710,9 +717,7 @@ impl Runtime {
         journals(cell).any(|one| {
             let booking = one.entry.booking;
             let answers = |on: &MachineId| states.get(on) == Some(&MachineState::Answers);
-            // `status` says nothing of a replica.
-            let seat = |role: &Role| matches!(role, Role::Node(_) | Role::Matchmaker(_));
-            let mut tasks = (booking.tasks()).filter(|(role, on)| seat(role) && answers(on));
+            let mut tasks = booking.tasks().filter(|(_, on)| answers(on));
             tasks.any(|(role, _)| self.record.is_lost(&booking, role))
         })
     }
@@ -779,8 +784,10 @@ impl Runtime {
         Ok(())
     }
 
-    /// What one of `machines` answers to `open` of `created`, if it has the
-    /// right booking. `None` without an answer before `end`.
+    /// What one of `machines` answers to `open` of `created`. It must be what
+    /// the control journal said of the journal at one position, not before
+    /// the one that the request asks for ([`crate::reigns::Reigns::held`]).
+    /// `None` without an answer before `end`.
     ///
     /// A machine that did not read the creation says "not ready", and never
     /// that there is no such journal: neither to the client that created it,
@@ -792,11 +799,25 @@ impl Runtime {
         end: Duration,
     ) -> SimulationResult<Option<Description>> {
         let id = created.entry.booking.journal;
-        let is_new = self.ctx.random().random_bool(0.5);
+        // A new client names no position. The one that created the journal
+        // names the creation, or a later record: the one that made the newest
+        // description, which no older one may answer.
+        let versions = self.record.reigns().described(id);
+        let position = match (self.ctx.random().random_range(0..4), versions.last()) {
+            (0 | 1, _) => None,
+            (2, Some((newest, _))) => {
+                if versions.len() > 1 {
+                    self.record
+                        .count("journal opened at its newest description");
+                }
+                Some(newest.0)
+            }
+            _ => Some(created.entry.at.0),
+        };
         let request = OpenRequest {
             tenant: created.tenant.to_string(),
             name: journal_name().to_string(),
-            position: (!is_new).then_some(created.entry.at.0),
+            position,
         };
         let calls = self.calls(machines);
         let reply = loop {
@@ -812,8 +833,15 @@ impl Runtime {
                 }
             }
         };
-        let known = Description::from_bytes(&reply.description);
-        if known.as_ref().map(Description::booking) != Some(&created.entry.booking) {
+        let mut known = Description::from_bytes(&reply.description);
+        if self.planted == Some(Break::OpensOld) {
+            known = versions.first().map(|(_, first)| first.clone());
+        }
+        let asked = request.position.map(Seq);
+        let is_right = |known: &Description| {
+            known.booking().journal == id && self.record.reigns().held(known, asked)
+        };
+        if !known.as_ref().is_some_and(is_right) {
             return Err(failed(format!("one state: {id:?} opens as {known:?}")));
         }
         Ok(known)
@@ -1402,6 +1430,23 @@ impl Runtime {
             .collect();
         for machine in self.machines() {
             let client = self.client(vec![machine]);
+            // Before the tenants: a machine reads the control journal again
+            // to list them.
+            for created in journals(cell) {
+                // A machine may be behind, and reads the rest.
+                let last = cell.describe(&created.entry.booking);
+                loop {
+                    let known = self.knows(vec![machine], &created, end).await?;
+                    if known.as_ref() == Some(&last) {
+                        break;
+                    }
+                    if self.over(end) {
+                        let why = format!("liveness: {machine} opens a journal as {known:?}");
+                        return Err(failed(why));
+                    }
+                    self.sleep_up_to(POLL).await?;
+                }
+            }
             loop {
                 if let Some(listed) = seen(client.tenants().await)? {
                     if listed != tenants {
@@ -1416,15 +1461,6 @@ impl Runtime {
                 }
             }
             for created in journals(cell) {
-                let known = self.knows(vec![machine], &created, end).await?;
-                let known = known.ok_or_else(|| {
-                    failed(format!(
-                        "liveness: {machine} does not open a created journal"
-                    ))
-                })?;
-                if known != cell.describe(&created.entry.booking) {
-                    return Err(failed(format!("one state: {machine} gives {known:?}")));
-                }
                 // The tenant has this journal and no other one.
                 let id = created.entry.booking.journal;
                 let of = client.tenant(created.tenant);

@@ -99,6 +99,9 @@ pub enum Break {
     StatusKeepsMembers,
     /// `status` does not know which tasks lost their store.
     StatusForgetsLostTasks,
+    /// `parosctl status` does not look at the replicas, the proxy leaders, the
+    /// batchers and the unbatchers.
+    StatusForgetsRoles,
     /// `parosctl status` has no time limit for its facts.
     StatusHasNoLimit,
     /// A client of a created journal that takes the place again links to the
@@ -118,6 +121,10 @@ pub enum Break {
     NeverSeats,
     /// The controller books a new journal with no spares, one time in two.
     FewSpares,
+    /// A machine gives for ever the first description of a created journal. The
+    /// harness changes what the judge reads: it shows that the judge sees such
+    /// an answer.
+    OpensOld,
     /// The controller writes no checkpoint of the control journal.
     NeverTruncates,
     /// The controller tries a truncate with no answer again at once, and takes
@@ -145,6 +152,7 @@ impl Break {
             | Self::TwoReplicas
             | Self::PastTheEdge
             | Self::MatchmakersStay
+            | Self::OpensOld
             | Self::RetiresNodes
             | Self::LeadsWithoutTerm
             | Self::LeadsLate
@@ -158,6 +166,7 @@ impl Break {
             | Self::StatusKeepsController
             | Self::StatusKeepsMembers
             | Self::StatusForgetsLostTasks
+            | Self::StatusForgetsRoles
             | Self::StatusHasNoLimit
             | Self::ChainKeepsItsEnd
             | Self::ChainTrustsSilence

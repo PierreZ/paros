@@ -25,11 +25,12 @@ use election_sim::event::{Act, Life, Turn};
 use election_sim::line::act;
 use election_sim::truth::Truth;
 use paros_consensus::Value;
-use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
-use paros_control::cell::{Cell, Command, Plan, RequestId, Step};
+use paros_consensus::journal::{JournalId, JournalView, LeaderUuid, Seq};
+use paros_control::cell::{Cell, Command, Description, Plan, RequestId, Step};
 use paros_replicated_state_machine::StateMachine;
 use paros_replicated_state_machine::record::Record;
 
+use crate::creator::journals;
 use crate::seats;
 
 /// A call that takes the control journal.
@@ -67,6 +68,9 @@ struct Inner {
     born_wrong: Option<String>,
     /// The position after the last record of `cell`.
     next: u64,
+    /// Each description that `cell` gave of each created journal, with the
+    /// position of the record that made it, in the order of the positions.
+    described: BTreeMap<JournalId, Vec<(u64, Description)>>,
     /// The last step of each start that ran a controller.
     steps: BTreeMap<Life, Step>,
     /// The starts whose reign waits, after another step.
@@ -144,6 +148,13 @@ impl Inner {
                 // The machines and the program judge what else it did.
                 let did = cell.apply(Seq(self.next), command);
                 self.born_wrong = self.born_wrong.take().or(born.filter(|_| did.is_ok()));
+                for created in journals(cell) {
+                    let now = cell.describe(&created.entry.booking);
+                    let all = self.described.entry(now.booking().journal).or_default();
+                    if all.last().is_none_or(|(_, last)| *last != now) {
+                        all.push((self.next, now));
+                    }
+                }
             }
             self.next += 1;
         }
@@ -162,6 +173,16 @@ impl Inner {
             _ => Ok(()),
         }
     }
+}
+
+/// Whether `one` is a version of `all` that was still the last one after the
+/// record at `asked`. Each version comes with the position that made it.
+fn is_one_of<T: PartialEq>(all: &[(u64, T)], one: &T, asked: Option<Seq>) -> bool {
+    let ends = all.iter().skip(1).map(|(at, _)| Some(*at));
+    all.iter()
+        .zip(ends.chain([None]))
+        .filter(|(_, end)| end.is_none_or(|end| asked.is_none_or(|asked| end > asked.0)))
+        .any(|((_, version), _)| version == one)
 }
 
 fn keep(records: &mut BTreeMap<u64, Vec<u8>>, at: u64, record: &[u8]) -> Result<(), String> {
@@ -208,6 +229,29 @@ impl Reigns {
         let mut inner = self.lock();
         inner.fold();
         inner.cell.clone()
+    }
+
+    /// Each description that the control journal gave of `journal`, the oldest
+    /// first, with the position of the record that made it.
+    #[must_use]
+    pub fn described(&self, journal: JournalId) -> Vec<(Seq, Description)> {
+        let mut inner = self.lock();
+        inner.fold();
+        let all = inner.described.get(&journal).into_iter().flatten();
+        all.map(|(at, one)| (Seq(*at), one.clone())).collect()
+    }
+
+    /// Whether `description` is what the control journal said of its journal
+    /// at one position, after the record at `asked` if there is one. The
+    /// booking of a journal grows, and a machine answers from what it read,
+    /// so an answer may be older than the end of the control journal, and
+    /// never older than the position that the request asks for.
+    #[must_use]
+    pub fn held(&self, description: &Description, asked: Option<Seq>) -> bool {
+        let mut inner = self.lock();
+        inner.fold();
+        let all = inner.described.get(&description.booking().journal);
+        all.is_some_and(|all| is_one_of(all, description, asked))
     }
 
     /// The control journal showed `records` from `from`.
@@ -645,6 +689,20 @@ mod tests {
             new: LeaderUuid(new),
             old: old.map(LeaderUuid),
         }
+    }
+
+    /// The records at 4 and 9 made the versions `a` and `b`.
+    #[test]
+    fn an_answer_is_a_version_that_the_position_allows() {
+        let all = [(4, 'a'), (9, 'b')];
+        let is_right = |one, asked: Option<u64>| is_one_of(&all, &one, asked.map(Seq));
+        assert!(is_right('a', None) && is_right('b', None));
+        assert!(is_right('a', Some(4)) && is_right('a', Some(8)));
+        assert!(is_right('b', Some(4)) && is_right('b', Some(20)));
+        // Its reader named a position where `b` was the last version.
+        assert!(!is_right('a', Some(9)));
+        // The control journal never held it.
+        assert!(!is_right('c', None) && !is_right('c', Some(4)));
     }
 
     /// The answer to the call of the second writer is lost: a later read

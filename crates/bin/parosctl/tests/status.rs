@@ -7,11 +7,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 
-use paros_client::{JournalName, MachineId, TenantId, TenantName, WriteLimits};
+use paros_client::{Description, JournalName, MachineId, TenantId, TenantName, WriteLimits};
 use paros_consensus::journal::{JournalId, WriterMode};
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_consensus::{Ballot, NodeId};
-use paros_control::cell::{Booking, Cell, CellIds, IndexSeat, Plan, Seats, Shape, Task};
+use paros_control::cell::{Booking, Cell, CellIds, IndexRole, IndexSeat, Plan, Seats, Shape, Task};
 use paros_journal::config::Role;
 use paros_journal::wire::Members;
 use paros_protocol::Health;
@@ -33,6 +33,18 @@ fn places(members: [u8; 4]) -> BTreeMap<IndexSeat, Vec<MachineId>> {
     let on = |seat: IndexSeat| members[seat.index as usize];
     let seats = Shape::CELL.index_seats();
     seats.map(|seat| (seat, vec![id(on(seat))])).collect()
+}
+
+/// `booking` with the addresses of the cell.
+fn described(booking: &Booking) -> Description {
+    let ids = CellIds {
+        tenant: TenantId(1),
+        control: JournalId(2),
+        election: JournalId(3),
+    };
+    let machines = (1..=5).map(|n| (id(n), socket(n)));
+    let plan = Plan::new(ids, machines, WriteLimits::DEFAULT).expect("a plan");
+    Cell::formed(&plan).describe(booking)
 }
 
 /// A journal on a 2 x 2 grid: its nodes on `members`, its matchmakers on the
@@ -59,13 +71,6 @@ fn journal(members: [u8; 4], spare: u8) -> JournalFact {
         controllers: three.map(|n| (NodeId(20 + u64::from(n)), id(n))).into(),
         places: places(members),
     };
-    let ids = CellIds {
-        tenant: TenantId(1),
-        control: JournalId(2),
-        election: JournalId(3),
-    };
-    let machines = (1..=5).map(|n| (id(n), socket(n)));
-    let plan = Plan::new(ids, machines, WriteLimits::DEFAULT).expect("a plan");
     let set = three.map(|n| matchmaker(n).0).to_vec();
     JournalFact {
         members: Some(Members {
@@ -76,7 +81,7 @@ fn journal(members: [u8; 4], spare: u8) -> JournalFact {
             matchmakers: MatchmakerSet::new(MatchmakerGeneration::default(), set),
             addresses: BTreeMap::new(),
         }),
-        description: Some(Cell::formed(&plan).describe(&booking)),
+        description: Some(described(&booking)),
         silent: false,
     }
 }
@@ -160,8 +165,13 @@ fn state(facts: &Facts, name: &str) -> JournalState {
 
 /// The text after the sections.
 fn ending(facts: &Facts) -> String {
-    let text = print(&report(facts));
-    text[text.find("The cell is").expect("a sentence")..].to_owned()
+    let report = report(facts);
+    let text = print(&report);
+    let ending = &text[text.find("The cell is").expect("a sentence")..];
+    // The exit code and the text agree.
+    let available = ending.starts_with("The cell is available.");
+    assert_eq!(report.is_available(), available, "{text}");
+    ending.to_owned()
 }
 
 /// The value of a line of the sections.
@@ -188,11 +198,11 @@ Cell:
 
 Journals:
   Tenants                - 2
-  Count                  - 3
+  Count                  - 3, and 2 of the cell
   Health                 - Healing (1 journal has a member that is down)
   Fewest spares left     - 0
 
-The cell is available. 1 machine needs attention:
+The cell is available. 1 journal has a replica or an unbatcher that is down: some writes are slow. 1 machine needs attention:
   10.0.0.4:4500 does not answer
 ";
     assert_eq!(print(&report(&facts)), expected);
@@ -218,7 +228,7 @@ Journals:
   (cell)/control    healthy   members 10.0.0.1:4500, 10.0.0.2:4500, 10.0.0.3:4500, 10.0.0.5:4500   spares 0
   (cell)/election   healthy   members 10.0.0.1:4500, 10.0.0.2:4500, 10.0.0.3:4500, 10.0.0.5:4500   spares 0
   acme/orders       healthy   members 10.0.0.1:4500, 10.0.0.2:4500, 10.0.0.3:4500, 10.0.0.5:4500   spares 0
-  acme/users        healing   members 10.0.0.1:4500, 10.0.0.2:4500, 10.0.0.4:4500, 10.0.0.5:4500   spares 1
+  acme/users        healing   members 10.0.0.1:4500, 10.0.0.2:4500, 10.0.0.4:4500, 10.0.0.5:4500   spares 1   down: replica, proxy leader, batcher, unbatcher
   bank/ledger       healthy   members 10.0.0.1:4500, 10.0.0.2:4500, 10.0.0.3:4500, 10.0.0.5:4500   spares 0
 
 The cell{sentences}"
@@ -255,7 +265,10 @@ fn the_controller_gives_the_state_of_a_machine() {
     );
     let text = print_details(&report);
     assert!(text.contains("  10.0.0.4:4500   unknown "), "{text}");
-    assert!(text.contains("\n  10.0.0.4:4500 is unknown\n"), "{text}");
+    assert!(
+        text.contains("\n  it is not known if 10.0.0.4:4500 answers\n"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -373,7 +386,8 @@ fn a_machine_that_lost_its_disk_counts_in_no_number() {
     // The heal takes the one spare node of a journal.
     let warning = "no spare left (those of the cell count): the next machine that loses its disk must join again before they heal.\n";
     let text = ending(&facts);
-    assert!(text.starts_with("The cell is available.\n"), "{text}");
+    let slow = "The cell is available. 1 journal has a replica or an unbatcher that is down: some writes are slow.\n";
+    assert!(text.starts_with(slow), "{text}");
     assert!(text.ends_with(warning), "{text}");
 
     // A second disk is lost.
@@ -417,7 +431,7 @@ fn with_no_list_of_machines_the_silent_addresses_still_show() {
     assert_eq!(value(&facts, "Machines"), "unknown");
     assert_eq!(
         ending(&facts),
-        "The cell is available. The list of its machines is unknown. 1 machine needs attention:
+        "The cell is available. 1 journal has a replica or an unbatcher that is down: some writes are slow. The list of its machines is unknown. 1 machine needs attention:
   10.0.0.4:4500 does not answer
 "
     );
@@ -435,7 +449,10 @@ fn a_journal_that_gave_no_answer_is_never_healthy() {
         ..users(&mut facts).clone()
     };
     assert_eq!(state(&facts, "acme/users"), JournalState::NoAnswer);
-    assert_eq!(value(&facts, "Health"), "Unknown (the state of 1 journal)");
+    assert_eq!(
+        value(&facts, "Health"),
+        "Unknown (1 journal does not answer)"
+    );
     assert_eq!(value(&facts, "Fault tolerance"), "unknown");
     assert_eq!(value(&facts, "Fewest spares left"), "unknown");
     assert_eq!(
@@ -522,10 +539,9 @@ fn a_journal_with_no_spare_for_a_dead_member_cannot_heal() {
     kill(&mut facts, 3);
     assert_eq!(state(&facts, "acme/users"), JournalState::CannotHeal);
     let health = value(&facts, "Health");
-    assert!(health.starts_with("Cannot heal ("), "{health}");
-    assert!(
-        health.ends_with(" a member that is down, and no spare for it)"),
-        "{health}"
+    assert_eq!(
+        health,
+        "Cannot heal (5 journals cannot change their members)"
     );
     let text = print_details(&report(&facts));
     assert!(
@@ -593,6 +609,96 @@ fn only_a_machine_that_answers_says_that_a_store_is_lost() {
     assert_eq!(waits(&facts) + 1, spares);
 }
 
+/// The journal `users` where nothing is on machine 4 but the task `index` of
+/// each role with an index.
+fn only_index_tasks_on_four(facts: &mut Facts) {
+    *users(facts) = journal([1, 2, 3, 5], 4);
+    let fact = users(facts);
+    let mut booking = fact
+        .description
+        .as_ref()
+        .expect("a journal")
+        .booking()
+        .clone();
+    for (seat, on) in &mut booking.places {
+        if seat.index == 0 {
+            *on = vec![id(4)];
+        }
+    }
+    fact.description = Some(described(&booking));
+}
+
+#[test]
+fn a_journal_with_a_dead_index_task_is_short() {
+    let mut facts = well();
+    only_index_tasks_on_four(&mut facts);
+    assert_eq!(state(&facts, "acme/users"), JournalState::Healthy);
+
+    set_health(&mut facts, 4, Health::Unknown);
+    let healing = JournalState::Healing(Healing::Unknown);
+    assert_eq!(state(&facts, "acme/users"), healing);
+
+    kill(&mut facts, 4);
+    let now = report(&facts);
+    let users_now = line(&now, "acme/users");
+    assert_eq!(users_now.state, JournalState::Short);
+    assert_eq!(users_now.down, IndexRole::ALL.into());
+    // Two of three replicas are left: one more, and no move ends.
+    assert_eq!(users_now.tolerance, Some(0));
+    assert_eq!(
+        value(&facts, "Health"),
+        "Short (1 journal has a task that is down, and no spare for it)"
+    );
+    let text = print_details(&now);
+    assert!(
+        text.contains("acme/users        short     members"),
+        "{text}"
+    );
+
+    // The state of the machine of a second replica is unknown.
+    set_health(&mut facts, 2, Health::Unknown);
+    let unknown = JournalState::Healing(Healing::Unknown);
+    assert_eq!(state(&facts, "acme/users"), unknown);
+    set_health(&mut facts, 2, Health::Answers);
+
+    // A move goes on with two replicas.
+    users(&mut facts).members.as_mut().expect("members").moving = true;
+    let healing = JournalState::Healing(Healing::Moving);
+    assert_eq!(state(&facts, "acme/users"), healing);
+}
+
+#[test]
+fn a_journal_with_one_replica_left_cannot_heal() {
+    let mut facts = well();
+    only_index_tasks_on_four(&mut facts);
+    kill(&mut facts, 4);
+    lose(&mut facts, Role::Replica(1));
+    assert_eq!(state(&facts, "acme/users"), JournalState::CannotHeal);
+    // A move does not end either.
+    users(&mut facts).members.as_mut().expect("members").moving = true;
+    assert_eq!(state(&facts, "acme/users"), JournalState::CannotHeal);
+}
+
+#[test]
+fn a_journal_with_no_task_of_a_role_is_unavailable() {
+    for role in [
+        Role::Replica,
+        Role::ProxyLeader,
+        Role::Batcher,
+        Role::Unbatcher,
+    ] {
+        let mut facts = well();
+        for index in 0..3 {
+            assert_ne!(state(&facts, "acme/users"), JournalState::Unavailable);
+            lose(&mut facts, role(index));
+        }
+        let now = report(&facts);
+        let users = line(&now, "acme/users");
+        assert_eq!(users.state, JournalState::Unavailable, "{role:?}");
+        assert_eq!(users.tolerance, Some(0));
+    }
+}
+
 #[test]
 fn a_member_that_lost_its_store_does_not_answer() {
     let mut facts = well();
@@ -625,15 +731,32 @@ fn a_journal_with_no_quorum_is_unavailable() {
     assert_eq!(report.tolerance, Some(0));
     assert_eq!(
         value(&facts, "Health"),
-        "Unavailable (1 journal has no quorum that answers)"
+        "Unavailable (1 journal does not answer)"
     );
     assert_eq!(
         ending(&facts),
-        "The cell is degraded: 1 journal does not answer. A create waits: 3 machines answer, and a new journal needs 4. 2 machines need attention:
+        "The cell is degraded: 1 journal does not answer. A create waits: 3 machines answer, and a new journal needs 4. 1 journal has a replica or an unbatcher that is down: some writes are slow. 2 machines need attention:
   10.0.0.4:4500 does not answer
   10.0.0.5:4500 does not answer
 "
     );
+}
+
+#[test]
+fn the_health_and_the_last_sentence_count_the_same_journals() {
+    // One journal has too few members that answer, and no leader of another one
+    // answered.
+    let mut facts = well();
+    kill(&mut facts, 4);
+    kill(&mut facts, 5);
+    facts.election = JournalFact {
+        silent: true,
+        ..JournalFact::default()
+    };
+    let said = "2 journals do not answer";
+    assert_eq!(value(&facts, "Health"), format!("Unavailable ({said})"));
+    let sentence = format!("The cell is degraded: {said}.");
+    assert!(ending(&facts).starts_with(&sentence), "{}", ending(&facts));
 }
 
 #[test]
@@ -665,7 +788,7 @@ fn a_journal_of_the_cell_counts_as_every_other_one() {
     let mut facts = well();
     (facts.election.members, facts.election.silent) = (None, true);
     assert_eq!(value(&facts, "Fault tolerance"), "unknown");
-    assert_eq!(value(&facts, "Count"), "3");
+    assert_eq!(value(&facts, "Count"), "3, and 2 of the cell");
     assert_eq!(
         ending(&facts),
         "The cell is degraded: 1 journal does not answer.\n"
@@ -744,19 +867,11 @@ fn a_dead_cell_has_no_good_value() {
         election: JournalFact::default(),
         tenants: None,
     };
-    for title in [
-        "Machines",
-        "Controller",
-        "Fault tolerance",
-        "Tenants",
-        "Count",
-        "Fewest spares left",
-    ] {
-        assert_eq!(value(&facts, title), "unknown", "{title}");
-    }
-    assert_eq!(value(&facts, "Health"), "Unknown (the state of 2 journals)");
-    assert_eq!(
-        ending(&facts),
-        "The cell is unavailable. No machine answered:\n  10.0.0.1:4500\n  10.0.0.2:4500\n"
-    );
+    // Nothing of the tool itself, such as the shape of a new journal, prints as
+    // if the cell had said it.
+    let text = "The cell is unavailable. No machine answered:\n  10.0.0.1:4500\n  10.0.0.2:4500\n";
+    let report = report(&facts);
+    assert_eq!(print(&report), text);
+    assert_eq!(print_details(&report), text);
+    assert!(!report.is_available());
 }

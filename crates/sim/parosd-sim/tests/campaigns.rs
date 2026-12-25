@@ -22,7 +22,7 @@ const ROUND: usize = 6;
 const ROUNDS: usize = 10;
 
 /// What every level must do.
-const ALWAYS: [&str; 32] = [
+const ALWAYS: [&str; 33] = [
     "chain: a client lost its place",
     "chain: a client left in a write",
     "chain: a write with no answer was there",
@@ -51,6 +51,7 @@ const ALWAYS: [&str; 32] = [
     "status showed a machine that is down",
     "status showed a whole cell",
     "status with no controller",
+    "status of a journal short of a role after the faults",
     "late register of a lost machine",
     "control journal truncated",
     "read starts at a checkpoint",
@@ -331,6 +332,7 @@ fn a_cell_outlives_every_first_machine() {
         "created journal lost more machines than its first spares",
         "controller stopped after it gave seats",
         "register of a replaced machine",
+        "journal opened at its newest description",
         "whole cell restarted with no first machine",
         "two machines lost at one address",
         "machine crashed while a journal healed",
@@ -477,6 +479,16 @@ fn a_controller_that_books_no_spares_turns_red() {
 }
 
 #[test]
+fn a_machine_that_opens_a_journal_as_it_was_turns_red() {
+    // Each first machine is replaced, so each journal gets new seats.
+    turn_red(
+        || Campaign::new(Level::Calm, 2).replaces(),
+        Break::OpensOld,
+        &["opens as"],
+    );
+}
+
+#[test]
 fn a_controller_that_never_says_silent_turns_red() {
     turns_red(Level::Calm, Break::NeverSilent, &["health:"]);
 }
@@ -524,6 +536,14 @@ fn a_status_that_keeps_old_members_turns_red() {
 #[test]
 fn a_status_that_forgets_a_lost_store_turns_red() {
     turns_red(Level::Rot, Break::StatusForgetsLostTasks, &["status:"]);
+}
+
+#[test]
+fn a_status_that_forgets_the_roles_with_an_index_turns_red() {
+    // A journal that is falsely healthy, and one whose roles that are down have
+    // no name: each of the two judges must see its own.
+    let rules = ["is healthy, and the machine of its", "status: the truth is"];
+    turns_red(Level::Wipe, Break::StatusForgetsRoles, &rules);
 }
 
 #[test]

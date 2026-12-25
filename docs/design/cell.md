@@ -297,6 +297,15 @@ library in its own machine, and the journal of the election is the only server.
   renewal that landed, by its own clock. The lease is shorter than the timeout,
   so a leader that is cut stops before the others replace it, while the two
   clocks run at about the same speed.
+  By default a lease is 14 s and the timeout is 17 s. A renewal is two calls to
+  the journal: the write, and the read that shows what it did. The lease holds
+  two renewals and the pauses and reads between them, when one write lands but
+  its answer is lost (3 s) and each other call takes up to three quarters of
+  that (`Config::lease_for`). What it does not cover is L39 in
+  `docs/design/known-limits.md`. The price: when the machine of the controller
+  dies, the cell usually has a new one after 16 to 18 s.
+  Writes to the journals go on in that time. A controller that stops in order
+  resigns, and the next one does not wait.
   A candidate that waited can have little of its lease left when its turn
   comes: then it renews once before it leads.
 - **A candidate that cannot read.** Its writes can still land, and they alone
@@ -324,8 +333,8 @@ library in its own machine, and the journal of the election is the only server.
 ## Limits
 
 - After the controller dies, `create` says "not ready" until the election ends
-  the silent session and the next controller read the control journal: about 12
-  seconds with the default times. A client asks for longer than that.
+  the silent session and the next controller read the control journal:
+  usually 16 to 18 seconds with the default times. A client asks for longer than that.
 - The placement knows only what its caller says about the machines that
   answer. A machine that dies right after that can be a member of the new
   journal, and the spares then heal it.
@@ -340,14 +349,16 @@ library in its own machine, and the journal of the election is the only server.
 - `parosctl status` takes the descriptions of the two journals
   of the cell from the first machine that answers. It can be one that did not
   read the last seats yet, and then the command shows an older cell.
-- The fault tolerance of `parosctl status` counts only the nodes and the
-  matchmakers of a journal, until #1987 adds the other roles. After the loss of
-  two machines, a journal can have one proxy leader or one replica left, and
-  `status` does not say that its machine must not stop.
 - While the machine of one replica is down, a client waits for its own re-send,
   0.5 s or more, on about every second write, and on each write when it takes the
   lead every time, as `parosctl write` does. No write is lost
-  (#2090 (a silent replica slows writes)).
+  (#2090 (a silent replica slows writes)). `parosctl status` says that some
+  writes are slow.
+- A new machine runs the proxy leaders, the batchers and the unbatchers of the
+  one that it replaces before it has their seats. `parosctl status` counts them as
+  down until the seats are there: no call says that they run.
+- `parosctl status` counts a replica that starts again from an empty store as
+  whole while it catches up: no call says how much of the log a replica holds.
 - A second machine that is gone for good can take the second of the three
   replicas of a journal. The journal still takes writes, but its next move does
   not end, because `f + 1` replicas must hold the log. It ends when one of the

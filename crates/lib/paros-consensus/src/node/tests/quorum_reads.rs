@@ -2,7 +2,7 @@
 //! reader as an acceptor (`PreRead`) and as a replica (`Read<x, i>`).
 
 use super::*;
-use crate::contract::limits::READ_BATCH;
+use crate::contract::limits::{FILL_PAGE, READ_BATCH};
 use crate::contract::message::ReadAt;
 use crate::membership::ReaderId;
 use crate::reader::Reader;
@@ -392,14 +392,16 @@ fn a_leader_fills_its_frontier_to_a_held_read() {
     }
 }
 
-/// A far index of a linearizable read is filled one page at a time: the `Read` opens one page of
-/// `Noop` rounds, and each tick opens the next while the read waits.
+/// A far index of a linearizable read is filled one page of [`FILL_PAGE`] at a time: the `Read`
+/// opens one page of `Noop` rounds, and each tick opens the next while the read waits. The page
+/// does not follow the recovery page: a recovery page of one fills as fast.
 #[test]
 fn a_far_index_is_filled_one_page_a_tick() {
     let limits = Limits {
-        recovery_page: 2,
+        recovery_page: 1,
         ..Limits::DEFAULT
     };
+    let page = FILL_PAGE as u64;
     let mut nodes: Vec<ColocatedNode> = (0..3)
         .map(|id| limited_node(id, &[0, 1, 2], limits))
         .collect();
@@ -410,28 +412,26 @@ fn a_far_index_is_filled_one_page_a_tick() {
         reply_to: READER,
         ctxs: vec![9],
         at: ReadAt::Linearizable {
-            index: Some(Slot(frontier.0 + 5)),
+            index: Some(Slot(frontier.0 + page + 5)),
             since: Ballot::zero(),
         },
     });
-    assert_eq!(nodes[0].counters().watermark_fills, 2, "one page per call");
-    nodes[0].tick();
     assert_eq!(
         nodes[0].counters().watermark_fills,
-        4,
-        "the tick fills the next page"
+        page,
+        "one page per call"
     );
     nodes[0].tick();
     assert_eq!(
         nodes[0].counters().watermark_fills,
-        6,
-        "the last page stops past the index"
+        page + 6,
+        "the tick fills the last page, which stops past the index"
     );
-    assert_eq!(nodes[0].proposer().next_slot(), Slot(frontier.0 + 6));
+    assert_eq!(nodes[0].proposer().next_slot(), Slot(frontier.0 + page + 6));
     nodes[0].tick();
     assert_eq!(
         nodes[0].counters().watermark_fills,
-        6,
+        page + 6,
         "nothing is left to fill"
     );
 }
