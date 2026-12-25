@@ -255,7 +255,7 @@ jobs:
   # twice as long on a slow runner. Keep the slowest
   # shard under 20 minutes on a normal runner: a job has 30, and about 6 of
   # them go to its build. A runner holds one test for each core, and a test up to
-  # two simulations for each core (about 260 MB for one campaign of journal-sim).
+  # two simulations for each core (about 260 MB for one campaign of journal-sim, 530 MB for one test of parosd-sim).
   journal-sim:
     needs: scope
     if: ${{ needs.scope.outputs.rust == 'true' }}

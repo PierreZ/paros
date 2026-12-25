@@ -71,20 +71,18 @@ fn holds_in_waves(level: Level) {
 fn reaches(campaigns: impl Fn() -> Vec<Campaign>, wanted: &[&str]) {
     let mut seen = BTreeMap::new();
     for _ in 0..ROUNDS {
-        let reports: Vec<Report> = thread::scope(|scope| {
+        let ended: Vec<thread::Result<Report>> = thread::scope(|scope| {
             let running = campaigns().into_iter();
             let running = running.map(|campaign| scope.spawn(move || campaign.run()));
             let running: Vec<_> = running.collect();
-            let ended = running.into_iter().map(ScopedJoinHandle::join);
-            ended
-                .map(|report| report.unwrap_or_else(|panic| resume_unwind(panic)))
-                .collect()
+            running.into_iter().map(ScopedJoinHandle::join).collect()
         });
         // Every red seed of the round, before the first one ends the test.
-        for report in &reports {
+        for report in ended.iter().flatten() {
             println!("{}", report.text());
         }
-        for report in reports {
+        for report in ended {
+            let report = report.unwrap_or_else(|panic| resume_unwind(panic));
             assert!(report.is_green(), "{}", report.text());
             for (what, count) in report.counts {
                 *seen.entry(what).or_insert(0) += count;
