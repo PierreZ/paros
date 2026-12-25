@@ -223,12 +223,15 @@ pub async fn run<P: RpcProviders>(
     let limit = terminal.limit(after, speaks);
     match select(pin!(ended), pin!(limit)).await {
         Either::Left((ended, _)) => ended,
-        Either::Right(_) if matches!(cli.command, Command::Write { .. }) => {
-            Err(Error::Command(CommandError::MaybeWritten))
-        }
-        Either::Right(_) => Err(Error::TimedOut {
-            after,
-            changes: cli.command.changes(),
+        Either::Right(_) => Err(match cli.command {
+            Command::Write { .. } => Error::Command(CommandError::MaybeWritten),
+            Command::Claim { .. } | Command::Release { .. } => {
+                Error::Command(CommandError::MaybeDone)
+            }
+            _ => Error::TimedOut {
+                after,
+                changes: cli.command.changes(),
+            },
         }),
     }
 }

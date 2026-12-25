@@ -114,7 +114,6 @@ impl Description {
             nodes.map(|(id, on)| (id, at(Role::Node(id), on))),
             matchmakers.map(|(id, on)| (id, at(Role::Matchmaker(id), on))),
         )
-        .with_writer_mode(booking.writers)
         .with_members(booking.nodes.members.keys().copied())
         .with_quorum(booking.shape.quorum)
         .with_matchmaker_members(booking.matchmakers.members.keys().copied())

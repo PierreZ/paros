@@ -304,7 +304,7 @@ impl Program {
         let random = MoonpoolRandom(ctx.random().clone());
         let (handle, receiver) = Handle::new(config, me, network, clock, &random);
         let calls = async {
-            while let Err(error) = handle.set_leader(WRITER, None).await {
+            while let Err(error) = handle.set_leader(Some(WRITER), None).await {
                 match error {
                     CallError::Unknown => {}
                     CallError::LeaderRefused(view) if view.leader == Some(WRITER) => break,

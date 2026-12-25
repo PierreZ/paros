@@ -78,7 +78,7 @@
 //! // Each request names its client and a request id that grows.
 //! let client = ClientId(1);
 //! let writer = LeaderUuid(7);
-//! let set_leader = Op::Control(Control::SetLeader { new: writer, old: None });
+//! let set_leader = Op::Control(Control::SetLeader { new: Some(writer), old: None });
 //! let reply_to = ClientAddress(b"client-1".to_vec());
 //! let claim = Request { client, id: RequestId(1), reply_to: reply_to.clone(), op: set_leader };
 //! assert!(matches!(nodes[0].propose(vec![claim]), ProposeResult::Accepted(_)));

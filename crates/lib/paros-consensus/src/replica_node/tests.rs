@@ -8,7 +8,7 @@ use crate::contract::limits::{Limits, READ_TTL_TICKS};
 use crate::contract::mem_storage::MemStorage;
 use crate::contract::message::{Audience, Message, Party, ReadAt};
 use crate::contract::write::WriteOp;
-use crate::journal::state::{JournalState, Outcome, WriterMode};
+use crate::journal::state::{JournalState, Outcome};
 use std::collections::BTreeMap;
 
 use crate::journal::{Command, Control, Entry, LeaderUuid, Seq};
@@ -189,7 +189,7 @@ impl Tier {
     /// Client 1 claims the journal (generation 1) at the next slot.
     fn claim(&mut self, keep: impl Fn(NodeId, &Message) -> bool) {
         let _ = self.nodes[0].propose_anonymous_control(Control::SetLeader {
-            new: LeaderUuid(1),
+            new: Some(LeaderUuid(1)),
             old: None,
         });
         let q = self.drain_node(0);
@@ -1134,10 +1134,7 @@ fn a_trim_point_at_or_below_the_floor_is_a_no_op() {
 /// new first position.
 #[test]
 fn a_truncation_inside_the_first_write_keeps_that_write() {
-    let config = Config {
-        writer_mode: WriterMode::Multi,
-        ..config(10)
-    };
+    let config = config(10);
     let mut replica = ReplicaNode::new(
         crate::membership::ReplicaId(0),
         &MemStorage::new(config),

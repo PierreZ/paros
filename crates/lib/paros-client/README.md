@@ -16,9 +16,15 @@ reading order are in `crates/lib/paros-control`, and the design is in
 - `Tenant::describe(name)` answers the machines that the cell booked for the
   journal.
 
-A journal has one writer. `Journal::take_over` makes the program that writer,
-in the place of the one before, and `Journal::write` writes at the end of the
-journal. The program that lost its place gets `JournalError::Deposed` at its
+A new journal takes the records of everyone: `Journal::append` writes at its
+end. After `JournalError::NoAnswer`, `Journal::settle` asks for the outcome of
+that append again. The same records in a new append can be there two times, also
+when the program starts again: it reads the journal first.
+
+One program can claim the journal. `Journal::take_over` makes the program the
+writer, in the place of the one before, and `Journal::write` writes at the end
+of the journal. An append then gets `JournalError::Claimed`, until
+`Journal::release` opens the journal to everyone. The program that lost its place gets `JournalError::Deposed` at its
 next write, and decides itself whether to take over again. `Journal::read`
 reads page after page. A call with no answer goes again, unchanged, and the
 journal takes a write one time. A write that ends with `JournalError::NoAnswer`
@@ -60,11 +66,14 @@ moonpool-sim: `cargo run -p paros-client --example election`.
 
 - A term is not a lock: a leader that was stopped can go on for a moment after
   another one took over. What it changes outside of the journal of the
-  election needs a fence, such as `SetLeader` of a journal with one writer.
+  election needs a fence, such as `Journal::take_over` of the journal that it writes.
 - The client gives up after `Patience::total`. A `create` may then
   have an effect: `create_as` with the same request id goes on.
 - A call of a `Journal` with no answer opens the journal again one time, with
-  the machines that the cell knows then, and is tried for as long again.
+  the machines that the cell knows then, and is tried for as long again. It does
+  not do so while the outcome of an append is unknown: only the open handle can
+  hear that outcome. When every machine that the handle knows is gone, the
+  program drops the `Journal`, opens a new one and reads it.
 - `Client::init` needs an answer from every machine. When a machine lost its
   disk after it took the plan, the two journals of the cell must show that they
   go on without it: each one answers a read, is in no move, and enough of its nodes and

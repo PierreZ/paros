@@ -17,9 +17,9 @@ use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
 use paros_consensus::journal::{LeaderUuid, Seq};
+use paros_replicated_state_machine::journal::Journal;
 use paros_replicated_state_machine::journal::mem::MemJournal;
-use paros_replicated_state_machine::journal::{Journal, WriterMode};
-use paros_replicated_state_machine::{Error, Member, StateMachine, Tunables};
+use paros_replicated_state_machine::{Error, Member, StateMachine, Tunables, WriterMode};
 
 /// The state: keys and their values.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -176,7 +176,7 @@ async fn run<J: Journal + Copy>(journal: J) {
 }
 
 fn main() {
-    let journal = MemJournal::new(WriterMode::Single);
+    let journal = MemJournal::new();
     // Every call of a MemJournal is ready at its first poll, so one poll
     // runs the whole program; a program on a real journal brings an
     // executor.

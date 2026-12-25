@@ -1258,7 +1258,7 @@ fn a_decision_that_the_one_before_it_truncated_is_dropped() {
         })
     };
     let set = Control::SetLeader {
-        new: LeaderUuid(1),
+        new: Some(LeaderUuid(1)),
         old: None,
     };
     let truncate = Control::Truncate {

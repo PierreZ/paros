@@ -7,14 +7,14 @@ use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use paros_consensus::journal::{JournalId, JournalView, LeaderUuid, Seq, WriterMode};
+use paros_consensus::journal::{JournalId, JournalView, LeaderUuid, Seq};
 use paros_control::cell::reign::{Answer, Reign, Rules, Step, Turn};
 use paros_control::cell::{
     Cell, CellIds, Creation, MachineId, Plan, RequestId, TenantId, TenantName, WriteLimits,
 };
 use paros_replicated_state_machine::journal::mem::MemJournal;
 use paros_replicated_state_machine::journal::{CallError, Journal};
-use paros_replicated_state_machine::{Error, FoldError, Member, Tunables};
+use paros_replicated_state_machine::{Error, FoldError, Member, Tunables, WriterMode};
 
 const RULES: Rules = Rules {
     takeover: Duration::from_secs(8),
@@ -208,7 +208,6 @@ fn every_error_of_a_member_has_its_answer() {
     for error in [
         Error::ManyWriters,
         Error::Fold(FoldError::NoCheckpointAtFloor { at: seq }),
-        Error::Journal(CallError::WrongMode(view)),
         Error::Journal(CallError::TooLarge),
         Error::Journal(CallError::Unexpected),
     ] {
@@ -301,7 +300,7 @@ async fn two_controllers<J: Journal + Copy>(journal: J) {
 
 #[test]
 fn the_holder_of_the_term_takes_the_journal_again() {
-    let journal = MemJournal::new(WriterMode::Single);
+    let journal = MemJournal::new();
     // Every call of a MemJournal is ready at its first poll.
     let run = pin!(two_controllers(&journal));
     let ready = run.poll(&mut Context::from_waker(Waker::noop()));

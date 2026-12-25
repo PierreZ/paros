@@ -68,6 +68,7 @@ drivers=$(docker compose logs --no-log-prefix | grep -c "the runtime is compio o
 [ "$drivers" -eq 5 ] || fail "$drivers machines of 5 say that they run on io_uring"
 
 step_first_record
+step_claim
 [ "${DEMO_BREAK:-}" != forget ] || step_forget
 step_a_machine_dies
 

@@ -34,6 +34,7 @@ pub struct Campaign {
     seeds: usize,
     replay: Option<u64>,
     canary: bool,
+    faults_for: Duration,
     workload: Factory,
 }
 
@@ -52,6 +53,7 @@ impl Campaign {
             seeds: 20,
             replay: None,
             canary: false,
+            faults_for: RUN_FOR + Duration::from_secs(10),
             workload: Arc::new(|system, level, tally| {
                 Box::new(JournalWorkload::new(system, level, tally))
             }),
@@ -67,6 +69,14 @@ impl Campaign {
         workload: impl Fn(Arc<dyn System>, Level, Tally) -> Box<dyn Workload> + Send + Sync + 'static,
     ) -> Self {
         self.workload = Arc::new(workload);
+        self
+    }
+
+    /// Stops the faults after `faults_for` at the latest. They stop before
+    /// that when the workload ends its run.
+    #[must_use]
+    pub fn faults_for(mut self, faults_for: Duration) -> Self {
+        self.faults_for = faults_for;
         self
     }
 
@@ -144,7 +154,7 @@ impl Campaign {
             .apply(self.system.as_ref(), builder)
             .workload_factory(move || workload(Arc::clone(&system), level, tally.clone()))
             .swarm_operations()
-            .chaos_duration(RUN_FOR + Duration::from_secs(10))
+            .chaos_duration(self.faults_for)
             .chaos_until_run_ends();
         let builder = if self.canary {
             builder.check_determinism()

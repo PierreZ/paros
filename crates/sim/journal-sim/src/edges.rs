@@ -24,8 +24,8 @@ use crate::workload::Kind;
 /// An edge of the domain of a call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Edge {
-    /// A write or a truncate under the unset leader uuid, or a `SetLeader`
-    /// to it.
+    /// A write or a truncate under the unset leader uuid while a leader
+    /// leads, or a `SetLeader` to it.
     UnsetLeader,
     /// A write or a truncate under a uuid that never led, or a
     /// `SetLeader` whose `old` never led.
