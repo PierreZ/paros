@@ -220,7 +220,7 @@ pub fn waves(level: Level) -> Vec<&'static str> {
 }
 
 /// What the runs that replace every first machine must do.
-pub const REPLACES: [&str; 9] = [
+pub const REPLACES: [&str; 11] = [
     "journal got the seats of a lost machine",
     "first member of the control journal lost its disk",
     "control journal lost more machines than its first spares",
@@ -230,6 +230,8 @@ pub const REPLACES: [&str; 9] = [
     "register of a replaced machine",
     "journal opened at its newest description",
     "whole cell restarted with no first machine",
+    "two machines lost at one address",
+    "machine crashed while a journal healed",
 ];
 
 /// What the runs at `level` must do in a cell of `machines` machines. A calm level
