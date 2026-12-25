@@ -58,16 +58,10 @@ where
                         self.learn_addresses(&registration.config);
                     }
                 }
-                MatchOutcome::Refused(
-                    MatchRefusal::Released {
-                        newest: Some((_, config)),
-                        ..
-                    }
-                    | MatchRefusal::Retired {
-                        newest: Some((_, config)),
-                        ..
-                    },
-                ) => {
+                MatchOutcome::Refused(MatchRefusal::Released {
+                    newest: Some((_, config)),
+                    ..
+                }) => {
                     self.learn_addresses(config);
                 }
                 MatchOutcome::Refused(_) | MatchOutcome::Probed { .. } => {}

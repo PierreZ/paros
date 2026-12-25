@@ -1908,7 +1908,7 @@ fn mark_answer(answer: &ClientAnswer) {
         // race inside one read window that no steer of the walk aims at. It
         // has no mark. The two places that refuse a call or a read past
         // the bound of a node mark `Busy` themselves. consensus-sim judges
-        // an adoption (`retiring_owner`): no journal walk builds a
+        // an adoption (`retiring`): no journal walk builds a
         // matchmaker that holds a named node retired.
         ClientAnswer::NotServed | ClientAnswer::Busy | ClientAnswer::Adopted => {}
         ClientAnswer::Members(_) => {
@@ -3365,9 +3365,10 @@ mod tests {
         )]));
     }
 
-    /// A matchmaker that refuses a campaign names the newest configuration
-    /// it keeps: a node whose `JournalConfig` names no live node learns its
-    /// members there.
+    /// A matchmaker that refuses a released belief names the newest
+    /// configuration it keeps: a node whose `JournalConfig` names no live
+    /// node learns its members there. (A refusal for a retired node names
+    /// none: the controller's adoption carries the members then.)
     #[test]
     fn a_node_learns_the_members_that_a_refusal_names() {
         let refused = |refusal| {
@@ -3393,25 +3394,24 @@ mod tests {
         ));
         let released = MatchRefusal::Released {
             watermark: Ballot::default(),
-            newest: newest.clone(),
-        };
-        let retired = MatchRefusal::Retired {
-            node: NodeId(3),
             newest,
         };
-        for refusal in [released, retired] {
+        assert!(
+            promises_to_node_9(vec![refused(released), prepare_of_node_9(bare_config())]),
+            "node 9 is a stranger after a released refusal"
+        );
+        for refusal in [
+            MatchRefusal::Inactive,
+            MatchRefusal::Retired { node: NodeId(3) },
+        ] {
             assert!(
-                promises_to_node_9(vec![
+                !promises_to_node_9(vec![
                     refused(refusal.clone()),
                     prepare_of_node_9(bare_config())
                 ]),
-                "node 9 is a stranger after {refusal:?}"
+                "node 9 is known after {refusal:?}"
             );
         }
-        assert!(!promises_to_node_9(vec![
-            refused(MatchRefusal::Inactive),
-            prepare_of_node_9(bare_config())
-        ]));
     }
 
     /// A heartbeat of the node `leader` at `round`, with nodes 1, 2 and 3 in

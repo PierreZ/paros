@@ -335,52 +335,6 @@ impl ColocatedNode {
         );
     }
 
-    /// A matchmaker refused a campaign because its configuration names
-    /// `retired`, a node it holds retired for good
-    /// ([`MatchRefusal::Retired`](crate::matchmaker::MatchRefusal::Retired)),
-    /// and named `config`, the configuration of its highest kept
-    /// registration, at `ballot`. A campaign configuration that no
-    /// matchmaker quorum can take, by the refusals heard, never registers
-    /// again, so the node stores `config` bound to `ballot` for its next
-    /// campaign, in place of an owner's order too. A campaign configuration
-    /// that does not name `retired` or that a quorum may still take, and a
-    /// `config` that names `retired`, that no quorum can take or that lies
-    /// outside the pool, leave the store as it is. This is a choice of which
-    /// earlier configuration a campaign takes, which MMP leaves free
-    /// (`Belief` of `301b57d:specs/tla/owner-config/`): safety comes from `H_b`.
-    pub(super) fn store_replacing_retired(
-        &mut self,
-        retired: NodeId,
-        ballot: Ballot,
-        config: AcceptorConfig,
-    ) {
-        // One refusal proves nothing: the other matchmakers may still take
-        // the configuration. The store moves once no matchmaker quorum can
-        // take it, by the refusals heard (`retired_heard`), and never to a
-        // configuration that no quorum can take either.
-        let current = self.campaign_config();
-        if !current.contains(retired)
-            || !self.quorum_refuses(&current)
-            || config.contains(retired)
-            || self.quorum_refuses(&config)
-            || !config.is_drawn_from(&self.pool)
-        {
-            return;
-        }
-        probe!(
-            reachable,
-            "matchmaking: a refusal naming a retired node stores the configuration a matchmaker keeps"
-        );
-        self.store_config(StoredConfig {
-            bound: Bound::Heard(ballot),
-            config,
-        });
-        assert!(
-            !self.campaign_config().contains(retired),
-            "the next campaign names no node a matchmaker holds retired"
-        );
-    }
-
     /// Record that `acceptors`/`acceptors_since` just moved: if the new
     /// configuration names this node, the ballot it is bound to is the newest
     /// at which this node was a member. Called from every assignment to
