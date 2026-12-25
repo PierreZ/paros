@@ -825,7 +825,7 @@ impl Runtime {
     }
 
     /// `status` comes to the truth: `health` says of each machine of `cell` in
-    /// service whether it answers. One that does not is held down.
+    /// service whether it answers. One that does not is held down, or gone for good.
     async fn true_status(
         &self,
         cell: &Cell,
@@ -1670,7 +1670,7 @@ impl Runtime {
             Err(InitError::NoAnswer(at)) if self.record.has_left(&at.ip().to_string()) => {
                 return Ok(());
             }
-            Ok(formed) if self.record.lost_one_for_good() => {
+            formed if self.record.lost_one_for_good() => {
                 return Err(failed(format!(
                     "cell init: {formed:?}, and a machine of it is gone for good"
                 )));
@@ -1710,7 +1710,7 @@ impl Runtime {
     /// Then one machine that answers stops, if every journal can go on without it
     /// ([`Runtime::hold_one`]), and the controller says the health of that cell too.
     async fn true_health(&self, cell: &Cell) -> SimulationResult<()> {
-        // Every machine runs under the id that is in service.
+        // Every machine that is not gone runs under the id that is in service.
         let in_service = cell.machines().iter().filter(|(_, one)| one.in_service);
         let health = |id: MachineId| {
             if self.is_on_the_departed(cell, id) {

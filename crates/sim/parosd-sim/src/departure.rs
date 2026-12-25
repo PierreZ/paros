@@ -8,6 +8,10 @@
 //! moonpool's fault engine judges the stop, and refuses it when a journal cannot
 //! lose what the machine carries. Then the machine only restarts, and the next try
 //! takes another one.
+//!
+//! On half of the seeds it also takes a machine that lost its disk, as soon as it
+//! runs again and before its new id registers. The journals lost these copies
+//! before, so the engine permits it often.
 
 use std::time::Duration;
 
@@ -23,6 +27,9 @@ const WAIT_MS: std::ops::Range<u64> = 5_000..30_000;
 /// The time before the next try, in milliseconds. Where machines lose their disks,
 /// a journal can lose one more only between two repairs, and that time is short.
 const AGAIN_MS: std::ops::Range<u64> = 2_000..8_000;
+
+/// How often it looks for a machine that has an empty disk.
+const LOOK: Duration = Duration::from_millis(50);
 
 fn record_of(ctx: &FaultContext) -> Option<Record> {
     ctx.state().get::<Record>(KEY)
@@ -42,11 +49,26 @@ impl FaultInjector for Departure {
         if !ctx.random().random_bool(0.5) {
             return Ok(());
         }
+        let takes_empty = ctx.random().random_bool(0.5);
+        let is_empty = |ip: &String| {
+            let waits = record_of(ctx).is_some_and(|record| record.waits_for_its_new_id(ip));
+            waits && !ctx.is_dead(ip)
+        };
         let mut waits = WAIT_MS;
         loop {
-            let wait = ctx.random().random_range(waits);
+            let wait = Duration::from_millis(ctx.random().random_range(waits));
             waits = AGAIN_MS;
-            ctx.sleep(Duration::from_millis(wait)).await?;
+            let mut empty = None;
+            if takes_empty {
+                let mut slept = Duration::ZERO;
+                while slept < wait && empty.is_none() && !ctx.chaos_shutdown().is_cancelled() {
+                    ctx.sleep(LOOK).await?;
+                    slept += LOOK;
+                    empty = ctx.ips_in_group(GROUP).into_iter().find(is_empty);
+                }
+            } else {
+                ctx.sleep(wait).await?;
+            }
             if ctx.chaos_shutdown().is_cancelled() {
                 return Ok(());
             }
@@ -63,7 +85,8 @@ impl FaultInjector for Departure {
             if up.is_empty() {
                 continue;
             }
-            let ip = &up[ctx.random().random_range(0..up.len())];
+            let any = ctx.random().random_range(0..up.len());
+            let ip = &empty.unwrap_or_else(|| up.swap_remove(any));
             ctx.crash(ip)?;
             if ctx.is_dead(ip) {
                 record.leaves(ip);

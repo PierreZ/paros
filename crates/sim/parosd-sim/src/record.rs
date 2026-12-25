@@ -133,6 +133,14 @@ struct Inner {
     story: Vec<String>,
 }
 
+impl Inner {
+    /// Whether the machine at `ip` can run: one that is held down, or gone for
+    /// good, runs nothing.
+    fn can_run(&self, ip: &str) -> bool {
+        !self.held.contains(ip) && self.left.as_deref() != Some(ip)
+    }
+}
+
 /// What the store of a matchmaker holds, from the writes of its task.
 struct Written {
     /// With each write that the store answered.
@@ -547,6 +555,19 @@ impl Record {
     #[must_use]
     pub fn has_left(&self, ip: &str) -> bool {
         self.lock().left.as_deref() == Some(ip)
+    }
+
+    /// Whether the machine at `ip` runs with an empty disk, and the cell still has
+    /// the id that it lost in service there.
+    #[must_use]
+    pub fn waits_for_its_new_id(&self, ip: &str) -> bool {
+        let Some(cell) = self.reigns().cell() else {
+            return false;
+        };
+        let inner = self.lock();
+        let lost = inner.machines.get(ip).and_then(|one| one.gone.last());
+        let serves = lost.and_then(|id| cell.machines().get(id));
+        inner.up.contains(ip) && serves.is_some_and(|one| one.in_service)
     }
 
     /// Whether a machine is gone for good.
@@ -981,9 +1002,7 @@ impl Record {
         let inner = self.lock();
         let now = |at: SocketAddr, task: &Task| {
             let ip = at.ip().to_string();
-            // A machine that is held down, or gone for good, runs nothing.
-            let up = !inner.held.contains(&ip) && inner.left.as_ref() != Some(&ip);
-            let machine = inner.machines.get(&ip).filter(|_| up)?;
+            let machine = inner.machines.get(&ip).filter(|_| inner.can_run(&ip))?;
             Some((machine.id?, machine.running.contains_key(task)))
         };
         shape::stopped(cell, now).collect()
@@ -1117,12 +1136,13 @@ impl Record {
 
     /// Each replica of `cell` that lost its store, is booked on a machine that
     /// has the id of the booking, and does not hold again what it reported. A
-    /// machine that is held down holds nothing again before it is back.
+    /// machine that is held down holds nothing again before it is back, and one
+    /// that is gone for good never does.
     pub(crate) fn behind(&self, cell: &Cell) -> Vec<Task> {
         let inner = self.lock();
         let runs = |on: MachineId| {
             let mut machines = inner.machines.iter();
-            machines.any(|(ip, one)| one.id == Some(on) && !inner.held.contains(ip))
+            machines.any(|(ip, one)| one.id == Some(on) && inner.can_run(ip))
         };
         let all = cell.bookings().flat_map(|booking| {
             let tasks = booking.tasks().filter(|(_, on)| runs(*on));
@@ -1323,6 +1343,8 @@ mod tests {
         assert!(!behind(), "its machine is down");
         record.give_back(&ip);
         assert!(behind(), "its machine is back");
+        record.leaves(&ip);
+        assert!(!behind(), "its machine is gone for good");
     }
 
     fn floor(round: u64) -> [MatchmakerWriteOp; 1] {

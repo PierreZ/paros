@@ -197,7 +197,9 @@ At the levels with long down times, in half of the windows with faults,
 The fault engine refuses the stop when a journal cannot lose the machine. No
 machine takes its address, so the cell gives its seats to nobody, and must be
 whole with one machine less. A run that replaces every first machine has no
-departure, because it needs each address again.
+departure, because it needs each address again. An aimed run has none, because
+only the stops that hit the controller strike there. On half of the seeds the
+departure also takes a machine that lost its disk, before its new id registers.
 
 At the levels with rot, `src/rot.rs` also damages every copy of one record of
 a node. The store of that node then refuses to load, and its machine must

@@ -480,7 +480,7 @@ fn a_journal_that_forgets_a_record_turns_red() {
     turns_red(
         Level::Calm,
         Break::ForgetsARecord,
-        &["the journal acknowledged"],
+        &["whole: every record: the journal acknowledged"],
     );
 }
 

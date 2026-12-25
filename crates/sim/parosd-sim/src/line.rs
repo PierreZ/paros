@@ -1,7 +1,7 @@
 //! The line between a machine and a journal of its cell.
 //!
 //! It notes every call for the judges ([`crate::reigns`], [`crate::ledger`]).
-//! It holds seven planted breaks. And it brings four faults that are rare
+//! It holds planted breaks. And it brings four faults that are rare
 //! without help.
 //!
 //! The controller **stops** just after a write that it owes an answer for,

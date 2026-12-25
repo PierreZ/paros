@@ -210,7 +210,8 @@ impl Campaign {
             level
         }
         .kinds();
-        // A run that replaces every first machine needs each of them back.
+        // A run that replaces every first machine needs each of them back. An
+        // aimed run has only the stops that hit the controller.
         let departs = level >= Level::LongDown && matches!(mode, Mode::Long | Mode::Waves);
         if departs {
             kinds.push(Kind::Stop);
