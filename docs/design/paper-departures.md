@@ -585,7 +585,7 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   can count before it. So rot that strikes a spare after its pass is found as late as rot that strikes a
   member. At the pace of a member the node also rests after each scrub, 15 times as long as the
   scrub took and 10 s at most, so that a slow disk keeps time for the journal
-  (`Tunables::scrub_rest`). After a whole pass that found no damage, a node that owes no pass waits
+  (`Tunables::scrub_rest`). A replica rests in the same way. After a whole pass that found no damage, a node that owes no pass waits
   2 s before the next one (`Tunables::scrub_pass_rest`), so an idle journal does not read its small
   store without end. The price: rot in such a store is found after about 2.5 s and not 0.5 s, and
   the space of dead learned entries comes back as much later. The wait is shorter than the 4 s of

@@ -278,7 +278,17 @@ pub struct Tunables {
     ///
     /// [`Storage`]: crate::ports::Storage
     pub storage_timeout: Duration,
-    /// How many times the time of a scrub a node then rests from it
+    /// How long a node or a replica keeps learned slots in memory before it
+    /// writes them on their own. They need no sync: the votes of a quorum hold
+    /// each value, and a crash that takes them makes the task learn them
+    /// again. So they go to the disk in front of the next write that needs a
+    /// sync, and only a journal with no such write comes to this limit. A beat
+    /// reads it, so a task that waits for its disk writes them later. A larger
+    /// value makes a crash of a quiet journal take more slots, and leaves a
+    /// damaged learned record unrepaired for longer. Floor: none; with zero
+    /// each beat writes them.
+    pub learned_wait: Duration,
+    /// How many times the time of a scrub a node or a replica then rests from it
     /// ([`Storage::scrub`]). The beats alone would give the scrub the same
     /// number of reads on every disk. A machine runs the nodes of many
     /// journals on one disk, and on a slow one the votes and the reads of the
@@ -297,7 +307,7 @@ pub struct Tunables {
     /// slow disk unread for longer. Floor: none; with zero a node does not
     /// rest for the disk.
     pub scrub_rest_most: Duration,
-    /// The rest of a node after a scrub ended a pass over its whole store and
+    /// The rest of a node or a replica after a scrub ended a pass over its whole store and
     /// found no damage, unless the node owes another pass. An idle journal
     /// has a small store, and the node would read all of it again at each
     /// scrub, for ever. A larger value leaves rot in a small store unread for
@@ -306,6 +316,15 @@ pub struct Tunables {
 }
 
 impl Tunables {
+    /// The rest that a check of a store owes to the other work of its disk,
+    /// after the check waited `took` for that disk ([`Self::scrub_rest`],
+    /// [`Self::scrub_rest_most`]).
+    #[must_use]
+    pub fn rest_after(&self, took: Duration) -> Duration {
+        took.saturating_mul(self.scrub_rest)
+            .min(self.scrub_rest_most)
+    }
+
     /// The default tunables: a beat every 50 ms, an election timeout of
     /// 10 to 20 beats, at most 32 times longer after lost campaigns, a leader
     /// that repeats its beat at most 60 times (3 s) while it waits for its
@@ -315,7 +334,8 @@ impl Tunables {
     /// of a `FoundationDB` transaction), batches of at most 16 requests
     /// that wait 1 ms for more, a re-send of a request after 500 ms with no
     /// reply, a node that holds at most 4,096 calls, reads and readers, a
-    /// storage call that fails after 30 s, and a rest of 15 times the time of
+    /// storage call that fails after 30 s, learned slots that wait 1 s for a
+    /// sync, and a rest of 15 times the time of
     /// a scrub, 10 s at most, and one of 2 s after a whole pass.
     pub const DEFAULT: Self = Self {
         tick: Duration::from_millis(50),
@@ -333,6 +353,7 @@ impl Tunables {
         batch_delay: Duration::from_millis(1),
         resend: Duration::from_millis(500),
         storage_timeout: Duration::from_secs(30),
+        learned_wait: Duration::from_secs(1),
         scrub_rest: 15,
         scrub_rest_most: Duration::from_secs(10),
         scrub_pass_rest: Duration::from_secs(2),
