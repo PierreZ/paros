@@ -19,12 +19,8 @@ use moonpool_sim::{FaultContext, FaultInjector, RandomProvider, RebootKind, Simu
 use crate::record::{KEY, Record};
 use crate::{GROUP, socket};
 
-/// The most time that the program uses the cell while this runs.
-pub const USE_FOR: Duration = Duration::from_secs(240);
-
-/// The faults go on after the restart of the whole cell until a machine that
-/// replaced another one lost its disk too, and for this long at most.
-pub const MORE_FOR: Duration = Duration::from_secs(90);
+/// When the faults stop, if they did not do all of this before.
+pub const FAULTS_FOR: Duration = Duration::from_secs(280);
 
 /// The time between two looks at the cell, in milliseconds.
 const WAIT_MS: std::ops::Range<u64> = 1_000..5_000;

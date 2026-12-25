@@ -305,16 +305,12 @@ pub enum MatchRefusal {
     Inactive,
     /// The configuration names `node`, which this matchmaker allowed to
     /// retire from the journal (#1002 (retire fence gaps)): a later Phase 1
-    /// could never have its promise. `newest` is the highest registration
-    /// the matchmaker keeps that names no node it holds retired. Once no
-    /// matchmaker quorum can take the candidate's configuration, the
-    /// candidate stores `newest` (when it does not name `node` and is drawn
-    /// from its pool) and campaigns with it next.
+    /// could never have its promise. The candidate picks no other
+    /// configuration from it: the journal controller gives it one
+    /// (`ColocatedNode::adopt_registered`).
     Retired {
         /// The retired node the configuration names.
         node: NodeId,
-        /// The highest registration this matchmaker keeps, if any.
-        newest: Option<(Ballot, AcceptorConfig)>,
     },
     /// The belief is bound below this matchmaker's GC floor, and the
     /// matchmaker keeps no registration of the same configuration

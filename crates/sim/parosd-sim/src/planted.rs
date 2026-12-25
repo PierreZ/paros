@@ -9,8 +9,8 @@
 //! outside. [`Break::StoresAnotherValue`] changes what a store writes,
 //! [`Break::ForgetsARecord`] what a node answers (`journals.rs`), and
 //! [`Break::OpensByNameAlone`] what a client asks (`wall.rs`).
-//! [`Break::PastTheEdge`] stops more machines than a journal can lose
-//! (`program.rs`). [`Break::MatchmakersStay`] loses what the controllers of a
+//! [`Break::PastTheEdge`] stops more machines than a journal can lose, and
+//! [`Break::InitTrustsMachines`] takes their disks (`program.rs`). [`Break::MatchmakersStay`] loses what the controllers of a
 //! journal send, and [`Break::RetiresNodes`] adds a call to it (`watch.rs`).
 //! The breaks of `status` change what
 //! `parosctl` read, and [`Break::HealthHidesTask`] what the judge of the health
@@ -65,6 +65,14 @@ pub enum Break {
     /// At the end, two machines stop that carry nodes of one journal. A grid of
     /// 2 x 2 has then no whole row or no whole column.
     PastTheEdge,
+    /// At the end, two machines that carry nodes or matchmakers in force of one
+    /// journal of the cell lose their disks, and the harness reads the refusal of `cell
+    /// init` as "ready". It shows that the judge sees a "ready" for a dead cell.
+    InitTrustsMachines,
+    /// The harness reads the "ready" of `cell init` as a refusal when a journal
+    /// of the cell lost a quorum of its first members, and healed. It shows that
+    /// the judge sees such a refusal.
+    InitTrustsPlan,
     /// While a machine is held down at the end, the controllers of the journals
     /// say nothing to a matchmaker, so no set of matchmakers moves.
     MatchmakersStay,
@@ -88,8 +96,10 @@ pub enum Break {
     HealthHidesTask,
     /// A round of the health check takes the answer of a new machine for the
     /// one of the machine that had its address before. The harness changes what
-    /// the judge reads: it shows that the judge sees such a round. The check of
-    /// the id itself has its tests in paros-control.
+    /// the judge reads: it shows that the judge sees such a round. It also keeps
+    /// the record that registers the new machine from the control journal, so
+    /// that the machine stays at the old address. The check of the id itself has
+    /// its tests in paros-control.
     HealthTrustsAddress,
     /// `parosctl status` takes a machine that does not answer for one that
     /// does.
@@ -178,6 +188,8 @@ impl Break {
             | Self::TwoProxyLeaders
             | Self::TwoReplicas
             | Self::PastTheEdge
+            | Self::InitTrustsMachines
+            | Self::InitTrustsPlan
             | Self::MatchmakersStay
             | Self::OpensOld
             | Self::RetiresNodes

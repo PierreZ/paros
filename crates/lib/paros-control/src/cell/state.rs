@@ -16,6 +16,7 @@ use super::bytes::{Reader, Writer};
 use super::command::{Command, Created, Done, Refusal};
 use super::description::Description;
 use super::id::{JournalName, MachineId, RequestId, TenantId, TenantName};
+use super::index::Index;
 use super::placement::{self, Booking, Fault, LAST_ID, Wanted, free_after};
 use super::plan::{FIRST_ID, Plan, WriteLimits};
 use super::shape::{IndexSeat, Shape};
@@ -106,6 +107,7 @@ pub struct Cell {
     control: Booking,
     election: Booking,
     tenants: BTreeMap<TenantName, Tenant>,
+    index: Index,
 }
 
 impl Cell {
@@ -128,6 +130,7 @@ impl Cell {
             control: plan.control().clone(),
             election: plan.election().clone(),
             tenants: BTreeMap::new(),
+            index: Index::default(),
         }
     }
 
@@ -174,6 +177,31 @@ impl Cell {
         let journals = self.tenants.values().flat_map(|one| one.journals.values());
         let journals = journals.map(|entry| &entry.booking);
         [&self.control, &self.election].into_iter().chain(journals)
+    }
+
+    /// The booking of `journal` of `tenant`.
+    fn booking(&self, tenant: TenantId, journal: JournalId) -> Option<&Booking> {
+        let own = [&self.control, &self.election];
+        let own = own.into_iter().find(|one| one.journal == journal);
+        let booking = own.or_else(|| {
+            let (tenant, name) = self.index.journal(journal)?;
+            Some(&self.tenants.get(tenant)?.journals.get(name)?.booking)
+        });
+        booking.filter(|one| one.tenant == tenant)
+    }
+
+    /// [`Cell::booking`], to give it seats.
+    fn booking_mut(&mut self, tenant: TenantId, journal: JournalId) -> Option<&mut Booking> {
+        let own = [&mut self.control, &mut self.election];
+        let own = own.into_iter().find(|one| one.journal == journal);
+        let booking = if let Some(own) = own {
+            own
+        } else {
+            let (tenant, name) = self.index.journal(journal)?;
+            let journals = &mut self.tenants.get_mut(tenant)?.journals;
+            &mut journals.get_mut(name)?.booking
+        };
+        (booking.tenant == tenant).then_some(booking)
     }
 
     /// The machine in service at `socket`.
@@ -425,15 +453,19 @@ impl Cell {
 
     /// Whether `id` can name a new tenant.
     fn new_tenant_id(&self, id: TenantId) -> Result<(), Refusal> {
-        let mut used = self.tenants.values().map(|tenant| tenant.id);
-        let bad = id == TenantId(0) || id == self.control.tenant || used.any(|one| one == id);
-        if bad { Err(Refusal::UsedId) } else { Ok(()) }
+        let used = id == self.control.tenant || self.index.tenant(id).is_some();
+        if used || id == TenantId(0) {
+            Err(Refusal::UsedId)
+        } else {
+            Ok(())
+        }
     }
 
     /// Whether `id` can name a new journal. The id is unique in the cell, not
     /// only in the tenant.
     fn new_journal_id(&self, id: JournalId) -> Result<(), Refusal> {
-        let used = self.bookings().any(|booking| booking.journal == id);
+        let own = [self.control.journal, self.election.journal];
+        let used = own.contains(&id) || self.index.journal(id).is_some();
         if used || id == JournalId(0) {
             Err(Refusal::UsedId)
         } else {
@@ -458,6 +490,7 @@ impl Cell {
             at,
             journals: BTreeMap::new(),
         };
+        self.index.add_tenant(id, name.clone());
         self.tenants.insert(name, tenant);
         Ok(Done::CreatedTenant(Created { id, at }))
     }
@@ -470,9 +503,10 @@ impl Cell {
         booking: Booking,
     ) -> Result<Done, Refusal> {
         let journal = booking.journal;
-        let mut tenants = self.tenants.values();
-        let tenant = tenants.find(|tenant| tenant.id == booking.tenant);
-        if let Some(known) = tenant.ok_or(Refusal::UnknownTenant)?.journals.get(&name) {
+        let owner = self.index.tenant(booking.tenant);
+        let owner = owner.ok_or(Refusal::UnknownTenant)?.clone();
+        let tenant = self.tenants.get(&owner).ok_or(Refusal::UnknownTenant)?;
+        if let Some(known) = tenant.journals.get(&name) {
             let journal = known.booking.journal;
             return repeated(known.request, request, journal, known.at).map(Done::Created);
         }
@@ -483,15 +517,15 @@ impl Cell {
         self.next_id = booking
             .ids_from(self.next_id)
             .map_err(Refusal::BadBooking)?;
-        let mut tenants = self.tenants.values_mut();
-        let tenant = tenants.find(|tenant| tenant.id == booking.tenant);
+        let tenant = self.tenants.get_mut(&owner);
         let journals = &mut tenant.ok_or(Refusal::UnknownTenant)?.journals;
         let entry = JournalEntry {
             request,
             at,
             booking,
         };
-        journals.insert(name, entry);
+        journals.insert(name.clone(), entry);
+        self.index.add_journal(journal, owner, name);
         Ok(Done::Created(Created { id: journal, at }))
     }
 
@@ -506,8 +540,7 @@ impl Cell {
         controller: Option<NodeId>,
         places: &BTreeSet<IndexSeat>,
     ) -> Result<Done, Refusal> {
-        let is_it = |one: &Booking| (one.tenant, one.journal) == (tenant, journal);
-        let booking = self.bookings().find(|one| is_it(one));
+        let booking = self.booking(tenant, journal);
         let booking = booking.ok_or(Refusal::UnknownJournal)?;
         self.in_service(on)?;
         let missed = self.missed(booking, on);
@@ -525,11 +558,7 @@ impl Cell {
         }
         let ids = kinds.iter().filter_map(|(id, _)| *id);
         self.next_id = free_after(ids, self.next_id).map_err(Refusal::BadBooking)?;
-        let journals = self.tenants.values_mut();
-        let journals = journals.flat_map(|tenant| tenant.journals.values_mut());
-        let own = [&mut self.control, &mut self.election].into_iter();
-        let mut bookings = own.chain(journals.map(|entry| &mut entry.booking));
-        let booking = bookings.find(|one| is_it(one));
+        let booking = self.booking_mut(tenant, journal);
         let booking = booking.ok_or(Refusal::UnknownJournal)?;
         booking.nodes.spares.extend(node.map(|id| (id, on)));
         let matchmaker = matchmaker.map(|id| (id, on));
@@ -715,7 +744,7 @@ impl StateMachine for Cell {
 
     fn restore(bytes: &[u8]) -> Option<Self> {
         let mut input = Reader::new(bytes)?;
-        let cell = Self {
+        let mut cell = Self {
             limits: input.limits()?,
             next_id: input.u64()?,
             last: {
@@ -751,9 +780,11 @@ impl StateMachine for Cell {
                 };
                 Some((name, tenant))
             })?,
+            index: Index::default(),
         };
         input.end()?;
         cell.check().ok()?;
+        cell.index = Index::of(&cell.tenants);
         Some(cell)
     }
 }

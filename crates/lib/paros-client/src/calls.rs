@@ -245,6 +245,11 @@ impl<P: RpcProviders> Calls<P> {
         &self.machines
     }
 
+    /// How long the calls go on.
+    pub(crate) fn patience(&self) -> Patience {
+        self.patience
+    }
+
     /// The end of the patience of a call that starts now.
     pub(crate) fn end(&self) -> Duration {
         self.providers.time().now() + self.patience.total

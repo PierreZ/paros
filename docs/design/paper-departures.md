@@ -6,8 +6,7 @@ does not give: a rule that replaces a rule of the paper, or a rule where the pap
 Each entry gives the paper's text, the paros rule, the reason, and the check that decides it (a
 check that passes with the rule and a control that fails without it), or, for an older entry, says that it
 has no control, and why. A check named `specs/tla/<folder>/` is a hand TLA+ model at commit
-`301b57d`; a new entry's check is a simulation judge while Specular
-runs are postponed (`docs/specular.md`), and the entry says that no Specular run checked it.
+`301b57d`; a new entry's check is a simulation judge, and the entry says that no model checked it.
 
 A PR that adds a departure adds its entry here, with its check. A PR that removes one removes its
 entry. A knowledge card (`docs/knowledge/concepts/`) points to
@@ -77,7 +76,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   In the same way it goes past an acceptor that left a round with no answer for
   `READ_SILENT_TICKS`, until that one answers any question. SRSM §3.4 lets a reader ask any
   row, so this changes no safety rule: the judges are `READ_PAST_SILENCE` and `ROW_SERVES` of
-  consensus-sim (`cluster/silent.rs`), and no Specular model checks it. The read index
+  consensus-sim (`cluster/silent.rs`), and no model checks it. The read index
   is the maximum watermark raised to the basis's fence. Two rows of a full-column grid never meet, so a Phase 1 of ballot b takes one promise in each row of
   each older configuration of `H_b` (the seal, #1209 (seal each row of a full grid),
   `AcceptorConfig::has_phase1_seal`). Why: a read on an old configuration can miss a write of a
@@ -122,7 +121,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   of a new ballot, and GC with it (`gc_covered`), until that replica answers again; a tier
   of 2f + 1 avoids it. Check of this part: the walks `seated_again` and `seated_again_moved` of
   consensus-sim. The oracle `FLOOR_SEATED` turns red when the leader keeps the highest report, and
-  when it counts a report to an earlier ballot. No Specular run checked it.
+  when it counts a report to an earlier ballot. No model checked it.
   On a matchmaker deployment the floor point never passes the leader's own chosen prefix
   (`ColocatedNode::floor_point`), and a leader that jumps past its prefix and past its acceptor
   floor stops leading (`end_past_floor`), because a trim point names no ballot. A member then
@@ -135,7 +134,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   that it misses, also when no client writes (`on_chosen_watermark`). Check of
   this part: the three tests of `node/tests/gc.rs` over `an_old_leader_beats_on`, and the walk
   `old_leader` of consensus-sim, where the oracle `FLOOR_HELD` turns red without the bound on the
-  floor point. Check of the pull: `node/tests/gc_tier.rs`. No Specular run checked it. Check of the rest: [`specs/tla/replica-watermark/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/replica-watermark/),
+  floor point. Check of the pull: `node/tests/gc_tier.rs`. No model checked it. Check of the rest: [`specs/tla/replica-watermark/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/replica-watermark/),
   `replica-watermark-ballots/` and `replica-watermark-live/` (the controls `live_top`, a
   campaign from the highest single report, and `report_before`, a report before the log is on
   disk, fail). The rule holds while at most f of the f + 1 learners that report a slot fail. A
@@ -255,7 +254,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   decision, so the choice changes no safety rule. Check: the walk `lost-proxy` of `consensus-sim`,
   with the controls `DeafToProxies` (the leader hears no answer), `PromptBeats` (an answer hides
   that the proxy leader is slow), `DeafToReturned` (a proxy leader that comes back gets no
-  slot) and `FirstTakesAll` (the leader skips in every round). No Specular run checked it yet (#1949 (questions for Specular)).
+  slot) and `FirstTakesAll` (the leader skips in every round). No model checked it yet (#1949 (questions for a model check)).
 - **D15. The replica tier of a journal is a fixed list, a lost replica starts again empty under
   its index, and the nodes still learn.** SRSM §3.3 has a fixed set of replicas and no disk
   fault; frankenpaxos never replaces a replica. paros-journal: `JournalConfig::replicas` is fixed
@@ -273,7 +272,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   floor point holds neither the slot nor its vote. Control: the unit test
   `a_lost_replica_is_no_copy_until_it_holds_what_it_reported`; without the rule, the engine
   takes a second replica before the first one learned again, and acknowledged slots are gone
-  (#2078). #1949 holds the question of the lost store for Specular. Each node keeps its
+  (#2078). #1949 (questions for a model check) holds the question of the lost store. Each node keeps its
   learned log beside the tier (the module doc of `replica_node.rs` says why a node stays a
   learner). Why: a replica is named by its index (`ReplicaId::replier_of`, the rows of a read),
   so the tier keeps its indexes. Check: journal-sim runs a tier of two or three replicas on most
@@ -307,7 +306,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   `lost-member-direct` (no proxy leader) of `consensus-sim`, with the controls `AnswersForTheLost` (the leader never knows that the member is
   late), `PairColumn` (a proxy leader derives the column), `SkipsEveryRound` (the pair rule never
   stands), `PairRuleInTurns` (on `lost-member-direct`: the leader skips only in turns) and `DeafToTheReturnedMember` (the column of a member that comes back gets no slot). No
-  Specular run checked it yet (#1949 (questions for Specular)).
+  model checked it yet (#1949 (questions for a model check)).
 
 - **D16. Under a majority, Phase 2 asks every acceptor.** SRSM §3.1: the leader must "send at
   least f + 1 Phase2a messages to the acceptors", and its `3f + 4` messages for each command
@@ -375,8 +374,8 @@ refusal counts as no answer), Phase 1 over every configuration of `H_b`, GC with
 of `C_b` that hold the slots below it: the floor is how the leader informs that quorum, MMP §3.5
 and §4.5, #1781 (GC scenario 3), M9), and a configuration chosen
 from outside (§4.2: the journal controller is the owner, `consensus-rules.md`, "The stored
-configuration"). A node also takes a configuration from a matchmaker's refusal: M4, and the
-`Retired` refusal (M11). Region 2 uses scenario 3 too (M9). The departures:
+configuration"). A node also takes a configuration from a matchmaker's `Released` refusal
+(M4). Region 2 uses scenario 3 too (M9). The departures:
 
 - **M1. A removed acceptor stops only after every matchmaker checks it.** MMP §3.4: once f + 1
   matchmakers answered `GarbageB⟨i⟩`, "those acceptors can be shut down" (§4.5: "Old configs shut
@@ -392,7 +391,15 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   (`ask_all_tomb` passes; `fence_none`, `fence_volatile`, `fence_durable`, `ask_quorum` and
   `ask_quorum_tomb` fail). The node counts only an answer that echoes the floor of its own check
   (#1686 (stale probe answer as a retirement agreement)): no control, because every answer that
-  agrees comes with a durable record (`node/tests/retire_fence.rs` pins the guard).
+  agrees comes with a durable record (`node/tests/retire_fence.rs` pins the guard). A node
+  records which matchmaker refused for which node (`RetiredHeard`). A leader refuses a move onto
+  a configuration that those refusals leave with no matchmaker quorum, and a node refuses such an
+  order or adoption (`ReconfigureRefusal::Retired`): that configuration can never register. The
+  node picks no other configuration from the refusal. With no leader, or while rule 2 holds on
+  `LeadershipMoves`, the journal controller gives a node a configuration that a matchmaker keeps registered (rule 1b, `Order::Adopt`,
+  `ColocatedNode::adopt_registered`; #1692 (no leader after a check of a named node), #1875 (the
+  owner orders a node directly)). Check: consensus-sim `retiring` heals the no-leader state
+  of #1692 (`HEALED`); the control `Mutant::NoAdopt` drops each adoption and turns `HEALED` red.
 - **M2. The retirement records cross a matchmaker handover as a meet.** The paper says nothing on
   it, as for M1. paros: the successor set keeps a node retired only when every frozen member of the
   stop quorum holds it retired (`close_stop`), and a member that activates replaces its own records.
@@ -420,7 +427,8 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
 - **M4. A matchmaker refuses a stored configuration that every GC floor passed.** MMP §4.2 lets any
   configuration campaign. paros: a matchmaker refuses a belief bound below its GC floor whose
   configuration it keeps no registration of (`MatchRefusal::Released`), and the refusal names the
-  configuration in force, which the node stores (#1808 (refuse a stale stored configuration)). Why:
+  configuration in force, which the node stores (#1808 (refuse a stale stored configuration)),
+  unless the `Retired` refusals it heard leave that configuration no quorum (M1). Why:
   the faults may have taken the members of that old configuration for good, and its registration
   above the floor would leave every later Phase 1 short. Check: [`specs/tla/owner-config/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/owner-config/) (`stale`
   passes; the control `stale_none` breaks `Electable`).
@@ -485,14 +493,14 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
     `ColocatedNode::propose_in`, `recover_by_new_round` in `node/recover.rs`), so that a member
     leads the new configuration. The refusal makes the wait end under a load that never
     stops; a round that never decides ends the leadership at the election timeout. Check: no
-    model yet (runs are postponed, #1949 (questions for Specular)); `consensus-sim` judges it
+    model yet (#1949 (questions for a model check)); `consensus-sim` judges it
     (`REMOVED_LEADER_ENDS`, the control `Mutant::UndrainedLeader`).
   - The controller orders a leader to step down past a stranded node (`ColocatedNode::step_down`,
     rule 2 of `paros-controller`), while a matchmaker set is in force and the fresh nodes hold a
     Phase 1 quorum. Check: [`specs/tla/stranded/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/stranded/) (`belief` passes; the control
     `outside` fails). The model reads the belief of the node; the rule reads the configuration
     of its next campaign (`NodeFeedback::next_member`), which no model checked yet (#1949
-    (questions for Specular)).
+    (questions for a model check)).
   - The controller orders a leader to step down past a registration above it that no node above
     the leader campaigns for, and the node campaigns above it (`MatchmakerFeedback::registered`,
     rule 2 of `paros-controller`; #1880 (registration above the leader)), while the fresh nodes
@@ -518,7 +526,7 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   `node/gc.rs`, #1962 (GC lets the last copies go)). Without it, the floors of `C_b` can rest on
   the learners of the old configuration, and these retire with the last copies. The oracle
   `GC_HELD` of consensus-sim judges it, and the walk `slow_learners` turns it red without the
-  rule. No Specular run checked it. Check of the first part: [`specs/tla/node/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/) (`mm` passes with `Gc = "floor"`; the
+  rule. No model checked it. Check of the first part: [`specs/tla/node/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/) (`mm` passes with `Gc = "floor"`; the
   control `mm_gc_learned`, which asks a Phase-2 quorum of `C_b` to have learned each slot below
   the frontier, and `mm_gc_early` fail).
 - **M10. A matchmaker answer and a promise come in pages.** MMP §3.2: a matchmaker computes
@@ -535,31 +543,6 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   same. Check: [`specs/tla/abandoned-ballot/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/abandoned-ballot/) (`page` passes, a long check that CI does not run;
   the controls `page_owners`, a page that misses an owner, and `page_newest`, a page that keeps
   only the newest record of a configuration, fail).
-- **M11. A node replaces a configuration that the matchmakers hold dead for a retired node.**
-  MMP §4.2: the owner chooses each configuration, and §3.2 has no retirement record. In paros a
-  matchmaker refuses a registration that names a node it holds retired (`MatchRefusal::Retired`,
-  M1). A node records which matchmaker refused for which node (`RetiredHeard`). When those
-  matchmakers leave its campaign configuration with no quorum, the node stores the configuration
-  of the highest registration that the refusal names, if no quorum refuses it
-  (`store_replacing_retired` in `node/helpers.rs`). The node also does not take a `Released`
-  refusal's configuration (M4) when the refusals heard leave that configuration no quorum. A
-  leader refuses a move onto such a configuration, and a node refuses such an order
-  (`ReconfigureRefusal::Retired`). Why (#1692 (no leader after a check of a named node)): two
-  controllers race. The first orders a reconfiguration that names a node, and only one
-  matchmaker takes it. The second asks the retirement check of that node, and the remaining
-  matchmakers agree and hold the node retired. In paros the owner orders only through a leader,
-  and a node with a stale belief takes that reconfiguration from a `Released` refusal. With no
-  node-side rule, every live node can then campaign on a configuration that no matchmaker quorum
-  takes, and no leader is elected again. Check: [`specs/tla/retire-takeover/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-takeover/) shows the problem
-  (`takeover_reach`, with no rule, violates `Takeover`). `takeover_skip` passes an older form of
-  the rule, in which a membership probe gave the fallback; no model checks the fallback to the
-  configuration that the refusal names. [`specs/tla/owner-config/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/owner-config/) shows that an owner that may
-  order at any time always has a configuration that wins (`Orderable`), but no model checks an
-  owner that orders only through a leader. A removal of this rule needs a simulation
-  judge with a red control first. The liveness check of `owner-config/` with per-node stored
-  configurations, beats and `Released` refusals is a question for a later Specular run (#1949).
-  The owner does the same from outside (rule 1b of the journal controller, `Order::Adopt`,
-  `ColocatedNode::adopt_registered`; #1875 (the owner orders a node directly)).
 - **M12. A node is a spare only once a scrub read its whole store.** Neither paper says anything on
   it: both take stable storage that keeps what it wrote. MMP reuses a node that left (M3). paros: a
   node reports in its feedback that its store is whole (`Feedback::Node::whole`) once a scrub read
@@ -616,7 +599,7 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   because the leader of that floor could collect, and what may be forgotten is a fact about the
   whole cell. So the floor is also true for a member of a later matchmaker set, which that leader
   never asked: a handover keeps the highest floor for the same reason. Check: two TLC models, whose text and results are in the PR that
-  added this entry; no Specular run checked it yet. Safety: `Abandon.tla` of
+  added this entry; no other model checked it yet. Safety: `Abandon.tla` of
   [`specs/tla/abandoned-ballot/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/abandoned-ballot/)
   with the new step passes, and each new step is a GC step of the old model; the control, a
   candidate that sends its own ballot, breaks `Agreement`. Liveness: after the faults stop, one of
@@ -641,7 +624,7 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   Liveness rests on a driver whose election timeout grows after each lost campaign (the
   `Patience` of paros-journal, L34) and on M15: with a fixed timeout range and a paged campaign, the
   nodes outside the configuration end the members' campaigns, because no `Prepare` of a member
-  reaches them. Check: no Specular run checked the rule (Specular is postponed). journal-sim is
+  reaches them. Check: no model checked the rule. journal-sim is
   the control: the seed has no leader without the rule; `node/tests/election.rs` pins the rule.
 - **M15. A long campaign keeps the nodes outside its configurations quiet.** MMP §3: a candidate
   sends Phase 1 to the acceptors of the configurations in `H_b`, and to no other node. A `Promise`
@@ -661,7 +644,7 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   names hold `keep_alive`, `keeps_a_spare_quiet` or `a_nack_of`,
   `a_late_nack_of_a_spare_does_not_depose_the_leader`, and the journal simulation, whose settle
   judge turns red without the keep-alive.
-  No Specular run checked it.
+  No model checked it.
 - **M16. A node with no leader asks the matchmakers whom to contact.** Neither paper says how a
   machine that joins finds the live nodes: MMP §4 has an external service that knows them. paros: a
   node of paros-journal that knows no leader asks the matchmakers for their feedback at each announce
@@ -672,7 +655,7 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   contact: the node takes no configuration, no ballot and no matchmaker set from it, and it counts in
   no quorum. The pool of the core grows by these names, and the pool decides only with whom a node
   talks and which names it knows: a configuration still comes from the leader, the owner, or a match
-  answer or a refusal of the node's own campaign (M4, M11). Why: when every node of its
+  answer or a refusal of the node's own campaign (M4). Why: when every node of its
   `JournalConfig` is lost, a new node knows no live node, and a refusal below the floor names no
   configuration, so the leader and the new node never meet. Check:
   `a_node_that_knows_only_lost_nodes_finds_the_members_through_the_matchmakers` and the journal simulation, whose settle judge turned red without it.
@@ -710,5 +693,5 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   of `matchmaker/tests.rs` whose names hold `in_pages`, `restarts_in_a_bootstrap`,
   `another_transfer`, `fifth_transfer`, `held_set` or `do_not_match_their_digest`, and of
   `matchmaker/reconfigurer/tests.rs` whose names hold `ten_pages`, `repeated_ask`, `first_page_just_sent` or
-  `outsider_ack`. No Specular
-  run checked it (Specular is postponed): the question is on #1949.
+  `outsider_ack`. No model
+  checked it: the question is on #1949 (questions for a model check).

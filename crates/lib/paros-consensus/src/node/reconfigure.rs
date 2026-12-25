@@ -349,7 +349,7 @@ impl ColocatedNode {
             });
             // The round floor is not durable: after a restart, the first
             // campaign may open at or below `at`, until a matchmaker's
-            // refusal raises it again, as on the path of M11.
+            // `Stale` refusal raises it again.
             self.round_floor = self.round_floor.max(at.round);
         }
         // Postconditions: the next campaign registers the adopted

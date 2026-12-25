@@ -4,9 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
 
-use paros_consensus::NodeId;
 use paros_consensus::journal::{JournalId, Seq, WriterMode};
-use paros_consensus::membership::MatchmakerId;
+use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
+use paros_consensus::{Ballot, NodeId};
+use paros_control::cell::health::{Report, TaskHealth};
 use paros_control::cell::placement::Fault;
 use paros_control::cell::plan::PlanError;
 use paros_control::cell::team::TEAMS_PER_MACHINE;
@@ -16,6 +17,7 @@ use paros_control::cell::{
     Task, TenantId, TenantName, WriteLimits, lost, work,
 };
 use paros_journal::config::Role;
+use paros_journal::wire::Members;
 use paros_replicated_state_machine::StateMachine;
 
 fn socket(n: u8) -> SocketAddr {
@@ -212,20 +214,73 @@ fn a_plan_books_the_two_journals_of_the_cell() {
 }
 
 #[test]
-fn a_cell_that_lost_two_first_members_of_a_journal_keeps_no_quorum() {
+fn a_journal_healed_when_its_move_ended_and_its_quorums_run() {
     let plan = plan(5);
-    assert!(plan.keeps_quorums(|_| true));
-    for booking in [plan.control(), plan.election()] {
-        let nodes: Vec<MachineId> = booking.nodes.members.values().copied().collect();
-        let matchmakers: Vec<MachineId> = booking.matchmakers.members.values().copied().collect();
-        for members in [nodes, matchmakers] {
-            assert!(!plan.keeps_quorums(|id| !members[..2].contains(&id)));
-        }
-    }
-    for n in 1..=5 {
-        let one = MachineId(n);
-        assert!(plan.keeps_quorums(|id| id != one), "one loss is healed");
-    }
+    let control = plan.control();
+    let seats = &control.matchmakers;
+    let first: Vec<_> = seats.members.iter().map(|(id, on)| (*id, *on)).collect();
+    let (spare, on) = seats.spares.iter().next().expect("a spare");
+    let members = |set: &[(MatchmakerId, MachineId)], moving| Members {
+        since: Ballot::zero(),
+        members: control.nodes.members.keys().copied().collect(),
+        pool: Vec::new(),
+        moving,
+        matchmakers: MatchmakerSet::new(
+            MatchmakerGeneration(0),
+            set.iter().map(|(id, _)| *id).collect(),
+        ),
+        addresses: BTreeMap::new(),
+    };
+    // Each machine answers, and the tasks of `lost` lost their stores.
+    let reports = |lost: &[Role]| -> Vec<Report> {
+        let report = |machine: &MachineId| Report {
+            machine: *machine,
+            position: None,
+            tasks: control
+                .tasks()
+                .filter(|(_, on)| on == machine)
+                .map(|(role, _)| {
+                    let health = if lost.contains(&role) {
+                        TaskHealth::Lost
+                    } else {
+                        TaskHealth::Runs
+                    };
+                    let task = Task {
+                        tenant: control.tenant,
+                        journal: control.journal,
+                        role,
+                    };
+                    (task.name(), health)
+                })
+                .collect(),
+        };
+        plan.machines().keys().map(report).collect()
+    };
+    let healed = |set: &[_], lost: &[Role]| control.healed(&members(set, false), &reports(lost));
+    let one = Role::Matchmaker(first[0].0);
+    let two = [one, Role::Matchmaker(first[1].0)];
+    assert!(healed(&first, &[one]), "one loss");
+    let moving = control.healed(&members(&first, true), &reports(&[]));
+    assert!(!moving, "a move goes on");
+    assert!(!healed(&first, &two), "two losses before a handover");
+    // The set that took the place of the first one names the spare.
+    let next = [(*spare, *on), first[1], first[2]];
+    assert!(healed(&next, &two));
+    let three = [two[0], two[1], Role::Matchmaker(first[2].0)];
+    assert!(!healed(&next, &three));
+    // A matchmaker that this booking does not name proves nothing.
+    let unknown = (MatchmakerId(u64::MAX), first[2].1);
+    assert!(!healed(&[unknown, first[1], first[2]], &two));
+    // The first and the third node are a column of the 2 x 2 grid: the leader
+    // still answers, and no other node can take its place.
+    let nodes: Vec<Role> = control
+        .nodes
+        .members
+        .keys()
+        .map(|id| Role::Node(*id))
+        .collect();
+    assert!(healed(&first, &nodes[..1]));
+    assert!(!healed(&first, &[nodes[0], nodes[2]]));
 }
 
 #[test]
@@ -761,6 +816,53 @@ fn a_state_that_no_record_builds_is_refused() {
     let at = find(other);
     twice[at..at + 8].copy_from_slice(&used.0.to_le_bytes());
     assert_eq!(Cell::restore(&twice), None);
+}
+
+/// The cell finds a tenant and a journal by id, so each id is there once.
+#[test]
+fn a_state_with_an_id_of_two_tenants_or_journals_is_refused() {
+    // No other bytes of the state look like these ids.
+    let tenants = [
+        TenantId(0xA1A2_A3A4_A5A6_A7A8),
+        TenantId(0xB1B2_B3B4_B5B6_B7B8),
+    ];
+    let journals = [
+        JournalId(0xC1C2_C3C4_C5C6_C7C8),
+        JournalId(0xD1D2_D3D4_D5D6_D7D8),
+    ];
+    let mut cell = formed(&plan(5));
+    let mut at = cell.position().0..;
+    let mut write = |cell: &mut Cell, command| {
+        let at = Seq(at.next().expect("a position"));
+        assert!(cell.apply(at, command).is_ok());
+    };
+    for (index, text) in ["one", "two"].into_iter().enumerate() {
+        let (owner, orders) = (tenant(text), name("orders"));
+        let created = cell.create_tenant(&owner, RequestId(1), tenants[index]);
+        let Ok(Creation::Write(command)) = created else {
+            panic!("a new tenant");
+        };
+        write(&mut cell, command);
+        let created = cell.create(&owner, &orders, RequestId(2), journals[index], |_| true);
+        let Ok(Creation::Write(command)) = created else {
+            panic!("a new journal");
+        };
+        write(&mut cell, command);
+    }
+    let bytes = cell.checkpoint();
+    assert_eq!(Cell::restore(&bytes), Some(cell));
+    for [id, other] in [tenants.map(|id| id.0), journals.map(|id| id.0)] {
+        let mut twice = bytes.clone();
+        let mut changed = 0;
+        for at in 0..=twice.len() - 8 {
+            if twice[at..at + 8] == other.to_le_bytes() {
+                twice[at..at + 8].copy_from_slice(&id.to_le_bytes());
+                changed += 1;
+            }
+        }
+        assert!(changed > 0);
+        assert_eq!(Cell::restore(&twice), None, "{id:x} for {other:x}");
+    }
 }
 
 #[test]

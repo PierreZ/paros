@@ -1,10 +1,13 @@
-//! A leader on a hard disk beats while it waits for the disk, under moonpool-sim.
+//! A leader on a hard disk beats while it waits for the disk, and a follower
+//! answers, under moonpool-sim.
 //!
 //! A hard disk makes about 120 operations each second, and one call of a store
 //! is many of them: a commit, or a scrub that reads one small batch after the
 //! other. Such a call outlasts the election timeout of the followers, and the
 //! node is one task, which waits for it. So the leader repeats its beat meanwhile
-//! (`Tunables::repeated_beats`).
+//! (`Tunables::repeated_beats`), and a follower repeats its last answer: a leader
+//! that misses the answers of a member reports it silent, and the controller
+//! replaces it.
 //!
 //! The run has no fault: only the disks are slow. A program writes one record
 //! after the other for a minute. The judge stands at the network of each node:
@@ -12,7 +15,11 @@
 //! be silent for half of the shortest election timeout. It leaves the ballot when
 //! it asks for a new round, or when it hears a ballot of another node: that last
 //! silence counts too, since it is the one that can cost the journal. The control
-//! is a leader that repeats no beat: the judge is red on every seed.
+//! is a leader that repeats no beat: the judge is red on every seed. A second
+//! judge stands there for the followers: between two answers at one ballot, a
+//! follower must not be silent for the shortest election timeout, which is the
+//! least window in which a leader counts the answers. Its control is a
+//! follower that repeats no answer.
 //!
 //! The judge does not count the leaders: a node that just won has no beat to
 //! repeat yet, and another node may win then (L37 of
@@ -77,7 +84,7 @@ fn failed(error: impl std::fmt::Display) -> SimulationError {
     SimulationError::InvalidState(error.to_string())
 }
 
-/// The journal, whose leader repeats a beat `repeated` times at most.
+/// The journal, whose nodes repeat a beat or an answer `repeated` times at most.
 fn config(repeated: u64) -> JournalConfig {
     let node = |n| (NodeId(n), address(socket(n), &format!("node-{n}")));
     let matchmaker = |n| {
@@ -94,7 +101,16 @@ fn config(repeated: u64) -> JournalConfig {
     config
 }
 
-/// The network of a node, with the judge of its beats.
+/// The nodes that a run judges. No node repeats anything in a control, so each
+/// control judges one kind only: it shows that this judge alone is red.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Judges {
+    Both,
+    Leaders,
+    Followers,
+}
+
+/// The network of a node, with the judges of its beats and its answers.
 struct Judged<N> {
     network: N,
     time: SimTimeProvider,
@@ -102,12 +118,35 @@ struct Judged<N> {
     /// The highest ballot that the node used or heard, and when it beat last
     /// there, if it leads at it.
     seen: Mutex<(Ballot, Option<Duration>)>,
+    /// The ballot of the last answer to a beat of the node, and when it left.
+    answered: Mutex<(Ballot, Duration)>,
+    judges: Judges,
 }
 
 impl<N> Judged<N> {
+    /// The node answers a beat of `ballot`: it was not silent for too long since
+    /// its last answer there. A silence that no later answer at that ballot ends
+    /// is not judged here: the follower may have no leader then.
+    fn judge_answer(&self, ballot: Ballot) {
+        if self.judges == Judges::Leaders {
+            return;
+        }
+        let now = self.time.now();
+        let mut answered = self.answered.lock().expect("no judge panics but this one");
+        let (last, at) = std::mem::replace(&mut *answered, (ballot, now));
+        let silent = now.saturating_sub(at);
+        assert!(
+            last != ballot || silent < self.longest * 2,
+            "a follower was silent for {silent:?} at {ballot:?}"
+        );
+    }
+
     /// The node beats at `ballot`, or it leaves a lower one for it: it was not
     /// silent for too long until now.
     fn judge(&self, ballot: Ballot, beats: bool) {
+        if self.judges == Judges::Followers {
+            return;
+        }
         let now = self.time.now();
         let mut seen = self.seen.lock().expect("no judge panics but this one");
         let (led, at) = *seen;
@@ -135,6 +174,10 @@ impl<N: Network> Network for Judged<N> {
                 message: Message::Heartbeat { ballot, .. },
                 ..
             } => self.judge(*ballot, true),
+            Packet::Peer {
+                message: Message::HeartbeatAck { ballot, .. },
+                ..
+            } => self.judge_answer(*ballot),
             Packet::ToMatchmaker {
                 request: ToMatchmaker::Match(request),
                 ..
@@ -164,6 +207,7 @@ impl<N: Network> Network for Judged<N> {
 /// One machine: one slow disk, with a node and a matchmaker.
 struct Machine {
     repeated: u64,
+    judges: Judges,
 }
 
 impl Machine {
@@ -191,6 +235,8 @@ impl Machine {
                 time: ctx.time().clone(),
                 longest: config.tunables.tick * shortest / 2,
                 seen: Mutex::default(),
+                answered: Mutex::default(),
+                judges: self.judges,
             },
             clock(),
             MoonpoolRandom(ctx.random().clone()),
@@ -318,9 +364,9 @@ impl Workload for Program {
 }
 
 /// Runs the journal on hard disks that never fail.
-fn run(repeated: u64, seeds: usize) -> SimulationReport {
+fn run(repeated: u64, judges: Judges, seeds: usize) -> SimulationReport {
     SimulationBuilder::new()
-        .processes(3, move || Box::new(Machine { repeated }))
+        .processes(3, move || Box::new(Machine { repeated, judges }))
         .workload(Program { repeated })
         .enable_chaos([Chaos::Storage(ChaosMode::Random)])
         .tune_storage_chaos(|disk| {
@@ -335,8 +381,8 @@ fn run(repeated: u64, seeds: usize) -> SimulationReport {
 }
 
 #[test]
-fn a_leader_beats_while_it_waits_for_a_hard_disk() {
-    let report = run(Tunables::DEFAULT.repeated_beats, 10);
+fn a_node_beats_or_answers_while_it_waits_for_a_hard_disk() {
+    let report = run(Tunables::DEFAULT.repeated_beats, Judges::Both, 10);
     let red = &report.failure_causes;
     assert!(report.seeds_failing.is_empty(), "{red:?}");
 }
@@ -344,9 +390,19 @@ fn a_leader_beats_while_it_waits_for_a_hard_disk() {
 /// The control: a leader that is silent while it waits for its disk.
 #[test]
 fn a_leader_that_repeats_no_beat_is_silent() {
-    let report = run(0, 5);
+    let report = run(0, Judges::Leaders, 5);
     assert_eq!(report.seeds_failing.len(), 5, "every seed is red");
     for (seed, cause) in &report.failure_causes {
         assert!(cause.contains("a leader was silent"), "{seed}: {cause}");
+    }
+}
+
+/// The control: a follower that is silent while it waits for its disk.
+#[test]
+fn a_follower_that_repeats_no_answer_is_silent() {
+    let report = run(0, Judges::Followers, 5);
+    assert_eq!(report.seeds_failing.len(), 5, "every seed is red");
+    for (seed, cause) in &report.failure_causes {
+        assert!(cause.contains("a follower was silent"), "{seed}: {cause}");
     }
 }

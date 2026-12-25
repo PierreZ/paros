@@ -271,7 +271,6 @@ macro_rules! for_each_flavor {
             reconfiguring,
             retirement,
             retiring,
-            retiring_owner,
             slow_learners,
             old_leader,
             behind_replicas,
@@ -783,35 +782,18 @@ impl Flavor {
     /// after a check of a named node)). Half of those reconfigurations
     /// before the settle rounds also hold one node back until the operator
     /// retires a node (`Cluster::hold_back`): its campaign then names the
-    /// retired node, and the matchmakers' refusals teach it the
-    /// configuration they keep.
+    /// retired node, and each matchmaker that holds the node retired
+    /// refuses it. The two journal controllers of [`Flavor::healing`] run:
+    /// in that state (#1692 (no leader after a check of a named node)), a
+    /// node takes no configuration from a refusal, and the owner's rule 1b
+    /// gives it a configuration that a matchmaker keeps registered
+    /// (`paros_controller::Order::Adopt`). Without an owner, nothing heals
+    /// that state.
     #[must_use]
     pub fn retiring() -> Self {
         Self {
             name: "retiring",
             steer: Steer::Retiring,
-            reach: &[
-                reach::RECONFIGURED,
-                reach::GC_ACKED,
-                reach::RETIRED,
-                reach::SECOND_CONTROLLER,
-            ],
-            ..Self::retirement()
-        }
-    }
-
-    /// [`Flavor::retiring`] with the two journal controllers of
-    /// [`Flavor::healing`]: in the state of #1692 (no leader after a check
-    /// of a named node), every live node campaigns with a configuration
-    /// that no matchmaker quorum takes, and the owner's rule 1b gives such
-    /// a node a configuration that a matchmaker keeps registered
-    /// (`paros_controller::Order::Adopt`). [`Flavor::retiring`] stays apart:
-    /// it is the walk of the retirement trace spec (`Spec::Retire`), which
-    /// has no controller.
-    #[must_use]
-    pub fn retiring_owner() -> Self {
-        Self {
-            name: "retiring-owner",
             controllers: true,
             reach: &[
                 reach::RECONFIGURED,
@@ -820,7 +802,7 @@ impl Flavor {
                 reach::SECOND_CONTROLLER,
                 reach::CONTROL_ADOPTED,
             ],
-            ..Self::retiring()
+            ..Self::retirement()
         }
     }
 
@@ -1404,7 +1386,7 @@ pub enum Mutant {
     /// The driver drops the votes from every `Promise` it sends. The
     /// oracle [`ONE_VALUE`](crate::oracle::ledger::ONE_VALUE) catches it
     /// only when a second value is chosen; a model checked against the trace refuses the
-    /// first promise that hid a vote (a Specular control).
+    /// first promise that hid a vote (a control of the traces).
     HideVotes,
     /// The driver gives a leader no election clock and never sends a
     /// `Recover`, so no new round heals a round whose messages were lost.
@@ -1421,7 +1403,7 @@ pub enum Mutant {
     /// A proxy leader crashes and the driver keeps it running with its
     /// rounds. Its later `Commit`s are backed, so the oracles pass; the
     /// model checked against the trace refuses the `Commit` of a round the crash lost
-    /// (a Specular control; hand trace spec
+    /// (a control of the traces; hand trace spec
     /// `301b57d:specs/tla/node/ProxyLeaderTrace.tla`).
     KeepProxyRounds,
     /// The driver sends every copy of an `Accept` after the first with a
@@ -1434,7 +1416,7 @@ pub enum Mutant {
     /// before a majority of its configuration learned the slots below its
     /// frontier. Safety breaks only if an old configuration then decides
     /// alone; a model checked against the trace refuses the request
-    /// (a Specular control; hand trace spec
+    /// (a control of the traces; hand trace spec
     /// `301b57d:specs/tla/node/MatchmakerTrace.tla`). On a walk whose
     /// replicas lose stores, [`GC_HELD`](crate::oracle::ledger::GC_HELD)
     /// catches it.
@@ -1444,21 +1426,21 @@ pub enum Mutant {
     /// (the fence before PR #1074, `Fence = "belief"` of `reads/`). A read
     /// goes stale only when a lagging acceptor promised a newer campaign
     /// that chose a write; a model checked against the trace refuses the answer itself
-    /// (a Specular control; hand trace spec
+    /// (a control of the traces; hand trace spec
     /// `301b57d:specs/tla/node/ReadsTrace.tla`).
     BeliefFence,
     /// The driver drops the vote watermark from each `PreReadAck`: the
     /// sender says it never voted. A read goes stale only when every
     /// answer that holds a completed write is hidden and the fence is
     /// below it; a model checked against the trace refuses the first answer whose watermark
-    /// is not its sender's (a Specular control; hand trace spec
+    /// is not its sender's (a control of the traces; hand trace spec
     /// `301b57d:specs/tla/node/ReadsTrace.tla`).
     HideWatermark,
     /// The disk compacts each `WriteOp::Truncate` to the end of the chosen
     /// prefix, past the slots that still hold records at or above
     /// `first_seq` (`FloorRule = "slot"` of `truncation/`). A reader loses
     /// a record only when it asks that disk for it; the model checked
-    /// against the trace refuses the compaction itself (a Specular control; hand trace spec
+    /// against the trace refuses the compaction itself (a control of the traces; hand trace spec
     /// `301b57d:specs/tla/node/TruncationTrace.tla`).
     CompactPastFold,
     /// The disk raises its acceptor floor with each compaction, to a floor
@@ -1520,10 +1502,10 @@ pub enum Mutant {
     /// settle rounds.
     DropRetires,
     /// The driver drops every `Adopt` order of the journal controllers
-    /// (rule 1b). While a node still takes the configuration that a
-    /// matchmaker's refusal names (M11), the node heals the same state by
-    /// itself and `HEALED` stays green; the walk then never reaches
-    /// `CONTROL_ADOPTED`, which shows that the walk runs the rule.
+    /// (rule 1b): a journal whose every node believes a configuration that
+    /// no matchmaker quorum takes keeps no leader. Caught by
+    /// [`HEALED`](crate::oracle::healed::HEALED) at the end of the settle
+    /// rounds.
     NoAdopt,
     /// The driver feeds the fresh controller the rounds of the stale one:
     /// its view lags. Once the faults stop it replaces a member that the
@@ -1534,20 +1516,20 @@ pub enum Mutant {
     /// a lost value reads as no vote (`Tally = "none"` of `truncation/`).
     /// A value is lost only when the candidate fills a chosen slot with a
     /// `Noop` over it; a model checked against the trace refuses the first promise that hid
-    /// a faulty record (a Specular control; hand trace spec
+    /// a faulty record (a control of the traces; hand trace spec
     /// `301b57d:specs/tla/node/FaultsTrace.tla`).
     HideFaulty,
     /// The operator retires a node with no evidence: no effective floor,
     /// no check by the matchmakers. It retires once, and only a node that
     /// the leader's configuration leaves out, so the walk keeps its quorum
     /// and no oracle sees it; a model checked against the trace refuses the retirement
-    /// (a Specular control; hand trace spec
+    /// (a control of the traces; hand trace spec
     /// `301b57d:specs/tla/node/RetireTrace.tla`).
     RetireUnchecked,
     /// The network drops the lowest record from each bootstrap of a
     /// handover. The successor generation then lacks a
     /// registration that a quorum of the frozen one held; the model checked
-    /// against the trace refuses the bootstrap (a Specular control; hand trace spec
+    /// against the trace refuses the bootstrap (a control of the traces; hand trace spec
     /// `301b57d:specs/tla/generations/HandoverTrace.tla`).
     ShrinkBootstrap,
     /// The network raises each report of a replica that was seated again to

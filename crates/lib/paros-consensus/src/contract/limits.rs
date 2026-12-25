@@ -42,14 +42,30 @@ pub const APPLY_BATCH: usize = 64;
 const _: () = assert!(APPLY_BATCH > 0);
 
 /// The most decided slots one `CatchUpResponse` carries. A lagging peer that
-/// needs more asks again on the next beat, so a large backlog drains over
-/// several pages, never one unbounded message. The server cuts each page at
-/// this bound, and a receiver ignores a longer page: a correct peer never
-/// sends one (decision 30, the trust rule).
+/// needs more asks for the next pages when an answer ends below what a beat
+/// told of (`CatchUp::asks_more`), and again on a beat that finds no answer
+/// on its way, the retry; so a large backlog drains over several pages, never
+/// one unbounded message. The server cuts each page at this bound, and a
+/// receiver ignores a longer page: a correct peer never sends one
+/// (decision 30, the trust rule).
 pub const CATCHUP_BATCH: usize = 64;
 
 // A replay page that carries nothing could never heal a laggard.
 const _: () = assert!(CATCHUP_BATCH > 0);
+
+/// The most pages of decided slots that answer one `CatchUpRequest`, each in
+/// its own `CatchUpResponse`. An answer holds at most [`CATCHUP_BATCH`] slots
+/// in all, so only pages that [`Limits::page_bytes`] cuts have company.
+pub const CATCHUP_ANSWER: usize = 32;
+
+/// The bytes of commands that bound the pages of one answer together: one
+/// more page goes only if a whole page budget still fits. The first command
+/// of a page always goes, so one above the page budget can pass this bound.
+/// A server with a large page budget sends one page, as large as one frame.
+pub const CATCHUP_ANSWER_BYTES: u64 = 1 << 20;
+
+// An answer with no page could never heal a laggard.
+const _: () = assert!(CATCHUP_ANSWER > 0);
 
 /// The read window: the ticks a pending quorum read — waiting for its row
 /// to answer whole, or for the replica to cover the index it settled on —

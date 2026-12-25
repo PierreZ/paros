@@ -21,15 +21,12 @@ use paros_protocol::{CatalogPlan, CatalogRef, PlanRequest, WHERE_IS, WhereIs, Wh
 use parosctl::status::{JournalFact, gather};
 
 use crate::cell::{
-    self, MACHINES, Machines, POLL, failed, on_journal, parosctl, socket, untimed, with_client,
-    with_runtime,
+    self, HEALS, MACHINES, Machines, POLL, failed, on_journal, parosctl, socket, untimed,
+    with_client, with_runtime,
 };
 
 /// Longer than a scenario.
 const LONG: Duration = Duration::from_hours(1);
-
-/// More time than a cell or a journal needs to heal.
-const HEALS: Duration = Duration::from_mins(2);
 
 /// Each call asks each machine one time.
 const ONCE: Patience = Patience {
