@@ -37,6 +37,10 @@ enum Mode {
     /// A write lands at once, and its caller learns after this long that it
     /// has no answer.
     SlowAndLost(Duration),
+    /// Each second write has no answer, and its caller learns that after this
+    /// long. Each other call takes three quarters of it. A write lands at
+    /// once.
+    Crawls(Duration),
     /// No write lands, and reads answer.
     ReadOnly,
     /// No call ever ends.
@@ -154,16 +158,23 @@ impl Journal for TestJournal {
         if records.len() > 1 || mode == Mode::Refuses {
             return Err(CallError::TooLarge);
         }
-        let answer = {
+        let (answer, lost) = {
             let mut inner = self.lock();
             inner.written.extend(records.iter().cloned());
-            now(inner.journal.write(leader, seq, records))
+            let lost = inner.written.len().is_multiple_of(2);
+            (now(inner.journal.write(leader, seq, records)), lost)
         };
         match mode {
             Mode::Slow(time) => self.sleep(time).await,
             Mode::SlowAndLost(time) => {
                 self.sleep(time).await;
                 return Err(CallError::Unknown);
+            }
+            Mode::Crawls(call) => {
+                self.sleep(if lost { call } else { call * 3 / 4 }).await;
+                if lost {
+                    return Err(CallError::Unknown);
+                }
             }
             _ => {}
         }
@@ -172,6 +183,10 @@ impl Journal for TestJournal {
 
     async fn read(&self, from: Seq, max: usize) -> Result<Page, CallError> {
         self.hangs().await;
+        let mode = self.lock().mode;
+        if let Mode::Crawls(call) = mode {
+            self.sleep(call * 3 / 4).await;
+        }
         let mut inner = self.lock();
         if let Mode::Reads(left) = inner.mode {
             inner.mode = Mode::Reads(left.checked_sub(1).ok_or(CallError::Unknown)?);
@@ -567,6 +582,63 @@ fn a_config_leaves_time_for_the_renewals() {
         }
         .valid()
     );
+}
+
+/// The lease follows the call timeout of the journal: a longer one needs a
+/// longer lease.
+#[test]
+fn the_default_lease_outlives_the_calls_of_the_journal() {
+    let config = Config::DEFAULT;
+    let call = paros_journal::config::Tunables::DEFAULT.call_timeout;
+    assert!(config.outlives(call));
+    assert!(!config.outlives(call + Duration::from_millis(1)));
+    let lease = config.lease.mul_f64(0.999);
+    assert!(!Config { lease, ..config }.outlives(call));
+    // A heartbeat above the calls of one renewal moves the next one.
+    let heartbeat = call * 3 / 2 + Duration::from_millis(1);
+    assert!(
+        !Config {
+            heartbeat,
+            ..config
+        }
+        .outlives(call)
+    );
+}
+
+/// Every call is slow, and each second renewal has no answer. A leader keeps
+/// its term for as long as it renews with the lease of the rule, and loses it
+/// with a lease of one heartbeat, one pause and two calls.
+#[test]
+fn a_term_outlives_slow_calls_and_a_renewal_with_no_answer() {
+    run(|journal| {
+        Box::pin(async move {
+            let call = Duration::from_secs(1);
+            let Config {
+                poll, heartbeat, ..
+            } = config();
+            let time = journal.ctx.time().clone();
+            for (heartbeat, lease, keeps) in [
+                (heartbeat, Config::lease_for(poll, heartbeat, call), true),
+                (2 * call, Config::lease_for(poll, 2 * call, call), true),
+                (heartbeat, heartbeat + 2 * poll + 2 * call, false),
+            ] {
+                let slow = Config {
+                    heartbeat,
+                    lease,
+                    timeout: 2 * lease,
+                    checkpoint_every: 1_000,
+                    ..config()
+                };
+                let mut a = journal.election_with("a", slow);
+                let mut term = a.lead().await.expect("nobody else leads");
+                journal.set(Mode::Crawls(call));
+                let lost = time.timeout(Duration::from_secs(300), term.lost()).await;
+                assert_eq!(lost.is_err(), keeps, "a lease of {lease:?}: {lost:?}");
+                journal.set(Mode::Well);
+                term.resign().await.expect("the journal answers");
+            }
+        })
+    });
 }
 
 /// Nobody polled the first term to its end: `lead` alone sees the old lease.

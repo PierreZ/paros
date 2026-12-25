@@ -85,14 +85,16 @@ pub struct Config {
     /// How long a leader leads after the last renewal of its own that
     /// landed. Floor: above `heartbeat` and two times `poll`, the longest
     /// time between two renewals on a journal that answers at once. Keep it
-    /// above that and two call timeouts of the journal: below that, one call
-    /// with no answer ends a term. The leader does not renew inside a
-    /// checkpoint, so keep it also above the time to write one, `heartbeat`,
-    /// two times `poll` and one write. And a candidate must read faster than
-    /// all of them write. Each one that waits writes a record in each half of
-    /// `lease`, and the leader at most one for each read and write of its own.
-    /// So keep that half well above the time of the calls that read one record
-    /// of each candidate, `member.read_max` in a call.
+    /// at or above [`Config::lease_for`] the call timeout of the journal
+    /// ([`Config::outlives`] checks that): below it, one renewal with no
+    /// answer can end a term on a slow journal. The leader
+    /// does not renew inside a checkpoint, so keep it also above the time to
+    /// write one, `heartbeat`, two times `poll` and one write. And a candidate
+    /// must read faster than all of them write. Each one that waits writes a
+    /// record in each half of `lease`, and the leader at most one for each
+    /// read and write of its own. So keep that half well above the time of the
+    /// calls that read one record of each candidate, `member.read_max` in a
+    /// call.
     pub lease: Duration,
     /// How long a session is silent before another candidate ends it.
     /// Floor: above `lease`, by more than the clocks of two machines drift
@@ -112,12 +114,14 @@ pub struct Config {
 
 impl Config {
     /// A read each 500 ms to 1 s, a renewal of the leader each second, a lease
-    /// of 8 seconds, a timeout of 10 seconds, a checkpoint each 256 records.
+    /// of 14 seconds, a timeout of 17 seconds, a checkpoint each 256 records.
+    /// The lease is [`Config::lease_for`] a call timeout of 3 seconds, the
+    /// default of the journal.
     pub const DEFAULT: Self = Self {
         poll: Duration::from_millis(500),
         heartbeat: Duration::from_secs(1),
-        lease: Duration::from_secs(8),
-        timeout: Duration::from_secs(10),
+        lease: Duration::from_secs(14),
+        timeout: Duration::from_secs(17),
         checkpoint_every: 256,
         member: Tunables::DEFAULT,
     };
@@ -132,6 +136,37 @@ impl Config {
             // A candidate that waits renews at half of the lease.
             && self.lease / 2 + 2 * self.poll < self.timeout
             && self.checkpoint_every >= 8
+    }
+
+    /// The lease that outlives one renewal with no answer on a slow journal:
+    /// that write takes all of `call`, the call timeout of the journal, and
+    /// each other call takes up to three quarters of it.
+    ///
+    /// A leader makes one call after the other, and it leads for one lease
+    /// from the time when it sent the last renewal that it saw land:
+    ///
+    /// 1. The write of this renewal, and the read that shows what it did.
+    /// 2. A pause of at most two times `poll`, and the read of the next
+    ///    round. When `heartbeat` is longer than step 1, the next renewal
+    ///    waits for it.
+    /// 3. The next renewal: it lands, and its answer is lost.
+    /// 4. A pause, and the read that shows that it landed.
+    ///
+    /// The calls that end the session of a silent candidate, write a
+    /// checkpoint and truncate are not in it. When each call takes all of
+    /// `call`, a leader can still lose its turn.
+    #[must_use]
+    pub fn lease_for(poll: Duration, heartbeat: Duration, call: Duration) -> Duration {
+        let slow = call * 3 / 4;
+        4 * poll + (2 * slow).max(heartbeat) + slow + call + slow
+    }
+
+    /// Is the lease at or above [`Config::lease_for`] a journal whose call
+    /// timeout is `call`? A shorter one is as safe, but a live leader loses
+    /// its turn more often.
+    #[must_use]
+    pub fn outlives(&self, call: Duration) -> bool {
+        self.lease >= Self::lease_for(self.poll, self.heartbeat, call)
     }
 }
 

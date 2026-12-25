@@ -329,16 +329,16 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   since it counts the beats and not their copies. What would decide it: a rule that compares the disks of the
   members, with a simulation judge and a red control.
 - **L39. Slow disks can cost the cell its controller** (#2149 (a cell with
-  no controller on slow disks)). The lease of the election covers two calls with no answer (3 s
-  each), and the leader sees its renewal only at a later read. So a write that takes longer than a
-  call can end its turn, also when every task answers. In one simulated run no controller then stays
-  long enough to create a tenant; with a lease 4 s longer the same run is green. A machine that
-  stays off makes it worse. One unbatcher in three of the journal of the election is then
+  no controller on slow disks)). The lease of the election (14 s) covers one renewal with no answer
+  when each other call takes up to three quarters of the call timeout (3 s). When the calls are
+  slower than that, or two renewals in a row have no answer, a live leader still loses its turn. In
+  62 simulated runs on slow disks that came 15 times, in 10 runs, and each cell had a controller at
+  the end. A machine that stays off makes it worse. One unbatcher in three of the journal of the election is then
   silent, and the slots that it owes get no answer (D11). The client asks again, and its write
   takes a second slot. When two slots take longer than a call (3 s), the write ends with no answer,
   and after some of these the lease of the leader ends. In two simulated runs with every fault,
   a machine stayed off until the end: both runs were green, and the leader of the election still
   lost its turn several times. A machine that comes back, also with an empty disk, runs its
   unbatcher at once. What would decide it: an answer from another unbatcher (#2090 (a silent
-  replica slows the writes)), a longer lease, or a rule that gives the tasks of a machine that is gone to
+  replica slows the writes)), a leader that renews before it reads, or a rule that gives the tasks of a machine that is gone to
   another address. Each one is a choice of design.

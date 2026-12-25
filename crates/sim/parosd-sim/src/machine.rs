@@ -61,12 +61,10 @@ impl Pace {
         let random = ctx.random();
         let millis = |range| Duration::from_millis(random.random_range(range));
         let (poll, heartbeat) = (millis(100..400), millis(300..1_000));
-        // Two calls with no answer do not end a term, as the docs of
-        // `Config::lease` ask, and the leader has time for the calls of a
-        // checkpoint. On some seeds one call takes about a second for the
-        // whole run, also after the faults stop.
+        // The rule of `Config::DEFAULT`, which the machine asserts: a term
+        // outlives slow calls and one renewal with no answer.
         let call = Tunables::DEFAULT.call_timeout;
-        let lease = heartbeat + 2 * poll + 2 * call + millis(0..2_000);
+        let lease = Config::lease_for(poll, heartbeat, call) + millis(0..2_000);
         Self {
             election: Config {
                 poll,

@@ -115,7 +115,8 @@ pub struct Settings {
     /// stays below the longest wait of a client ([`Patience::call`]).
     pub slow_read: Duration,
     /// The times and the sizes of the election of the controller. Every
-    /// machine of the cell uses the same ones.
+    /// machine of the cell uses the same ones. Floor of the lease: a term
+    /// outlives one renewal with no answer ([`election::Config::outlives`]).
     pub election: election::Config,
     /// The times of a reign of the controller.
     pub reign: Rules,
@@ -238,7 +239,12 @@ async fn life<P: RpcProviders, W: Watch>(
     settings: &Settings,
     watch: &W,
 ) -> Result<Infallible, MachineError> {
-    let limit = settings.limits.tunables().storage_timeout;
+    let tunables = settings.limits.tunables();
+    assert!(
+        settings.election.outlives(tunables.call_timeout),
+        "the lease of the controller outlives slow calls of its journal"
+    );
+    let limit = tunables.storage_timeout;
     let time = providers.time().clone();
     let storage = Bounded::new(providers.storage().clone(), time.clone(), limit);
     let opened = |machine, found| watch.opened(machine, found);

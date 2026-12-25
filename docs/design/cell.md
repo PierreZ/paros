@@ -285,6 +285,14 @@ library in its own machine, and the journal of the election is the only server.
   renewal that landed, by its own clock. The lease is shorter than the timeout,
   so a leader that is cut stops before the others replace it, while the two
   clocks run at about the same speed.
+  By default a lease is 14 s and the timeout is 17 s. A renewal is two calls to
+  the journal: the write, and the read that shows what it did. The lease holds
+  two renewals and the pauses and reads between them, when one write has no
+  answer (3 s) and each other call takes up to three quarters of that
+  (`Config::lease_for`). So a slow disk seldom ends a term. The price: when the
+  machine of the controller dies, the cell has a new one after 16 to 18 s.
+  Writes to the journals go on in that time. A controller that stops in order
+  resigns, and the next one does not wait.
   A candidate that waited can have little of its lease left when its turn
   comes: then it renews once before it leads.
 - **A candidate that cannot read.** Its writes can still land, and they alone
