@@ -565,7 +565,10 @@ async fn many_pages(ctx: &SimContext) -> SimulationResult<()> {
     })
     .await?;
     let gone = parosctl(ctx, &["journal", "read", ORDERS, "--from", "0"]).await?;
-    let text = format!("the records below position {} are gone", last + 1);
+    let text = format!(
+        "journal {ORDERS}: the records below position {} are gone",
+        last + 1
+    );
     assert_eq!(gone, Err(text));
     Ok(())
 }
