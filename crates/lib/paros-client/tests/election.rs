@@ -624,7 +624,7 @@ fn a_term_outlives_slow_calls_and_a_renewal_with_no_answer() {
                     heartbeat,
                     Config::lease_for(poll, heartbeat, call)
                         .checked_sub(3 * poll)
-                        .expect("the rule has four pauses"),
+                        .expect("the rule has four times `poll`"),
                     false,
                 ),
             ] {
@@ -639,7 +639,12 @@ fn a_term_outlives_slow_calls_and_a_renewal_with_no_answer() {
                 let mut term = a.lead().await.expect("nobody else leads");
                 journal.set(Mode::Crawls(call));
                 let lost = time.timeout(Duration::from_secs(300), term.lost()).await;
-                assert_eq!(lost.is_err(), keeps, "a lease of {lease:?}: {lost:?}");
+                if keeps {
+                    assert!(lost.is_err(), "a lease of {lease:?}: {lost:?}");
+                } else {
+                    let silent = matches!(lost, Ok(Ok(Lost::Silent)));
+                    assert!(silent, "a lease of {lease:?}: {lost:?}");
+                }
                 journal.set(Mode::Well);
                 term.resign().await.expect("the journal answers");
             }
