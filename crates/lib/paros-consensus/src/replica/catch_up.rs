@@ -5,6 +5,11 @@
 //! and hands it in. It also gathers the pages of the client table of one
 //! trim point ([`CatchUp::take_page`]): a learner jumps only once it holds
 //! all of them.
+//!
+//! It also sets the pace of the pages ([`CatchUp::next_page`]): a learner
+//! that a beat told of a higher chosen index asks for the next page as soon
+//! as a page moves its prefix, with at most one such request in flight, and
+//! the next beat is the retry.
 
 pub(crate) mod serve;
 
@@ -171,7 +176,9 @@ impl CatchUp {
     /// A beat told this learner that its sender has chosen up to `commit`.
     /// The beat is the retry of every pull, so it also ends the wait for
     /// the answer of a request for the next page: a lost answer stops the
-    /// chain of pages until the next beat, not for ever.
+    /// chain of pages until the next beat. A leader gets no beat: a chain
+    /// it left open stays closed while it leads, and it learns one page for
+    /// each push of a peer, as without the chain.
     pub(crate) fn heard_beat(&mut self, commit: Option<Slot>) {
         self.heard = self.heard.max(commit);
         self.chained = None;

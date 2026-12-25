@@ -2012,8 +2012,18 @@ fn a_replica_asks_for_the_next_page_at_once() {
             })
             .collect()
     };
-    replica.step(heartbeat(0, 1, Some(Slot(5)), Some(majority(&[0, 1, 2])), None));
-    assert_eq!(asked(&mut replica), vec![(NodeId(0), Slot(0))], "the beat pulls");
+    replica.step(heartbeat(
+        0,
+        1,
+        Some(Slot(5)),
+        Some(majority(&[0, 1, 2])),
+        None,
+    ));
+    assert_eq!(
+        asked(&mut replica),
+        vec![(NodeId(0), Slot(0))],
+        "the beat pulls"
+    );
     let page = |slots: std::ops::Range<u64>| -> BTreeMap<Slot, (Ballot, Command)> {
         slots.map(|s| (Slot(s), (ballot(1), cmd(s)))).collect()
     };
