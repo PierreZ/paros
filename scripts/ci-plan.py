@@ -53,7 +53,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # The files that no Rust build reads. Keep in step with `paths-ignore` of
 # `.github/workflows/rust.yml`, which is a subset of this list.
-NOT_RUST = re.compile(r"^(website/|docs/|scripts/build-wasm\.sh$|scripts/specular\.sh$)|\.md$")
+NOT_RUST = re.compile(r"^(website/|docs/|scripts/build-wasm\.sh$)|\.md$")
 
 # The files of the journal crates (Pierre, 2026-12-11: a change of the journal
 # runs no job of the consensus core). Keep in step with `JOURNAL` in the `env`

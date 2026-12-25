@@ -85,8 +85,8 @@ rule.
   Each member of
   the matchmaker set in force is in the pool of matchmakers that the
   topology drew. A matchmaker of the set before the set in force that
-  froze must know its successor (L26, closed): item M3 of
-  `paros-controller` tells each party that missed the publication, a
+  froze must know its successor, unless its machine is kept off (L26,
+  closed): item M3 of `paros-controller` tells each party that missed the publication, a
   member of either set or a node, and item M2 replaces a member of the set
   in force that lost its store.
   Once the judge finds the journal settled, the view that its leader
@@ -290,6 +290,7 @@ node).
 | mark | `paros-journal: a replica rests from its scrub` | a replica leaves its disk to the journal after a scrub (`Tunables::scrub_rest`) |
 | mark | `paros-journal: a replica rests after a whole scrub` | a replica whose store a pass found whole waits before the next pass (`Tunables::scrub_pass_rest`) |
 | mark | `paros-journal: a leader repeats its beat during a disk wait` | a call of the storage of a leader outlasts a tick (`Tunables::repeated_beats`) |
+| mark | `paros-journal: a follower repeats its answer in a disk wait` | a call of the storage of a follower outlasts a tick (`Tunables::repeated_beats`) |
 
 ### Each step of a matchmaker handover (MMP §5)
 

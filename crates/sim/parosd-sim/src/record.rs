@@ -24,7 +24,7 @@
 //! judge of votes and the judge of the quiet tail.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -121,6 +121,8 @@ struct Inner {
     held: BTreeSet<String>,
     /// The task whose store the disk of a machine loses before its next start.
     doomed: Option<(String, Task)>,
+    /// The machines that lose their whole disk before their next start.
+    doomed_disks: BTreeSet<String>,
     /// How many runs of a task began.
     runs: u64,
     /// The last move of each journal, by the ballot that ends it, with how
@@ -128,6 +130,9 @@ struct Inner {
     moves: BTreeMap<JournalId, (Ballot, u32)>,
     /// A long move began, and nobody looked at it.
     long_move: bool,
+    /// The machine that each call `open` of the program asks, and the place of
+    /// the creation of the journal that it names, while it has no answer.
+    opens: Vec<(IpAddr, Seq)>,
     counts: BTreeMap<&'static str, u64>,
     reds: Vec<String>,
     story: Vec<String>,
@@ -438,6 +443,32 @@ impl Record {
         known.unwrap_or_else(|| *self.lock().pace.insert(Pace::draw(ctx)))
     }
 
+    /// Runs `open`, a call `open` with no position. `asked` is the machine that
+    /// it asks, and where the control journal creates the journal that it names.
+    /// With `None` the call does not count.
+    pub(crate) async fn while_open_waits<T>(
+        &self,
+        asked: Option<(IpAddr, Seq)>,
+        open: impl Future<Output = T>,
+    ) -> T {
+        self.lock().opens.extend(asked);
+        let answered = open.await;
+        let opens = &mut self.lock().opens;
+        if let Some(ended) = opens.iter().position(|one| Some(*one) == asked) {
+            opens.swap_remove(ended);
+        }
+        answered
+    }
+
+    /// Does the program ask `machine` to open a journal which a reader at
+    /// `from` did not read yet?
+    pub(crate) fn an_open_waits(&self, machine: IpAddr, from: Seq) -> bool {
+        let opens = &self.lock().opens;
+        opens
+            .iter()
+            .any(|(at, created)| *at == machine && *created >= from)
+    }
+
     /// The faults of this run come in waves.
     pub fn comes_in_waves(&self) {
         self.lock().waves = true;
@@ -603,6 +634,17 @@ impl Record {
         taken.map(|(_, task)| task)
     }
 
+    /// The machine at `ip` loses its whole disk before it starts again.
+    pub(crate) fn doom_disk(&self, ip: &str) {
+        self.lock().doomed_disks.insert(ip.to_owned());
+    }
+
+    /// Whether the machine at `ip` must lose its disk now
+    /// ([`Record::doom_disk`]).
+    pub(crate) fn takes_doomed_disk(&self, ip: &str) -> bool {
+        self.lock().doomed_disks.remove(ip)
+    }
+
     /// Did the last fault of the run end? Between two waves it is `false`, and
     /// [`Self::is_quiet`] is `true`.
     #[must_use]
@@ -682,15 +724,21 @@ impl Record {
         machine.fooled.clear();
         let disk_gone = wipes > machine.wipes;
         machine.wipes = wipes;
-        if disk_gone {
-            machine.gone.extend(machine.id.take());
-            machine.kept = false;
-        }
         drop(inner);
         self.note(ctx, format_args!("starts, disk wiped: {disk_gone}"));
         if disk_gone {
-            self.lose_all(ctx);
+            self.lose_disk(ctx);
         }
+    }
+
+    /// A fault took the whole disk of the machine of `ctx`.
+    pub(crate) fn lose_disk(&self, ctx: &SimContext) {
+        let mut inner = self.lock();
+        let machine = inner.machines.entry(ctx.my_ip().to_owned()).or_default();
+        machine.gone.extend(machine.id.take());
+        machine.kept = false;
+        drop(inner);
+        self.lose_all(ctx);
     }
 
     /// The machine of `ctx` starts as `id`, from what it `found` on its

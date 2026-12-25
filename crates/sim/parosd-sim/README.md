@@ -21,7 +21,7 @@ each other, read ranges, truncate below the last block, and leave in the middle
 of a write. About half of them have no patience: after one call with
 no answer they open the journal again and make the call one time more.
 
-`src/line.rs` brings four faults more. The call of a controller that takes the
+`src/line.rs` brings five faults more. The call of a controller that takes the
 control journal gets no answer, comes late, and lands just before the call of
 the next controller. So a machine that has the turn is refused. A controller
 stops just after a write that it owes an answer for, or just before it writes a
@@ -29,7 +29,8 @@ new journal, which the fault engine already protects. And a controller hears
 nothing from the two journals until just after its lease ran out.
 On some seeds, the control journal answers no truncate while faults run, and in
 the quiet tail until a creation landed. On the others, one truncate in two gets
-no answer while faults run.
+no answer while faults run. And a machine fails to read the control journal while
+a client asks it for a new journal.
 Each seed draws which of these it has (moonpool's swarm of operations), and a
 silence at the takeover and one while the controller serves are two draws. With
 all of them, a controller seldom serves long enough to change the cell. One seed
@@ -67,8 +68,8 @@ gets there (`a_cell_outlives_every_first_machine`).
 
 moonpool's fault engine chooses the faults. It takes down and wipes as many
 machines as the journals can lose, never more. After the faults stop, the cell
-must form if it did not (or `cell init` must say that a journal lost too many
-of its first members), each journal must settle, take a write and give back
+must form if it did not, and `cell init` must say that it is ready, also when a
+journal moved away from all of its first members. Each journal must settle, take a write and give back
 every write that it acknowledged. A client that has only the name of a created
 journal must read it. Every machine is then in service, under the id
 that it has, and the cell has a created journal. Every machine must give the same
@@ -129,10 +130,17 @@ state.
 - **Format**: a matchmaker does not read back all that it wrote to its store,
   or a node, a matchmaker or a replica finds its store gone or new and no fault
   took it.
-- **Ready**: `cell init` says that the cell is ready, but a journal lost more of
-  its first members with their disks than its quorums can lose, or the reverse.
-  With a machine gone for good, it says anything else than that this machine did
-  not answer.
+- **Ready**: after the faults, when each journal settled, `cell init` refuses the
+  cell: also a journal that moved away from all of its first machines answers
+  then. Or it says "ready", also while faults run, but a journal of the cell lost
+  the stores of more nodes or matchmakers in force than it can lose, and the
+  harness knows nothing newer for 20 seconds. The faults of a run never bring a
+  cell that far, so only the control shows that second half red. It reads the
+  newest configuration alone, not the older ones that a move still needs: the
+  tests of `parosd` judge those (`init_never_says_ready_for_a_cell_that_healed_by_half`).
+  A person runs `cell init` again and again in every run whose cell forms while
+  faults run. With a machine gone for good, it says anything else than that this
+  machine did not answer.
 - **Lost task**: a task runs again after its machine lost its disk.
 - **One id**: a machine has another id than at its last start, and no fault took
   its manifest.
@@ -236,6 +244,9 @@ configuration goes only when `f + 1` replicas hold the log (Matchmaker Paxos §4
 deploys `2f + 1` replicas). `status` says for ever that the journal changes its members.
 `PastTheEdge` stops two machines that carry members of one grid: that journal
 must not settle.
+`InitTrustsMachines` takes the disks of two nodes or two matchmakers in force of
+one journal at the end, and the harness reads the refusal of `cell init` as "ready". `InitTrustsPlan`
+reads its "ready" as a refusal when a journal lost a quorum of its first members.
 `RetiresNodes` makes the controllers of the journals ask each node to retire.
 `MatchmakersStay` loses what the controllers of the journals send to the
 matchmakers while a machine is held down: the sets stay on that machine.
@@ -248,7 +259,8 @@ controller that keeps its turn after a refusal and does nothing more.
 `NeverSilent` is a controller that never says that a machine is silent.
 `HealthHidesTask` is one that says nothing of one task of each machine.
 `HealthTrustsAddress` is one that takes the answer of a new machine for the one of
-the machine that had its address before.
+the machine that had its address before, and the new machine is never registered, so
+that it stays there.
 The names in `Status` are a `parosctl status` that takes no answer for an answer
 (`StatusTrustsSilence`), does not look which machine has an address
 (`StatusTrustsAddress`), believes the first controller or the first members of a

@@ -6,8 +6,7 @@ does not give: a rule that replaces a rule of the paper, or a rule where the pap
 Each entry gives the paper's text, the paros rule, the reason, and the check that decides it (a
 check that passes with the rule and a control that fails without it), or, for an older entry, says that it
 has no control, and why. A check named `specs/tla/<folder>/` is a hand TLA+ model at commit
-`301b57d`; a new entry's check is a simulation judge while Specular
-runs are postponed (`docs/specular.md`), and the entry says that no Specular run checked it.
+`301b57d`; a new entry's check is a simulation judge, and the entry says that no model checked it.
 
 A PR that adds a departure adds its entry here, with its check. A PR that removes one removes its
 entry. A knowledge card (`docs/knowledge/concepts/`) points to
@@ -77,7 +76,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   In the same way it goes past an acceptor that left a round with no answer for
   `READ_SILENT_TICKS`, until that one answers any question. SRSM §3.4 lets a reader ask any
   row, so this changes no safety rule: the judges are `READ_PAST_SILENCE` and `ROW_SERVES` of
-  consensus-sim (`cluster/silent.rs`), and no Specular model checks it. The read index
+  consensus-sim (`cluster/silent.rs`), and no model checks it. The read index
   is the maximum watermark raised to the basis's fence. Two rows of a full-column grid never meet, so a Phase 1 of ballot b takes one promise in each row of
   each older configuration of `H_b` (the seal, #1209 (seal each row of a full grid),
   `AcceptorConfig::has_phase1_seal`). Why: a read on an old configuration can miss a write of a
@@ -122,7 +121,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   of a new ballot, and GC with it (`gc_covered`), until that replica answers again; a tier
   of 2f + 1 avoids it. Check of this part: the walks `seated_again` and `seated_again_moved` of
   consensus-sim. The oracle `FLOOR_SEATED` turns red when the leader keeps the highest report, and
-  when it counts a report to an earlier ballot. No Specular run checked it.
+  when it counts a report to an earlier ballot. No model checked it.
   On a matchmaker deployment the floor point never passes the leader's own chosen prefix
   (`ColocatedNode::floor_point`), and a leader that jumps past its prefix and past its acceptor
   floor stops leading (`end_past_floor`), because a trim point names no ballot. A member then
@@ -135,7 +134,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   that it misses, also when no client writes (`on_chosen_watermark`). Check of
   this part: the three tests of `node/tests/gc.rs` over `an_old_leader_beats_on`, and the walk
   `old_leader` of consensus-sim, where the oracle `FLOOR_HELD` turns red without the bound on the
-  floor point. Check of the pull: `node/tests/gc_tier.rs`. No Specular run checked it. Check of the rest: [`specs/tla/replica-watermark/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/replica-watermark/),
+  floor point. Check of the pull: `node/tests/gc_tier.rs`. No model checked it. Check of the rest: [`specs/tla/replica-watermark/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/replica-watermark/),
   `replica-watermark-ballots/` and `replica-watermark-live/` (the controls `live_top`, a
   campaign from the highest single report, and `report_before`, a report before the log is on
   disk, fail). The rule holds while at most f of the f + 1 learners that report a slot fail. A
@@ -255,7 +254,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   decision, so the choice changes no safety rule. Check: the walk `lost-proxy` of `consensus-sim`,
   with the controls `DeafToProxies` (the leader hears no answer), `PromptBeats` (an answer hides
   that the proxy leader is slow), `DeafToReturned` (a proxy leader that comes back gets no
-  slot) and `FirstTakesAll` (the leader skips in every round). No Specular run checked it yet (#1949 (questions for Specular)).
+  slot) and `FirstTakesAll` (the leader skips in every round). No model checked it yet (#1949 (questions for a model check)).
 - **D15. The replica tier of a journal is a fixed list, a lost replica starts again empty under
   its index, and the nodes still learn.** SRSM §3.3 has a fixed set of replicas and no disk
   fault; frankenpaxos never replaces a replica. paros-journal: `JournalConfig::replicas` is fixed
@@ -273,7 +272,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   floor point holds neither the slot nor its vote. Control: the unit test
   `a_lost_replica_is_no_copy_until_it_holds_what_it_reported`; without the rule, the engine
   takes a second replica before the first one learned again, and acknowledged slots are gone
-  (#2078). #1949 holds the question of the lost store for Specular. Each node keeps its
+  (#2078). #1949 (questions for a model check) holds the question of the lost store. Each node keeps its
   learned log beside the tier (the module doc of `replica_node.rs` says why a node stays a
   learner). Why: a replica is named by its index (`ReplicaId::replier_of`, the rows of a read),
   so the tier keeps its indexes. Check: journal-sim runs a tier of two or three replicas on most
@@ -307,7 +306,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   `lost-member-direct` (no proxy leader) of `consensus-sim`, with the controls `AnswersForTheLost` (the leader never knows that the member is
   late), `PairColumn` (a proxy leader derives the column), `SkipsEveryRound` (the pair rule never
   stands), `PairRuleInTurns` (on `lost-member-direct`: the leader skips only in turns) and `DeafToTheReturnedMember` (the column of a member that comes back gets no slot). No
-  Specular run checked it yet (#1949 (questions for Specular)).
+  model checked it yet (#1949 (questions for a model check)).
 
 - **D16. Under a majority, Phase 2 asks every acceptor.** SRSM §3.1: the leader must "send at
   least f + 1 Phase2a messages to the acceptors", and its `3f + 4` messages for each command
@@ -494,14 +493,14 @@ configuration"). A node also takes a configuration from a matchmaker's `Released
     `ColocatedNode::propose_in`, `recover_by_new_round` in `node/recover.rs`), so that a member
     leads the new configuration. The refusal makes the wait end under a load that never
     stops; a round that never decides ends the leadership at the election timeout. Check: no
-    model yet (runs are postponed, #1949 (questions for Specular)); `consensus-sim` judges it
+    model yet (#1949 (questions for a model check)); `consensus-sim` judges it
     (`REMOVED_LEADER_ENDS`, the control `Mutant::UndrainedLeader`).
   - The controller orders a leader to step down past a stranded node (`ColocatedNode::step_down`,
     rule 2 of `paros-controller`), while a matchmaker set is in force and the fresh nodes hold a
     Phase 1 quorum. Check: [`specs/tla/stranded/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/stranded/) (`belief` passes; the control
     `outside` fails). The model reads the belief of the node; the rule reads the configuration
     of its next campaign (`NodeFeedback::next_member`), which no model checked yet (#1949
-    (questions for Specular)).
+    (questions for a model check)).
   - The controller orders a leader to step down past a registration above it that no node above
     the leader campaigns for, and the node campaigns above it (`MatchmakerFeedback::registered`,
     rule 2 of `paros-controller`; #1880 (registration above the leader)), while the fresh nodes
@@ -527,7 +526,7 @@ configuration"). A node also takes a configuration from a matchmaker's `Released
   `node/gc.rs`, #1962 (GC lets the last copies go)). Without it, the floors of `C_b` can rest on
   the learners of the old configuration, and these retire with the last copies. The oracle
   `GC_HELD` of consensus-sim judges it, and the walk `slow_learners` turns it red without the
-  rule. No Specular run checked it. Check of the first part: [`specs/tla/node/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/) (`mm` passes with `Gc = "floor"`; the
+  rule. No model checked it. Check of the first part: [`specs/tla/node/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/node/) (`mm` passes with `Gc = "floor"`; the
   control `mm_gc_learned`, which asks a Phase-2 quorum of `C_b` to have learned each slot below
   the frontier, and `mm_gc_early` fail).
 - **M10. A matchmaker answer and a promise come in pages.** MMP §3.2: a matchmaker computes
@@ -600,7 +599,7 @@ configuration"). A node also takes a configuration from a matchmaker's `Released
   because the leader of that floor could collect, and what may be forgotten is a fact about the
   whole cell. So the floor is also true for a member of a later matchmaker set, which that leader
   never asked: a handover keeps the highest floor for the same reason. Check: two TLC models, whose text and results are in the PR that
-  added this entry; no Specular run checked it yet. Safety: `Abandon.tla` of
+  added this entry; no other model checked it yet. Safety: `Abandon.tla` of
   [`specs/tla/abandoned-ballot/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/abandoned-ballot/)
   with the new step passes, and each new step is a GC step of the old model; the control, a
   candidate that sends its own ballot, breaks `Agreement`. Liveness: after the faults stop, one of
@@ -625,7 +624,7 @@ configuration"). A node also takes a configuration from a matchmaker's `Released
   Liveness rests on a driver whose election timeout grows after each lost campaign (the
   `Patience` of paros-journal, L34) and on M15: with a fixed timeout range and a paged campaign, the
   nodes outside the configuration end the members' campaigns, because no `Prepare` of a member
-  reaches them. Check: no Specular run checked the rule (Specular is postponed). journal-sim is
+  reaches them. Check: no model checked the rule. journal-sim is
   the control: the seed has no leader without the rule; `node/tests/election.rs` pins the rule.
 - **M15. A long campaign keeps the nodes outside its configurations quiet.** MMP §3: a candidate
   sends Phase 1 to the acceptors of the configurations in `H_b`, and to no other node. A `Promise`
@@ -645,7 +644,7 @@ configuration"). A node also takes a configuration from a matchmaker's `Released
   names hold `keep_alive`, `keeps_a_spare_quiet` or `a_nack_of`,
   `a_late_nack_of_a_spare_does_not_depose_the_leader`, and the journal simulation, whose settle
   judge turns red without the keep-alive.
-  No Specular run checked it.
+  No model checked it.
 - **M16. A node with no leader asks the matchmakers whom to contact.** Neither paper says how a
   machine that joins finds the live nodes: MMP §4 has an external service that knows them. paros: a
   node of paros-journal that knows no leader asks the matchmakers for their feedback at each announce
@@ -694,5 +693,5 @@ configuration"). A node also takes a configuration from a matchmaker's `Released
   of `matchmaker/tests.rs` whose names hold `in_pages`, `restarts_in_a_bootstrap`,
   `another_transfer`, `fifth_transfer`, `held_set` or `do_not_match_their_digest`, and of
   `matchmaker/reconfigurer/tests.rs` whose names hold `ten_pages`, `repeated_ask`, `first_page_just_sent` or
-  `outsider_ack`. No Specular
-  run checked it (Specular is postponed): the question is on #1949.
+  `outsider_ack`. No model
+  checked it: the question is on #1949 (questions for a model check).

@@ -283,7 +283,7 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   it refuses what the leader sends and never learns that configuration. [`specs/tla/stranded/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/stranded/)
   checks the rule on the belief of the node, with the control `outside` that also asks the node
   to be outside the leader's configuration. No model checked the rule on the next campaign yet
-  (#1949 (questions for Specular)). When each fresh node and proxy above the leader is stranded, rule 2
+  (#1949 (questions for a model check)). When each fresh node and proxy above the leader is stranded, rule 2
   orders `StepDown` of the leader in place of the hold `LeadershipMoves`, but only while an
   election can follow: a matchmaker set is in force and the fresh nodes hold a Phase 1 quorum of
   the configurations that a campaign must cover. Else the leader stays and the journal goes on
@@ -305,8 +305,8 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   and the journal goes on writing. The node campaigns above it at once (`ColocatedNode::campaign_above`), as a
   frankenpaxos leader campaigns above the round of a `MatchmakerNack`. A later step of the
   leader's own round is its own move and does not count. A campaign whose node feedback is late
-  is taken as stopped too, which costs at most one election. No Specular verdict yet (Pierre,
-  2026-12-21).
+  is taken as stopped too, which costs at most one election. No model checked it, and Pierre
+  accepted that on 2026-12-21.
   A step-down changes no promise and no record, so it is safe at any time. The papers have no
   such node: Matchmaker Paxos and frankenpaxos run proposers apart from acceptors, and judge no
   configuration. FoundationDB has the same shape of answer: a recovery reads the generation

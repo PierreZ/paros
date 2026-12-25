@@ -1,6 +1,6 @@
 ---
 name: update-the-site
-description: Keep the paros website (Astro under website/site/, one style for every page, the design system in website/shared/) in step with the code - map a change of paros-consensus, the Specular harness or the wasm engine to the page that shows it, keep every named symbol and command real, and verify with npm run build plus a 390 px and 1280 px check in both themes. Use after changing a protocol rule, a role, the step-through engine, or when asked to explain part of paros on the site.
+description: Keep the paros website (Astro under website/site/, one style for every page, the design system in website/shared/) in step with the code - map a change of paros-consensus, the trace harness or the wasm engine to the page that shows it, keep every named symbol and command real, and verify with npm run build plus a 390 px and 1280 px check in both themes. Use after changing a protocol rule, a role, the step-through engine, or when asked to explain part of paros on the site.
 ---
 
 # Update the site
@@ -27,7 +27,6 @@ teases the journal service being rewritten (the version before is at the tag `v0
 | a deployment (`ColocatedNode`, `ProxyLeader`, `ReplicaNode`, `Matchmaker`), a role, a flavor type or an example | `consensus/index.astro` (the flavor table), `consensus/deployments.md` |
 | a trace view, a walk flavor of consensus-sim, the mutants | `consensus/proof.md` |
 | a safety claim, its model or invariant, a trace spec, a walk or oracle of consensus-sim, a planted mutant, an open issue that a claim waits on | `engineering/index.astro` (the safety case: its row and its state) |
-| how Specular checks the rules, its trace harness | `engineering/specular.md` |
 | the absolute rule of simulation, the walks, the trace harness, the coverage gate | `engineering/simulation.md` |
 | cargo-mutants, the assertions | `engineering/mutants.md` (the score of a run, with its date) |
 | the grid quorum system, the column of a slot | `engineering/grid-quorums.md` |

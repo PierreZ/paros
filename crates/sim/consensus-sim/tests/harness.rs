@@ -1,10 +1,10 @@
-//! The walks as a Specular trace harness (`consensus_sim::specular`): each
+//! The walks as a trace harness (`consensus_sim::harness`): each
 //! harness finds walks that meet every rule of its view, and writes each
-//! kept walk as a Specular NDJSON file. A rule that no walk meets leaves a
-//! step that Specular never sees: add the walk move or the steer that
+//! kept walk as an NDJSON file. A rule that no walk meets leaves a
+//! step that a model never sees: add the walk move or the steer that
 //! reaches it.
 
-use consensus_sim::specular::{Control, Harness};
+use consensus_sim::harness::{Control, Harness, ndjson};
 
 /// The harnesses whose name starts with `prefix` meet their rules and
 /// write their traces.
@@ -29,9 +29,7 @@ fn harnesses_meet_their_rules(prefix: &str) {
                 "{name} seed {}: an empty trace",
                 recorded.seed
             );
-            let text = recorded
-                .trace
-                .to_specular_ndjson()
+            let text = ndjson(&recorded.trace)
                 .unwrap_or_else(|err| panic!("{name} seed {}: {err}", recorded.seed));
             assert_eq!(
                 text.lines().count(),
@@ -118,7 +116,7 @@ fn every_harness_has_a_test() {
         let name = harness.name();
         assert!(
             prefixes.iter().any(|p| name.starts_with(p)),
-            "{name}: no test of tests/specular.rs walks it"
+            "{name}: no test of tests/harness.rs walks it"
         );
     }
 }
@@ -137,7 +135,7 @@ fn every_control_has_traces_that_hold_the_bug() {
         );
         for one in &recorded {
             assert!(
-                one.trace.to_specular_ndjson().is_ok(),
+                ndjson(&one.trace).is_ok(),
                 "control {name} seed {}",
                 one.seed
             );

@@ -439,6 +439,10 @@ pub const MUST_REACH: &[Must] = &[
         "paros-journal: a leader repeats its beat during a disk wait",
         "a call of the storage of a leader outlasts a tick (`Tunables::repeated_beats`)",
     ),
+    mark(
+        "paros-journal: a follower repeats its answer in a disk wait",
+        "a call of the storage of a follower outlasts a tick (`Tunables::repeated_beats`)",
+    ),
     // Each step of a matchmaker handover (MMP §5).
     mark(
         "paros-journal: handover: the operator starts one",
