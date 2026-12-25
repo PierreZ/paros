@@ -40,7 +40,10 @@ between them. A machine restarts every few seconds in most windows, and
 after a controller died the cell needs 14 to 19 seconds before the next one can
 start. So in a long window few controllers serve, and only a seed in waves
 surely strikes one that does. Where machines restart, most of these seeds stop the
-machine of the controller that serves when the last window opens.
+machine of the controller that serves when the last window opens. With timed
+restarts the journal of the election then seldom has a quorum for long enough to
+give the turn to another machine. So a few more seeds in waves (`cell aimed`) have
+every other fault of the level, and only that aimed stop and those of `src/line.rs`.
 
 So a long window seldom creates a journal. On three seeds of four the program forms
 the cell before the machines restart, and creates a first journal. With one long

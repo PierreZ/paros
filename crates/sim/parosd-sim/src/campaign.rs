@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use journal_sim::campaign::spread;
 use journal_sim::level::Level;
+use moonpool_sim::engine::Kind;
 use moonpool_sim::{GroupFaults, SimulationBuilder};
 
 use crate::machine::Machine;
@@ -50,6 +51,7 @@ pub struct Campaign {
     replay: Option<u64>,
     canary: bool,
     waves: bool,
+    aimed: bool,
     replaces: bool,
     planted: Option<Break>,
 }
@@ -61,6 +63,8 @@ pub struct Report {
     pub level: Level,
     /// Did the faults come in waves?
     pub waves: bool,
+    /// Did only aimed stops strike a machine ([`Campaign::aimed`])?
+    pub aimed: bool,
     /// Did every first machine lose its disk in turn?
     pub replaces: bool,
     /// How many seeds ran.
@@ -84,6 +88,7 @@ impl Campaign {
             replay: None,
             canary: false,
             waves: false,
+            aimed: false,
             replaces: false,
             planted: None,
         }
@@ -110,6 +115,18 @@ impl Campaign {
     pub fn in_waves(mut self) -> Self {
         self.waves = true;
         self
+    }
+
+    /// Runs the faults in [`waves`], and no machine stops by a timer: only the
+    /// stops that `line.rs` aims at the controller, beside the network, the
+    /// disks, the clocks and the CPU of the level. With timed restarts the
+    /// journal of the election seldom has a quorum for long, so no other machine
+    /// takes the turn of a controller that stopped. These seeds come beside
+    /// those of [`Campaign::in_waves`], which have every fault.
+    #[must_use]
+    pub fn aimed(mut self) -> Self {
+        self.aimed = true;
+        self.in_waves()
     }
 
     /// Every first machine loses its disk, one after the other, beside the
@@ -145,6 +162,7 @@ impl Campaign {
         let mut report = Report {
             level: self.level,
             waves: self.waves,
+            aimed: self.aimed,
             replaces: self.replaces,
             seeds: 0,
             red: Vec::new(),
@@ -169,16 +187,20 @@ impl Campaign {
             level,
             planted,
             waves,
+            aimed,
             replaces,
             ..
         } = *self;
         // At every level a machine loses its disk in this mode.
-        let kinds = if replaces {
+        let mut kinds = if replaces {
             level.max(Level::Wipe)
         } else {
             level
         }
         .kinds();
+        if aimed {
+            kinds.retain(|kind| !matches!(kind, Kind::Reboot | Kind::Wipe));
+        }
         let use_for = if replaces {
             replacements::USE_FOR
         } else {
@@ -267,7 +289,7 @@ impl Report {
     pub fn text(&self) -> String {
         let mut level = format!("{:?}", self.level).to_lowercase();
         if self.waves {
-            level.insert_str(0, "waves ");
+            level.insert_str(0, if self.aimed { "aimed " } else { "waves " });
         }
         if self.replaces {
             level.insert_str(0, "replaces ");

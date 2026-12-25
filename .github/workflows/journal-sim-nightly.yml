@@ -16,8 +16,8 @@
 # The part `journal` runs journal-sim: 1200 seeds, the canary, and 50 seeds
 # of two journals on the same machines. The part `users` runs what is built on
 # the journal: parosd-sim (a cell of five machines, 100 seeds, then 26
-# seeds with four machines, 26 with six, 8 seeds in waves and 3 that replace
-# every first machine), the members of `replicated-state-machine-sim` (100 seeds with one
+# seeds with four machines, 26 with six, 8 seeds in waves, 3 with an
+# aimed stop and 3 that replace every first machine), the members of `replicated-state-machine-sim` (100 seeds with one
 # writer, 100 with many) and the candidates of `election-sim` (100 seeds).
 #
 # Level calm is the slowest, about 30 minutes for each part. In one job the two
@@ -94,6 +94,9 @@ jobs:
             # The faults in waves, which strike a controller that serves: a
             # thirteenth of the seeds: each one is long.
             record -cell-waves target/campaigns/cell waves "$LEVEL" "$((CELL_SEEDS / 13 + 1))"
+            # Beside them, seeds where no timer stops a machine: the stop of
+            # the controller is aimed.
+            record -cell-aimed target/campaigns/cell aimed "$LEVEL" "$((CELL_SEEDS / 50 + 1))"
             # Every first machine loses its disk in turn: a few seeds, each
             # one is long.
             record -cell-replaces target/campaigns/cell replaces "$LEVEL" "$((CELL_SEEDS / 50 + 1))"
@@ -152,7 +155,7 @@ jobs:
           # A report that is not there or that was cut fails here too.
           reports=()
           for level in calm reboot messages cuts longdown wipe tornwrite rot top; do
-            for run in cell cell-4 cell-6 cell-waves cell-replaces; do
+            for run in cell cell-4 cell-6 cell-waves cell-aimed cell-replaces; do
               reports+=("target/nightly/$level-$run.log")
             done
           done

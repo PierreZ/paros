@@ -57,20 +57,28 @@ fn holds_with(machines: usize, level: Level) {
 /// another seed, answered a creation in a later wave, and what
 /// [`must_reach::waves`] asks of the level.
 fn holds_in_waves(level: Level) {
-    // One seed for each core: such a seed is long.
+    // One seed for each core: such a seed is long. The aimed ones come on top.
     let wanted = must_reach::waves(level);
-    reaches(|| Campaign::new(level, 4).in_waves(), &wanted);
+    let round = || {
+        vec![
+            Campaign::new(level, 4).in_waves(),
+            Campaign::new(level, 2).aimed(),
+        ]
+    };
+    reaches(round, &wanted);
 }
 
-/// Runs green rounds of `campaign` until each of `wanted` happened.
-fn reaches(campaign: impl Fn() -> Campaign, wanted: &[&str]) {
+/// Runs green rounds of `campaigns` until each of `wanted` happened.
+fn reaches(campaigns: impl Fn() -> Vec<Campaign>, wanted: &[&str]) {
     let mut seen = BTreeMap::new();
     for _ in 0..ROUNDS {
-        let report = campaign().run();
-        println!("{}", report.text());
-        assert!(report.is_green(), "{}", report.text());
-        for (what, count) in report.counts {
-            *seen.entry(what).or_insert(0) += count;
+        for campaign in campaigns() {
+            let report = campaign.run();
+            println!("{}", report.text());
+            assert!(report.is_green(), "{}", report.text());
+            for (what, count) in report.counts {
+                *seen.entry(what).or_insert(0) += count;
+            }
         }
         if wanted.iter().all(|what| seen.contains_key(what)) {
             return;

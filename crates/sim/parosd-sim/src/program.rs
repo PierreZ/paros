@@ -1053,9 +1053,10 @@ impl Runtime {
             return Ok(());
         };
         self.record.count(STRIKES);
-        // A steer: on most seeds the machine of this controller stops now, while the
-        // other ones still run. Another machine takes the turn only when it runs
-        // for a whole lease, and later in the window few do.
+        // A steer: where machines restart, the one of this controller stops now on
+        // most seeds, while the other ones still run. Another machine takes the
+        // turn only when it runs for a whole timeout of the election, and later in
+        // the window few do.
         if self.ctx.random().random_bool(0.8) {
             reigns.strike(life);
         }

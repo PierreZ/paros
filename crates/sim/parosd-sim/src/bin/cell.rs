@@ -9,6 +9,8 @@
 //! - `cell waves <level> <seeds>`: seeds whose faults come in waves, so that
 //!   they strike a controller that serves. It fails also when no window of
 //!   faults opened on such a controller.
+//! - `cell aimed <level> <seeds>`: seeds in waves where only an aimed stop, and
+//!   no timer, stops a machine. `cell replay-aimed <level> <seed>` replays one.
 //! - `cell replay <level> <seed>`: one seed that a report named, and
 //!   `cell replay-waves <level> <seed>` when the report says `waves`.
 //! - `cell judge <report>...`: reads the reports of the runs of a night, and
@@ -56,7 +58,7 @@ fn main() -> ExitCode {
     };
     let Some(campaign) = campaign else {
         eprintln!(
-            "usage: cell run|waves|replaces|canary|canary-waves|format-again|older-manifest|loses-manifest|loses-store\
+            "usage: cell run|waves|aimed|replaces|canary|canary-waves|format-again|older-manifest|loses-manifest|loses-store\
              |no-diskless|waits-for-seat|two-proxy-leaders|two-replicas|replica-formats-again\
              |past-the-edge|matchmakers-stay|retires-nodes|stops-reading\
              |leads-without-term|leads-late\
@@ -71,7 +73,7 @@ fn main() -> ExitCode {
              |opens-by-name-alone|stores-another-value|forgets-a-record\
              |init-changes-the-plan \
              <level> <seeds> [<machines>] \
-             | cell replay|replay-waves|replay-replaces <level> <seed> [<machines>] \
+             | cell replay|replay-waves|replay-aimed|replay-replaces <level> <seed> [<machines>] \
              | cell judge <report>..."
         );
         return ExitCode::FAILURE;
@@ -79,7 +81,7 @@ fn main() -> ExitCode {
     let report = campaign.run();
     print!("{}", report.text());
     let has_struck = report.counts.contains_key(STRIKES);
-    let needs_strike = args[0] == "waves";
+    let needs_strike = matches!(args[0].as_str(), "waves" | "aimed");
     if needs_strike && !has_struck {
         println!("no run has: {STRIKES}");
     }
@@ -125,6 +127,8 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
     match command {
         "run" => Some(Campaign::new(level, seeds)),
         "waves" => Some(Campaign::new(level, seeds).in_waves()),
+        "aimed" => Some(Campaign::new(level, seeds).aimed()),
+        "replay-aimed" => Some(Campaign::new(level, 1).aimed().replay(number)),
         "replaces" => Some(Campaign::new(level, seeds).replaces()),
         "replay-replaces" => Some(Campaign::new(level, 1).replaces().replay(number)),
         "canary" => Some(Campaign::new(level, seeds).check_determinism()),

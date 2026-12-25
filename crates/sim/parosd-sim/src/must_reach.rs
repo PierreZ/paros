@@ -200,7 +200,8 @@ const WANTED: [Wanted; 11] = [
     },
 ];
 
-/// What the faults in waves must do at each level: a wave took the turn from a controller that
+/// What the faults in waves must do at each level, with the aimed seeds beside the
+/// ones that have every fault: a wave took the turn from a controller that
 /// served when it began, and a cell, maybe of another seed, answered a creation
 /// in a later wave.
 const WAVES: [&str; 2] = [

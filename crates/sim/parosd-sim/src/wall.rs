@@ -32,7 +32,7 @@ use crate::record::Record;
 const PAUSE: Duration = Duration::from_secs(4);
 
 /// The swarm id of a stranger that asks while the faults run. It is one draw
-/// for the whole run, because [`Stranger::work`] runs two times in it.
+/// for the whole run, because [`Stranger::work`] can run two times in it.
 const ASKS: u8 = 22;
 
 /// The client that knows the name of a journal and not the tenant that has it.
@@ -158,7 +158,7 @@ impl Stranger {
                 continue;
             };
             let (_, calls) = &self.machines[random.random_range(0..self.machines.len())];
-            if self.ask(calls, &tenant).await? {
+            if self.ask(calls, &tenant).await? && self.record.has_faults() {
                 self.record.count("tenant with no journal asked for one");
             }
         }
