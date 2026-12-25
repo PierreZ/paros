@@ -44,9 +44,15 @@ pub(crate) const JOURNALS: usize = 2;
 /// The swarm id of a run that creates all of [`JOURNALS`] before the quiet tail.
 const BOTH: u8 = 26;
 
-/// How many journals the program asks for before the quiet tail: one or two.
-pub(crate) fn asked_journals() -> usize {
-    if swarm_op_enabled(BOTH) { JOURNALS } else { 1 }
+/// How many journals the program asks for before the quiet tail: one or two. Always
+/// two in a run that replaces every machine, where the second one is asked for just
+/// after a loss.
+pub(crate) fn asked_journals(record: &Record) -> usize {
+    if record.is_replacing() || swarm_op_enabled(BOTH) {
+        JOURNALS
+    } else {
+        1
+    }
 }
 
 /// How long the program asks for a journal before it does something else: the
@@ -168,7 +174,7 @@ impl Creator {
         };
         while !self.over(end) {
             journals(&self.cell()).for_each(&mut give);
-            let few = journals(&self.cell()).count() < asked_journals();
+            let few = journals(&self.cell()).count() < asked_journals(&self.record);
             if few && self.ctx.random().random_bool(0.6) {
                 self.waits_for_a_loss(end).await?;
                 let some = self.ctx.time().now() + JOURNAL_FOR;
@@ -191,11 +197,11 @@ impl Creator {
     /// In a run that replaces every machine, the second journal waits until a
     /// machine loses its disk and the cell does not know it yet: the first one
     /// goes through every loss. The controller can still hold the machine for
-    /// one that answers, and must not book a member on it.
+    /// one that answers, and must not book a member on it. No loss comes after the
+    /// faults, so the wait ends with them.
     async fn waits_for_a_loss(&self, end: Duration) -> SimulationResult<()> {
-        let waits = self.record.is_replacing() && !self.record.is_quiet();
         let until = end.min(self.ctx.time().now() + LOSS_FOR);
-        while waits && !self.over(until) {
+        while self.record.is_replacing() && !self.record.is_quiet() && !self.over(until) {
             let cell = self.cell();
             // An older try can still make the second one.
             if !(1..JOURNALS).contains(&journals(&cell).count()) {

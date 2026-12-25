@@ -19,8 +19,8 @@
 //! **The quiet tail.** The program waits until each journal settles (the judge of the quiet tail of
 //! journal-sim). Every machine is then in service. It writes to each journal and
 //! reads it whole. A client that has only the name of a created journal reads it
-//! too. A second client asks for the name of a journal. It creates the second
-//! journal on the seeds where `run` asks for one. One
+//! too. The program creates the second journal on the seeds where `run` asks for
+//! one, and then a second client asks for the name of a journal. One
 //! controller must then stay, and the control journal must get shorter. Each
 //! machine must then give the same plan and the same journals. After these judges,
 //! one machine stops and starts again, so it reads a control journal that starts at
@@ -1363,7 +1363,7 @@ impl Runtime {
         let ids: Vec<_> = journals(&self.cell())
             .map(|one| one.entry.booking.journal)
             .collect();
-        let wanted = asked_journals();
+        let wanted = asked_journals(&self.record);
         if ids.len() < wanted {
             left.push(format!("{} of {wanted} journals", ids.len()));
         }

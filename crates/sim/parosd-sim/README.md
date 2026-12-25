@@ -75,8 +75,8 @@ and it loses the answers of truncates. The
 fault engine decides whether a machine can lose its disk, so a hard level can
 end before the last first machine is gone. The test at `Calm` requires that it
 gets there (`a_cell_outlives_every_first_machine`). The client asks for the second
-journal just after a machine lost its disk, or 90 seconds later when none did: the
-controller must not book a member on that machine.
+journal just after a machine lost its disk, or 90 seconds later when none did, or
+when the faults stop: the controller must not book a member on that machine.
 
 moonpool's fault engine chooses the faults. It takes down and wipes as many
 machines as the journals can lose, never more. After the faults stop, `cell init` must say that it is ready, also when a
