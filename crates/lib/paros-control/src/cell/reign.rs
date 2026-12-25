@@ -61,8 +61,9 @@ use paros_replicated_state_machine::journal::CallError;
 pub struct Rules {
     /// How long the controller tries to come to [`Step::Serve`], from the
     /// start of its term, or from the first call that failed. Then it
-    /// resigns. Floor: above the time to take the control journal and to read
-    /// it from its last checkpoint.
+    /// resigns. Floor: above the time to take the control journal, and to read
+    /// and fold it from its last checkpoint. Nothing else runs on the machine
+    /// while it folds the records of one read.
     pub takeover: Duration,
     /// How long after a refusal the election must send the renewal that ends
     /// the wait. Floor: zero, which is enough. A longer pause leaves another
