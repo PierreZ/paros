@@ -68,8 +68,10 @@ fn main() {
     let answers = work(&metrics);
     assert_eq!(answers, work(NoMetrics), "to record changes nothing");
 
-    for ((name, labels), value) in metrics.all() {
-        println!("{name} {labels:?} {value}");
+    for family in metrics.families() {
+        for (labels, value) in family.series {
+            println!("{} {labels:?} {value}", family.definition.name);
+        }
     }
     assert_eq!(metrics.value(WRITES.definition(), &["ok"]), Some(2));
     assert_eq!(metrics.value(WRITES.definition(), &["full"]), Some(1));

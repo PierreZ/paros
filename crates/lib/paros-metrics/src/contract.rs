@@ -13,7 +13,7 @@ static EVENTS: Counter<2> = Counter::new(
     Unit::Count,
     &["role", "outcome"],
 );
-static BYTES: Counter = Counter::new("contract.bytes", "Bytes of the contract.", Unit::Bytes, &[]);
+static BYTES: Counter = Counter::new("contract.size", "Bytes of the contract.", Unit::Bytes, &[]);
 static TIME: Counter = Counter::new(
     "contract.time",
     "Time of the contract.",

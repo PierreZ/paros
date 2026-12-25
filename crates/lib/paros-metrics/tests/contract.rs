@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use paros_metrics::{
-    Counter, Definition, Kind, MemoryMetrics, Metrics, Mistake, NoMetrics, Unit, UpDown,
+    Counter, Definition, Family, Kind, MemoryMetrics, Metrics, Mistake, NoMetrics, Unit, UpDown,
     check_definitions, contract,
 };
 
@@ -144,8 +144,11 @@ fn an_output_can_be_chosen_while_the_program_runs() {
     for output in outputs {
         CALLS.add(&output, [], 1);
     }
-    let calls = (("test.calls", vec![]), 1);
-    assert_eq!(memory.all().into_iter().collect::<Vec<_>>(), [calls]);
+    let family = Family {
+        definition: CALLS.definition(),
+        series: [(vec![], 1)].into(),
+    };
+    assert_eq!(memory.families(), [family]);
 }
 
 const fn definition(name: &'static str, labels: &'static [&'static str]) -> Definition {
@@ -168,6 +171,8 @@ fn a_mistake_in_a_definition_is_named() {
     static ONE_PART: Definition = definition("writes", &[]);
     static EMPTY_PART: Definition = definition("a..b", &[]);
     static CAPITAL: Definition = definition("a.Bc", &[]);
+    static BYTES: Definition = definition("a.b_bytes", &[]);
+    static TOTAL: Definition = definition("a.total", &[]);
     static DIGIT_FIRST: Definition = definition("a.1b", &[]);
 
     assert_eq!(check_definitions(&contract::definitions()), Ok(()));
@@ -184,6 +189,9 @@ fn a_mistake_in_a_definition_is_named() {
         check_definitions(&[&NO_HELP]),
         Err(Mistake::Help("a.b_c.d1"))
     );
+    for bad in [&BYTES, &TOTAL] {
+        assert_eq!(check_definitions(&[bad]), Err(Mistake::Unit(bad.name)));
+    }
     for bad in [&BAD_LABEL, &LABEL_TWICE] {
         assert_eq!(check_definitions(&[bad]), Err(Mistake::Label("a.b")));
     }

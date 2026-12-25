@@ -1,19 +1,25 @@
-//! The numbers in memory, for the judges of a simulation and for tests.
+//! The numbers in memory: the state of an endpoint that is read from outside,
+//! and what the judges of a simulation read.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::{Definition, Metrics};
 
-/// One series: the name of its metric, and its label values in order.
-pub type Series = (&'static str, Vec<&'static str>);
+/// One metric with the value of each of its series.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Family {
+    /// What the metric is.
+    pub definition: &'static Definition,
+    /// The value of each series, by its label values in the order of
+    /// [`Definition::labels`]. An `i128` holds each `u64` and each `i64`.
+    pub series: BTreeMap<Vec<&'static str>, i128>,
+}
 
-/// Keeps the value of each series. It is for a test: it holds one lock for all
-/// series, and it makes the key of a series again at each call.
+/// Keeps the value of each series.
 #[derive(Debug, Default)]
 pub struct MemoryMetrics {
-    // An `i128` holds each `u64` and each `i64`.
-    values: Mutex<BTreeMap<Series, i128>>,
+    families: Mutex<BTreeMap<&'static str, Family>>,
 }
 
 impl MemoryMetrics {
@@ -26,33 +32,48 @@ impl MemoryMetrics {
     /// The value of one series, or `None` when nothing recorded it.
     #[must_use]
     pub fn value(&self, metric: &Definition, labels: &[&'static str]) -> Option<i128> {
-        self.values().get(&(metric.name, labels.to_vec())).copied()
+        let families = self.lock();
+        families.get(metric.name)?.series.get(labels).copied()
     }
 
     /// The sum of all series of a metric: zero when nothing recorded it.
     #[must_use]
     pub fn total(&self, metric: &Definition) -> i128 {
-        let values = self.values();
-        let of_metric = values.iter().filter(|((name, _), _)| *name == metric.name);
-        of_metric.map(|(_, value)| value).sum()
+        let families = self.lock();
+        let family = families.get(metric.name);
+        family.map_or(0, |family| family.series.values().sum())
     }
 
-    /// Each series with its value, in the order of the names.
+    /// Every metric that has a series, all at one moment, in the order of the
+    /// names.
     #[must_use]
-    pub fn all(&self) -> BTreeMap<Series, i128> {
-        self.values().clone()
+    pub fn families(&self) -> Vec<Family> {
+        self.lock().values().cloned().collect()
     }
 
     /// A panic of another thread leaves a whole map, because no call stops
     /// between two changes of it. So a poisoned lock is still good.
-    fn values(&self) -> MutexGuard<'_, BTreeMap<Series, i128>> {
-        self.values.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<&'static str, Family>> {
+        self.families.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn update(&self, metric: &Definition, labels: &[&'static str], next: impl Fn(i128) -> i128) {
-        let mut values = self.values();
-        let value = values.entry((metric.name, labels.to_vec())).or_default();
-        *value = next(*value);
+    fn update(
+        &self,
+        definition: &'static Definition,
+        labels: &[&'static str],
+        next: impl Fn(i128) -> i128,
+    ) {
+        let mut families = self.lock();
+        let family = families.entry(definition.name).or_insert_with(|| Family {
+            definition,
+            series: BTreeMap::new(),
+        });
+        // Only the first call for a series allocates.
+        if let Some(value) = family.series.get_mut(labels) {
+            *value = next(*value);
+        } else {
+            family.series.insert(labels.to_vec(), next(0));
+        }
     }
 }
 

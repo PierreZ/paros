@@ -56,6 +56,7 @@ of five containers on your host, and `nix run .#cell` one of five processes
 | [`crates/lib/paros-journal-port`](crates/lib/paros-journal-port) | the four calls of a journal as one trait, and a journal in memory |
 | [`crates/lib/paros-replicated-state-machine`](crates/lib/paros-replicated-state-machine) | a state kept on a journal: the parosd cell will use it |
 | [`crates/lib/paros-metrics`](crates/lib/paros-metrics) | the numbers of a program behind a small interface: counters, levels and gauges, with the contract that each output keeps |
+| [`crates/lib/paros-metrics-prometheus`](crates/lib/paros-metrics-prometheus) | those numbers for a Prometheus server: the text and the endpoint, on the network of moonpool |
 | [`crates/lib/paros`](crates/lib/paros) | the facade a program depends on |
 | [`crates/sim/consensus-sim`](crates/sim/consensus-sim) | the random walks, the trace harness and the coverage gate of the core |
 | [`crates/sim/journal-sim`](crates/sim/journal-sim) | the journal under deterministic simulation, with its judges |

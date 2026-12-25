@@ -5,8 +5,9 @@ records counters, levels and gauges into a `Metrics`, and it does not know where
 they go:
 
 - `NoMetrics` drops them;
-- `MemoryMetrics` keeps them, for the judges of a simulation and for tests;
-- an adapter crate gives them to a system such as Prometheus or OpenTelemetry.
+- `MemoryMetrics` keeps them: for the judges of a simulation, for tests, and for
+  an endpoint such as the one of `paros-metrics-prometheus`;
+- an adapter crate can give them to another system, such as OpenTelemetry.
   To change the system changes no code that records.
 
 To record never fails, never waits, answers nothing and draws no random value.

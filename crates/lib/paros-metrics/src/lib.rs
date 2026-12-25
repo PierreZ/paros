@@ -2,8 +2,8 @@
 //!
 //! The code that does the work records with a [`Counter`], an [`UpDown`] or a
 //! [`Gauge`], into any [`Metrics`]. It does not know where the numbers go:
-//! [`NoMetrics`] drops them, [`MemoryMetrics`] keeps them for a test, and an
-//! adapter crate gives them to Prometheus or to another system.
+//! [`NoMetrics`] drops them, [`MemoryMetrics`] keeps them, and an adapter crate
+//! gives them to Prometheus or to another system.
 //!
 //! ```
 //! use paros_metrics::{Counter, MemoryMetrics, Metrics, Unit};
@@ -47,7 +47,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 pub use check::{Mistake, check_definitions};
-pub use memory::{MemoryMetrics, Series};
+pub use memory::{Family, MemoryMetrics};
 
 /// What one step of a metric is. It is data, so each output writes it in its
 /// own way: Prometheus wants seconds, and the unit in the name.
@@ -76,7 +76,7 @@ pub enum Kind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Definition {
     /// `<system>.<component>.<operation>`, for example `paros.store.writes`.
-    /// It holds no unit. One name belongs to one definition
+    /// It holds no unit, because an output adds it. One name belongs to one definition
     /// ([`check_definitions`]).
     pub name: &'static str,
     /// One sentence for the person who reads the number.

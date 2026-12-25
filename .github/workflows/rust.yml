@@ -173,6 +173,10 @@ jobs:
       # (`crates/lib/paros-metrics/examples/`).
       - name: Run the metrics example
         run: nix develop --command cargo run -p paros-metrics --example record
+      # A program with its Prometheus endpoint, and one scrape of it, under moonpool-sim
+      # (`crates/lib/paros-metrics-prometheus/examples/`).
+      - name: Run the metrics example endpoint
+        run: nix develop --command cargo run -p paros-metrics-prometheus --example endpoint
       # A program that uses a cell on moonpool-rpc under moonpool-sim
       # (`crates/lib/paros-client/examples/`).
       - name: Run client
