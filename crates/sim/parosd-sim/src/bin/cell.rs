@@ -28,9 +28,10 @@
 //!   `status-forgets-roles`,
 //!   `status-has-no-limit`, `registers-unasked`, `chain-keeps-its-end`,
 //!   `chain-trusts-silence`, `never-truncates`, `truncates-at-once`,
-//!   `stops-with-no-fault`, `never-seats`, `few-spares`, `opens-old`,
-//!   `opens-by-name-alone`,
-//!   `stores-another-value`, `forgets-a-record`, `init-changes-the-plan`.
+//!   `stops-with-no-fault`, `never-seats`, `never-books`, `few-spares`,
+//!   `opens-old`,
+//!   `opens-by-name-alone`, `lists-an-old-state`, `stores-another-value`,
+//!   `forgets-a-record`, `init-changes-the-plan`.
 
 use std::process::ExitCode;
 
@@ -70,8 +71,8 @@ fn main() -> ExitCode {
              |status-has-no-limit\
              |registers-unasked|chain-keeps-its-end|chain-trusts-silence\
              |never-truncates|truncates-at-once|stops-with-no-fault\
-             |never-seats|few-spares|opens-old\
-             |opens-by-name-alone|stores-another-value|forgets-a-record\
+             |never-seats|never-books|few-spares|opens-old\
+             |opens-by-name-alone|lists-an-old-state|stores-another-value|forgets-a-record\
              |init-changes-the-plan \
              <level> <seeds> [<machines>] \
              | cell replay|replay-waves|replay-aimed|replay-replaces <level> <seed> [<machines>] \
@@ -168,6 +169,7 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "registers-unasked" => Break::RegistersUnasked,
                 "chain-keeps-its-end" => Break::ChainKeepsItsEnd,
                 "chain-trusts-silence" => Break::ChainTrustsSilence,
+                "never-books" => Break::NeverBooks,
                 "never-seats" => Break::NeverSeats,
                 "few-spares" => Break::FewSpares,
                 "opens-old" => Break::OpensOld,
@@ -175,6 +177,7 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "truncates-at-once" => Break::TruncatesAtOnce,
                 "stops-with-no-fault" => Break::StopsWithNoFault,
                 "init-changes-the-plan" => Break::InitChangesThePlan,
+                "lists-an-old-state" => Break::ListsAnOldState,
                 "opens-by-name-alone" => Break::OpensByNameAlone,
                 "stores-another-value" => Break::StoresAnotherValue,
                 "forgets-a-record" => Break::ForgetsARecord,

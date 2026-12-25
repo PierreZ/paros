@@ -122,6 +122,8 @@ pub enum Break {
     /// No record of a controller that gives seats lands, and the controller gets
     /// no answer.
     NeverSeats,
+    /// No record that creates a journal lands, and the controller gets no answer.
+    NeverBooks,
     /// The controller books a new journal with no spares, one time in two.
     FewSpares,
     /// A machine gives for ever the first description of a created journal. The
@@ -139,6 +141,9 @@ pub enum Break {
     /// harness changes the question: it shows that the judge sees such an
     /// answer.
     OpensByNameAlone,
+    /// A machine lists the tenants without the last one. The harness changes the
+    /// answer: it shows that the judge sees such an answer.
+    ListsAnOldState,
     /// The store of one node of the control journal holds another value than
     /// the one that the node voted for.
     StoresAnotherValue,
@@ -188,11 +193,13 @@ impl Break {
             | Self::ChainTrustsSilence
             | Self::RegistersUnasked
             | Self::NeverSeats
+            | Self::NeverBooks
             | Self::FewSpares
             | Self::NeverTruncates
             | Self::TruncatesAtOnce
             | Self::StopsWithNoFault
             | Self::OpensByNameAlone
+            | Self::ListsAnOldState
             | Self::StoresAnotherValue
             | Self::ForgetsARecord
             | Self::InitChangesThePlan => false,

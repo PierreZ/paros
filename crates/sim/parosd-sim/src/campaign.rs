@@ -13,6 +13,7 @@ use journal_sim::level::Level;
 use moonpool_sim::engine::Kind;
 use moonpool_sim::{GroupFaults, SimulationBuilder};
 
+use crate::departure::Departure;
 use crate::machine::Machine;
 use crate::must_reach;
 use crate::planted::Break;
@@ -209,6 +210,12 @@ impl Campaign {
             level
         }
         .kinds();
+        // A run that replaces every first machine needs each of them back. An
+        // aimed run has only the stops that hit the controller.
+        let departs = level >= Level::LongDown && matches!(mode, Mode::Long | Mode::Waves);
+        if departs {
+            kinds.push(Kind::Stop);
+        }
         if mode == Mode::Aimed {
             kinds.retain(|kind| !matches!(kind, Kind::Reboot | Kind::Wipe));
         }
@@ -248,6 +255,11 @@ impl Campaign {
         };
         let builder = if replaces {
             builder.fault_factory(|| Box::new(Replacements))
+        } else {
+            builder
+        };
+        let builder = if departs {
+            builder.fault_factory(|| Box::new(Departure))
         } else {
             builder
         };

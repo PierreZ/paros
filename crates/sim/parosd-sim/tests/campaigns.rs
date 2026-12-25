@@ -303,7 +303,17 @@ fn a_journal_that_retires_its_nodes_turns_red() {
 
 #[test]
 fn a_machine_that_stops_reading_the_control_journal_turns_red() {
-    turns_red(Level::Calm, Break::StopsReading, &["liveness:"]);
+    // A question makes it read, so only the tasks of a created journal show it.
+    turns_red(
+        Level::Calm,
+        Break::StopsReading,
+        &["whole: every journal: "],
+    );
+}
+
+#[test]
+fn a_machine_that_lists_an_old_state_turns_red() {
+    turns_red(Level::Calm, Break::ListsAnOldState, &["whole: one state: "]);
 }
 
 #[test]
@@ -323,12 +333,25 @@ fn a_takeover_that_goes_on_after_the_lease_turns_red() {
 
 #[test]
 fn a_controller_that_stops_on_a_refusal_turns_red() {
-    turns_red(Level::Calm, Break::StopsOnRefusal, &["liveness:"]);
+    turns_red(
+        Level::Calm,
+        Break::StopsOnRefusal,
+        &["whole: one controller: "],
+    );
 }
 
 #[test]
 fn a_controller_that_gives_no_seat_turns_red() {
-    turns_red(Level::Wipe, Break::NeverSeats, &["seats:"]);
+    turns_red(
+        Level::Wipe,
+        Break::NeverSeats,
+        &["whole: every journal: seats:"],
+    );
+}
+
+#[test]
+fn a_controller_that_books_no_journal_turns_red() {
+    turns_red(Level::Calm, Break::NeverBooks, &["whole: a new journal: "]);
 }
 
 #[test]
@@ -348,12 +371,20 @@ fn a_machine_that_opens_a_journal_as_it_was_turns_red() {
 
 #[test]
 fn a_controller_that_never_says_silent_turns_red() {
-    turns_red(Level::Calm, Break::NeverSilent, &["health:"]);
+    turns_red(
+        Level::Calm,
+        Break::NeverSilent,
+        &["whole: true health: health: "],
+    );
 }
 
 #[test]
 fn a_controller_that_hides_a_task_turns_red() {
-    turns_red(Level::Calm, Break::HealthHidesTask, &["health:"]);
+    turns_red(
+        Level::Calm,
+        Break::HealthHidesTask,
+        &["whole: true health: health: "],
+    );
 }
 
 #[test]
@@ -452,7 +483,7 @@ fn a_journal_that_forgets_a_record_turns_red() {
     turns_red(
         Level::Calm,
         Break::ForgetsARecord,
-        &["the journal acknowledged"],
+        &["whole: every record: the journal acknowledged"],
     );
 }
 

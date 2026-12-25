@@ -1,7 +1,7 @@
 //! The line between a machine and a journal of its cell.
 //!
 //! It notes every call for the judges ([`crate::reigns`], [`crate::ledger`]).
-//! It holds seven planted breaks. And it brings four faults that are rare
+//! It holds planted breaks. And it brings four faults that are rare
 //! without help.
 //!
 //! The controller **stops** just after a write that it owes an answer for,
@@ -332,9 +332,14 @@ impl<J: Journal> Journal for Line<J> {
             return Err(CallError::Unknown);
         }
         let reigns = self.record.reigns();
-        if self.planted == Some(Break::NeverSeats)
+        let never: Option<fn(&[u8]) -> bool> = match self.planted {
+            Some(Break::NeverSeats) => Some(seats_one),
+            Some(Break::NeverBooks) => Some(creates_one),
+            _ => None,
+        };
+        if let Some(never) = never
             && self.is_control
-            && records.iter().any(|one| seats_one(one.as_bytes()))
+            && records.iter().any(|one| never(one.as_bytes()))
         {
             return Err(CallError::Unknown);
         }
