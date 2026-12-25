@@ -356,7 +356,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   every batcher is silent, the handle draws among all of them. Why: with one machine of a cell
   down, one batcher in three is down, and each request that draws it waits for a re-send period, for as
   long as the machine is away. With the rule, only the requests that draw it when its silence ends wait. A
-  handle that sends one request and ends (one `parosctl write`) remembers no silence, and
+  handle that sends one request and ends (one `parosctl journal write`) remembers no silence, and
   a caller that drops each call before half a period teaches the handle none. The choice
   changes no safety rule: a batcher orders nothing, and the client table runs each request once
   (D9). Check: the judge `silent batchers` of journal-sim, red with the control

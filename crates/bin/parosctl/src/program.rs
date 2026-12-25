@@ -17,7 +17,7 @@ use paros_client::{Client, ClientError, Patience, WriteLimits, rpc_config};
 use paros_journal_moonpool::JournalRpc;
 
 use crate::terminal::Terminal;
-use crate::{Cli, Command, CommandError, JournalCommand};
+use crate::{Cli, Command, CommandError, JournalCommand, NoCell, completion};
 
 #[cfg(test)]
 mod tests;
@@ -34,7 +34,9 @@ const LOCAL: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 /// Why a command failed.
 #[derive(Debug)]
 pub enum Error {
-    /// The machines cannot call the address of `--listen`.
+    /// The person named no cell.
+    NoCell(NoCell),
+    /// The nodes cannot call the address of `--listen`.
     Listen(SocketAddr),
     /// The network of the program failed.
     Network(io::Error),
@@ -52,10 +54,11 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NoCell(error) => error.fmt(f),
             Self::Listen(socket) => {
                 write!(
                     f,
-                    "--listen {socket} is not an address that a machine can call"
+                    "--listen {socket} is not an address that a node can call"
                 )
             }
             Self::Network(error) => write!(f, "the network failed: {error}"),
@@ -75,6 +78,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Listen(_) | Self::TimedOut { .. } => None,
+            Self::NoCell(error) => Some(error),
             Self::Network(error) => Some(error),
             Self::Command(error) => Some(error),
         }
@@ -86,6 +90,7 @@ impl Error {
     #[must_use]
     pub fn json(&self, cli: &Cli) -> serde_json::Value {
         let code = match self {
+            Self::NoCell(_) => "no_cell",
             Self::Listen(_) => "listen",
             Self::Network(_) => "network",
             Self::TimedOut { .. } => "timed_out",
@@ -106,12 +111,13 @@ impl Error {
     #[must_use]
     pub fn hint(&self, cli: &Cli) -> Option<String> {
         match self {
+            Self::NoCell(_) => Some(NoCell::HINT.to_owned()),
             Self::Command(CommandError::Client(ClientError::NoAnswer)) => {
-                let machines = cli.reach.machines.iter().map(ToString::to_string);
-                let machines: Vec<String> = machines.collect();
+                let nodes = cli.reach.machines.iter().map(ToString::to_string);
+                let nodes: Vec<String> = nodes.collect();
                 Some(format!(
-                    "It asked {}. `--cell' or the variable PAROS_CELL names the machines.",
-                    machines.join(", ")
+                    "These nodes were asked: {}\nName others with --cell or PAROS_CELL",
+                    nodes.join(", ")
                 ))
             }
             Self::Command(error) => error.hint(),
@@ -208,6 +214,11 @@ pub async fn run<P: RpcProviders>(
     cli: &Cli,
     terminal: &impl Terminal,
 ) -> Result<(), Error> {
+    if let Command::Completion { shell } = cli.command {
+        let printed = terminal.print(&completion(shell));
+        return printed.map_err(|error| Error::Command(CommandError::Terminal(error)));
+    }
+    let nodes = cli.reach.nodes().map_err(Error::NoCell)?;
     let listen = cli.reach.listen.unwrap_or(LOCAL);
     if listen.ip().is_unspecified() {
         return Err(Error::Listen(listen));
@@ -219,14 +230,13 @@ pub async fn run<P: RpcProviders>(
     let me = rpc.address().unwrap_or(listen);
     let journals = JournalRpc::register(&rpc, &config)
         .map_err(|error| Error::Network(io::Error::other(error)))?;
-    let machines = cli.reach.machines.clone();
     let after = cli.timeout;
     let patience = Patience {
         total: after.mul_f64(0.75),
         ..Patience::DEFAULT
     };
     let time = providers.time().clone();
-    let client = Client::new(providers, rpc, journals, me, machines, patience);
+    let client = Client::new(providers, rpc, journals, me, nodes, patience);
     let terminal = Watched {
         inner: terminal,
         time: &time,

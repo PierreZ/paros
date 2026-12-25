@@ -400,8 +400,8 @@ case "$command" in
     # A machine that has just lost its disk runs, so only the cell can say that
     # the records of this disk are on the other ones.
     [ "${3:-}" = --force ] ||
-      { "$programs/parosctl" status cell || true; } | grep '^Cell: available, healthy' >/dev/null ||
-      fail "the cell is not Healthy, so a wipe now can delete records for ever: \`parosctl status cell' says why." \
+      { "$programs/parosctl" status cell || true; } | grep '^  Journal health  *- Healthy$' >/dev/null ||
+      fail "the cell is not healthy, so a wipe now can delete records for ever: \`parosctl status cell' says why." \
         "\`wipe $2 --force' does it anyway"
     each wipe "$2"
     ;;

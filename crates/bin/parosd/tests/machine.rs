@@ -395,14 +395,15 @@ impl Operator {
     async fn init(&self, ctx: &SimContext) -> SimulationResult<()> {
         let cell: Vec<String> = (1..=MACHINES).map(|n| socket(n).to_string()).collect();
         let (cell, listen) = (cell.join(","), format!("{}:6001", ctx.my_ip()));
-        let line = ["parosctl", "--cell", &cell, "--listen", &listen, "init"];
+        let line = ["parosctl", "--cell", &cell, "--listen", &listen];
+        let line = line.iter().chain(&["cell", "init"]);
         let cli = Cli::try_parse_from(line).map_err(failed)?;
         let person = Person::default();
         let ended = parosctl::program::run(ctx.providers().clone(), &cli, &person);
         ended.await.map_err(failed)?;
         let printed = person.0.into_inner().expect("no panic");
         let ready = (1..=MACHINES).map(|n| (socket(n), Formed::Ready));
-        assert_eq!(printed, parosctl::formed(&ready.collect::<Vec<_>>()));
+        assert_eq!(printed, parosctl::formed(&ready.collect::<Vec<_>>()).text);
         Ok(())
     }
 }

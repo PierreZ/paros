@@ -1,5 +1,5 @@
 //! The program `parosctl` refuses a variable that no program of paros reads,
-//! and an empty list of machines. Its exit code says what `status` prints.
+//! and an empty list of nodes. Its exit code says what `status` prints.
 
 use std::process::Command;
 
@@ -19,7 +19,7 @@ fn an_unknown_variable_is_refused_before_a_wrong_line() {
     for arguments in [&right[..], &["--wrong"], &["tenant", "list"]] {
         let (code, printed) = start(arguments, "PAROS_CEL", "x");
         assert_eq!(code, Some(2), "{printed}");
-        let error = "ERROR: unknown variable PAROS_CEL. ";
+        let error = "Error: unknown variable PAROS_CEL. ";
         assert!(printed.starts_with(error), "{printed}");
     }
     assert_eq!(
@@ -29,23 +29,64 @@ fn an_unknown_variable_is_refused_before_a_wrong_line() {
 }
 
 #[test]
-fn an_empty_list_of_machines_is_refused() {
-    let (code, printed) = start(&["status"], "PAROS_CELL", "");
+fn an_empty_list_of_nodes_is_refused() {
+    let (code, printed) = start(&["status", "cell"], "PAROS_CELL", "");
     assert_eq!(code, Some(2), "{printed}");
     assert!(printed.contains("no address is there"), "{printed}");
 }
 
 #[test]
 fn a_status_with_no_answer_ends_with_code_1_and_no_error() {
-    let arguments = ["--cell", "127.0.0.1:1", "status"];
+    let arguments = ["--cell", "127.0.0.1:1", "status", "cell"];
     let mut parosctl = Command::new(env!("CARGO_BIN_EXE_parosctl"));
     let ended = parosctl
         .args(arguments)
         .env_remove("PAROS_TIMEOUT")
         .output();
     let ended = ended.expect("parosctl starts");
-    let text = "The cell is unavailable. No machine answered:\n  127.0.0.1:1\n";
+    let text = "The cell is unavailable: no node answered.\n\nNodes that were asked:\n  127.0.0.1:1            (no answer)\n";
     assert_eq!(String::from_utf8_lossy(&ended.stdout), text);
     assert_eq!(String::from_utf8_lossy(&ended.stderr), "");
     assert_eq!(ended.status.code(), Some(1));
+}
+
+/// What `parosctl` prints on stdout and stderr with no variable, and its exit
+/// code.
+fn alone(arguments: &[&str]) -> (String, String, Option<i32>) {
+    let mut parosctl = Command::new(env!("CARGO_BIN_EXE_parosctl"));
+    let ended = parosctl
+        .args(arguments)
+        .env_remove("PAROS_CELL")
+        .env_remove("PAROS_TIMEOUT")
+        .output();
+    let ended = ended.expect("parosctl starts");
+    let [out, err] =
+        [&ended.stdout, &ended.stderr].map(|text| String::from_utf8_lossy(text).into_owned());
+    (out, err, ended.status.code())
+}
+
+#[test]
+fn a_command_with_no_cell_ends_with_code_2_and_a_hint() {
+    let (out, err, code) = alone(&["tenant", "list"]);
+    assert_eq!((out.as_str(), code), ("", Some(2)));
+    assert!(err.starts_with("Error: which cell? "), "{err}");
+    assert!(err.contains("export PAROS_CELL="), "{err}");
+    // The completion needs none.
+    let (out, err, code) = alone(&["completion", "bash"]);
+    assert_eq!((err.as_str(), code), ("", Some(0)));
+    assert!(out.contains("parosctl"), "{out}");
+}
+
+#[test]
+fn an_error_with_json_is_json_and_nothing_else() {
+    for (arguments, code) in [
+        (&["--json", "tenant", "list"][..], "no_cell"),
+        (&["--json", "tenant", "lost"], "usage"),
+        (&["journal", "read", "orders", "--json"], "usage"),
+    ] {
+        let (out, err, _) = alone(arguments);
+        assert_eq!(out, "");
+        let error: serde_json::Value = err.parse().expect("JSON");
+        assert_eq!(error["error"]["code"], code, "{err}");
+    }
 }

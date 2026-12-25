@@ -8,7 +8,6 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::task::{Context, Poll};
 
 use clap::Parser;
-use clap::error::ErrorKind;
 use futures::channel::mpsc::{Receiver, channel};
 use futures::{SinkExt as _, StreamExt as _};
 use moonpool_core::TokioProviders;
@@ -141,18 +140,27 @@ fn this_host(machine: SocketAddr) -> Option<SocketAddr> {
 fn main() -> ExitCode {
     let cli = Cli::try_parse();
     let helps = matches!(&cli, Err(error) if !error.use_stderr());
+    // The line can be wrong, and its reader still wants JSON.
+    let json = std::env::args_os().any(|word| word == "--json");
+    let usage = |text: &str| {
+        let error = serde_json::json!({"code": "usage", "message": text, "hint": null});
+        eprintln!("{}", serde_json::json!({ "error": error }));
+    };
     if !helps && let Err(error) = variables::check(std::env::vars_os().map(|(name, _)| name)) {
-        eprintln!("ERROR: {error}");
+        if json {
+            usage(&error.to_string());
+        } else {
+            eprintln!("Error: {error}");
+        }
         return ExitCode::from(USAGE);
     }
     let mut cli = match cli {
         Ok(cli) => cli,
         Err(error) => {
-            let no_cell = error.kind() == ErrorKind::MissingRequiredArgument
-                && error.to_string().contains("\n  --cell ");
-            let _ = error.print();
-            if no_cell {
-                eprintln!("\nThe variable PAROS_CELL stands for `--cell'.");
+            if json && error.use_stderr() {
+                usage(error.to_string().trim_end());
+            } else {
+                let _ = error.print();
             }
             return ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(USAGE));
         }
@@ -185,7 +193,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         // `status` said it already.
         Err(Error::Command(CommandError::NotAvailable)) => ExitCode::FAILURE,
-        // A reader that left, as in `parosctl read acme/orders | head`, is
+        // A reader that left, as in `parosctl journal read acme/orders | head`, is
         // not a bug. A write that ends early is: records are not written.
         Err(Error::Command(CommandError::Terminal(error)))
             if error.kind() == io::ErrorKind::BrokenPipe
@@ -200,6 +208,9 @@ fn main() -> ExitCode {
             terminal.note(&format!("Error: {error}\n"));
             if let Some(hint) = error.hint(&cli) {
                 terminal.note(&format!("{hint}\n"));
+            }
+            if matches!(error, Error::NoCell(_)) {
+                return ExitCode::from(USAGE);
             }
             ExitCode::FAILURE
         }

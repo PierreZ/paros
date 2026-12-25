@@ -473,7 +473,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             return Ok(Status::NotReady);
         }
         self.disk.take(plan).await?;
-        tracing::info!("took the plan of a new cell from `parosctl init`");
+        tracing::info!("took the plan of a new cell from `parosctl cell init`");
         Ok(Status::Done)
     }
 

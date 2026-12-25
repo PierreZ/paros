@@ -3,7 +3,7 @@
 #
 #   scripts/demo-cell.sh [DIR_OF_THE_PROGRAMS]     (default: target/release)
 #
-# It forms the cell with `parosctl init`, kills the five processes with -9,
+# It forms the cell with `parosctl cell init`, kills the five processes with -9,
 # starts them again at once, and waits until the cell is back, three times.
 # "Back" means that each of the two journals of the cell has a leader and
 # answers a read (`crates/bin/parosd/examples/cell_journals.rs`).
@@ -168,17 +168,17 @@ refused() {
 echo "== five parosd start on $PAROS_CELL"
 for n in $MACHINES; do start "$n"; done
 
-echo "== parosctl init"
+echo "== parosctl cell init"
 began=$(now)
-first=$(timeout "$LIMIT" parosctl init) || fail "init failed"
+first=$(timeout "$LIMIT" parosctl cell init) || fail "init failed"
 echo "$first"
 echo "init took $(since "$began")"
-grep -qx "The cell is ready" <<<"$first" || fail "init did not say that the cell is ready"
-ready=$(grep -E '^  127\.0\.0\.1:[0-9]+ +- ready$' <<<"$first" | sort -u | wc -l)
+grep -qx "Cell formed with 5 nodes" <<<"$first" || fail "init did not say that the cell is formed"
+ready=$(grep -E '^127\.0\.0\.1:[0-9]+ +ready$' <<<"$first" | sort -u | wc -l)
 [ "$ready" -eq 5 ] || fail "$ready different machines are ready, not 5"
 
-echo "== parosctl init again goes on with the plan"
-again=$(timeout "$LIMIT" parosctl init) || fail "the second init failed"
+echo "== parosctl cell init again goes on with the plan"
+again=$(timeout "$LIMIT" parosctl cell init) || fail "the second init failed"
 [ "$again" = "$first" ] || fail "the second init printed: $again"
 
 # The election of the first leaders can take longer than init.
@@ -225,13 +225,13 @@ for round in 1 2 3; do
   stop KILL $MACHINES
   for n in $MACHINES; do start "$n"; done
   began=$(now)
-  wait_until "parosctl init" "The cell is ready" "$LIMIT"
+  wait_until "parosctl cell init" "^Cell formed with 5 nodes$" "$LIMIT"
   journals_work
   echo "all five are back after $(since "$began")"
   read_all
-  wrote parosctl write acme/orders "restart $round"
+  wrote parosctl journal write acme/orders "restart $round"
 done
-back=$(timeout "$LIMIT" parosctl init) || fail "the last init failed"
+back=$(timeout "$LIMIT" parosctl cell init) || fail "the last init failed"
 [ "$back" = "$first" ] || fail "the cell came back as: $back"
 
 echo "== the cell that came back has a controller"
@@ -239,7 +239,7 @@ began=$(now)
 controller >/dev/null
 echo "a controller is there $(since "$began") after the last start"
 parosctl tenant create later
-says "^The cell is available\.$" parosctl status
+says "$AVAILABLE" parosctl status cell
 
 echo "== a parosd whose port is taken starts again until it is free"
 stop TERM 5
@@ -255,7 +255,7 @@ wait_until "cat holder.out" held "$LIMIT"
 start 5
 wait_until "cat 5.log" "ended with 75" "$LIMIT"
 kill "$holder"
-wait_until "parosctl init" "The cell is ready" "$LIMIT"
+wait_until "parosctl cell init" "^Cell formed with 5 nodes$" "$LIMIT"
 journals_work
 
 echo "== what a parosd refuses"
@@ -269,7 +269,7 @@ stop TERM 1
 rm cell/1/manifest/*.hint
 start 1
 wait_until "cat 1.log" "the manifest is damaged.* that it deletes: [1-9]" "$LIMIT"
-wait_until "parosctl init" "$(socket_of 1) .*lost its disk" "$LIMIT"
+wait_until "parosctl cell init" "$(socket_of 1) .*lost its disk" "$LIMIT"
 journals_work
 read_all
 

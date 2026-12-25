@@ -351,8 +351,8 @@ library in its own machine, and the journal of the election is the only server.
   read the last seats yet, and then the command shows an older cell.
 - While the machine of one replica is down, a client waits for its own re-send,
   0.5 s or more, on about every second write, and on each write when it takes the
-  lead every time, as `parosctl write` does. No write is lost
-  (#2090 (a silent replica slows writes)). `parosctl status` says that some
+  lead every time, as `parosctl journal write` does. No write is lost
+  (#2090 (a silent replica slows writes)). `parosctl status cell` says that some
   writes are slow.
 - A new machine runs the proxy leaders, the batchers and the unbatchers of the
   one that it replaces before it has their seats. `parosctl status` counts them as

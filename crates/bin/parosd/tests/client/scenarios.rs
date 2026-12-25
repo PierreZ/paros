@@ -20,7 +20,8 @@ use paros_control::cell::{Description, MachineId, Task};
 use paros_protocol::{CatalogPlan, CatalogRef, PlanRequest, WHERE_IS, WhereIs, WhereRequest};
 
 use crate::cell::{
-    self, MACHINES, Machines, POLL, failed, on_journal, parosctl, socket, with_client, with_runtime,
+    self, MACHINES, Machines, POLL, failed, on_journal, parosctl, socket, untimed, with_client,
+    with_runtime,
 };
 
 /// Longer than a scenario.
@@ -288,42 +289,51 @@ async fn two_tenants(
     }
     // What a person sees.
     for (words, text) in [
-        (&["tenant", "list"][..], "  1. acme\n  2. beta\n"),
-        (&["list", "acme"], "  1. acme/bills\n  2. acme/orders\n"),
-        (&["list", "beta"], "  1. beta/orders\n"),
-        (&["read", "beta/orders"], "beta\n"),
+        (&["tenant", "list"][..], "TENANT\nacme\nbeta\n"),
+        (
+            &["journal", "list", "acme"],
+            "JOURNAL\nacme/bills\nacme/orders\n",
+        ),
+        (&["journal", "list", "beta"], "JOURNAL\nbeta/orders\n"),
+        (&["journal", "read", "beta/orders"], "beta\n"),
+        (
+            &["journal", "read", "beta/orders", "--json"],
+            "{\"position\":0,\"record\":\"beta\"}\n",
+        ),
     ] {
         assert_eq!(parosctl(ctx, words).await?, Ok(text.to_owned()));
     }
     // Another program asks for a name under a request id of its own.
     for (words, error) in [
         (
-            &["create", "acme/orders"][..],
-            "the journal `acme/orders' exists already",
+            &["journal", "create", "acme/orders"][..],
+            "journal acme/orders exists already",
+        ),
+        (&["tenant", "create", "acme"], "tenant acme exists already"),
+        (
+            &["status", "journal", "beta/bills"],
+            "journal beta/bills does not exist",
         ),
         (
-            &["tenant", "create", "acme"],
-            "the tenant `acme' exists already",
+            &["journal", "read", "beta/bills"],
+            "journal beta/bills does not exist",
         ),
         (
-            &["show", "beta/bills"],
-            "the cell has no journal `beta/bills'",
+            &["journal", "list", "nobody"],
+            "tenant nobody does not exist",
         ),
-        (&["list", "nobody"], "the cell has no tenant `nobody'"),
     ] {
         assert_eq!(parosctl(ctx, words).await?, Err(error.to_string()));
     }
     for (words, text) in [
+        (&["tenant", "create", "zeta"][..], "Tenant zeta created\n"),
         (
-            &["tenant", "create", "zeta"][..],
-            "The tenant `zeta' has been created\n",
-        ),
-        (
-            &["create", "zeta/orders"],
-            "The journal `zeta/orders' has been created\n",
+            &["journal", "create", "zeta/orders"],
+            "Journal zeta/orders created on 5 nodes, survives the loss of 1\n",
         ),
     ] {
-        assert_eq!(parosctl(ctx, words).await?, Ok(text.to_owned()));
+        let printed = parosctl(ctx, words).await?.map(|text| untimed(&text));
+        assert_eq!(printed, Ok(text.to_owned()));
     }
     Ok(())
 }

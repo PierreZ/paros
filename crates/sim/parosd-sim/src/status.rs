@@ -27,13 +27,13 @@ use paros_control::cell::{Booking, Cell, IndexRole, Machine, Shape};
 use paros_protocol::{Health, MachineHealth};
 use parosctl::status::{
     Asked, Controller, ControllerFact, FACTS, Facts, JournalFact, JournalLine, JournalState,
-    LONGEST, MachineLine, MachineState, Report, gather, print_details, report,
+    LONGEST, MachineLine, MachineState, Report, cell, gather, report,
 };
 
 use crate::planted::Break;
 use crate::record::{Presence, Record};
 
-/// A person who runs `parosctl status` again and again.
+/// A person who runs `parosctl status cell` again and again.
 pub(crate) struct Looker {
     ctx: SimContext,
     record: Record,
@@ -140,7 +140,7 @@ impl Looker {
         let after = self.record.presence();
         let cell = self.record.reigns().cell();
         for why in lies(&said, &before, &after, cell.as_ref()) {
-            let text = print_details(&said);
+            let text = text(&said);
             self.record.red(format!("status: {why}, in:\n{text}"));
         }
         said
@@ -412,8 +412,14 @@ pub(crate) fn truth(
 /// What `said` says wrong of a cell that is as `truth`. `None` when it is the
 /// whole truth, and the cell has a controller.
 pub(crate) fn untrue(said: &Report, truth: &Report) -> Option<String> {
-    let available = parosctl::status::print(said).contains("The cell is available.");
+    let answer = cell(said, None);
+    let available =
+        answer.text.starts_with("The cell is available") && answer.json["available"] == true;
     let is_true = said == truth && matches!(said.controller, Controller::At(_)) && available;
-    let print = print_details;
-    (!is_true).then(|| format!("the truth is\n{}\nin:\n{}", print(truth), print(said)))
+    (!is_true).then(|| format!("the truth is\n{}\nin:\n{}", text(truth), text(said)))
+}
+
+/// What a person sees of `report`, and each fact of it.
+fn text(report: &Report) -> String {
+    format!("{}\n{report:#?}", cell(report, None).text)
 }

@@ -46,15 +46,15 @@ says() {
   wait_until "$command" "$text" "$LIMIT"
 }
 
-# wrote parosctl write JOURNAL RECORD: adds one record to the journal.
+# wrote parosctl journal write JOURNAL RECORD: adds one record to the journal.
 written=()
 wrote() {
-  local said
+  local said place="1 record written, position ${#written[@]} ("
   # One time: a write with no answer can still land, and then a second
   # one writes the record two times.
   said=$("$@") || fail "the write of \`${*: -1}' failed"
   echo "$said"
-  [ "$said" = "Committed (position ${#written[@]})" ] || fail "the write is at another position"
+  [[ "$said" == *": $place"* ]] || fail "the write is at another position"
   written+=("${*: -1}")
 }
 
@@ -62,27 +62,34 @@ wrote() {
 read_all() {
   local held
   local wrong="the journal does not give its records"
-  held=$(parosctl read acme/orders) || fail "$wrong"
+  held=$(parosctl journal read acme/orders) || fail "$wrong"
   [ "$held" = "$(printf '%s\n' "${written[@]}")" ] || fail "$wrong, but: $held"
   echo "the journal holds its ${#written[@]} records"
 }
 
-# The text of `status', also when its code says that the cell is not available.
-status() { parosctl status "$@" || true; }
+# The address that `status cell' names as the controller, in its JSON.
+CONTROLLER='"controller":"\([0-9.:]*\)"'
 
-# The number of the machine that `status' names as the controller.
+# The number of the machine that is the controller.
 controller() {
   local at n
-  says "^  Controller  *- [0-9][0-9.:]*$" parosctl status
-  at=$(status | sed -n 's/^  Controller  *- //p')
+  says "$CONTROLLER" parosctl status cell --json
+  # The code says whether the cell is available, and the text is there anyway.
+  at=$({ parosctl status cell --json || true; } | sed -n "s/.*$CONTROLLER.*/\1/p")
   for n in $MACHINES; do [ "$(socket_of "$n")" != "$at" ] || echo "$n"; done
 }
 
-# `status' names a controller, and it is not machine N.
+# There is a controller, and it is not machine N.
 controller_is_not() {
-  local command="parosctl status | grep '^  Controller  ' | grep -v -- '- $(socket_of "$1")\$'"
-  wait_until "$command" "- [0-9][0-9.:]*$" "$LIMIT"
+  local command
+  command="parosctl status cell --json | grep -v '\"controller\":\"$(socket_of "$1")\"'"
+  wait_until "$command" "$CONTROLLER" "$LIMIT"
 }
+
+# The first line of `status cell' for a cell that works, and the line of one
+# with nothing to heal.
+AVAILABLE="^The cell is available"
+HEALTHY="^  Journal health  *- Healthy$"
 
 # A tenant, a journal and its first records.
 step_first_record() {
@@ -90,46 +97,46 @@ step_first_record() {
   echo "== a tenant, a journal, a record"
   began=$(now)
   parosctl tenant create acme
-  parosctl create acme/orders
-  wrote parosctl write acme/orders hello
+  parosctl journal create acme/orders
+  wrote parosctl journal write acme/orders hello
   read_all
   echo "the first record is back $(since "$began") after the creation of the tenant"
   # The input, and a reader that ends when it has every record.
-  seq 1 3 | parosctl write acme/orders || fail "the write of the input failed"
+  seq 1 3 | parosctl journal write acme/orders || fail "the write of the input failed"
   written+=(1 2 3)
-  followed=$(parosctl read acme/orders --follow --limit 4) || fail "the reader failed"
+  followed=$(parosctl journal read acme/orders --follow --limit 4) || fail "the reader failed"
   [ "$followed" = "$(printf '%s\n' "${written[@]}")" ] || fail "the reader has: $followed"
-  says "^  1. acme$" parosctl tenant list
-  says "^  1. acme/orders$" parosctl list acme
-  parosctl show acme/orders
-  says "^The cell is available\.$" parosctl status
-  parosctl status || fail "\`status' of an available cell ends with code $?"
+  says "^acme$" parosctl tenant list
+  says "^acme/orders$" parosctl journal list acme
+  says "$AVAILABLE" parosctl status cell
+  # The code of each level is 0 when what it asks about works.
+  parosctl status universe || fail "\`status universe' ends with code $?"
+  parosctl status cell || fail "\`status cell' ends with code $?"
+  parosctl status node "$(socket_of 1)" || fail "\`status node' ends with code $?"
+  parosctl status tenant acme || fail "\`status tenant' ends with code $?"
+  parosctl status journal acme/orders || fail "\`status journal' ends with code $?"
 }
 
 # The control: with these disks the records are gone, so the script fails here.
 step_forget() {
-  local nodes lost n at first now
+  local nodes lost n
   # All five die: a leader that lives still knows every record, and it can answer
   # a read before it stops, or move the journal to its spare.
   echo "== the control: all five die, and two nodes of the journal lose their disks"
   # The next command fails after this time. It is several times what a cell that
   # lost no disk needs to come back from a stop of all five.
   export PAROS_TIMEOUT=60
-  # The first node of each row: one whole column of the grid, and no row is left.
-  nodes=$(parosctl show acme/orders | sed -n 's/^.*row [0-9]*: \([0-9.:]*\),.*/\1/p')
+  # `status journal' names the acceptors now, by row of the grid.
+  says "$HEALTHY" parosctl status cell
+  # The first acceptor of each row: one whole column of the grid, and no row is
+  # left.
+  nodes=$(parosctl status journal acme/orders |
+    sed -n 's/^  Acceptors, grid row [0-9]* *- \([0-9.:]*\), .*/\1/p')
   lost=
   for n in $MACHINES; do
     ! grep -qxF "$(socket_of "$n")" <<<"$nodes" || lost="$lost $n"
   done
-  [ "$(wc -w <<<"$lost")" -eq 2 ] || fail "\`show' does not name two rows of nodes: $nodes"
-  # `status details' names the members of a journal that is whole.
-  says "^  Health  *- Healthy$" parosctl status
-  # `show' names the first members. After a move, these two could be in one row.
-  at='\([0-9.]*:[0-9]*\)'
-  first=$(parosctl show acme/orders | sed -n "s/^.*row [0-9]*: $at, $at\$/\1\n\2/p" | sort)
-  now=$(status details | sed -n 's/^  acme\/orders  *healthy  *members \(.*\)   spares.*/\1/p')
-  [ "$(tr -d ' ' <<<"$now" | tr , '\n' | sort)" = "$first" ] ||
-    fail "the journal moved before the loss: from ${first//$'\n'/, } to $now"
+  [ "$(wc -w <<<"$lost")" -eq 2 ] || fail "\`status journal' does not name two rows of acceptors: $nodes"
   # shellcheck disable=SC2086
   kill_machines $MACHINES
   for n in $MACHINES; do
@@ -145,12 +152,13 @@ step_a_machine_dies() {
   leads=$(controller)
   other=$((leads % 5 + 1))
   kill_machines "$other"
-  says "$(socket_of "$other") does not answer" parosctl status
-  says "$(socket_of "$other")  *- .* (does not answer)$" parosctl show acme/orders
-  wrote parosctl write acme/orders "one machine is dead"
+  says "^  $(socket_of "$other")  *(DOWN;" parosctl status cell
+  # A role of the journal is on it, or its spare.
+  says "$(socket_of "$other") (DOWN)" parosctl status journal acme/orders
+  wrote parosctl journal write acme/orders "one node is dead"
   read_all
   start_machine "$other"
-  says "^The cell is available\.$" parosctl status
+  says "$AVAILABLE" parosctl status cell
 }
 
 # Another machine takes its place.
@@ -162,11 +170,11 @@ step_the_controller_dies() {
   began=$(now)
   controller_is_not "$leads"
   echo "another machine is the controller $(since "$began") after it died"
-  parosctl create acme/bills
-  wrote parosctl write acme/orders "the controller is dead"
+  parosctl journal create acme/bills
+  wrote parosctl journal write acme/orders "the controller is dead"
   read_all
   start_machine "$leads"
-  says "^The cell is available\.$" parosctl status
+  says "$AVAILABLE" parosctl status cell
 }
 
 # Three of the five machines lose their disks, one after the other: more than the
@@ -177,20 +185,20 @@ step_three_disks_are_lost() {
   for n in 4 1 2; do
     echo "== machine $n loses its disk: it joins again as a new machine"
     # The journals must heal between two losses.
-    says "^  Health  *- Healthy$" parosctl status
+    says "$HEALTHY" parosctl status cell
     began=$(now)
     wipe_machine "$n"
-    # `status details' says that the address answers once the cell holds the new
+    # `status cell' says that the address is up once the cell holds the new
     # machine there.
-    says "^  $(socket_of "$n")  *answers" parosctl status details
+    says "^  $(socket_of "$n")  *(up;" parosctl status cell
     echo "the cell took the new machine $(since "$began") after the start of the wipe"
-    says "^  Health  *- Healthy$" parosctl status
-    echo "\`status' says Healthy $(since "$began") after the start of the wipe"
-    says "^The cell is available\.$" parosctl status
-    wrote parosctl write acme/orders "disk $n is lost"
+    says "$HEALTHY" parosctl status cell
+    echo "\`status cell' says healthy $(since "$began") after the start of the wipe"
+    says "$AVAILABLE" parosctl status cell
+    wrote parosctl journal write acme/orders "disk $n is lost"
     read_all
   done
-  parosctl create acme/refunds
-  parosctl write acme/refunds "on a new disk"
-  [ "$(parosctl read acme/refunds)" = "on a new disk" ] || fail "the new journal lost its record"
+  parosctl journal create acme/refunds
+  parosctl journal write acme/refunds "on a new disk"
+  [ "$(parosctl journal read acme/refunds)" = "on a new disk" ] || fail "the new journal lost its record"
 }

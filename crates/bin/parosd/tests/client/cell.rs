@@ -527,6 +527,22 @@ pub async fn parosctl(
     Ok(ended.map(|()| person.printed()))
 }
 
+/// `text` with no ` (N ms)`: how long a command took.
+pub fn untimed(text: &str) -> String {
+    let mut parts = text.split(" (");
+    let mut untimed = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let time = part.split_once(" ms)");
+        if let Some((_, rest)) = time.filter(|(time, _)| time.parse::<u64>().is_ok()) {
+            untimed.push_str(rest);
+        } else {
+            untimed.push_str(" (");
+            untimed.push_str(part);
+        }
+    }
+    untimed
+}
+
 /// Runs one new seed of `machines` with the workloads that `clients` adds.
 /// When it is red, it gives the seed and the cause.
 pub fn red(

@@ -6,11 +6,9 @@
 //! ```
 //!
 //! The library holds the commands and runs them on a [`Client`]. [`program`]
-//! makes that client and runs one command. The output has the style of
-//! `fdbcli`: short sections, one `name - value` on each line, and addresses
-//! and names in place of ids. [`data`] writes a journal and reads it.
-//! [`status`] holds the calls, the
-//! rules and the text of `status`. [`terminal`] is what a command reads and
+//! makes that client and runs one command. Each line of the output names the
+//! thing that it is about, by its name or its address and never by an id. [`data`] writes a journal and reads it.
+//! [`status`] holds the calls, the rules and the text of `status`. [`terminal`] is what a command reads and
 //! where it prints.
 
 pub mod data;
@@ -25,7 +23,8 @@ use std::net::SocketAddr;
 use std::str::FromStr;
 use std::time::Duration;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory as _, Parser, Subcommand};
+use clap_complete::Shell;
 use moonpool_core::LocalTimeProvider as _;
 use moonpool_rpc::RpcProviders;
 use paros_client::{
@@ -68,21 +67,54 @@ pub struct Reach {
     /// Nodes to ask, with commas between them: one that answers is enough
     #[arg(
         long = "cell",
+        global = true,
         hide_env_values = true,
         env = "PAROS_CELL",
         value_name = "IP:PORT",
         value_delimiter = ',',
-        required = true,
         value_parser = address
     )]
     pub machines: Vec<SocketAddr>,
     /// The address where the nodes reach this command
     ///
     /// A journal sends its answers there. The default is the address of this host on the
-    /// network of the first machine, with a free port.
-    #[arg(long, value_name = "IP:PORT", value_parser = address)]
+    /// network of the first node, with a free port.
+    #[arg(long, global = true, value_name = "IP:PORT", value_parser = address)]
     pub listen: Option<SocketAddr>,
 }
+
+impl Reach {
+    /// The nodes to ask.
+    ///
+    /// # Errors
+    ///
+    /// [`NoCell`], when the person named none.
+    pub fn nodes(&self) -> Result<Vec<SocketAddr>, NoCell> {
+        if self.machines.is_empty() {
+            Err(NoCell)
+        } else {
+            Ok(self.machines.clone())
+        }
+    }
+}
+
+/// The person did not say which cell the command is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoCell;
+
+impl NoCell {
+    /// What the person can do now.
+    pub const HINT: &str = "Name a node of it: parosctl --cell 127.0.0.1:4501 ...\n\
+        Or for every command: export PAROS_CELL=127.0.0.1:4501";
+}
+
+impl fmt::Display for NoCell {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("which cell? No node of it is named")
+    }
+}
+
+impl std::error::Error for NoCell {}
 
 /// The name of a journal as a person types it: `tenant/journal`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,6 +158,21 @@ pub enum Command {
     /// Show the health of the universe, a cell, a node, a tenant or a journal
     #[command(subcommand)]
     Status(Level),
+    /// Print the completion of a shell, for its start file
+    ///
+    /// For bash: `source <(parosctl completion bash)`. It needs no cell.
+    Completion {
+        /// The shell.
+        shell: Shell,
+    },
+}
+
+/// The text that makes `shell` complete the commands of `parosctl`.
+#[must_use]
+pub fn completion(shell: Shell) -> String {
+    let mut text = Vec::new();
+    clap_complete::generate(shell, &mut Cli::command(), "parosctl", &mut text);
+    String::from_utf8_lossy(&text).into_owned()
 }
 
 /// A command on a cell.
@@ -342,12 +389,11 @@ impl CommandError {
                 ))
             }
             Self::NoNode(_) => Some("See all: parosctl status cell".to_owned()),
-            Self::Unknown(_) => Some(STATUS.to_owned()),
+            Self::Unknown(_) | Self::Journal(JournalError::NoAnswer) => Some(STATUS.to_owned()),
             Self::Client(ClientError::NotReady) => Some(format!(
                 "{STATUS}\nForm a cell of new nodes: parosctl cell init\nA new journal needs {} nodes that are up.",
                 Shape::CELL.least_machines()
             )),
-            Self::Journal(JournalError::NoAnswer) => Some(STATUS.to_owned()),
             Self::MaybeWritten => Some(format!(
                 "{STATUS}\nLook for the records: parosctl journal read"
             )),
@@ -463,7 +509,8 @@ impl Command {
             | Self::Journal(JournalCommand::Create { .. } | JournalCommand::Write { .. }) => true,
             Self::Tenant(TenantCommand::List)
             | Self::Journal(JournalCommand::List { .. } | JournalCommand::Read { .. })
-            | Self::Status(_) => false,
+            | Self::Status(_)
+            | Self::Completion { .. } => false,
         }
     }
 
@@ -562,6 +609,10 @@ impl Command {
             }
             Self::Journal(JournalCommand::Read { journal, range }) => {
                 return data::read(client, out, journal, range).await;
+            }
+            Self::Completion { shell } => {
+                let printed = out.terminal.print(&completion(*shell));
+                return printed.map_err(CommandError::Terminal);
             }
             Self::Status(level) => {
                 let facts = status::gather(client, status::FACTS).await;
@@ -683,10 +734,10 @@ fn seconds(text: &str) -> Result<Duration, String> {
     }
 }
 
-/// An address of a machine.
+/// An address of a node.
 fn address(text: &str) -> Result<SocketAddr, String> {
     if text.is_empty() {
-        return Err("no address is there: name a machine, as in 127.0.0.1:4501".to_owned());
+        return Err("no address is there: name a node, as in 127.0.0.1:4501".to_owned());
     }
     let bad = |_| "an address is IP:PORT, as in 127.0.0.1:4501".to_owned();
     text.parse().map_err(bad)

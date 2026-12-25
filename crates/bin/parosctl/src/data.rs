@@ -256,12 +256,14 @@ pub fn numbered(from: Seq, records: &[Value]) -> String {
 pub fn objects(from: Seq, records: &[Value]) -> String {
     let object = |(at, record): (u64, &Value)| {
         let bytes = record.as_bytes();
-        let object = match std::str::from_utf8(bytes) {
-            Ok(text) => json!({"position": at, "record": text}),
-            Err(_) => {
-                let hex = bytes.iter().map(|byte| format!("{byte:02x}"));
-                json!({"position": at, "record_hex": hex.collect::<String>()})
+        let object = if let Ok(text) = std::str::from_utf8(bytes) {
+            json!({"position": at, "record": text})
+        } else {
+            let mut hex = String::new();
+            for byte in bytes {
+                write!(hex, "{byte:02x}").expect("a String takes every text");
             }
+            json!({"position": at, "record_hex": hex})
         };
         format!("{object}\n")
     };
