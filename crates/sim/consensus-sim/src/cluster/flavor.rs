@@ -2,10 +2,20 @@
 //! the driver for a control run.
 
 use paros_consensus::Limits;
-use paros_consensus::journal::WriterMode;
 use paros_consensus::membership::QuorumSystem;
 
 use super::{Action, reach};
+
+/// The clients that write the journal of a walk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Clients {
+    /// One writer, and a client that claims the journal and never releases
+    /// it.
+    OneWriter,
+    /// Many writers, that claim and release the journal as they go
+    /// (`cluster/writers.rs`).
+    ManyWriters,
+}
 
 /// One deployment of `ColocatedNode`s, and the moves a walk may make on it.
 ///
@@ -63,9 +73,8 @@ pub struct Flavor {
     /// are on, once each replica wiped before holds the log again. The
     /// replica is seated again, empty, under its id (`cluster/seats.rs`).
     pub replica_wipes: bool,
-    /// Who may write the journal: one leader, or many writers
-    /// (`cluster/writers.rs`).
-    pub writers: WriterMode,
+    /// Who writes the journal.
+    pub clients: Clients,
     /// The page sizes of every party.
     /// [`Limits::DEFAULT`] runs each page at its ceiling;
     /// [`paged`](Flavor::paged) makes every page as small as it can be.
@@ -330,7 +339,7 @@ impl Flavor {
             late_matchmakers: 0,
             matchmaker_wipes: false,
             replica_wipes: false,
-            writers: WriterMode::Single,
+            clients: Clients::OneWriter,
             limits: Limits::DEFAULT,
             failures: None,
             mutant: None,
@@ -481,19 +490,20 @@ impl Flavor {
         }
     }
 
-    /// Many writers on a multi-writer journal (`WriterMode::Multi`,
-    /// `301b57d:specs/tla/many-writers/`), over every compartment: three writers,
-    /// each with one request in flight, write and truncate at once, send a
-    /// request again to any leader at their move and at their timeout, and
-    /// send the calls of the other writer mode. A copy of an answered request
-    /// may reach a leader late. The client table runs each
-    /// request once; every writer gets each answer once the faults stop
+    /// Many writers on one journal (`301b57d:specs/tla/many-writers/`),
+    /// over every compartment: three writers, each with one request in
+    /// flight, write and truncate at once while nobody leads. One of them
+    /// claims the journal at times, writes alone, and releases it. Each
+    /// sends a request again to any leader at its move and at its timeout,
+    /// and a copy of an answered request may reach a leader late. The client
+    /// table runs each request once, also across a claim and a release;
+    /// every writer gets each answer once the faults stop
     /// ([`WRITER_ANSWERED`](crate::cluster::WRITER_ANSWERED)).
     #[must_use]
     pub fn many_writers() -> Self {
         Self {
             name: "many-writers",
-            writers: WriterMode::Multi,
+            clients: Clients::ManyWriters,
             options: &[Action::Read],
             reach: &[
                 reach::PROXY_COMMIT,
@@ -511,7 +521,13 @@ impl Flavor {
                 reach::MULTI_COPY_ANSWERED,
                 reach::REPLICA_REPLIED_COPY,
                 reach::MULTI_CUT_OTHER,
-                reach::MULTI_WRONG_MODE,
+                reach::SET_LEADER,
+                reach::MULTI_SHUT_OUT,
+                reach::MULTI_LATE_WRITE_REFUSED,
+                reach::MULTI_RELEASED,
+                reach::MULTI_CLAIMED_AGAIN,
+                reach::MULTI_FOUND_AFTER_RELEASE,
+                reach::MULTI_OLD_CLAIM_STOPPED,
                 reach::COMPACTED,
                 reach::LOST_UNSYNCED,
             ],
@@ -1551,13 +1567,18 @@ pub enum Mutant {
     /// [`FLOOR_HELD`](crate::oracle::ledger::FLOOR_HELD) once one of these
     /// members retires.
     FloorOfALaterBallot,
-    /// A writer of a multi-writer journal sends its request again under a
-    /// new request id, as a single writer may (its log answers a
+    /// One of many writers sends its request again under a
+    /// new request id, as a writer that leads may (its log answers a
     /// `Duplicate`). The client table then runs the write twice. Caught by
     /// [`ONCE_IN_JOURNAL`](crate::oracle::journal::ONCE_IN_JOURNAL)
     /// (`301b57d:specs/tla/many-writers/`, control `retry_new`).
     ResendNewId,
-    /// A writer of a multi-writer journal starts a new request while it
+    /// One of many writers sends its claim again under a new request id.
+    /// The client table then runs the claim twice, and a copy that lands
+    /// after the release takes the journal back for a uuid that let it go.
+    /// Caught by [`LEADS_ONCE`](crate::oracle::journal::LEADS_ONCE).
+    ReclaimNewId,
+    /// One of many writers starts a new request while it
     /// waits on one: two in flight. A request below the last one that ran
     /// comes stale and gets no reply. Caught by
     /// [`WRITER_ANSWERED`](crate::cluster::WRITER_ANSWERED) through the

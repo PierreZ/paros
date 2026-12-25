@@ -27,6 +27,7 @@ See all: parosctl journal list acme
 | `tenant create`, `tenant list` | the tenants |
 | `journal create`, `journal list` | the journals of a tenant |
 | `journal write`, `journal read` | the records of a journal |
+| `journal claim`, `journal release` | one writer for a journal, or everyone again |
 | `status universe`, `cell`, `node`, `tenant`, `journal` | the health of one thing |
 | `completion` | prints the completion of a shell, as in `source <(parosctl completion bash)` |
 
@@ -136,7 +137,8 @@ A journal is always `tenant/journal`.
 
 `journal write` writes the records of its command line in one write: all of them, or none.
 It prints the position of each one, and the first record of a journal is at
-position 0. With no record there, each line of the input is a record:
+position 0. Two `journal write` at the same time both land. With no record on the
+command line, each line of the input is a record:
 
 ```
 $ parosctl journal write acme/orders < orders.txt
@@ -148,16 +150,34 @@ $ tail -f app.log | parosctl journal write acme/orders
 
 The lines that are there at the same time go in one write, and each write prints
 its line. When one fails, the lines before it say which records are in the
-journal. **`journal write` takes the place of the writer of the journal.** A program that wrote the
-journal before is refused at its next write. When two `write` run at the same
-time, one can say that another program took the journal: its records are then
-not there.
+journal.
+
+A new journal takes the records of everyone. A program can claim it, and then it
+is the only one that writes: `journal write` ends with an error, and its records
+are not there. `journal claim` takes the journal from the program that writes it,
+and from everyone. A program that claims it later can write again. `journal release`
+opens it to everyone again, for example when the program that claimed it is gone.
+**Both stop a program that claimed the journal and still runs:** it is refused at
+its next write. `status journal` says who writes. When `claim` or `release` gets no
+answer, look there first: a second run stops whoever claimed the journal since.
+
+```
+$ parosctl journal claim acme/orders
+Journal acme/orders claimed, nobody else writes it (24 ms)
+
+$ parosctl journal write acme/orders no
+Error: journal acme/orders is claimed: the records are not in it
+Open it to everyone, and stop whoever claimed it: parosctl journal release acme/orders
+
+$ parosctl journal release acme/orders
+Journal acme/orders released, everyone writes it (25 ms)
+```
 
 When no answer comes, `write` says that the records can be there, now or later.
 They can also be there when it says that the network failed. A `read` that
-shows them ends the doubt. A `read` that does not show them proves nothing
-until another `write` took the journal, because a late copy can still land. So
-a second `write` of the same records can put them there two times.
+shows them ends the doubt. A `read` that does not show them proves nothing,
+because a late copy can still land. So a second `write` of the same records can
+put them there two times.
 
 `journal read` prints the records that the journal has when the command starts, one on
 each line. `--from POSITION` and `--limit COUNT` take a part. `--follow` goes on
@@ -184,8 +204,8 @@ moonpool-sim.
 
 ## Limits
 
-- `write` takes the place of the writer before it looks at the size: records
-  that do not fit in one write are refused, and the old writer lost its place.
+- Everyone who reaches the cell can claim and release each journal: there is no
+  access control.
 - `read` ends with "the records below position N are gone" when the writer
   trims the journal while the command runs. Run it again.
 - A line of a file from Windows keeps its `\r`, which `read` prints as `\x0d`.

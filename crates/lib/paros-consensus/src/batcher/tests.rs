@@ -15,7 +15,7 @@ fn limits(max_records: usize, max_bytes: usize, flush_requests: usize) -> BatchL
     }
 }
 
-/// Request `id` of client 1: a multi-writer write of `n` records of two
+/// Request `id` of client 1: an unfenced write of `n` records of two
 /// bytes each.
 fn write(id: u64, n: usize) -> Request {
     Request {

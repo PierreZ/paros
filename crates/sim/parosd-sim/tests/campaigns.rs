@@ -473,6 +473,12 @@ fn a_status_that_miscounts_the_records_turns_red() {
 }
 
 #[test]
+fn a_status_that_mistakes_the_writer_turns_red() {
+    let rules = ["status said the wrong writer"];
+    turns_red(Level::Calm, Break::StatusMistakesTheWriter, &rules);
+}
+
+#[test]
 fn a_status_with_no_time_limit_turns_red() {
     turns_red(Level::LongDown, Break::StatusHasNoLimit, &["is the limit"]);
 }

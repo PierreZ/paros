@@ -117,6 +117,22 @@ step_first_record() {
   parosctl status journal acme/orders || fail "\`status journal' ends with code $?"
 }
 
+# `journal write' is refused from a `journal claim' to the next `release'.
+step_claim() {
+  local refusal
+  echo "== a claimed journal takes no write until its release"
+  parosctl journal claim acme/orders
+  says "^  Writer  *- only the program that claimed it$" parosctl status journal acme/orders
+  if refusal=$(parosctl journal write acme/orders no 2>&1); then
+    fail "a write to a claimed journal ended with code 0: $refusal"
+  fi
+  grep -q "is claimed: the records are not in it" <<<"$refusal" ||
+    fail "a claimed journal said: $refusal"
+  parosctl journal release acme/orders
+  says "^  Writer  *- everyone$" parosctl status journal acme/orders
+  read_all
+}
+
 # The control: with these disks the records are gone, so the script fails here.
 step_forget() {
   local nodes lost n

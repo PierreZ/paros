@@ -45,6 +45,7 @@ use paros_journal::config::Role;
 use paros_journal::wire::Members;
 use paros_protocol::Health;
 
+pub(crate) use gather::gather_about;
 pub use gather::{FACTS, LONGEST, gather};
 pub use views::{cell, view};
 
@@ -115,6 +116,8 @@ pub struct JournalFact {
     pub silent: bool,
     /// Its first position and its next one, or `None` when no node said them.
     pub records: Option<(u64, u64)>,
+    /// Whether one program claimed it, or `None` when no node said so.
+    pub claimed: Option<bool>,
 }
 
 /// The state of a machine.

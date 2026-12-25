@@ -18,11 +18,13 @@ use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::RpcProviders;
 use paros_client::known::known;
 use paros_client::{
-    Client, Description, JournalHandle, JournalName, MachineId, Named, Patience, Seq, TenantName,
-    Who,
+    Client, ClientError, Description, JournalHandle, JournalName, MachineId, Named, Patience, Seq,
+    TenantName, Who,
 };
 use paros_journal::handle::{CallError, Page};
 use paros_protocol::{Health, MachinesRequest};
+
+use crate::JournalPath;
 
 use super::{Asked, Controller, ControllerFact, Facts, JournalFact, MachineFact};
 
@@ -72,6 +74,16 @@ impl<P: RpcProviders> Until<P> {
 /// Asks the cell of `client` for everything that `status` prints. The calls
 /// for the facts take no longer than `facts_for` together.
 pub async fn gather<P: RpcProviders>(client: &Client<P>, facts_for: Duration) -> Facts {
+    gather_about(client, facts_for, None).await
+}
+
+/// As [`gather()`], and with a journal in `about` it asks for no other journal. A
+/// node that lost its controller still knows where a journal is, and lists none.
+pub(crate) async fn gather_about<P: RpcProviders>(
+    client: &Client<P>,
+    facts_for: Duration,
+    about: Option<&JournalPath>,
+) -> Facts {
     let mut asked = who(client, client.calls().machines().iter().copied()).await;
     let up: Vec<SocketAddr> = (asked.iter())
         .filter(|(_, asked)| **asked != Asked::Silent)
@@ -99,8 +111,18 @@ pub async fn gather<P: RpcProviders>(client: &Client<P>, facts_for: Duration) ->
         let (machines, (controller, named), journals, tenants) = Box::pin(join4(
             machines(&near),
             controller(&near),
-            of_the_cell(&near),
-            tenants(&near),
+            async {
+                match about {
+                    Some(_) => Default::default(),
+                    None => of_the_cell(&near).await,
+                }
+            },
+            async {
+                match about {
+                    Some(path) => one(&near, path).await,
+                    None => tenants(&near).await,
+                }
+            },
         ))
         .await;
         let more = machines.iter().flat_map(BTreeMap::values);
@@ -202,6 +224,22 @@ async fn of_the_cell<P: RpcProviders>(near: &Until<P>) -> [JournalFact; 2] {
 
 type Tenants = BTreeMap<TenantName, Option<BTreeMap<JournalName, JournalFact>>>;
 
+/// The tenant of `path` with this journal only, or without it when the cell has no
+/// such journal.
+async fn one<P: RpcProviders>(near: &Until<P>, path: &JournalPath) -> Option<Tenants> {
+    let of = near.client.tenant(path.tenant.clone());
+    let journals = match near.get(of.describe(&path.journal)).await? {
+        Ok(description) => {
+            let fact = journal(near, description).await;
+            BTreeMap::from([(path.journal.clone(), fact)])
+        }
+        Err(ClientError::NotFound) => BTreeMap::new(),
+        Err(ClientError::UnknownTenant) => return Some(Tenants::new()),
+        Err(_) => return None,
+    };
+    Some(Tenants::from([(path.tenant.clone(), Some(journals))]))
+}
+
 async fn tenants<P: RpcProviders>(near: &Until<P>) -> Option<Tenants> {
     let tenants = near
         .get(near.client.tenants())
@@ -232,7 +270,7 @@ async fn tenants<P: RpcProviders>(near: &Until<P>) -> Option<Tenants> {
     // the state of the others.
     let facts = facts.await.into_iter();
     let facts = every(facts.map(|(tenant, name, mut fact, open)| async move {
-        fact.records = positions(near, &fact, open).await;
+        see(near, &mut fact, open).await;
         (tenant, name, fact)
     }));
     let facts = facts.await;
@@ -254,7 +292,7 @@ type Open<P, R> = (JournalHandle<P>, Pin<Box<R>>);
 /// answers.
 async fn journal<P: RpcProviders>(near: &Until<P>, description: Description) -> JournalFact {
     let (mut fact, open) = members(near, description).await;
-    fact.records = positions(near, &fact, open).await;
+    see(near, &mut fact, open).await;
     fact
 }
 
@@ -291,20 +329,22 @@ async fn members<P: RpcProviders>(
     (fact, open)
 }
 
-/// The first position of the journal `fact` and its next one, as the handle of
-/// its members reads them. A read has the time to ask two nodes, and both can be
+/// Fills in the positions of the journal `fact` and whether it is claimed, as the
+/// handle of its members reads them. A read has the time to ask two nodes, and both can be
 /// lost in a journal that healed. The next read starts one node further.
-async fn positions<P: RpcProviders>(
+async fn see<P: RpcProviders>(
     near: &Until<P>,
-    fact: &JournalFact,
+    fact: &mut JournalFact,
     open: Option<Open<P, impl Future>>,
-) -> Option<(u64, u64)> {
-    let ((handle, runtime), description) = open.zip(fact.description.as_ref())?;
+) {
+    let Some(((handle, runtime), description)) = open.zip(fact.description.as_ref()) else {
+        return;
+    };
     let asks = async {
         for _ in description.booking().nodes.all() {
             match near.get(handle.read(Seq(0), 1)).await? {
                 Ok(Page { view, .. }) | Err(CallError::Truncated(view)) => {
-                    return Some((view.first_seq.0, view.next_seq.0));
+                    return Some(view);
                 }
                 Err(CallError::Unknown) => {}
                 Err(_) => return None,
@@ -312,8 +352,8 @@ async fn positions<P: RpcProviders>(
         }
         None
     };
-    match select(pin!(asks), runtime).await {
-        Either::Left((positions, _)) => positions,
-        Either::Right(_) => None,
+    if let Either::Left((Some(view), _)) = select(pin!(asks), runtime).await {
+        fact.records = Some((view.first_seq.0, view.next_seq.0));
+        fact.claimed = Some(view.leader.is_some());
     }
 }

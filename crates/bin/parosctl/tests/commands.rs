@@ -58,6 +58,14 @@ fn a_person_types_a_command() {
         ),
         ("tenant list", Command::Tenant(TenantCommand::List)),
         (
+            "journal claim acme/orders",
+            Command::Journal(JournalCommand::Claim { journal: journal() }),
+        ),
+        (
+            "journal release acme/orders",
+            Command::Journal(JournalCommand::Release { journal: journal() }),
+        ),
+        (
             "journal create acme/orders",
             Command::Journal(JournalCommand::Create { journal: journal() }),
         ),

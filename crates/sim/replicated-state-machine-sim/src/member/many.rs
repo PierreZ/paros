@@ -8,12 +8,12 @@
 //! same. Only too many open runs, or other bytes under its position, make the
 //! fold drop it: the member then writes a later one.
 
-use moonpool_sim::RandomProvider;
+use moonpool_sim::{RandomProvider, in_chaos};
 use paros_consensus::journal::LeaderUuid;
 use paros_replicated_state_machine::journal::CallError;
 use paros_replicated_state_machine::{Applied, Error, Settled, StateMachine};
 
-use super::Program;
+use super::{Program, WORKS};
 use crate::event::Event;
 use crate::foreign;
 use crate::ledger::Ledger;
@@ -28,7 +28,7 @@ pub(super) struct Many {
 }
 
 impl Program<'_> {
-    /// One move before the quiet tail.
+    /// One move before the attacks stop.
     pub(super) async fn many_move(&mut self) {
         if self.draws(self.pace.odd) {
             self.many_odd().await;
@@ -45,15 +45,30 @@ impl Program<'_> {
             if self.checkpoint().await {
                 self.truncate().await;
             }
-        } else if self.draws(self.pace.checkpoint) {
+        } else if self.many.dropped && self.draws(0.3) {
+            // It writes a later checkpoint in place of the dropped one.
+            self.checkpoint().await;
+        } else if self.has_work() && self.draws(WORKS) {
+            self.work().await;
+        } else if self.draws(self.checkpoint_odds()) {
             self.checkpoint().await;
         } else if self.draws(self.pace.truncate) {
             self.truncate().await;
         } else if self.draws(0.4) {
             self.sync().await;
         } else {
-            let pad = self.ctx.random().random_range(0..64usize);
-            self.propose(pad).await;
+            self.propose_or_read().await;
+        }
+    }
+
+    /// The odds of a checkpoint. They are high once the faults stopped: the
+    /// journal answers then, and a stop of the member inside the run lets the
+    /// others make the fold drop it.
+    fn checkpoint_odds(&self) -> f64 {
+        if in_chaos() {
+            self.pace.checkpoint
+        } else {
+            self.pace.checkpoint.max(0.3)
         }
     }
 

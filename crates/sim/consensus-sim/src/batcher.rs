@@ -3,7 +3,7 @@
 //!
 //! Writers are the clients: each has one write in flight (a closed-loop
 //! client of the paper), with a new request id for each new write. They
-//! push writes of two multi-writer journals into one [`Batcher`]. Its
+//! push writes of two journals with no leader into one [`Batcher`]. Its
 //! batches travel over the walk's network to the node the batcher thinks
 //! leads. The leader lands a batch whole at its journal: the replica runs
 //! each request alone, through the client table, and sends one
@@ -201,7 +201,7 @@ struct JournalLog {
     slots: u64,
 }
 
-/// The batcher and the multi-writer journals under walk.
+/// The batcher and the journals under walk.
 pub struct BatchModel {
     batcher: Option<BatcherNode>,
     /// The node that leads now.
@@ -615,7 +615,7 @@ impl BatchModel {
                     let before = self.writes[&token].records.len();
                     log.records
                         .extend(entry.records.iter().map(|record| record.to_vec()));
-                    // A multi-writer journal refuses an empty write, at the
+                    // The journal refuses an empty write, at the
                     // position it would have taken.
                     let empty = entry.records.is_empty();
                     sometimes!(empty && batch.requests.len() > 1, reach::EMPTY_MERGED);

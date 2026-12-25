@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
+use paros_client::Description;
 use paros_consensus::membership::QuorumSystem;
 use paros_control::cell::{IndexRole, Shape};
 use serde_json::{Value as Json, json};
@@ -803,6 +804,11 @@ fn tenant(tenant: &str, facts: &Facts, report: &Report) -> (Answer, bool) {
     (Answer { text, json }, available)
 }
 
+/// The line of a journal on a node of it that does not answer.
+fn down_node(node: SocketAddr) -> String {
+    format!("Node {node} is DOWN: parosctl status node {node}")
+}
+
 /// What is wrong with the nodes of `roles`: one line for each node and state,
 /// with the tasks in it.
 fn away(roles: &[RoleLine]) -> Vec<String> {
@@ -817,7 +823,7 @@ fn away(roles: &[RoleLine]) -> Vec<String> {
         let tasks: Vec<&str> = roles.iter().map(|role| title(role.duty)).collect();
         let tasks = tasks.join(", ");
         match roles[0].state {
-            MachineState::Silent => format!("Node {node} is DOWN: parosctl status node {node}"),
+            MachineState::Silent => down_node(*node),
             MachineState::Unknown => format!("Nobody could say if node {node} is up."),
             MachineState::Lost | MachineState::New => {
                 format!("Node {node} lost its disk, and these tasks of the journal: {tasks}.")
@@ -835,12 +841,13 @@ fn journal(
     facts: &Facts,
     report: &Report,
 ) -> Result<(Answer, bool), CommandError> {
+    const WHERE: &str = "whether the cell has this journal";
     let tenants = facts.tenants.as_ref();
-    let tenants = tenants.ok_or(CommandError::Unknown("which tenants the cell has"))?;
+    let tenants = tenants.ok_or(CommandError::Unknown(WHERE))?;
     let journals = tenants.get(&path.tenant);
     let journals = journals.ok_or_else(|| CommandError::NoTenant(path.tenant.clone()))?;
     let journals = journals.as_ref();
-    let journals = journals.ok_or(CommandError::Unknown("which journals the tenant has"))?;
+    let journals = journals.ok_or(CommandError::Unknown(WHERE))?;
     let fact = journals.get(&path.journal);
     let fact = fact.ok_or_else(|| CommandError::NoJournal {
         path: path.clone(),
@@ -855,8 +862,21 @@ fn journal(
         }
         _ => number(fact.len()),
     };
+    let writer = match fact.claimed {
+        Some(true) => "only the program that claimed it",
+        Some(false) => "everyone",
+        None => "unknown",
+    };
     let mut issues = line.roles.as_deref().map_or_default(away);
     if line.roles.is_none() {
+        // The nodes that the cell booked for it can still say what is wrong.
+        let booked = fact.description.as_ref().map(Description::machines);
+        let machines = report.machines.iter().flatten();
+        let down = machines.filter(|machine| {
+            machine.state == MachineState::Silent
+                && booked.is_some_and(|booked| booked.contains_key(&machine.id))
+        });
+        issues.extend(down.map(|machine| down_node(machine.socket)));
         issues.push("Nobody could say which nodes have its roles.".to_owned());
     }
     if issues.is_empty() && line.state != JournalState::Healthy {
@@ -876,6 +896,7 @@ fn journal(
         "Journal",
         [
             ("Health", health(Some(line))),
+            ("Writer", writer.to_owned()),
             ("Records", records),
             ("Fault tolerance", nodes(line.tolerance)),
             ("Spares left", number(line.spares)),
@@ -900,6 +921,7 @@ fn journal(
         "state": word(line.state),
         "reason": reason(line),
         "issues": issues,
+        "writer": fact.claimed.map(crate::data::writer),
         "can_lose_nodes": line.tolerance,
         "spares": line.spares,
         "first_position": fact.records.map(|records| records.0),

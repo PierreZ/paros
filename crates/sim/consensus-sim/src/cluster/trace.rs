@@ -1265,7 +1265,7 @@ mod tests {
                 paros_consensus::journal::Request::anonymous(
                     paros_consensus::journal::Op::Control(
                         paros_consensus::journal::Control::SetLeader {
-                            new: paros_consensus::journal::LeaderUuid(2),
+                            new: Some(paros_consensus::journal::LeaderUuid(2)),
                             old: None,
                         }
                     )

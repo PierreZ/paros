@@ -1,7 +1,7 @@
 //! The program of one member, in a process of its own: a candidate, and an
 //! observer beside it on the same handle.
 //!
-//! Until the quiet tail, the candidate waits for its turn, leads for a
+//! Until the attacks stop, the candidate waits for its turn, leads for a
 //! while, and then resigns, waits again with the same session, or forgets all
 //! it knew and starts again as a new candidate, as after a crash. It also
 //! gives up a wait, and its whole program stops at times and starts again. A
@@ -10,7 +10,9 @@
 //! who leads, and writes what the fold must survive: it ends a session that is
 //! alive, copies old records, and writes garbage.
 //!
-//! In the quiet tail the candidate only leads when it has the turn, and the
+//! Once the attacks stop ([`Event::Finish`]), a leader hands the turn on only
+//! while the work of the run asks for more terms. In the quiet tail the
+//! candidate only leads when it has the turn, and the
 //! observer only asks.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -223,7 +225,7 @@ impl Process for CandidateProcess {
     }
 }
 
-/// Ends when member `me` stops for good. It never does after the faults
+/// Ends when member `me` stops for good. It never does after the attacks
 /// stopped.
 async fn until_gone(ctx: &SimContext, registry: &Registry, pace: Pace, me: MemberId) {
     if let Some((member, at)) = pace.gone
@@ -231,14 +233,14 @@ async fn until_gone(ctx: &SimContext, registry: &Registry, pace: Pace, me: Membe
     {
         let wait = Duration::from_millis(at.saturating_sub(registry.now()));
         let _ = ctx.time().sleep(wait).await;
-        if !registry.quiet() {
+        if !registry.calm() {
             return;
         }
     }
     std::future::pending::<()>().await;
 }
 
-/// The life of a program. It ends only before the quiet tail: the program
+/// The life of a program. It ends only before the attacks stop: the program
 /// then starts again with an empty memory and a new handle, as after a crash
 /// of its process. The faults of the low levels crash few processes.
 async fn life(ctx: &SimContext, registry: &Registry) {
@@ -246,7 +248,7 @@ async fn life(ctx: &SimContext, registry: &Registry) {
     if random.random_bool(STOPS) {
         let life = Duration::from_millis(random.random_range(1_000..LIFE_MS));
         let _ = ctx.time().sleep(life).await;
-        if !registry.quiet() {
+        if !registry.calm() {
             return;
         }
     }
@@ -310,7 +312,7 @@ struct Program<'a> {
 
 impl<'a> Program<'a> {
     fn draws(&self, odds: f64) -> bool {
-        !self.registry.quiet() && self.ctx.random().random_bool(odds)
+        !self.registry.calm() && self.ctx.random().random_bool(odds)
     }
 
     /// A random time below `most`.
@@ -444,7 +446,9 @@ impl<'a> Program<'a> {
         if self.is_sure() {
             return Next::Again;
         }
-        if self.draws(0.6) {
+        // Once the attacks stopped, a leader hands the turn on only while the
+        // work of the run asks for more terms.
+        if self.registry.needs_terms() || self.draws(0.6) {
             let known = self.registry.end();
             let resigned = term.resign().await;
             self.all_over(leases, "a resignation");
@@ -533,8 +537,15 @@ impl<'a> Program<'a> {
         };
         // A term that a cut ends takes more than one timeout.
         let enough = self.ctx.time().now() + up_to(3 * timeout);
+        let leads = || {
+            if self.registry.calm() {
+                !self.registry.needs_terms()
+            } else {
+                self.ctx.time().now() < enough
+            }
+        };
         let work = async {
-            while self.registry.quiet() || self.ctx.time().now() < enough {
+            while leads() {
                 for (turn, _) in leases.iter().filter(|(_, lease)| lease.held()) {
                     self.registry.record(Event::Believes {
                         at: self.registry.now(),

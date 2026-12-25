@@ -23,8 +23,7 @@ fn failed(path: &JournalPath, error: JournalError) -> CommandError {
     CommandError::Journal(Box::new(path.clone()), error)
 }
 
-/// Takes the place of the writer of `path`, and writes `records` in one
-/// write.
+/// Writes `records` at the end of `path`, in one write.
 pub(crate) async fn write<P: RpcProviders, T: Terminal>(
     client: &Client<P>,
     out: &Out<'_, T>,
@@ -34,16 +33,13 @@ pub(crate) async fn write<P: RpcProviders, T: Terminal>(
     let values = records.iter().map(|record| Value::from(record.as_bytes()));
     let values: Vec<Value> = values.collect();
     on_journal(client, path, async |journal| {
-        let taken = journal.take_over().await;
-        taken.map_err(|error| failed(path, error))?;
         write_one(out, path, journal, values).await
     })
     .await
 }
 
 /// Writes each record of the input of `terminal`, until its end. The records
-/// that are there at the same time go in one write. It takes the place of the
-/// writer when the first one is there.
+/// that are there at the same time go in one write.
 pub(crate) async fn write_input<P: RpcProviders, T: Terminal>(
     client: &Client<P>,
     out: &Out<'_, T>,
@@ -85,13 +81,9 @@ pub(crate) async fn write_input<P: RpcProviders, T: Terminal>(
                 values.push(Value::from(next));
             }
             lines += values.len() as u64 - 1;
-            if journal.writer().is_none() {
-                let taken = journal.take_over().await;
-                taken.map_err(|error| failed(path, error))?;
-            }
             write_one(out, path, journal, values).await?;
         }
-        if journal.writer().is_none() {
+        if lines == 0 {
             out.terminal.note("No record came: nothing is written\n");
             if out.json {
                 let nothing = json!({"journal": path.to_string(), "records": 0});
@@ -104,7 +96,7 @@ pub(crate) async fn write_input<P: RpcProviders, T: Terminal>(
     .await
 }
 
-/// One write of the writer, and what it prints.
+/// One write, and what it prints.
 async fn write_one<P: RpcProviders, T: Terminal>(
     out: &Out<'_, T>,
     path: &JournalPath,
@@ -113,10 +105,9 @@ async fn write_one<P: RpcProviders, T: Terminal>(
 ) -> Result<(), CommandError> {
     let count = values.len() as u64;
     let start = out.clock();
-    let at = journal.write(values).await.map_err(|error| match error {
-        JournalError::NoAnswer | JournalError::Open(_) | JournalError::Trimmed(_) => {
-            CommandError::MaybeWritten(path.clone())
-        }
+    let at = journal.append(values).await.map_err(|error| match error {
+        JournalError::NoAnswer => CommandError::MaybeWritten(path.clone()),
+        JournalError::Claimed => CommandError::Claimed(path.clone()),
         error => failed(path, error),
     })?;
     out.say(&committed(
@@ -125,6 +116,72 @@ async fn write_one<P: RpcProviders, T: Terminal>(
         count,
         out.clock().saturating_sub(start).as_millis(),
     ))
+}
+
+/// Claims `path`, whoever writes it now.
+pub(crate) async fn claim<P: RpcProviders, T: Terminal>(
+    client: &Client<P>,
+    out: &Out<'_, T>,
+    path: &JournalPath,
+) -> Result<(), CommandError> {
+    let start = out.clock();
+    on_journal(client, path, async |journal| {
+        let taken = journal.take_over().await;
+        taken.map_err(|error| maybe_done(path, error))?;
+        let millis = out.clock().saturating_sub(start).as_millis();
+        out.say(&Answer {
+            text: format!("Journal {path} claimed, nobody else writes it ({millis} ms)\n"),
+            json: json!({"journal": path.to_string(), "writer": writer(true), "millis": millis}),
+        })
+    })
+    .await
+}
+
+/// Opens `path` to everyone, whoever claimed it.
+pub(crate) async fn release<P: RpcProviders, T: Terminal>(
+    client: &Client<P>,
+    out: &Out<'_, T>,
+    path: &JournalPath,
+) -> Result<(), CommandError> {
+    let start = out.clock();
+    on_journal(client, path, async |journal| {
+        let view = journal.view().await;
+        let leader = view.map_err(|error| failed(path, error))?.leader;
+        if let Some(leader) = leader {
+            let view = journal.release(leader).await;
+            let view = view.map_err(|error| maybe_done(path, error))?;
+            if view.leader.is_some() {
+                return Err(failed(path, JournalError::Busy));
+            }
+        }
+        let millis = out.clock().saturating_sub(start).as_millis();
+        let text = match leader {
+            Some(_) => format!("Journal {path} released, everyone writes it ({millis} ms)\n"),
+            None => format!("Journal {path} was not claimed, everyone writes it ({millis} ms)\n"),
+        };
+        out.say(&Answer {
+            text,
+            json: json!({
+                "journal": path.to_string(),
+                "writer": writer(false),
+                "was_claimed": leader.is_some(),
+                "millis": millis,
+            }),
+        })
+    })
+    .await
+}
+
+fn maybe_done(path: &JournalPath, error: JournalError) -> CommandError {
+    match error {
+        JournalError::NoAnswer | JournalError::Open(_) => CommandError::MaybeDone(path.clone()),
+        error => failed(path, error),
+    }
+}
+
+/// Who writes a journal, for a program.
+pub(crate) fn writer(claimed: bool) -> &'static str {
+    if claimed { "claimed" } else { "everyone" }
 }
 
 /// Prints the records of `path` that `range` names. Without

@@ -246,7 +246,8 @@ impl<P: RpcProviders> Calls<P> {
     }
 
     /// How long the calls go on.
-    pub(crate) fn patience(&self) -> Patience {
+    #[must_use]
+    pub fn patience(&self) -> Patience {
         self.patience
     }
 

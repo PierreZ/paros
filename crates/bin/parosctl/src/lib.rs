@@ -7,7 +7,7 @@
 //!
 //! The library holds the commands and runs them on a [`Client`]. [`program`]
 //! makes that client and runs one command. Each line of the output names the
-//! thing that it is about, by its name or its address and never by an id. [`data`] writes a journal and reads it.
+//! thing that it is about, by its name or its address and never by an id. [`data`] writes a journal, claims it and reads it.
 //! [`status`] holds the calls, the rules and the text of `status`. [`terminal`] is what a command reads and
 //! where it prints.
 
@@ -224,8 +224,7 @@ pub enum JournalCommand {
     /// With none there, each line of the input is a record, as in
     /// `parosctl journal write acme/orders < FILE`.
     ///
-    /// The command takes the place of the writer of the journal: a program
-    /// that wrote it before is refused at its next write.
+    /// The command fails while the journal is claimed.
     Write {
         /// The journal, as in `acme/orders`.
         #[arg(value_name = "TENANT/JOURNAL")]
@@ -233,6 +232,25 @@ pub enum JournalCommand {
         /// The records, in order. Put `--` before one that starts with `-`.
         #[arg(value_name = "RECORD")]
         records: Vec<String>,
+    },
+    /// Claim a journal: nobody else writes it until a release
+    ///
+    /// The command takes the journal also from a program that claimed it, and
+    /// that program is refused at its next write. A program that claims the
+    /// journal after this command can write it.
+    Claim {
+        /// The journal, as in `acme/orders`.
+        #[arg(value_name = "TENANT/JOURNAL")]
+        journal: JournalPath,
+    },
+    /// Open a claimed journal to everyone
+    ///
+    /// A program that claimed the journal and still runs is refused at its
+    /// next write.
+    Release {
+        /// The journal, as in `acme/orders`.
+        #[arg(value_name = "TENANT/JOURNAL")]
+        journal: JournalPath,
     },
     /// Read the records of a journal
     ///
@@ -331,6 +349,10 @@ pub enum CommandError {
     Unknown(&'static str),
     /// The write to this journal has no answer.
     MaybeWritten(JournalPath),
+    /// The claim or the release of this journal has no answer.
+    MaybeDone(JournalPath),
+    /// The write to this journal is refused, because the journal is claimed.
+    Claimed(JournalPath),
     /// This line of the input is larger than one write.
     LineTooLarge(u64),
     /// The network of the program failed.
@@ -382,6 +404,8 @@ impl CommandError {
             Self::NoNode(_) => "node_not_found",
             Self::Unknown(_) => "unknown",
             Self::MaybeWritten(_) => "maybe_written",
+            Self::MaybeDone(_) => "maybe_done",
+            Self::Claimed(_) => "journal_claimed",
             Self::LineTooLarge(_) => "line_too_large",
             Self::Network(_) => "network",
             Self::Terminal(_) => "input_or_output",
@@ -415,6 +439,13 @@ impl CommandError {
             Self::MaybeWritten(path) => Some(format!(
                 "{STATUS}\nLook for the records: parosctl journal read {path}"
             )),
+            // A second run stops whoever claimed the journal since.
+            Self::MaybeDone(path) => Some(format!(
+                "See who writes it before you try again: parosctl status journal {path}"
+            )),
+            Self::Claimed(path) => Some(format!(
+                "Open it to everyone, and stop whoever claimed it: parosctl journal release {path}"
+            )),
             _ => None,
         }
     }
@@ -435,6 +466,13 @@ impl fmt::Display for CommandError {
                 f,
                 "journal {path} did not say that it took the records: they can be in it, now or later"
             ),
+            Self::MaybeDone(path) => write!(
+                f,
+                "journal {path} did not answer: it can still do what the command asked, or have done it"
+            ),
+            Self::Claimed(path) => {
+                write!(f, "journal {path} is claimed: the records are not in it")
+            }
             Self::LineTooLarge(line) => write!(
                 f,
                 "line {line} of the input is larger than one write ({} bytes): \
@@ -461,6 +499,8 @@ impl std::error::Error for CommandError {
             | Self::Unknown(_)
             | Self::LineTooLarge(_)
             | Self::MaybeWritten(_)
+            | Self::MaybeDone(_)
+            | Self::Claimed(_)
             | Self::NotAvailable => None,
             Self::Network(error) | Self::Terminal(error) => Some(error),
         }
@@ -519,7 +559,12 @@ impl Command {
         match self {
             Self::Cell(CellCommand::Init)
             | Self::Tenant(TenantCommand::Create { .. })
-            | Self::Journal(JournalCommand::Create { .. } | JournalCommand::Write { .. }) => true,
+            | Self::Journal(
+                JournalCommand::Create { .. }
+                | JournalCommand::Write { .. }
+                | JournalCommand::Claim { .. }
+                | JournalCommand::Release { .. },
+            ) => true,
             Self::Tenant(TenantCommand::List)
             | Self::Journal(JournalCommand::List { .. } | JournalCommand::Read { .. })
             | Self::Status(_)
@@ -620,6 +665,12 @@ impl Command {
                     data::write(client, out, journal, records).await
                 };
             }
+            Self::Journal(JournalCommand::Claim { journal }) => {
+                return data::claim(client, out, journal).await;
+            }
+            Self::Journal(JournalCommand::Release { journal }) => {
+                return data::release(client, out, journal).await;
+            }
             Self::Journal(JournalCommand::Read { journal, range }) => {
                 return data::read(client, out, journal, range).await;
             }
@@ -627,7 +678,11 @@ impl Command {
                 return print_completion(*shell, out.terminal, out.json);
             }
             Self::Status(level) => {
-                let facts = status::gather(client, status::FACTS).await;
+                let about = match level {
+                    Level::Journal { journal } => Some(journal),
+                    _ => None,
+                };
+                let facts = status::gather_about(client, status::FACTS, about).await;
                 let (answer, available) = status::view(level, &facts)?;
                 out.say(&answer)?;
                 return if available {

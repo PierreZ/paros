@@ -13,7 +13,7 @@
 //! reads again on the clock of its program.
 //!
 //! [`mem::MemJournal`] is a journal in one process, in memory, that keeps
-//! the rules of the four calls in both writer modes. It is for the tests
+//! the rules of the four calls. It is for the tests
 //! and the examples of the libraries above; it replicates nothing.
 //!
 //! The crate is pure: no runtime, no I/O, and no dependency but
@@ -31,8 +31,6 @@ pub mod mem;
 
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
-
-pub use paros_consensus::journal::WriterMode;
 
 /// A write that the journal took.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,19 +64,18 @@ pub struct Page {
 /// the journal as it judged the call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CallError {
-    /// A write was refused: a stale writer, a position that is not the
-    /// next one, or records that differ from the ones taken there.
+    /// A write was refused: its writer is not the one in force, its position
+    /// is not the next one, its records differ from the ones taken there, or
+    /// it has no record. The view names the writer in force.
     Refused(JournalView),
     /// The call names a position below `first_seq`: those records are
     /// gone.
     Truncated(JournalView),
-    /// A set leader lost: `old` is not the current writer, or `new` already
-    /// is.
+    /// A set leader lost: `old` is not the writer in force, or `new`
+    /// already is, or `new` is the unset uuid.
     LeaderRefused(JournalView),
     /// A truncate was refused: its writer is not the current one.
     TruncateRefused(JournalView),
-    /// The call is shaped for the other writer mode of the journal.
-    WrongMode(JournalView),
     /// The write carries more records or more bytes than the write limits
     /// of the journal. Nothing was taken: split the write.
     TooLarge,
@@ -92,13 +89,13 @@ pub enum CallError {
 /// The four calls of one journal.
 ///
 /// The rules are those of `docs/design/journal-calls.md` and of
-/// the journal state of paros-consensus (`journal::JournalState`). In the
-/// mode with one writer, `write` and `truncate` are fenced by the leader
-/// uuid that `set_leader` installed, and a write sent again unchanged at
-/// the same position is answered as a duplicate. In the mode with many
-/// writers, a call names [`LeaderUuid::UNSET`], a write takes the next
-/// position whatever `seq` it names, nothing is deduplicated, and
-/// `set_leader` is refused.
+/// the journal state of paros-consensus (`journal::JournalState`). The
+/// leader that the last `set_leader` installed says who writes. While it is
+/// a uuid, `write` and `truncate` are fenced by it, and a write sent again
+/// unchanged at the same position is answered as a duplicate. While it is
+/// `None`, as on a new journal, anyone writes: a call names
+/// [`LeaderUuid::UNSET`], a write takes the next position whatever `seq` it
+/// names, and nothing is deduplicated.
 pub trait Journal {
     /// Appends `records` at `seq`, under the writer `leader`. The journal
     /// takes the whole write, or none of it.
@@ -124,17 +121,21 @@ pub trait Journal {
     /// [`CallError::Unknown`] when no answer came in time.
     async fn read(&self, from: Seq, max: usize) -> Result<Page, CallError>;
 
-    /// Makes `new` the writer, if `old` is the current one (`None` on a
-    /// journal that never had one).
+    /// Makes `new` the writer, if `old` is the one in force. `None` is a
+    /// writer like a uuid, and stands for everyone: `set_leader(Some(me),
+    /// None)` claims a journal that anyone writes, and `set_leader(None,
+    /// Some(me))` releases it to everyone.
+    ///
+    /// The caller draws a new uuid for each claim. A claim that got no
+    /// answer can win later.
     ///
     /// # Errors
     ///
-    /// [`CallError::LeaderRefused`] when `old` is not the current writer,
-    /// [`CallError::WrongMode`] on a journal with many writers, or
+    /// [`CallError::LeaderRefused`] when `old` is not the writer in force, or
     /// [`CallError::Unknown`] when no answer came in time.
     async fn set_leader(
         &self,
-        new: LeaderUuid,
+        new: Option<LeaderUuid>,
         old: Option<LeaderUuid>,
     ) -> Result<JournalView, CallError>;
 
@@ -174,7 +175,7 @@ impl<J: Journal + ?Sized> Journal for &J {
 
     async fn set_leader(
         &self,
-        new: LeaderUuid,
+        new: Option<LeaderUuid>,
         old: Option<LeaderUuid>,
     ) -> Result<JournalView, CallError> {
         (**self).set_leader(new, old).await

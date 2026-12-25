@@ -106,7 +106,7 @@ impl Looker {
             said.tolerance = said.journals.iter().filter_map(|line| line.tolerance).min();
         }
         self.record.count("status");
-        for (id, (first, next)) in journals(&facts).filter_map(positions) {
+        for (id, Seen { first, next, .. }) in journals(&facts).filter_map(positions) {
             let last = written.get(&id).copied().flatten();
             if let Some(at) = last.filter(|at| *at >= next) {
                 self.record.red(format!(
@@ -227,6 +227,12 @@ impl Looker {
                     facts.election = first.get_or_insert(facts.election.clone()).clone();
                 }
             }
+            Some(Break::StatusMistakesTheWriter) => {
+                let tenants = facts.tenants.iter_mut().flat_map(BTreeMap::values_mut);
+                for fact in tenants.flatten().flat_map(BTreeMap::values_mut) {
+                    fact.claimed = fact.claimed.map(|claimed| !claimed);
+                }
+            }
             Some(Break::StatusMiscountsRecords) => {
                 let tenants = facts.tenants.iter_mut().flat_map(BTreeMap::values_mut);
                 for fact in tenants.flatten().flat_map(BTreeMap::values_mut) {
@@ -239,7 +245,8 @@ impl Looker {
                 let tenants = facts.tenants.iter_mut().flat_map(BTreeMap::values_mut);
                 for fact in tenants.flatten().flat_map(BTreeMap::values_mut) {
                     if let Some((id, now)) = positions(fact) {
-                        fact.records = Some(*first.entry(id).or_insert(now));
+                        let first = first.entry(id).or_insert((now.first, now.next));
+                        fact.records = Some(*first);
                     }
                 }
             }
@@ -248,11 +255,22 @@ impl Looker {
     }
 }
 
-/// The first position and the next one of each journal that gave them.
-pub(crate) type Positions = BTreeMap<JournalId, (u64, u64)>;
+/// What a read of a journal says of it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Seen {
+    pub(crate) first: u64,
+    pub(crate) next: u64,
+    /// Whether one program claimed it.
+    pub(crate) claimed: bool,
+}
+
+/// What each journal that answered says of itself.
+pub(crate) type Positions = BTreeMap<JournalId, Seen>;
 
 /// What `said` says wrong of the positions of the journals. They were `before`
-/// when the `status` started, and `after` when it was over, and they only grow.
+/// when the `status` started, and `after` when it was over, and they only grow. A
+/// journal is claimed or open to everyone, the same before and after: no program
+/// of the simulation releases a journal.
 pub(crate) fn miscounted(
     said: &Positions,
     before: &Positions,
@@ -263,7 +281,12 @@ pub(crate) fn miscounted(
             return Some(format!("status said no records of {id:?}"));
         };
         let before = *before.get(id)?;
-        let grows = |a: (u64, u64), b: (u64, u64)| a.0 <= b.0 && a.1 <= b.1;
+        let grows = |a: Seen, b: Seen| a.first <= b.first && a.next <= b.next;
+        if before.claimed == after.claimed && said.claimed != after.claimed {
+            return Some(format!(
+                "status said the wrong writer: {said:?} of {id:?}, and it is {after:?}"
+            ));
+        }
         let is_true = grows(before, *said) && grows(*said, *after);
         (!is_true).then(|| {
             format!("status said the positions {said:?} of {id:?}, from {before:?} to {after:?}")
@@ -278,9 +301,16 @@ fn journals(facts: &Facts) -> impl Iterator<Item = &JournalFact> {
     journals.chain([&facts.control, &facts.election])
 }
 
-/// The id of the journal of `fact`, with its first position and its next one.
-fn positions(fact: &JournalFact) -> Option<(JournalId, (u64, u64))> {
-    Some((fact.description.as_ref()?.booking().journal, fact.records?))
+/// The id of the journal of `fact`, with what it says of itself.
+fn positions(fact: &JournalFact) -> Option<(JournalId, Seen)> {
+    let (first, next) = fact.records?;
+    let claimed = fact.claimed?;
+    let seen = Seen {
+        first,
+        next,
+        claimed,
+    };
+    Some((fact.description.as_ref()?.booking().journal, seen))
 }
 
 /// The planted [`Break::StatusKeepsLostSpares`].

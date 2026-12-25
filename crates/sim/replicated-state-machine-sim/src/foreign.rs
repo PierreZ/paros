@@ -127,7 +127,10 @@ pub async fn write(
     let (me, mut at) = match writers {
         Writers::One => {
             let me = LeaderUuid(ctx.random().random::<u128>().max(1));
-            (me, journal.set_leader(me, view.leader).await?.next_seq)
+            (
+                me,
+                journal.set_leader(Some(me), view.leader).await?.next_seq,
+            )
         }
         Writers::Many => (LeaderUuid::UNSET, view.next_seq),
     };

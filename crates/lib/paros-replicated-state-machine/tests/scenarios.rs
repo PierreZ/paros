@@ -12,9 +12,9 @@ use paros_consensus::Value;
 use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
 use paros_replicated_state_machine::fold::{FoldError, OPEN_RUNS};
 use paros_replicated_state_machine::journal::mem::{Limits, MemJournal};
-use paros_replicated_state_machine::journal::{CallError, Journal, Page, WriterMode, Written};
+use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written};
 use paros_replicated_state_machine::record::Record;
-use paros_replicated_state_machine::{Error, Member, Settled, StateMachine, Tunables};
+use paros_replicated_state_machine::{Error, Member, Settled, StateMachine, Tunables, WriterMode};
 
 /// Polls `future` once: every call on a `MemJournal` is ready at once.
 fn now<T>(future: impl Future<Output = T>) -> T {
@@ -147,7 +147,7 @@ impl Journal for Lossy<'_> {
 
     async fn set_leader(
         &self,
-        new: LeaderUuid,
+        new: Option<LeaderUuid>,
         old: Option<LeaderUuid>,
     ) -> Result<JournalView, CallError> {
         self.inner.set_leader(new, old).await
@@ -221,7 +221,7 @@ impl Journal for Then<'_> {
 
     async fn set_leader(
         &self,
-        new: LeaderUuid,
+        new: Option<LeaderUuid>,
         old: Option<LeaderUuid>,
     ) -> Result<JournalView, CallError> {
         self.inner.set_leader(new, old).await
@@ -248,7 +248,7 @@ fn take_over(journal: &MemJournal) {
 
 #[test]
 fn every_member_has_the_same_state_at_the_same_position() {
-    let journal = MemJournal::new(WriterMode::Single);
+    let journal = MemJournal::new();
     let mut writer = member(&journal, WriterMode::Single);
     let mut reader = member(&journal, WriterMode::Single);
     now(writer.lead(A)).unwrap();
@@ -265,7 +265,7 @@ fn every_member_has_the_same_state_at_the_same_position() {
 
 #[test]
 fn a_proposer_learns_the_outcome_of_its_own_record() {
-    let journal = MemJournal::new(WriterMode::Single);
+    let journal = MemJournal::new();
     let mut writer = member(&journal, WriterMode::Single);
     assert_eq!(now(writer.propose(&1)), Err(Error::NotWriter));
     now(writer.lead(A)).unwrap();
@@ -277,7 +277,7 @@ fn a_proposer_learns_the_outcome_of_its_own_record() {
 
 #[test]
 fn a_command_whose_answer_was_lost_applies_once() {
-    let journal = MemJournal::new(WriterMode::Single);
+    let journal = MemJournal::new();
     let lossy = Lossy::new(&journal);
     let mut writer = member(&lossy, WriterMode::Single);
     now(writer.lead(A)).unwrap();
@@ -307,7 +307,7 @@ fn a_command_whose_answer_was_lost_applies_once() {
 
 #[test]
 fn a_command_lost_on_the_way_lands_when_it_is_settled() {
-    let journal = MemJournal::new(WriterMode::Single);
+    let journal = MemJournal::new();
     let lossy = Lossy::new(&journal);
     let mut writer = member(&lossy, WriterMode::Single);
     now(writer.lead(A)).unwrap();
@@ -329,7 +329,7 @@ fn a_command_lost_on_the_way_lands_when_it_is_settled() {
 
 #[test]
 fn a_writer_goes_on_when_every_answer_is_lost() {
-    let journal = MemJournal::new(WriterMode::Single);
+    let journal = MemJournal::new();
     let lossy = Lossy::new(&journal);
     let mut writer = member(&lossy, WriterMode::Single);
     now(writer.lead(A)).unwrap();
@@ -356,7 +356,7 @@ fn a_writer_goes_on_when_every_answer_is_lost() {
 
 #[test]
 fn a_truncate_lost_on_the_way_is_not_done() {
-    let journal = MemJournal::new(WriterMode::Single);
+    let journal = MemJournal::new();
     let lossy = Lossy::new(&journal);
     let mut writer = member(&lossy, WriterMode::Single);
     now(writer.lead(A)).unwrap();
@@ -389,7 +389,7 @@ fn waiting<'a>(lossy: &'a Lossy<'a>, landed: bool) -> Member<&'a Lossy<'a>, Sum>
 fn a_first_copy_that_lands_after_the_read_applies_once() {
     let records = || vec![Record::Command(vec![4]).encode()];
     for lands_before_the_next_copy in [true, false] {
-        let journal = MemJournal::new(WriterMode::Single);
+        let journal = MemJournal::new();
         let lossy = Lossy::new(&journal);
         let mut writer = waiting(&lossy, false);
         let seq = Seq(0);
@@ -417,7 +417,7 @@ fn a_replaced_writer_with_no_answer_learns_what_became_of_its_write() {
     let seq = Seq(0);
     for landed in [true, false] {
         for next in [None, Some(9), Some(4)] {
-            let journal = MemJournal::new(WriterMode::Single);
+            let journal = MemJournal::new();
             let lossy = Lossy::new(&journal);
             let mut first = waiting(&lossy, landed);
             let mut second = member(&journal, WriterMode::Single);
@@ -444,7 +444,7 @@ fn a_replaced_writer_with_no_answer_learns_what_became_of_its_write() {
 
 #[test]
 fn a_deposed_writer_changes_nothing() {
-    let journal = MemJournal::new(WriterMode::Single);
+    let journal = MemJournal::new();
     let mut first = member(&journal, WriterMode::Single);
     let mut second = member(&journal, WriterMode::Single);
     now(first.lead(A)).unwrap();
@@ -465,7 +465,7 @@ fn a_deposed_writer_changes_nothing() {
 
 #[test]
 fn a_deposed_writer_below_the_new_floor_learns_that_it_was_deposed() {
-    let journal = MemJournal::new(WriterMode::Single);
+    let journal = MemJournal::new();
     let mut first = member(&journal, WriterMode::Single);
     let mut second = member(&journal, WriterMode::Single);
     now(first.lead(A)).unwrap();
@@ -486,7 +486,7 @@ fn a_deposed_writer_below_the_new_floor_learns_that_it_was_deposed() {
 
 #[test]
 fn a_checkpoint_of_a_writer_whose_fold_was_passed_says_that_it_was_deposed() {
-    let journal = MemJournal::new(WriterMode::Single);
+    let journal = MemJournal::new();
     let then = Then::new(&journal);
     let mut first = member(&then, WriterMode::Single);
     now(first.lead(A)).unwrap();
@@ -504,7 +504,7 @@ fn a_checkpoint_of_a_writer_whose_fold_was_passed_says_that_it_was_deposed() {
 
 #[test]
 fn a_truncate_of_a_writer_whose_fold_was_passed_says_that_it_was_deposed() {
-    let journal = MemJournal::new(WriterMode::Single);
+    let journal = MemJournal::new();
     let then = Then::new(&journal);
     let mut first = member(&then, WriterMode::Single);
     now(first.lead(A)).unwrap();
@@ -517,7 +517,7 @@ fn a_truncate_of_a_writer_whose_fold_was_passed_says_that_it_was_deposed() {
 
 #[test]
 fn a_checkpoint_that_the_floor_passed_says_that_its_writer_was_deposed() {
-    let journal = MemJournal::new(WriterMode::Single);
+    let journal = MemJournal::new();
     let then = Then::new(&journal);
     let mut first = member(&then, WriterMode::Single);
     now(first.lead(A)).unwrap();
@@ -534,7 +534,7 @@ fn a_checkpoint_that_the_floor_passed_says_that_its_writer_was_deposed() {
 
 #[test]
 fn a_member_with_a_write_in_flight_settles_it_before_it_leads_again() {
-    let journal = MemJournal::new(WriterMode::Single);
+    let journal = MemJournal::new();
     let lossy = Lossy::new(&journal);
     let mut writer = member(&lossy, WriterMode::Single);
     now(writer.lead(A)).unwrap();
@@ -559,7 +559,7 @@ fn a_member_with_a_write_in_flight_settles_it_before_it_leads_again() {
 
 #[test]
 fn a_write_refused_under_its_own_writer_moves_to_the_end_of_the_journal() {
-    let journal = MemJournal::new(WriterMode::Single);
+    let journal = MemJournal::new();
     let mut writer = member(&journal, WriterMode::Single);
     now(writer.lead(A)).unwrap();
     // A write under the uuid of the member lands that it does not know of
@@ -576,7 +576,7 @@ fn a_write_refused_under_its_own_writer_moves_to_the_end_of_the_journal() {
 
 #[test]
 fn a_member_that_lost_the_race_to_lead_is_refused() {
-    let journal = MemJournal::new(WriterMode::Single);
+    let journal = MemJournal::new();
     let mut first = member(&journal, WriterMode::Single);
     let mut second = member(&journal, WriterMode::Single);
     // Both saw a journal with no writer.
@@ -593,8 +593,8 @@ fn a_member_that_lost_the_race_to_lead_is_refused() {
 
 #[test]
 fn a_win_whose_answer_was_lost_is_found_again() {
-    let journal = MemJournal::new(WriterMode::Single);
-    now(journal.set_leader(A, None)).unwrap();
+    let journal = MemJournal::new();
+    now(journal.set_leader(Some(A), None)).unwrap();
     let mut member = member(&journal, WriterMode::Single);
     // The journal already names A: the member holds it.
     assert_eq!(now(member.lead(A)).unwrap().leader, Some(A));
@@ -603,7 +603,7 @@ fn a_win_whose_answer_was_lost_is_found_again() {
 
 #[test]
 fn a_new_member_that_starts_from_a_checkpoint_has_the_same_state() {
-    let journal = MemJournal::new(WriterMode::Single);
+    let journal = MemJournal::new();
     let mut writer = member(&journal, WriterMode::Single);
     now(writer.lead(A)).unwrap();
     for n in 1..=5 {
@@ -630,7 +630,7 @@ fn a_large_checkpoint_goes_in_several_writes() {
         write_records: 2,
         write_bytes: 1024,
     };
-    let journal = MemJournal::with_limits(WriterMode::Single, limits);
+    let journal = MemJournal::with_limits(limits);
     let tunables = Tunables {
         read_max: 1024,
         chunk_bytes: 1,
@@ -649,7 +649,7 @@ fn a_large_checkpoint_goes_in_several_writes() {
 
 #[test]
 fn a_truncate_goes_only_to_a_checkpoint_that_the_fold_took() {
-    let journal = MemJournal::new(WriterMode::Single);
+    let journal = MemJournal::new();
     let mut writer = member(&journal, WriterMode::Single);
     now(writer.lead(A)).unwrap();
     now(writer.propose(&1)).unwrap();
@@ -659,7 +659,7 @@ fn a_truncate_goes_only_to_a_checkpoint_that_the_fold_took() {
 
 #[test]
 fn a_journal_truncated_to_no_checkpoint_stops_a_new_member() {
-    let journal = MemJournal::new(WriterMode::Single);
+    let journal = MemJournal::new();
     let mut writer = member(&journal, WriterMode::Single);
     now(writer.lead(A)).unwrap();
     now(writer.propose(&1)).unwrap();
@@ -674,7 +674,7 @@ fn a_journal_truncated_to_no_checkpoint_stops_a_new_member() {
 
 #[test]
 fn a_journal_truncated_to_a_run_with_no_end_stops_a_new_member() {
-    let journal = MemJournal::new(WriterMode::Multi);
+    let journal = MemJournal::new();
     let mut writer = member(&journal, WriterMode::Multi);
     now(writer.propose(&1)).unwrap();
     // A run with no end, then commands. A client other than the state
@@ -696,7 +696,7 @@ fn a_journal_truncated_to_a_run_with_no_end_stops_a_new_member() {
 
 #[test]
 fn many_writers_see_one_order() {
-    let journal = MemJournal::new(WriterMode::Multi);
+    let journal = MemJournal::new();
     let mut one = member(&journal, WriterMode::Multi);
     let mut two = member(&journal, WriterMode::Multi);
     assert_eq!(now(one.lead(A)), Err(Error::ManyWriters));
@@ -711,7 +711,7 @@ fn many_writers_see_one_order() {
 
 #[test]
 fn a_checkpoint_goes_on_when_another_member_truncates_while_it_reads() {
-    let journal = MemJournal::new(WriterMode::Multi);
+    let journal = MemJournal::new();
     let mut two = member(&journal, WriterMode::Multi);
     let then = Then::new(&journal);
     for n in [1, 2, 3] {
@@ -762,7 +762,7 @@ impl Journal for Busy<'_> {
 
     async fn set_leader(
         &self,
-        new: LeaderUuid,
+        new: Option<LeaderUuid>,
         old: Option<LeaderUuid>,
     ) -> Result<JournalView, CallError> {
         self.inner.set_leader(new, old).await
@@ -785,7 +785,7 @@ fn a_checkpoint_counts_while_others_write_before_each_of_its_records() {
         write_records: 1,
         ..Limits::DEFAULT
     };
-    let journal = MemJournal::with_limits(WriterMode::Multi, limits);
+    let journal = MemJournal::with_limits(limits);
     let busy = Busy {
         inner: &journal,
         cut_in: RefCell::new(None),
@@ -815,7 +815,7 @@ fn a_checkpoint_that_another_run_spoils_is_not_taken() {
         write_records: 1,
         ..Limits::DEFAULT
     };
-    let journal = MemJournal::with_limits(WriterMode::Multi, limits);
+    let journal = MemJournal::with_limits(limits);
     let busy = Busy {
         inner: &journal,
         cut_in: RefCell::new(None),
@@ -837,7 +837,7 @@ fn a_checkpoint_that_another_run_spoils_is_not_taken() {
 
 #[test]
 fn a_checkpoint_answers_the_later_run_that_the_fold_took_first() {
-    let journal = MemJournal::new(WriterMode::Multi);
+    let journal = MemJournal::new();
     let mut two = member(&journal, WriterMode::Multi);
     let then = Then::new(&journal);
     let mut one = member(&then, WriterMode::Multi);
@@ -854,7 +854,7 @@ fn a_checkpoint_answers_the_later_run_that_the_fold_took_first() {
 
 #[test]
 fn a_checkpoint_reads_on_when_the_floor_passes_its_run() {
-    let journal = MemJournal::new(WriterMode::Multi);
+    let journal = MemJournal::new();
     let mut two = member(&journal, WriterMode::Multi);
     let then = Then::new(&journal);
     let tunables = Tunables {
@@ -880,7 +880,7 @@ fn a_checkpoint_reads_on_when_the_floor_passes_its_run() {
 /// refusal does not make it forget the write.
 #[test]
 fn a_truncate_waits_for_the_write_with_no_answer() {
-    let journal = MemJournal::new(WriterMode::Single);
+    let journal = MemJournal::new();
     let lossy = Lossy::new(&journal);
     let mut writer = member(&lossy, WriterMode::Single);
     now(writer.lead(A)).unwrap();
@@ -913,7 +913,7 @@ fn a_checkpoint_ends_when_every_answer_is_lost() {
             write_records: 2,
             write_bytes: 1024,
         };
-        let journal = MemJournal::with_limits(mode, limits);
+        let journal = MemJournal::with_limits(limits);
         let lossy = Lossy::new(&journal);
         let tunables = Tunables {
             read_max: 1024,
@@ -953,7 +953,7 @@ fn a_checkpoint_goes_on_with_its_run_and_then_starts_a_new_one() {
         write_records: 2,
         ..Limits::DEFAULT
     };
-    let journal = MemJournal::with_limits(WriterMode::Multi, limits);
+    let journal = MemJournal::with_limits(limits);
     let lossy = Lossy::new(&journal);
     let tunables = Tunables {
         read_max: 1024,
@@ -989,7 +989,7 @@ fn a_checkpoint_does_not_go_on_with_the_bytes_of_another_program() {
             write_records: 1,
             ..Limits::DEFAULT
         };
-        let journal = MemJournal::with_limits(mode, limits);
+        let journal = MemJournal::with_limits(limits);
         let lossy = Lossy::new(&journal);
         let mut one = member(&lossy, mode);
         let single = mode == WriterMode::Single;
@@ -1004,7 +1004,7 @@ fn a_checkpoint_does_not_go_on_with_the_bytes_of_another_program() {
         lossy.lose.set(0);
         let other = if single { B } else { LeaderUuid::UNSET };
         if single {
-            now(journal.set_leader(B, Some(A))).unwrap();
+            now(journal.set_leader(Some(B), Some(A))).unwrap();
         }
         let bytes = Record::Chunk {
             covers_up_to: Seq(1),
@@ -1057,7 +1057,7 @@ impl Journal for Late<'_> {
 
     async fn set_leader(
         &self,
-        new: LeaderUuid,
+        new: Option<LeaderUuid>,
         old: Option<LeaderUuid>,
     ) -> Result<JournalView, CallError> {
         self.inner.set_leader(new, old).await
@@ -1075,7 +1075,7 @@ impl Journal for Late<'_> {
 
 #[test]
 fn a_checkpoint_ends_when_each_write_lands_after_the_next_read() {
-    let journal = MemJournal::new(WriterMode::Multi);
+    let journal = MemJournal::new();
     let late = Late {
         inner: &journal,
         waits: RefCell::default(),
@@ -1093,7 +1093,7 @@ fn a_checkpoint_ends_when_each_write_lands_after_the_next_read() {
 /// reads it: the member does not go on with it.
 #[test]
 fn a_checkpoint_dropped_before_the_member_read_it_starts_again() {
-    let journal = MemJournal::new(WriterMode::Multi);
+    let journal = MemJournal::new();
     let lossy = Lossy::new(&journal);
     let mut one = member(&lossy, WriterMode::Multi);
     lossy.lose.set(1);
@@ -1118,7 +1118,7 @@ fn a_checkpoint_goes_on_from_a_chunk_of_another_size() {
         write_records: 1,
         ..Limits::DEFAULT
     };
-    let journal = MemJournal::with_limits(WriterMode::Multi, limits);
+    let journal = MemJournal::with_limits(limits);
     let busy = Busy {
         inner: &journal,
         cut_in: RefCell::new(None),
@@ -1143,7 +1143,7 @@ fn a_checkpoint_goes_on_from_a_chunk_of_another_size() {
 #[test]
 fn a_checkpoint_with_no_room_left_starts_again() {
     for mode in [WriterMode::Single, WriterMode::Multi] {
-        let journal = MemJournal::new(mode);
+        let journal = MemJournal::new();
         let lossy = Lossy::new(&journal);
         let mut one = member(&lossy, mode);
         let single = mode == WriterMode::Single;
@@ -1154,7 +1154,7 @@ fn a_checkpoint_with_no_room_left_starts_again() {
         assert!(now(one.checkpoint()).is_err());
         let other = if single { B } else { LeaderUuid::UNSET };
         if single {
-            now(journal.set_leader(B, Some(A))).unwrap();
+            now(journal.set_leader(Some(B), Some(A))).unwrap();
         }
         let first = Record::Command(vec![5]).encode();
         now(journal.write(other, Seq(0), vec![first])).unwrap();
@@ -1178,7 +1178,7 @@ fn a_checkpoint_with_no_room_left_starts_again() {
 /// where its state stands, so a new member applies each command once.
 #[test]
 fn a_run_of_a_deposed_member_covers_what_its_state_holds() {
-    let journal = MemJournal::new(WriterMode::Single);
+    let journal = MemJournal::new();
     let mut one = member(&journal, WriterMode::Single);
     let mut two = member(&journal, WriterMode::Single);
     now(one.lead(A)).unwrap();
@@ -1278,7 +1278,7 @@ impl Journal for Slow<'_> {
 
     async fn set_leader(
         &self,
-        new: LeaderUuid,
+        new: Option<LeaderUuid>,
         old: Option<LeaderUuid>,
     ) -> Result<JournalView, CallError> {
         self.inner.set_leader(new, old).await
@@ -1317,7 +1317,7 @@ fn a_checkpoint_of_many_writes_sends_eight_at_once() {
             write_records: 1,
             ..Limits::DEFAULT
         };
-        let journal = MemJournal::with_limits(mode, limits);
+        let journal = MemJournal::with_limits(limits);
         let slow = Slow::new(&journal, &[1024]);
         let tunables = Tunables {
             read_max: 1024,
@@ -1343,7 +1343,7 @@ fn a_checkpoint_that_goes_on_keeps_the_size_that_the_journal_takes() {
             write_records: 2,
             ..Limits::DEFAULT
         };
-        let journal = MemJournal::with_limits(mode, limits);
+        let journal = MemJournal::with_limits(limits);
         let lossy = Lossy::new(&journal);
         let tunables = Tunables {
             read_max: 1024,
@@ -1372,7 +1372,7 @@ fn a_checkpoint_that_goes_on_keeps_the_size_that_the_journal_takes() {
 /// right when the pages are shorter or longer than the one before.
 #[test]
 fn a_member_far_behind_reads_eight_pages_at_once() {
-    let journal = MemJournal::new(WriterMode::Multi);
+    let journal = MemJournal::new();
     let mut one = member(&journal, WriterMode::Multi);
     for n in 0..200 {
         now(one.propose(&n)).unwrap();
@@ -1395,7 +1395,7 @@ fn a_member_far_behind_reads_eight_pages_at_once() {
 /// the first page brought the fold to. The member goes on from its fold.
 #[test]
 fn a_read_ahead_that_meets_a_floor_behind_the_fold_is_no_error() {
-    let journal = MemJournal::new(WriterMode::Multi);
+    let journal = MemJournal::new();
     let mut one = member(&journal, WriterMode::Multi);
     let mut two = member(&journal, WriterMode::Multi);
     // The page of this command holds one record, so `three` reads ahead one
@@ -1429,7 +1429,7 @@ fn a_checkpoint_whose_writes_land_in_any_order_sends_each_chunk_once() {
             write_records: 1,
             ..Limits::DEFAULT
         };
-        let journal = MemJournal::with_limits(WriterMode::Multi, limits);
+        let journal = MemJournal::with_limits(limits);
         let mut slow = Slow::new(&journal, &[1024]);
         slow.delays = delays.to_vec();
         let tunables = Tunables {
@@ -1449,7 +1449,7 @@ fn a_checkpoint_whose_writes_land_in_any_order_sends_each_chunk_once() {
 /// with the journal does not make the member read ahead.
 #[test]
 fn a_member_near_the_end_reads_no_page_ahead() {
-    let journal = MemJournal::new(WriterMode::Multi);
+    let journal = MemJournal::new();
     let slow = Slow::new(&journal, &[1024]);
     let mut one = member(&slow, WriterMode::Multi);
     let mut two = member(&journal, WriterMode::Multi);
@@ -1466,7 +1466,7 @@ fn a_member_near_the_end_reads_no_page_ahead() {
 /// older one does not replace the view of a newer one.
 #[test]
 fn an_older_view_does_not_replace_a_newer_one() {
-    let journal = MemJournal::new(WriterMode::Multi);
+    let journal = MemJournal::new();
     let mut one = member(&journal, WriterMode::Multi);
     now(one.propose(&1)).unwrap();
     let floor = now(one.checkpoint()).unwrap();
@@ -1520,7 +1520,7 @@ fn a_checkpoint_with_no_answer_goes_on_after_the_chunks_that_it_sent() {
         write_records: 1,
         ..Limits::DEFAULT
     };
-    let journal = MemJournal::with_limits(WriterMode::Multi, limits);
+    let journal = MemJournal::with_limits(limits);
     let lossy = Lossy::new(&journal);
     let tunables = Tunables {
         read_max: 1024,

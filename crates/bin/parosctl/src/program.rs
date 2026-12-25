@@ -267,6 +267,9 @@ pub async fn run<P: RpcProviders>(
             Command::Journal(JournalCommand::Write { journal, .. }) => {
                 Error::Command(CommandError::MaybeWritten(journal.clone()))
             }
+            Command::Journal(
+                JournalCommand::Claim { journal } | JournalCommand::Release { journal },
+            ) => Error::Command(CommandError::MaybeDone(journal.clone())),
             command => Error::TimedOut {
                 after,
                 changes: command.changes(),

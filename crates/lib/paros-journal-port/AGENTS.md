@@ -6,8 +6,7 @@ Layer 1 of `scripts/layers.sh`: pure, `paros-consensus` only.
 
 - `src/lib.rs` → `Journal` (write, read, set_leader, truncate; async, no
   `Send` asked), `Written`, `Page`, `CallError` (the refusals of the four
-  calls, `TooLarge`, `Unknown`, `Unexpected`), and `WriterMode` re-exported
-  from the core. `&J` is a `Journal` when `J` is.
+  calls, `TooLarge`, `Unknown`, `Unexpected`). `&J` is a `Journal` when `J` is.
 - `src/mem.rs` → `MemJournal` and its `Limits`: the rules of the journal
   state of the core (`paros_consensus::journal::JournalState`, internal to
   the core) written again, judged at each call. Keep it in step with

@@ -215,6 +215,7 @@ if [ "${DEMO_MEASURE:-}" = 1 ]; then
 fi
 
 step_first_record
+step_claim
 [ "${DEMO_BREAK:-}" != forget ] || step_forget
 step_a_machine_dies
 step_the_controller_dies

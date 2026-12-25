@@ -29,6 +29,9 @@ memory of the tests, and a client of parosd later all fit.
 
 ## Writer modes
 
+The program chooses how its members write (`WriterMode`). The journal has no such setting: it
+takes the writes of one writer while it has a leader, and of every member while it has none.
+
 - **One writer.** A member writes only after it won the journal
   (`Member::lead`, a compare-and-set on the writer it saw). A write with no
   answer is sent again unchanged at the same position (`Member::settle`),

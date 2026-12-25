@@ -79,7 +79,7 @@ use crate::line;
 use crate::planted::Break;
 use crate::record::{LATE_REGISTER, Record};
 use crate::shape::{self, diskless};
-use crate::status::{self, InForce, Looker, Positions};
+use crate::status::{self, InForce, Looker, Positions, Seen};
 use crate::wall::Stranger;
 use crate::whole::Part;
 use crate::{GROUP, LIMITS, failed, socket};
@@ -965,7 +965,12 @@ impl Runtime {
                 Err(CallError::Unknown) => continue,
                 Err(error) => return Err(refused(&error)),
             };
-            all.insert(booking.journal, (view.first_seq.0, view.next_seq.0));
+            let seen = Seen {
+                first: view.first_seq.0,
+                next: view.next_seq.0,
+                claimed: view.leader.is_some(),
+            };
+            all.insert(booking.journal, seen);
         }
         Ok(all)
     }

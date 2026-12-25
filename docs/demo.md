@@ -53,6 +53,16 @@ running while you do the next steps:
 parosctl journal read acme/orders --follow   # every record, until Ctrl-C
 ```
 
+Everyone writes a new journal: two `journal write` from two terminals both land. A
+program can claim the journal to be its only writer. `journal claim` does the same by
+hand:
+
+```sh
+parosctl journal claim acme/orders       # Journal acme/orders claimed, nobody else writes it
+parosctl journal write acme/orders no    # Error: journal acme/orders is claimed
+parosctl journal release acme/orders     # Journal acme/orders released, everyone writes it
+```
+
 ## Kill one node
 
 ```sh
@@ -70,9 +80,9 @@ The write and the read work: the four acceptors of the journal are a grid of two
 rows and two columns, and it goes on without any one of them. `status`
 needs two to four seconds when one node is silent, and up to ten with more. Then the
 journal can be `SHORT`: a replica, a proxy leader, a batcher or an unbatcher was on
-that node, and it has no spare. While a replica or an unbatcher is down, each
-`parosctl journal write` can take a second or more, and none is lost
-([#2090](https://github.com/PierreZ/paros/issues/2090)).
+that node, and it has no spare. While a replica or an unbatcher is down, about every
+second `parosctl journal write` takes half a second more, or one second, and none is
+lost ([#2090](https://github.com/PierreZ/paros/issues/2090)).
 `docker compose start parosd2` brings the node back, and `status cell` says
 `Healthy` again.
 
@@ -222,8 +232,7 @@ the controller of paros.
   The image builds on Linux only.
 - Another version of paros can need an empty cell: `docker compose down -v`, or
   `cell clean`.
-- `parosctl journal write` takes the writer place of the journal: a program that wrote
-  it before is refused at its next write.
+- Everyone who reaches the cell can claim and release each journal.
 - When nobody calls it, a `parosd` holds 35 to 60 open files, uses up to 8 %
   of one core, and writes 100 to 300 kB/s to its disk
   ([#2086](https://github.com/PierreZ/paros/issues/2086)).

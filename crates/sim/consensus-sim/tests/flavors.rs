@@ -2,9 +2,8 @@
 //! every seed, and each flavor reaches the cases it exists for.
 
 use consensus_sim::campaign::campaign;
-use consensus_sim::cluster::{Cluster, Flavor, reach};
+use consensus_sim::cluster::{Clients, Cluster, Flavor, reach};
 use moonpool_walk::Walk;
-use paros_consensus::journal::WriterMode;
 
 /// Seeds of the decree and batcher walks.
 const SEEDS: u64 = 2 * consensus_sim::cluster::SEEDS;
@@ -24,10 +23,10 @@ const COMMON: &[&str] = &[
     reach::REPLIED,
 ];
 
-/// The sites every flavor of a single-writer journal reaches: the leader
-/// uuid, the fence and the log's own deduplication. A multi-writer flavor
-/// names its own sites (`cluster/writers.rs`).
-const SINGLE_WRITER: &[&str] = &[
+/// The sites every flavor with one writer reaches: the leader uuid, the
+/// fence and the log's own deduplication. A flavor with many writers names
+/// its own sites (`cluster/writers.rs`).
+const ONE_WRITER: &[&str] = &[
     reach::SET_LEADER,
     reach::WRITE_AFTER_GAP,
     reach::DUPLICATE,
@@ -35,12 +34,12 @@ const SINGLE_WRITER: &[&str] = &[
 ];
 
 /// Walk `flavor` over its seeds, each with the flavor's chaos steps; every
-/// site of [`COMMON`], of [`SINGLE_WRITER`] for a single-writer journal and
+/// site of [`COMMON`], of [`ONE_WRITER`] for one writer and
 /// of the flavor's own `reach` must pass.
 fn walk(flavor: Flavor) {
     let seeds = flavor.seeds;
-    let single = if flavor.writers == WriterMode::Single {
-        SINGLE_WRITER
+    let single = if flavor.clients == Clients::OneWriter {
+        ONE_WRITER
     } else {
         &[]
     };

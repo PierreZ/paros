@@ -278,7 +278,8 @@ tasks lost their store (`StatusForgetsLostTasks`), does not look at the roles wi
 an index (`StatusForgetsRoles`), shows the spares of a machine that lost its disk
 (`StatusKeepsLostSpares`), gives the first number of records for ever
 (`StatusKeepsRecords`), gives no number or one that is too large
-(`StatusMiscountsRecords`), and has no time limit (`StatusHasNoLimit`).
+(`StatusMiscountsRecords`), mistakes who writes a journal
+(`StatusMistakesTheWriter`), and has no time limit (`StatusHasNoLimit`).
 `OpensByNameAlone` is a machine that opens a journal by its
 name, whatever the tenant. `StoresAnotherValue` is a node of the control journal
 whose store holds another value than its vote: the judges of the other journals

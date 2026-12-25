@@ -128,7 +128,7 @@ pub enum NodeRole {
 ///
 /// let set_leader = || {
 ///     vec![Request::anonymous(Op::Control(Control::SetLeader {
-///         new: LeaderUuid(7),
+///         new: Some(LeaderUuid(7)),
 ///         old: None,
 ///     }))]
 /// };

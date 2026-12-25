@@ -4,14 +4,18 @@
 //! ```text
 //! let (mut journal, receiving) = client.tenant(acme).journal(&orders).await?;
 //! // run `receiving.run()` beside the calls of `journal`
-//! journal.take_over().await?;
-//! let at = journal.write(vec![record]).await?;
+//! let at = journal.append(vec![record]).await?;
 //! let records = journal.read(at, Seq(at.0 + 1)).await?;
 //! ```
 //!
-//! A journal of a cell has one writer. [`Journal::take_over`] makes this
-//! program the writer, and takes the place of the one before: the next write
-//! of that one ends with [`JournalError::Deposed`]. Two programs that both
+//! **A new journal takes the records of everyone.** [`Journal::append`]
+//! writes at its end, beside the appends of other programs.
+//!
+//! **One program can claim it.** [`Journal::take_over`] makes this program
+//! the writer, in the place of the one before: the next write of that one ends
+//! with [`JournalError::Deposed`], and an append of anyone ends with
+//! [`JournalError::Claimed`]. The writer uses [`Journal::write`].
+//! [`Journal::release`] opens the journal to everyone again. Two programs that both
 //! take over again after each [`JournalError::Deposed`] never stop, so
 //! [`Journal`] does not do it: the program decides.
 //!
@@ -28,6 +32,14 @@
 //! a write. The next [`Journal::take_over`] ends that doubt: no write from
 //! before it lands after it. A program that must know takes the journal over
 //! first, and then reads it from the position of that write.
+//!
+//! **An append with no answer keeps its request.** The journal runs one request
+//! one time, so [`Journal::settle`] can ask for the outcome again and again.
+//! The same records in a new append would be a new request, and could be in the
+//! journal two times. So [`Journal::append`] sends nothing while the outcome of
+//! an earlier append is not known. The request ends with this [`Journal`]: a
+//! program that drops it reads the journal to know, and a late copy can still
+//! land after that read.
 
 use std::fmt;
 use std::io;
@@ -43,7 +55,7 @@ use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
 use paros_control::cell::JournalName;
 use paros_journal::handle::CallError;
 
-use crate::client::{ClientError, JournalHandle, JournalReceiver, Tenant};
+use crate::client::{ClientError, JournalHandle, JournalReceiver, JournalTicket, Tenant};
 
 /// How many times [`Journal::take_over`] tries against other programs that
 /// take over at the same time.
@@ -60,9 +72,15 @@ pub enum JournalError {
     Busy,
     /// Only the writer writes: call [`Journal::take_over`] first.
     NotWriter,
-    /// Another program took the journal. The write is not in it, and never
-    /// will be.
+    /// Another program took the journal, or released it to everyone. The
+    /// write is not in it, and never will be.
     Deposed,
+    /// One program claimed the journal, so nobody appends. The records are
+    /// not in it, and never will be.
+    Claimed,
+    /// The outcome of an earlier append is not known: call
+    /// [`Journal::settle`] first. Nothing was sent.
+    Unsettled,
     /// The records below this position are gone. Of a write, it says that
     /// another program took the journal and trimmed it: whether the write
     /// landed is lost.
@@ -87,6 +105,10 @@ impl fmt::Display for JournalError {
             Self::Deposed => {
                 f.write_str("another program took the journal: the records are not in it")
             }
+            Self::Claimed => {
+                f.write_str("one program claimed the journal: the records are not in it")
+            }
+            Self::Unsettled => f.write_str("the outcome of an earlier append is not known"),
             Self::Trimmed(first) => write!(f, "the records below position {} are gone", first.0),
             Self::TooLarge => f.write_str("the records do not fit in one write"),
             Self::Open(error) => write!(f, "the journal does not open again: {error}"),
@@ -124,6 +146,9 @@ pub struct Journal<'a, P: RpcProviders> {
     /// `None` before the first take over, and from the start of a write
     /// until its outcome is known.
     writer: Option<Writer>,
+    /// The append whose outcome is not known. Only `handle` gets its answer,
+    /// so the journal does not open again while it is here.
+    append: Option<JournalTicket<P>>,
 }
 
 impl<'a, P: RpcProviders> Journal<'a, P> {
@@ -139,6 +164,7 @@ impl<'a, P: RpcProviders> Journal<'a, P> {
             handle,
             receivers,
             writer: None,
+            append: None,
         };
         Ok((journal, Receiving { current, next }))
     }
@@ -183,17 +209,31 @@ impl<'a, P: RpcProviders> Journal<'a, P> {
     /// [`JournalError::Open`].
     pub async fn take_over(&mut self) -> Result<JournalView, JournalError> {
         self.writer = None;
-        for _ in 0..TAKE_OVERS {
+        let mut opened_again = false;
+        let mut refused = 0;
+        while refused < TAKE_OVERS {
             let old = self.view().await?.leader;
-            // A new id at each try: no late call of an earlier try names it.
+            // A new id at each try and at each handle. A claim that an old
+            // handle sent can land late, and win when `old` is nobody again
+            // after a release: so no later claim uses its id.
             let new = self.draw();
-            let set = |journal: JournalHandle<P>| async move { journal.set_leader(new, old).await };
-            let view = match self.call(set).await? {
-                Ok(view) => view,
+            let set =
+                |journal: JournalHandle<P>| async move { journal.set_leader(Some(new), old).await };
+            let view = match self.ask(set).await {
+                Some(Ok(view)) => view,
                 // A copy whose answer was lost did it.
-                Err(CallError::LeaderRefused(view)) if view.leader == Some(new) => view,
-                Err(CallError::LeaderRefused(_)) => continue,
-                Err(error) => return Err(JournalError::Unexpected(error)),
+                Some(Err(CallError::LeaderRefused(view))) if view.leader == Some(new) => view,
+                Some(Err(CallError::LeaderRefused(_))) => {
+                    refused += 1;
+                    continue;
+                }
+                Some(Err(error)) => return Err(JournalError::Unexpected(error)),
+                None if opened_again => return Err(JournalError::NoAnswer),
+                None => {
+                    self.open_again().await?;
+                    opened_again = true;
+                    continue;
+                }
             };
             self.writer = Some(Writer {
                 uuid: new,
@@ -204,8 +244,91 @@ impl<'a, P: RpcProviders> Journal<'a, P> {
         Err(JournalError::Busy)
     }
 
+    /// Opens the journal to everyone, if `writer` still leads it: this program
+    /// ([`Journal::writer`]), or the one that [`Journal::view`] named, for
+    /// example because it is gone. The next write of that one ends with
+    /// [`JournalError::Deposed`].
+    ///
+    /// The answer names who leads now. `writer` never does: it is nobody, or
+    /// a program that took the journal in the meantime.
+    ///
+    /// # Errors
+    ///
+    /// [`JournalError::NoAnswer`] or [`JournalError::Open`]. The journal can
+    /// still be released, now or later.
+    pub async fn release(&mut self, writer: LeaderUuid) -> Result<JournalView, JournalError> {
+        if self.writer.is_some_and(|me| me.uuid == writer) {
+            self.writer = None;
+        }
+        let release =
+            |journal: JournalHandle<P>| async move { journal.set_leader(None, Some(writer)).await };
+        match self.call(release).await? {
+            // A refusal: a copy whose answer was lost did it, or another
+            // program was faster.
+            Ok(view) | Err(CallError::LeaderRefused(view)) => Ok(view),
+            Err(error) => Err(JournalError::Unexpected(error)),
+        }
+    }
+
+    /// Writes `records` at the end of a journal that nobody claimed, all of
+    /// them or none, and answers the position of the first one.
+    ///
+    /// # Errors
+    ///
+    /// [`JournalError::Claimed`], [`JournalError::TooLarge`] or
+    /// [`JournalError::Unsettled`]: the records are not in the journal. After
+    /// [`JournalError::NoAnswer`], or when the program drops the future,
+    /// [`Journal::settle`] gives the outcome.
+    ///
+    /// # Panics
+    ///
+    /// When there is no record: a programmer error.
+    pub async fn append(&mut self, records: Vec<Value>) -> Result<Seq, JournalError> {
+        assert!(!records.is_empty(), "an append carries a record");
+        if self.append.is_some() {
+            return Err(JournalError::Unsettled);
+        }
+        let ticket = self.handle.append_ticket(records);
+        let ticket = ticket.map_err(|error| match error {
+            CallError::TooLarge => JournalError::TooLarge,
+            error => JournalError::Unexpected(error),
+        })?;
+        self.append = Some(ticket.clone());
+        self.outcome(ticket).await
+    }
+
+    /// Waits again for the append whose outcome is not known, and answers its
+    /// position. `None` when there is no such append.
+    ///
+    /// # Errors
+    ///
+    /// [`JournalError::Claimed`]: the records are not in the journal, and
+    /// never will be. [`JournalError::NoAnswer`]: the program can settle
+    /// again.
+    pub async fn settle(&mut self) -> Result<Option<Seq>, JournalError> {
+        match self.append.clone() {
+            Some(ticket) => self.outcome(ticket).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    async fn outcome(&mut self, ticket: JournalTicket<P>) -> Result<Seq, JournalError> {
+        let wait = |_: JournalHandle<P>| {
+            let ticket = ticket.clone();
+            async move { ticket.wait().await }
+        };
+        let answer = self.ask(wait).await.ok_or(JournalError::NoAnswer)?;
+        self.append = None;
+        match answer {
+            Ok(written) => Ok(written.seq),
+            Err(CallError::Refused(view)) if view.leader.is_some() => Err(JournalError::Claimed),
+            Err(error) => Err(JournalError::Unexpected(error)),
+        }
+    }
+
     /// Writes `records` at the end of the journal, all of them or none, and
-    /// answers the position of the first one.
+    /// answers the position of the first one. Only the writer does it
+    /// ([`Journal::take_over`]).
     ///
     /// # Errors
     ///
@@ -319,6 +442,10 @@ impl<'a, P: RpcProviders> Journal<'a, P> {
     }
 
     async fn open_again(&mut self) -> Result<(), JournalError> {
+        if self.append.is_some() {
+            // A new handle never hears the outcome of the append.
+            return Err(JournalError::NoAnswer);
+        }
         let opened = self.tenant.open(&self.name).await;
         let (handle, receiver) = opened.map_err(|error| match error {
             ClientError::NoAnswer => JournalError::NoAnswer,

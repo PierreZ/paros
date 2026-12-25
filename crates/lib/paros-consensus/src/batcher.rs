@@ -6,8 +6,7 @@
 //! A slot holds a **batch of requests** ([`Command::Batch`]), and the
 //! replica judges each request alone, in batch order: a batch merges no
 //! write and changes nothing a client can observe beside the order. So a
-//! batcher batches every journal of either writer mode, and every kind of
-//! request.
+//! batcher batches every kind of request, with one writer or many.
 //!
 //! - [`Batcher`] is pure accumulation with a flush rule: one lane per
 //!   journal, flushed when it holds [`BatchLimits::flush_requests`]

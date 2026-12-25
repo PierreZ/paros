@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 
 use paros_client::{Description, JournalName, MachineId, Seq, TenantId, TenantName, WriteLimits};
-use paros_consensus::journal::{JournalId, WriterMode};
+use paros_consensus::journal::JournalId;
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_consensus::{Ballot, NodeId};
 use paros_control::cell::{
@@ -68,7 +68,6 @@ fn journal(members: [u8; 4], spare: u8) -> JournalFact {
     let booking = Booking {
         tenant: TenantId(1),
         journal: JournalId(9),
-        writers: WriterMode::Single,
         shape: Shape::CELL,
         nodes: Seats {
             members: members.map(node).into(),
@@ -94,6 +93,7 @@ fn journal(members: [u8; 4], spare: u8) -> JournalFact {
         description: Some(described(&booking)),
         silent: false,
         records: Some((0, 3)),
+        claimed: Some(false),
     }
 }
 
@@ -385,6 +385,7 @@ Node 10.0.0.4:4500 is DOWN: parosctl status node 10.0.0.4:4500
 
 Journal:
   Health                 - HEALING: a spare takes the place of a member that is down or lost its disk
+  Writer                 - everyone
   Records                - 3 (positions 0 to 2)
   Fault tolerance        - 0 nodes
   Spares left            - 1
@@ -665,6 +666,15 @@ fn a_journal_that_gave_no_answer_is_never_healthy() {
         "reason": "no leader of it answered",
     });
     assert_eq!(answer(&facts).1["journals"][3], users);
+
+    // The nodes that the cell booked for it say what is wrong.
+    kill(&mut facts, 4);
+    let (users, available) = view(&users_level(), &facts).expect("an answer");
+    assert!(!available);
+    let start = "The journal acme/users does not answer.\n\n\
+                 Node 10.0.0.4:4500 is DOWN: parosctl status node 10.0.0.4:4500\n\
+                 Nobody could say which nodes have its roles.\n";
+    assert!(users.text.starts_with(start), "{}", users.text);
 }
 
 #[test]
@@ -1140,6 +1150,7 @@ The journal acme/users is available.
 
 Journal:
   Health                 - Healthy
+  Writer                 - everyone
   Records                - 3 (positions 0 to 2)
   Fault tolerance        - 1 node
   Spares left            - 1
@@ -1321,4 +1332,24 @@ fn a_tenant_with_no_journal_has_no_health() {
             .contains("  Journal health         - no journals\n")
     );
     assert_eq!(empty.json["state"], Json::Null);
+}
+
+#[test]
+fn a_journal_says_who_writes_it() {
+    let mut facts = well();
+    for (claimed, text, json) in [
+        (Some(false), "everyone", json!("everyone")),
+        (
+            Some(true),
+            "only the program that claimed it",
+            json!("claimed"),
+        ),
+        (None, "unknown", Json::Null),
+    ] {
+        users(&mut facts).claimed = claimed;
+        let (of, _) = view(&users_level(), &facts).expect("an answer");
+        let line = format!("  Writer                 - {text}\n");
+        assert!(of.text.contains(&line), "{}", of.text);
+        assert_eq!(of.json["writer"], json);
+    }
 }

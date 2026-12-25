@@ -35,7 +35,10 @@ const STATE_BY_ID: u8 = 0x4D;
 const PLAIN: usize = 1 + 8 + 4 + 4 + 8;
 
 /// The size of one entry of the history in a state, in bytes.
-const ENTRY: usize = 8 + 8 + 1;
+pub const ENTRY: usize = 8 + 8 + 1;
+
+/// The bytes of a state with no entry: its format and the accounts.
+pub const STATE_BYTES: usize = 1 + 8 * ACCOUNTS;
 
 /// A transfer, and the padding that makes its record larger.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,7 +118,7 @@ impl Ledger {
     }
 
     fn bytes(&self, history: &[Entry]) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(1 + 8 * ACCOUNTS + ENTRY * history.len());
+        let mut bytes = Vec::with_capacity(STATE_BYTES + ENTRY * history.len());
         bytes.push(if self.by_id { STATE_BY_ID } else { STATE });
         for account in self.accounts {
             bytes.extend_from_slice(&account.to_le_bytes());

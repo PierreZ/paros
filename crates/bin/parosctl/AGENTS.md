@@ -9,7 +9,7 @@ paros-client and the crates below it, never on parosd.
 - `src/program.rs` → `program::run`: the network runtime, the client and one
   command, on any providers. `src/main.rs` → tokio, the two outputs and the
   exit code, and nothing else.
-- `src/data.rs` → `journal write` and `journal read`: the calls and their text.
+- `src/data.rs` → `journal write`, `claim`, `release` and `read`: the calls and their text.
 - `src/status.rs` → what `status` knows: `Facts` and `report`. It is pure: a call
   never goes in this file.
 - `src/status/views.rs` → what each level of `status` prints: `view` and `cell`. It

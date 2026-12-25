@@ -69,6 +69,9 @@ pub enum Break {
     /// Member 0 gets no answer to its reads once the faults stop. The judge
     /// `converge` turns red.
     Deaf,
+    /// The members only read until the quiet tail ([`crate::member`]), so the
+    /// work of the run never ends. The judge `work` turns red.
+    OnlyReads,
 }
 
 /// The journal of a member, with a planted break or none.
@@ -257,7 +260,7 @@ impl<J: Journal> Journal for Planted<J> {
 
     async fn set_leader(
         &self,
-        new: LeaderUuid,
+        new: Option<LeaderUuid>,
         old: Option<LeaderUuid>,
     ) -> Result<JournalView, CallError> {
         self.inner.set_leader(new, old).await

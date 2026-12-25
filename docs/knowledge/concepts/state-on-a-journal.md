@@ -136,7 +136,7 @@ appends and then plays the log until that entry and returns the result" ([LSP §
 - `crates/lib/paros-journal-port`: the trait `Journal` of the four calls, which the `Handle` of
   paros-journal implements, and `MemJournal`.
 - Judges: `tests/scenarios.rs` of paros-replicated-state-machine on `MemJournal`. `crates/sim/replicated-state-machine-sim` runs members
-  in both writer modes on the whole journal under faults, with five judges: agreement, once, fresh,
+  with one writer and with many on the whole journal under faults, with five judges: agreement, once, fresh,
   contract and converge.
 - A state machine on it: the election of `paros-client` (`election/state.rs`), on a journal with
   many writers. `docs/design/cell.md` has its rules, and `crates/sim/election-sim` its judges.
