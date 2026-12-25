@@ -18,7 +18,7 @@ themselves: no step needs a secret, a screen or a network host other than the fl
 | The change touches | Run |
 |---|---|
 | `paros-consensus` | `cargo run -p paros-consensus --example single_decree` and `--example grow`; then the walks: `cargo nextest run --release -p consensus-sim` (more seeds: `MOONPOOL_WALK_SEEDS=1500`) |
-| a protocol rule | the above, then its simulation judge with the rule (green) and without it (red). Specular runs are postponed (`docs/specular.md`) |
+| a protocol rule | the above, then its simulation judge with the rule (green) and without it (red) |
 | `paros-controller` | `cargo run -p paros-controller --example heal` |
 | `paros-journal`, `-port`, `-moonpool` | `cargo run -p paros-journal --example journal` and `--example many_writers`; `cargo run -p paros-journal-moonpool --example journal_sim` and `--example journal_tokio`; `cargo run -p paros-journal-port --example calls` |
 | `paros-replicated-state-machine` | `cargo run -p paros-replicated-state-machine --example kv` |

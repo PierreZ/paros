@@ -2,8 +2,7 @@
 
 The protocol rules of `paros-consensus` that span many modules: matchmaking, reconfiguration,
 GC, retirement and the matchmaker set generations, then the invariants of the journal that the
-log carries. Each rule describes the code on `main`. The module docs hold the detail. Specular checks the rules on
-demand (`docs/specular.md`); a model named `specs/tla/<folder>/` is a hand model at commit
+log carries. Each rule describes the code on `main`. The module docs hold the detail. A model named `specs/tla/<folder>/` is a hand model at commit
 `301b57d`. A PR that changes one of
 these rules updates this page.
 

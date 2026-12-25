@@ -137,7 +137,7 @@ impl Cmd {
 pub enum ClusterEvent {
     /// The driver's planted bug ([`Mutant`](super::Mutant)) changed what
     /// this step did. No trace view keeps it: it marks the walks of a
-    /// Specular control that hold the bug (`crate::specular::Control`).
+    /// control of the traces that hold the bug (`crate::harness::Control`).
     Planted,
     /// The owner of `ballot` opened Phase 1 from slot `from` (`Prepare`),
     /// over the configurations `prior` (`H_b`; empty without matchmakers).

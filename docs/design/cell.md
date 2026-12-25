@@ -327,8 +327,8 @@ library in its own machine, and the journal of the election is the only server.
   checkpoint or inside it stay in the journal.
 
 `crates/sim/election-sim` judges these rules under the faults of
-`journal-sim`. No Specular run checked them:
-#1949 (questions for Specular) holds the question.
+`journal-sim`. No model checked them:
+#1949 (questions for a model check) holds the question.
 
 ## Limits
 

@@ -44,7 +44,7 @@ env:
 jobs:
   # Which jobs a pull request needs (`scripts/ci-plan.py rust`). `rust` is
   # false when every changed path is browser side or a document: website/**,
-  # scripts/build-wasm.sh, scripts/specular.sh, Markdown and docs/. Then only
+  # scripts/build-wasm.sh, Markdown and docs/. Then only
   # the `wasm` job runs (the bundle and the step-through traces). A push
   # to main runs everything, but the coverage gate only once for each state of
   # its inputs. `consensus` is false when every changed

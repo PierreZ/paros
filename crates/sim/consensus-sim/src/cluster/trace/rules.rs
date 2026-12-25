@@ -4,8 +4,8 @@
 //! A model checked against a trace judges only the steps the walk takes. A
 //! walk that never fills a gap with a `Noop` leaves the gap-fill guard of
 //! the model unjudged. So each view names the steps that some harness walk
-//! must show: a [`Rule`] is met by one walk, and `specular-traces` (and
-//! `tests/specular.rs`) fails when no walk of a harness meets a rule of its
+//! must show: a [`Rule`] is met by one walk, and `walk-traces` (and
+//! `tests/harness.rs`) fails when no walk of a harness meets a rule of its
 //! view. An empty trace meets no rule.
 
 use std::collections::{BTreeMap, BTreeSet};
