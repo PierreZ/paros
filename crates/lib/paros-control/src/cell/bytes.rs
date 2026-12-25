@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr, SocketAddrV6};
 
-use paros_consensus::journal::{JournalId, WriterMode};
+use paros_consensus::journal::JournalId;
 use paros_consensus::membership::QuorumSystem;
 
 use super::id::{MachineId, TaskId, TenantId};
@@ -112,7 +112,6 @@ impl Writer {
     pub(super) fn booking(&mut self, booking: &Booking) {
         self.u64(booking.tenant.0);
         self.u64(booking.journal.0);
-        self.u8(u8::from(booking.writers == WriterMode::Multi));
         self.shape(&booking.shape);
         self.seats(&booking.nodes.members);
         self.seats(&booking.nodes.spares);
@@ -284,11 +283,6 @@ impl<'a> Reader<'a> {
         Some(Booking {
             tenant: TenantId(self.u64()?),
             journal: JournalId(self.u64()?),
-            writers: if self.flag()? {
-                WriterMode::Multi
-            } else {
-                WriterMode::Single
-            },
             shape: self.shape()?,
             nodes: Seats {
                 members: self.seats()?,

@@ -38,14 +38,6 @@ use crate::planted::{Break, Planted};
 /// The time between two looks at the event stream in the quiet tail.
 const POLL: Duration = Duration::from_millis(200);
 
-/// The far limit of the quiet tail of a run that did not end its work: the run
-/// is red, and the judges say what else is wrong.
-const TAIL_FOR: Duration = Duration::from_secs(105);
-
-/// How much longer than its limit the quiet tail runs, so that the last
-/// calls of a journal that did not settle end.
-const LATE: Duration = Duration::from_secs(10);
-
 /// The workload of the members.
 pub struct MembersWorkload {
     journal: ParosJournal,
@@ -224,7 +216,10 @@ impl OneWrite for OneBlock<'_> {
         // The refusal names the writer, and the next call replaces it.
         let mut old = None;
         for _ in 0..2 {
-            let lead = Operation::SetLeader { new, old };
+            let lead = Operation::SetLeader {
+                new: Some(new),
+                old,
+            };
             match self.journal.call(&lead, timeout).await {
                 Answer::LeaderRefused(view) => old = view.leader,
                 Answer::Leader(view) => {
@@ -290,21 +285,13 @@ impl Workload for MembersWorkload {
         work::quiet(ctx, &self.journal);
         let count = ctx.topology().ips_in_group(GROUP).len();
         registry.record(Event::Members(count));
-        // The time that the work took after the faults counts for the tail too.
-        // After a run that failed, the members still get their turns, so the
-        // judges say more.
-        let end = if self.early.is_some() {
-            work::end_of(ctx, TAIL_FOR)
-        } else {
-            work::settled_by()
-        };
-        let left = Duration::from_millis(end).saturating_sub(ctx.time().now());
+        let end = work::tail_end(ctx, self.early.is_some());
         registry.record(Event::Quiet);
         let ended = moonpool_sim::select! {
             ended = self.tail(ctx, &registry, count, end) => ended,
             // A settle that fails says why just after its end. The judge
             // `converge` names the member that is missing.
-            _ = ctx.time().sleep(left + LATE) => Ok(()),
+            _ = ctx.time().sleep(work::tail_for(ctx, end)) => Ok(()),
         };
         let events = registry.events();
         for event in &events {

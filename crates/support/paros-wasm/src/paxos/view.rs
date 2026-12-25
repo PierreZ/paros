@@ -74,9 +74,11 @@ fn op_text(op: &Op) -> String {
         Op::Control(Control::Truncate { up_to, .. }) => {
             format!("Truncate before {}", up_to.0)
         }
-        Op::Control(Control::SetLeader { new, old }) => match old {
-            Some(old) => format!("SetLeader {new} after {old}"),
-            None => format!("SetLeader {new}"),
+        Op::Control(Control::SetLeader { new, old }) => match (new, old) {
+            (Some(new), Some(old)) => format!("SetLeader {new} after {old}"),
+            (Some(new), None) => format!("SetLeader {new}"),
+            (None, Some(old)) => format!("SetLeader none after {old}"),
+            (None, None) => "SetLeader none".to_owned(),
         },
     }
 }

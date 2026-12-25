@@ -21,9 +21,9 @@ Each module's doc (`//!`) says what it does and why; read it before you change t
 | the must-reach marks | `src/probe.rs` |
 
 `examples/journal.rs` is the main example, `examples/many_writers.rs` the one of a
-many-writer journal, `examples/proxy_leaders.rs` the one of proxy leaders and
-`examples/replicas.rs` the one of a replica tier; `examples/common/` holds the four ports in
-memory, a small executor and the machines. The `checks` job runs each of them.
+journal that many writers share, claim and release, `examples/proxy_leaders.rs` the one of proxy
+leaders and `examples/replicas.rs` the one of a replica tier; `examples/common/` holds the four
+ports in memory, a small executor and the machines. The `checks` job runs each of them.
 
 ## Rules
 

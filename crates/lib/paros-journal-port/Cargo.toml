@@ -17,8 +17,7 @@ exclude = ["AGENTS.md", "CLAUDE.md"]
 
 # A pure crate (layer 1 of `scripts/layers.sh`): no runtime, no I/O, and no
 # dependency but `paros-consensus` with `default-features = false`, for the
-# scalars of a journal (`Seq`, `LeaderUuid`, `JournalView`, `WriterMode`) and
-# `Value`.
+# scalars of a journal (`Seq`, `LeaderUuid`, `JournalView`) and `Value`.
 [dependencies]
 paros-consensus.workspace = true
 

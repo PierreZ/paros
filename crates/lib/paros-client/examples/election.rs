@@ -23,7 +23,6 @@ use moonpool_sim::{
 use paros_client::election::{Config, Error};
 use paros_client::{Election, JournalHandle, JournalId, JournalReceiver};
 use paros_consensus::NodeId;
-use paros_consensus::journal::WriterMode;
 use paros_consensus::membership::MatchmakerId;
 use paros_journal::config::JournalConfig;
 use paros_journal::handle::Handle;
@@ -55,13 +54,11 @@ fn socket(n: u8) -> SocketAddr {
 /// In a cell, the plan books it.
 fn journal() -> JournalConfig {
     let on = |n: u8, name: &str| address(socket(n), &format!("{name}-{n}"));
-    let mut config = JournalConfig::new(
+    JournalConfig::new(
         JOURNAL,
         (1..=3).map(|n| (NodeId(n.into()), on(n, "node"))),
         (1..=3).map(|n| (MatchmakerId(n.into()), on(n, "matchmaker"))),
-    );
-    config.writer_mode = WriterMode::Multi;
-    config
+    )
 }
 
 /// The runtime of the process at `me`.

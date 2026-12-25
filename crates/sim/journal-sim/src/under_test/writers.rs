@@ -1,17 +1,21 @@
-//! The writer mode of a seed, and the planted breaks of the two writer
-//! rules of a many-writer journal (`301b57d:specs/tla/many-writers/`).
+//! How the clients of a seed write, and the planted breaks of the two writer
+//! rules of a journal with no leader (`301b57d:specs/tla/many-writers/`).
 //!
-//! A many-writer journal does not deduplicate in its log: only the client
+//! A journal with no leader does not deduplicate in its log: only the client
 //! table runs a request once. So its writers follow two rules, and the
 //! handle of paros-journal keeps both: a re-send keeps the request id, and
 //! each client of the client table has one request in flight. Each planted
 //! break is a thin wrapper around the network of the workload's handle
 //! ([`Writers`]) that breaks one rule, and a judge must turn red on it:
 //!
-//! - [`WriterBreak::ResendNewId`] sends each copy of a request after the
-//!   first under a new client of the table: the journal runs it again, and
-//!   the judge of the writers sees one write at two places
+//! - [`WriterBreak::ResendNewId`] sends each copy of a write or a truncate
+//!   after the first under a new client of the table: the journal runs it
+//!   again, and the judge of the writers sees one write at two places
 //!   ([`crate::judge::writers`]).
+//! - [`WriterBreak::ReclaimNewId`] does the same to a `SetLeader`: a late
+//!   copy of a claim wins again after a release, and the judges of the
+//!   leader see a leader that ended lead again ([`crate::judge::fence`],
+//!   [`crate::judge::fresh_reads`]).
 //! - [`WriterBreak::Pipeline`] speaks for every pseudonym of the handle as
 //!   one client of the table, with ids in the order of their first copy: two
 //!   requests at once are then two requests of one client in flight. When
@@ -36,7 +40,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use moonpool_sim::{RandomProvider, SimContext, SimTimeProvider, TimeProvider};
-use paros_consensus::journal::{ClientId, Request, RequestId};
+use paros_consensus::journal::{ClientId, Control, Op, Request, RequestId};
 use paros_journal::config::{Address, JournalConfig};
 use paros_journal::ports::Network;
 use paros_journal::wire::Packet;
@@ -44,13 +48,13 @@ use paros_journal::wire::Packet;
 use crate::event::{Event, JournalRef, Registry, journal_key};
 use crate::operation::Writers as Mode;
 
-/// The share of the seeds that run a many-writer journal.
+/// The share of the seeds whose clients write as many writers.
 const MANY_ODDS: f64 = 0.375;
 
-/// The key of the writer mode of a seed in its state.
+/// The key of the mode of a seed in its state.
 const WRITERS: &str = "journal-sim writers";
 
-/// The writer mode of `journal` in this seed: drawn once, from [`MANY_ODDS`], unless
+/// How the clients write `journal` in this seed: drawn once, from [`MANY_ODDS`], unless
 /// `forced` names one.
 #[must_use]
 pub fn mode(ctx: &SimContext, journal: JournalRef, forced: Option<Mode>) -> Mode {
@@ -73,15 +77,30 @@ pub fn mode(ctx: &SimContext, journal: JournalRef, forced: Option<Mode>) -> Mode
 /// A planted break of a writer rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriterBreak {
-    /// A copy of a request goes under a new client of the table: the
-    /// journal runs it as a new request.
+    /// A copy of a write or a truncate goes under a new client of the table:
+    /// the journal runs it as a new request.
     ResendNewId,
     /// The handle forgets which batchers are silent: each copy goes to the
     /// next batcher in turn, whether it answers or not.
     ForgetsSilence,
+    /// A copy of a `SetLeader` goes under a new client of the table: the
+    /// journal runs it as a new request.
+    ReclaimNewId,
     /// Every request of the handle speaks as one client of the table: two
     /// requests at once are two requests of one client in flight.
     Pipeline,
+}
+
+impl WriterBreak {
+    /// Does each copy of `op` after the first go under a new client?
+    fn renames(self, op: &Op) -> bool {
+        let sets_leader = matches!(op, Op::Control(Control::SetLeader { .. }));
+        match self {
+            Self::ResendNewId => !sets_leader,
+            Self::ReclaimNewId => sets_leader,
+            Self::ForgetsSilence | Self::Pipeline => false,
+        }
+    }
 }
 
 /// The ids on the wire for the requests of one handle, and back.
@@ -185,10 +204,8 @@ impl<N> Writers<N> {
         let key = (request.client, request.id);
         let made_up = |next: u64| ClientId(MADE_UP | (self.connection << 32) | next);
         let wire = match (self.planted, ids.wire.get(&key).copied()) {
-            (None | Some(WriterBreak::ForgetsSilence), _)
-            | (Some(WriterBreak::ResendNewId), None) => key,
             // A copy after the first: a new client of the table.
-            (Some(WriterBreak::ResendNewId), Some(_)) => {
+            (Some(planted), Some(_)) if planted.renames(&request.op) => {
                 ids.next += 1;
                 (made_up(ids.next), RequestId(0))
             }
@@ -199,6 +216,7 @@ impl<N> Writers<N> {
                 ids.next += 1;
                 (made_up(0), RequestId(ids.next))
             }
+            _ => key,
         };
         ids.wire.entry(key).or_insert(wire);
         if ids.back.insert(wire, key).is_none() {

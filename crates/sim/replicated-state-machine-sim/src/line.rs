@@ -489,10 +489,10 @@ impl<J: Journal> Journal for Line<J> {
 
     async fn set_leader(
         &self,
-        new: LeaderUuid,
+        new: Option<LeaderUuid>,
         old: Option<LeaderUuid>,
     ) -> Result<JournalView, CallError> {
-        if self.seen().wrote.contains(&new) {
+        if new.is_some_and(|new| self.seen().wrote.contains(&new)) {
             let why = format!("a program leads again with {new:?}, which wrote before");
             self.registry.record(Event::Broken(self.me, why));
         }
@@ -503,7 +503,7 @@ impl<J: Journal> Journal for Line<J> {
         let answer = self.or_lost(answer, LOSE_LEADER);
         if won {
             let mut seen = self.seen();
-            seen.won = answer.is_err().then_some(new);
+            seen.won = new.filter(|_| answer.is_err());
             seen.just_won = answer.is_ok();
         }
         answer

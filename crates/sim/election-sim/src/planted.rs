@@ -39,6 +39,6 @@ pub enum Break {
     /// No candidate ends the session of another one. The judge `stays` turns
     /// red: a dead leader keeps its turn.
     NoExpiry,
-    /// No truncate reaches the journal. The judge `short` turns red.
+    /// No truncate reaches the journal. The judges `short` and `work` turn red.
     NoTruncate,
 }

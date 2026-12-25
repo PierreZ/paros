@@ -208,7 +208,10 @@ fn start_in(mut h: History) -> (History, [Block; 3]) {
     });
     h.call(
         WRITER,
-        Operation::SetLeader { new: L1, old: None },
+        Operation::SetLeader {
+            new: Some(L1),
+            old: None,
+        },
         Answer::Leader(view(L1, 0, 0)),
     );
     h.push(Event::Promise {
@@ -310,7 +313,7 @@ fn correct() -> History {
     h.call(
         OTHER,
         Operation::SetLeader {
-            new: L2,
+            new: Some(L2),
             old: Some(L1),
         },
         Answer::Leader(view(L2, 3, 0)),
@@ -375,7 +378,10 @@ fn a_hole_breaks_the_chain() {
     let mut h = History::default();
     h.call(
         WRITER,
-        Operation::SetLeader { new: L1, old: None },
+        Operation::SetLeader {
+            new: Some(L1),
+            old: None,
+        },
         Answer::Leader(view(L1, 0, 0)),
     );
     // The writes are never answered: the judge knows the blocks only from
@@ -390,7 +396,10 @@ fn a_swap_breaks_the_chain() {
     let mut h = History::default();
     h.call(
         WRITER,
-        Operation::SetLeader { new: L1, old: None },
+        Operation::SetLeader {
+            new: Some(L1),
+            old: None,
+        },
         Answer::Leader(view(L1, 0, 0)),
     );
     let at = tail(&mut h, 0, vec![b2, b1], view(L1, 2, 0));
@@ -457,7 +466,10 @@ fn a_read_block_with_another_digest_than_the_acknowledged_one_breaks_the_chain()
     let mut h = History::default();
     h.call(
         WRITER,
-        Operation::SetLeader { new: L1, old: None },
+        Operation::SetLeader {
+            new: Some(L1),
+            old: None,
+        },
         Answer::Leader(view(L1, 0, 0)),
     );
     // The write of block 3 is answered Unknown, a read returns the chain,
@@ -503,7 +515,10 @@ fn a_swap_inside_the_chain_breaks_the_chain() {
     let mut h = History::default();
     h.call(
         WRITER,
-        Operation::SetLeader { new: L1, old: None },
+        Operation::SetLeader {
+            new: Some(L1),
+            old: None,
+        },
         Answer::Leader(view(L1, 0, 0)),
     );
     let at = tail(&mut h, 0, vec![b1, b2, b4, b3], view(L1, 4, 0));
@@ -522,7 +537,10 @@ fn a_block_that_the_next_block_does_not_link_to_breaks_the_chain() {
     let mut h = History::default();
     h.call(
         WRITER,
-        Operation::SetLeader { new: L1, old: None },
+        Operation::SetLeader {
+            new: Some(L1),
+            old: None,
+        },
         Answer::Leader(view(L1, 0, 0)),
     );
     // The block at 2 is known first; then a read names at 1 a block that
@@ -581,7 +599,7 @@ fn a_refusal_with_the_view_of_a_task_behind_is_green() {
     h.call(
         OTHER,
         Operation::SetLeader {
-            new: L2,
+            new: Some(L2),
             old: Some(L1),
         },
         Answer::Leader(view(L2, 3, 0)),
@@ -815,7 +833,7 @@ fn a_deposed_leader_that_writes_is_red() {
     h.call(
         OTHER,
         Operation::SetLeader {
-            new: L2,
+            new: Some(L2),
             old: Some(L1),
         },
         Answer::Leader(view(L2, 3, 0)),
@@ -1581,7 +1599,7 @@ fn a_reader_after_a_truncate_starts_from_the_block_it_reads() {
     h.call(
         OTHER,
         Operation::SetLeader {
-            new: L2,
+            new: Some(L2),
             old: Some(L1),
         },
         Answer::Leader(view(L2, 3, 0)),
@@ -1631,7 +1649,10 @@ fn a_block_of_another_chain_breaks_the_chain() {
     let mut h = History::default();
     h.call(
         WRITER,
-        Operation::SetLeader { new: L1, old: None },
+        Operation::SetLeader {
+            new: Some(L1),
+            old: None,
+        },
         Answer::Leader(view(L1, 0, 0)),
     );
     let at = tail(&mut h, 0, vec![b1, stranger], view(L1, 2, 0));
@@ -1658,7 +1679,7 @@ fn refused_inputs() -> History {
             seq: Seq(3),
             blocks: vec![next],
         },
-        Answer::WrongMode(at),
+        Answer::Refused(at),
     );
     h.call(
         OTHER,
@@ -1667,7 +1688,7 @@ fn refused_inputs() -> History {
             up_to: Seq(1),
             seen: Seq(3),
         },
-        Answer::WrongMode(at),
+        Answer::TruncateRefused(at),
     );
     h.call(
         OTHER,
@@ -1712,9 +1733,10 @@ fn refused_inputs() -> History {
         },
     );
     for (new, old) in [
-        (LeaderUuid(0), Some(L1)),
-        (L1, Some(L1)),
-        (LeaderUuid(99), Some(LeaderUuid(98))),
+        (Some(LeaderUuid(0)), Some(L1)),
+        (Some(L1), Some(L1)),
+        (Some(LeaderUuid(99)), Some(LeaderUuid(98))),
+        (None, None),
     ] {
         h.call(
             OTHER,
@@ -1805,18 +1827,18 @@ fn odd_inputs_with_their_refusals_are_green() {
 }
 
 #[test]
-fn a_write_under_the_unset_leader_that_is_refused_otherwise_is_red() {
+fn a_write_under_the_unset_leader_that_is_answered_by_position_is_red() {
     let (mut h, _) = start();
     let at = h.call(
         OTHER,
         Operation::Write {
             leader: LeaderUuid(0),
-            seq: Seq(3),
+            seq: Seq(0),
             blocks: vec![],
         },
-        Answer::Refused(view(L1, 3, 0)),
+        Answer::Truncated(view(L1, 3, 1)),
     );
-    h.assert_red("inputs", at, "refused as the wrong mode");
+    h.assert_red("inputs", at, "is refused while a leader leads");
 }
 
 #[test]
@@ -1831,22 +1853,8 @@ fn a_truncate_under_the_unset_leader_that_trims_is_red() {
         },
         Answer::Trimmed(view(L1, 3, 1)),
     );
-    h.assert_red("inputs", at, "refused as the wrong mode");
-}
-
-#[test]
-fn a_wrong_mode_answer_to_a_fenced_call_is_red() {
-    let (mut h, _) = start();
-    let at = h.call(
-        OTHER,
-        Operation::Truncate {
-            leader: L1,
-            up_to: Seq(1),
-            seen: Seq(3),
-        },
-        Answer::WrongMode(view(L1, 3, 0)),
-    );
-    h.assert_red("inputs", at, "only a call under the unset leader uuid");
+    h.assert_red("inputs", at, "is refused while a leader leads");
+    h.assert_red("fence", at, "was replaced");
 }
 
 #[test]
@@ -1855,7 +1863,7 @@ fn a_set_leader_to_the_unset_uuid_that_wins_is_red() {
     let at = h.call(
         OTHER,
         Operation::SetLeader {
-            new: LeaderUuid(0),
+            new: Some(LeaderUuid(0)),
             old: Some(L1),
         },
         Answer::Leader(view(L1, 3, 0)),
@@ -1869,7 +1877,7 @@ fn a_set_leader_to_its_old_leader_that_wins_is_red() {
     let at = h.call(
         OTHER,
         Operation::SetLeader {
-            new: L1,
+            new: Some(L1),
             old: Some(L1),
         },
         Answer::Leader(view(L1, 3, 0)),
@@ -1883,7 +1891,7 @@ fn a_set_leader_from_a_leader_that_never_led_that_wins_is_red() {
     let at = h.call(
         OTHER,
         Operation::SetLeader {
-            new: L2,
+            new: Some(L2),
             old: Some(LeaderUuid(98)),
         },
         Answer::Leader(view(L2, 3, 0)),
@@ -2160,7 +2168,10 @@ fn a_set_leader_with_no_old_leader_that_wins_after_a_leader_is_red() {
     let (mut h, _) = start();
     let at = h.call(
         OTHER,
-        Operation::SetLeader { new: L2, old: None },
+        Operation::SetLeader {
+            new: Some(L2),
+            old: None,
+        },
         Answer::Leader(view(L2, 3, 0)),
     );
     h.assert_red("inputs", at, "with no old leader");
@@ -2172,7 +2183,7 @@ fn a_set_leader_from_a_replaced_leader_that_wins_is_red() {
     h.call(
         OTHER,
         Operation::SetLeader {
-            new: L2,
+            new: Some(L2),
             old: Some(L1),
         },
         Answer::Leader(view(L2, 3, 0)),
@@ -2181,7 +2192,7 @@ fn a_set_leader_from_a_replaced_leader_that_wins_is_red() {
     let at = h.call(
         WRITER,
         Operation::SetLeader {
-            new: third,
+            new: Some(third),
             old: Some(L1),
         },
         Answer::Leader(view(third, 3, 0)),
@@ -3227,7 +3238,7 @@ fn a_deposed_leader_that_truncates_is_red() {
     h.call(
         OTHER,
         Operation::SetLeader {
-            new: L2,
+            new: Some(L2),
             old: Some(L1),
         },
         Answer::Leader(view(L2, 3, 0)),
@@ -3318,7 +3329,7 @@ fn a_write_under_a_leader_that_a_view_showed_replaced_is_red() {
     h.call(
         OTHER,
         Operation::SetLeader {
-            new: L2,
+            new: Some(L2),
             old: Some(L1),
         },
         Answer::Unknown,
@@ -3359,7 +3370,7 @@ fn a_view_proves_nothing_when_two_calls_named_its_leader() {
         h.call(
             OTHER,
             Operation::SetLeader {
-                new: L2,
+                new: Some(L2),
                 old: Some(old),
             },
             Answer::Unknown,
@@ -3399,7 +3410,7 @@ fn a_refused_set_leader_makes_nobody_the_leader() {
     h.call(
         OTHER,
         Operation::SetLeader {
-            new: l3,
+            new: Some(l3),
             old: Some(L1),
         },
         Answer::LeaderRefused(view(L1, 3, 0)),
@@ -3429,7 +3440,7 @@ fn a_read_that_sees_a_replaced_leader_is_red() {
     h.call(
         OTHER,
         Operation::SetLeader {
-            new: L2,
+            new: Some(L2),
             old: Some(L1),
         },
         Answer::Leader(view(L2, 3, 0)),
@@ -3460,7 +3471,7 @@ fn a_read_in_flight_across_a_set_leader_may_see_the_old_leader() {
     h.call(
         OTHER,
         Operation::SetLeader {
-            new: L2,
+            new: Some(L2),
             old: Some(L1),
         },
         Answer::Leader(view(L2, 3, 0)),
@@ -3614,7 +3625,7 @@ fn append(blocks: Vec<Block>) -> Operation {
     }
 }
 
-/// A view of a many-writer journal: no leader.
+/// A view of a journal with no leader.
 fn many_view(next: u64, first: u64) -> View {
     View {
         leader: None,
@@ -3623,7 +3634,7 @@ fn many_view(next: u64, first: u64) -> View {
     }
 }
 
-/// Two writers append at once on a many-writer journal: `WRITER` writes
+/// Two writers append at once on a journal with no leader: `WRITER` writes
 /// two blocks, then `OTHER` one, each acknowledged where the journal put
 /// it.
 fn many_start() -> (History, [Block; 3]) {
@@ -3652,13 +3663,6 @@ fn many_start() -> (History, [Block; 3]) {
 #[test]
 fn a_correct_history_of_many_writers_is_green() {
     let (mut h, [a1, a2, b1]) = many_start();
-    // A call under the unset uuid is the careful call; a set leader is the
-    // wrong mode.
-    h.call(
-        WRITER,
-        Operation::SetLeader { new: L1, old: None },
-        Answer::WrongMode(many_view(3, 0)),
-    );
     h.call(
         OTHER,
         Operation::Truncate {
@@ -3734,7 +3738,7 @@ fn a_refused_write_of_many_writers_that_shows_is_red() {
             seq: Seq(0),
             blocks: vec![huge],
         },
-        Answer::WrongMode(many_view(3, 0)),
+        Answer::Refused(many_view(3, 0)),
     );
     let at = tail(&mut h, 0, vec![a1, a2, b1, huge], many_view(4, 0));
     h.assert_red("writers", at, "was refused");
@@ -3766,48 +3770,179 @@ fn a_duplicate_answer_on_many_writers_is_red() {
             count: 1,
         },
     );
-    h.assert_red("writers", at, "judges no retry");
+    h.assert_red("writers", at, "is judged for no retry");
+    h.assert_red("inputs", at, "names no position");
 }
 
-#[test]
-fn a_set_leader_that_wins_on_many_writers_is_red() {
-    let (mut h, _) = many_start();
-    let at = h.call(
-        WRITER,
-        Operation::SetLeader { new: L1, old: None },
-        Answer::Leader(view(L1, 3, 0)),
-    );
-    h.assert_red("inputs", at, "refused as the wrong mode");
-}
-
-#[test]
-fn a_write_under_a_leader_taken_on_many_writers_is_red() {
-    let (mut h, _) = many_start();
-    let at = h.call(
+/// A write of one block at position `seq` under `leader`, answered `answer`.
+fn write_one(h: &mut History, leader: LeaderUuid, seq: u64, block: Block, answer: Answer) -> u64 {
+    h.call(
         WRITER,
         Operation::Write {
-            leader: L2,
-            seq: Seq(3),
-            blocks: vec![many_block(0, 9)],
+            leader,
+            seq: Seq(seq),
+            blocks: vec![block],
         },
-        Answer::Written {
-            seq: Seq(3),
-            count: 1,
-        },
+        answer,
+    )
+}
+
+/// The `SetLeader` from `old` to `new`, that won, in a journal that ends at
+/// `next`.
+fn moves(h: &mut History, new: Option<LeaderUuid>, old: Option<LeaderUuid>, next: u64) -> u64 {
+    h.call(
+        WRITER,
+        Operation::SetLeader { new, old },
+        Answer::Leader(View {
+            leader: new,
+            ..many_view(next, 0)
+        }),
+    )
+}
+
+/// One record accepted at `seq`.
+fn written(seq: u64) -> Answer {
+    Answer::Written {
+        seq: Seq(seq),
+        count: 1,
+    }
+}
+
+/// [`many_start`], then `WRITER` claims the journal under L1, writes one
+/// block at 3, and releases it.
+fn claimed_and_released() -> (History, Vec<Block>) {
+    let (mut h, start) = many_start();
+    let mut blocks = start.to_vec();
+    moves(&mut h, Some(L1), None, 3);
+    // The other writer does not know it yet: the journal refuses it.
+    h.call(
+        OTHER,
+        append(vec![many_block(1, 7)]),
+        Answer::Refused(view(L1, 3, 0)),
     );
-    h.assert_red("inputs", at, "refused as the wrong mode");
-    h.assert_red("fence", at, "no leader uuid leads");
+    let fenced = many_block(0, 7);
+    write_one(&mut h, L1, 3, fenced, written(3));
+    blocks.push(fenced);
+    moves(&mut h, None, Some(L1), 4);
+    (h, blocks)
 }
 
 #[test]
-fn a_write_under_the_unset_uuid_refused_on_many_writers_is_red() {
+fn a_journal_that_switches_between_one_writer_and_many_is_green() {
+    let (mut h, mut blocks) = claimed_and_released();
+    // Another write under L1 at 3, after the release: the position is taken.
+    write_one(
+        &mut h,
+        L1,
+        3,
+        many_block(0, 8),
+        Answer::Refused(many_view(4, 0)),
+    );
+    let open = many_block(1, 8);
+    h.call(OTHER, append(vec![open]), written(4));
+    blocks.push(open);
+    // A second claim, under a new uuid.
+    moves(&mut h, Some(L2), None, 5);
+    let last = many_block(0, 9);
+    write_one(&mut h, L2, 5, last, written(5));
+    blocks.push(last);
+    tail(&mut h, 0, blocks, view(L2, 6, 0));
+    h.assert_green();
+}
+
+#[test]
+fn a_write_under_no_leader_taken_after_a_claim_is_red() {
+    let (mut h, _) = many_start();
+    moves(&mut h, Some(L1), None, 3);
+    let at = h.call(OTHER, append(vec![many_block(1, 9)]), written(3));
+    h.assert_red("fence", at, "was replaced");
+}
+
+#[test]
+fn a_write_under_a_leader_taken_after_its_release_is_red() {
+    let (mut h, _) = claimed_and_released();
+    let at = write_one(&mut h, L1, 4, many_block(0, 9), written(4));
+    h.assert_red("fence", at, "was replaced");
+}
+
+#[test]
+fn a_claim_that_leads_again_after_its_release_is_red() {
+    // A copy of the claim of L1 ran again after the release: the claim was
+    // sent once, so it leads once.
+    let (mut h, blocks) = claimed_and_released();
+    let at = h.call(
+        OTHER,
+        Operation::Read {
+            from: Seq(0),
+            max: 16,
+        },
+        Answer::Records {
+            from: Seq(0),
+            blocks,
+            view: view(L1, 4, 0),
+        },
+    );
+    h.assert_red("fresh reads", at, "was replaced");
+}
+
+#[test]
+fn a_read_that_sees_no_leader_after_a_claim_is_red() {
+    let (mut h, blocks) = many_start();
+    moves(&mut h, Some(L1), None, 3);
+    let at = h.call(
+        OTHER,
+        Operation::Read {
+            from: Seq(0),
+            max: 16,
+        },
+        Answer::Records {
+            from: Seq(0),
+            blocks: blocks.to_vec(),
+            view: many_view(3, 0),
+        },
+    );
+    h.assert_red("fresh reads", at, "sees no leader, which event");
+}
+
+#[test]
+fn a_claim_from_no_leader_that_wins_twice_is_red() {
+    let (mut h, _) = many_start();
+    moves(&mut h, Some(L1), None, 3);
+    let at = moves(&mut h, Some(L2), None, 3);
+    h.assert_red("inputs", at, "was replaced before it was sent");
+}
+
+#[test]
+fn a_write_under_a_uuid_that_nobody_claimed_is_red() {
+    let (mut h, _) = many_start();
+    let at = write_one(&mut h, L2, 3, many_block(0, 9), written(3));
+    h.assert_red(
+        "fence",
+        at,
+        "which no SetLeader that may have applied named",
+    );
+}
+
+#[test]
+fn a_call_under_no_leader_refused_with_no_leader_is_red() {
     let (mut h, _) = many_start();
     let at = h.call(
         WRITER,
         append(vec![many_block(0, 9)]),
-        Answer::WrongMode(many_view(3, 0)),
+        Answer::Refused(many_view(3, 0)),
     );
-    h.assert_red("inputs", at, "only a call under a leader uuid");
+    h.assert_red("views", at, "refused with no reason");
+    let (mut h, _) = many_start();
+    let at = h.call(
+        WRITER,
+        Operation::Truncate {
+            leader: LeaderUuid(0),
+            up_to: Seq(1),
+            seen: Seq(3),
+        },
+        Answer::TruncateRefused(many_view(3, 0)),
+    );
+    h.assert_red("views", at, "refused with no reason");
 }
 
 #[test]
@@ -3830,17 +3965,6 @@ fn a_read_that_ends_inside_a_write_of_many_writers_is_red() {
     h.call(WRITER, append(vec![c1, c2]), Answer::Unknown);
     let at = tail(&mut h, 0, vec![a1, a2, b1, c1], many_view(4, 0));
     h.assert_red("writers", at, "a write lands whole");
-}
-
-#[test]
-fn a_write_of_many_writers_refused_with_a_block_is_red() {
-    let (mut h, _) = many_start();
-    let at = h.call(
-        WRITER,
-        append(vec![many_block(0, 9)]),
-        Answer::Refused(many_view(3, 0)),
-    );
-    h.assert_red("inputs", at, "takes every write with a block");
 }
 
 /// A request of the handle with client and id `handle` goes on the wire
@@ -4085,7 +4209,7 @@ fn led_again(relead: Answer) -> (History, Block) {
     h.call(
         OTHER,
         Operation::SetLeader {
-            new: L2,
+            new: Some(L2),
             old: Some(L1),
         },
         Answer::Leader(view(L2, 3, 0)),
@@ -4093,7 +4217,7 @@ fn led_again(relead: Answer) -> (History, Block) {
     h.call(
         WRITER,
         Operation::SetLeader {
-            new: L1,
+            new: Some(L1),
             old: Some(L2),
         },
         relead,
@@ -4154,7 +4278,7 @@ fn a_write_under_a_uuid_replaced_after_it_led_again_is_red() {
     h.call(
         OTHER,
         Operation::SetLeader {
-            new: third,
+            new: Some(third),
             old: Some(L1),
         },
         Answer::Leader(view(third, 3, 0)),
@@ -4170,7 +4294,7 @@ fn a_set_leader_from_a_uuid_replaced_after_it_led_again_that_wins_is_red() {
     h.call(
         OTHER,
         Operation::SetLeader {
-            new: third,
+            new: Some(third),
             old: Some(L1),
         },
         Answer::Leader(view(third, 3, 0)),
@@ -4178,7 +4302,7 @@ fn a_set_leader_from_a_uuid_replaced_after_it_led_again_that_wins_is_red() {
     let at = h.call(
         OTHER,
         Operation::SetLeader {
-            new: LeaderUuid(44),
+            new: Some(LeaderUuid(44)),
             old: Some(L1),
         },
         Answer::Leader(view(LeaderUuid(44), 3, 0)),
@@ -4191,7 +4315,7 @@ fn a_set_leader_from_a_uuid_replaced_after_it_led_again_that_wins_is_red() {
 fn sent_again_after_a_relead() -> (History, Block) {
     let (mut h, [_, _, b3]) = start();
     let replace = Operation::SetLeader {
-        new: L2,
+        new: Some(L2),
         old: Some(L1),
     };
     let call = h.send(WRITER, replace.clone());
@@ -4199,7 +4323,7 @@ fn sent_again_after_a_relead() -> (History, Block) {
     h.call(
         OTHER,
         Operation::SetLeader {
-            new: L1,
+            new: Some(L1),
             old: Some(L2),
         },
         Answer::Leader(view(L1, 3, 0)),
@@ -4244,7 +4368,10 @@ fn a_write_after_both_leads_of_a_call_sent_again_ended_is_red() {
     for new in [LeaderUuid(33), LeaderUuid(44)] {
         h.call(
             OTHER,
-            Operation::SetLeader { new, old: Some(L2) },
+            Operation::SetLeader {
+                new: Some(new),
+                old: Some(L2),
+            },
             Answer::Leader(view(new, 3, 0)),
         );
     }
@@ -4492,7 +4619,7 @@ fn a_refusal_with_no_reason_is_red() {
         ),
         (
             Operation::SetLeader {
-                new: L2,
+                new: Some(L2),
                 old: Some(L1),
             },
             Answer::LeaderRefused(now),
@@ -4502,11 +4629,8 @@ fn a_refusal_with_no_reason_is_red() {
             events: start.events.clone(),
             calls: start.calls,
         };
-        let at = h.call(WRITER, op.clone(), answer.clone());
+        let at = h.call(WRITER, op, answer);
         h.assert_red("views", at, "refused with no reason");
-        // With many writers, no leader fences a call.
-        h.events[0].event = Event::Writers(Writers::Many);
-        assert_eq!(h.verdict("views"), Verdict::Green, "{op:?}");
     }
 }
 
@@ -4527,7 +4651,7 @@ fn a_refusal_that_its_view_explains_is_green() {
     h.call(
         OTHER,
         Operation::SetLeader {
-            new: L2,
+            new: Some(L2),
             old: Some(L2),
         },
         Answer::LeaderRefused(view(L2, 4, 0)),
@@ -4582,13 +4706,11 @@ fn a_refused_write_that_lands_is_red() {
     let refused = Answer::Refused(view(L1, 3, 0));
     let past = Answer::Refused(view(L1, 4, 0));
     let truncated = Answer::Truncated(view(L1, 4, 4));
-    let wrong = Answer::WrongMode(view(L1, 3, 0));
     for (sends, answer) in [
         (1, refused),
         (1, truncated),
         // No send of it can land after this answer, and none landed before.
         (2, past),
-        (2, wrong),
         (2, Answer::TooLarge),
     ] {
         let (h, at) = landed_against(sends, answer.clone(), false);
@@ -4614,7 +4736,7 @@ fn a_call_that_applied_under_another_leader_is_red() {
     let at = h.call(
         OTHER,
         Operation::SetLeader {
-            new: L2,
+            new: Some(L2),
             old: Some(L1),
         },
         Answer::Leader(view(L1, 3, 0)),
@@ -4810,4 +4932,45 @@ fn a_batcher_with_a_slow_reply_is_not_live() {
     h.replied(1700, 1);
     h.copy(1710, 2, 0);
     h.assert_green();
+}
+
+#[test]
+fn a_refusal_that_names_a_leader_that_ended_is_red() {
+    let calls = [
+        (
+            append(vec![many_block(1, 9)]),
+            Answer::Refused(view(L1, 4, 0)),
+        ),
+        (
+            Operation::Truncate {
+                leader: LeaderUuid(0),
+                up_to: Seq(1),
+                seen: Seq(4),
+            },
+            Answer::TruncateRefused(view(L1, 4, 0)),
+        ),
+        (
+            Operation::SetLeader {
+                new: Some(L2),
+                old: None,
+            },
+            Answer::LeaderRefused(view(L1, 4, 0)),
+        ),
+    ];
+    for (op, answer) in calls {
+        let (mut h, _) = claimed_and_released();
+        let at = h.call(OTHER, op, answer);
+        h.assert_red("views", at, "was replaced before the call was sent");
+    }
+}
+
+#[test]
+fn a_refusal_that_names_a_uuid_that_nobody_claimed_is_red() {
+    let (mut h, _) = many_start();
+    let at = h.call(
+        OTHER,
+        append(vec![many_block(1, 9)]),
+        Answer::Refused(view(L2, 3, 0)),
+    );
+    h.assert_red("views", at, "which no SetLeader named");
 }
