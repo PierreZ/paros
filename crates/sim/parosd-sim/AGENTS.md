@@ -8,17 +8,26 @@ recorders and the judges of journal-sim, and the truth of election-sim.
 - `src/watch.rs` → `Watched`, the `Watch` of a machine: it records what each
   task does. `src/record.rs` → `Record`, outside the machines: the judges of
   the format rule, of one plan, of a lost task and of one id for one disk.
-- `src/program.rs` → the workload and the quiet tail. A wait while the faults
-  run has a time limit; only the quiet tail asks for progress. In waves
+- `src/program.rs` → the workload and the quiet tail. The seed draws the work of
+  a run (`Work`), and `run` tries each operation again until the cell did all of
+  it: a wait ends on what the cell holds, never on a time that stands for "healed
+  by now". The faults stop at a cap, the attacks of `src/line.rs` some time
+  later, and one far limit covers all from the last fault to a healthy cell: the rest of the
+  work, and the judges of the quiet tail. In the exercises after that, each wait has
+  its own limit. In waves
   (`Campaign::in_waves`) the faults come in two windows with a gap, so that the
   second one strikes a controller that serves.
 - `src/chain.rs` → `Chain`, the clients of a created journal, which write one
   hash chain through `paros_client::Journal`, and the judge "chain".
+- `src/whole.rs` → the judge "whole": the six parts of the quiet tail, each with
+  its name in the report and in an error.
+- `src/departure.rs` → a machine that stops while the faults run and never starts
+  again, at the levels with long down times.
 - `src/creator.rs` → the part of the program that asks the controller, and the
   judge "create".
 - `src/line.rs` → `Line`, between a machine and the two journals of the cell: it
-  records each call, brings the late call, the stop before an answer and the truncates with no answer, and
-  holds seven planted breaks.
+  records each call, brings the late call, the stop before an answer, the truncates
+  with no answer and the reads that fail, and holds planted breaks.
   `src/reigns.rs` → `Reigns`: every record of the two journals that somebody
   read, the state of the cell folded from them, and the judge "reign".
 - `src/shape.rs` → the judges "shape" and "whole again": where the cell books the

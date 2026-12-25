@@ -228,7 +228,7 @@ impl<P: RpcProviders> Client<P> {
     ///
     /// [`InitError`]
     pub async fn init(&self, limits: WriteLimits) -> Result<Vec<(SocketAddr, Formed)>, InitError> {
-        init(&self.calls, limits).await
+        init(self, limits).await
     }
 
     /// The journals of the tenant `name`. It makes no call: a tenant that

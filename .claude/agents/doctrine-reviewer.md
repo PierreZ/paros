@@ -1,6 +1,6 @@
 ---
 name: doctrine-reviewer
-description: Reviews a paros diff against the project's doctrine before commit - the purity and assertion rules of paros-consensus, the quorum boundary, the plain Multi-Paxos arm, a protocol change backed by a simulation judge with a red control, a judge never loosened by the PR it judges, and docs kept in step. Use for a large or risky diff to paros-consensus or the Specular harness, or when asked to review a PR; a small change is cheaper to check against the crate AGENTS.md yourself.
+description: Reviews a paros diff against the project's doctrine before commit - the purity and assertion rules of paros-consensus, the quorum boundary, the plain Multi-Paxos arm, a protocol change backed by a simulation judge with a red control, a judge never loosened by the PR it judges, and docs kept in step. Use for a large or risky diff to paros-consensus or the trace harness, or when asked to review a PR; a small change is cheaper to check against the crate AGENTS.md yourself.
 tools: Read, Grep, Glob, Bash
 model: inherit
 ---

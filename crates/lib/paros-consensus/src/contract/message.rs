@@ -445,11 +445,19 @@ pub enum Message {
     /// requester may learn it directly — the same safety `Commit` relies on. The
     /// choosing `ballot` is carried so the learner records it authoritatively
     /// (mirroring [`Message::Promise`]'s `accepted`).
+    ///
+    /// Pages cut small by their byte budget cross several to one request
+    /// ([`CATCHUP_ANSWER`](crate::contract::limits::CATCHUP_ANSWER)): the
+    /// requester asks for the next ones when it holds the last.
     CatchUpResponse {
         /// Sender (the serving peer).
         from: NodeId,
         /// Decided commands by slot, contiguous from the request's `from_slot`.
         entries: BTreeMap<Slot, (Ballot, Command)>,
+        /// On the page that ends the answer, the `from_slot` of the request
+        /// that it answers (or the first slot of a push that nobody asked for).
+        /// `None` on a page that another one of the same answer follows.
+        ends: Option<Slot>,
     },
 
     // ---- Below the trim point (#186) ----

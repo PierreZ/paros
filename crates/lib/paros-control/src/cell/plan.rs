@@ -5,7 +5,6 @@ use std::fmt;
 use std::net::SocketAddr;
 
 use paros_consensus::journal::{JournalId, WriterMode};
-use paros_consensus::membership::QuorumSystem;
 use paros_journal::config::Tunables;
 
 use super::bytes::{Reader, Writer};
@@ -243,25 +242,6 @@ impl Plan {
     /// The first id that the tasks of the two journals leave free.
     pub(super) fn free_id(&self) -> u64 {
         self.next_id().expect("a plan was checked")
-    }
-
-    /// Whether each journal of the cell lost no more of its first nodes, and
-    /// of its first matchmakers, than its quorum system tolerates, when only
-    /// the machines that `keeps` names still have their disks. After a larger
-    /// loss, the journal goes on only if it moved to its spares before.
-    #[must_use]
-    pub fn keeps_quorums(&self, keeps: impl Fn(MachineId) -> bool) -> bool {
-        [&self.control, &self.election].into_iter().all(|booking| {
-            let held = |quorum: QuorumSystem, machines: Vec<&MachineId>| {
-                let lost = machines.iter().filter(|id| !keeps(***id)).count();
-                lost <= quorum.tolerated_failures(machines.len())
-            };
-            let matchmakers = booking.matchmakers.members.values().collect();
-            held(
-                booking.shape.quorum,
-                booking.nodes.members.values().collect(),
-            ) && held(QuorumSystem::Majority, matchmakers)
-        })
     }
 
     /// The id of the universe of the cell.

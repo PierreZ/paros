@@ -1018,12 +1018,14 @@ fn a_compaction_during_a_campaign_keeps_its_slot_out_of_the_repair_probe() {
 
 /// A replay page stops at the byte budget of its server
 /// (`Limits::page_bytes`): one entry per page when the budget holds one,
-/// and the first entry always crosses, even above the budget.
+/// and the first entry always crosses, even above the budget. The entries
+/// that a budget cut off follow in the next page of the same answer, and
+/// only the last page ends it.
 #[test]
 fn a_replay_page_stops_at_its_byte_budget() {
     use crate::types::Weigh;
     let weight = crate::test_support::write_command(entry(1, 1, 10)).weight();
-    let replay_under = |page_bytes: u64| -> Vec<Slot> {
+    let replay_under = |page_bytes: u64| -> Vec<(Vec<u64>, bool)> {
         let limits = Limits {
             page_bytes,
             ..Limits::DEFAULT
@@ -1040,18 +1042,531 @@ fn a_replay_page_stops_at_its_byte_budget() {
         drain(n)
             .into_iter()
             .filter_map(|(_, m)| match m {
-                Message::CatchUpResponse { entries, .. } => Some(entries.into_keys()),
+                Message::CatchUpResponse { entries, ends, .. } => {
+                    assert!(
+                        ends.is_none_or(|from| from == Slot(1)),
+                        "a push names its first slot"
+                    );
+                    Some((entries.into_keys().map(|s| s.0).collect(), ends.is_some()))
+                }
                 _ => None,
             })
-            .flatten()
             .collect()
     };
-    assert_eq!(replay_under(u64::MAX), vec![Slot(1), Slot(2)]);
-    assert_eq!(replay_under(2 * weight), vec![Slot(1), Slot(2)]);
-    assert_eq!(
-        replay_under(2 * weight - 1),
-        vec![Slot(1)],
-        "one byte short"
+    let one = vec![(vec![1, 2], true)];
+    let two = vec![(vec![1], false), (vec![2], true)];
+    assert_eq!(replay_under(u64::MAX), one);
+    assert_eq!(replay_under(2 * weight), one);
+    assert_eq!(replay_under(2 * weight - 1), two, "one byte short");
+    assert_eq!(replay_under(1), two, "the first entry crosses");
+}
+
+/// Three nodes under `limits`: node 0 leads, and node 1 heard nothing of the
+/// `slots` that the two others chose, each a write of one record of `bytes`.
+fn backlog(limits: Limits, slots: u64, bytes: usize) -> [ColocatedNode; 3] {
+    let mut nodes: [ColocatedNode; 3] =
+        std::array::from_fn(|i| limited_node(i as u64, &[0, 1, 2], limits));
+    make_leader(&mut nodes, 0);
+    for seq in 1..=slots {
+        let _ = nodes[0].propose_entry(Entry {
+            records: vec![vec![1; bytes].into()],
+            ..entry(1, seq, 1)
+        });
+        let [leader, _, voter] = &mut nodes;
+        for _ in 0..4 {
+            for (to, m) in drain(leader) {
+                if to == NodeId(2) {
+                    voter.step(m);
+                }
+            }
+            for (to, m) in drain(voter) {
+                if to == NodeId(0) {
+                    leader.step(m);
+                }
+            }
+        }
+    }
+    nodes
+}
+
+/// One answer is bounded in three ways: its slots, its pages and its bytes.
+/// Its pages follow one another, and only the last one ends it.
+#[test]
+fn an_answer_is_bounded_in_slots_pages_and_bytes() {
+    use crate::contract::limits::{CATCHUP_ANSWER, CATCHUP_ANSWER_BYTES, CATCHUP_BATCH};
+    let sizes = |page_bytes: u64, bytes: usize| -> Vec<usize> {
+        let limits = Limits {
+            page_bytes,
+            ..Limits::DEFAULT
+        };
+        let mut nodes = backlog(limits, CATCHUP_BATCH as u64 + 10, bytes);
+        nodes[0].step(Message::CatchUpRequest {
+            from: NodeId(1),
+            from_slot: Slot(0),
+            table_from: None,
+        });
+        let pages: Vec<(Vec<u64>, bool)> = drain(&mut nodes[0])
+            .into_iter()
+            .filter_map(|(_, m)| match m {
+                Message::CatchUpResponse { entries, ends, .. } => {
+                    assert!(
+                        ends.is_none_or(|from| from == Slot(0)),
+                        "it names the request"
+                    );
+                    Some((entries.into_keys().map(|s| s.0).collect(), ends.is_some()))
+                }
+                _ => None,
+            })
+            .collect();
+        let slots: Vec<u64> = pages.iter().flat_map(|(slots, _)| slots.clone()).collect();
+        assert_eq!(slots, (0..slots.len() as u64).collect::<Vec<_>>());
+        let ends: Vec<bool> = pages.iter().map(|(_, last)| *last).collect();
+        assert_eq!(ends.iter().filter(|last| **last).count(), 1);
+        assert_eq!(ends.last(), Some(&true));
+        pages.into_iter().map(|(slots, _)| slots.len()).collect()
+    };
+    assert_eq!(sizes(1, 8), vec![1; CATCHUP_ANSWER], "the pages");
+    let mut slots = vec![3; CATCHUP_BATCH / 3];
+    slots.push(CATCHUP_BATCH % 3);
+    assert_eq!(sizes(3 * 8, 8), slots, "the slots");
+    assert_eq!(sizes(u64::MAX, 8), vec![CATCHUP_BATCH], "one page of all");
+    // Four page budgets fit in the bytes of an answer, and one that is a byte
+    // larger fits three times.
+    let quarter = CATCHUP_ANSWER_BYTES / 4;
+    let record = usize::try_from(quarter).expect("a record size");
+    assert_eq!(sizes(quarter, record), vec![1; 4], "the bytes");
+    assert_eq!(sizes(quarter + 1, record), vec![1; 4 - 1], "the bytes");
+}
+
+/// A long backlog under a small byte budget drains a full answer for each
+/// request, not one small page: the round trips do not grow with the size of
+/// a page (#2189 (a move waits for a slow catch-up)).
+#[test]
+fn a_backlog_of_small_pages_takes_one_request_for_each_answer() {
+    use crate::contract::limits::CATCHUP_ANSWER;
+    let limits = Limits {
+        page_bytes: 1,
+        ..Limits::DEFAULT
+    };
+    let answers = 4;
+    let slots = (CATCHUP_ANSWER * answers) as u64;
+    let mut nodes = backlog(limits, slots, 1);
+    let last = nodes[0].replica.chosen_index();
+    assert!(last >= Some(Slot(slots - 1)), "the backlog is chosen");
+    let [leader, behind, _] = &mut nodes;
+    behind.step(beat(0, behind.hard_state().max_promised_ballot).commit(last));
+    let mut requests = 0;
+    while behind.replica.chosen_index() < last {
+        let asked = drain(behind);
+        assert!(!asked.is_empty(), "the learner stalls behind the beat");
+        for (_, m) in asked {
+            if matches!(m, Message::CatchUpRequest { .. }) {
+                requests += 1;
+                leader.step(m);
+            }
+        }
+        for (to, m) in drain(leader) {
+            if to == NodeId(1) {
+                behind.step(m);
+            }
+        }
+    }
+    assert!(
+        requests <= answers + 1,
+        "{requests} requests for {answers} answers"
     );
-    assert_eq!(replay_under(1), vec![Slot(1)], "the first entry crosses");
+}
+
+/// The commit of the beats in the tests of one long backlog.
+const TOLD: Slot = Slot(255);
+
+/// The beat `number` of node 0, which tells of [`TOLD`].
+fn told(n: &mut ColocatedNode, number: u64) -> Vec<Slot> {
+    let mut message = beat(0, n.hard_state().max_promised_ballot).commit(Some(TOLD));
+    if let Message::Heartbeat { beat, .. } = &mut message {
+        *beat = number;
+    }
+    n.step(message);
+    asked_from(n)
+}
+
+/// The slots that the requests of `n` ask from.
+fn asked_from(n: &mut ColocatedNode) -> Vec<Slot> {
+    drain(n)
+        .into_iter()
+        .filter_map(|(_, m)| match m {
+            Message::CatchUpRequest { from_slot, .. } => Some(from_slot),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The one-slot pages of the answer to a request from `from`, as node 0
+/// sends them.
+fn small_pages(from: Slot) -> Vec<Message> {
+    use crate::contract::limits::CATCHUP_ANSWER;
+    let slots = from.0..(from.0 + CATCHUP_ANSWER as u64).min(TOLD.0 + 1);
+    let end = slots.end - 1;
+    slots
+        .map(|slot| Message::CatchUpResponse {
+            from: NodeId(0),
+            entries: BTreeMap::from([(Slot(slot), (ballot(7, 0), crate::journal::Command::Noop))]),
+            ends: (slot == end).then_some(from),
+        })
+        .collect()
+}
+
+/// Only the end of an answer asks for more, and a request from another place
+/// inside an answer (a stalled repair, a campaign) opens no second chain: the
+/// answers in flight then overlap, and only the end of the newest one asks
+/// (#2189).
+#[test]
+fn overlapping_answers_keep_one_chain_of_requests() {
+    let mut n = node(1, &[0, 1, 2]);
+    let mut wire: std::collections::VecDeque<Message> = std::collections::VecDeque::new();
+    let mut pulls = told(&mut n, 1);
+    let (mut others, mut taken, mut chained) = (0, 0, 0);
+    loop {
+        for from in pulls.drain(..) {
+            wire.extend(small_pages(from));
+        }
+        let Some(page) = wire.pop_front() else { break };
+        n.step(page);
+        taken += 1;
+        pulls = asked_from(&mut n);
+        chained += pulls.len();
+        // Five more requests, each inside an answer.
+        if others < 5 && taken % 36 == 0 {
+            others += 1;
+            let from = n.first_unchosen();
+            let _ = n.catch_up_request(from);
+            pulls.push(from);
+        }
+    }
+    assert_eq!(n.replica.chosen_index(), Some(TOLD), "the backlog drains");
+    assert_eq!(others, 5, "the requests landed inside the answers");
+    let answers = 256 / crate::contract::limits::CATCHUP_ANSWER;
+    assert!(
+        chained <= answers,
+        "{chained} requests for {answers} answers"
+    );
+}
+
+/// Node 1 of [`backlog`] drains 640 one-slot pages over a slow link: a page
+/// takes 5 ms, and node 0 beats each 50 ms, so three beats land inside
+/// each answer. The time that it takes, and the pages that its peers send.
+/// With `dead` the requests to node 0 are lost, and only its beats arrive.
+fn drain_over_a_slow_link(dead: bool) -> (u64, u64) {
+    const SLOTS: u64 = 640;
+    let limits = Limits {
+        page_bytes: 1,
+        ..Limits::DEFAULT
+    };
+    let mut nodes = backlog(limits, SLOTS, 1);
+    let last = Some(Slot(SLOTS - 1));
+    assert!(nodes[2].replica.chosen_index() >= last, "a peer holds all");
+    nodes[1].set_election_timeout(10);
+    // The messages on their way to each node, by time and order of sending.
+    let mut wire: BTreeMap<(u64, u64), (usize, Message)> = BTreeMap::new();
+    let mut free = [0; 3];
+    let (mut sent, mut pages) = (0, 0);
+    for number in 1..=600 {
+        let mut message = beat(0, nodes[0].hard_state().max_promised_ballot).commit(last);
+        if let Message::Heartbeat { beat, .. } = &mut message {
+            *beat = number;
+        }
+        sent += 1;
+        wire.insert((number * 50, sent), (1, message));
+    }
+    while let Some(((now, _), (to, message))) = wire.pop_first() {
+        nodes[to].step(message);
+        if nodes[1].replica.chosen_index() >= last {
+            return (now, pages);
+        }
+        for (receiver, message) in drain(&mut nodes[to]) {
+            let at = match message {
+                Message::CatchUpRequest { .. } if to == 1 => {
+                    if dead && receiver == NodeId(0) {
+                        continue;
+                    }
+                    now + 1
+                }
+                Message::CatchUpResponse { .. } if receiver == NodeId(1) => {
+                    pages += 1;
+                    free[to] = now.max(free[to]) + 5;
+                    free[to] + 1
+                }
+                _ => continue,
+            };
+            sent += 1;
+            let receiver = usize::try_from(receiver.0).expect("a node");
+            wire.insert((at, sent), (receiver, message));
+        }
+    }
+    unreachable!("node 1 never drains")
+}
+
+/// A beat that lands inside an answer asks for nothing, so no page crosses
+/// two times, and the backlog drains at the pace of the link (#2189). It is
+/// so too when the pool answers for a leader that no request reaches (#641):
+/// the beats of that leader do not end the chain of the peer that answers.
+#[test]
+fn a_beat_inside_an_answer_asks_for_nothing() {
+    let (time, pages) = drain_over_a_slow_link(false);
+    assert_eq!(pages, 640, "each page crosses one time");
+    assert!(time < 640 * 5 + 200, "it took {time} ms");
+    let (time, pages) = drain_over_a_slow_link(true);
+    assert_eq!(pages, 640, "each page crosses one time");
+    // The fallback to the pool waits for more than one election timeout.
+    assert!(time < 640 * 5 + 200 + 11 * 50, "it took {time} ms");
+}
+
+/// A lost page of an answer costs one request: its end asks again from the
+/// lost page at once. A lost first page waits for the next beat, and the
+/// answer to that beat goes on past all the slots that the learner held.
+#[test]
+fn a_lost_page_costs_one_request_or_one_beat() {
+    let without = |n: &mut ColocatedNode, from: Slot, lost: usize| -> Vec<Slot> {
+        for (at, page) in small_pages(from).into_iter().enumerate() {
+            if at != lost {
+                n.step(page);
+            }
+        }
+        asked_from(n)
+    };
+    let mut n = node(1, &[0, 1, 2]);
+    assert_eq!(told(&mut n, 1), vec![Slot(0)], "the beat pulls");
+    assert_eq!(without(&mut n, Slot(0), 5), vec![Slot(5)], "the lost page");
+
+    let mut n = node(1, &[0, 1, 2]);
+    assert_eq!(told(&mut n, 1), vec![Slot(0)], "the beat pulls");
+    assert!(without(&mut n, Slot(0), 0).is_empty(), "nothing moved");
+    assert_eq!(told(&mut n, 2), vec![Slot(0)], "the next beat pulls");
+    assert_eq!(
+        without(&mut n, Slot(0), usize::MAX),
+        vec![Slot(32)],
+        "its answer goes on, though its last page moved nothing"
+    );
+}
+
+/// A node behind a beat's commit asks for the next page as soon as a page
+/// moves its prefix, from the same peer: a long backlog drains at the pace
+/// of the answers, not one page per beat (#2178). A copy of a page, a page
+/// that answers no request for a next page, and a page that reaches what
+/// the beat told of ask nothing; the next beat pulls again, as the retry of
+/// a lost answer.
+#[test]
+fn a_page_below_the_beat_asks_for_the_next_page_at_once() {
+    let mut n = node(1, &[0, 1, 2]);
+    let b = n.hard_state().max_promised_ballot;
+    let page = |slots: std::ops::Range<u64>| -> BTreeMap<Slot, (Ballot, Command)> {
+        slots
+            .map(|s| (Slot(s), (ballot(7, 0), crate::journal::Command::Noop)))
+            .collect()
+    };
+    let asked = |n: &mut ColocatedNode| -> Vec<(NodeId, Slot)> {
+        drain(n)
+            .into_iter()
+            .filter_map(|(to, m)| match m {
+                Message::CatchUpRequest { from_slot, .. } => Some((to, from_slot)),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut message = beat(0, b).commit(Some(Slot(9)));
+    if let Message::Heartbeat { beat, .. } = &mut message {
+        *beat = 1;
+    }
+    n.step(message);
+    assert_eq!(asked(&mut n), vec![(NodeId(0), Slot(0))], "the beat pulls");
+
+    let answer = |n: &mut ColocatedNode, slots: std::ops::Range<u64>| {
+        let ends = Some(Slot(slots.start));
+        n.step(Message::CatchUpResponse {
+            from: NodeId(0),
+            entries: page(slots),
+            ends,
+        });
+    };
+    answer(&mut n, 0..3);
+    assert_eq!(
+        asked(&mut n),
+        vec![(NodeId(0), Slot(3))],
+        "a page below the beat asks for the next one at once"
+    );
+    answer(&mut n, 0..3);
+    assert!(
+        asked(&mut n).is_empty(),
+        "a copy answers no request for a next page and asks nothing"
+    );
+    answer(&mut n, 3..6);
+    assert_eq!(
+        asked(&mut n),
+        vec![(NodeId(0), Slot(6))],
+        "the chain goes on"
+    );
+    answer(&mut n, 7..8);
+    assert!(
+        asked(&mut n).is_empty(),
+        "a page that moves no index asks nothing"
+    );
+    n.step(Message::CatchUpResponse {
+        from: NodeId(2),
+        entries: page(5..7),
+        ends: Some(Slot(5)),
+    });
+    assert!(
+        asked(&mut n).is_empty(),
+        "a page that moves the index but answers no request for a next page asks nothing"
+    );
+    answer(&mut n, 6..9);
+    assert_eq!(
+        asked(&mut n),
+        vec![(NodeId(0), Slot(9))],
+        "the answer of the open request goes on past what the other pages taught"
+    );
+    for (number, pulled) in [(2, vec![]), (3, vec![(NodeId(0), Slot(9))])] {
+        let mut message = beat(0, b).commit(Some(Slot(9)));
+        if let Message::Heartbeat { beat, .. } = &mut message {
+            *beat = number;
+        }
+        n.step(message);
+        assert_eq!(
+            asked(&mut n),
+            pulled,
+            "the first beat waits for the answer, and the next one pulls"
+        );
+    }
+    answer(&mut n, 0..3);
+    assert!(
+        asked(&mut n).is_empty(),
+        "with no request for a next page open, a copy moves nothing and asks nothing"
+    );
+    answer(&mut n, 9..10);
+    assert!(
+        asked(&mut n).is_empty(),
+        "a page that reaches the beat's commit asks nothing"
+    );
+    assert_eq!(n.replica.chosen_index(), Some(Slot(9)));
+}
+
+/// The second beat ends the wait for the answer of a request for a next page:
+/// when that answer is lost and other pages move the prefix past it, the page
+/// that answers the beat's pull asks for the next one again (#2178).
+#[test]
+fn a_beat_ends_the_wait_for_a_lost_next_page() {
+    let mut n = node(1, &[0, 1, 2]);
+    let b = n.hard_state().max_promised_ballot;
+    let page = |slots: std::ops::Range<u64>| -> BTreeMap<Slot, (Ballot, Command)> {
+        slots
+            .map(|s| (Slot(s), (ballot(7, 0), crate::journal::Command::Noop)))
+            .collect()
+    };
+    let asked = |n: &mut ColocatedNode| -> Vec<(NodeId, Slot)> {
+        drain(n)
+            .into_iter()
+            .filter_map(|(to, m)| match m {
+                Message::CatchUpRequest { from_slot, .. } => Some((to, from_slot)),
+                _ => None,
+            })
+            .collect()
+    };
+    let beat_number = |number: u64| {
+        let mut message = beat(0, b).commit(Some(Slot(20)));
+        if let Message::Heartbeat { beat, .. } = &mut message {
+            *beat = number;
+        }
+        message
+    };
+    n.step(beat_number(1));
+    assert_eq!(asked(&mut n), vec![(NodeId(0), Slot(0))], "the beat pulls");
+    n.step(Message::CatchUpResponse {
+        from: NodeId(0),
+        entries: page(0..3),
+        ends: Some(Slot(0)),
+    });
+    assert_eq!(asked(&mut n), vec![(NodeId(0), Slot(3))], "the chain opens");
+    // The answer from 3 is lost; a page of another peer, an answer to an
+    // older request, moves the prefix.
+    n.step(Message::CatchUpResponse {
+        from: NodeId(2),
+        entries: page(2..6),
+        ends: Some(Slot(2)),
+    });
+    assert!(
+        asked(&mut n).is_empty(),
+        "it answers no request for a next page"
+    );
+    n.step(beat_number(2));
+    assert!(asked(&mut n).is_empty(), "the answer can still come");
+    n.step(beat_number(3));
+    assert_eq!(
+        asked(&mut n),
+        vec![(NodeId(0), Slot(6))],
+        "the next beat pulls again"
+    );
+    n.step(Message::CatchUpResponse {
+        from: NodeId(0),
+        entries: page(6..9),
+        ends: Some(Slot(6)),
+    });
+    assert_eq!(
+        asked(&mut n),
+        vec![(NodeId(0), Slot(9))],
+        "the answer of the beat's pull asks for the next page again"
+    );
+}
+
+/// The answer to the newest request goes on, also when the learner got its
+/// slots by another way meanwhile and the answer moves nothing (#2178).
+#[test]
+fn an_answer_that_moves_nothing_still_goes_on() {
+    let mut n = node(1, &[0, 1, 2]);
+    let b = n.hard_state().max_promised_ballot;
+    let page = |slots: std::ops::Range<u64>| -> BTreeMap<Slot, (Ballot, Command)> {
+        slots
+            .map(|s| (Slot(s), (ballot(7, 0), crate::journal::Command::Noop)))
+            .collect()
+    };
+    let asked = |n: &mut ColocatedNode| -> Vec<(NodeId, Slot)> {
+        drain(n)
+            .into_iter()
+            .filter_map(|(to, m)| match m {
+                Message::CatchUpRequest { from_slot, .. } => Some((to, from_slot)),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut message = beat(0, b).commit(Some(Slot(20)));
+    if let Message::Heartbeat { beat, .. } = &mut message {
+        *beat = 1;
+    }
+    n.step(message);
+    assert_eq!(asked(&mut n), vec![(NodeId(0), Slot(0))], "the beat pulls");
+    let answer = |n: &mut ColocatedNode, from: u64, slots: std::ops::Range<u64>| {
+        let ends = Some(Slot(slots.start));
+        n.step(Message::CatchUpResponse {
+            from: NodeId(from),
+            entries: page(slots),
+            ends,
+        });
+    };
+    answer(&mut n, 0, 0..3);
+    assert_eq!(asked(&mut n), vec![(NodeId(0), Slot(3))], "the chain opens");
+    answer(&mut n, 2, 2..6);
+    assert!(
+        asked(&mut n).is_empty(),
+        "it answers no request for a next page"
+    );
+    answer(&mut n, 0, 3..6);
+    assert_eq!(
+        asked(&mut n),
+        vec![(NodeId(0), Slot(6))],
+        "the answer of the open request moves nothing and goes on"
+    );
+    answer(&mut n, 2, 5..8);
+    assert!(
+        asked(&mut n).is_empty(),
+        "the end of an older answer asks nothing, though it moves the prefix"
+    );
 }

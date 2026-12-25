@@ -12,9 +12,14 @@ use std::collections::BTreeSet;
 use journal_sim::level::Level;
 
 use crate::MACHINES;
+use crate::creator::TENANT_UNDER_FAULTS;
+use crate::line::{BEFORE_IT_SERVES, IN_A_ROW, WHILE_IT_SERVES};
+use crate::program::DONE_UNDER_FAULTS;
+use crate::whole::Part;
 
 /// What every level must do.
-const ALWAYS: [&str; 34] = [
+const ALWAYS: [&str; 41] = [
+    "journal created after the faults",
     "chain: a client lost its place",
     "chain: a client left in a write",
     "chain: a write with no answer was there",
@@ -49,6 +54,12 @@ const ALWAYS: [&str; 34] = [
     "read starts at a checkpoint",
     "creation while the truncate waits",
     "every machine keeps the tenants apart",
+    Part::Controller.line(),
+    Part::Journals.line(),
+    Part::Creation.line(),
+    Part::Records.line(),
+    Part::State.line(),
+    Part::Health.line(),
 ];
 
 /// What `status` must say of a journal with a member that is down, in a cell of
@@ -86,12 +97,14 @@ const WANTED: [Wanted; 11] = [
             "takeover that outlives its lease",
             "read that outlives the lease",
             "late register refused while faults ran",
+            "machine fails to read a new journal that a client opens",
         ],
     },
     Wanted {
         level: Level::Reboot,
         machines: MACHINES,
         counts: &[
+            DONE_UNDER_FAULTS,
             "whole cell restarted",
             "controller stopped before its answer",
             "controller stopped before it wrote a new journal",
@@ -106,7 +119,10 @@ const WANTED: [Wanted; 11] = [
     Wanted {
         level: Level::Messages,
         machines: MACHINES,
-        counts: &["init stopped in the middle"],
+        counts: &[
+            "init stopped in the middle",
+            "machine fails to read a new journal that a client opens",
+        ],
     },
     Wanted {
         level: Level::Cuts,
@@ -114,15 +130,18 @@ const WANTED: [Wanted; 11] = [
         counts: &[
             "init stopped in the middle",
             "takeover that outlives its lease",
+            "machine fails to read a new journal that a client opens",
         ],
     },
     Wanted {
         level: Level::LongDown,
         machines: MACHINES,
         counts: &[
+            DONE_UNDER_FAULTS,
             "init gave up",
             "init on a formed cell gave up",
             "status in a move",
+            "machine gone for good",
         ],
     },
     Wanted {
@@ -146,6 +165,7 @@ const WANTED: [Wanted; 11] = [
             "late register refused while faults ran",
             "machine with a matchmaker in force held down",
             "cell settled with its machine back",
+            "register of a machine that left before its new id",
         ],
     },
     Wanted {
@@ -220,7 +240,7 @@ pub fn waves(level: Level) -> Vec<&'static str> {
 }
 
 /// What the runs that replace every first machine must do.
-pub const REPLACES: [&str; 11] = [
+pub const REPLACES: [&str; 13] = [
     "journal got the seats of a lost machine",
     "first member of the control journal lost its disk",
     "control journal lost more machines than its first spares",
@@ -230,6 +250,8 @@ pub const REPLACES: [&str; 11] = [
     "register of a replaced machine",
     "journal opened at its newest description",
     "whole cell restarted with no first machine",
+    "init found a cell that healed",
+    "init said ready after a lost disk",
     "two machines lost at one address",
     "machine crashed while a journal healed",
 ];
@@ -242,6 +264,7 @@ pub fn of(level: Level, machines: usize) -> Vec<&'static str> {
     let mut must = [&ALWAYS[..], &[after]].concat();
     if level != Level::Calm {
         must.extend([under_faults, "chain: write while the faults run"]);
+        must.push(TENANT_UNDER_FAULTS);
     }
     let own = WANTED
         .iter()
@@ -251,8 +274,12 @@ pub fn of(level: Level, machines: usize) -> Vec<&'static str> {
 }
 
 /// What a night must do at some level. One seed in eight has every attack of
-/// `src/line.rs`, and a truncate while faults run needs a checkpoint.
-const NIGHT: [&str; 2] = [
+/// `src/line.rs`, and a truncate while faults run needs a checkpoint. The three
+/// counts of `src/line.rs` say that its attacks strike at each moment.
+const NIGHT: [&str; 5] = [
+    BEFORE_IT_SERVES,
+    WHILE_IT_SERVES,
+    IN_A_ROW,
     "seed with every attack on the controller",
     "truncate with no answer while faults ran",
 ];

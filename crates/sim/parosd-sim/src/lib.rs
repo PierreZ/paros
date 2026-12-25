@@ -32,6 +32,7 @@
 pub mod campaign;
 mod chain;
 mod creator;
+pub mod departure;
 mod journals;
 pub mod ledger;
 pub mod line;
@@ -48,6 +49,7 @@ pub mod shape;
 mod status;
 mod wall;
 pub mod watch;
+pub mod whole;
 
 use std::net::SocketAddr;
 

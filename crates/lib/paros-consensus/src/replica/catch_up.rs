@@ -5,6 +5,11 @@
 //! and hands it in. It also gathers the pages of the client table of one
 //! trim point ([`CatchUp::take_page`]): a learner jumps only once it holds
 //! all of them.
+//!
+//! It also sets the pace of the pages ([`CatchUp::asks_more`]): a learner
+//! that a beat told of a higher chosen index asks for the next slots as soon
+//! as an answer ends, with at most one such request in flight, and a beat
+//! that finds no answer on its way is the retry.
 
 pub(crate) mod serve;
 
@@ -31,6 +36,15 @@ pub(crate) struct CatchUp {
     table: Option<Box<Pages>>,
     /// The beat that this learner compared its chosen prefix with last.
     beat: Option<(Ballot, u64)>,
+    /// The highest chosen index that a beat told this learner of.
+    heard: Option<Slot>,
+    /// The highest slot that the learner ever asked from: the end of an answer
+    /// to an older request asks for nothing ([`CatchUp::asks_more`]).
+    newest: Option<Slot>,
+    /// Whether a page came since the last beat that says that more is on its
+    /// way: another page of its answer, or the answer to the request that its
+    /// end sent.
+    coming: bool,
 }
 
 /// The pages of the client table of one trim point that a learner holds.
@@ -152,7 +166,7 @@ impl CatchUp {
     /// driver may send copies of its last beat while its disk holds it: a
     /// learner that compared its chosen prefix with each of them would ask for
     /// the same page, or push it, one time for each copy, and the sender would
-    /// find them all at once. The next beat asks again for what was lost. Zero
+    /// find them all at once. A later beat asks again for what was lost. Zero
     /// is a beat with no number: it is never a copy.
     pub(crate) fn first_of(&mut self, ballot: Ballot, number: u64) -> bool {
         let copy = number > 0 && self.beat == Some((ballot, number));
@@ -161,6 +175,42 @@ impl CatchUp {
         }
         self.beat = Some((ballot, number));
         !copy
+    }
+
+    /// A beat told this learner that its sender has chosen up to `commit`.
+    /// Whether the learner, when it is behind, pulls for this beat: not while
+    /// an answer still comes. On a slow link the pages of one answer outlast a
+    /// beat, and a pull inside it would bring all the pages in flight again.
+    /// When the rest is lost, no page comes, and the second beat after the last
+    /// page pulls. A link that takes longer than a beat for one page still
+    /// gets a pull for each beat with no page.
+    pub(crate) fn heard_beat(&mut self, commit: Option<Slot>) -> bool {
+        self.heard = self.heard.max(commit);
+        !std::mem::take(&mut self.coming)
+    }
+
+    /// Whether the learner asks for the next slots at once, after a page
+    /// that ends the answer to a request from `ends` (`None`: another page of
+    /// that answer follows, and it asks nothing). `chosen` is the chosen
+    /// index of the learner, with that page in it. The learner asks when it
+    /// holds the slot that the request asked for, a beat told of more, and it
+    /// asked from no higher slot since.
+    ///
+    /// So at most one request for the next slots is in flight between two
+    /// beats. Each request asks from the first slot that the learner misses,
+    /// which only rises: once one answer asked for more, the end of every
+    /// other answer in flight names a lower slot, and asks nothing. A later
+    /// beat is the retry of a lost page ([`CatchUp::heard_beat`]).
+    pub(crate) fn asks_more(&mut self, ends: Option<Slot>, chosen: Option<Slot>) -> bool {
+        if ends.is_none() {
+            self.coming = true;
+            return false;
+        }
+        if ends < self.newest {
+            return false;
+        }
+        self.coming = chosen >= ends && self.heard > chosen;
+        self.coming
     }
 
     /// The open request, if it still asks for a slot at or above `need`
@@ -178,10 +228,11 @@ impl CatchUp {
     }
 
     /// Record a request from `from_slot`: the open request now asks from
-    /// the lower of the two.
+    /// the lower of the two, and the newest one from the higher.
     pub(crate) fn ask(&mut self, need: Slot, from_slot: Slot) {
         let open = self.open(need);
         self.asked = Some(open.map_or(from_slot, |asked| asked.min(from_slot)));
+        self.newest = self.newest.max(Some(from_slot));
     }
 
     /// Whether a trim point at `point` answers an open request: one that

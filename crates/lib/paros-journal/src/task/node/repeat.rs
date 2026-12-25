@@ -1,22 +1,31 @@
-//! The beat that a leader repeats while it waits for its disk.
+//! The beat that a leader repeats while it waits for its disk, and the answer
+//! to a beat that a follower repeats.
 //!
 //! A node is one task: while its storage writes a batch or scrubs, it takes
 //! no packet and beats not. On a slow disk one such call outlasts the election
 //! timeout of the followers, and a leader that works would lose its journal
-//! at each of them. So the node sends its last beat again, each time that a tick
-//! went by since it left. The time runs from the beat and not from the call: many
-//! short calls in a row keep a leader as silent as a long one.
+//! at each of them. A follower is silent in the same way: the leader misses its
+//! answers, and the controller replaces a member that works
+//! (`Policy::silent_windows` of `paros-controller`), again and again on slow
+//! disks (#2189 (a move takes 102 s)). So the node sends its last beat, or its last
+//! answer, again, each time that a tick went by since it left. The time runs
+//! from the packet and not from the call: many short calls in a row keep a node
+//! as silent as a long one.
 //!
 //! A repeated beat promises nothing new: the node led at its ballot when it sent
 //! it, and the log positions in it only grow, so it says what an
 //! older beat that comes late says. The followers answer it as they
 //! answer each beat, and the leader counts the answers once its disk answers.
+//! A repeated answer is a copy that the network could make: its positions only
+//! grow too, and it names the beat that it answered, so the leader still sees that
+//! this member is late and sends its rounds to another column of a grid.
 //!
-//! A leader whose disk hangs must lose its journal, so the node repeats a beat
+//! A node whose disk hangs must lose its place. A leader repeats a beat
 //! [`Tunables::repeated_beats`](crate::config::Tunables::repeated_beats) times
 //! at most for one call of its storage. The bound is for one call: a leader whose
 //! disk answers each call just below it stays (L38 of
-//! `docs/design/known-limits.md`).
+//! `docs/design/known-limits.md`). A follower repeats one answer that many times
+//! at most, over all its calls: a follower that hears no new beat goes silent.
 
 use std::future::Future;
 use std::pin::pin;
@@ -30,9 +39,20 @@ use crate::ports::{Clock, Network};
 use crate::race::{First, first};
 use crate::wire::Packet;
 
-/// The last beat that a node sent as a leader.
+/// What the last packets of a node said.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Said {
+    /// It leads: a beat to every learner.
+    #[default]
+    Beat,
+    /// It follows: the answer to a beat, and how many copies of it left.
+    Answer { copies: u64 },
+}
+
+/// The last beat that a node sent as a leader, or its last answer to one.
 #[derive(Debug, Default)]
 pub(super) struct LastBeat {
+    said: Said,
     ballot: Ballot,
     packets: Vec<(Address, Packet)>,
     /// When it left, the last time.
@@ -44,33 +64,63 @@ impl LastBeat {
     /// beat of a ballot that it left since: a campaign began in the same batch.
     pub(super) fn new(ballot: Ballot, packets: Vec<(Address, Packet)>, at: Duration) -> Self {
         Self {
+            said: Said::Beat,
             ballot,
             packets,
             at,
         }
     }
 
-    /// Whether there is a beat that `core` may repeat now: one of its own, while it
-    /// still leads or opens a new round itself. A leader can leave the ballot of
-    /// its beat in the batch that it writes, for a new round or for the next
-    /// step of a move. Until that batch is durable, the followers know nothing
-    /// of the new ballot, and would campaign against it.
+    /// The answer to a beat of `ballot`, as the node sent it at `at`.
+    pub(super) fn answer(ballot: Ballot, packets: Vec<(Address, Packet)>, at: Duration) -> Self {
+        Self {
+            said: Said::Answer { copies: 0 },
+            ..Self::new(ballot, packets, at)
+        }
+    }
+
+    /// Whether `core` may repeat now what it said.
+    ///
+    /// A beat: one of its own, while it still leads or opens a new round itself. A
+    /// leader can leave the ballot of its beat in the batch that it writes, for a
+    /// new round or for the next step of a move. Until that batch is durable,
+    /// the followers know nothing of the new ballot, and would campaign against
+    /// it.
+    ///
+    /// An answer: while it follows that leader and promised no later ballot, as
+    /// the answer said.
     fn holds(&self, core: &ColocatedNode) -> bool {
-        !self.packets.is_empty()
-            && core.role() != NodeRole::Follower
-            && core.ballot().node == self.ballot.node
+        if self.packets.is_empty() {
+            return false;
+        }
+        match self.said {
+            Said::Beat => {
+                core.role() != NodeRole::Follower && core.ballot().node == self.ballot.node
+            }
+            Said::Answer { .. } => {
+                core.role() == NodeRole::Follower
+                    && core.leader() == Some(self.ballot.node)
+                    && core.hard_state().max_promised_ballot <= self.ballot
+            }
+        }
     }
 
     /// Drops the beat at the first tick at which `core` does not lead: a later
-    /// campaign has nothing to do with that leadership.
+    /// campaign has nothing to do with that leadership. It drops an answer at
+    /// the first tick at which `core` may not repeat it.
     pub(super) fn age(&mut self, core: &ColocatedNode) {
-        if !core.is_leader() {
+        let stays = match self.said {
+            Said::Beat => core.is_leader(),
+            Said::Answer { .. } => self.holds(core),
+        };
+        if !stays {
             *self = Self::default();
         }
     }
 
-    /// Runs `work`, a call of the storage of `core`, and sends the beat again
-    /// each time that a `tick` went by since it left, `most` times at most.
+    /// Runs `work`, a call of the storage of `core`, and sends the beat or the
+    /// answer again each time that a `tick` went by since it left, `most` times
+    /// at most.
     pub(super) async fn repeated_in<T>(
         &mut self,
         core: &ColocatedNode,
@@ -80,19 +130,36 @@ impl LastBeat {
     ) -> T {
         let mut work = pin!(work);
         if self.holds(core) {
-            for _ in 0..most {
+            // The copies of a beat count for this call, and those of an answer
+            // since it left.
+            let left = match self.said {
+                Said::Beat => most,
+                Said::Answer { copies } => most.saturating_sub(copies),
+            };
+            for _ in 0..left {
                 let next = self.at.saturating_add(tick);
                 let wait = clock.sleep(next.saturating_sub(clock.now()));
                 if let First::Left(done) = first(work.as_mut(), wait).await {
                     return done;
                 }
-                probe!(
-                    reachable,
-                    "paros-journal: a leader repeats its beat during a disk wait"
-                );
+                match &mut self.said {
+                    Said::Beat => {
+                        probe!(
+                            reachable,
+                            "paros-journal: a leader repeats its beat during a disk wait"
+                        );
+                    }
+                    Said::Answer { copies } => {
+                        probe!(
+                            reachable,
+                            "paros-journal: a follower repeats its answer in a disk wait"
+                        );
+                        *copies += 1;
+                    }
+                }
                 self.at = clock.now();
                 for (to, packet) in &self.packets {
-                    // A beat that does not leave is lost, as any packet can be.
+                    // A packet that does not leave is lost, as any packet can be.
                     let _ = network.send(to, packet.clone()).await;
                 }
             }
@@ -107,10 +174,10 @@ mod tests {
     use std::io;
     use std::task::{Context, Poll, Waker};
 
-    use paros_consensus::NodeId;
     use paros_consensus::contract::MemStorage;
     use paros_consensus::journal::JournalId;
     use paros_consensus::membership::MatchmakerId;
+    use paros_consensus::{Message, NodeId, Slot};
 
     use super::*;
     use crate::config::JournalConfig;
@@ -243,6 +310,81 @@ mod tests {
         let (world, core) = (World::default(), leader());
         call(&world, &mut beat(core.ballot()), &core, TICK * 100, 3);
         assert_eq!(ticks(&world), [1, 2, 3]);
+    }
+
+    /// Node 1 of a journal of three nodes, which heard a beat of node 2, and
+    /// its answer to it, which left at zero.
+    fn follower() -> (ColocatedNode, LastBeat) {
+        let mut core = campaigned(3);
+        let ballot = Ballot {
+            round: core.ballot().round + 1,
+            node: NodeId(2),
+            ..Ballot::default()
+        };
+        core.step(Message::Heartbeat {
+            from: NodeId(2),
+            ballot,
+            commit: None,
+            config: None,
+            fence: None,
+            gc_floor: None,
+            floor: Slot(0),
+            beat: 1,
+        });
+        while !core.ready().is_empty() {
+            core.ready().advance();
+        }
+        assert_eq!(core.leader(), Some(NodeId(2)), "it follows node 2");
+        let answer = LastBeat {
+            said: Said::Answer { copies: 0 },
+            ..beat(ballot)
+        };
+        (core, answer)
+    }
+
+    #[test]
+    fn a_follower_repeats_its_answer_at_each_tick_of_a_long_call() {
+        let (world, (core, mut answer)) = (World::default(), follower());
+        call(&world, &mut answer, &core, TICK * 9 / 2, 60);
+        assert_eq!(ticks(&world), [1, 2, 3, 4]);
+        answer.age(&core);
+        assert!(answer.holds(&core), "it still follows");
+    }
+
+    /// The copies count over all the calls: a follower that hears no new beat
+    /// goes silent, also when each of its calls is short.
+    #[test]
+    fn a_follower_repeats_one_answer_a_limited_number_of_times() {
+        let (world, (core, mut answer)) = (World::default(), follower());
+        for _ in 0..4 {
+            call(&world, &mut answer, &core, TICK * 5 / 2, 5);
+        }
+        assert_eq!(ticks(&world), [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn a_node_repeats_no_answer_to_a_leader_that_it_left() {
+        let (world, (mut core, mut answer)) = (World::default(), follower());
+        core.campaign();
+        call(&world, &mut answer, &core, TICK * 5, 60);
+        assert_eq!(ticks(&world), [0; 0], "it campaigns");
+        answer.age(&core);
+        assert!(answer.packets.is_empty(), "nothing is left to repeat");
+
+        let (mut core, mut answer) = follower();
+        let later = Ballot {
+            round: core.hard_state().max_promised_ballot.round + 1,
+            node: NodeId(3),
+            ..Ballot::default()
+        };
+        core.step(Message::Prepare {
+            reply_to: NodeId(3),
+            ballot: later,
+            from_slot: Slot(0),
+            config: None,
+        });
+        call(&world, &mut answer, &core, TICK * 5, 60);
+        assert_eq!(ticks(&world), [0; 0], "it promised a later ballot");
     }
 
     #[test]

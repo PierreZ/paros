@@ -7,7 +7,7 @@
 # It runs from a fresh clone on Ubuntu. It runs every check, prints the list of the
 # checks that failed, and exits 1 if one failed. It leaves to CI what takes minutes:
 # the whole nextest suite, the examples, the journal campaigns, the coverage gate, the
-# Specular trace harness, the mutants and the wasm build.
+# trace harness, the mutants and the wasm build.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
