@@ -241,11 +241,11 @@ fn away(booking: &Booking, down: &BTreeSet<MachineId>) -> Vec<Event> {
 
 /// What the judge of the quiet tail reads of the tasks of `booking` on the
 /// machines that the harness keeps off. The stores of a machine that `left` for
-/// good are gone. A machine that is `held` down keeps its stores, and nobody can
-/// tell its matchmakers a set until it is back. The record of the run holds
-/// neither: `status` must say that these machines are silent, and not that they
-/// lost a store. [`Runtime::matchmakers_leave`] judges that the set in force
-/// leaves them.
+/// good are gone. The record of the run does not hold that, because `status` must
+/// say that this machine is silent, and not that it lost a store. Nobody can tell
+/// a set to a matchmaker of that machine, or of one that is `held` down, until it
+/// is back. [`Runtime::matchmakers_leave`] judges that the set in force leaves
+/// them.
 fn kept_off(
     booking: &Booking,
     left: impl Fn(MachineId) -> bool,

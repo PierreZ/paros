@@ -357,7 +357,7 @@ pub enum Event {
         matchmaker: MatchmakerRef,
     },
     /// The harness keeps the machine of a matchmaker off now. It is in the
-    /// story that a judge gets, not in the record of the run: that machine can
+    /// story that a judge gets, not in the record of the run: a machine can
     /// come back.
     MatchmakerDown {
         /// The matchmaker.

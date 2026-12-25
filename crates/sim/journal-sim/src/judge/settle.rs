@@ -52,7 +52,7 @@
 //!    old set, and the journal controller tells each other member that froze
 //!    (item M3 of `paros_controller::rules`), so a member that stays frozen
 //!    with no known successor is a publication that did not end (L26,
-//!    closed). One that is held down ([`Event::MatchmakerDown`]) need not know
+//!    closed). One whose machine is kept off ([`Event::MatchmakerDown`]) need not know
 //!    it, until it reports again: nobody can tell it. Each member of the set
 //!    in force is in the pool of
 //!    matchmakers that the topology drew ([`Event::MatchmakerPool`]), or

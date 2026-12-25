@@ -85,7 +85,7 @@ rule.
   Each member of
   the matchmaker set in force is in the pool of matchmakers that the
   topology drew. A matchmaker of the set before the set in force that
-  froze must know its successor, unless its machine is held down (L26,
+  froze must know its successor, unless its machine is kept off (L26,
   closed): item M3 of `paros-controller` tells each party that missed the publication, a
   member of either set or a node, and item M2 replaces a member of the set
   in force that lost its store.
