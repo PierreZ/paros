@@ -152,7 +152,9 @@
 //! again when the highest leader declares its nodes, when a journal
 //! controller offers other spares, and when a booking of a move starts or
 //! ends: a move takes its spare from the pool from its booking on, before
-//! its call leaves (`Pool`).
+//! its call leaves (`Pool`). It declares it again when a registration starts
+//! or ends too: a registered move can come into force after its booking
+//! ended.
 //!
 //! The program declares the first configuration, the first matchmaker
 //! set, the matchmaker pool and the node pool once with
@@ -218,6 +220,9 @@ pub(crate) struct Ledger {
     /// Each booking whose shard stands: the caller, the fence and the
     /// target, with the nodes of the target on their hosts.
     booked: BTreeMap<Booked, Vec<Placed>>,
+    /// The nodes of each configuration that a registration named, on their
+    /// hosts.
+    named: BTreeMap<Vec<NodeId>, Vec<Placed>>,
     /// What the node pool stands on ([`node_pool`]).
     pool: Pool,
     /// Each node and each matchmaker whose store is lost: it never runs
@@ -404,6 +409,18 @@ impl Tier {
 /// second list stands from the booking of the call, before it leaves: a
 /// spare that the move takes is no slack from then on.
 ///
+/// The booking ends when its leader is deposed, but a move that the leader
+/// registered before can still come into force: the leader stored the target,
+/// and a node campaigns with the configuration that it stores, also after
+/// another node led with the old one. So the pool keeps as many copies as the
+/// largest configuration of a registration that stands
+/// ([`Ledger::registered`]), until a floor passes it, every matchmaker refuses
+/// it as released, the matchmaker set that alone held it is replaced, or a boot
+/// finds that the disk never held it. A member that such a configuration leaves
+/// out stays a copy while no booked or declared move leaves it out: it is a
+/// spare once the configuration is in force. One that was asked to retire is
+/// none.
+///
 /// The pool never counts more spares than can heal: a spare of the first
 /// configuration counts from the birth of the journal on, another one starts
 /// to count when every controller offers it or when it leaves the
@@ -498,15 +515,18 @@ impl Pool {
         });
     }
 
-    /// The shard that the pool needs now ([`Pool`]).
-    fn shard(&self, booked: &BTreeMap<Booked, Vec<Placed>>) -> PoolShard {
+    /// The shard that the pool needs now ([`Pool`]): `booked` holds the
+    /// targets of the moves that may start, and `registered` the
+    /// configurations that a campaign can still bring into force.
+    fn shard(&self, booked: &[&Vec<Placed>], registered: &[&Vec<Placed>]) -> PoolShard {
         // A gone member is no copy, and its machine can run a new node.
         let members: BTreeSet<&Placed> = self
             .members
             .iter()
             .filter(|member| !self.gone.contains(*member))
             .collect();
-        let targets: Vec<&Vec<Placed>> = self.next.iter().chain(booked.values()).collect();
+        let moves: Vec<&Vec<Placed>> = self.next.iter().chain(booked.iter().copied()).collect();
+        let targets: Vec<&Vec<Placed>> = moves.iter().chain(registered).copied().collect();
         // A target that a leader declared holds its new members, but no
         // gone host: a move can name a node that retired, and the leader
         // refuses it (#1885 (a move that names a retired node)).
@@ -534,7 +554,7 @@ impl Pool {
             .chain(&self.counted)
             .collect();
         let mut after = before.clone();
-        for target in &targets {
+        for target in &moves {
             // A host that is no member and no spare now (it retired, or a
             // stale booking names it) is no copy.
             after.extend(target.iter().filter(|host| before.contains(*host)));
@@ -544,8 +564,17 @@ impl Pool {
                 }
             }
         }
+        // A member that was asked to retire is no spare once it leaves.
+        for member in members
+            .iter()
+            .filter(|member| self.asked.contains(**member))
+        {
+            if registered.iter().any(|target| !target.contains(*member)) {
+                after.remove(member);
+            }
+        }
         if booked
-            .values()
+            .iter()
             .any(|target| members.iter().any(|member| !target.contains(*member)))
         {
             probe!(
@@ -569,10 +598,8 @@ impl Pool {
         (hosts(before), next, need)
     }
 
-    /// The next declaration of the pool, if the last one is not what it
-    /// needs now.
-    fn change(&mut self, booked: &BTreeMap<Booked, Vec<Placed>>) -> Option<PoolShard> {
-        let shard = self.shard(booked);
+    /// The next declaration of the pool, if the last one is not `shard`.
+    fn change(&mut self, shard: PoolShard) -> Option<PoolShard> {
         if self.declared.as_ref() == Some(&shard) {
             return None;
         }
@@ -1099,7 +1126,11 @@ impl Ledger {
     /// The shard of the node pool, when it changed since the last
     /// declaration ([`Pool`]).
     fn pool_change(&mut self) -> Option<PoolShard> {
-        self.pool.change(&self.booked)
+        let booked: Vec<&Vec<Placed>> = self.booked.values().collect();
+        let named = |(_, members): &RegistrationKey| self.named.get(members);
+        let registered: Vec<&Vec<Placed>> = self.registered.keys().filter_map(named).collect();
+        let shard = self.pool.shard(&booked, &registered);
+        self.pool.change(shard)
     }
 }
 
@@ -1586,8 +1617,11 @@ fn shard_registration(
 ) {
     let need = Keep::AtLeast(keep_of(config).needs(members.len()));
     let name = registration(config.journal, node, members);
-    let members = placed(book, members, host);
-    declare(config, name, Listed::nodes(need, [members.as_slice()]));
+    let named = placed(book, members, host);
+    declare(config, name, Listed::nodes(need, [named.as_slice()]));
+    with_ledger(config.journal, |ledger| {
+        ledger.named.insert(members.to_vec(), named);
+    });
 }
 
 /// Declares the configuration `members` that `node` registered at
@@ -1600,7 +1634,8 @@ fn shard_registration(
 /// never held ([`boot_node`]). Returns whether it declared a new shard: a
 /// floor above `ballot` hides the registration already, a shard that
 /// stands for it takes the higher ballot, and a campaign that every
-/// matchmaker refuses needs none ([`Ledger::register`]).
+/// matchmaker refuses needs none ([`Ledger::register`]). A new shard gives
+/// the node pool one more target ([`Pool`]).
 pub(crate) fn declare_registration(
     config: &JournalConfig,
     book: &AddressBook,
@@ -1609,14 +1644,28 @@ pub(crate) fn declare_registration(
     members: &[NodeId],
     host: &impl Fn(&Address) -> String,
 ) -> bool {
-    if with_ledger(config.journal, |ledger| {
+    let new = with_ledger(config.journal, |ledger| {
         ledger.register(node, ballot, bound, members)
-    }) != Some(true)
-    {
-        return false;
+    }) == Some(true);
+    if new {
+        shard_registration(config, book, node, members, host);
+        declare_node_pool(config);
     }
-    shard_registration(config, book, node, members, host);
-    true
+    new
+}
+
+/// Ends the shard of each registration of `ended`, and declares the node pool
+/// again: a move that can no longer come into force takes no spare. It does so
+/// also when none ended, since a report of a matchmaker can start one
+/// ([`report_matchmaker`]).
+fn end_registrations<'a>(
+    config: &JournalConfig,
+    ended: impl IntoIterator<Item = &'a RegistrationKey>,
+) {
+    for (node, members) in ended {
+        end(config, &registration(config.journal, *node, members));
+    }
+    declare_node_pool(config);
 }
 
 /// A node of the journal of `config` knows that the garbage-collection
@@ -1625,9 +1674,7 @@ pub(crate) fn declare_registration(
 /// ended.
 pub(crate) fn pass_floor(config: &JournalConfig, floor: Ballot) -> usize {
     let passed = with_ledger(config.journal, |ledger| ledger.pass(floor)).unwrap_or_default();
-    for (node, members) in &passed {
-        end(config, &registration(config.journal, *node, members));
-    }
+    end_registrations(config, &passed);
     passed.len()
 }
 
@@ -1636,9 +1683,7 @@ pub(crate) fn pass_floor(config: &JournalConfig, floor: Ballot) -> usize {
 /// its persist ([`Ledger::boot`]).
 pub(crate) fn boot_node(config: &JournalConfig, id: NodeId, promised: Ballot) {
     let lost = with_ledger(config.journal, |ledger| ledger.boot(id, promised));
-    for (node, members) in &lost.unwrap_or_default() {
-        end(config, &registration(config.journal, *node, members));
-    }
+    end_registrations(config, &lost.unwrap_or_default());
 }
 
 /// Matchmaker `id` of the journal of `config` reports its state after a
@@ -1664,9 +1709,7 @@ pub(crate) fn report_matchmaker(
     for (node, members) in &landed {
         shard_registration(config, book, *node, members, host);
     }
-    for (node, members) in released.iter().chain(&replaced) {
-        end(config, &registration(config.journal, *node, members));
-    }
+    end_registrations(config, released.iter().chain(&replaced));
     released.len()
 }
 
@@ -2556,6 +2599,102 @@ pub(crate) mod tests {
             ledger.pool_change(),
             Some((names(&["a", "b", "c", "d"]), None, 3))
         );
+    }
+
+    /// A leader registers a move onto its only spare, and another node then
+    /// leads with the old configuration. The booking ends, and the leader
+    /// declares no move, but the first node still stores the target and can
+    /// campaign with it. So the spare stays no slack until a floor passes the
+    /// registration.
+    #[test]
+    fn a_registered_move_keeps_its_spare_after_its_booking() {
+        let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _clear = ClearSink::install(Box::new(Whole(std::rc::Rc::clone(&calls))));
+        let address = |n: u64| (NodeId(n), Address(format!("machine-{n}")));
+        let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let mut config = JournalConfig::new(JournalId(1), [1, 2, 3].map(address), matchmakers);
+        let host = |address: &Address| address.0.clone();
+        let on = |ids: &[u64]| -> Vec<Placed> {
+            let node = |id: &u64| (format!("machine-{id}"), NodeId(*id));
+            ids.iter().map(node).collect()
+        };
+        let need = || {
+            let calls = std::mem::take(&mut *calls.borrow_mut());
+            let pool = node_pool(JournalId(1));
+            let call = calls
+                .into_iter()
+                .rfind(|call: &shard::Declaration| call.name == pool);
+            call.and_then(|call| call.keep)
+        };
+        config.nodes.insert(NodeId(4), address(4).1);
+        declare_first(&config, host);
+        let old = on(&[1, 2, 3]);
+        assert!(declare_nodes(
+            &config,
+            std::slice::from_ref(&old),
+            Some(ballot(1, 2))
+        ));
+        assert_eq!(need(), Some(Keep::AtLeast(3)));
+
+        // The caller books the move, and the leader registers it.
+        let target = [1, 2, 3, 4].map(NodeId);
+        let caller = Address::from("caller");
+        let mut bookings = Bookings::default();
+        bookings.read(ballot(1, 2));
+        let all = on(&[1, 2, 3, 4]);
+        assert!(bookings.book(&config, &caller, ballot(1, 2), &target, &all, &all));
+        assert_eq!(need(), Some(Keep::AtLeast(4)));
+        let next = Ballot {
+            step: 1,
+            ..ballot(1, 2)
+        };
+        // The leader declares the move and its registration, as
+        // `Node::declare_reconfiguration` does.
+        let led = Some(ballot(1, 2));
+        assert!(declare_nodes(&config, &[old.clone(), all], led));
+        let book = AddressBook::new(&config);
+        let register = |at| declare_registration(&config, &book, NodeId(2), at, &target, &host);
+        assert!(register((next, None)));
+
+        // Node 3 leads with the old configuration: the booking ends, and its
+        // declaration names no move.
+        Bookings::end_passed_by_owner(&config, NodeId(2), ballot(2, 3));
+        assert!(declare_nodes(&config, &[old], Some(ballot(2, 3))));
+        assert_eq!(need(), None, "the pool still keeps four copies");
+
+        // Node 2 campaigns with the target that it stores.
+        let again = ballot(3, 2);
+        assert!(!register((again, Some(next))), "no new shard");
+        assert_eq!(pass_floor(&config, ballot(3, 1)), 0);
+        assert_eq!(need(), None);
+        assert_eq!(pass_floor(&config, ballot(4, 1)), 1);
+        assert_eq!(need(), Some(Keep::AtLeast(3)));
+    }
+
+    /// A registered configuration that swaps a member for the spare costs no
+    /// copy: the member that leaves is a spare. It is none when it was asked to
+    /// retire.
+    #[test]
+    fn a_registered_swap_keeps_the_member_that_leaves_as_a_copy() {
+        let on = |ids: &[u64]| -> Vec<Placed> {
+            let node = |id: &u64| (format!("machine-{id}"), NodeId(*id));
+            ids.iter().map(node).collect()
+        };
+        let mut pool = Pool {
+            members: on(&[1, 2, 3]),
+            counted: on(&[4]).into_iter().collect(),
+            ..Pool::default()
+        };
+        let hosts =
+            |ids: &[u64]| -> Vec<String> { ids.iter().map(|id| format!("machine-{id}")).collect() };
+        let swap = on(&[1, 2, 4]);
+        let all = hosts(&[1, 2, 3, 4]);
+        assert_eq!(pool.shard(&[], &[&swap]), (all.clone(), None, 3));
+        // The same move with a booking runs now: the member is no copy.
+        let after = Some(hosts(&[1, 2, 4]));
+        assert_eq!(pool.shard(&[&swap], &[]), (all.clone(), after.clone(), 3));
+        pool.asked.extend(on(&[3]));
+        assert_eq!(pool.shard(&[], &[&swap]), (all, after, 3));
     }
 
     #[test]
@@ -3697,8 +3836,11 @@ pub(crate) mod tests {
                 &first,
                 &host
             ));
-            let call = calls.borrow_mut().pop().expect("the call of the shard");
-            let (keep, mut sets) = shape(&call);
+            let calls = std::mem::take(&mut *calls.borrow_mut());
+            let name = registration(JournalId(1), NodeId(node), &first);
+            let mut calls = calls.into_iter();
+            let call = calls.rfind(|call: &shard::Declaration| call.name == name);
+            let (keep, mut sets) = shape(&call.expect("the call of the shard"));
             (keep, sets.remove(0))
         };
 

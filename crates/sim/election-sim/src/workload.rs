@@ -6,7 +6,8 @@
 //! Then the quiet tail starts: every candidate only leads when it has the
 //! turn. The tail waits until the journal settled, as journal-sim does
 //! ([`journal_sim::workload::settle`]), and starts a new candidate. It ends
-//! when one leader stayed and the journal got shorter, or at its last second.
+//! when one leader stayed, the journal got shorter and no record is missing
+//! below one that a read showed ([`judge::may_end`]), or at its last second.
 
 use std::time::Duration;
 
@@ -112,7 +113,7 @@ impl ElectionWorkload {
                     records: &records,
                     seen: &seen,
                 };
-                if judge::stays(run).is_ok() && judge::short(run).is_ok() {
+                if judge::may_end(run) {
                     return;
                 }
                 let _ = ctx.time().sleep(POLL).await;
