@@ -312,7 +312,7 @@ fn faulty_chosen_slot_heals_via_catchup() {
     n.step(Message::CatchUpResponse {
         from: NodeId(0),
         entries,
-        last: true,
+        ends: Some(Slot(0)),
     });
     assert!(
         n.learned().faulty().is_empty(),
@@ -381,7 +381,7 @@ fn a_faulty_chosen_record_holds_the_walk_until_the_fold_heals() {
     n.step(Message::CatchUpResponse {
         from: NodeId(0),
         entries: BTreeMap::from([(Slot(3), (ballot, original.clone()))]),
-        last: true,
+        ends: Some(Slot(0)),
     });
     assert!(n.replica().is_chosen(Slot(3)));
     assert_eq!(
@@ -396,7 +396,7 @@ fn a_faulty_chosen_record_holds_the_walk_until_the_fold_heals() {
     n.step(Message::CatchUpResponse {
         from: NodeId(0),
         entries: BTreeMap::from([(Slot(1), record(1))]),
-        last: true,
+        ends: Some(Slot(0)),
     });
     assert!(n.learned().faulty().is_empty(), "the record healed");
     assert_eq!(n.replica().chosen_index(), Some(Slot(3)));
@@ -1043,7 +1043,7 @@ fn a_boot_learns_again_the_records_above_its_chosen_index() {
     m.step(Message::CatchUpResponse {
         from: NodeId(0),
         entries: BTreeMap::from([(Slot(2), (ballot, command))]),
-        last: true,
+        ends: Some(Slot(0)),
     });
     assert_eq!(m.replica().chosen_index(), Some(Slot(2)));
     assert_eq!(m.replica().journal(), nodes[0].replica().journal());

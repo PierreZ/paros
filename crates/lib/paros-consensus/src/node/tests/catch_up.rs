@@ -1042,8 +1042,12 @@ fn a_replay_page_stops_at_its_byte_budget() {
         drain(n)
             .into_iter()
             .filter_map(|(_, m)| match m {
-                Message::CatchUpResponse { entries, last, .. } => {
-                    Some((entries.into_keys().map(|s| s.0).collect(), last))
+                Message::CatchUpResponse { entries, ends, .. } => {
+                    assert!(
+                        ends.is_none_or(|from| from == Slot(1)),
+                        "a push names its first slot"
+                    );
+                    Some((entries.into_keys().map(|s| s.0).collect(), ends.is_some()))
                 }
                 _ => None,
             })
@@ -1104,8 +1108,12 @@ fn an_answer_is_bounded_in_slots_pages_and_bytes() {
         let pages: Vec<(Vec<u64>, bool)> = drain(&mut nodes[0])
             .into_iter()
             .filter_map(|(_, m)| match m {
-                Message::CatchUpResponse { entries, last, .. } => {
-                    Some((entries.into_keys().map(|s| s.0).collect(), last))
+                Message::CatchUpResponse { entries, ends, .. } => {
+                    assert!(
+                        ends.is_none_or(|from| from == Slot(0)),
+                        "it names the request"
+                    );
+                    Some((entries.into_keys().map(|s| s.0).collect(), ends.is_some()))
                 }
                 _ => None,
             })
@@ -1169,49 +1177,104 @@ fn a_backlog_of_small_pages_takes_one_request_for_each_answer() {
     );
 }
 
-/// Only the last page of an answer asks for more. A learner that gets the
-/// other pages waits for the page after them, and a page of another answer
-/// asks nothing meanwhile.
+/// The commit of the beats in the tests of one long backlog.
+const TOLD: Slot = Slot(255);
+
+/// The beat `number` of node 0, which tells of [`TOLD`].
+fn told(n: &mut ColocatedNode, number: u64) -> Vec<Slot> {
+    let mut message = beat(0, n.hard_state().max_promised_ballot).commit(Some(TOLD));
+    if let Message::Heartbeat { beat, .. } = &mut message {
+        *beat = number;
+    }
+    n.step(message);
+    asked_from(n)
+}
+
+/// The slots that the requests of `n` ask from.
+fn asked_from(n: &mut ColocatedNode) -> Vec<Slot> {
+    drain(n)
+        .into_iter()
+        .filter_map(|(_, m)| match m {
+            Message::CatchUpRequest { from_slot, .. } => Some(from_slot),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The one-slot pages of the answer to a request from `from`, as node 0
+/// sends them.
+fn small_pages(from: Slot) -> Vec<Message> {
+    use crate::contract::limits::CATCHUP_ANSWER;
+    let slots = from.0..(from.0 + CATCHUP_ANSWER as u64).min(TOLD.0 + 1);
+    let end = slots.end - 1;
+    slots
+        .map(|slot| Message::CatchUpResponse {
+            from: NodeId(0),
+            entries: BTreeMap::from([(Slot(slot), (ballot(7, 0), crate::journal::Command::Noop))]),
+            ends: (slot == end).then_some(from),
+        })
+        .collect()
+}
+
+/// Only the end of an answer asks for more, and a beat that lands inside an
+/// answer opens no second chain of requests: the answers in flight then
+/// overlap, and only the end of the newest one asks (#2189).
 #[test]
-fn a_page_inside_an_answer_asks_nothing() {
+fn overlapping_answers_keep_one_chain_of_requests() {
     let mut n = node(1, &[0, 1, 2]);
-    let b = n.hard_state().max_promised_ballot;
-    let answer = |n: &mut ColocatedNode, from: u64, slots: std::ops::Range<u64>, last: bool| {
-        n.step(Message::CatchUpResponse {
-            from: NodeId(from),
-            entries: slots
-                .map(|s| (Slot(s), (ballot(7, 0), crate::journal::Command::Noop)))
-                .collect(),
-            last,
-        });
-        drain(n)
-            .into_iter()
-            .filter_map(|(to, m)| match m {
-                Message::CatchUpRequest { from_slot, .. } => Some((to, from_slot)),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
+    let mut wire: std::collections::VecDeque<Message> = std::collections::VecDeque::new();
+    let mut pulls = told(&mut n, 1);
+    let (mut beats, mut taken, mut chained) = (1, 0, 0);
+    loop {
+        for from in pulls.drain(..) {
+            wire.extend(small_pages(from));
+        }
+        let Some(page) = wire.pop_front() else { break };
+        n.step(page);
+        taken += 1;
+        pulls = asked_from(&mut n);
+        chained += pulls.len();
+        // Five more beats, each inside an answer.
+        if beats < 6 && taken % 36 == 0 {
+            beats += 1;
+            pulls.extend(told(&mut n, beats));
+        }
+    }
+    assert_eq!(n.replica.chosen_index(), Some(TOLD), "the backlog drains");
+    assert_eq!(beats, 6, "the beats landed inside the answers");
+    let answers = 256 / crate::contract::limits::CATCHUP_ANSWER;
+    assert!(
+        chained <= answers,
+        "{chained} requests for {answers} answers"
+    );
+}
+
+/// A lost page of an answer costs one request: its end asks again from the
+/// lost page at once. A lost first page waits for the next beat, and the
+/// answer to that beat goes on past all the slots that the learner held.
+#[test]
+fn a_lost_page_costs_one_request_or_one_beat() {
+    let without = |n: &mut ColocatedNode, from: Slot, lost: usize| -> Vec<Slot> {
+        for (at, page) in small_pages(from).into_iter().enumerate() {
+            if at != lost {
+                n.step(page);
+            }
+        }
+        asked_from(n)
     };
-    n.step(beat(0, b).commit(Some(Slot(30))));
-    drain(&mut n);
-    assert!(answer(&mut n, 0, 0..2, false).is_empty(), "more follows");
-    assert!(answer(&mut n, 0, 2..4, false).is_empty(), "more follows");
-    assert!(
-        answer(&mut n, 2, 3..5, true).is_empty(),
-        "the end of another answer is not the page that the learner waits for"
-    );
-    assert!(
-        answer(&mut n, 0, 4..5, false).is_empty(),
-        "a page that moves nothing still moves the wait to the page after it"
-    );
+    let mut n = node(1, &[0, 1, 2]);
+    assert_eq!(told(&mut n, 1), vec![Slot(0)], "the beat pulls");
+    assert_eq!(without(&mut n, Slot(0), 5), vec![Slot(5)], "the lost page");
+
+    let mut n = node(1, &[0, 1, 2]);
+    assert_eq!(told(&mut n, 1), vec![Slot(0)], "the beat pulls");
+    assert!(without(&mut n, Slot(0), 0).is_empty(), "nothing moved");
+    assert_eq!(told(&mut n, 2), vec![Slot(0)], "the next beat pulls");
     assert_eq!(
-        answer(&mut n, 0, 5..6, true),
-        vec![(NodeId(0), Slot(6))],
-        "the last page asks for the next ones"
+        without(&mut n, Slot(0), usize::MAX),
+        vec![Slot(32)],
+        "its answer goes on, though its last page moved nothing"
     );
-    // The pages of the next answer come after a copy of the last one.
-    assert!(answer(&mut n, 0, 5..6, false).is_empty(), "a copy");
-    assert_eq!(answer(&mut n, 0, 6..8, true), vec![(NodeId(0), Slot(8))]);
 }
 
 /// A node behind a beat's commit asks for the next page as soon as a page
@@ -1245,11 +1308,12 @@ fn a_page_below_the_beat_asks_for_the_next_page_at_once() {
     n.step(message);
     assert_eq!(asked(&mut n), vec![(NodeId(0), Slot(0))], "the beat pulls");
 
-    let answer = |n: &mut ColocatedNode, slots| {
+    let answer = |n: &mut ColocatedNode, slots: std::ops::Range<u64>| {
+        let ends = Some(Slot(slots.start));
         n.step(Message::CatchUpResponse {
             from: NodeId(0),
             entries: page(slots),
-            last: true,
+            ends,
         });
     };
     answer(&mut n, 0..3);
@@ -1277,7 +1341,7 @@ fn a_page_below_the_beat_asks_for_the_next_page_at_once() {
     n.step(Message::CatchUpResponse {
         from: NodeId(2),
         entries: page(5..7),
-        last: true,
+        ends: Some(Slot(5)),
     });
     assert!(
         asked(&mut n).is_empty(),
@@ -1345,7 +1409,7 @@ fn a_beat_ends_the_wait_for_a_lost_next_page() {
     n.step(Message::CatchUpResponse {
         from: NodeId(0),
         entries: page(0..3),
-        last: true,
+        ends: Some(Slot(0)),
     });
     assert_eq!(asked(&mut n), vec![(NodeId(0), Slot(3))], "the chain opens");
     // The answer from 3 is lost; a page of another peer, an answer to an
@@ -1353,7 +1417,7 @@ fn a_beat_ends_the_wait_for_a_lost_next_page() {
     n.step(Message::CatchUpResponse {
         from: NodeId(2),
         entries: page(2..6),
-        last: true,
+        ends: Some(Slot(2)),
     });
     assert!(
         asked(&mut n).is_empty(),
@@ -1368,7 +1432,7 @@ fn a_beat_ends_the_wait_for_a_lost_next_page() {
     n.step(Message::CatchUpResponse {
         from: NodeId(0),
         entries: page(6..9),
-        last: true,
+        ends: Some(Slot(6)),
     });
     assert_eq!(
         asked(&mut n),
@@ -1377,11 +1441,10 @@ fn a_beat_ends_the_wait_for_a_lost_next_page() {
     );
 }
 
-/// The answer of a request for a next page that moves nothing ends the wait
-/// for it: the next page that moves the prefix below the beat asks for the
-/// next one again, before the beat (#2178).
+/// The answer to the newest request goes on, also when the learner got its
+/// slots by another way meanwhile and the answer moves nothing (#2178).
 #[test]
-fn a_late_answer_that_moves_nothing_ends_the_wait() {
+fn an_answer_that_moves_nothing_still_goes_on() {
     let mut n = node(1, &[0, 1, 2]);
     let b = n.hard_state().max_promised_ballot;
     let page = |slots: std::ops::Range<u64>| -> BTreeMap<Slot, (Ballot, Command)> {
@@ -1404,11 +1467,12 @@ fn a_late_answer_that_moves_nothing_ends_the_wait() {
     }
     n.step(message);
     assert_eq!(asked(&mut n), vec![(NodeId(0), Slot(0))], "the beat pulls");
-    let answer = |n: &mut ColocatedNode, from: u64, slots| {
+    let answer = |n: &mut ColocatedNode, from: u64, slots: std::ops::Range<u64>| {
+        let ends = Some(Slot(slots.start));
         n.step(Message::CatchUpResponse {
             from: NodeId(from),
             entries: page(slots),
-            last: true,
+            ends,
         });
     };
     answer(&mut n, 0, 0..3);
@@ -1419,14 +1483,14 @@ fn a_late_answer_that_moves_nothing_ends_the_wait() {
         "it answers no request for a next page"
     );
     answer(&mut n, 0, 3..6);
-    assert!(
-        asked(&mut n).is_empty(),
-        "the answer of the open request moves nothing and asks nothing"
-    );
-    answer(&mut n, 2, 5..8);
     assert_eq!(
         asked(&mut n),
-        vec![(NodeId(2), Slot(8))],
-        "with no request open, a page that moves the prefix asks for the next one"
+        vec![(NodeId(0), Slot(6))],
+        "the answer of the open request moves nothing and goes on"
+    );
+    answer(&mut n, 2, 5..8);
+    assert!(
+        asked(&mut n).is_empty(),
+        "the end of an older answer asks nothing, though it moves the prefix"
     );
 }

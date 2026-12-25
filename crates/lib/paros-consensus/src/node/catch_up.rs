@@ -19,8 +19,8 @@ impl ColocatedNode {
             Message::CatchUpResponse {
                 from,
                 entries,
-                last,
-            } => self.on_catchup_response(from, entries, last),
+                ends,
+            } => self.on_catchup_response(from, entries, ends),
             Message::TrimmedTo {
                 from,
                 point,
@@ -104,7 +104,7 @@ impl ColocatedNode {
                         Message::CatchUpResponse {
                             from: me,
                             entries,
-                            last,
+                            ends: last.then_some(from_slot),
                         },
                     );
                 }
@@ -121,7 +121,7 @@ impl ColocatedNode {
         &mut self,
         from: NodeId,
         entries: BTreeMap<Slot, (Ballot, Command)>,
-        last: bool,
+        ends: Option<Slot>,
     ) {
         // Wire hygiene: each learned entry is written to the learned log and
         // ends the campaigns below its ballot, so only a pooled peer, or a
@@ -135,28 +135,19 @@ impl ColocatedNode {
         }
         let chosen = self.replica.chosen_index();
         let floor = self.learned.floor();
-        let page = entries
-            .first_key_value()
-            .zip(entries.last_key_value())
-            .map(|((first, _), (end, _))| (*first, *end));
         for (slot, (ballot, command)) in entries {
             self.mark_chosen(slot, &command, ballot);
         }
-        // The last page of an answer, when it moved the prefix while a beat
-        // told of more, asks the same peer for the next ones at once: a long
-        // backlog drains at the pace of the answers, not one per beat.
-        if self
-            .catch_up
-            .next_page(page, last, chosen, self.replica.chosen_index())
-        {
+        // The end of an answer asks the same peer for the next slots at
+        // once while a beat told of more: a long backlog drains at the pace
+        // of the answers, not one per beat.
+        if self.catch_up.asks_more(ends, self.replica.chosen_index()) {
             probe!(
                 reachable,
                 "catch-up: a page asks for the next one before the beat"
             );
-            let from_slot = self.first_unchosen();
-            let request = self.catch_up_request(from_slot);
+            let request = self.catch_up_request(self.first_unchosen());
             self.send(from, request);
-            self.catch_up.chained(from_slot);
         }
         // Learning history only ever extends it.
         assert!(

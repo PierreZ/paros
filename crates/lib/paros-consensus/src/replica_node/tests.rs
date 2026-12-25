@@ -1084,7 +1084,7 @@ fn a_late_hole_fill_that_crosses_a_truncation_keeps_nothing_below_the_floor() {
             Message::CatchUpResponse {
                 from: NodeId(0),
                 entries,
-                last: true,
+                ends: Some(Slot(0)),
             },
         )],
         |_, _| true,
@@ -1331,7 +1331,7 @@ fn a_replica_learns_only_from_the_pool_and_a_proxy() {
     replica.step(Message::CatchUpResponse {
         from: NodeId(9),
         entries: page(1),
-        last: true,
+        ends: Some(Slot(0)),
     });
     assert!(
         !replica.replica().is_chosen(Slot(2)),
@@ -1340,7 +1340,7 @@ fn a_replica_learns_only_from_the_pool_and_a_proxy() {
     replica.step(Message::CatchUpResponse {
         from: NodeId(0),
         entries: page(CATCHUP_BATCH as u64 + 1),
-        last: true,
+        ends: Some(Slot(0)),
     });
     assert!(
         !replica.replica().is_chosen(Slot(2)),
@@ -1349,7 +1349,7 @@ fn a_replica_learns_only_from_the_pool_and_a_proxy() {
     replica.step(Message::CatchUpResponse {
         from: NodeId(0),
         entries: page(1),
-        last: true,
+        ends: Some(Slot(0)),
     });
     assert!(replica.replica().is_chosen(Slot(2)));
     assert_eq!(replica.counters().ignored, 3);
@@ -1424,7 +1424,7 @@ fn a_replica_request_answered_by_entries_closes_the_trim_point_gate() {
     replica.step(Message::CatchUpResponse {
         from: NodeId(0),
         entries,
-        last: true,
+        ends: Some(Slot(0)),
     });
     assert!(replica.replica().is_chosen(Slot(2)));
     let _ = sent(&mut replica);
@@ -1579,7 +1579,7 @@ fn a_replica_serves_a_peer_a_page_of_its_learned_log() {
             Message::CatchUpResponse {
                 from: NodeId(10),
                 entries: expected,
-                last: true
+                ends: Some(Slot(0))
             }
         )]
     );
@@ -1930,7 +1930,7 @@ fn a_replica_past_a_trim_point_asks_nothing_for_its_pages() {
             entries: (0..=last)
                 .map(|slot| (Slot(slot), (ballot(1), cmd(slot))))
                 .collect(),
-            last: true,
+            ends: Some(Slot(0)),
         });
         assert_eq!(replica.replica().chosen_index(), Some(Slot(last)));
         let _ = sent(&mut replica);
@@ -2034,15 +2034,28 @@ fn a_replica_asks_for_the_next_page_at_once() {
     let page = |slots: std::ops::Range<u64>| -> BTreeMap<Slot, (Ballot, Command)> {
         slots.map(|s| (Slot(s), (ballot(1), cmd(s)))).collect()
     };
-    let mut answer = |slots| {
+    let mut answer = |slots, ends: Option<u64>| {
         replica.step(Message::CatchUpResponse {
             from: NodeId(0),
             entries: page(slots),
-            last: true,
+            ends: ends.map(Slot),
         });
         asked(&mut replica)
     };
-    assert_eq!(answer(0..3), vec![(NodeId(0), Slot(3))], "the next page");
-    assert!(answer(0..3).is_empty(), "a copy asks nothing");
-    assert!(answer(3..6).is_empty(), "the beat's commit is reached");
+    assert!(answer(0..1, None).is_empty(), "more pages follow");
+    assert!(answer(1..2, None).is_empty(), "more pages follow");
+    assert_eq!(
+        answer(2..3, Some(0)),
+        vec![(NodeId(0), Slot(3))],
+        "the end of the answer asks for the next one"
+    );
+    assert!(answer(2..3, Some(0)).is_empty(), "a copy asks nothing");
+    assert!(
+        answer(3..4, Some(1)).is_empty(),
+        "the end of an older answer asks nothing"
+    );
+    assert!(
+        answer(3..6, Some(3)).is_empty(),
+        "the beat's commit is reached"
+    );
 }

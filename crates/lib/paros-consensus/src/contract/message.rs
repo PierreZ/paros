@@ -454,9 +454,10 @@ pub enum Message {
         from: NodeId,
         /// Decided commands by slot, contiguous from the request's `from_slot`.
         entries: BTreeMap<Slot, (Ballot, Command)>,
-        /// Whether this page ends the answer to the request: `false` tells
-        /// the requester that the page of the slots after it is on its way.
-        last: bool,
+        /// On the page that ends the answer, the `from_slot` of the request
+        /// that it answers (or the first slot of a push that nobody asked for).
+        /// `None` on a page that another one of the same answer follows.
+        ends: Option<Slot>,
     },
 
     // ---- Below the trim point (#186) ----

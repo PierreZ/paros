@@ -326,13 +326,13 @@ fn a_catch_up_page_from_a_stranger_is_ignored() {
     n.step(Message::CatchUpResponse {
         from: NodeId(9),
         entries: entries.clone(),
-        last: true,
+        ends: Some(Slot(0)),
     });
     assert!(n.replica.chosen().is_empty());
     n.step(Message::CatchUpResponse {
         from: NodeId(2),
         entries,
-        last: true,
+        ends: Some(Slot(0)),
     });
     assert_eq!(n.replica.chosen().len(), 1);
 }
@@ -417,7 +417,7 @@ fn a_request_answered_by_entries_closes_the_trim_point_gate() {
     n.step(Message::CatchUpResponse {
         from: NodeId(2),
         entries,
-        last: true,
+        ends: Some(Slot(0)),
     });
     assert_eq!(n.catch_up_need(), Slot(3), "the node holds slots 0 to 2");
     let _ = drain(&mut n);
@@ -454,7 +454,7 @@ fn a_catch_up_page_over_the_bound_is_ignored() {
     n.step(Message::CatchUpResponse {
         from: NodeId(2),
         entries: page(CATCHUP_BATCH + 1),
-        last: true,
+        ends: Some(Slot(0)),
     });
     assert!(
         n.replica.chosen().is_empty(),
@@ -463,7 +463,7 @@ fn a_catch_up_page_over_the_bound_is_ignored() {
     n.step(Message::CatchUpResponse {
         from: NodeId(2),
         entries: page(CATCHUP_BATCH),
-        last: true,
+        ends: Some(Slot(0)),
     });
     assert_eq!(n.replica.chosen().len(), CATCHUP_BATCH);
 }

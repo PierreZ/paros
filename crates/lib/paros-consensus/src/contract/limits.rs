@@ -42,8 +42,8 @@ pub const APPLY_BATCH: usize = 64;
 const _: () = assert!(APPLY_BATCH > 0);
 
 /// The most decided slots one `CatchUpResponse` carries. A lagging peer that
-/// needs more asks for the next pages when the last page of an answer moves
-/// its prefix below what a beat told of (`CatchUp::next_page`), and again on
+/// needs more asks for the next pages when an answer ends below what a beat
+/// told of (`CatchUp::asks_more`), and again on
 /// the next beat, the retry; so a large backlog drains over several pages,
 /// never one unbounded message. The server cuts each page at
 /// this bound, and a receiver ignores a longer page: a correct peer never
@@ -58,9 +58,10 @@ const _: () = assert!(CATCHUP_BATCH > 0);
 /// in all, so only pages that [`Limits::page_bytes`] cuts have company.
 pub const CATCHUP_ANSWER: usize = 32;
 
-/// The bytes of commands that all the pages of one answer hold together, at
-/// most: a second page goes only if a whole page budget still fits. A server
-/// with a large page budget then sends one page, as large as one frame.
+/// The bytes of commands that bound the pages of one answer together: one
+/// more page goes only if a whole page budget still fits. The first command
+/// of a page always goes, so one above the page budget can pass this bound.
+/// A server with a large page budget sends one page, as large as one frame.
 pub const CATCHUP_ANSWER_BYTES: u64 = 1 << 20;
 
 // An answer with no page could never heal a laggard.

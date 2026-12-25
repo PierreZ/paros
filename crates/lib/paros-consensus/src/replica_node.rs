@@ -361,27 +361,16 @@ impl ReplicaNode {
             Message::CatchUpResponse {
                 from,
                 entries,
-                last,
+                ends,
             } => {
                 if self.in_pool(from) && entries.len() <= CATCHUP_BATCH {
-                    let chosen = self.replica.chosen_index();
-                    let page = entries
-                        .first_key_value()
-                        .zip(entries.last_key_value())
-                        .map(|((first, _), (end, _))| (*first, *end));
                     for (slot, (ballot, command)) in entries {
                         self.learn(slot, ballot, &command);
                     }
-                    // As a node does: the last page of an answer, when it
-                    // moved the prefix while a beat told of more, asks for
-                    // the next ones at once.
-                    if self
-                        .catch_up
-                        .next_page(page, last, chosen, self.replica.chosen_index())
-                    {
-                        let from_slot = self.replica.first_unchosen();
-                        self.request_catch_up(from, from_slot);
-                        self.catch_up.chained(from_slot);
+                    // As a node does: the end of an answer asks for the next
+                    // slots at once while a beat told of more.
+                    if self.catch_up.asks_more(ends, self.replica.chosen_index()) {
+                        self.request_catch_up(from, self.replica.first_unchosen());
                     }
                 } else {
                     self.counters.ignored += 1;
@@ -638,7 +627,7 @@ impl ReplicaNode {
                         Message::CatchUpResponse {
                             from: me,
                             entries,
-                            last,
+                            ends: last.then_some(from_slot),
                         },
                     ));
                 }

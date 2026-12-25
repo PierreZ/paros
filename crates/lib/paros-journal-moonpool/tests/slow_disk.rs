@@ -125,7 +125,8 @@ struct Judged<N> {
 
 impl<N> Judged<N> {
     /// The node answers a beat of `ballot`: it was not silent for too long since
-    /// its last answer there.
+    /// its last answer there. A silence that no later answer at that ballot ends
+    /// is not judged here: the follower may have no leader then.
     fn judge_answer(&self, ballot: Ballot) {
         if self.judges == Judges::Leaders {
             return;

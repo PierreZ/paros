@@ -6,10 +6,10 @@
 //! trim point ([`CatchUp::take_page`]): a learner jumps only once it holds
 //! all of them.
 //!
-//! It also sets the pace of the pages ([`CatchUp::next_page`]): a learner
-//! that a beat told of a higher chosen index asks for the next pages as soon
-//! as the last page of an answer moves its prefix, with at most one such request in flight, and
-//! the next beat is the retry.
+//! It also sets the pace of the pages ([`CatchUp::asks_more`]): a learner
+//! that a beat told of a higher chosen index asks for the next slots as soon
+//! as an answer ends, with at most one such request in flight, and the next
+//! beat is the retry.
 
 pub(crate) mod serve;
 
@@ -38,11 +38,9 @@ pub(crate) struct CatchUp {
     beat: Option<(Ballot, u64)>,
     /// The highest chosen index that a beat told this learner of.
     heard: Option<Slot>,
-    /// The first slot of the page that the learner waits for, while an
-    /// answer is on its way: the next page of an answer that has not ended,
-    /// or the first page of the answer to a request for more
-    /// ([`CatchUp::next_page`]).
-    chained: Option<Slot>,
+    /// The highest slot that the learner ever asked from: the end of an answer
+    /// to an older request asks for nothing ([`CatchUp::asks_more`]).
+    newest: Option<Slot>,
 }
 
 /// The pages of the client table of one trim point that a learner holds.
@@ -176,58 +174,24 @@ impl CatchUp {
     }
 
     /// A beat told this learner that its sender has chosen up to `commit`.
-    /// The beat is the retry of every pull, so it also ends the wait for
-    /// the answer of a request for the next page: a lost answer stops the
-    /// chain of pages until the next beat. A leader gets no beat: a chain
-    /// it left open stays closed while it leads, and it learns one page for
-    /// each push of a peer, as without the chain.
     pub(crate) fn heard_beat(&mut self, commit: Option<Slot>) {
         self.heard = self.heard.max(commit);
-        self.chained = None;
     }
 
-    /// Whether the learner asks for the next page at once, after a page of
-    /// the slots `page` (its first and its last one) moved its chosen index
-    /// from `before` to `after`. It does when the page ends its answer
-    /// (`last`), it moved the index, a beat told of a higher one, and it is
-    /// the page that the learner waits for (or the learner waits for none).
-    /// A page that does not end its answer asks nothing: the page after it
-    /// is on its way, and the learner waits for that one. So each answer
-    /// brings at most one request, a copy of a page moves nothing and asks
-    /// nothing, and at most one request for a next page is in flight between
-    /// two beats.
-    pub(crate) fn next_page(
-        &mut self,
-        page: Option<(Slot, Slot)>,
-        last: bool,
-        before: Option<Slot>,
-        after: Option<Slot>,
-    ) -> bool {
-        let awaited = self
-            .chained
-            .is_none_or(|asked| page.is_some_and(|(first, _)| first == asked));
-        if !awaited {
-            return false;
-        }
-        let moved = after > before;
-        if last {
-            let next = moved && self.heard > after;
-            if !next {
-                self.chained = None;
-            }
-            return next;
-        }
-        if let Some((_, end)) = page
-            && (moved || self.chained.is_some())
-        {
-            self.chained = Some(Slot(end.0 + 1));
-        }
-        false
-    }
-
-    /// The learner asked for the next page from `from_slot`.
-    pub(crate) fn chained(&mut self, from_slot: Slot) {
-        self.chained = Some(from_slot);
+    /// Whether the learner asks for the next slots at once, after a page
+    /// that ends the answer to a request from `ends` (`None`: another page of
+    /// that answer follows, and it asks nothing). `chosen` is the chosen
+    /// index of the learner, with that page in it. The learner asks when it
+    /// holds the slot that the request asked for, a beat told of more, and it
+    /// asked from no higher slot since.
+    ///
+    /// So at most one request for the next slots is in flight between two
+    /// beats. Each request asks from the first slot that the learner misses,
+    /// which only rises: once one answer asked for more, the end of every
+    /// other answer in flight names a lower slot, and asks nothing. The next
+    /// beat is the retry of a lost page.
+    pub(crate) fn asks_more(&self, ends: Option<Slot>, chosen: Option<Slot>) -> bool {
+        ends.is_some() && ends >= self.newest && chosen >= ends && self.heard > chosen
     }
 
     /// The open request, if it still asks for a slot at or above `need`
@@ -245,10 +209,11 @@ impl CatchUp {
     }
 
     /// Record a request from `from_slot`: the open request now asks from
-    /// the lower of the two.
+    /// the lower of the two, and the newest one from the higher.
     pub(crate) fn ask(&mut self, need: Slot, from_slot: Slot) {
         let open = self.open(need);
         self.asked = Some(open.map_or(from_slot, |asked| asked.min(from_slot)));
+        self.newest = self.newest.max(Some(from_slot));
     }
 
     /// Whether a trim point at `point` answers an open request: one that
