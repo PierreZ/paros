@@ -19,8 +19,9 @@
 //! [`Tunables::call_timeout`](crate::config::Tunables::call_timeout), the
 //! request is [`CallError::Unknown`]: it may be applied later, or never.
 //!
-//! On a many-writer journal
-//! ([`JournalConfig::writer_mode`](crate::config::JournalConfig::writer_mode)),
+//! The leader of the journal says who writes it: [`Handle::set_leader`]
+//! claims it for one writer, or releases it to everyone. While nobody leads,
+//! as on a new journal,
 //! [`Handle::append`] writes at the next position, and the answer names it.
 //! The log does not deduplicate there: only the client table runs a request
 //! once, so the two writer rules of `301b57d:specs/tla/many-writers/` matter. The
@@ -100,19 +101,19 @@ pub use paros_journal_port::{Page, Written};
 /// it judged the call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CallError {
-    /// A write was refused: a stale writer, a position that is not the
-    /// next one, or records that differ from the ones taken there. On a
-    /// many-writer journal, only a write with no record.
+    /// A write was refused: its writer is not the one in force, its position
+    /// is not the next one, its records differ from the ones taken there, or
+    /// it has no record. An append is refused while a writer leads. The view
+    /// names the writer in force.
     Refused(JournalView),
     /// The call names a position below `first_seq`: those records are
     /// gone.
     Truncated(JournalView),
-    /// A set leader lost: `old` is not the current writer.
+    /// A set leader lost: `old` is not the writer in force, or `new`
+    /// already is, or `new` is the unset uuid.
     LeaderRefused(JournalView),
     /// A truncate was refused: its writer is not the current one.
     TruncateRefused(JournalView),
-    /// The call is shaped for the other writer mode of the journal.
-    WrongMode(JournalView),
     /// A reconfiguration was refused: nothing changed.
     ChangeRefused(ChangeRefusal),
     /// The node does not retire yet.
@@ -156,7 +157,7 @@ pub struct Receiver<N, C> {
 /// from it, and the upper half of the ids stays free for them. Two runs of a
 /// handle at one address draw the same id with odds of one in [`FIRST_IDS`]
 /// for each late answer: such an answer is taken only if it fits the call.
-/// A write answer at another position fits only a write of many writers,
+/// A write answer at another position fits only a write under the unset uuid,
 /// which names no position.
 const FIRST_IDS: u64 = u64::MAX / 2;
 
@@ -327,9 +328,8 @@ impl<N: Network, C: Clock> Handle<N, C> {
         written(self.request(op).await?, leader, seq)
     }
 
-    /// Appends `records` to a many-writer journal
-    /// ([`WriterMode::Multi`](paros_consensus::journal::WriterMode::Multi)),
-    /// at its next position: a write under [`LeaderUuid::UNSET`] that names
+    /// Appends `records` to a journal that nobody leads, at its next
+    /// position: a write under [`LeaderUuid::UNSET`] that names
     /// no position. [`Written::seq`] is the position that the journal gave
     /// it. The journal takes the whole write, or none of it.
     ///
@@ -338,20 +338,20 @@ impl<N: Network, C: Clock> Handle<N, C> {
     /// the client table, so the write runs at most once. After
     /// [`CallError::Unknown`] the write may still land: sending the same
     /// records again in a new call can write them two times, because a
-    /// many-writer journal does not deduplicate (`301b57d:specs/tla/many-writers/`,
+    /// journal does not deduplicate appends (`301b57d:specs/tla/many-writers/`,
     /// control `retry_new`). To wait again for the same write, use
     /// [`Handle::append_ticket`].
     ///
     /// # Errors
     ///
-    /// A refusal ([`CallError::WrongMode`] on a single-writer journal,
-    /// [`CallError::Refused`] for no record), [`CallError::TooLarge`], or
+    /// [`CallError::Refused`] while a writer leads or for no record,
+    /// [`CallError::TooLarge`], or
     /// [`CallError::Unknown`] when no answer came in time.
     pub async fn append(&self, records: Vec<Value>) -> Result<Written, CallError> {
         self.append_ticket(records)?.wait().await
     }
 
-    /// The ticket of an append of `records` to a many-writer journal: the
+    /// The ticket of an append of `records` to a journal that nobody leads: the
     /// same write as [`Handle::append`], that the caller can wait for again
     /// after [`CallError::Unknown`]. Nothing is sent before the first
     /// [`Ticket::wait`].
@@ -373,8 +373,8 @@ impl<N: Network, C: Clock> Handle<N, C> {
     /// The ticket of a write of `records` at `seq` under `leader`: the same
     /// write as [`Handle::write`], that the caller can wait for again after
     /// [`CallError::Unknown`], as [`Handle::append_ticket`] gives for an
-    /// append. A many-writer journal takes a write under the unset uuid at
-    /// its next position, whatever position it names: so a caller that
+    /// append. The journal takes a write under the unset uuid at its next
+    /// position, whatever position it names: so a caller that
     /// sends such a write again needs its ticket too.
     ///
     /// # Errors
@@ -510,15 +510,25 @@ impl<N: Network, C: Clock> Handle<N, C> {
         }
     }
 
-    /// Makes `new` the writer, if `old` is the current one.
+    /// Makes `new` the writer, if `old` is the one in force. `None` stands
+    /// for everyone: `set_leader(Some(me), None)` claims a journal that
+    /// anyone writes, and `set_leader(None, Some(me))` releases it.
+    ///
+    /// The caller draws a new uuid for each claim. After
+    /// [`CallError::Unknown`] the claim may still win. The caller makes the
+    /// same claim again only through this handle, with no other call in
+    /// flight: then both use one client of the client table, and once the
+    /// second one ran, the first never does. Through another handle, a late
+    /// first claim could win again after a release: the caller draws a new
+    /// uuid there.
     ///
     /// # Errors
     ///
-    /// [`CallError::LeaderRefused`] when `old` is not the current writer,
+    /// [`CallError::LeaderRefused`] when `old` is not the writer in force,
     /// or [`CallError::Unknown`] when no answer came in time.
     pub async fn set_leader(
         &self,
-        new: LeaderUuid,
+        new: Option<LeaderUuid>,
         old: Option<LeaderUuid>,
     ) -> Result<JournalView, CallError> {
         match self
@@ -1240,8 +1250,11 @@ fn mark_outcome(outcome: &Outcome) {
         Outcome::Truncated(_) => {
             probe!(reachable, "paros-journal: a client hears a write truncated");
         }
-        Outcome::Leader(_) => {
+        Outcome::Leader(view) => {
             probe!(reachable, "paros-journal: a client hears a set leader won");
+            if view.leader.is_none() {
+                probe!(reachable, "paros-journal: a client hears a release won");
+            }
         }
         Outcome::LeaderRefused(_) => {
             probe!(
@@ -1259,12 +1272,6 @@ fn mark_outcome(outcome: &Outcome) {
             probe!(
                 reachable,
                 "paros-journal: a client hears a truncate refused"
-            );
-        }
-        Outcome::WrongMode(_) => {
-            probe!(
-                reachable,
-                "paros-journal: a client hears a call of the wrong mode"
             );
         }
         // A reply never carries these: a copy of a request gets the outcome
@@ -1419,7 +1426,7 @@ fn written(outcome: Outcome, leader: LeaderUuid, seq: Seq) -> Result<Written, Ca
     match outcome {
         // A single writer names the position: an answer at another one is
         // not the answer to this call, and the call stays unknown. A
-        // many-writer write (under the unset uuid) names none: the journal
+        // write under the unset uuid names none: the journal
         // takes it at its next position, and the answer names that
         // position.
         Outcome::Accepted { seq: at, .. } | Outcome::Duplicate { seq: at, .. }
@@ -1964,7 +1971,6 @@ fn refusal(outcome: Outcome) -> CallError {
         Outcome::Truncated(view) => CallError::Truncated(view),
         Outcome::LeaderRefused(view) => CallError::LeaderRefused(view),
         Outcome::TruncateRefused(view) => CallError::TruncateRefused(view),
-        Outcome::WrongMode(view) => CallError::WrongMode(view),
         outcome => CallError::Unfit(outcome),
     }
 }
@@ -1976,7 +1982,7 @@ fn refusal(outcome: Outcome) -> CallError {
 /// `Unexpected`.
 ///
 /// A write under a leader uuid that lands at another position than the one
-/// it names answers `Unknown`; a write under the unset uuid (many writers)
+/// it names answers `Unknown`; a write under the unset uuid
 /// takes the position that the journal gives it.
 impl<N: Network, C: Clock> paros_journal_port::Journal for Handle<N, C> {
     async fn write(
@@ -1998,7 +2004,7 @@ impl<N: Network, C: Clock> paros_journal_port::Journal for Handle<N, C> {
 
     async fn set_leader(
         &self,
-        new: LeaderUuid,
+        new: Option<LeaderUuid>,
         old: Option<LeaderUuid>,
     ) -> Result<JournalView, paros_journal_port::CallError> {
         Handle::set_leader(self, new, old)
@@ -2027,7 +2033,6 @@ fn to_port(error: &CallError) -> paros_journal_port::CallError {
         CallError::Truncated(view) => Port::Truncated(*view),
         CallError::LeaderRefused(view) => Port::LeaderRefused(*view),
         CallError::TruncateRefused(view) => Port::TruncateRefused(*view),
-        CallError::WrongMode(view) => Port::WrongMode(*view),
         CallError::TooLarge => Port::TooLarge,
         CallError::Unknown => Port::Unknown,
         CallError::ChangeRefused(_)
@@ -2706,7 +2711,7 @@ mod tests {
                 _ => None,
             }),
         );
-        let answer = poll_once(handle.set_leader(LeaderUuid(2), None));
+        let answer = poll_once(handle.set_leader(Some(LeaderUuid(2)), None));
         assert!(matches!(answer, Poll::Ready(Ok(_))), "{answer:?}");
         let to: Vec<String> = trail(&handle).into_iter().map(|(to, _)| to).collect();
         assert_eq!(to, ["node-1", "node-3"]);
@@ -2747,7 +2752,7 @@ mod tests {
             }),
         );
         assert!(!handle.inner.knows(NodeId(9)));
-        let answer = poll_once(handle.set_leader(LeaderUuid(2), None));
+        let answer = poll_once(handle.set_leader(Some(LeaderUuid(2)), None));
         assert!(matches!(answer, Poll::Ready(Ok(_))), "{answer:?}");
         let to: Vec<String> = trail(&handle).into_iter().map(|(to, _)| to).collect();
         assert_eq!(to, ["node-1", "node-9"]);
@@ -2776,7 +2781,7 @@ mod tests {
                 _ => None,
             }),
         );
-        let answer = poll_once(handle.set_leader(LeaderUuid(2), None));
+        let answer = poll_once(handle.set_leader(Some(LeaderUuid(2)), None));
         assert!(matches!(answer, Poll::Ready(Err(_))), "{answer:?}");
         let to: Vec<String> = trail(&handle).into_iter().map(|(to, _)| to).collect();
         // The refusal does not send the request to node 3 at once: the copy
@@ -2991,7 +2996,7 @@ mod tests {
     }
 
     #[test]
-    fn a_many_writer_write_takes_the_position_that_the_journal_gives() {
+    fn an_append_takes_the_position_that_the_journal_gives() {
         let handle = path(
             0,
             node_1_replies(Outcome::Accepted {
@@ -3011,7 +3016,7 @@ mod tests {
     }
 
     #[test]
-    fn a_many_writer_write_sent_again_keeps_its_request_id() {
+    fn an_append_sent_again_keeps_its_request_id() {
         // Node 1 and node 2 drop the request; node 3 answers it.
         let handle = path(
             0,

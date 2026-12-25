@@ -18,11 +18,11 @@ use paros_client::election::command::{CandidateId, Command};
 use paros_client::election::{Config, Error, Lost, State};
 use paros_client::{Election, Leader, Term};
 use paros_consensus::Value;
-use paros_consensus::journal::{JournalView, LeaderUuid, Seq, WriterMode};
+use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
 use paros_journal_port::mem::MemJournal;
 use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written};
 use paros_replicated_state_machine::record::Record;
-use paros_replicated_state_machine::{Member, Tunables};
+use paros_replicated_state_machine::{Member, Tunables, WriterMode};
 
 /// The largest drift of the timer of moonpool.
 const DRIFT: Duration = Duration::from_millis(150);
@@ -196,7 +196,7 @@ impl Journal for TestJournal {
 
     async fn set_leader(
         &self,
-        new: LeaderUuid,
+        new: Option<LeaderUuid>,
         old: Option<LeaderUuid>,
     ) -> Result<JournalView, CallError> {
         self.hangs().await;
@@ -240,7 +240,7 @@ impl Workload for Run {
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let inner = Inner {
-            journal: MemJournal::new(WriterMode::Multi),
+            journal: MemJournal::new(),
             mode: Mode::Well,
             written: Vec::new(),
         };

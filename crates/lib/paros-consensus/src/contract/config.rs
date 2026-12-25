@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 
 use crate::journal::JournalId;
-use crate::journal::state::WriterMode;
 use crate::membership::{AcceptorConfig, Endpoint, MatchmakerId, QuorumSystem};
 use crate::types::NodeId;
 
@@ -96,14 +95,6 @@ pub struct Config {
     /// and none has a default); a node alone that routes nothing is given
     /// [`JournalId::UNSET`].
     pub journal: JournalId,
-    /// Who may write the journal (#241, `docs/knowledge/concepts/writer-fence.md`): fixed
-    /// when the journal is created and recorded with the rest of this
-    /// configuration in the format marker, so a restart never changes it.
-    /// [`WriterMode::Single`] is the default: a fresh configuration is the
-    /// single-writer journal. The default does not make an older marker
-    /// decode: a store formatted before this field is not migrated.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub writer_mode: WriterMode,
     /// The endpoint of each member of `peers`, or none (#1869 (pool
     /// refills)): the bootstrap configuration carries them
     /// ([`AcceptorConfig::endpoints`]), as each later configuration does.
@@ -136,7 +127,6 @@ impl Config {
             replica_count: 0,
             unbatcher_count: 0,
             journal,
-            writer_mode: WriterMode::Single,
             endpoints: BTreeMap::new(),
         };
         // A fresh configuration is the plain deployment: every opt-in is off.

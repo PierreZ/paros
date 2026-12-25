@@ -21,48 +21,49 @@
 //! request again, and the request runs once. A request of no client
 //! ([`ClientId::UNSET`]) skips the table.
 //!
-//! - **`Write(leader_uuid, seq, batch)`** ([`Op::Write`]) is accepted
-//!   iff `leader_uuid` is the current leader and `seq == next_seq`; a batch of
-//!   `n` records then occupies `[seq, seq + n)`. A retry with `seq <
-//!   next_seq` that is *exactly* the write accepted at `seq` — same leader
-//!   uuid, same records — is an idempotent ack ([`Outcome::Duplicate`]);
-//!   anything else below `next_seq` is refused, and below `first_seq` it is
-//!   [`Outcome::Truncated`]. The log is the deduplication table of a
-//!   single-writer journal: a retry under a new request id is judged
-//!   against it.
-//! - **`SetLeader(new_uuid, old_uuid)`** ([`Control::SetLeader`]) is a pure
-//!   compare-and-set: it wins iff `old_uuid` is the current leader (`None` on
-//!   a journal that never had one), and the term then rises by one. It is
-//!   refused when `new_uuid` is the current leader or the unset uuid; a uuid
-//!   that led before wins again (decided on 2026-10-09: the journal trusts
-//!   its clients to draw fresh uuids, `docs/knowledge/concepts/writer-fence.md`). No lease,
-//!   no clock.
+//! **The leader is the mode** (`docs/knowledge/concepts/writer-fence.md`). A
+//! journal has one leader value: a uuid, and then only its holder writes, or
+//! `None`, and then anyone writes. A call names the leader it writes under,
+//! the unset uuid ([`LeaderUuid::UNSET`]) for `None`, and it is accepted
+//! only while that is the leader in force. A fresh journal has no leader.
+//!
+//! - **`SetLeader(new, old)`** ([`Control::SetLeader`]) is a pure
+//!   compare-and-set: it wins iff `old` is the leader in force and `new` is
+//!   not, and the term then rises by one. `SetLeader(uuid, None)` claims
+//!   the journal, `SetLeader(uuid, old_uuid)` takes it over, and
+//!   `SetLeader(None, uuid)` releases it. The unset uuid never leads. A uuid
+//!   that led before wins again: the journal trusts its clients to draw
+//!   fresh uuids. No lease, no clock.
+//! - **`Write(leader_uuid, seq, batch)`** ([`Op::Write`]) under a uuid is
+//!   accepted iff `leader_uuid` is the leader and `seq == next_seq`; a batch
+//!   of `n` records then occupies `[seq, seq + n)`. **Its position is judged
+//!   before its fence**: a retry with `seq < next_seq` that is *exactly* the
+//!   write accepted at `seq` (same leader uuid, same records) is an
+//!   idempotent ack ([`Outcome::Duplicate`]) whoever leads now; anything
+//!   else below `next_seq` is refused, and below `first_seq` it is
+//!   [`Outcome::Truncated`]. So a writer learns the fate of a write that was
+//!   in flight across a release, and does not write it again. The log is the
+//!   deduplication table of the writes under a uuid: a retry under a new
+//!   request id is judged against it.
+//! - **`Write(batch)`** under the unset uuid is accepted iff nobody leads
+//!   and it carries records, at `next_seq`, whatever position it names: the
+//!   journal assigns the position at apply. Only the client table makes such
+//!   a write, sent again, land once.
 //! - **`Truncate(leader_uuid, up_to_seq, seen)`** ([`Control::Truncate`], #228) is
-//!   fenced like a `Write`: it is accepted iff `leader_uuid` is current, and
+//!   accepted iff `leader_uuid` is the leader (the unset uuid when nobody
+//!   leads, so anyone may send it then), and
 //!   then raises `first_seq` to `up_to_seq`, clamped to `seen` (the end its
 //!   caller saw) and to `next_seq`. Monotone.
-//!   A superseded or foreign caller is refused ([`Outcome::TruncateRefused`])
+//!   Any other caller is refused ([`Outcome::TruncateRefused`])
 //!   and nothing moves: any caller of the journal could otherwise truncate to
 //!   a position that is not the leader's checkpoint.
 //!
-//! A journal has one of two **writer modes** ([`WriterMode`]), fixed when it
-//! is created (`docs/knowledge/concepts/writer-fence.md`). The rules above are the
-//! single-writer mode's. A **multi-writer** journal has no leader:
-//!
-//! - **`Write(batch)`** is an [`Op::Write`] under the unset uuid. It is
-//!   accepted whenever it carries records, at `next_seq`, whatever position
-//!   it names: the journal assigns the position at apply. There is no
-//!   expected position: only the client table makes a re-sent write land
-//!   once.
-//! - **`Truncate(up_to_seq, seen)`** is a [`Control::Truncate`] under the unset
-//!   uuid, and anyone may send it. It moves `first_seq` as above.
-//! - **`SetLeader`** is refused.
-//!
-//! A call shaped for the other mode (a multi-writer call on a single-writer
-//! journal, a leader uuid on a multi-writer one, any `SetLeader` on a
-//! multi-writer one) is [`Outcome::WrongMode`], and nothing moves: a client
-//! that holds the wrong mode learns it at once, and never writes unfenced
-//! where it believes a fence holds.
+//! The client table does not depend on the leader: it answers a copy the same
+//! way before and after a `SetLeader`. This matters for a claim. `None` comes
+//! back with each release, so a late copy of `SetLeader(uuid, None)` finds
+//! its `old` in force again; the table answers it, and `uuid` does not lead
+//! again. So a caller sends a claim again under the same request id, or
+//! under a later id of the same client, or draws a new uuid.
 //!
 //! A refusal is answered in place and names the view it was judged against,
 //! so a leader learns where the journal is (the next position) or that it
@@ -89,31 +90,14 @@ use std::collections::BTreeMap;
 
 use crate::journal::{ClientId, Control, Entry, LeaderUuid, Op, Request, RequestId, Seq};
 
-/// Who may write a journal (`docs/knowledge/concepts/writer-fence.md`, decided on
-/// 2026-10-04): fixed when the journal is created, and never changed. The
-/// mode is configuration, recorded in the store's format marker with the
-/// rest of [`crate::Config`], so a restart can never change it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub enum WriterMode {
-    /// One leader writes under its leader uuid (§2.3): `Write` and
-    /// `Truncate` are fenced by it, and `SetLeader` moves it.
-    #[default]
-    Single,
-    /// Anyone with access writes (§2.4): no leader, no fence, no
-    /// deduplication by the log (the client table runs a request once),
-    /// and an open `Truncate`.
-    Multi,
-}
-
 /// The per-journal control state (#204, #241): who may write, and where the
 /// journal's dense positions stand. Folded from the log in slot order; the
 /// same prefix folds to the same state on every node.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct JournalState {
-    /// The leader uuid that may write in the current term, `None` until the
-    /// first `SetLeader` (term zero is led by nobody).
+    /// The leader uuid that may write, or `None` while anyone may: on a
+    /// fresh journal, and after a `SetLeader` that released it.
     pub leader: Option<LeaderUuid>,
     /// The hidden term counter (§2.3): raised by every won `SetLeader`.
     /// Never answered to a client ([`JournalState::view`] drops it).
@@ -147,7 +131,7 @@ pub struct Executed {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct JournalView {
-    /// The current leader uuid, `None` while the journal never had one.
+    /// The leader uuid that may write, or `None` while anyone may.
     pub leader: Option<LeaderUuid>,
     /// The position the next accepted record takes.
     pub next_seq: Seq,
@@ -176,32 +160,28 @@ pub enum Outcome {
         /// How many records it holds.
         count: u64,
     },
-    /// The write was refused: a stale or foreign leader uuid, a position
-    /// that is not the next one, a retry whose records differ from what was
-    /// accepted there, or an empty batch. The view names the current leader
-    /// and the next position.
+    /// The write was refused: its leader is not the one in force (a stale or
+    /// foreign uuid, a uuid while nobody leads, or the unset uuid while one
+    /// does), a position that is not the next one, a retry whose records
+    /// differ from what was accepted there, or an empty batch. The view names
+    /// the leader and the next position.
     Refused(JournalView),
     /// The write asked for a position below `first_seq`: the records there
     /// are gone, so whether it was accepted is unknowable here. The leader
     /// treats it as ambiguous and reads the tail.
     Truncated(JournalView),
-    /// The `SetLeader` won: the view after it (the new leader, the next
-    /// position it continues from).
+    /// The `SetLeader` won: the view after it (the new leader, or `None`
+    /// after a release, and the next position it continues from).
     Leader(JournalView),
-    /// The `SetLeader` lost: its `old` is not the current leader, or its
-    /// `new` already leads. The view names the current leader.
+    /// The `SetLeader` lost: its `old` is not the leader in force, or its
+    /// `new` already is, or its `new` is the unset uuid. The view names the current leader.
     LeaderRefused(JournalView),
     /// The `Truncate` applied: the view after it (`first_seq` raised, or
     /// left where a higher truncation already put it).
     Trimmed(JournalView),
-    /// The `Truncate` was refused (#228): its leader uuid is not the current
-    /// one. Nothing moved; the view names the current leader.
+    /// The `Truncate` was refused (#228): its leader is not the one in
+    /// force. Nothing moved; the view names the current leader.
     TruncateRefused(JournalView),
-    /// The call is shaped for the other [`WriterMode`]: a multi-writer call
-    /// (the unset uuid) on a single-writer journal, or a leader uuid or a
-    /// `SetLeader` on a multi-writer journal. Nothing moved; the view is the
-    /// one it was judged against.
-    WrongMode(JournalView),
     /// The request is the client's last executed one again (a re-sent
     /// request, or a copy a batcher sent to a second leader): the client
     /// table's answer, and nothing moved.
@@ -235,13 +215,13 @@ impl JournalState {
         }
     }
 
-    /// Apply one decided `request` under the journal's `mode`: first the
+    /// Apply one decided `request`: first the
     /// client table (a copy of the client's last request is answered from
     /// it, an older one is dropped), then the journal's own judgement of the
     /// request's op. `accepted_at(seq)` answers "which write was accepted
-    /// with its first record at `seq`?" for a single-writer retry below
+    /// with its first record at `seq`?" for a retry under a uuid below
     /// `next_seq`; it is only asked for a position at or above `first_seq`,
-    /// and never on a multi-writer journal.
+    /// and never for a write under the unset uuid.
     ///
     /// # Panics
     ///
@@ -249,17 +229,10 @@ impl JournalState {
     /// monotonicity (a programmer error, never an operating condition).
     pub(crate) fn apply<'a>(
         &mut self,
-        mode: WriterMode,
         request: &Request,
         accepted_at: impl Fn(Seq) -> Option<&'a Entry>,
     ) -> Outcome {
         self.assert_invariants();
-        if mode == WriterMode::Multi {
-            assert!(
-                self.leader.is_none(),
-                "a multi-writer journal never has a leader"
-            );
-        }
         let before = self.scalars();
         let clients = self.clients.len();
         if let Some(seen) = self.clients.get(&request.client) {
@@ -279,8 +252,7 @@ impl JournalState {
                 return Outcome::Repeat(Box::new(seen.outcome.clone()));
             }
         }
-        let outcome = self.judge(mode, &request.op, accepted_at);
-        self.assert_mode(mode, &outcome);
+        let outcome = self.judge(&request.op, accepted_at);
         self.assert_transition(&before, &outcome);
         if request.client.is_set() {
             self.clients.insert(
@@ -299,7 +271,7 @@ impl JournalState {
         outcome
     }
 
-    /// A single-writer write: accepted only under the current leader uuid,
+    /// A write under a uuid: accepted only while that uuid leads,
     /// at `next_seq`; a retry of the accepted write is a duplicate.
     ///
     /// Proved in simulation (#241): with the uuid check dropped, 172 of the
@@ -379,7 +351,6 @@ impl JournalState {
             | Outcome::Truncated(_)
             | Outcome::LeaderRefused(_)
             | Outcome::TruncateRefused(_)
-            | Outcome::WrongMode(_)
             | Outcome::Duplicate { .. } => {
                 assert!(
                     self.view() == before.view() && self.term == before.term,
@@ -439,8 +410,7 @@ impl JournalState {
         if let Outcome::Refused(judged)
         | Outcome::Truncated(judged)
         | Outcome::LeaderRefused(judged)
-        | Outcome::TruncateRefused(judged)
-        | Outcome::WrongMode(judged) = outcome
+        | Outcome::TruncateRefused(judged) = outcome
         {
             assert!(
                 *judged == before.view(),
@@ -449,93 +419,30 @@ impl JournalState {
         }
     }
 
-    /// The verdict on `command` under `mode`, the state moved accordingly.
-    ///
-    /// Proved in simulation (#241): a single-writer journal that takes an
-    /// unfenced write goes red on "an unfenced write to a single-writer
-    /// journal is refused" (5 of 300 seeds), and a multi-writer journal that
-    /// appends a fenced write on "a multi-writer write is accepted unfenced"
-    /// (2 of 300).
-    fn judge<'a>(
-        &mut self,
-        mode: WriterMode,
-        op: &Op,
-        accepted_at: impl Fn(Seq) -> Option<&'a Entry>,
-    ) -> Outcome {
-        match (mode, op) {
-            (WriterMode::Single, Op::Write(entry)) if !entry.leader.is_set() => {
-                Outcome::WrongMode(self.view())
-            }
-            (WriterMode::Single, Op::Control(Control::Truncate { leader, .. }))
-                if !leader.is_set() =>
-            {
-                Outcome::WrongMode(self.view())
-            }
-            (WriterMode::Single, Op::Write(entry)) => self.apply_write(entry, accepted_at),
-            (WriterMode::Single, Op::Control(Control::SetLeader { new, old })) => {
-                self.apply_set_leader(*new, *old)
-            }
-            (
-                WriterMode::Single,
-                Op::Control(Control::Truncate {
-                    leader,
-                    up_to,
-                    seen,
-                }),
-            ) => self.apply_truncate(*leader, *up_to, *seen),
-            (WriterMode::Multi, Op::Write(entry)) if !entry.leader.is_set() => {
-                self.apply_append(entry)
-            }
-            (
-                WriterMode::Multi,
-                Op::Control(Control::Truncate {
-                    leader,
-                    up_to,
-                    seen,
-                }),
-            ) if !leader.is_set() => self.trim(*up_to, *seen),
-            (
-                WriterMode::Multi,
-                Op::Write(_) | Op::Control(Control::Truncate { .. } | Control::SetLeader { .. }),
-            ) => Outcome::WrongMode(self.view()),
+    /// The verdict on `op`, the state moved accordingly.
+    fn judge<'a>(&mut self, op: &Op, accepted_at: impl Fn(Seq) -> Option<&'a Entry>) -> Outcome {
+        match op {
+            Op::Write(entry) if entry.leader.is_set() => self.apply_write(entry, accepted_at),
+            Op::Write(entry) => self.apply_append(entry),
+            Op::Control(Control::SetLeader { new, old }) => self.apply_set_leader(*new, *old),
+            Op::Control(Control::Truncate {
+                leader,
+                up_to,
+                seen,
+            }) => self.apply_truncate(*leader, *up_to, *seen),
         }
     }
 
-    /// The writer mode's postconditions (#241): a multi-writer journal never
-    /// gains a leader or a term, and judges no fence and no retry.
-    fn assert_mode(&self, mode: WriterMode, outcome: &Outcome) {
-        if mode == WriterMode::Multi {
-            assert!(
-                self.leader.is_none(),
-                "a multi-writer journal never gains a leader"
-            );
-            assert!(self.term == 0, "a multi-writer journal never has a term");
-            assert!(
-                !matches!(
-                    *outcome,
-                    Outcome::Duplicate { .. }
-                        | Outcome::Truncated(_)
-                        | Outcome::Leader(_)
-                        | Outcome::LeaderRefused(_)
-                        | Outcome::TruncateRefused(_)
-                ),
-                "a multi-writer journal judges no fence and no retry"
-            );
-        }
-    }
-
-    /// A multi-writer write: accepted at the next position whenever it
-    /// carries records, whatever position it names (#241, §2.4).
+    /// A write under the unset uuid: accepted at the next position while
+    /// nobody leads and it carries records, whatever position it names
+    /// (#241, §2.4).
     ///
     /// Proved in simulation (#241): refusing a write whose position is not
-    /// `next_seq` goes red on "a multi-writer journal accepts every unfenced
-    /// write" (11 of 300 seeds).
+    /// `next_seq` goes red on "a party folds a slot to the outcome the
+    /// journal rules give".
     fn apply_append(&mut self, entry: &Entry) -> Outcome {
-        assert!(
-            !entry.leader.is_set(),
-            "a multi-writer write names no leader"
-        );
-        if entry.records.is_empty() {
+        assert!(!entry.leader.is_set(), "an append names no leader");
+        if self.leader.is_some() || entry.records.is_empty() {
             return Outcome::Refused(self.view());
         }
         let seq = self.next_seq;
@@ -550,39 +457,33 @@ impl JournalState {
         }
     }
 
-    /// `SetLeader(new, old)`: a compare-and-set on the leader uuid.
+    /// `SetLeader(new, old)`: a compare-and-set on the leader, a uuid or
+    /// `None`.
     ///
     /// Proved in simulation (#241): without the compare on `old`, 83 of 300
     /// seeds go red on the linearizability check.
-    fn apply_set_leader(&mut self, new: LeaderUuid, old: Option<LeaderUuid>) -> Outcome {
-        // The unset uuid never leads, and the current leader cannot win its
+    fn apply_set_leader(&mut self, new: Option<LeaderUuid>, old: Option<LeaderUuid>) -> Outcome {
+        // The unset uuid never leads, and the leader in force cannot win its
         // own term again.
-        if old != self.leader || !new.is_set() || Some(new) == self.leader {
+        if old != self.leader || new == self.leader || new == Some(LeaderUuid::UNSET) {
             return Outcome::LeaderRefused(self.view());
         }
-        // Restated one leg at a time (#269): a won SetLeader replaces the
-        // leader it named with a different, set uuid.
-        assert!(
-            old == self.leader,
-            "a won SetLeader named the leader in force"
-        );
-        assert!(new.is_set(), "a won SetLeader installs a set uuid");
-        assert!(
-            Some(new) != self.leader,
-            "a won SetLeader installs a different uuid"
-        );
         let before = self.term;
         self.term += 1;
-        self.leader = Some(new);
+        self.leader = new;
         assert!(
             self.term > before,
             "a won SetLeader moves past the term it was judged in"
         );
-        assert!(self.is_current(new), "the new leader is the current one");
+        assert!(
+            self.leader != old,
+            "a won SetLeader replaces the leader it named"
+        );
         Outcome::Leader(self.view())
     }
 
-    /// A single-writer `Truncate`: fenced by the leader uuid like a write.
+    /// A `Truncate`: fenced by the leader like a write, so open to anyone
+    /// while nobody leads.
     ///
     /// Proved in simulation (#228, #241): unfenced, 81 of 300 seeds go red
     /// on "a Truncate is accepted only from the writer in force".
@@ -594,7 +495,7 @@ impl JournalState {
     }
 
     /// Raise `first_seq` to `up_to`, clamped to the end the caller saw and
-    /// to `next_seq`, never lowered: an accepted `Truncate` of either mode.
+    /// to `next_seq`, never lowered: an accepted `Truncate`.
     ///
     /// The clamp to `seen` makes a copy of the call harmless: `next_seq`
     /// only grows, so a copy applied after more writes reaches the same
@@ -613,39 +514,27 @@ impl JournalState {
         Outcome::Trimmed(self.view())
     }
 
-    /// Whether `leader` is the journal's current leader uuid: the fence a
-    /// `Write` and a `Truncate` are both judged against.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
+    /// Whether `leader` is the leader in force, the unset uuid while nobody
+    /// leads: the fence a `Write` and a `Truncate` are both judged against.
     #[must_use]
     pub(crate) fn is_current(&self, leader: LeaderUuid) -> bool {
-        let current = self.leader == Some(leader);
-        // Paired with `assert_invariants`: a current leader exists only from
-        // the first term on, and is never the unset uuid.
-        if current {
-            assert!(self.term > 0, "a current leader holds a term");
-            assert!(leader.is_set(), "the unset uuid never leads");
-        }
-        current
+        self.leader.unwrap_or(LeaderUuid::UNSET) == leader
     }
 
     /// The state's own ordering.
     ///
     /// # Panics
     ///
-    /// If `first_seq` passed `next_seq`, or a journal with a term has no
-    /// leader (or the reverse), or the unset uuid leads.
+    /// If `first_seq` passed `next_seq`, or a journal has a leader and no
+    /// term, or the unset uuid leads.
     pub(crate) fn assert_invariants(&self) {
         assert!(
             self.first_seq <= self.next_seq,
             "a journal's first position never passes its next one"
         );
         assert!(
-            self.leader.is_some() == (self.term > 0),
-            "a journal has a leader exactly from its first term"
+            self.leader.is_none() || self.term > 0,
+            "only a won SetLeader gives a journal a leader"
         );
         assert!(
             self.leader.is_none_or(LeaderUuid::is_set),

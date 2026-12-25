@@ -35,10 +35,9 @@
 //!   page of the write limits, [`WriteLimits::page`]), or a `Truncated`
 //!   answer to a position at or above the `first_seq` it names;
 //! - with many writers ([`Event::Writers`]), the blocks form no chain: a
-//!   write takes the position that its answer names, the links and the `N`
-//!   of a block are not judged, and a `SetLeader` is answered only
-//!   `WrongMode` (the judge of the writers, [`crate::judge::writers`],
-//!   judges where each write lands);
+//!   write under no leader takes the position that its answer names, and the
+//!   links and the `N` of a block are not judged (the judge of the writers,
+//!   [`crate::judge::writers`], judges where each write lands);
 //! - a write above the write limits ([`Event::Limits`]) gets another answer
 //!   than `TooLarge`, or a write inside them gets `TooLarge`.
 
@@ -297,6 +296,19 @@ impl Chain {
         None
     }
 
+    /// The end of a truncate that was open. The journal never trims past the
+    /// end the caller saw, and a copy of the call (a resend of the handle)
+    /// can apply after the answer, on a longer log: so an applied truncate
+    /// permits `first_seq` up to `min(up_to, seen)`, never more.
+    fn truncate_ended(&mut self, call: CallId, op: &Operation, answer: &Answer) {
+        if let Operation::Truncate { up_to, seen, .. } = op
+            && self.open_truncates.remove(&call).is_some()
+            && matches!(answer, Answer::Trimmed(_) | Answer::Unknown)
+        {
+            self.truncated = self.truncated.max(up_to.0.min(seen.0));
+        }
+    }
+
     fn judge(&mut self, event: &Stamped) -> Option<Verdict> {
         self.calls.observe(event);
         let at = event.seq;
@@ -325,19 +337,7 @@ impl Chain {
         let (op, sent) = self.calls.get(call)?;
         let op = op.clone();
         let verdict = self.view(at, &op, sent, answer);
-        if let Operation::Truncate { up_to, seen, .. } = op
-            && self.open_truncates.remove(&call).is_some()
-        {
-            // The journal never trims past the end the caller saw, and a
-            // copy of the call (a resend of the handle) can apply
-            // after the answer, on a longer log: so an applied truncate
-            // permits first_seq up to `min(up_to, seen)`, never more.
-            let raised = match answer {
-                Answer::Trimmed(_) | Answer::Unknown => up_to.0.min(seen.0),
-                _ => 0,
-            };
-            self.truncated = self.truncated.max(raised);
-        }
+        self.truncate_ended(call, &op, answer);
         if let Some(verdict) = verdict {
             return Some(verdict);
         }
@@ -347,12 +347,17 @@ impl Chain {
         match (op, answer) {
             (Operation::Write { .. }, Answer::TooLarge) => None,
             (
-                Operation::Write { seq, blocks, .. },
+                Operation::Write {
+                    leader,
+                    seq,
+                    blocks,
+                },
                 Answer::Written { seq: got, count } | Answer::Duplicate { seq: got, count },
             ) => {
-                // A write of many writers names no position: the journal
-                // gives it one, and the answer names it.
-                let seq = if self.many { *got } else { seq };
+                // Many writers name no position while nobody leads: the
+                // journal gives the write one, and the answer names it.
+                let placed = self.many && leader.0 == 0;
+                let seq = if placed { *got } else { seq };
                 if *got != seq || *count != blocks.len() as u64 {
                     return Some(red(
                         at,
@@ -376,9 +381,9 @@ impl Chain {
                     view,
                 },
             ) => self.records(at, call, (from, max), *got, blocks, view),
-            // The judge of the writers turns red on it: a write of many
-            // writers names no position.
-            (Operation::Write { .. }, Answer::Truncated(_)) if self.many => None,
+            // The judge of the inputs turns red on it: a write under no
+            // leader names no position.
+            (Operation::Write { leader, .. }, Answer::Truncated(_)) if leader.0 == 0 => None,
             (
                 Operation::Read { from: position, .. } | Operation::Write { seq: position, .. },
                 Answer::Truncated(view),
@@ -392,7 +397,7 @@ impl Chain {
                     ),
                 )
             }),
-            (op, answer) => (!fits(&op, answer, self.many)).then(|| {
+            (op, answer) => (!fits(&op, answer)).then(|| {
                 red(
                     at,
                     format!(
@@ -417,10 +422,9 @@ fn positions(start: u64, blocks: &[Block]) -> impl Iterator<Item = (u64, Block)>
         .map(move |(offset, block)| (start.saturating_add(offset), block))
 }
 
-/// Can `answer` answer `op`, on a journal with many writers when `many`? A
-/// system that answers a read with a write's answer broke its own protocol.
-/// A many-writer journal refuses every `SetLeader` as the wrong mode.
-fn fits(op: &Operation, answer: &Answer, many: bool) -> bool {
+/// Can `answer` answer `op`? A system that answers a read with a write's
+/// answer broke its own protocol.
+fn fits(op: &Operation, answer: &Answer) -> bool {
     match op {
         Operation::Write { .. } => matches!(
             answer,
@@ -428,7 +432,6 @@ fn fits(op: &Operation, answer: &Answer, many: bool) -> bool {
                 | Answer::Duplicate { .. }
                 | Answer::Refused(_)
                 | Answer::Truncated(_)
-                | Answer::WrongMode(_)
                 | Answer::Unknown
         ),
         Operation::Read { .. } => matches!(
@@ -437,14 +440,8 @@ fn fits(op: &Operation, answer: &Answer, many: bool) -> bool {
         ),
         Operation::Truncate { .. } => matches!(
             answer,
-            Answer::Trimmed(_)
-                | Answer::TruncateRefused(_)
-                | Answer::WrongMode(_)
-                | Answer::Unknown
+            Answer::Trimmed(_) | Answer::TruncateRefused(_) | Answer::Unknown
         ),
-        Operation::SetLeader { .. } if many => {
-            matches!(answer, Answer::WrongMode(_) | Answer::Unknown)
-        }
         Operation::SetLeader { .. } => matches!(
             answer,
             Answer::Leader(_) | Answer::LeaderRefused(_) | Answer::Unknown

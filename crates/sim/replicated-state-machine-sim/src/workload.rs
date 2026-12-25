@@ -216,7 +216,10 @@ impl OneWrite for OneBlock<'_> {
         // The refusal names the writer, and the next call replaces it.
         let mut old = None;
         for _ in 0..2 {
-            let lead = Operation::SetLeader { new, old };
+            let lead = Operation::SetLeader {
+                new: Some(new),
+                old,
+            };
             match self.journal.call(&lead, timeout).await {
                 Answer::LeaderRefused(view) => old = view.leader,
                 Answer::Leader(view) => {

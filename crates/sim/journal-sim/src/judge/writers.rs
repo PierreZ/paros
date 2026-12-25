@@ -1,9 +1,9 @@
-//! The judge of a many-writer journal ([`Writers::Many`]): each write lands
+//! The judge of a journal with many writers ([`Writers::Many`]): each write lands
 //! once, whole, at the position its answer names, and after every write
 //! that was acknowledged before it was sent.
 //!
-//! A many-writer journal does not deduplicate in its log: a write names no
-//! position, and only the client table runs a request once
+//! While a journal has no leader, its log does not deduplicate: a write names
+//! no position, and only the client table runs a request once
 //! (`301b57d:specs/tla/many-writers/`, check `OnceInJournal`). Each block carries a
 //! nonce that names its writer and its write, so the judge finds every
 //! block of a write wherever the journal shows it: in the answer to the
@@ -17,15 +17,16 @@
 //!   write: a write lands whole, also one answered `Unknown`;
 //! - two writes sent one nonce (a fault of the workload, which would make
 //!   this judge blind);
-//! - a write that the journal refused (`Refused`, `WrongMode`, `TooLarge`)
-//!   shows anywhere;
+//! - a write that the journal refused shows anywhere. A write under a leader
+//!   may be sent again as a new request, so a refusal rules it out only when
+//!   the write was sent once, or when the journal was past its position;
 //! - a write lands below the end of a write that was acknowledged before it
 //!   was sent: the real-time order of a linearizable journal;
-//! - a write is answered `Duplicate` or `Truncated`: a many-writer journal
-//!   judges no retry and no position;
+//! - a write under no leader is answered `Duplicate` or `Truncated`: the
+//!   journal judges no retry and no position there;
 //! - a client of the client table sends a request while an earlier request
 //!   of it waits for its reply ([`Event::Sent`]): one request in flight for
-//!   each client. This rule holds in every writer mode.
+//!   each client. This rule holds with one writer too.
 //!
 //! A write answered `Unknown` may land once, or never. The judge reads
 //! nothing but the requests in flight before [`Event::Writers`] names many
@@ -38,7 +39,7 @@ use crate::event::{CallId, Event, Stamped};
 use crate::judge::{Calls, Judge, Verdict, red};
 use crate::operation::{Answer, Block, Operation, Writers as Mode};
 
-/// Turns red when a write of a many-writer journal lands twice, in pieces,
+/// Turns red when a write of one of many writers lands twice, in pieces,
 /// after a refusal, or before a write acknowledged ahead of it.
 #[derive(Debug, Default)]
 pub struct Writers {
@@ -53,6 +54,8 @@ pub struct Writers {
     landed: BTreeMap<CallId, (u64, u64)>,
     /// The number of blocks of each write that was sent.
     lens: BTreeMap<CallId, u64>,
+    /// How many times each call was sent.
+    sends: BTreeMap<CallId, u64>,
     /// The places of the writes that showed: each first position, with the
     /// write and its number of blocks. No two overlap.
     places: BTreeMap<u64, (CallId, u64)>,
@@ -84,6 +87,9 @@ impl Writers {
             matches!(&event.event, Event::Call { call, .. } if self.calls.get(*call).is_none());
         self.calls.observe(event);
         let at = event.seq;
+        if let Event::Call { call, .. } = &event.event {
+            *self.sends.entry(*call).or_default() += 1;
+        }
         match &event.event {
             Event::Call {
                 call,
@@ -118,7 +124,23 @@ impl Writers {
     fn answer(&mut self, at: u64, call: CallId, answer: &Answer) -> Option<Verdict> {
         let (op, _) = self.calls.get(call)?;
         match (op.clone(), answer) {
-            (Operation::Write { blocks, .. }, Answer::Written { seq, count }) => {
+            (Operation::Write { leader, .. }, Answer::Duplicate { .. } | Answer::Truncated(_))
+                if leader.0 == 0 =>
+            {
+                Some(red(
+                    at,
+                    format!(
+                        "write call {} was answered {}: a write under no leader is judged for no \
+                     retry and no position",
+                        call.0,
+                        answer.kind()
+                    ),
+                ))
+            }
+            (
+                Operation::Write { blocks, .. },
+                Answer::Written { seq, count } | Answer::Duplicate { seq, count },
+            ) => {
                 let verdict = shown(seq.0, &blocks).find_map(|(p, b)| self.land(at, p, b));
                 let end = seq.0.saturating_add(*count);
                 if self.acked.is_none_or(|(highest, _)| end > highest) {
@@ -126,21 +148,19 @@ impl Writers {
                 }
                 verdict
             }
-            (Operation::Write { .. }, Answer::Duplicate { .. } | Answer::Truncated(_)) => {
-                Some(red(
-                    at,
-                    format!(
-                        "write call {} was answered {}: a many-writer journal judges no retry \
-                         and no position",
-                        call.0,
-                        answer.kind()
-                    ),
-                ))
-            }
             (
-                Operation::Write { .. },
-                Answer::Refused(_) | Answer::WrongMode(_) | Answer::TooLarge,
+                Operation::Write { leader, seq, .. },
+                Answer::Refused(_) | Answer::Truncated(_) | Answer::TooLarge,
             ) => {
+                let once = leader.0 == 0 || self.sends.get(&call) == Some(&1);
+                let never = match answer {
+                    Answer::TooLarge => true,
+                    Answer::Refused(view) => once || view.next_seq > seq,
+                    _ => once,
+                };
+                if !never {
+                    return None;
+                }
                 self.refused.entry(call).or_insert(at);
                 self.landed.get(&call).map(|(position, by)| {
                     red(

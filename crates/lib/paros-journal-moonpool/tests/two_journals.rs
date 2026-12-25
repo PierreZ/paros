@@ -458,7 +458,7 @@ async fn written_and_read(
 ) -> SimulationResult<()> {
     // The two journals have the same writer.
     let writer = LeaderUuid(41);
-    until_answered(async || match handle.set_leader(writer, None).await {
+    until_answered(async || match handle.set_leader(Some(writer), None).await {
         // A set leader asked again may find itself already applied.
         Err(CallError::LeaderRefused(view)) if view.leader == Some(writer) => Ok(view),
         answer => answer,
