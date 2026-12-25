@@ -111,6 +111,7 @@
 //! read what a journal does while a slower one settles.
 
 pub mod gate;
+pub mod work;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
