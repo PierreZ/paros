@@ -7,7 +7,7 @@
 
 use std::fmt;
 use std::fs::{File, TryLockError};
-use std::io::IsTerminal as _;
+use std::io::{ErrorKind, IsTerminal as _};
 use std::path::Path;
 use std::pin::pin;
 use std::process::ExitCode;
@@ -53,7 +53,12 @@ fn main() -> ExitCode {
     match machine(&flags) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            error!("{error}");
+            match &error {
+                MachineError::Failed(failed) if failed.kind() == ErrorKind::AddrInUse => {
+                    error!("{error}: another process listens on {}", flags.listen);
+                }
+                _ => error!("{error}"),
+            }
             ExitCode::from(match error {
                 MachineError::Failed(_) => AGAIN,
                 MachineError::Broken(_) => BROKEN,
