@@ -73,8 +73,8 @@ Node details:
 
 `status` needs one node that answers, and no controller. A fact that it could
 not read prints as `unknown`. The command ends in 12 seconds at most: what it did
-not read by then prints as `unknown`. With a `--timeout` below 12 seconds, the
-command can end with the error of the timeout and print no fact. The exit code is
+not read by then prints as `unknown`. A `--timeout` below 16 seconds makes it
+shorter: each node gets less time to answer, so a slow one can show as `DOWN`. The exit code is
 0 when the thing that it asked about is available, and 1 when it is not: a journal
 does not answer, a node is down, or nobody could say.
 
@@ -158,19 +158,22 @@ are not there. `journal claim` takes the journal from the program that writes it
 and from everyone. A program that claims it later can write again. `journal release`
 opens it to everyone again, for example when the program that claimed it is gone.
 **Both stop a program that claimed the journal and still runs:** it is refused at
-its next write. `status journal` says who writes. When `claim` or `release` gets no
+its next write. No `parosctl` command writes a claimed journal, also not for the
+person who claimed it: `claim` is there to stop the writes. `status journal` says
+who writes. When `claim` or `release` gets no
 answer, look there first: a second run stops whoever claimed the journal since.
 
 ```
 $ parosctl journal claim acme/orders
-Journal acme/orders claimed, nobody else writes it (24 ms)
+Journal acme/orders claimed (24 ms)
+Writes are refused until: parosctl journal release acme/orders
 
 $ parosctl journal write acme/orders no
-Error: journal acme/orders is claimed: the records are not in it
+Error: journal acme/orders is claimed: these records are not in it
 Open it to everyone, and stop whoever claimed it: parosctl journal release acme/orders
 
 $ parosctl journal release acme/orders
-Journal acme/orders released, everyone writes it (25 ms)
+Journal acme/orders released, everyone can write it (25 ms)
 ```
 
 When no answer comes, `write` says that the records can be there, now or later.

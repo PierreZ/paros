@@ -1,4 +1,4 @@
-//! What `write` and `read` do to a journal, and the text that they print.
+//! What `write`, `claim`, `release` and `read` do to a journal, and the text that they print.
 
 use std::fmt::Write as _;
 use std::future::poll_fn;
@@ -130,7 +130,10 @@ pub(crate) async fn claim<P: RpcProviders, T: Terminal>(
         taken.map_err(|error| maybe_done(path, error))?;
         let millis = out.clock().saturating_sub(start).as_millis();
         out.say(&Answer {
-            text: format!("Journal {path} claimed, nobody else writes it ({millis} ms)\n"),
+            text: format!(
+                "Journal {path} claimed ({millis} ms)\n\
+                 Writes are refused until: parosctl journal release {path}\n"
+            ),
             json: json!({"journal": path.to_string(), "writer": writer(true), "millis": millis}),
         })
     })
@@ -156,8 +159,10 @@ pub(crate) async fn release<P: RpcProviders, T: Terminal>(
         }
         let millis = out.clock().saturating_sub(start).as_millis();
         let text = match leader {
-            Some(_) => format!("Journal {path} released, everyone writes it ({millis} ms)\n"),
-            None => format!("Journal {path} was not claimed, everyone writes it ({millis} ms)\n"),
+            Some(_) => format!("Journal {path} released, everyone can write it ({millis} ms)\n"),
+            None => {
+                format!("Journal {path} was not claimed, everyone can write it ({millis} ms)\n")
+            }
         };
         out.say(&Answer {
             text,

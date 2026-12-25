@@ -45,8 +45,8 @@ use paros_journal::config::Role;
 use paros_journal::wire::Members;
 use paros_protocol::Health;
 
-pub(crate) use gather::gather_about;
 pub use gather::{FACTS, LONGEST, gather};
+pub(crate) use gather::{Limits, gather_about};
 pub use views::{cell, view};
 
 /// What stands for the tenant of the two journals of the cell.

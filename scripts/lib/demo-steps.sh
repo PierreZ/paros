@@ -126,7 +126,7 @@ step_claim() {
   if refusal=$(parosctl journal write acme/orders no 2>&1); then
     fail "a write to a claimed journal ended with code 0: $refusal"
   fi
-  grep -q "is claimed: the records are not in it" <<<"$refusal" ||
+  grep -q "is claimed: these records are not in it" <<<"$refusal" ||
     fail "a claimed journal said: $refusal"
   parosctl journal release acme/orders
   says "^  Writer  *- everyone$" parosctl status journal acme/orders

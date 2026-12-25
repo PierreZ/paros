@@ -58,9 +58,9 @@ program can claim the journal to be its only writer. `journal claim` does the sa
 hand:
 
 ```sh
-parosctl journal claim acme/orders       # Journal acme/orders claimed, nobody else writes it
+parosctl journal claim acme/orders       # Journal acme/orders claimed
 parosctl journal write acme/orders no    # Error: journal acme/orders is claimed
-parosctl journal release acme/orders     # Journal acme/orders released, everyone writes it
+parosctl journal release acme/orders     # Journal acme/orders released, everyone can write it
 ```
 
 ## Kill one node

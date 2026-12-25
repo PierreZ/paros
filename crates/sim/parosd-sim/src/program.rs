@@ -1009,6 +1009,13 @@ impl Runtime {
                     self.record
                         .count("status with a lost store on a machine that answers");
                 }
+                for seen in counted.values() {
+                    self.record.count(if seen.claimed {
+                        "status of a claimed journal"
+                    } else {
+                        "status of a journal that everyone writes"
+                    });
+                }
                 let down = states.values().any(|one| *one == MachineState::Silent);
                 self.record.count(match (down, is_whole(cell)) {
                     (true, false) => "status showed a replaced machine and one that is down",

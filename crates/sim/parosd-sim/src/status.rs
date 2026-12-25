@@ -9,7 +9,8 @@
 //!
 //! The records of a journal hold each write that had its answer before the calls. In
 //! the quiet tail, its positions are between those that a read gives before the
-//! calls and after them ([`miscounted`]).
+//! calls and after them, and it says who writes: one program that claimed the
+//! journal, or everyone ([`miscounted`]).
 //!
 //! A `status` never takes longer than [`LONGEST`].
 //!

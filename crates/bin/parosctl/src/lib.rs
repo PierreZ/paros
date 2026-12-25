@@ -233,7 +233,7 @@ pub enum JournalCommand {
         #[arg(value_name = "RECORD")]
         records: Vec<String>,
     },
-    /// Claim a journal: nobody else writes it until a release
+    /// Claim a journal: `journal write` is refused until a release
     ///
     /// The command takes the journal also from a program that claimed it, and
     /// that program is refused at its next write. A program that claims the
@@ -394,7 +394,7 @@ impl CommandError {
             Self::Client(ClientError::NotReady) => "cell_not_ready",
             Self::Client(_) => "cell",
             Self::Journal(_, JournalError::NoAnswer) => "journal_no_answer",
-            Self::Journal(_, JournalError::Deposed) => "writer_replaced",
+            Self::Journal(_, JournalError::Busy) => "journal_busy",
             Self::Journal(_, JournalError::Trimmed(_)) => "records_gone",
             Self::Journal(..) => "journal",
             Self::TenantExists(_) => "tenant_exists",
@@ -440,6 +440,9 @@ impl CommandError {
                 "{STATUS}\nLook for the records: parosctl journal read {path}"
             )),
             // A second run stops whoever claimed the journal since.
+            Self::Journal(path, JournalError::Busy) => Some(format!(
+                "See who writes it before you try again: parosctl status journal {path}"
+            )),
             Self::MaybeDone(path) => Some(format!(
                 "See who writes it before you try again: parosctl status journal {path}"
             )),
@@ -471,7 +474,7 @@ impl fmt::Display for CommandError {
                 "journal {path} did not answer: it can still do what the command asked, or have done it"
             ),
             Self::Claimed(path) => {
-                write!(f, "journal {path} is claimed: the records are not in it")
+                write!(f, "journal {path} is claimed: these records are not in it")
             }
             Self::LineTooLarge(line) => write!(
                 f,
@@ -682,7 +685,8 @@ impl Command {
                     Level::Journal { journal } => Some(journal),
                     _ => None,
                 };
-                let facts = status::gather_about(client, status::FACTS, about).await;
+                let limits = status::Limits::within(client.calls().patience().total);
+                let facts = status::gather_about(client, limits, about).await;
                 let (answer, available) = status::view(level, &facts)?;
                 out.say(&answer)?;
                 return if available {

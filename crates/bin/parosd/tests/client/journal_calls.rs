@@ -75,7 +75,7 @@ fn value(record: &str) -> Value {
 enum Said {
     /// "Committed", from this position.
     Committed(u64),
-    /// "The records are not in it", because of another program.
+    /// "These records are not in it", because of another program.
     Refused,
     /// It failed before the records were sent.
     NotSent,
@@ -1124,14 +1124,15 @@ async fn claimed_command(ctx: &SimContext) -> SimulationResult<()> {
     writer("everyone").await?;
     says(
         "release",
-        "Journal acme/orders was not claimed, everyone writes it\n",
+        "Journal acme/orders was not claimed, everyone can write it\n",
     )
     .await?;
     // The second one claims it from the first one.
     for n in 0..2 {
         says(
             "claim",
-            "Journal acme/orders claimed, nobody else writes it\n",
+            "Journal acme/orders claimed\n\
+             Writes are refused until: parosctl journal release acme/orders\n",
         )
         .await?;
         writer("only the program that claimed it").await?;
@@ -1142,7 +1143,7 @@ async fn claimed_command(ctx: &SimContext) -> SimulationResult<()> {
     }
     says(
         "release",
-        "Journal acme/orders released, everyone writes it\n",
+        "Journal acme/orders released, everyone can write it\n",
     )
     .await?;
     writer("everyone").await?;
@@ -1356,10 +1357,13 @@ async fn time_limit(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     ctx.time().sleep(LIMIT).await.map_err(failed)?;
     let read = timed(LIMIT, &["journal", "read", ORDERS]).await?;
     assert!(read.is_err(), "{read:?}");
-    // `status` still prints what the machine knows.
+    // Also in a short time, `status` prints what the machine knows.
     let person = Person::default();
-    let words = ["status", "journal", ORDERS];
+    let words = ["--timeout", "3", "status", "journal", ORDERS];
+    let began = ctx.time().now();
     let ended = types(ctx, &person, &words).await?;
+    let took = ctx.time().now().saturating_sub(began);
+    assert!(took <= Duration::from_secs(3) + POLL, "{took:?}");
     let shown = person.printed();
     assert!(ended.is_err(), "{shown}");
     assert!(

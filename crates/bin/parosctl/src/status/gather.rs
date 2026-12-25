@@ -28,8 +28,8 @@ use crate::JournalPath;
 
 use super::{Asked, Controller, ControllerFact, Facts, JournalFact, MachineFact};
 
-/// How long a machine is asked who it is, and the controller for the health.
-/// The network can refuse a try with no fault of the machine: such a try is
+/// How long a machine is asked who it is, and the controller for the health, when
+/// the command has the time. The network can refuse a try with no fault of the machine: such a try is
 /// made again in this time. A try with no answer at all takes the whole time.
 const ANSWER: Duration = Duration::from_secs(2);
 
@@ -40,6 +40,27 @@ pub const FACTS: Duration = Duration::from_secs(8);
 /// The longest time of a [`gather()`] with [`FACTS`]: the addresses of the
 /// caller, the facts, and the addresses that only the cell knows.
 pub const LONGEST: Duration = FACTS.saturating_add(ANSWER.saturating_mul(2));
+
+/// The time limits of one [`gather()`].
+#[derive(Clone, Copy)]
+pub(crate) struct Limits {
+    /// How long a machine is asked who it is, and the controller for the health.
+    answer: Duration,
+    /// How long the calls for the facts take, all together.
+    facts: Duration,
+}
+
+impl Limits {
+    /// The limits of a gather that ends in `total`. With less time than [`LONGEST`],
+    /// each step gets less, and what is not read is unknown.
+    pub(crate) fn within(total: Duration) -> Self {
+        let part = total.min(LONGEST) / 6;
+        Self {
+            answer: part,
+            facts: part * 4,
+        }
+    }
+}
 
 /// The calls for the facts ask again soon. Their time limit is [`FACTS`].
 const TRY: Patience = Patience {
@@ -74,17 +95,26 @@ impl<P: RpcProviders> Until<P> {
 /// Asks the cell of `client` for everything that `status` prints. The calls
 /// for the facts take no longer than `facts_for` together.
 pub async fn gather<P: RpcProviders>(client: &Client<P>, facts_for: Duration) -> Facts {
-    gather_about(client, facts_for, None).await
+    let limits = Limits {
+        answer: ANSWER,
+        facts: facts_for,
+    };
+    gather_about(client, limits, None).await
 }
 
 /// As [`gather()`], and with a journal in `about` it asks for no other journal. A
 /// node that lost its controller still knows where a journal is, and lists none.
 pub(crate) async fn gather_about<P: RpcProviders>(
     client: &Client<P>,
-    facts_for: Duration,
+    limits: Limits,
     about: Option<&JournalPath>,
 ) -> Facts {
-    let mut asked = who(client, client.calls().machines().iter().copied()).await;
+    let mut asked = who(
+        client,
+        client.calls().machines().iter().copied(),
+        limits.answer,
+    )
+    .await;
     let up: Vec<SocketAddr> = (asked.iter())
         .filter(|(_, asked)| **asked != Asked::Silent)
         .map(|(socket, _)| *socket)
@@ -105,12 +135,12 @@ pub(crate) async fn gather_about<P: RpcProviders>(
                 .providers()
                 .time()
                 .timer()
-                .saturating_add(facts_for),
+                .saturating_add(limits.facts),
             client: client.reaching(up, TRY),
         };
         let (machines, (controller, named), journals, tenants) = Box::pin(join4(
             machines(&near),
-            controller(&near),
+            controller(&near, limits.answer),
             async {
                 match about {
                     Some(_) => Default::default(),
@@ -128,7 +158,7 @@ pub(crate) async fn gather_about<P: RpcProviders>(
         let more = machines.iter().flat_map(BTreeMap::values);
         let more: BTreeSet<SocketAddr> = more.map(|machine| machine.socket).collect();
         let more = more.into_iter().filter(|at| !asked.contains_key(at));
-        asked.extend(who(client, more).await);
+        asked.extend(who(client, more, limits.answer).await);
         (facts.machines, facts.controller, facts.tenants) = (machines, controller, tenants);
         facts.named = named;
         [facts.control, facts.election] = journals;
@@ -150,9 +180,10 @@ fn every<F: Future>(each: impl Iterator<Item = F>) -> impl Future<Output = Vec<F
 async fn who<P: RpcProviders>(
     client: &Client<P>,
     sockets: impl Iterator<Item = SocketAddr>,
+    within: Duration,
 ) -> BTreeMap<SocketAddr, Asked> {
     let one = |socket| async move {
-        let asked = match client.calls().who(socket, ANSWER).await {
+        let asked = match client.calls().who(socket, within).await {
             Who::Silent => Asked::Silent,
             Who::Answers => Asked::Answers,
             Who::Machine(id) => Asked::Is(id),
@@ -180,12 +211,15 @@ async fn machines<P: RpcProviders>(near: &Until<P>) -> Option<BTreeMap<MachineId
 
 /// The controller that a machine names, when it answers as the controller.
 /// Else what the machines say of it.
-async fn controller<P: RpcProviders>(near: &Until<P>) -> (Option<ControllerFact>, Controller) {
+async fn controller<P: RpcProviders>(
+    near: &Until<P>,
+    within: Duration,
+) -> (Option<ControllerFact>, Controller) {
     let calls = near.client.calls();
     let asks = calls.machines().iter();
     let mut named = Controller::Unknown;
     let mut answer = None;
-    for said in join_all(asks.map(|machine| calls.health(*machine, ANSWER))).await {
+    for said in join_all(asks.map(|machine| calls.health(*machine, within))).await {
         match said {
             Named::Silent(at) => named = Controller::Silent(at),
             Named::None if named == Controller::Unknown => named = Controller::None,
