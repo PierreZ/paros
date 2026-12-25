@@ -1213,3 +1213,56 @@ fn a_beat_ends_the_wait_for_a_lost_next_page() {
         "the answer of the beat's pull asks for the next page again"
     );
 }
+
+/// The answer of a request for a next page that moves nothing ends the wait
+/// for it: the next page that moves the prefix below the beat asks for the
+/// next one again, before the beat (#2178).
+#[test]
+fn a_late_answer_that_moves_nothing_ends_the_wait() {
+    let mut n = node(1, &[0, 1, 2]);
+    let b = n.hard_state().max_promised_ballot;
+    let page = |slots: std::ops::Range<u64>| -> BTreeMap<Slot, (Ballot, Command)> {
+        slots
+            .map(|s| (Slot(s), (ballot(7, 0), crate::journal::Command::Noop)))
+            .collect()
+    };
+    let asked = |n: &mut ColocatedNode| -> Vec<(NodeId, Slot)> {
+        drain(n)
+            .into_iter()
+            .filter_map(|(to, m)| match m {
+                Message::CatchUpRequest { from_slot, .. } => Some((to, from_slot)),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut message = beat(0, b).commit(Some(Slot(20)));
+    if let Message::Heartbeat { beat, .. } = &mut message {
+        *beat = 1;
+    }
+    n.step(message);
+    assert_eq!(asked(&mut n), vec![(NodeId(0), Slot(0))], "the beat pulls");
+    let answer = |n: &mut ColocatedNode, from: u64, slots| {
+        n.step(Message::CatchUpResponse {
+            from: NodeId(from),
+            entries: page(slots),
+        });
+    };
+    answer(&mut n, 0, 0..3);
+    assert_eq!(asked(&mut n), vec![(NodeId(0), Slot(3))], "the chain opens");
+    answer(&mut n, 2, 2..6);
+    assert!(
+        asked(&mut n).is_empty(),
+        "it answers no request for a next page"
+    );
+    answer(&mut n, 0, 3..6);
+    assert!(
+        asked(&mut n).is_empty(),
+        "the answer of the open request moves nothing and asks nothing"
+    );
+    answer(&mut n, 2, 5..8);
+    assert_eq!(
+        asked(&mut n),
+        vec![(NodeId(2), Slot(8))],
+        "with no request open, a page that moves the prefix asks for the next one"
+    );
+}
