@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 
 use super::files;
 use super::files::{
-    clear, commit_failed, damaged_keys, device_failed, merge, open_failed, read_failed, refused,
-    scrub,
+    clear, commit, commit_failed, damaged_keys, device_failed, merge, open_failed, read_failed,
+    refused, scrub,
 };
 use super::{SCRUB_BUDGET, SCRUB_EVERY};
 
@@ -895,11 +895,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         if batch.is_empty() {
             return Ok(());
         }
-        let committed = match journal.commit(batch).await {
-            Ok(()) => merge(journal).await,
-            Err(failed) => Err(commit_failed("a batch of a node did not commit", failed)),
-        };
-        match committed {
+        match commit(journal, batch, "a batch of a node did not commit").await {
             Ok(()) => {
                 *meta = next;
                 self.cleared = cleared;
@@ -1000,7 +996,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             // so that count is only a guard. A full disk can refuse to write
             // a file header again: the file has one good copy until a later
             // pass writes the other one.
-            Ok(found) => merge(journal).await.map(|()| {
+            Ok(found) => merge(journal, 0).await.map(|()| {
                 self.scrubbing.waits = !damaged_keys(journal).is_empty() || self.lost.is_some();
                 let known = self.scrubbing.waits
                     || journal.holds_stale_damage()

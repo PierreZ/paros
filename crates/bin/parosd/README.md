@@ -54,7 +54,8 @@ returns only on an error.
   state of the cell to the machine. It answers the calls that need a new read.
 - `src/controller.rs`: the candidate for the controller of the cell, and the
   controller while the machine has the turn. `src/controller/create.rs`: how
-  it creates a tenant or a journal.
+  it creates a tenant or a journal. `src/controller/seats.rs`: how it gives the
+  seats of a lost machine to the one that replaced it.
 - `src/journal.rs`: opens the two journals of the cell.
 - `src/tasks.rs`: runs the tasks of paros-journal, each on its own store.
 - `src/watch.rs`: what a program sees of the disk that the machine found, of
@@ -90,7 +91,9 @@ The rules of a cell are in `crates/lib/paros-control`, and the design is in
    the machine deletes every store that is left, and tells `Watch::opened`
    first. It gets the plan from another machine and reads the control journal.
    It finds its old id at its own address, and answers that the nodes of that id
-   are lost. The journals heal on their spares. It registers its new id with the
+   are lost. The journals heal on their spares. It also runs the proxy leaders,
+   the batchers and the unbatchers of that id at once, because they keep nothing on
+   disk. It registers its new id with the
    controller, and then it gets new journals.
 6. When its old disk comes back after that, the machine reads that another one
    took its address, and stops with `MachineError::Broken`.

@@ -169,3 +169,62 @@ fn restated_on_a_full_disk(scrubs: bool) {
         assert_eq!(on(&mut sim, floor_on(&disk)).await, Slot(9));
     });
 }
+
+/// A merge that the disk has no room for stops no task: the store goes on
+/// until a batch of its own does not fit, and after a restart it scrubs.
+#[test]
+fn a_merge_on_a_full_disk_stops_no_task() {
+    let mut due = 0;
+    for room in (0..=160_u64).step_by(16) {
+        due += u32::from(merges_on_a_full_disk(room << 10));
+    }
+    assert!(due > 0, "no merge was due on a full disk");
+}
+
+/// Persists votes on a disk with `room` free bytes until one does not fit.
+/// Returns whether the store then needs a merge.
+fn merges_on_a_full_disk(room: u64) -> bool {
+    run(async {
+        let mut sim = SimWorld::new_with_seed(1);
+        sim.set_storage_config(StorageConfiguration::fast_local());
+        let disk = sim.storage_provider(IP);
+        let small = JournalConfig::small;
+        let vote = |round: u64| accept(round % 10, ballot(round, 1), write(round, &[7; 2_000]));
+        let made = Box::pin(async {
+            NodeStore::format(disk.clone(), DIR, ID, small(), config())
+                .await
+                .expect("format");
+            let mut store = NodeStore::new(disk.clone(), DIR, ID, small());
+            store.load().await.expect("load").expect("a mark");
+            for round in 1..=10 {
+                store.persist(&[vote(round)]).await.expect("persist");
+            }
+            store
+        });
+        let mut store = on(&mut sim, made).await;
+        fill(&sim);
+        let space = sim.disk_space(IP).expect("a disk with a limit");
+        let capacity = DiskCapacity::new(space.total_bytes + room);
+        sim.set_disk_capacity(IP, Some(capacity));
+
+        let mut refused = None;
+        for round in 11..200 {
+            if let Err(error) = on(&mut sim, store.persist(&[vote(round)])).await {
+                refused = Some(error);
+                break;
+            }
+        }
+        // With enough room for the copies, the merges keep the store going.
+        if let Some(error) = refused {
+            assert!(error.to_string().contains("did not commit"), "{error}");
+        }
+
+        let mut store = NodeStore::new(disk.clone(), DIR, ID, small());
+        let image = on(&mut sim, store.load()).await;
+        image.expect("load on the full disk").expect("a mark");
+        fill(&sim);
+        let due = store.open.as_ref().expect("open").0.needs_merge();
+        verdict(&mut sim, &mut store).await;
+        due
+    })
+}

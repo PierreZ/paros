@@ -33,6 +33,15 @@ between them. A machine restarts every few seconds in most windows, and a
 controller needs about 25 seconds to serve. So in a long window few controllers
 serve, and only a seed in waves surely strikes one that does.
 
+In a third kind of run (`src/replacements.rs`), every first machine loses its
+disk, one after the other, and then the whole cell restarts. After that, no
+machine that the plan names is left. `src/line.rs` cuts, stalls and delays no
+controller there, because the cell needs one that serves after each loss. It
+still stops one just after a write, and loses the answers of truncates. The
+fault engine decides whether a machine can lose its disk, so a hard level can
+end before the last first machine is gone. The test at `Calm` requires that it
+gets there (`a_cell_outlives_every_first_machine`).
+
 moonpool's fault engine chooses the faults. It takes down and wipes as many
 machines as the journals can lose, never more. After the faults stop, the cell
 must form if it did not (or `cell init` must say that a journal lost too many
@@ -61,9 +70,19 @@ state.
   answer says.
 - **Booked**: a machine runs a task that the control journal does not book
   there.
-- **Shape**: two tasks of one role of a journal are on one machine.
+- **Seats**: a journal is born with fewer spares than the machines in service can
+  give. Or, after the faults stop, an address that carried a node, a matchmaker,
+  a controller or a task with an index of a journal has no machine in service
+  that carries one. Or a machine that lost its disk is in the cell, and it never
+  ran a proxy leader, a batcher or an unbatcher that the machine before it had in
+  one of the two journals of the cell. The judge reads the records itself, and does not ask the rule of
+  the controller.
+- **Spares**: a node of a cell gets the call to retire. Nobody asks for it, the
+  matchmakers refuse the node for ever, and its machine gets no other one.
+- **Shape**: two tasks of one role of a journal are on one machine in service.
 - **Whole again**: after the faults stop, a machine does not run a task that is
   booked on it and that keeps nothing on disk. A task that ended does not run.
+  A machine that the harness holds down is judged from the time that it is back.
 - **One state**: a machine that is asked for a created journal says that there is
   none, or gives another booking. The client names the position of the creation,
   or none, as a new client.
@@ -98,15 +117,19 @@ state.
   and always when another machine lost its disk before, or when some journals can
   heal without a machine and others cannot. It takes only a machine that every
   journal can heal without or go on without: the nodes in force that are left are
-  a quorum of each phase, enough matchmakers are left, and each role with no disk
-  keeps one task.
+  a quorum of each phase, most matchmakers in force are left, with enough stores
+  for the set, and each role with no disk keeps one task.
 - **Lost machines that stay away**: while the machine that is down, and one that
-  lost its disk before, stay away, a journal takes no write, or, when it has
-  enough spare nodes to heal, does not settle. A machine that comes back with an empty disk is a
+  lost its disk before, stay away, a journal takes no write, does not move its
+  matchmakers off them, or, when it has
+  enough spare nodes to heal, does not settle. After every journal healed, the
+  harness stops one more machine in the same way, and the judge starts again: up
+  to three machines are down at once in a cell of six. A machine that comes back with an empty disk is a
   new one: no task of the old one runs on it.
 - **Short of a spare node**: a journal of four machines has no spare node, and one
-  of five machines has none after a lost disk. It cannot heal without one machine
-  more, so that machine comes back at the end. Before that, the journal takes a
+  of five machines has none while one machine is down. It cannot heal without one
+  machine more, so the machine that stopped last comes back at the end, and the
+  ones before it stay down. Before that, the journal takes a
   write, gives every record and moves its matchmakers off the machine, and the
   new set serves. After it, every journal settles, every task with no disk runs
   and `status` tells the truth.
@@ -139,10 +162,12 @@ last "formatted" record. `LosesManifest` loses the whole manifest with no fault.
 `NoDiskless` is one machine that runs no task without a disk (controller, proxy
 leader, batcher, unbatcher) after a restart: the journals still answer on the
 tasks of the other machines, and only the judge "whole again" sees it.
-`TwoProxyLeaders` leaves a journal two proxy leaders of its three, so the loss
+`WaitsForSeat` is a machine that lost its disk and runs no task of the machine
+before it until it starts again with the seat. `TwoProxyLeaders` leaves a journal two proxy leaders of its three, so the loss
 of two machines can end its writes.
 `PastTheEdge` stops two machines that carry members of one grid: that journal
 must not settle.
+`RetiresNodes` makes the controllers of the journals ask each node to retire.
 `MatchmakersStay` loses what the controllers of the journals send to the
 matchmakers while a machine is held down: the sets stay on that machine.
 `StopsReading` is a machine that reads the control journal one time after its
@@ -164,7 +189,9 @@ tasks lost their store (`StatusForgetsLostTasks`), and has no time limit
 again and links to the last block that it wrote. `ChainTrustsSilence` is one that
 takes a write with no answer for one that landed. `RegistersUnasked` writes the
 registration of an id that no machine has. `StopsWithNoFault` is a
-machine that stops as if its disk had failed. `NeverTruncates` writes no checkpoint.
+machine that stops as if its disk had failed. `NeverSeats` loses
+each record that gives the seats of a lost machine. `FewSpares` books one new
+journal in two with no spares. `NeverTruncates` writes no checkpoint.
 `TruncatesAtOnce` tries a truncate with no answer again before it takes a request. A judge
 must turn each one red.
 
@@ -177,6 +204,7 @@ target/campaigns/cell run wipe 12 6            # a cell of six machines
 target/campaigns/cell replay wipe <seed>
 target/campaigns/cell waves wipe 4
 target/campaigns/cell replay-waves wipe <seed>
+target/campaigns/cell replaces calm 4
 target/campaigns/cell older-manifest reboot 8
 ```
 

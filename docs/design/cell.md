@@ -77,6 +77,17 @@ test them.
   machine, reads the control journal itself, finds its old id at its own
   address, and answers that the nodes of that id are lost. The journals
   replace them with no controller.
+- **It runs at once what needs no seat.** The proxy leaders, the batchers and
+  the unbatchers of the old id keep nothing on disk, and their journals call them
+  at this address. So the new machine runs them as soon as it has the plan, with
+  no controller, and writes nothing in its manifest. When the seat comes, it
+  writes the task in its manifest, and the one that runs goes on. Without this
+  rule a journal of the cell misses one unbatcher in three until a controller
+  gives the seat, and the slots that this one owes get no answer. On slow disks
+  the journal of the election then loses each controller before it gives a seat
+  (#2149 (a cell with no controller on slow disks)). A node, a matchmaker and a controller of a journal wait for the
+  seat, which gives them a new id: a store that is empty never answers for a
+  lost one.
 - **It then registers its new id.** Before the controller writes that, it asks
   the address of the machine for its id. So the late first call of an id that
   lost its disk replaces nobody. A machine that reads that its own id was
@@ -88,8 +99,15 @@ test them.
   leaders, batchers and unbatchers. A later
   default never changes a journal that exists.
 - **A journal heals itself.** Each journal has its own controllers and up to
-  two spare nodes and two spare matchmakers. The cell controller does not
-  take part.
+  two spare nodes and two spare matchmakers. They move the journal off a lost
+  machine, and the cell controller does not take part.
+- **A new machine takes the seats of the one that it replaced.** The cell
+  controller writes one record (`Command::Seat`) for each journal that had a task
+  on the lost machine, the control journal first. The new machine reads the
+  record and starts a node, a matchmaker and a controller with new ids, and the
+  tasks with an index. The node and the matchmaker are spares. So a journal has
+  its spares again, and it can lose any number of machines, one after the
+  other. While requests wait, the controller gives one seat between two of them.
 
 ## Decisions
 
@@ -153,8 +171,8 @@ test them.
 - A shape survives the loss of one machine, or the cell refuses it.
 
 A proxy leader, a batcher and an unbatcher have an index in place of an id.
-Nothing runs a lost one yet: a new machine at the address gets its index with
-#1912 (new spares), and the configuration of the journal does not change then.
+The machine that replaces a lost one gets its index, at the same address, so the
+configuration of the journal does not change.
 One of each role is enough to work, so three of each live through the loss of two
 machines, as the nodes of a journal with two spares do.
 
@@ -209,7 +227,8 @@ seven, so every group is a team. Copysets start to matter in a larger cell.
 `crates/sim/parosd-sim` draws them at random: it runs five machines (and one
 campaign each with four and with six), forms the
 cell, creates journals in it and writes to every journal under faults. It
-covers the first three of this list, and `machine_reads_an_old_state`,
+covers the first three of this list, and `every_first_machine_is_replaced`,
+`create_right_after_a_takeover`, `machine_reads_an_old_state`,
 `machine_dies_before_its_manifest`, `machine_loses_its_disk`,
 `machine_joins_with_no_controller`, `first_machine_loses_its_disk` and
 `open_while_the_journal_heals`. The machines run the real controller, so it
@@ -221,8 +240,7 @@ has one test for each scenario of a client: `two_tenants_use_one_name`,
 `create_answer_is_lost`, `two_clients_create_one_name`,
 `reference_of_a_dead_process`, `machine_reads_an_old_state`,
 `open_while_the_journal_heals`, `client_knows_one_dead_machine` and
-`journal_goes_on_with_no_controller`. No judge covers `too_few_machines_answer` and
-`create_right_after_a_takeover` yet.
+`journal_goes_on_with_no_controller`. No judge covers `too_few_machines_answer` yet.
 
 | Scenario | What must hold |
 |---|---|
@@ -237,7 +255,8 @@ has one test for each scenario of a client: `two_tenants_use_one_name`,
 | `reference_of_a_dead_process` | A call never reaches a later process at the same address |
 | `machine_reads_an_old_state` | It answers "not ready", or a state that holds all that any client created before the call. It stops no task |
 | `machine_dies_before_its_manifest` | It formats the task again, and the task made no promise before |
-| `machine_loses_its_disk` | It comes back under a new id, and each journal heals on its spares |
+| `machine_loses_its_disk` | It comes back under a new id, each journal heals on its spares, and the new machine takes the seats of the old one |
+| `every_first_machine_is_replaced` | Each one loses its disk, one after the other. The cell then restarts as a whole, and every journal has its spares |
 | `too_few_machines_answer` | `create` says "not ready", and works again when four machines answer |
 | `create_right_after_a_takeover` | The new controller knows few machines, and the journal still has its spares |
 | `machine_joins_with_no_controller` | A new machine gets the plan from any machine, and reads the control journal |
@@ -302,10 +321,13 @@ library in its own machine, and the journal of the election is the only server.
   lose before `cell init` ended, it ends with an error that says so, never with "ready".
   The journals can still run, if they moved to their spares in time. Else the
   operator empties the machines and starts again.
-- A journal heals only on the spares that it got at its birth, two at most. The
-  rule that gives it new ones exists, pure (`Cell::missing` in
-  `paros-control`). The controller that writes them comes with #1912 (new
-  spares), inside the MVP.
+- A journal has two spares at most. When more machines of one journal lose
+  their disks before the new ones took the seats, it can stop for good. That
+  takes one election at most, then one record for each journal, then the time
+  that a journal needs to move.
+- `parosctl status` takes the descriptions of the two journals
+  of the cell from the first machine that answers. It can be one that did not
+  read the last seats yet, and then the command shows an older cell.
 - The fault tolerance of `parosctl status` counts only the nodes and the
   matchmakers of a journal, until #1987 adds the other roles. After the loss of
   two machines, a journal can have one proxy leader left, and `status` does not
@@ -315,7 +337,9 @@ library in its own machine, and the journal of the election is the only server.
   does. A client passes over a batcher that does not answer (D20 of
   `docs/design/paper-departures.md`), but a new client does not know which one that is.
 - In a cell of four machines, a lost node has no spare: the journal goes on with
-  three nodes and does not heal before #1912 (new spares). The campaign of four
+  three nodes, and heals when the lost machine joins again with an empty disk and
+  takes its seats. A machine that lost only the store of the node keeps its id, so it
+  gets no new seat and the journal does not heal. The campaign of four
   machines covers a machine that is down and comes back. No campaign covers a
   store that is lost there: the fault engine takes no store that the journal
   cannot replace.

@@ -21,7 +21,7 @@ use moonpool_journal::{Batch, ID_SIZE, Journal, JournalConfig, JournalId, ScrubE
 
 use super::SCRUB_BUDGET;
 use super::files::{
-    clear, commit_failed, damaged, device_failed, failed, merge, open_failed, read_failed,
+    clear, commit, damaged, device_failed, failed, merge, open_failed, read_failed,
 };
 
 /// The id of the moonpool journal of a list. It is no store of a task: the
@@ -106,18 +106,19 @@ impl<P: LocalStorageProvider> EntryList<P> {
     /// caller opens the list again before it uses it.
     pub async fn append(&mut self, entry: Vec<u8>) -> io::Result<()> {
         self.entries.push(entry);
-        self.write(self.entries.len() - 1).await?;
-        merge(&mut self.journal).await
+        self.write(&[self.entries.len() - 1]).await
     }
 
-    /// Writes the entry of `rank` from memory, with the count.
-    async fn write(&mut self, rank: usize) -> io::Result<()> {
+    /// Writes the entries of `ranks` from memory in one batch, with the
+    /// count.
+    async fn write(&mut self, ranks: &[usize]) -> io::Result<()> {
         let mut batch = Batch::new();
         let stamp = self.journal.last_batch() + 1;
-        batch.put(rank as u64, stamp, [0; ID_SIZE], self.entries[rank].clone());
+        for &rank in ranks {
+            batch.put(rank as u64, stamp, [0; ID_SIZE], self.entries[rank].clone());
+        }
         batch.set_meta((self.entries.len() as u64).to_le_bytes());
-        let committed = self.journal.commit(batch).await;
-        committed.map_err(|e| commit_failed("a list does not take an entry", e))
+        commit(&mut self.journal, batch, "a list does not take an entry").await
     }
 
     /// Checks a part of the list against the device, the next part at each
@@ -134,12 +135,14 @@ impl<P: LocalStorageProvider> EntryList<P> {
             Err(ScrubError::Io(ref io)) => return Err(device_failed("a list", io, io)),
             Err(error) => return Err(failed("a list", error)),
         };
-        for rank in 0..self.entries.len() {
-            if bad.iter().any(|(damaged, _)| *damaged == rank as u64) {
-                self.write(rank).await?;
-            }
+        // One batch: a failure leaves no entry repaired and another not.
+        let bad: Vec<usize> = (0..self.entries.len())
+            .filter(|rank| bad.iter().any(|(damaged, _)| *damaged == *rank as u64))
+            .collect();
+        if bad.is_empty() {
+            return merge(&mut self.journal, 0).await;
         }
-        merge(&mut self.journal).await
+        self.write(&bad).await
     }
 }
 

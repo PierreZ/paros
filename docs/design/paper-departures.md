@@ -406,8 +406,8 @@ configuration"). A node also takes a configuration from a matchmaker's refusal: 
   each registration that names it. Any other node that left, voted or not, can be booked again
   (#1711 (a spare again), #1718 (a spare stays a spare), then strict settle rule 5, #1746:
   `journal-controller.md`, "What a controller and a node remember"). So the journal controller
-  retires a node that left only when it does not offer it (its machine holds a member, a
-  matchmaker holds it retired, or a check marked it); an operator may retire one.
+  retires a node that left only when a matchmaker holds it retired or a check marked it; an operator
+  may retire one. A node on the machine of a member is no spare, and it waits.
   Why: a node that did not retire keeps its promises and its votes and answers each Phase 1 that
   needs it, so a new configuration that names it takes nothing away; only the tomb leg keeps a
   retired node out. Check: [`specs/tla/retire-spare/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-spare/) (`Spare = "unvoted"`: the model has no

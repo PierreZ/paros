@@ -111,6 +111,18 @@ pub(crate) fn took(socket: SocketAddr) {
     tracing::info!("the new machine at {socket} is in the cell now");
 }
 
+/// This controller gave the places of the lost machines in `journals` journals
+/// to the machines that replaced them.
+pub(crate) fn seated(journals: usize) {
+    match journals {
+        0 => {}
+        1 => tracing::info!("the new machines take the places of the lost ones in 1 journal"),
+        _ => tracing::info!(
+            "the new machines take the places of the lost ones in {journals} journals"
+        ),
+    }
+}
+
 /// This controller truncated the control journal to its last checkpoint, at
 /// `first`.
 pub(crate) fn truncated(first: Seq) {

@@ -18,15 +18,28 @@ pub fn diskless(role: Role) -> bool {
     }
 }
 
+/// [`shared`], for the tasks of `booking` whose machine is in service. A lost
+/// machine and the one that replaced it have one address.
+#[must_use]
+pub fn crowded(cell: &Cell, booking: &Booking) -> Option<String> {
+    let mut config = cell.describe(booking).config();
+    let lost = booking.tasks();
+    for (role, _) in lost.filter(|(_, on)| !cell.machines()[on].in_service) {
+        match role {
+            Role::Node(id) => drop(config.nodes.remove(&id)),
+            Role::Matchmaker(id) => drop(config.matchmakers.remove(&id)),
+            Role::Controller(id) => drop(config.controllers.remove(&id)),
+            // The one that replaced it runs the same task.
+            Role::ProxyLeader(_) | Role::Batcher(_) | Role::Unbatcher(_) | Role::Replica(_) => {}
+        }
+    }
+    shared(&config)
+}
+
 /// Why the tasks of one role of `config`, the spares included, are not each
 /// at their own address. The loss of one machine must take one acceptor at
 /// most, and one task of each other role.
-///
-/// # Panics
-///
-/// When an address of `config` names no socket: a cell writes each one.
-#[must_use]
-pub fn shared(config: &JournalConfig) -> Option<String> {
+fn shared(config: &JournalConfig) -> Option<String> {
     let roles: [(&str, Vec<&Address>); 6] = [
         ("nodes", config.nodes.values().collect()),
         ("matchmakers", config.matchmakers.values().collect()),
@@ -49,7 +62,8 @@ pub fn shared(config: &JournalConfig) -> Option<String> {
 
 /// Each diskless task of `cell` that must run and does not. `now` gives the id
 /// of the machine at an address, and whether it runs a task. A task is booked
-/// on an id, so a machine with another id does not run it.
+/// on an id. A machine with another id has no seat for it: [`crate::seats`]
+/// judges what it runs.
 pub fn stopped<'a>(
     cell: &'a Cell,
     now: impl Fn(SocketAddr, &Task) -> Option<(MachineId, bool)> + 'a,
@@ -74,8 +88,9 @@ pub fn stopped<'a>(
 
 #[cfg(test)]
 mod tests {
-    use paros_consensus::journal::JournalId;
+    use paros_consensus::journal::{JournalId, Seq};
     use paros_control::cell::{CellIds, Plan, TenantId, WriteLimits};
+    use paros_replicated_state_machine::StateMachine;
 
     use super::*;
 
@@ -107,6 +122,22 @@ mod tests {
         config.proxy_leaders[1] = config.proxy_leaders[0].clone();
         let why = shared(&config).expect("a red");
         assert!(why.starts_with("shape: 3 proxy leaders"), "{why}");
+    }
+
+    /// A new machine takes the address of the lost one, and its seats.
+    #[test]
+    fn a_lost_machine_and_the_new_one_are_no_crowd() {
+        let mut cell = cell();
+        let command = cell.join(MachineId(9), socket(1)).expect("a new id");
+        cell.apply(Seq(0), command.expect("a record"))
+            .expect("in service");
+        let missing = cell.missing();
+        let control = missing.first().expect("the control journal misses seats");
+        let command = cell.seat(control);
+        cell.apply(Seq(0), command).expect("seated");
+        // By the addresses alone, two nodes are on one machine.
+        let config = cell.describe(cell.control()).config();
+        assert_eq!(crowded(&cell, cell.control()), None, "{config:?}");
     }
 
     #[test]
