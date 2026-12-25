@@ -44,6 +44,10 @@ const OTHER: WriteLimits = WriteLimits {
 /// More time than a machine needs to learn the plan, or to stop.
 const LONG: Duration = Duration::from_secs(20);
 
+/// A cell that did not come to a healthy state in this time never does. It is
+/// far above any step of a cell, and no promise of parosd.
+const NEVER: Duration = Duration::from_mins(2);
+
 /// The time for an answer of a machine that can read the control journal: a
 /// few calls that the network loses or that meet a slow read.
 const READS_AGAIN: Duration = Duration::from_secs(10);
@@ -311,6 +315,8 @@ enum Case {
     LostDisks,
     /// A machine gets a new disk, then its old one again.
     OldDisk,
+    /// A machine goes away, and no new one comes.
+    NeverHeals,
     /// A machine starts with other write limits.
     OtherLimits,
     /// A machine starts after its manifest lost a file.
@@ -360,6 +366,7 @@ impl Workload for Operator {
             match self.1 {
                 Case::LostDisks => lost_disks(ctx, &self.0, &client, &calls, &plan).await,
                 Case::OldDisk => old_disk(ctx, &self.0, &calls, &hasty, &plan).await,
+                Case::NeverHeals => never_heals(ctx, &self.0, &calls, &plan).await,
                 Case::OtherLimits => other_limits(ctx, &self.0).await,
                 Case::DamagedManifest => damaged_manifest(ctx, &self.0, &calls, &plan).await,
                 Case::CutDeletion => cut_deletion(ctx, &self.0, &plan).await,
@@ -520,6 +527,55 @@ async fn lost_disks(
     Ok(())
 }
 
+/// Waits until the cell came to a state: `missing` says what it still misses.
+///
+/// # Errors
+///
+/// With what it misses, when the cell never comes to that state.
+async fn converges<F: Future<Output = Option<String>>>(
+    ctx: &SimContext,
+    missing: impl Fn() -> F,
+) -> SimulationResult<()> {
+    let end = ctx.time().now() + NEVER;
+    while let Some(missing) = missing().await {
+        if ctx.time().now() >= end {
+            return Err(failed(format!("the cell never converges: {missing}")));
+        }
+        ctx.time().sleep(POLL).await.map_err(failed)?;
+    }
+    Ok(())
+}
+
+/// What the cell still misses after another machine than `old` started at the
+/// address `at`: the new one is registered in its place, and the simulation
+/// counts its new nodes and matchmakers, once the controller gave it the seats
+/// of the lost ones.
+async fn replacement_misses(
+    ctx: &SimContext,
+    calls: &Calls<SimProviders>,
+    plan: &Plan,
+    old: MachineId,
+    at: SocketAddr,
+) -> Option<String> {
+    let said = join::register(calls, old, at).await;
+    if said != Err(JoinError::Replaced) {
+        return Some(format!(
+            "no new machine at {at} is registered, the old one got {said:?}"
+        ));
+    }
+    let tasks = [plan.control(), plan.election()].into_iter();
+    let tasks = tasks.flat_map(|booking| booking.tasks().map(|task| (booking.journal, task)));
+    let pools = tasks.filter_map(|(journal, (role, on))| match role {
+        Role::Node(_) if on == old => Some(shard::node_pool(journal)),
+        Role::Matchmaker(_) if on == old => Some(shard::matchmaker_pool(journal)),
+        _ => None,
+    });
+    let mut missed = pools.filter(|pool| !is_copy(ctx, pool, at));
+    missed
+        .next()
+        .map(|pool| format!("{pool} does not count {at}"))
+}
+
 async fn old_disk(
     ctx: &SimContext,
     machines: &Machines,
@@ -543,38 +599,58 @@ async fn old_disk(
     };
     machines.start(ctx, one, new_disk).await?;
     let (new, _) = machines.found(ctx, one).await?;
-    let end = ctx.time().now() + LONG;
-    while join::register(calls, old, one).await != Err(JoinError::Replaced) {
-        assert!(ctx.time().now() < end, "the new machine did not register");
-        ctx.time().sleep(POLL).await.map_err(failed)?;
-    }
-
-    // The simulation counts the new matchmakers and nodes of the machine once
-    // the controller gave it the seats of the lost ones.
-    for booking in [plan.control(), plan.election()] {
-        for (role, _) in booking.tasks().filter(|(_, on)| *on == old) {
-            let pool = match role {
-                Role::Node(_) => shard::node_pool(booking.journal),
-                Role::Matchmaker(_) => shard::matchmaker_pool(booking.journal),
-                _ => continue,
-            };
-            while !is_copy(ctx, &pool, one) {
-                assert!(ctx.time().now() < end, "{pool} does not count {one}");
-                ctx.time().sleep(POLL).await.map_err(failed)?;
-            }
-        }
-    }
+    converges(ctx, || replacement_misses(ctx, calls, plan, old, one)).await?;
 
     // The late call of an id that nobody has does not replace the machine.
     let late = join::register(hasty, MachineId(new.0 ^ 1), one).await;
     assert!(matches!(late, Err(JoinError::Call(_))), "{late:?}");
     assert_eq!(join::register(calls, new, one).await, Ok(()));
 
+    // The new disk goes away, and its replicas with it. They are the ones of the
+    // old machine. The simulation hears that a store is lost before another one
+    // is in its place.
+    let down = Life {
+        fault: Some(Fault::Down),
+        ..new_disk
+    };
+    machines.start(ctx, one, down).await?;
+    let known = join::known(calls).await.map_err(failed)?;
+    for journal in &known.journals {
+        for (role, on) in journal.booking().tasks() {
+            if let Role::Replica(index) = role
+                && on == old
+            {
+                shard::lose_replica(&journal.config(), index);
+            }
+        }
+    }
+
     // The old disk comes back. Its machine stops for good.
     machines.start(ctx, one, FIRST).await?;
     assert_eq!(machines.found(ctx, one).await?, (old, Found::Manifest));
     let why = JoinError::Replaced.to_string();
     assert_eq!(machines.end(ctx, one).await?, Some(why));
+    Ok(())
+}
+
+/// The new machine never runs, so the wait ends with what is missing.
+async fn never_heals(
+    ctx: &SimContext,
+    machines: &Machines,
+    calls: &Calls<SimProviders>,
+    plan: &Plan,
+) -> SimulationResult<()> {
+    let (old, one) = plan.machines().iter().next().expect("a machine");
+    let down = Life {
+        fault: Some(Fault::Down),
+        ..FIRST
+    };
+    machines.start(ctx, *one, down).await?;
+    let ended = converges(ctx, || replacement_misses(ctx, calls, plan, *old, *one));
+    let why = ended.await.expect_err("no new machine came").to_string();
+    let missing =
+        format!("never converges: no new machine at {one} is registered, the old one got Ok(())");
+    assert!(why.contains(&missing), "{why}");
     Ok(())
 }
 
@@ -774,6 +850,11 @@ fn init_never_says_ready_for_a_cell_that_lost_a_quorum() {
 #[test]
 fn a_machine_that_was_replaced_stops_when_its_old_disk_comes_back() {
     run(Case::OldDisk);
+}
+
+#[test]
+fn a_wait_for_a_cell_that_never_heals_ends_with_what_it_misses() {
+    run(Case::NeverHeals);
 }
 
 #[test]
