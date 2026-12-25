@@ -223,10 +223,11 @@ fn keeps_diskless_without(booking: &Booking, gone: &BTreeSet<MachineId>) -> bool
 }
 
 /// What the judge of the quiet tail reads of the nodes and the matchmakers of
-/// `booking` on the machines of `down`: a node lost its store, and nobody tells a
-/// matchmaker a set. The record of the run does not hold it, because these
-/// machines come back, and then the judge wants all of them again. [`Runtime::matchmakers_leave`] judges that the set
-/// in force leaves these machines.
+/// `booking` on the machines of `down`: a node lost its store, and nobody tells
+/// a matchmaker a set. The record of the run does not hold it, because these
+/// machines come back, and then the judge wants all of them again.
+/// [`Runtime::matchmakers_leave`] judges that the set in force leaves these
+/// machines.
 fn away(booking: &Booking, down: &BTreeSet<MachineId>) -> Vec<Event> {
     let nodes = booking.nodes.all().filter(|(_, on)| down.contains(on));
     let nodes = nodes.map(|(id, _)| Event::Wiped {
