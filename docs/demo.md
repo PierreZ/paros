@@ -186,5 +186,5 @@ machine and no cut of the network, and CI runs that one. Both run each `parosctl
 - `parosctl write` takes the writer place of the journal: a program that wrote
   it before is refused at its next write.
 - When nobody calls it, a `parosd` holds 35 to 60 open files, uses up to 8 %
-  of one core, and writes 100 to 250 kB/s to its disk
+  of one core, and writes 100 to 300 kB/s to its disk
   ([#2086](https://github.com/PierreZ/paros/issues/2086)).

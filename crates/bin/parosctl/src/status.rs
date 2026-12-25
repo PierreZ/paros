@@ -240,6 +240,32 @@ pub struct Report {
     pub spares: Option<usize>,
 }
 
+impl Report {
+    /// Whether every journal of the cell answers, as far as the calls say. A
+    /// fact that is not known is no answer.
+    #[must_use]
+    pub fn is_available(&self) -> bool {
+        self.answers()
+            && self.count.is_some()
+            && self.journals.iter().all(|line| line.state.works())
+    }
+
+    /// Whether a machine answered.
+    fn answers(&self) -> bool {
+        self.asked.values().any(|answered| *answered)
+    }
+}
+
+impl JournalState {
+    /// Whether the journal is known to answer.
+    fn works(self) -> bool {
+        match self {
+            Self::Healthy | Self::Short | Self::Healing(_) | Self::CannotHeal => true,
+            Self::Unavailable | Self::NoAnswer | Self::Unknown => false,
+        }
+    }
+}
+
 /// The state of the cell that `facts` show.
 #[must_use]
 pub fn report(facts: &Facts) -> Report {
@@ -583,6 +609,9 @@ pub(crate) const NEW: &str = "new machine, not registered";
 /// What `parosctl status` prints.
 #[must_use]
 pub fn print(report: &Report) -> String {
+    if !report.answers() {
+        return no_machine_answered(report);
+    }
     let mut text = summary(report);
     text.push('\n');
     text.push_str(&last_sentences(report));
@@ -593,6 +622,9 @@ pub fn print(report: &Report) -> String {
 /// machine and one for each journal.
 #[must_use]
 pub fn print_details(report: &Report) -> String {
+    if !report.answers() {
+        return no_machine_answered(report);
+    }
     let mut text = summary(report);
     text.push_str("\nMachines:\n");
     match &report.machines {
@@ -618,6 +650,19 @@ pub fn print_details(report: &Report) -> String {
     text
 }
 
+/// The whole text when no machine answered: nothing else is known.
+fn no_machine_answered(report: &Report) -> String {
+    let asked: Vec<String> = report.asked.keys().map(ToString::to_string).collect();
+    let who = list(&asked);
+    format!("The cell is unavailable. No machine answered:\n{who}")
+}
+
+/// Lines with two spaces before each one.
+fn list(lines: &[String]) -> String {
+    let lines = lines.iter().map(|line| format!("  {line}\n"));
+    lines.collect()
+}
+
 /// The members of a new journal, and the grid that they are on.
 fn members_per_journal() -> String {
     let members = Shape::CELL.members();
@@ -635,6 +680,9 @@ fn summary(report: &Report) -> String {
         Controller::Unknown => "unknown".to_owned(),
     };
     let tolerance = report.tolerance.map(|n| count(n, "machine", "machines"));
+    // The other lines and sentences count the two journals of the cell too.
+    let journals =
+        (report.count).map(|n| format!("{n}, and {} of the cell", report.journals.len() - n));
     let sections = [
         (
             "Configuration",
@@ -655,7 +703,7 @@ fn summary(report: &Report) -> String {
             "Journals",
             vec![
                 ("Tenants", or_unknown(report.tenants)),
-                ("Count", or_unknown(report.count)),
+                ("Count", or_unknown(journals)),
                 ("Health", health(report)),
                 ("Fewest spares left", or_unknown(report.spares)),
             ],
@@ -706,14 +754,20 @@ fn health(report: &Report) -> String {
             .count()
     };
     let unavailable = of(JournalState::Unavailable);
-    let unknown = of(JournalState::NoAnswer) + of(JournalState::Unknown);
+    let silent_too = of(JournalState::NoAnswer);
+    let unknown = silent_too + of(JournalState::Unknown);
     let stuck = of(JournalState::CannotHeal);
     let short = of(JournalState::Short);
     let [silent, unsure, moving] = [Healing::Silent, Healing::Unknown, Healing::Moving]
         .map(|why| of(JournalState::Healing(why)));
     if unavailable > 0 {
-        let who = count(unavailable, "journal has", "journals have");
-        format!("Unavailable ({who} too few tasks that answer)")
+        // The same number as in the last sentences.
+        let who = count(
+            unavailable + silent_too,
+            "journal does not",
+            "journals do not",
+        );
+        format!("Unavailable ({who} answer)")
     } else if unknown > 0 {
         let who = count(unknown, "journal", "journals");
         format!("Unknown (the state of {who})")
@@ -745,15 +799,6 @@ fn health(report: &Report) -> String {
 
 /// Whether the cell works, then what a person must look at.
 fn last_sentences(report: &Report) -> String {
-    let list = |lines: Vec<String>| -> String {
-        let lines = lines.iter().map(|line| format!("  {line}\n"));
-        lines.collect()
-    };
-    if !report.asked.values().any(|answered| *answered) {
-        let asked = report.asked.keys().map(ToString::to_string).collect();
-        let who = list(asked);
-        return format!("The cell is unavailable. No machine answered:\n{who}");
-    }
     let of = |state| {
         report
             .journals
@@ -776,7 +821,7 @@ fn last_sentences(report: &Report) -> String {
     if report.count.is_none() {
         wrong.push("the list of its journals is unknown".to_owned());
     }
-    let mut text = if wrong.is_empty() {
+    let mut text = if report.is_available() {
         "The cell is available.".to_owned()
     } else {
         format!("The cell is degraded: {}.", wrong.join(", and "))
@@ -824,7 +869,7 @@ fn last_sentences(report: &Report) -> String {
         let wrong = machines.iter().filter_map(|line| match line.state {
             MachineState::Silent => Some(silent(&line.socket)),
             MachineState::New => Some(format!("{} is a {NEW}", line.socket)),
-            MachineState::Unknown => Some(format!("{} is unknown", line.socket)),
+            MachineState::Unknown => Some(format!("it is not known if {} answers", line.socket)),
             MachineState::Answers | MachineState::Lost => None,
         });
         wrong.collect()
@@ -838,7 +883,7 @@ fn last_sentences(report: &Report) -> String {
         write!(text, " {who} attention:").expect("a String takes every text");
     }
     text.push('\n');
-    text.push_str(&list(attention));
+    text.push_str(&list(&attention));
     text.push_str(&no_spare_left(report));
     text
 }
