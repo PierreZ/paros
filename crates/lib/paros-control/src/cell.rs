@@ -37,6 +37,7 @@ pub mod command;
 pub mod description;
 pub mod health;
 pub mod id;
+mod index;
 pub mod machine;
 pub mod placement;
 pub mod plan;

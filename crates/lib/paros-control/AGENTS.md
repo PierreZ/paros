@@ -11,6 +11,8 @@ paros-journal for `JournalConfig` and its types, never for a task.
   the first record. `Cell::create` and `Cell::join` give what the controller writes;
   the fold judges the record again. `Cell::missing` names the seats that the
   replacement of a lost machine must take, and `Cell::seat` gives the record.
+  The fold finds a tenant and a journal by id in `src/cell/index.rs`: a record
+  never looks at every journal, because a new controller folds them all.
 - `src/cell/placement.rs` → `Booking`, `Seats`, `Fault`, `place`. A booking
   is never withdrawn. It grows, always at the addresses of its birth:
   `check_birth` has the counts of a new one, `check` the ones that hold for ever. The ids of the tasks come from one counter
