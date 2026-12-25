@@ -48,8 +48,14 @@ The model takes each step of the code, so a planted bug that the oracles see on 
 (`DecreeMutant::ForgetPromise`, `DecreeMutant::HideVote`, `BatchMutant::ReverseLane`) is red where it
 changes a step.
 
-**What a green walk does not say.** The model judges the core together with the driver of the
-walk.
+**What a green walk does not say.** A green walk says that the code stays inside the model. It does not
+say that the model is right: a model with a rule missing allows each step of the code, and more. Every
+walk was green while `Log.qnt` had three rules too few, and each of them let two values be chosen or a
+chosen value be lost. TLC on the unchanged model found two, and a reader the third. So run
+`check-models` after each change of a model, and compare the guards of the core with the ones of the
+model.
+
+The model judges the core together with the driver of the walk.
 
 - For the single decree, the driver picks each ballot, writes it, drops an answer of another ballot,
   and calls the acceptor in the order of its contract (`admit`, `set_promise`, `record_accepted`).
