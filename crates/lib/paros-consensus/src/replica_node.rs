@@ -556,8 +556,8 @@ impl ReplicaNode {
         }
         self.learn_config(ballot, config);
         if self.catch_up.first_of(ballot, beat) {
-            self.catch_up.heard_beat(commit);
-            if commit > self.replica.chosen_index() {
+            let pulls = self.catch_up.heard_beat(commit);
+            if pulls && commit > self.replica.chosen_index() {
                 self.request_catch_up(from, self.replica.first_unchosen());
             }
         }

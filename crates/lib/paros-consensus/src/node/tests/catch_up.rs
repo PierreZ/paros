@@ -1216,15 +1216,16 @@ fn small_pages(from: Slot) -> Vec<Message> {
         .collect()
 }
 
-/// Only the end of an answer asks for more, and a beat that lands inside an
-/// answer opens no second chain of requests: the answers in flight then
-/// overlap, and only the end of the newest one asks (#2189).
+/// Only the end of an answer asks for more, and a request from another place
+/// inside an answer (a stalled repair, a campaign) opens no second chain: the
+/// answers in flight then overlap, and only the end of the newest one asks
+/// (#2189).
 #[test]
 fn overlapping_answers_keep_one_chain_of_requests() {
     let mut n = node(1, &[0, 1, 2]);
     let mut wire: std::collections::VecDeque<Message> = std::collections::VecDeque::new();
     let mut pulls = told(&mut n, 1);
-    let (mut beats, mut taken, mut chained) = (1, 0, 0);
+    let (mut others, mut taken, mut chained) = (0, 0, 0);
     loop {
         for from in pulls.drain(..) {
             wire.extend(small_pages(from));
@@ -1234,19 +1235,90 @@ fn overlapping_answers_keep_one_chain_of_requests() {
         taken += 1;
         pulls = asked_from(&mut n);
         chained += pulls.len();
-        // Five more beats, each inside an answer.
-        if beats < 6 && taken % 36 == 0 {
-            beats += 1;
-            pulls.extend(told(&mut n, beats));
+        // Five more requests, each inside an answer.
+        if others < 5 && taken % 36 == 0 {
+            others += 1;
+            let from = n.first_unchosen();
+            let _ = n.catch_up_request(from);
+            pulls.push(from);
         }
     }
     assert_eq!(n.replica.chosen_index(), Some(TOLD), "the backlog drains");
-    assert_eq!(beats, 6, "the beats landed inside the answers");
+    assert_eq!(others, 5, "the requests landed inside the answers");
     let answers = 256 / crate::contract::limits::CATCHUP_ANSWER;
     assert!(
         chained <= answers,
         "{chained} requests for {answers} answers"
     );
+}
+
+/// Node 1 of [`backlog`] drains 640 one-slot pages over a slow link: a page
+/// takes 5 ms, and node 0 beats each 50 ms, so three beats land inside
+/// each answer. The time that it takes, and the pages that its peers send.
+/// With `dead` the requests to node 0 are lost, and only its beats arrive.
+fn drain_over_a_slow_link(dead: bool) -> (u64, u64) {
+    const SLOTS: u64 = 640;
+    let limits = Limits {
+        page_bytes: 1,
+        ..Limits::DEFAULT
+    };
+    let mut nodes = backlog(limits, SLOTS, 1);
+    let last = Some(Slot(SLOTS - 1));
+    assert!(nodes[2].replica.chosen_index() >= last, "a peer holds all");
+    nodes[1].set_election_timeout(10);
+    // The messages on their way to each node, by time and order of sending.
+    let mut wire: BTreeMap<(u64, u64), (usize, Message)> = BTreeMap::new();
+    let mut free = [0; 3];
+    let (mut sent, mut pages) = (0, 0);
+    for number in 1..=600 {
+        let mut message = beat(0, nodes[0].hard_state().max_promised_ballot).commit(last);
+        if let Message::Heartbeat { beat, .. } = &mut message {
+            *beat = number;
+        }
+        sent += 1;
+        wire.insert((number * 50, sent), (1, message));
+    }
+    while let Some(((now, _), (to, message))) = wire.pop_first() {
+        nodes[to].step(message);
+        if nodes[1].replica.chosen_index() >= last {
+            return (now, pages);
+        }
+        for (receiver, message) in drain(&mut nodes[to]) {
+            let at = match message {
+                Message::CatchUpRequest { .. } if to == 1 => {
+                    if dead && receiver == NodeId(0) {
+                        continue;
+                    }
+                    now + 1
+                }
+                Message::CatchUpResponse { .. } if receiver == NodeId(1) => {
+                    pages += 1;
+                    free[to] = now.max(free[to]) + 5;
+                    free[to] + 1
+                }
+                _ => continue,
+            };
+            sent += 1;
+            let receiver = usize::try_from(receiver.0).expect("a node");
+            wire.insert((at, sent), (receiver, message));
+        }
+    }
+    unreachable!("node 1 never drains")
+}
+
+/// A beat that lands inside an answer asks for nothing, so no page crosses
+/// two times, and the backlog drains at the pace of the link (#2189). It is
+/// so too when the pool answers for a leader that no request reaches (#641):
+/// the beats of that leader do not end the chain of the peer that answers.
+#[test]
+fn a_beat_inside_an_answer_asks_for_nothing() {
+    let (time, pages) = drain_over_a_slow_link(false);
+    assert_eq!(pages, 640, "each page crosses one time");
+    assert!(time < 640 * 5 + 200, "it took {time} ms");
+    let (time, pages) = drain_over_a_slow_link(true);
+    assert_eq!(pages, 640, "each page crosses one time");
+    // The fallback to the pool waits for more than one election timeout.
+    assert!(time < 640 * 5 + 200 + 11 * 50, "it took {time} ms");
 }
 
 /// A lost page of an answer costs one request: its end asks again from the
@@ -1353,16 +1425,18 @@ fn a_page_below_the_beat_asks_for_the_next_page_at_once() {
         vec![(NodeId(0), Slot(9))],
         "the answer of the open request goes on past what the other pages taught"
     );
-    let mut message = beat(0, b).commit(Some(Slot(9)));
-    if let Message::Heartbeat { beat, .. } = &mut message {
-        *beat = 2;
+    for (number, pulled) in [(2, vec![]), (3, vec![(NodeId(0), Slot(9))])] {
+        let mut message = beat(0, b).commit(Some(Slot(9)));
+        if let Message::Heartbeat { beat, .. } = &mut message {
+            *beat = number;
+        }
+        n.step(message);
+        assert_eq!(
+            asked(&mut n),
+            pulled,
+            "the first beat waits for the answer, and the next one pulls"
+        );
     }
-    n.step(message);
-    assert_eq!(
-        asked(&mut n),
-        vec![(NodeId(0), Slot(9))],
-        "the next beat pulls"
-    );
     answer(&mut n, 0..3);
     assert!(
         asked(&mut n).is_empty(),
@@ -1376,8 +1450,8 @@ fn a_page_below_the_beat_asks_for_the_next_page_at_once() {
     assert_eq!(n.replica.chosen_index(), Some(Slot(9)));
 }
 
-/// The beat ends the wait for the answer of a request for a next page: when
-/// that answer is lost and other pages move the prefix past it, the page
+/// The second beat ends the wait for the answer of a request for a next page:
+/// when that answer is lost and other pages move the prefix past it, the page
 /// that answers the beat's pull asks for the next one again (#2178).
 #[test]
 fn a_beat_ends_the_wait_for_a_lost_next_page() {
@@ -1424,10 +1498,12 @@ fn a_beat_ends_the_wait_for_a_lost_next_page() {
         "it answers no request for a next page"
     );
     n.step(beat_number(2));
+    assert!(asked(&mut n).is_empty(), "the answer can still come");
+    n.step(beat_number(3));
     assert_eq!(
         asked(&mut n),
         vec![(NodeId(0), Slot(6))],
-        "the beat pulls again"
+        "the next beat pulls again"
     );
     n.step(Message::CatchUpResponse {
         from: NodeId(0),

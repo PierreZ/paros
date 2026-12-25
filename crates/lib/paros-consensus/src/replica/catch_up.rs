@@ -8,8 +8,8 @@
 //!
 //! It also sets the pace of the pages ([`CatchUp::asks_more`]): a learner
 //! that a beat told of a higher chosen index asks for the next slots as soon
-//! as an answer ends, with at most one such request in flight, and the next
-//! beat is the retry.
+//! as an answer ends, with at most one such request in flight, and a beat
+//! that finds no answer on its way is the retry.
 
 pub(crate) mod serve;
 
@@ -41,6 +41,10 @@ pub(crate) struct CatchUp {
     /// The highest slot that the learner ever asked from: the end of an answer
     /// to an older request asks for nothing ([`CatchUp::asks_more`]).
     newest: Option<Slot>,
+    /// Whether a page came since the last beat that says that more is on its
+    /// way: another page of its answer, or the answer to the request that its
+    /// end sent.
+    coming: bool,
 }
 
 /// The pages of the client table of one trim point that a learner holds.
@@ -174,8 +178,14 @@ impl CatchUp {
     }
 
     /// A beat told this learner that its sender has chosen up to `commit`.
-    pub(crate) fn heard_beat(&mut self, commit: Option<Slot>) {
+    /// Whether the learner, when it is behind, pulls for this beat: not while
+    /// an answer still comes. On a slow link the pages of one answer outlast a
+    /// beat, and a pull inside it would bring all the pages in flight again.
+    /// When the rest is lost, no page comes, and the beat after this one
+    /// pulls.
+    pub(crate) fn heard_beat(&mut self, commit: Option<Slot>) -> bool {
         self.heard = self.heard.max(commit);
+        !std::mem::take(&mut self.coming)
     }
 
     /// Whether the learner asks for the next slots at once, after a page
@@ -188,10 +198,18 @@ impl CatchUp {
     /// So at most one request for the next slots is in flight between two
     /// beats. Each request asks from the first slot that the learner misses,
     /// which only rises: once one answer asked for more, the end of every
-    /// other answer in flight names a lower slot, and asks nothing. The next
-    /// beat is the retry of a lost page.
-    pub(crate) fn asks_more(&self, ends: Option<Slot>, chosen: Option<Slot>) -> bool {
-        ends.is_some() && ends >= self.newest && chosen >= ends && self.heard > chosen
+    /// other answer in flight names a lower slot, and asks nothing. A later
+    /// beat is the retry of a lost page ([`CatchUp::heard_beat`]).
+    pub(crate) fn asks_more(&mut self, ends: Option<Slot>, chosen: Option<Slot>) -> bool {
+        if ends.is_none() {
+            self.coming = true;
+            return false;
+        }
+        if ends < self.newest {
+            return false;
+        }
+        self.coming = chosen >= ends && self.heard > chosen;
+        self.coming
     }
 
     /// The open request, if it still asks for a slot at or above `need`

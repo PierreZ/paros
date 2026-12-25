@@ -42,7 +42,8 @@ matter.
 2. A follower compares it with its own chosen index (`on_heartbeat`,
    `paros-consensus/src/node/replication.rs`), in **both** directions:
    - **Behind** (`commit > ci`): `pull_gap` sends a `CatchUpRequest` from its first unchosen
-     slot to the beat's sender.
+     slot to the beat's sender, unless a page came since the last beat that says that more is on
+     its way (`CatchUp::heard_beat`).
    - **Ahead** (`commit < ci`): it pushes the sender what the sender lacks (`serve_catchup` from
      `commit + 1`).
 3. The server answers from its own chosen prefix (`serve_catchup`,
@@ -56,10 +57,11 @@ matter.
    on. When an answer ends, the requester holds the slot that it asked for, and a beat told of a
    higher chosen index, it asks the same peer for the next slots at once (`CatchUp::asks_more`,
    #2178), so a long backlog drains at the pace of the answers. Only the end of an answer to the
-   newest request asks: two answers can overlap, because a beat pulls while an answer is on its way,
-   and the end of the older one asks nothing. So at most one such request is in flight between two
-   beats (`overlapping_answers_keep_one_chain_of_requests`). When the end of an answer is lost, the next
-   beat pulls again. A replica of the tier does the same.
+   newest request asks: two answers can overlap, for example after a stalled repair asked too, and
+   the end of the older one asks nothing. So at most one such request is in flight between two
+   beats (`overlapping_answers_keep_one_chain_of_requests`), and on a slow link no page crosses two
+   times (`a_beat_inside_an_answer_asks_for_nothing`). When the rest of an answer is lost, the
+   second beat after it pulls again. A replica of the tier does the same.
 
 ```mermaid
 sequenceDiagram
@@ -135,22 +137,24 @@ Phase-1 answers stay what they were (`"a trim-point jump never moves the promise
 
 - A follower behind a live leader catches up at the pace of the answers: each answer that
   ends below the beat's commit asks for the next one. A lost page inside an answer costs one more
-  request, and a lost first or last page costs one beat.
+  request, and a lost first page, a lost end or a lost request costs one or two beats.
 - A follower whose path to the leader is dead still catches up from any peer after the
-  fallback (#641).
+  fallback (#641). The beats of that leader do not end the chain with the peer that answers.
 - A leader behind its followers catches up through the push.
 - With no leader, the election timer's broadcast is the repair.
 
 ## 8. Costs
 
 - One request for each answer of at most 64 slots, in one page, or in several when `page_bytes` cuts
-  them; a backlog of `k` answers takes about `k` round trips, plus one beat for each lost first or last page. The
+  them; a backlog of `k` answers takes about `k` round trips, plus one or two beats for each lost end. The
   garbage collection of an old configuration waits for `f + 1` learners that hold the prefix, so a
   slow catch-up also makes a move slow (#2189).
 - A trim-point jump costs one message and no bytes: the journal state is a small fold (paros
   runs no application, #186), not a snapshot of user data.
-- At most one request for a next page is in flight between two beats, beside the beat's own
-  pull: only the answer of the last one asks again. The beat heals a lost request on its own.
+- At most one request for the next slots is in flight between two beats: only the end of the newest
+  answer asks again, and a beat pulls only when no answer comes. That pull heals a lost request.
+  Before the first page of an answer came, each beat pulls, so on a link slower than a beat the first
+  answer comes more than one time.
 
 ## 9. In paros
 
