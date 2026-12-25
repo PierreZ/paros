@@ -214,8 +214,8 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
     register a late copy of the request (#1853 (stale registration and booking shards)). A boot
     of a node ends its orders that a crash lost before their persist. An order of a node that
     never boots on its store again, and that no member of the matchmaker set in force keeps, has
-    no rule that ends it (#2011 (order of a lost node)). The node pool then also keeps the spare
-    that the order takes.
+    no rule that ends it (#2011 (order of a lost node)). The node pool then also keeps as many
+    copies as the configuration of that order has members.
   - A registration and a booking have no records. Each node
     store claims them (`paros_journal::shard::node_families`), so a host whose node store a
     wipe erased counts as no copy, also when a later call names it, and a damage of the store's

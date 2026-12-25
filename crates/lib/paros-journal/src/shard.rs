@@ -412,10 +412,13 @@ impl Tier {
 /// The booking ends when its leader is deposed, but a move that the leader
 /// registered before can still come into force: the leader stored the target,
 /// and a node campaigns with the configuration that it stores, also after
-/// another node led with the old one. So the configuration of each
-/// registration that stands is a target too ([`Ledger::registered`]), until a
-/// floor passes it, every matchmaker refuses it as released, or a boot finds
-/// that the disk never held it.
+/// another node led with the old one. So the pool keeps as many copies as the
+/// largest configuration of a registration that stands
+/// ([`Ledger::registered`]), until a floor passes it, every matchmaker refuses
+/// it as released, or a boot finds that the disk never held it. A member that
+/// such a configuration leaves out stays a copy: no booking runs that move, so
+/// the member is a spare once the configuration is in force. One that was asked
+/// to retire is none.
 ///
 /// The pool never counts more spares than can heal: a spare of the first
 /// configuration counts from the birth of the journal on, another one starts
@@ -511,9 +514,9 @@ impl Pool {
         });
     }
 
-    /// The shard that the pool needs now ([`Pool`]): `booked` and
-    /// `registered` are the targets of the moves that may still start or come
-    /// into force.
+    /// The shard that the pool needs now ([`Pool`]): `booked` holds the
+    /// targets of the moves that may start, and `registered` the
+    /// configurations that a campaign can still bring into force.
     fn shard(&self, booked: &[&Vec<Placed>], registered: &[&Vec<Placed>]) -> PoolShard {
         // A gone member is no copy, and its machine can run a new node.
         let members: BTreeSet<&Placed> = self
@@ -521,8 +524,8 @@ impl Pool {
             .iter()
             .filter(|member| !self.gone.contains(*member))
             .collect();
-        let mut targets: Vec<&Vec<Placed>> = self.next.iter().collect();
-        targets.extend(booked.iter().chain(registered));
+        let moves: Vec<&Vec<Placed>> = self.next.iter().chain(booked.iter().copied()).collect();
+        let targets: Vec<&Vec<Placed>> = moves.iter().chain(registered).copied().collect();
         // A target that a leader declared holds its new members, but no
         // gone host: a move can name a node that retired, and the leader
         // refuses it (#1885 (a move that names a retired node)).
@@ -550,7 +553,7 @@ impl Pool {
             .chain(&self.counted)
             .collect();
         let mut after = before.clone();
-        for target in &targets {
+        for target in &moves {
             // A host that is no member and no spare now (it retired, or a
             // stale booking names it) is no copy.
             after.extend(target.iter().filter(|host| before.contains(*host)));
@@ -558,6 +561,15 @@ impl Pool {
                 if !target.contains(member) {
                     after.remove(member);
                 }
+            }
+        }
+        // A member that was asked to retire is no spare once it leaves.
+        for member in members
+            .iter()
+            .filter(|member| self.asked.contains(**member))
+        {
+            if registered.iter().any(|target| !target.contains(*member)) {
+                after.remove(member);
             }
         }
         if booked
@@ -2654,6 +2666,32 @@ pub(crate) mod tests {
         assert_eq!(need(), None);
         assert_eq!(pass_floor(&config, ballot(4, 1)), 1);
         assert_eq!(need(), Some(Keep::AtLeast(3)));
+    }
+
+    /// A registered configuration that swaps a member for the spare costs no
+    /// copy: the member that leaves is a spare. It is none when it was asked to
+    /// retire.
+    #[test]
+    fn a_registered_swap_keeps_the_member_that_leaves_as_a_copy() {
+        let on = |ids: &[u64]| -> Vec<Placed> {
+            let node = |id: &u64| (format!("machine-{id}"), NodeId(*id));
+            ids.iter().map(node).collect()
+        };
+        let mut pool = Pool {
+            members: on(&[1, 2, 3]),
+            counted: on(&[4]).into_iter().collect(),
+            ..Pool::default()
+        };
+        let hosts =
+            |ids: &[u64]| -> Vec<String> { ids.iter().map(|id| format!("machine-{id}")).collect() };
+        let swap = on(&[1, 2, 4]);
+        let all = hosts(&[1, 2, 3, 4]);
+        assert_eq!(pool.shard(&[], &[&swap]), (all.clone(), None, 3));
+        // The same move with a booking runs now: the member is no copy.
+        let after = Some(hosts(&[1, 2, 4]));
+        assert_eq!(pool.shard(&[&swap], &[]), (all.clone(), after.clone(), 3));
+        pool.asked.extend(on(&[3]));
+        assert_eq!(pool.shard(&[], &[&swap]), (all, after, 3));
     }
 
     #[test]
