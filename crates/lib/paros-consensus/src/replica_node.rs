@@ -134,7 +134,7 @@ use crate::journal::state::JournalState;
 use crate::journal::{ClientId, Command, Seq};
 use crate::membership::{AcceptorConfig, MAX_ROLE_COUNT, ReaderId, ReplicaId};
 use crate::quorum_read::{HeldReads, ReadBasis};
-use crate::replica::catch_up::serve::{Served, TablePage, serve};
+use crate::replica::catch_up::serve::{Served, SlotPage, TablePage, serve};
 use crate::replica::catch_up::{CatchUp, Page};
 use crate::replica::learned::{LearnedBoot, LearnedLog};
 use crate::replica::{Answers, Replica, UnbatcherTurn};
@@ -358,18 +358,26 @@ impl ReplicaNode {
                     self.counters.ignored += 1;
                 }
             }
-            Message::CatchUpResponse { from, entries } => {
+            Message::CatchUpResponse {
+                from,
+                entries,
+                last,
+            } => {
                 if self.in_pool(from) && entries.len() <= CATCHUP_BATCH {
                     let chosen = self.replica.chosen_index();
-                    let first = entries.keys().next().copied();
+                    let page = entries
+                        .first_key_value()
+                        .zip(entries.last_key_value())
+                        .map(|((first, _), (end, _))| (*first, *end));
                     for (slot, (ballot, command)) in entries {
                         self.learn(slot, ballot, &command);
                     }
-                    // As a node does: a page that moved the prefix while a
-                    // beat told of more asks for the next one at once.
+                    // As a node does: the last page of an answer, when it
+                    // moved the prefix while a beat told of more, asks for
+                    // the next ones at once.
                     if self
                         .catch_up
-                        .next_page(first, chosen, self.replica.chosen_index())
+                        .next_page(page, last, chosen, self.replica.chosen_index())
                     {
                         let from_slot = self.replica.first_unchosen();
                         self.request_catch_up(from, from_slot);
@@ -623,10 +631,18 @@ impl ReplicaNode {
                     ));
                 }
             }
-            Some(Served::Page(entries)) => self.pending_messages.push((
-                Audience::Node(from),
-                Message::CatchUpResponse { from: me, entries },
-            )),
+            Some(Served::Slots(pages)) => {
+                for SlotPage { entries, last } in pages {
+                    self.pending_messages.push((
+                        Audience::Node(from),
+                        Message::CatchUpResponse {
+                            from: me,
+                            entries,
+                            last,
+                        },
+                    ));
+                }
+            }
             None => return,
         }
         self.counters.served += 1;

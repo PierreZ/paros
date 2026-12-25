@@ -285,6 +285,7 @@ fn a_node_learns_a_page_from_a_replica_of_the_tier_only() {
     let page = || Message::CatchUpResponse {
         from: NodeId(10),
         entries: BTreeMap::from([(Slot(0), (ballot(1, 0), ucmd(1, 1, 7)))]),
+        last: true,
     };
     n.step(page());
     assert!(n.chosen_at(Slot(0)).is_some(), "a tier replica teaches");

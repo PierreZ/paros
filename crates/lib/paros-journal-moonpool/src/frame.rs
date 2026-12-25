@@ -408,6 +408,7 @@ mod tests {
             peer(Message::CatchUpResponse {
                 from: NodeId(u64::MAX),
                 entries: page(CATCHUP_BATCH),
+                last: true,
             }),
             peer(Message::TrimmedTo {
                 from: NodeId(u64::MAX),

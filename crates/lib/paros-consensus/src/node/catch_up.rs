@@ -2,7 +2,7 @@ use super::{BTreeMap, Ballot, ColocatedNode, Command, Message, NodeId, Slot};
 use crate::contract::write::WriteOp;
 use crate::journal::ClientId;
 use crate::replica::catch_up::Page;
-use crate::replica::catch_up::serve::{Served, TablePage, serve};
+use crate::replica::catch_up::serve::{Served, SlotPage, TablePage, serve};
 
 use crate::contract::limits::{CATCHUP_BATCH, TABLE_PAGE};
 
@@ -16,7 +16,11 @@ impl ColocatedNode {
                 from_slot,
                 table_from,
             } => self.on_catchup_request(from, from_slot, table_from),
-            Message::CatchUpResponse { from, entries } => self.on_catchup_response(from, entries),
+            Message::CatchUpResponse {
+                from,
+                entries,
+                last,
+            } => self.on_catchup_response(from, entries, last),
             Message::TrimmedTo {
                 from,
                 point,
@@ -93,8 +97,17 @@ impl ColocatedNode {
                     );
                 }
             }
-            Some(Served::Page(entries)) => {
-                self.send(to, Message::CatchUpResponse { from: me, entries });
+            Some(Served::Slots(pages)) => {
+                for SlotPage { entries, last } in pages {
+                    self.send(
+                        to,
+                        Message::CatchUpResponse {
+                            from: me,
+                            entries,
+                            last,
+                        },
+                    );
+                }
             }
             None => {}
         }
@@ -108,6 +121,7 @@ impl ColocatedNode {
         &mut self,
         from: NodeId,
         entries: BTreeMap<Slot, (Ballot, Command)>,
+        last: bool,
     ) {
         // Wire hygiene: each learned entry is written to the learned log and
         // ends the campaigns below its ballot, so only a pooled peer, or a
@@ -121,16 +135,19 @@ impl ColocatedNode {
         }
         let chosen = self.replica.chosen_index();
         let floor = self.learned.floor();
-        let first = entries.keys().next().copied();
+        let page = entries
+            .first_key_value()
+            .zip(entries.last_key_value())
+            .map(|((first, _), (end, _))| (*first, *end));
         for (slot, (ballot, command)) in entries {
             self.mark_chosen(slot, &command, ballot);
         }
-        // A page that moved the prefix while a beat told of more asks for
-        // the next one at once, from the same peer: a long backlog drains
-        // at the pace of the answers, not one page per beat.
+        // The last page of an answer, when it moved the prefix while a beat
+        // told of more, asks the same peer for the next ones at once: a long
+        // backlog drains at the pace of the answers, not one per beat.
         if self
             .catch_up
-            .next_page(first, chosen, self.replica.chosen_index())
+            .next_page(page, last, chosen, self.replica.chosen_index())
         {
             probe!(
                 reachable,
