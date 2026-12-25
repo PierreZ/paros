@@ -40,7 +40,12 @@ between them. A machine restarts every few seconds in most windows, and
 after a controller died the cell needs 14 to 19 seconds before the next one can
 start. So in a long window few controllers serve, and only a seed in waves
 surely strikes one that does. Where machines restart, most of these seeds stop the
-machine of the controller that serves when the last window opens.
+machine of the controller that serves when the last window opens. With timed
+restarts the journal of the election then seldom has a quorum for long enough to
+give the turn to another machine. So a few more seeds in waves (`cell aimed`) have
+no restart, power loss or wipe by the fault engine: a machine stops only when
+`src/line.rs` stops it, or when its own disk failed. The network, the disks, the
+clocks and the CPU fail as at each level.
 
 So a long window seldom creates a journal. On three seeds of four the program forms
 the cell before the machines restart, and creates a first journal. With one long
@@ -116,8 +121,11 @@ state.
   leaves it, names a slot that its store does not hold (`HeldSlots` of
   journal-sim, which has the controls).
 - **One state**: a machine that is asked for a created journal says that there is
-  none, or gives another booking. The client names the position of the creation,
-  or none, as a new client.
+  none, or gives a description that the control journal never held, or held only
+  before the position that the client names. The client names no position, as a new
+  client, or the position of the creation or of the newest description. A booking grows when a machine is replaced,
+  so a machine that is behind may give an older description. At the end of a run,
+  each machine must give the last one.
 - **Format**: a matchmaker does not read back all that it wrote to its store,
   or a node, a matchmaker or a replica finds its store gone or new and no fault
   took it.
@@ -256,7 +264,8 @@ machine that stops as if its disk had failed. `NeverSeats` loses
 each record that gives the seats of a lost machine. `NeverBooks` loses each record
 that creates a journal. `ListsAnOldState` is a machine that lists the tenants
 without the last one. `FewSpares` books one new
-journal in two with no spares. `NeverTruncates` writes no checkpoint.
+journal in two with no spares. `OpensOld` gives for ever the
+first description of a created journal. `NeverTruncates` writes no checkpoint.
 `TruncatesAtOnce` tries a truncate with no answer again before it takes a request. A judge
 must turn each one red.
 
