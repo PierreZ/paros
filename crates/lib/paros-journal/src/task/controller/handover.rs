@@ -876,15 +876,13 @@ impl<N: Network> Controller<'_, N> {
             shard::declare_matchmaker_pool(self.config, pool.1, &host);
             self.pool_declared = Some(pool);
         }
-        let hosts = shard::matchmaker_hosts(self.config, holders, &host);
-        if hosts.is_empty() {
+        if holders.is_empty() {
             return false;
         }
         if let Some(before) = before {
-            let old = shard::matchmaker_hosts(self.config, before.members(), &host);
-            shard::declare_move(self.config, before, successor, &old, &hosts);
+            shard::declare_move(self.config, before, successor, holders, &host);
         } else {
-            shard::declare_matchmakers(self.config, successor, &hosts);
+            shard::declare_matchmakers(self.config, successor, holders, &host);
             if let Some(below) = successor.generation.0.checked_sub(1) {
                 shard::end_matchmakers(self.config, MatchmakerGeneration(below));
             }

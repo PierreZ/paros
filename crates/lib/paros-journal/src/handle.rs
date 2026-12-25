@@ -651,13 +651,12 @@ impl<N: Network, C: Clock> Handle<N, C> {
             // it, and a target that loses its majority in between binds
             // every later campaign once it is registered ([`crate::shard`]).
             let host = |a: &Address| inner.network.host(a);
-            let hosts = shard::hosts(&inner.book(), &members, &host);
-            let counted = shard::hosts(&inner.book(), &shard::held(&inner.config, &members), &host);
+            let placed = shard::placed(&inner.book(), &members, &host);
             let mut booked = inner.booked.lock().unwrap_or_else(PoisonError::into_inner);
             // Only the fence of the configuration that the caller read in
             // force books: the caller may name any fence, and a forged one
             // ends no booking of a call that can still start.
-            if booked.book(&inner.config, &inner.me, since, &members, &hosts, &counted) {
+            if booked.book(&inner.config, &inner.me, since, &members, &placed, &placed) {
                 probe!(
                     reachable,
                     "paros-journal: a caller declares the move it books"
@@ -728,7 +727,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
             // node's own check takes away later. A member refuses, but the
             // call may reach it after it left, and it then retires: it is
             // never a spare again ([`shard::asked_to_retire`]).
-            shard::asked_to_retire(&inner.config, &inner.network.host(&address));
+            shard::asked_to_retire(&inner.config, (inner.network.host(&address), node));
         }
         match inner.ask_address(&address, ClientCall::Retire).await? {
             ClientAnswer::Retired => Ok(()),

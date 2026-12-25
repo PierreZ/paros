@@ -450,19 +450,24 @@ fn task(journal: &Description, role: Role) -> Task {
     }
 }
 
-/// The nodes of the earlier lives of the machine of `manifest`: `cell` or the
+/// The nodes, the matchmakers and the journal controllers of the earlier lives
+/// of the machine of `manifest`: `cell` or the
 /// disk of the machine books them on another id at the address of this
-/// machine. That id lost its disk, so its nodes vote no more. The machine
-/// answers that they are lost, and their journals heal at once.
-///
-/// A matchmaker of an earlier life has no such answer: it stays silent.
+/// machine. That id lost its disk, so they never run again. The machine
+/// answers that the nodes are lost, and their journals heal at once.
+/// The others have no such answer: they stay silent.
 #[must_use]
 pub fn lost(manifest: &Manifest, cell: Option<&Cell>) -> BTreeMap<Task, Description> {
     let mut lost = BTreeMap::new();
     for journal in manifest.newest(cell).values() {
-        let nodes = journal.booking().tasks();
-        let nodes = nodes.filter(|(role, _)| matches!(role, Role::Node(_)));
-        for (role, machine) in nodes {
+        // A task with an index has no id: the machine runs the same one now.
+        let tasks = journal.booking().tasks().filter(|(role, _)| {
+            matches!(
+                role,
+                Role::Node(_) | Role::Matchmaker(_) | Role::Controller(_)
+            )
+        });
+        for (role, machine) in tasks {
             let is_here = journal.machines()[&machine] == manifest.socket;
             if is_here && machine != manifest.machine {
                 lost.insert(task(journal, role), journal.clone());
