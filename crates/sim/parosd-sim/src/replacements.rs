@@ -7,8 +7,9 @@
 //! seats, and it has nobody to ask before some other machine runs.
 //!
 //! moonpool's fault engine judges each wipe, and makes a plain crash of one that
-//! a journal cannot heal from now. So the wipes come as fast as the cell heals,
-//! and never faster.
+//! a journal cannot heal from now. So each wipe waits until every journal can
+//! lose one more copy: the wipes come as fast as the cell heals. While one
+//! heals, a machine crashes now and then.
 
 use std::time::Duration;
 
@@ -23,11 +24,14 @@ pub const USE_FOR: Duration = Duration::from_secs(240);
 
 /// The faults go on after the restart of the whole cell until a machine that
 /// replaced another one lost its disk too, and for this long at most.
-pub const MORE_FOR: Duration = Duration::from_secs(30);
+pub const MORE_FOR: Duration = Duration::from_secs(90);
 
-/// The time between two faults, in milliseconds. A crash that comes sooner
-/// often stops the move that heals a journal, and the next wipe then waits.
-const WAIT_MS: std::ops::Range<u64> = 4_000..12_000;
+/// The time between two looks at the cell, in milliseconds.
+const WAIT_MS: std::ops::Range<u64> = 1_000..5_000;
+
+/// While a journal heals, one look of this many crashes a machine. A crash at
+/// each look would often stop the move that heals the journal.
+const HEALS_IN_PEACE: u32 = 4;
 
 /// The faults of a run ([module docs](self)).
 pub struct Replacements;
@@ -59,14 +63,29 @@ impl FaultInjector for Replacements {
                 continue;
             }
             let some = if restarted { every } else { first };
-            // By chance alone, few of these machines run the controller.
-            let serving = record.reigns().serving_ip();
-            let serving = serving.filter(|ip| some.contains(ip) && ctx.random().random_bool(0.5));
-            let ip =
-                serving.unwrap_or_else(|| some[ctx.random().random_range(0..some.len())].clone());
-            ctx.reboot(&ip, RebootKind::CrashAndWipe)?;
+            let any = &some[ctx.random().random_range(0..some.len())];
+            if can_lose_one(ctx) {
+                // By chance alone, few of these machines run the controller.
+                let serving = record.reigns().serving_ip();
+                let serving = serving.filter(|ip| some.contains(ip));
+                let serving = serving.filter(|_| ctx.random().random_bool(0.5));
+                ctx.reboot(serving.as_ref().unwrap_or(any), RebootKind::CrashAndWipe)?;
+            } else if ctx.random().random_range(0..HEALS_IN_PEACE) == 0 {
+                let ran = !ctx.is_dead(any);
+                ctx.reboot(any, RebootKind::Crash)?;
+                if ran && ctx.is_dead(any) {
+                    record.count("machine crashed while a journal healed");
+                }
+            }
         }
     }
+}
+
+/// Can each journal lose one more copy, whichever machine loses its disk?
+fn can_lose_one(ctx: &FaultContext) -> bool {
+    let shards = ctx.shards();
+    let mut names = shards.names().into_iter();
+    names.all(|name| shards.slack(&name).is_none_or(|copies| copies > 0))
 }
 
 /// The record, and the address of each first machine that is still in service. `None` while no
