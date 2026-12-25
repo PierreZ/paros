@@ -41,7 +41,7 @@ use passes::Passes;
 /// What a leader declared ([`Node::declare`]): the hosts of each
 /// configuration in force, oldest first, and last the configuration it
 /// leads with or the target of its move.
-type Declared = Vec<Vec<String>>;
+type Declared = Vec<Vec<shard::Placed>>;
 
 /// A batch that this node proposed, until its replica applies the slot or for
 /// [`Tunables::pending_ticks`](crate::config::Tunables::pending_ticks).
@@ -707,7 +707,7 @@ where
         // oldest first ([`crate::shard`]).
         let mut view: Declared = prior
             .iter()
-            .map(|config| shard::hosts(&self.book, config.members(), &host))
+            .map(|config| shard::placed(&self.book, config.members(), &host))
             .collect();
         // A grid leader with a prior configuration in force: its Phase 1
         // held a seal of each one (`AcceptorConfig::has_phase1_seal`).
@@ -721,7 +721,7 @@ where
                 "paros-journal: a grid leader leads with a prior configuration"
             );
         }
-        view.push(shard::hosts(
+        view.push(shard::placed(
             &self.book,
             self.core.acceptors().members(),
             &host,
@@ -731,7 +731,7 @@ where
             // leads on the configuration in force while it registers its
             // target: the target is the next configuration, as for a
             // campaign that reconfigures ([`Self::declare_reconfiguration`]).
-            view.push(shard::hosts(&self.book, moving.config().members(), &host));
+            view.push(shard::placed(&self.book, moving.config().members(), &host));
             probe!(
                 reachable,
                 "paros-journal: a moving leader declares its target"
@@ -787,15 +787,15 @@ where
             return;
         }
         let host = |address: &Address| self.network.host(address);
-        let from = shard::hosts(&self.book, from, &host);
-        let hosts = shard::hosts(&self.book, target, &host);
+        let from = shard::placed(&self.book, from, &host);
+        let target_nodes = shard::placed(&self.book, target, &host);
         // Every configuration in force stays: the view this node declared
         // last as the leader, and each prior configuration that its core
         // still holds in force (the view can be missing or older).
         let mut sets = self.declared.take().unwrap_or_default();
         if let Some((prior, _)) = self.core.configs_in_force() {
             for prior in prior {
-                let prior = shard::hosts(&self.book, prior.members(), &host);
+                let prior = shard::placed(&self.book, prior.members(), &host);
                 if !sets.contains(&prior) {
                     sets.push(prior);
                 }
@@ -805,7 +805,7 @@ where
         // node pool stands on the last two sets.
         sets.retain(|set| *set != from);
         sets.push(from);
-        sets.push(hosts);
+        sets.push(target_nodes);
         shard::declare_nodes(self.config, &sets, Some(led));
         self.declare_registration(ballot, None, target);
     }
@@ -979,7 +979,7 @@ where
     /// 6 sends its call straight to the node.
     fn declare_retiring(&self) {
         if let Some(address) = self.book.get(self.id) {
-            shard::retiring(self.config, &self.network.host(address));
+            shard::retiring(self.config, (self.network.host(address), self.id));
         }
     }
 

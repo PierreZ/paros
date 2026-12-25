@@ -988,16 +988,20 @@ fn entries_of_no_machine_give_no_manifest() {
 }
 
 #[test]
-fn a_new_machine_answers_for_the_nodes_of_the_one_before() {
+fn a_new_machine_knows_the_tasks_that_the_one_before_lost() {
     let plan = plan(5);
     let gone = running(&plan, 1, None);
     assert!(lost(&gone, None).is_empty(), "it lost nothing");
     let mut new = Manifest::new(MachineId(10), socket(1));
     assert!(lost(&new, None).is_empty(), "it knows no cell yet");
     new.take(plan).expect("no plan before");
-    let nodes = gone.tasks().iter();
-    let nodes = nodes.filter(|(task, _)| matches!(task.role, Role::Node(_)));
-    assert!(lost(&new, None).iter().eq(nodes));
+    let ids = gone.tasks().iter().filter(|(task, _)| {
+        matches!(
+            task.role,
+            Role::Node(_) | Role::Matchmaker(_) | Role::Controller(_)
+        )
+    });
+    assert!(lost(&new, None).iter().eq(ids));
 }
 
 /// A cell with one of everything.
