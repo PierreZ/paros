@@ -222,6 +222,8 @@ pub struct Program {
     /// When the attacks of `src/line.rs` stop, in a run where they go on after
     /// the last fault of moonpool.
     pub(crate) last_attack: Option<Duration>,
+    /// How long its `run` waited for the one of the other cell.
+    pub(crate) waited: Duration,
 }
 
 /// One runtime of the program, with what it calls the cell through.
@@ -373,7 +375,9 @@ impl Workload for Program {
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let ended = self.run_alone(ctx).await;
-        neighbour::ends_together(ctx).await?;
+        // While it waits for the other cell, nothing attacks it.
+        Record::of(ctx).attacks_go_on(false);
+        self.waited = neighbour::ends_together(ctx).await?;
         ended
     }
 
@@ -489,7 +493,10 @@ impl Program {
         // A run that failed is red already, and its time may be over. Its judges get
         // new time to name the cause.
         let last_fault = last_fault.filter(|_| !is_red);
-        let end = last_fault.map_or(now, |at| at.min(now)) + QUIET_FOR;
+        let last_fault = last_fault.map_or(now, |at| at.min(now));
+        // The time that it waited for the other cell is not time that it needed.
+        let ended = now.saturating_sub(self.waited).max(last_fault);
+        let end = last_fault + QUIET_FOR + now.saturating_sub(ended);
         let tail = Box::pin(beside(runtime.quiet_tail(end), driver));
         let ended = match future::select(tail, pin!(runtime.broke_a_rule())).await {
             Either::Left((ended, _)) | Either::Right((ended, _)) => ended,
@@ -605,14 +612,12 @@ impl Runtime {
         let listening = RpcDriver::listen(providers.clone(), &at, config.clone());
         let (driver, rpc) = listening.await.map_err(failed)?;
         let journals = JournalRpc::register(&rpc, &config).map_err(failed)?;
-        let machines = neighbour::machines(ctx);
-        let machines = machines.iter().map(|ip| socket(ip)).collect();
         let client = Client::new(
             providers,
             rpc.clone(),
             journals.clone(),
             me,
-            machines,
+            neighbour::own(ctx),
             Record::of(ctx).pace(ctx).patience,
         );
         let runtime = Self {
@@ -717,8 +722,7 @@ impl Runtime {
     }
 
     fn machines(&self) -> Vec<SocketAddr> {
-        let machines = neighbour::machines(&self.ctx);
-        machines.iter().map(|ip| socket(ip)).collect()
+        neighbour::own(&self.ctx)
     }
 
     /// The machines that are not gone for good.

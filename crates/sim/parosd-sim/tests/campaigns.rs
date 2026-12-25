@@ -216,11 +216,11 @@ fn two_cells_live_beside_each_other() {
 
 #[test]
 fn a_machine_that_serves_a_call_for_another_cell_turns_red() {
-    // The machine and the controller.
     turn_red(
         || Campaign::new(Level::Calm, 2).beside(),
         Break::ServesAnyCell,
-        &["to `plan` for another cell"],
+        // One call of the catalog, and one of the controller.
+        &["to `plan`", "to `create`"],
     );
 }
 

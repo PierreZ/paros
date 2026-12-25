@@ -55,7 +55,8 @@ fn of(cell: &Cell, tenant: &TenantName) -> Vec<JournalId> {
 fn answered<T>(answer: Result<T, CallError>) -> SimulationResult<Option<T>> {
     match answer {
         Ok(answer) => Ok(Some(answer)),
-        Err(CallError::NoAnswer | CallError::NotReady) => Ok(None),
+        // `NoneOfCell`: only machines of the other cell were there to answer.
+        Err(CallError::NoAnswer | CallError::NotReady | CallError::NoneOfCell(_)) => Ok(None),
         Err(error) => Err(failed(format!("wall: {error}"))),
     }
 }

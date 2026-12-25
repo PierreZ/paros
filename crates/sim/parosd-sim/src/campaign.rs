@@ -290,6 +290,7 @@ impl Campaign {
                     planted,
                     early: None,
                     last_attack: None,
+                    waited: Duration::ZERO,
                 })
             })
         });
@@ -306,7 +307,9 @@ impl Campaign {
             builder
         };
         let builder = if departs {
-            builder.fault_factory(|| Box::new(Departure))
+            groups.iter().fold(builder, |builder, group| {
+                builder.fault_factory(|| Box::new(Departure { group }))
+            })
         } else {
             builder
         };

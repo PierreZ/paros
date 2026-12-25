@@ -12,8 +12,8 @@ Then the program asks the controller of the cell for tenants and for one
 or two journals, with real calls. The seed draws how many of them, and how many
 blocks, the cell must hold. `run` tries again until all of that is done, so a wait
 ends on what the cell holds, not on a time. The faults run beside it for at most
-100 seconds, and the attacks of `src/line.rs` for 160. In the two other kinds of
-runs below both stop together. From the last fault, the cell has 180 seconds to end
+100 seconds, and the attacks of `src/line.rs` for 160. In waves, and when every
+first machine is replaced, both stop together. From the last fault, the cell has 180 seconds to end
 its work and to pass each judge of a healthy cell. Else the run is red and names
 what is left. The report prints the longest time of each step, so a cell that gets
 slower to heal shows before it reaches the limit. The controller is the one of `parosd`: every machine
@@ -76,9 +76,9 @@ end before the last first machine is gone. The test at `Calm` requires that it
 gets there (`a_cell_outlives_every_first_machine`).
 
 In a fourth kind of run (`src/neighbour.rs`), a second whole cell is beside the
-first one on the same network, with its own program, faults and judges. Each machine starts
-with the addresses of both cells in a random order, and with the id of its cell as soon as
-there is one. A lost caller sends each call of a cell, with the id of its own cell, to
+first one on the same network, with its own program, faults and judges. Once `cell init` gave
+the cell its id, each machine starts with that id and the addresses of both cells, in a
+random order. A lost caller sends each call of a cell, with the id of its own cell, to
 machines of the other one. A client gets the addresses of both cells and one id.
 
 moonpool's fault engine chooses the faults. It takes down and wipes as many
@@ -286,8 +286,8 @@ journal for ever (`StatusKeepsController`, `StatusKeepsMembers`), does not know 
 tasks lost their store (`StatusForgetsLostTasks`), does not look at the roles with
 an index (`StatusForgetsRoles`), and has no time limit (`StatusHasNoLimit`).
 `OpensByNameAlone` is a machine that opens a journal by its
-name, whatever the tenant. `ServesAnyCell` is a machine that does not look at the cell
-that a call names. `NamesNoCell` is an empty machine that starts with no cell id and the
+name, whatever the tenant. `ServesAnyCell` is a machine that serves a call for another cell:
+the harness changes the id of the call, because `parosd` always checks it. `NamesNoCell` is an empty machine that starts with no cell id and the
 addresses of two cells: it enters the first one that answers. `StoresAnotherValue` is a node of the control journal
 whose store holds another value than its vote: the judges of the other journals
 stay green. `ForgetsARecord` is a journal whose nodes answer a read without its last

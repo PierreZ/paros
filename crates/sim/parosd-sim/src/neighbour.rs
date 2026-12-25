@@ -57,19 +57,24 @@ const PAUSE: Duration = Duration::from_secs(4);
 const CALL: Duration = Duration::from_secs(3);
 
 /// What the runs with two cells must do.
-pub const MUST: [&str; 5] = [
-    REFUSED[0],
-    REFUSED[1],
-    "call for another cell refused after the faults",
+pub const MUST: [&str; 13] = [
+    "`plan` for another cell refused",
+    "`report` for another cell refused",
+    "`machines` for another cell refused",
+    "`open` for another cell refused",
+    "`list` for another cell refused",
+    "`list_tenants` for another cell refused",
+    "`health` for another cell refused",
+    "`register` for another cell refused",
+    "`create_tenant` for another cell refused",
+    "`create` for another cell refused",
+    AFTER,
     EMPTY_AMONG_BOTH,
     "client with the machines of two cells found its own",
 ];
 
-/// The counts of the calls that a machine and a controller of the other cell refused.
-const REFUSED: [&str; 2] = [
-    "machine refused a call for another cell",
-    "controller refused a call for another cell",
-];
+/// The count of a machine that refuses a call when the faults are over.
+const AFTER: &str = "call for another cell refused after the faults";
 
 /// The count of a machine that starts with an empty disk and the mixed list.
 pub(crate) const EMPTY_AMONG_BOTH: &str = "empty machine starts with the machines of two cells";
@@ -93,6 +98,11 @@ pub(crate) fn machines(ctx: &SimContext) -> Vec<String> {
     ctx.topology().ips_in_group(group(ctx))
 }
 
+/// The sockets of the machines of the cell of `ctx`.
+pub(crate) fn own(ctx: &SimContext) -> Vec<SocketAddr> {
+    sockets(ctx.topology(), group(ctx))
+}
+
 /// The machines of the other cell. A run with one cell has none.
 pub(crate) fn others(ctx: &SimContext) -> Vec<SocketAddr> {
     sockets(ctx.topology(), other(group(ctx)))
@@ -104,18 +114,19 @@ fn sockets(topology: &WorkloadTopology, group: &str) -> Vec<SocketAddr> {
 }
 
 /// Waits until the program of the other cell ended its `run` too: moonpool stops every
-/// machine when the first one returns.
-pub(crate) async fn ends_together(ctx: &SimContext) -> SimulationResult<()> {
+/// machine when the first one returns. Answers how long it waited.
+pub(crate) async fn ends_together(ctx: &SimContext) -> SimulationResult<Duration> {
     let ended = |group: &str| format!("parosd-sim run ended {group}");
     let mine = group(ctx);
     ctx.state().publish(&ended(mine), true);
+    let since = ctx.time().now();
     if others(ctx).is_empty() {
-        return Ok(());
+        return Ok(Duration::ZERO);
     }
     while ctx.state().get::<bool>(&ended(other(mine))).is_none() {
         ctx.time().sleep(PAUSE / 8).await.map_err(failed)?;
     }
-    Ok(())
+    Ok(ctx.time().now().saturating_sub(since))
 }
 
 /// Why `cell` has a machine of the other one.
@@ -127,6 +138,35 @@ pub(crate) fn red(ctx: &SimContext, cell: &Cell) -> Option<String> {
         "cell: {id} at {} is a machine of the other cell",
         machine.socket
     ))
+}
+
+/// What the machine that the lost caller visits answered.
+#[derive(Default)]
+struct Heard {
+    /// Did it refuse a call?
+    refused: bool,
+    /// The calls that it did not refuse, with its answers.
+    served: Vec<String>,
+}
+
+/// Sends `$request` as the call `$call` of `$service`, and notes the answer. A call
+/// with no answer says nothing.
+macro_rules! ask {
+    ($caller:expr, $heard:expr, $service:expr, $call:ident, $request:expr) => {{
+        let request = $request;
+        let service = $service.$call();
+        let answer = service.try_get_reply_within(&request, CALL).await;
+        let call = stringify!($call);
+        match answer.ok().map(|reply| reply.status()) {
+            None => {}
+            Some(Status::OtherCell) => {
+                $heard.refused = true;
+                let what = concat!("`", stringify!($call), "` for another cell refused");
+                $caller.record.count(what);
+            }
+            Some(status) => $heard.served.push(format!("{status:?} to `{call}`")),
+        }
+    }};
 }
 
 /// A client that has the wrong addresses ([module docs](self)).
@@ -169,7 +209,7 @@ impl LostCaller {
     pub(crate) async fn after(&self) -> SimulationResult<()> {
         for machine in others(&self.ctx) {
             if self.visit(machine).await? {
-                self.record.count(MUST[2]);
+                self.record.count(AFTER);
             }
         }
         Ok(())
@@ -202,58 +242,36 @@ impl LostCaller {
         } else {
             mine.0
         };
-        let refused = [
-            self.asks_the_catalog(machine, &said, named).await?,
-            self.asks_the_controller(machine, &said, named).await?,
-        ];
-        for (what, refused) in REFUSED.into_iter().zip(refused) {
-            if refused {
-                self.record.count(what);
-            }
+        let mut heard = Heard::default();
+        self.asks_the_catalog(&said, named, &mut heard).await?;
+        self.asks_the_controller(&said, named, &mut heard).await?;
+        if heard.served.is_empty() {
+            return Ok(heard.refused);
         }
-        Ok(refused.contains(&true))
-    }
-
-    /// Judges the answer of `machine` to `call`. Is there one?
-    fn is_refused(
-        machine: SocketAddr,
-        call: &str,
-        answer: Option<Status>,
-    ) -> SimulationResult<bool> {
-        match answer {
-            None => Ok(false),
-            Some(Status::OtherCell) => Ok(true),
-            Some(status) => Err(failed(format!(
-                "cell: {machine} answers {status:?} to `{call}` for another cell"
-            ))),
-        }
+        // Every call has its answer first, so one wrong answer hides no other one.
+        let served = heard.served.join(", ");
+        let why = format!("cell: {machine} answers for another cell: {served}");
+        Err(failed(why))
     }
 
     async fn asks_the_catalog(
         &self,
-        machine: SocketAddr,
         said: &WhereReply,
         cell: u64,
-    ) -> SimulationResult<bool> {
+        heard: &mut Heard,
+    ) -> SimulationResult<()> {
         let Some(at) = &said.catalog else {
-            return Ok(false);
+            return Ok(());
         };
         let catalog = CatalogClient::bind(at, &self.rpc).map_err(failed)?;
         let tenant = self.tenant();
-        let mut refused = false;
-        macro_rules! ask {
-            ($call:ident, $request:expr) => {{
-                let request = $request;
-                let service = catalog.$call();
-                let answer = service.try_get_reply_within(&request, CALL).await;
-                let status = answer.ok().map(|reply| reply.status());
-                refused |= Self::is_refused(machine, stringify!($call), status)?;
-            }};
-        }
-        ask!(plan, PlanRequest { cell });
-        ask!(report, ReportRequest { cell });
-        ask!(machines, MachinesRequest { cell });
+        ask!(self, heard, catalog, plan, PlanRequest { cell });
+        ask!(self, heard, catalog, report, ReportRequest { cell });
+        ask!(self, heard, catalog, machines, MachinesRequest { cell });
         ask!(
+            self,
+            heard,
+            catalog,
             open,
             OpenRequest {
                 cell,
@@ -263,6 +281,9 @@ impl LostCaller {
             }
         );
         ask!(
+            self,
+            heard,
+            catalog,
             list,
             ListRequest {
                 cell,
@@ -271,40 +292,33 @@ impl LostCaller {
             }
         );
         ask!(
+            self,
+            heard,
+            catalog,
             list_tenants,
             ListTenantsRequest {
                 cell,
                 ..ListTenantsRequest::default()
             }
         );
-        Ok(refused)
+        Ok(())
     }
 
     async fn asks_the_controller(
         &self,
-        machine: SocketAddr,
         said: &WhereReply,
         cell: u64,
-    ) -> SimulationResult<bool> {
+        heard: &mut Heard,
+    ) -> SimulationResult<()> {
         let Some(at) = &said.controller else {
-            return Ok(false);
+            return Ok(());
         };
         let controller = CellControllerClient::bind(at, &self.rpc).map_err(failed)?;
-        let mut refused = false;
-        macro_rules! ask {
-            ($call:ident, $request:expr) => {{
-                let request = $request;
-                let service = controller.$call();
-                let answer = service.try_get_reply_within(&request, CALL).await;
-                let status = answer.ok().map(|reply| reply.status());
-                refused |= Self::is_refused(machine, stringify!($call), status)?;
-            }};
-        }
         let request = || {
             let random = self.ctx.random();
             (0..16).map(|_| random.random()).collect::<Vec<u8>>()
         };
-        ask!(health, HealthRequest { cell });
+        ask!(self, heard, controller, health, HealthRequest { cell });
         // A machine that runs, so a controller that does not check would take it.
         if let Some(cell_of_mine) = self.record.reigns().cell()
             && let Some((id, one)) = cell_of_mine
@@ -313,6 +327,9 @@ impl LostCaller {
                 .find(|(_, one)| one.in_service)
         {
             ask!(
+                self,
+                heard,
+                controller,
                 register,
                 RegisterRequest {
                     cell,
@@ -322,6 +339,9 @@ impl LostCaller {
             );
         }
         ask!(
+            self,
+            heard,
+            controller,
             create_tenant,
             CreateTenantRequest {
                 cell,
@@ -330,6 +350,9 @@ impl LostCaller {
             }
         );
         ask!(
+            self,
+            heard,
+            controller,
             create,
             CreateRequest {
                 cell,
@@ -339,7 +362,7 @@ impl LostCaller {
                 position: None,
             }
         );
-        Ok(refused)
+        Ok(())
     }
 
     /// A tenant with a journal, if there is one yet: the other cell has the same names.
