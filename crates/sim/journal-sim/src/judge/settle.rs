@@ -52,7 +52,9 @@
 //!    old set, and the journal controller tells each other member that froze
 //!    (item M3 of `paros_controller::rules`), so a member that stays frozen
 //!    with no known successor is a publication that did not end (L26,
-//!    closed). Each member of the set in force is in the pool of
+//!    closed). One that is lost ([`Event::MatchmakerLost`]) need not know
+//!    it, until it reports again: nobody can tell it. Each member of the set
+//!    in force is in the pool of
 //!    matchmakers that the topology drew ([`Event::MatchmakerPool`]), or
 //!    joined it since under a new id ([`Event::MatchmakerJoined`], #1869
 //!    (pool refills)), not only in the system's own reports.
@@ -148,6 +150,8 @@ pub struct Settle {
     nodes: BTreeMap<AcceptorId, (u64, NodeReport)>,
     /// The last report of each matchmaker, and its place.
     matchmakers: BTreeMap<MatchmakerRef, (u64, MatchmakerReport)>,
+    /// The matchmakers that are lost and did not report since.
+    lost_matchmakers: BTreeSet<MatchmakerRef>,
     /// The nodes whose disk was wiped, or whose store refused on damage.
     wiped: BTreeSet<AcceptorId>,
     /// The nodes that retired.
@@ -591,7 +595,9 @@ impl Settle {
                     matchmaker.0, report.generation,
                 ));
             }
-            if self.fresh(*at) && report.generation + 1 == set.generation && report.stopped {
+            // Nobody can tell a set to one that is lost.
+            let hears = self.fresh(*at) && !self.lost_matchmakers.contains(matchmaker);
+            if hears && report.generation + 1 == set.generation && report.stopped {
                 why.push(format!(
                     "matchmaker {} froze generation {} and never learned its successor, \
                      generation {}: the controller did not tell it",
@@ -709,6 +715,7 @@ impl Judge for Settle {
             Event::MatchmakerReport { matchmaker, report } => {
                 self.matchmakers
                     .insert(*matchmaker, (event.seq, report.clone()));
+                self.lost_matchmakers.remove(matchmaker);
                 self.unsteady_on_change();
             }
             Event::MatchmakerPool(pool) => {
@@ -725,6 +732,9 @@ impl Judge for Settle {
             }
             Event::Wiped { acceptor } | Event::Damaged { acceptor } => {
                 self.wiped.insert(*acceptor);
+            }
+            Event::MatchmakerLost { matchmaker } => {
+                self.lost_matchmakers.insert(*matchmaker);
             }
             Event::Decommissioned { acceptor } => {
                 self.decommissioned.insert(*acceptor);

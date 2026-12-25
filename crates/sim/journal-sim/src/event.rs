@@ -351,7 +351,9 @@ pub enum Event {
     /// refused on evidence of damage. It holds no identity mark any more,
     /// so it never serves under its id again (#1766 (matchmaker failure:
     /// one owner), rule 1), and the owner of the set replaces it with a
-    /// spare.
+    /// spare. parosd-sim also gives this event to a judge, not to the record
+    /// of the run, for a machine that it holds down: that one can come back
+    /// with its store.
     MatchmakerLost {
         /// The matchmaker.
         matchmaker: MatchmakerRef,

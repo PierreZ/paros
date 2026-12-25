@@ -222,16 +222,22 @@ fn keeps_diskless_without(booking: &Booking, gone: &BTreeSet<MachineId>) -> bool
     left == of(&mut booking.tasks())
 }
 
-/// What the judge of the quiet tail reads of the nodes of `booking` on the
-/// machines of `down`: their stores are gone. The record of the run does not
-/// hold it, because these machines come back. [`Runtime::matchmakers_leave`]
-/// judges the matchmakers.
+/// What the judge of the quiet tail reads of the nodes and the matchmakers of
+/// `booking` on the machines of `down`: their stores are gone. The record of the
+/// run does not hold it, because these machines come back, and then the judge
+/// wants all of them again. [`Runtime::matchmakers_leave`] judges that the set
+/// in force leaves these machines.
 fn away(booking: &Booking, down: &BTreeSet<MachineId>) -> Vec<Event> {
     let nodes = booking.nodes.all().filter(|(_, on)| down.contains(on));
-    let events = nodes.map(|(id, _)| Event::Wiped {
+    let nodes = nodes.map(|(id, _)| Event::Wiped {
         acceptor: AcceptorId(node_task(id).0.into()),
     });
-    events.collect()
+    let matchmakers = booking.matchmakers.all();
+    let matchmakers = matchmakers.filter(|(_, on)| down.contains(on));
+    let matchmakers = matchmakers.map(|(id, _)| Event::MatchmakerLost {
+        matchmaker: MatchmakerRef(matchmaker_task(id).0.into()),
+    });
+    nodes.chain(matchmakers).collect()
 }
 
 #[async_trait]
@@ -2537,4 +2543,39 @@ async fn view(journal: &SimHandle) -> SimulationResult<Option<JournalView>> {
 /// A refusal that a correct journal never gives to this program.
 fn refused(error: &CallError) -> SimulationError {
     failed(format!("a journal refused a correct call: {error:?}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use paros_control::cell::{TenantId, WriteLimits};
+
+    use super::*;
+
+    #[test]
+    fn the_nodes_and_the_matchmakers_of_a_machine_that_is_down_are_away() {
+        let ids = CellIds {
+            tenant: TenantId(1),
+            control: JournalId(2),
+            election: JournalId(3),
+        };
+        let machines = (1..=5).map(|n| {
+            let ip = [10, 0, 0, u8::try_from(n).expect("small")];
+            (MachineId(n), SocketAddr::from((ip, 4500)))
+        });
+        let plan = Plan::new(ids, machines, WriteLimits::DEFAULT).expect("a plan");
+        let cell = Cell::formed(&plan);
+        let booking = cell.control();
+        assert_eq!(away(booking, &BTreeSet::new()), Vec::new());
+
+        let every = |id| away(booking, &BTreeSet::from([MachineId(id)]));
+        let every: Vec<Event> = (1..=5).flat_map(every).collect();
+        let nodes = every
+            .iter()
+            .filter(|one| matches!(one, Event::Wiped { .. }));
+        assert_eq!(nodes.count(), booking.nodes.all().count());
+        for (id, _) in booking.matchmakers.all() {
+            let matchmaker = MatchmakerRef(matchmaker_task(id).0.into());
+            assert!(every.contains(&Event::MatchmakerLost { matchmaker }));
+        }
+    }
 }
