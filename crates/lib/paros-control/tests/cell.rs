@@ -271,8 +271,8 @@ fn a_journal_healed_when_its_move_ended_and_its_quorums_run() {
     // A matchmaker that this booking does not name proves nothing.
     let unknown = (MatchmakerId(u64::MAX), first[2].1);
     assert!(!healed(&[unknown, first[1], first[2]], &two));
-    // Two nodes of a 2 x 2 grid can be a column: the leader still answers, and
-    // no other node can take its place.
+    // The first and the third node are a column of the 2 x 2 grid: the leader
+    // still answers, and no other node can take its place.
     let nodes: Vec<Role> = control
         .nodes
         .members
@@ -280,7 +280,7 @@ fn a_journal_healed_when_its_move_ended_and_its_quorums_run() {
         .map(|id| Role::Node(*id))
         .collect();
     assert!(healed(&first, &nodes[..1]));
-    assert!(!healed(&first, &nodes[..2]));
+    assert!(!healed(&first, &[nodes[0], nodes[2]]));
 }
 
 #[test]

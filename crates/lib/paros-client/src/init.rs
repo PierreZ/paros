@@ -31,6 +31,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::net::SocketAddr;
 use std::pin::pin;
+use std::time::Duration;
 
 use futures::future::{Either, join_all, select};
 use moonpool_core::{LocalTimeProvider, RandomProvider};
@@ -159,7 +160,7 @@ pub(crate) async fn init<P: RpcProviders>(
             // The plan names the first members only. A journal can have moved to
             // its spares since, so only the journals know what a loss took.
             let lost = |(_, state): &(SocketAddr, Formed)| *state == Formed::LostItsDisk;
-            if formed.iter().any(lost) && !healed(client).await? {
+            if formed.iter().any(lost) && !healed(client, end).await? {
                 return Err(InitError::NotHealed);
             }
             return Ok(formed);
@@ -172,10 +173,9 @@ pub(crate) async fn init<P: RpcProviders>(
 }
 
 /// Whether the two journals of the cell go on without the lost disks, as they
-/// show within the patience of a call: they moved to their spares in time.
-async fn healed<P: RpcProviders>(client: &Client<P>) -> Result<bool, InitError> {
+/// show before `end`: they moved to their spares in time.
+async fn healed<P: RpcProviders>(client: &Client<P>, end: Duration) -> Result<bool, InitError> {
     let calls = client.calls();
-    let end = calls.end();
     let rounds = async {
         loop {
             match known(calls).await {

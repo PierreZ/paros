@@ -44,8 +44,8 @@ gets there (`a_cell_outlives_every_first_machine`).
 
 moonpool's fault engine chooses the faults. It takes down and wipes as many
 machines as the journals can lose, never more. After the faults stop, the cell
-must form if it did not (or `cell init` must say that a journal lost too many
-of its first members), each journal must settle, take a write and give back
+must form if it did not, and `cell init` must say that it is ready, also when a
+journal moved away from all of its first members. Each journal must settle, take a write and give back
 every write that it acknowledged. A client that has only the name of a created
 journal must read it. Every machine is then in service, under the id
 that it has, and the cell has a created journal. Every machine must give the same
@@ -88,8 +88,10 @@ state.
   or none, as a new client.
 - **Format**: a matchmaker does not read back all that it wrote to its store,
   or a node or a matchmaker finds its store gone and no fault took it.
-- **Ready**: `cell init` says that the cell is ready, but a journal lost more of
-  its first members with their disks than its quorums can lose, or the reverse.
+- **Ready**: in the quiet tail, `cell init` does not say that the cell is ready.
+  Its journals healed then, also when they lost more first members with their
+  disks than a quorum can lose. No run brings a cell past its limit, so this
+  judge cannot see a "ready" for a dead cell: tests of parosd do.
 - **Lost task**: a task runs again after its machine lost its disk.
 - **One id**: a machine has another id than at its last start, and no fault took
   its manifest.

@@ -627,22 +627,31 @@ async fn half_healed_cell(
         machines.start(ctx, plan.machines()[two], new_disk).await?;
         let formed = client.init(WriteLimits::DEFAULT).await;
         // Both are in the set for ever, or the handover came before the loss.
-        // Without a leader for so long, the journal is lost.
+        // Without a leader for so long, the journal is lost, and this run is
+        // not the half healed one.
         let end = ctx.time().now() + LONG;
         let is_half = loop {
             if let Ok(members) = journal.members().await {
                 let set = members.matchmakers.members();
-                break set.contains(first) && set.contains(second);
+                break Some(set.contains(first) && set.contains(second));
             }
             if ctx.time().now() > end {
-                break true;
+                break None;
             }
         };
-        if is_half {
+        if is_half == Some(true) {
             halves.fetch_add(1, Ordering::Relaxed);
+        }
+        if is_half != Some(false) {
             assert_eq!(formed, Err(InitError::NotHealed));
-        } else {
-            assert!(formed.is_ok(), "{formed:?}");
+        }
+        // The handover can end after the patience of the first init. The cell
+        // healed then, and init says it.
+        while is_half == Some(false) && client.init(WriteLimits::DEFAULT).await.is_err() {
+            assert!(
+                ctx.time().now() < end + LONG,
+                "init refuses a cell that healed"
+            );
         }
         Ok(())
     };

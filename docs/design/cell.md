@@ -330,7 +330,8 @@ library in its own machine, and the journal of the election is the only server.
   that a journal needs to move.
 - `parosctl status` and `parosctl init` take the descriptions of the two journals
   of the cell from the first machine that answers. It can be one that did not
-  read the last seats yet, and then the command shows an older cell.
+  read the last seats yet. Then `status` shows an older cell, and `init` can
+  refuse a cell that healed.
 - The fault tolerance of `parosctl status` counts only the nodes and the
   matchmakers of a journal, until #1987 adds the other roles. After the loss of
   two machines, a journal can have one proxy leader left, and `status` does not
