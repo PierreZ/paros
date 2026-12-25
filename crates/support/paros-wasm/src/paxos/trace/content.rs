@@ -973,6 +973,7 @@ mod tests {
             &Message::CatchUpResponse {
                 from: NodeId(1),
                 entries: BTreeMap::new(),
+                ends: Some(Slot(0)),
             },
             true,
         );
@@ -984,6 +985,7 @@ mod tests {
             &Message::CatchUpResponse {
                 from: NodeId(1),
                 entries,
+                ends: Some(Slot(0)),
             },
             true,
         );

@@ -187,14 +187,16 @@ impl ColocatedNode {
         if !self.catch_up.first_of(ballot, beat) {
             return;
         }
-        self.catch_up.heard_beat(commit);
+        let pulls = self.catch_up.heard_beat(commit);
         let ci = self.replica.chosen_index();
         if commit > ci {
             // We are behind: a `Commit` (and its `Accept`) for a decided slot never
             // reached us — the leader only re-sends `Accept`s for still-*pending*
             // slots, so that hole would be permanent. Pull the decided range from
-            // our first unchosen slot.
-            self.pull_gap(from, ci);
+            // our first unchosen slot, unless an answer still brings it.
+            if pulls {
+                self.pull_gap(from, ci);
+            }
         } else {
             probe!(
                 sometimes,
