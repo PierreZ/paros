@@ -337,6 +337,19 @@ impl<J: Journal> Line<J> {
     }
 }
 
+impl<J> Line<J> {
+    /// The records that the planted break never writes to the control journal.
+    fn never_written(&self) -> Option<fn(&[u8]) -> bool> {
+        match self.planted? {
+            Break::NeverSeats => Some(seats_one),
+            Break::NeverBooks => Some(creates_one),
+            // The new machine stays at the old address for long enough.
+            Break::HealthTrustsAddress => Some(registers),
+            _ => None,
+        }
+    }
+}
+
 impl<J: Journal> Journal for Line<J> {
     async fn write(
         &self,
@@ -348,12 +361,7 @@ impl<J: Journal> Journal for Line<J> {
             return Err(CallError::Unknown);
         }
         let reigns = self.record.reigns();
-        let never: Option<fn(&[u8]) -> bool> = match self.planted {
-            Some(Break::NeverSeats) => Some(seats_one),
-            Some(Break::NeverBooks) => Some(creates_one),
-            _ => None,
-        };
-        if let Some(never) = never
+        if let Some(never) = self.never_written()
             && self.is_control
             && records.iter().any(|one| never(one.as_bytes()))
         {

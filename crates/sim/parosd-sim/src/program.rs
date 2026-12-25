@@ -691,8 +691,10 @@ impl Runtime {
     /// dead cell.
     async fn init_again(&self, end: Duration) -> SimulationResult<()> {
         let can_lose = self.level >= Level::Wipe || self.record.is_replacing();
+        // A run of init that asks the journals too takes long.
+        let pause = if can_lose { 3 * INIT_AGAIN } else { INIT_AGAIN };
         loop {
-            self.sleep_up_to(INIT_AGAIN).await?;
+            self.sleep_up_to(pause).await?;
             if self.over(end) {
                 return Ok(());
             }

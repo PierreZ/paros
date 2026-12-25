@@ -165,7 +165,11 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "new-id-on-repeat" => Break::NewIdOnRepeat,
                 "never-silent" => Break::NeverSilent,
                 "health-hides-task" => Break::HealthHidesTask,
-                "health-trusts-address" => Break::HealthTrustsAddress,
+                "health-trusts-address" => {
+                    // In waves a controller serves for longer.
+                    let campaign = Campaign::new(level, seeds).in_waves();
+                    return Some(campaign.plant(Break::HealthTrustsAddress));
+                }
                 "status-trusts-silence" => Break::StatusTrustsSilence,
                 "status-trusts-address" => Break::StatusTrustsAddress,
                 "status-keeps-controller" => Break::StatusKeepsController,
