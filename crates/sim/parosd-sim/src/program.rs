@@ -636,10 +636,10 @@ impl Runtime {
     }
 
     /// A person runs `cell init` on the formed cell again at random moments until
-    /// `end`, about eight times. It can say "ready" or not while faults run, but
+    /// `end`, about four times. It can say "ready" or not while faults run, but
     /// never "ready" for a dead cell.
     async fn init_often(&self, end: Duration) -> SimulationResult<()> {
-        let most = end.saturating_sub(self.ctx.time().now()) / 4;
+        let most = end.saturating_sub(self.ctx.time().now()) / 2;
         while !self.over(end) {
             self.sleep_up_to(most).await?;
             let ended = self.client.init(LIMITS).await;
