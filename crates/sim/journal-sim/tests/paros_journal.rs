@@ -30,8 +30,10 @@ use journal_sim::under_test::writers::WriterBreak;
 use journal_sim::under_test::{Aim, ParosJournal};
 use journal_sim::workload::JournalWorkload;
 
-/// The seeds of each level.
-const SEEDS: usize = 20;
+/// The seeds of the calm level and of the cuts. The rarest answer is
+/// "retired": about one seed in four has one at both (122 of 464 when
+/// measured), so 60 seeds miss it about one run in a hundred million.
+const SEEDS: usize = 60;
 
 /// The seeds of the wipe level: only a seed whose swarm turns wipes on
 /// wipes a disk (about half), so the level runs more seeds to see every

@@ -1,10 +1,13 @@
-//! The guard of the operator's moves on hand-written lost nodes.
+//! The guard of the operator's moves, and the rule that the judge of the
+//! declared nodes expects, on hand-written lost nodes.
 
 use std::collections::BTreeSet;
 
+use moonpool_sim::Keep;
+use paros_consensus::NodeId;
 use paros_consensus::membership::QuorumSystem;
 
-use super::quorum_kept;
+use super::{Asked, quorum_kept, rules_due};
 use crate::topology::TaskId;
 
 #[test]
@@ -49,4 +52,69 @@ fn a_grid_target_keeps_all_but_one_node() {
     // Two lost nodes may be a whole column: no copy of a chosen value is left.
     let lost: BTreeSet<TaskId> = [TaskId(0), TaskId(3)].into_iter().collect();
     assert!(!quorum_kept(grid, &lost, &target));
+}
+
+/// What [`rules_due`] gives a majority journal whose node 7 lost its store,
+/// with the hosts `declared`: each host has the number of its node.
+fn due(in_force: &[&[u64]], asked: &[&[u64]], declared: &[&[u64]]) -> Vec<Keep> {
+    let ids = |config: &&[u64]| config.iter().copied().map(NodeId).collect::<Vec<_>>();
+    let log = Asked::default();
+    for config in asked {
+        log.add(&ids(config));
+    }
+    let lost = BTreeSet::from([NodeId(7)]);
+    let named = |config: &[NodeId]| {
+        let named = config.iter().filter(|id| !lost.contains(id));
+        named.map(|id| id.0.to_string()).collect::<Vec<_>>()
+    };
+    let in_force: Vec<_> = in_force.iter().map(ids).collect();
+    let declared: Vec<_> = declared.iter().map(|set| named(&ids(set))).collect();
+    let asked = log.lock().clone();
+    rules_due(Keep::Majority, &in_force, &asked, &declared, &lost, named)
+}
+
+#[test]
+fn a_target_that_names_a_node_twice_asks_for_its_real_size() {
+    let rules = due(
+        &[&[0, 1, 2]],
+        &[&[0, 1, 2], &[1, 3, 7, 1]],
+        &[&[0, 1, 2], &[1, 3]],
+    );
+    assert_eq!(rules, [Keep::AtLeast(2)]);
+}
+
+#[test]
+fn a_target_that_the_leader_does_not_report_asks_for_its_whole_size() {
+    let (first, target): (&[u64], &[u64]) = (&[0, 1, 2], &[0, 1, 2, 3, 7]);
+    let rules = due(&[first], &[first, target], &[first, &[0, 1, 2, 3]]);
+    assert_eq!(rules, [Keep::AtLeast(3)]);
+}
+
+#[test]
+fn a_whole_configuration_in_force_has_the_rule_of_the_journal() {
+    let rules = due(&[&[0, 1, 2]], &[&[0, 1, 2], &[0, 1, 2, 7]], &[&[0, 1, 2]]);
+    assert_eq!(rules, [Keep::Majority]);
+}
+
+#[test]
+fn a_lost_member_in_force_keeps_the_need_of_the_largest_configuration() {
+    let three: &[u64] = &[0, 1, 7];
+    let five: &[u64] = &[0, 1, 2, 3, 7];
+    assert_eq!(due(&[three], &[three], &[three]), [Keep::AtLeast(2)]);
+    let both = [three, five];
+    assert_eq!(due(&both, &both, &both), [Keep::AtLeast(3)]);
+}
+
+#[test]
+fn a_second_set_with_the_hosts_in_force_is_a_target() {
+    let (first, target): (&[u64], &[u64]) = (&[0, 1, 2], &[0, 1, 2, 3, 7]);
+    let other: &[u64] = &[0, 1, 2, 7];
+    let rules = due(&[first], &[first, target, other], &[first, first]);
+    assert_eq!(rules, [Keep::Majority, Keep::AtLeast(2), Keep::AtLeast(3)]);
+}
+
+#[test]
+#[should_panic(expected = "the run asked for")]
+fn a_set_that_nobody_asked_for_is_a_fault() {
+    due(&[&[0, 1, 2]], &[&[0, 1, 2]], &[&[0, 1, 2], &[3, 4, 5]]);
 }

@@ -31,8 +31,8 @@ impl FaultInjector for StoreRot {
     }
 
     async fn inject(&mut self, ctx: &FaultContext) -> SimulationResult<()> {
-        // Swarm: half of the seeds have none.
-        if !ctx.random().random_bool(0.5) {
+        // Swarm: a quarter of the seeds have none. The engine refuses most strikes.
+        if !ctx.random().random_bool(0.75) {
             return Ok(());
         }
         loop {

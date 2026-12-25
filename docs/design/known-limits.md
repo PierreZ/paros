@@ -155,14 +155,16 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
     configuration it stores names, until the new node, which then hears no leader, announces
     itself again. A spare announces itself to each node it knows at each announce period for as long as it
     is a spare: a little traffic for each spare. journal-sim runs such a node on the machine of
-    each lost node, once no shard of the nodes names the lost node any more (moonpool counts the
-    copies of a shard by machine); a booking that keeps naming it keeps the machine out; the record
+    each lost node, and parosd too; in journal-sim the record
     rot and the aimed rot strike only the first node of each machine. The machine of a lost
-    matchmaker runs a new matchmaker under a new id the same way, once no shard of the
-    matchmakers names the lost one; a node admits a joined matchmaker to its pool when a set
+    matchmaker runs a new matchmaker under a new id the same way; a node admits a joined matchmaker to its pool when a set
     that names it reaches it. journal-sim wipes and damages matchmakers (#1770
     (matchmaker faults in journal-sim)); its fault engine never takes more matchmakers than
     the spares can replace (the matchmaker pool shard of `paros_journal::shard`).
+    moonpool counts the copies of a shard by machine, and the new node or matchmaker runs on the
+    machine of the lost one. So each loss declares every shard that names the lost one again,
+    without it and with as many copies to keep (`Listed` of `paros_journal::shard`), before the
+    new one runs.
   - **One journal for each set of tasks.** A `JournalConfig` names one `JournalId`, and each
     task (a node, a matchmaker, a controller) serves that journal alone. A runtime of
     paros-journal-moonpool can carry the tasks of many journals, each at its own address. A
@@ -212,16 +214,18 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
     register a late copy of the request (#1853 (stale registration and booking shards)). A boot
     of a node ends its orders that a crash lost before their persist. An order of a node that
     never boots on its store again, and that no member of the matchmaker set in force keeps, has
-    no rule that ends it (#2011 (order of a lost node)).
+    no rule that ends it (#2011 (order of a lost node)). The node pool then also keeps as many
+    copies as the configuration of that order has members.
   - A registration and a booking have no records. Each node
     store claims them (`paros_journal::shard::node_families`), so a host whose node store a
     wipe erased counts as no copy, also when a later call names it, and a damage of the store's
     bytes that hold no record costs each copy, since the store then refuses its whole disk
     (#1839 (damage in a node store does not cost its registration shards)). A host counts once
-    any node store of the journal on it holds the claim, also a store of another node. So a
-    registration does not name a member whose store is lost (`paros_journal::shard::lose_node`):
-    its machine can run a new node by then, whose store is no copy of the lost one (#1917 (old
-    configuration registered again)). A booking names no lost node. A host
+    any node store of the journal on it holds the claim, also a store of another node. So no
+    shard names a node or a matchmaker whose store is lost, also a shard that stood before the
+    loss (`paros_journal::shard::lose_node`, `lose_matchmaker`): its machine can run a new one
+    by then, whose store is no copy of the lost one (#1917 (old configuration registered
+    again), #2145 (the new node of a replaced machine)). A host
     whose wipe is decided but not landed at the call counts as lost, and stays lost.
   - A caller books only a call fenced by the latest configuration that it read in force, and
     sends no call fenced below it: every leader that knows a later fence refuses such a call.

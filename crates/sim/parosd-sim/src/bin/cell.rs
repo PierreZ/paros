@@ -9,8 +9,12 @@
 //! - `cell waves <level> <seeds>`: seeds whose faults come in waves, so that
 //!   they strike a controller that serves. It fails also when no window of
 //!   faults opened on such a controller.
+//! - `cell aimed <level> <seeds>`: seeds in waves where the fault engine
+//!   restarts and wipes no machine ([`Campaign::aimed`]). `cell replay-aimed <level> <seed>` replays one.
 //! - `cell replay <level> <seed>`: one seed that a report named, and
 //!   `cell replay-waves <level> <seed>` when the report says `waves`.
+//! - `cell judge <report>...`: reads the reports of the runs of a night, and
+//!   fails when no seed reached a count of [`must_reach`].
 //! - `cell <command> <level> <seeds> <machines>`: a cell of that many machines.
 //! - `cell <break> <level> <seeds>`: machines that break a rule. A red seed is
 //!   expected. The breaks: `format-again`, `older-manifest`, `loses-manifest`,
@@ -24,17 +28,27 @@
 //!   `status-forgets-roles`,
 //!   `status-has-no-limit`, `registers-unasked`, `chain-keeps-its-end`,
 //!   `chain-trusts-silence`, `never-truncates`, `truncates-at-once`,
-//!   `stops-with-no-fault`, `never-seats`, `few-spares`, `opens-old`.
+//!   `stops-with-no-fault`, `never-seats`, `never-books`, `few-spares`,
+//!   `opens-old`,
+//!   `opens-by-name-alone`, `lists-an-old-state`, `stores-another-value`,
+//!   `forgets-a-record`, `init-changes-the-plan`.
 
 use std::process::ExitCode;
 
 use journal_sim::level::Level;
 use parosd_sim::campaign::Campaign;
+use parosd_sim::must_reach;
 use parosd_sim::planted::Break;
 use parosd_sim::program::STRIKES;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [command, files @ ..] = args.as_slice()
+        && command == "judge"
+        && !files.is_empty()
+    {
+        return judge(files);
+    }
     let campaign = match args.as_slice() {
         [command, level, number] => campaign(command, level, number),
         [command, level, number, machines] => {
@@ -46,7 +60,7 @@ fn main() -> ExitCode {
     };
     let Some(campaign) = campaign else {
         eprintln!(
-            "usage: cell run|waves|replaces|canary|canary-waves|format-again|older-manifest|loses-manifest|loses-store\
+            "usage: cell run|waves|aimed|replaces|canary|canary-waves|format-again|older-manifest|loses-manifest|loses-store\
              |no-diskless|waits-for-seat|two-proxy-leaders|two-replicas|replica-formats-again\
              |past-the-edge|matchmakers-stay|retires-nodes|stops-reading\
              |leads-without-term|leads-late\
@@ -57,9 +71,12 @@ fn main() -> ExitCode {
              |status-has-no-limit\
              |registers-unasked|chain-keeps-its-end|chain-trusts-silence\
              |never-truncates|truncates-at-once|stops-with-no-fault\
-             |never-seats|few-spares|opens-old \
+             |never-seats|never-books|few-spares|opens-old\
+             |opens-by-name-alone|lists-an-old-state|stores-another-value|forgets-a-record\
+             |init-changes-the-plan \
              <level> <seeds> [<machines>] \
-             | cell replay|replay-waves|replay-replaces <level> <seed> [<machines>]"
+             | cell replay|replay-waves|replay-aimed|replay-replaces <level> <seed> [<machines>] \
+             | cell judge <report>..."
         );
         return ExitCode::FAILURE;
     };
@@ -77,6 +94,33 @@ fn main() -> ExitCode {
     }
 }
 
+/// Reads the report of each run of a night. It is red when no run reached a count
+/// of [`must_reach`].
+fn judge(files: &[String]) -> ExitCode {
+    let reports = files.iter().map(|file| {
+        let text = std::fs::read_to_string(file);
+        let text = text.map_err(|error| format!("cannot read {file}: {error}"))?;
+        Ok((file.clone(), text))
+    });
+    let reports: Result<Vec<_>, String> = reports.collect();
+    let unreached = match reports.and_then(|reports| must_reach::unreached(&reports)) {
+        Ok(unreached) => unreached,
+        Err(why) => {
+            eprintln!("{why}");
+            return ExitCode::FAILURE;
+        }
+    };
+    for one in &unreached {
+        println!("UNREACHED {one}");
+    }
+    if unreached.is_empty() {
+        println!("the cell reached every count of the list");
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
 fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
     let named = |known: &Level| format!("{known:?}").to_lowercase() == level;
     let level = Level::ALL.into_iter().find(named)?;
@@ -85,6 +129,8 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
     match command {
         "run" => Some(Campaign::new(level, seeds)),
         "waves" => Some(Campaign::new(level, seeds).in_waves()),
+        "aimed" => Some(Campaign::new(level, seeds).aimed()),
+        "replay-aimed" => Some(Campaign::new(level, 1).aimed().replay(number)),
         "replaces" => Some(Campaign::new(level, seeds).replaces()),
         "replay-replaces" => Some(Campaign::new(level, 1).replaces().replay(number)),
         "canary" => Some(Campaign::new(level, seeds).check_determinism()),
@@ -123,12 +169,18 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "registers-unasked" => Break::RegistersUnasked,
                 "chain-keeps-its-end" => Break::ChainKeepsItsEnd,
                 "chain-trusts-silence" => Break::ChainTrustsSilence,
+                "never-books" => Break::NeverBooks,
                 "never-seats" => Break::NeverSeats,
                 "few-spares" => Break::FewSpares,
                 "opens-old" => Break::OpensOld,
                 "never-truncates" => Break::NeverTruncates,
                 "truncates-at-once" => Break::TruncatesAtOnce,
                 "stops-with-no-fault" => Break::StopsWithNoFault,
+                "init-changes-the-plan" => Break::InitChangesThePlan,
+                "lists-an-old-state" => Break::ListsAnOldState,
+                "opens-by-name-alone" => Break::OpensByNameAlone,
+                "stores-another-value" => Break::StoresAnotherValue,
+                "forgets-a-record" => Break::ForgetsARecord,
                 _ => return None,
             };
             Some(Campaign::new(level, seeds).plant(planted))
