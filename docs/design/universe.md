@@ -130,13 +130,26 @@ When the cell says that the id of a journal is used, the controller of the upper
 another id in its record and asks again. The client gets an id only at `Live`, so it never sees
 two.
 
+The fold of the upper level judges each of these records where it lands, as the fold of the cell
+does. A second `Creating` of the same request changes nothing, and the controller goes on with the
+ids that the state holds, not with the ones that it drew. The record that changes an id names the
+id that it replaces, and the record `Live` names the id that the cell placed. The fold refuses
+either one when the name is not `Creating` with that id. So two tasks that finish one creation
+never leave a booking with no name.
+
 The name comes first because a booking is never withdrawn
 (`crates/lib/paros-control/src/cell/state.rs`): a booking with no name would stay for ever.
 
 **A delete** ([#1426](https://github.com/PierreZ/paros/issues/1426)) goes the same way: the upper
-level writes `Deleting`, the cell records that the id is gone, and the upper level removes the
-name. The cell records that also for an id that it never booked, so a late call of an old
-controller books nothing.
+level writes `Deleting`, with the request and the id, the cell records that the id is gone, and
+the upper level removes the name. It keeps the request with the id that is gone, so a repeat gets
+the same answer and never deletes a newer journal with the same name. A name that is `Deleting`
+never gets another id and never becomes `Live`. The cell records that an id is gone also when it
+never booked it, so a late call of an old controller books nothing.
+
+Before a namespace goes, its catalog takes a record that closes it, and its fold then refuses each
+creation: only the catalog can judge that the namespace is empty. #1426 decides what a delete does
+with a namespace that has journals.
 
 ## The start
 
@@ -191,11 +204,15 @@ namespace of another cell answers "not here", with the version of the map that i
 - The client has a newer map: it takes the answer as "not ready", and asks another machine.
 
 **"No such" is never said from an old state.** Decision 8 of `docs/design/cell.md` holds for each
-journal: a machine says "no such tenant" from a read of the directory that began after the call,
-and "no such journal" from such a read of the catalog. The answer of a creation gives the position
-of the `Live` record. A client keeps one position for the directory and one for each catalog, by
-the id of the catalog journal, which each answer gives. A machine that read a name as `Live` and
-not yet its booking says "not ready".
+journal, with reads that began after the call. A machine says "no such tenant" from such a read of
+the directory. It says "no such journal", or gives a list, from such a read of the control
+journal, which says which catalog the namespace has now, and then of that catalog.
+
+The answer of a creation gives the position of the `Live` record. A client keeps one position for
+the directory and one for each catalog, by the id of the catalog journal, which each answer gives.
+When the client holds a position under another catalog id than the one that the machine knows for
+the namespace, the machine reads the control journal again before it answers. A machine that read
+a name as `Live` and not yet its booking says "not ready".
 
 ## With many cells
 
@@ -258,5 +275,5 @@ the tenant and the namespace.
 - The client library is the router, CRC16-XMODEM is the variant of the hash, "not here" has one
   repeat, and the system tenant is a reason for an override.
 - A namespace works while the directory is down, and another cell keeps the map only.
-- A creation writes the name first, as `Creating`, and the controller finishes it. A client keeps
-  one position for each journal that it creates in.
+- The shape of a creation and of a delete: the name first, as `Creating`, and a controller that
+  finishes it. A client keeps one position for each journal that it creates in.
