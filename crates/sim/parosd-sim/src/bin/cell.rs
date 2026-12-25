@@ -14,12 +14,14 @@
 //! - `cell <command> <level> <seeds> <machines>`: a cell of that many machines.
 //! - `cell <break> <level> <seeds>`: machines that break a rule. A red seed is
 //!   expected. The breaks: `format-again`, `older-manifest`, `loses-manifest`,
-//!   `loses-store`, `no-diskless`, `waits-for-seat`, `two-proxy-leaders`, `past-the-edge`,
+//!   `loses-store`, `no-diskless`, `waits-for-seat`, `two-proxy-leaders`,
+//!   `two-replicas`, `replica-formats-again`, `past-the-edge`,
 //!   `matchmakers-stay`, `retires-nodes`, `stops-reading`, `leads-without-term`,
 //!   `leads-late`, `stops-on-refusal`, `new-id-on-repeat`,
 //!   `never-silent`, `health-hides-task`, `health-trusts-address`,
 //!   `status-trusts-silence`, `status-trusts-address`,
 //!   `status-keeps-controller`, `status-keeps-members`, `status-forgets-lost`,
+//!   `status-forgets-roles`,
 //!   `status-has-no-limit`, `registers-unasked`, `chain-keeps-its-end`,
 //!   `chain-trusts-silence`, `never-truncates`, `truncates-at-once`,
 //!   `stops-with-no-fault`, `never-seats`, `few-spares`, `opens-old`.
@@ -45,12 +47,14 @@ fn main() -> ExitCode {
     let Some(campaign) = campaign else {
         eprintln!(
             "usage: cell run|waves|replaces|canary|canary-waves|format-again|older-manifest|loses-manifest|loses-store\
-             |no-diskless|waits-for-seat|two-proxy-leaders|past-the-edge|matchmakers-stay|retires-nodes|stops-reading\
+             |no-diskless|waits-for-seat|two-proxy-leaders|two-replicas|replica-formats-again\
+             |past-the-edge|matchmakers-stay|retires-nodes|stops-reading\
              |leads-without-term|leads-late\
              |stops-on-refusal|new-id-on-repeat|never-silent\
              |health-hides-task|health-trusts-address\
              |status-trusts-silence|status-trusts-address|status-keeps-controller\
-             |status-keeps-members|status-forgets-lost|status-has-no-limit\
+             |status-keeps-members|status-forgets-lost|status-forgets-roles\
+             |status-has-no-limit\
              |registers-unasked|chain-keeps-its-end|chain-trusts-silence\
              |never-truncates|truncates-at-once|stops-with-no-fault\
              |never-seats|few-spares|opens-old \
@@ -96,6 +100,8 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "no-diskless" => Break::NoDiskless,
                 "waits-for-seat" => Break::WaitsForSeat,
                 "two-proxy-leaders" => Break::TwoProxyLeaders,
+                "replica-formats-again" => Break::ReplicaFormatsAgain,
+                "two-replicas" => Break::TwoReplicas,
                 "past-the-edge" => Break::PastTheEdge,
                 "matchmakers-stay" => Break::MatchmakersStay,
                 "retires-nodes" => Break::RetiresNodes,
@@ -112,6 +118,7 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "status-keeps-controller" => Break::StatusKeepsController,
                 "status-keeps-members" => Break::StatusKeepsMembers,
                 "status-forgets-lost" => Break::StatusForgetsLostTasks,
+                "status-forgets-roles" => Break::StatusForgetsRoles,
                 "status-has-no-limit" => Break::StatusHasNoLimit,
                 "registers-unasked" => Break::RegistersUnasked,
                 "chain-keeps-its-end" => Break::ChainKeepsItsEnd,

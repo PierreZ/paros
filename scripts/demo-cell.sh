@@ -17,8 +17,8 @@
 #
 # The steps of the page are in scripts/lib/demo-steps.sh. DEMO_MEASURE=1 also
 # prints the CPU time of one idle parosd, and what it writes to its disk. DEMO_LOGS=DIR keeps the log of each parosd.
-# DEMO_BREAK=forget is the control: it deletes the disks of two nodes of the
-# journal at once, and the script must fail.
+# DEMO_BREAK=forget is the control: it kills all five and deletes the disks of
+# two nodes of the journal, and the script must fail.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -269,9 +269,8 @@ wait_until "parosctl init" "$(socket_of 1) .*lost its disk" "$LIMIT"
 journals_work
 read_all
 
-# It is the second lost disk, and each journal has one spare node: the new machine
-# took the seats of the first loss.
-step_a_machine_loses_its_disk 'Healthy$'
+# Machine 1 lost its disk above, so these are losses two to four.
+step_three_disks_are_lost
 
 echo "== SIGTERM ends each parosd with code 0"
 # shellcheck disable=SC2086

@@ -18,7 +18,12 @@
 //!    time, so that it loads the damage at its boot;
 //! 3. it ends the hunger once the leader holds a state beside the damaged
 //!    one, or after some seconds. The peers then learn the log, and the
-//!    leader holds every slot again.
+//!    leader holds every slot again;
+//! 4. in half of the strikes, it rots the state that ended the damage too,
+//!    with a short crash. The node caught up in large steps, so the truncate
+//!    that it ran again can have a higher floor than on any peer. Then no
+//!    state with that floor comes, and the older one ends the damage with
+//!    the learned slots above it.
 //!
 //! The strike stays inside what the journal heals: the hunger ends with it,
 //! and moonpool's fault engine judges the damage and the crash. A strike ends
@@ -39,7 +44,8 @@ use crate::topology::{TaskId, Topology};
 /// How many looks a strike takes for a new state of the leader, one for each
 /// [`TRY_MS`]. A client truncates about once in some seconds.
 const FOLDS: usize = 80;
-/// How many looks it takes for the state beside the damaged one.
+/// How many looks it takes for the state beside the damaged one, and then for
+/// the one that ends the damage.
 const HEALS: usize = 30;
 
 /// The nemesis ([module docs](self)).
@@ -106,6 +112,7 @@ async fn strike(ctx: &FaultContext, journal: JournalRef) -> SimulationResult<boo
     if crash_short(ctx, &topology, task, 20..200)?.is_none() {
         return Ok(true);
     }
+    let damaged = (path, bytes);
     for _ in 0..HEALS {
         pause(ctx, TRY_MS).await?;
         let nodes = live_nodes(ctx, journal, &topology)?;
@@ -120,11 +127,26 @@ async fn strike(ctx: &FaultContext, journal: JournalRef) -> SimulationResult<boo
         }
     }
     drop(hunger);
+    if ctx.random().random_bool(0.5) {
+        return Ok(true);
+    }
+    for _ in 0..HEALS {
+        if ctx.chaos_shutdown().is_cancelled() {
+            break;
+        }
+        if let Some((path, bytes)) = state()?.filter(|now| *now != damaged) {
+            if rot(ctx, &topology, task, &[(0, &path, &bytes)]) {
+                crash_short(ctx, &topology, task, 20..200)?;
+            }
+            break;
+        }
+        pause(ctx, TRY_MS).await?;
+    }
     Ok(true)
 }
 
 /// Where the disk of node `task` holds its sealed state.
-fn state_of(
+pub(super) fn state_of(
     ctx: &FaultContext,
     journal: JournalRef,
     topology: &Topology,
