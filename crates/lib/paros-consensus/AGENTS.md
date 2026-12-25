@@ -56,7 +56,7 @@ is in `docs/design/paper-departures.md`.
 `models/` holds the Quint model of a role: `Decree.qnt` for `decree` and `acceptor`, `Batcher.qnt`
 for `batcher`. A walk of
 `consensus-sim` gives each step of the code to it (`docs/walk-traces.md`). `Log.qnt` has the log of
-many slots, the matchmakers and the move of a leader; the walks of the cell with no matchmaker follow it. A change of a rule of
+many slots, the matchmakers and the move of a leader; the walks of the cell follow it, all but a handover of the matchmaker set and a faulty record. A change of a rule of
 the role changes the model in the same PR, from the paper. The crate itself never reads the file.
 
 ## Layers

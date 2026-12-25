@@ -124,6 +124,7 @@ fn leader(
             ballot,
             frontier,
             known,
+            ..
         } => {
             sizes.bound(*frontier);
             (

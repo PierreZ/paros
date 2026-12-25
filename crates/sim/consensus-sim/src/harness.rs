@@ -581,7 +581,8 @@ const BATCHER_RULES: &[EventRule<BatchEvent>] = &[
 /// lagging pools catch up in the calm, and a leader asks for GC only once
 /// the floor point raised the acceptor floors of a Phase-2 quorum past its
 /// fence, some beats into the calm.
-fn cluster_walk(flavor: Flavor, chaos: u64) -> Walk<Cluster> {
+#[must_use]
+pub fn cluster_walk(flavor: Flavor, chaos: u64) -> Walk<Cluster> {
     let quiet = if long_calm(&flavor) {
         250
     } else if flavor.controllers {

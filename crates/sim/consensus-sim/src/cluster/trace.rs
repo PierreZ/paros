@@ -84,6 +84,7 @@ use paros_consensus::contract::write::AcceptorWrite;
 use paros_consensus::journal::{Command, command_fingerprint};
 use paros_consensus::matchmaker::{GcRequest, MatchPurpose, MatchRequest};
 use paros_consensus::membership::{MatchmakerId, MatchmakerSet, ProxyId};
+use paros_consensus::proposer::PromiseFold;
 use paros_consensus::{Ballot, ColocatedNode, Message, NodeId, Slot, WriteOp};
 
 pub use log::log_labels;
@@ -159,10 +160,12 @@ pub enum ClusterEvent {
     /// The owner of `ballot` won Phase 1; its allocator starts at
     /// `frontier` (`Win`). `known`: the slots below the frontier that the
     /// owner already knows chosen, which its recovery does not propose
-    /// again. `who`: the nodes whose promises the owner counted.
+    /// again. `who`: the nodes whose promises the owner counted. `pages`: the
+    /// nodes whose promises it read in part, each up to a slot.
     Win {
         ballot: Ballot,
         who: BTreeSet<NodeId>,
+        pages: Vec<(NodeId, Slot)>,
         frontier: Slot,
         known: Vec<(Slot, Cmd)>,
     },
@@ -170,8 +173,10 @@ pub enum ClusterEvent {
     /// (`MoveOn`, MMP §4.4): its fence Phase 1 asks from `frontier`, its
     /// allocator frontier at the switch. `known`: the slots below the
     /// frontier that the leader knows chosen, which it does not carry.
+    /// `prior`: the configurations of `H_b` but its own, which the fence asks.
     Move {
         ballot: Ballot,
+        prior: Vec<Vec<NodeId>>,
         frontier: Slot,
         known: Vec<(Slot, Cmd)>,
     },
@@ -493,22 +498,63 @@ pub(super) struct Tracer {
     learned: BTreeMap<NodeId, BTreeSet<Slot>>,
     /// The promises that the open campaign of each node counted, with its
     /// ballot.
-    counted: BTreeMap<NodeId, (Ballot, BTreeSet<NodeId>)>,
+    counted: BTreeMap<NodeId, (Ballot, Counted)>,
+}
+
+/// What a campaign counted: the nodes whose whole promise it read, and the slot
+/// up to which it read each other one.
+#[derive(Debug, Default)]
+struct Counted {
+    whole: BTreeSet<NodeId>,
+    pages: BTreeMap<NodeId, Slot>,
 }
 
 impl Tracer {
     /// The node steps `message`. A campaign that wins on it is closed at the
-    /// next batch, so the promises that it counts are noted here.
+    /// next batch, so the promises that it counts are noted here, on a copy of
+    /// its tally.
     pub(super) fn counts(&mut self, node: &ColocatedNode, message: &Message) {
-        let Message::Promise { from, .. } = message else {
+        let Message::Promise {
+            from,
+            ballot,
+            from_slot,
+            accepted,
+            faulty,
+            next_from_slot,
+            won,
+        } = message
+        else {
             return;
         };
-        if let Some(election) = node.proposer().election() {
-            let mut who = election.promised().clone();
-            who.insert(*from);
-            let ballot = node.ballot();
-            self.counted.insert(ballot.node, (ballot, who));
+        let mut proposer = node.proposer().clone();
+        if proposer.election().is_none() {
+            return;
         }
+        if let Some(won) = won {
+            proposer.note_testimony(*from, *ballot, *won);
+        }
+        let (accepted, faulty) = (accepted.clone(), faulty.clone());
+        let fold = proposer.fold_promise(
+            *from,
+            *ballot,
+            *from_slot,
+            accepted,
+            faulty,
+            *next_from_slot,
+        );
+        let campaign = node.ballot();
+        let (at, counted) = self.counted.entry(campaign.node).or_default();
+        if *at != campaign {
+            (*at, *counted) = (campaign, Counted::default());
+        }
+        if let PromiseFold::Continue(next) = fold {
+            counted.pages.insert(*from, next);
+        }
+        let election = proposer.election().expect("a fold ends no campaign");
+        counted.whole.clone_from(election.promised());
+        counted
+            .pages
+            .retain(|from, _| !counted.whole.contains(from));
     }
 
     /// The events of one persisted batch of a node, in the order of the
@@ -624,6 +670,7 @@ impl Tracer {
                 self.prepared.insert(ballot);
                 events.push(ClusterEvent::Move {
                     ballot,
+                    prior: batch.prior.clone(),
                     frontier,
                     known: batch.known.clone(),
                 });
@@ -654,10 +701,12 @@ impl Tracer {
         assert!(self.won.insert(ballot), "a ballot is won once");
         // A campaign that asks nobody wins on the promise of its owner.
         let counted = self.counted.remove(&id).filter(|(at, _)| *at == ballot);
-        let who = counted.map_or_else(|| BTreeSet::from([id]), |(_, who)| who);
+        let mut counted = counted.map_or_else(Counted::default, |(_, counted)| counted);
+        counted.whole.insert(id);
         events.push(ClusterEvent::Win {
             ballot,
-            who,
+            who: counted.whole,
+            pages: counted.pages.into_iter().collect(),
             frontier,
             known: batch.known.clone(),
         });

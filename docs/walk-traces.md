@@ -33,7 +33,7 @@ These walks have one, in the crate of the role (`crates/lib/paros-consensus/mode
 |---|---|---|
 | the single decree (`DecreeWalk::followed`) | `Decree.qnt` | `decree.rs` |
 | the batcher and the unbatcher (`BatcherWalk::followed`) | `Batcher.qnt` | `batcher.rs` |
-| the cell (`Cluster`), in each flavor with no matchmaker and no faulty record | `Log.qnt` | `cluster.rs` |
+| the cell (`Cluster`), in each flavor with no handover of the matchmaker set and no faulty record | `Log.qnt` | `cluster.rs` |
 
 The coverage gate and the trace harness run these walks without the model. A walk of the cell runs
 first, and the model takes its events after it (`log_labels` gives the step of each event). The other
@@ -49,7 +49,7 @@ walk.
   The matchmaker handover has its own copy of these steps
   (`paros-consensus/src/matchmaker/generation.rs` and `reconfigurer.rs`), and no model follows it.
 - For the cell, the driver gives each message to the production `ColocatedNode`, and drops no refusal.
-  The model has no floor, no proxy leader, no replica and no read: the events of those take no
+  The model has no proxy leader and no read, and a replica is only a learner: the events of those take no
   step in it, and the oracles judge them. The model does not know what an fsync covered, so a disk that loses its
   chosen index (`Mutant::LoseChosenIndex`) is no wrong step in it.
 - For the batcher, the log and its client table are parties of the test. The table of the code is in

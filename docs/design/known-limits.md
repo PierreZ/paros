@@ -7,11 +7,10 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
 ## The consensus core
 
 - **L2. A part of the consensus has no model that follows the core.** A Quint model takes each step
-  of the walks of the single decree, of the batcher, and of the cell with no matchmaker and no faulty
-  record (`docs/walk-traces.md`). It judges the core with the driver of the walk: the handover of a
-  matchmaker set runs the same decree behind its own driver, and no model follows that one. `Log.qnt`
-  has the rules of the matchmakers and of the move of a leader, but no walk gives it such a step yet. No
-  model has the garbage collection, the reads, the proxy leaders, the replicas or the disk faults
+  of the walks of the single decree, of the batcher, and of the cell with no handover of the
+  matchmaker set and no faulty record (`docs/walk-traces.md`). It judges the core with the driver of the walk: the handover of a
+  matchmaker set runs the same decree behind its own driver, and no model follows that one. No
+  model has the reads, the proxy leaders, the results of the replicas or the disk faults
   (#2193 (a model for the cell walk)).
 - **L17. The size rules of a matchmaker set are rules of the caller, with no check.** "Only a
   resize record changes the size" and "a resize waits for the handover" (`consensus-overview.md`) need a control journal that records the size. The core proposes the

@@ -8,6 +8,7 @@ use paros_consensus::membership::QuorumSystem;
 use paros_consensus::{Ballot, NodeId, Slot};
 
 use super::{ClusterEvent, Cmd, Flavor};
+use crate::cluster::REPLICA_BASE;
 
 /// The ballots and the commands of one walk as numbers of the model. The
 /// numbers of the ballots keep their order, and only the next step of a ballot
@@ -22,7 +23,9 @@ impl Names {
         let opened: BTreeSet<Ballot> = events
             .iter()
             .filter_map(|event| match event {
-                ClusterEvent::Prepare { ballot, .. } => Some(*ballot),
+                ClusterEvent::Select { ballot, .. } | ClusterEvent::Prepare { ballot, .. } => {
+                    Some(*ballot)
+                }
                 _ => None,
             })
             .collect();
@@ -79,7 +82,31 @@ fn group(flavor: &Flavor, members: &[NodeId]) -> Value {
                 .collect(),
         ),
     };
-    record! { members: nodes(members), rows: Value::set(rows), cols: Value::set(cols) }
+    let keep = flavor.failures_of(members.len()) + 1;
+    let learners = if flavor.replicas == 0 {
+        nodes(members)
+    } else {
+        nodes(&replicas(flavor))
+    };
+    record! {
+        members: nodes(members), rows: Value::set(rows), cols: Value::set(cols),
+        learners: learners, keep: keep,
+    }
+}
+
+fn replicas(flavor: &Flavor) -> Vec<NodeId> {
+    let ids = REPLICA_BASE..REPLICA_BASE + flavor.replicas;
+    ids.map(NodeId).collect()
+}
+
+/// The acceptors of each ballot when there is no matchmaker.
+fn fixed(flavor: &Flavor) -> Value {
+    let members: Vec<NodeId> = (0..flavor.acceptors).map(NodeId).collect();
+    group(flavor, &members)
+}
+
+fn groups(flavor: &Flavor, configs: &[Vec<NodeId>]) -> Value {
+    Value::set(configs.iter().map(|config| group(flavor, config)))
 }
 
 /// The initial state of `Log.qnt` for a walk of `flavor`, then the step of the
@@ -88,42 +115,88 @@ fn group(flavor: &Flavor, members: &[NodeId]) -> Value {
 #[must_use]
 pub fn log_labels(flavor: &Flavor, events: &[ClusterEvent]) -> Vec<Label> {
     let mut names = Names::new(events);
-    let pool: Vec<NodeId> = (0..flavor.acceptors + flavor.spares).map(NodeId).collect();
-    let members: Vec<NodeId> = (0..flavor.acceptors).map(NodeId).collect();
-    let fixed = group(flavor, &members);
-    let start = label!("start", names = nodes(&pool), quorums = fixed.clone());
+    let pool: Vec<NodeId> = (0..flavor.acceptors + flavor.spares)
+        .map(NodeId)
+        .chain(replicas(flavor))
+        .collect();
+    let start = label!("start", names = nodes(&pool), quorums = fixed(flavor));
     let start = start.arg("helpers", Value::set(0..flavor.matchmakers));
     let steps = events
         .iter()
-        .filter_map(|event| step(&mut names, &fixed, event));
+        .filter_map(|event| step(flavor, &mut names, event));
     std::iter::once(start).chain(steps).collect()
 }
 
-fn step(names: &mut Names, fixed: &Value, event: &ClusterEvent) -> Option<Label> {
+/// The step of a ballot and of its acceptors, else the one of a matchmaker or of a node.
+fn step(flavor: &Flavor, names: &mut Names, event: &ClusterEvent) -> Option<Label> {
     Some(match event {
-        ClusterEvent::Prepare { ballot, from, .. } => {
+        ClusterEvent::Prepare {
+            ballot,
+            from,
+            prior,
+        } => {
             let (p, b) = (ballot.node.0, names.ballot(*ballot));
-            let prior = Value::set([fixed.clone()]);
+            let prior = if flavor.matchmakers == 0 {
+                Value::set([fixed(flavor)])
+            } else {
+                groups(flavor, prior)
+            };
             label!("Prepare", p = p, b = b, first = from.0, prior = prior)
         }
-        ClusterEvent::Promise {
+        ClusterEvent::Page {
             acceptor,
             ballot,
             from,
+            next,
             votes,
+            ..
         } => {
             let (a, b, told) = (acceptor.0, names.ballot(*ballot), names.reports(votes));
-            label!("Promise", a = a, b = b, first = from.0, told = told)
+            // -1 is the end of the log in the model.
+            let upto = next.map_or(Value::Int(-1), |slot| Value::from(slot.0));
+            label!(
+                "Promise",
+                a = a,
+                b = b,
+                first = from.0,
+                upto = upto,
+                told = told
+            )
         }
         ClusterEvent::Win {
             ballot,
             who,
+            pages,
             frontier,
             ..
         } => {
-            let b = names.ballot(*ballot);
-            label!("Win", b = b, who = nodes(who), front = frontier.0)
+            let (b, front) = (names.ballot(*ballot), frontier.0);
+            let pages = pages
+                .iter()
+                .map(|(node, upto)| record! { a: node.0, upto: upto.0 });
+            label!(
+                "Win",
+                b = b,
+                who = nodes(who),
+                pages = Value::set(pages),
+                front = front
+            )
         }
+        ClusterEvent::Move {
+            ballot,
+            prior,
+            frontier,
+            ..
+        } => {
+            let b = names.ballot(*ballot) - 1;
+            label!(
+                "Move",
+                b = b,
+                front = frontier.0,
+                prior = groups(flavor, prior)
+            )
+        }
+        ClusterEvent::Cover { ballot } => label!("Cover", b = names.ballot(*ballot)),
         ClusterEvent::Propose {
             ballot, slot, cmd, ..
         } => {
@@ -140,7 +213,57 @@ fn step(names: &mut Names, fixed: &Value, event: &ClusterEvent) -> Option<Label>
             let (b, cmd) = (names.ballot(*ballot), names.command(*cmd));
             label!("Accept", a = acceptor.0, b = b, s = slot.0, cmd = cmd)
         }
-        ClusterEvent::Learn { node, slot, cmd } => {
+        _ => return matchmaker_step(flavor, names, event).or_else(|| node_step(names, event)),
+    })
+}
+
+/// The step of a new ballot at the matchmakers, and of the ballots that they forget.
+fn matchmaker_step(flavor: &Flavor, names: &Names, event: &ClusterEvent) -> Option<Label> {
+    Some(match event {
+        ClusterEvent::Select { ballot, config } => {
+            let (p, b) = (ballot.node.0, names.ballot(*ballot));
+            label!("Select", p = p, b = b, g = group(flavor, config))
+        }
+        ClusterEvent::Register { matchmaker, ballot } => {
+            label!("Register", m = matchmaker.0, b = names.ballot(*ballot))
+        }
+        ClusterEvent::GcAsk { ballot } => label!("Collect", b = names.ballot(*ballot)),
+        ClusterEvent::GcAck { matchmaker, ballot } => {
+            label!("Forget", m = matchmaker.0, b = names.ballot(*ballot))
+        }
+        _ => return None,
+    })
+}
+
+/// The step of a node: what it learned, its floors, and its start and end.
+fn node_step(names: &mut Names, event: &ClusterEvent) -> Option<Label> {
+    Some(match event {
+        ClusterEvent::Retire { node } => label!("Retire", n = node.0),
+        ClusterEvent::Report { node, watermark }
+        | ClusterEvent::ReplicaReport {
+            replica: node,
+            watermark,
+        } => label!("Hold", n = node.0, upto = watermark.0),
+        ClusterEvent::ReplicaFloor {
+            replica,
+            floor,
+            jump: true,
+        }
+        | ClusterEvent::Trim {
+            node: replica,
+            floor,
+        } => label!("Jump", n = replica.0, upto = floor.0),
+        ClusterEvent::FloorRaise { node, floor }
+        | ClusterEvent::FloorTaught { node, floor, .. } => {
+            label!("Raise", a = node.0, floor = floor.0)
+        }
+        ClusterEvent::Learn { node, slot, cmd }
+        | ClusterEvent::ReplicaLearn {
+            replica: node,
+            slot,
+            cmd,
+            ..
+        } => {
             label!("Learn", n = node.0, s = slot.0, cmd = names.command(*cmd))
         }
         ClusterEvent::Restart {

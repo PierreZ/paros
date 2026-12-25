@@ -17,7 +17,10 @@ fn start(nodes: u64, rows: &[&[u64]], cols: &[&[u64]]) -> Script {
 
 fn grid(nodes: u64, rows: &[&[u64]], cols: &[&[u64]]) -> Value {
     let sets = |sets: &[&[u64]]| Value::set(sets.iter().map(|set| set_of(set)));
-    record! { members: Value::set(1..=nodes), rows: sets(rows), cols: sets(cols) }
+    record! {
+        members: Value::set(1..=nodes), rows: sets(rows), cols: sets(cols),
+        learners: Value::set(1..=nodes), keep: nodes.div_ceil(2),
+    }
 }
 
 /// Nodes 1 to `nodes`, and matchmakers 1 to `matchmakers`.
@@ -30,7 +33,10 @@ fn start_with(nodes: u64, quorums: Value, matchmakers: u64) -> Script {
 
 /// A group of acceptors where a majority is a quorum.
 fn majority(members: &[u64]) -> Value {
-    record! { members: set_of(members), rows: set_of(&[]), cols: set_of(&[]) }
+    record! {
+        members: set_of(members), rows: set_of(&[]), cols: set_of(&[]),
+        learners: set_of(members), keep: members.len().div_ceil(2),
+    }
 }
 
 fn set_of(items: &[u64]) -> Value {
@@ -72,12 +78,70 @@ fn go(b: u64, front: u64, prior: &[Value]) -> Label {
     label!("Move", b = b, front = front, prior = prior)
 }
 
+/// A page of a promise: the votes from the slot `first` on, below `upto`. With
+/// no `upto`, up to the end of the log.
+fn page(a: u64, b: u64, first: u64, upto: Option<u64>, told: &[(u64, u64, u64)]) -> Label {
+    let upto = upto.map_or(Value::Int(-1), Value::from);
+    label!(
+        "Promise",
+        a = a,
+        b = b,
+        first = first,
+        upto = upto,
+        told = reports(told)
+    )
+}
+
 fn promise(a: u64, b: u64, first: u64, told: &[(u64, u64, u64)]) -> Label {
-    label!("Promise", a = a, b = b, first = first, told = reports(told))
+    page(a, b, first, None, told)
+}
+
+fn hold(n: u64, upto: u64) -> Label {
+    label!("Hold", n = n, upto = upto)
+}
+
+fn raise(a: u64, floor: u64) -> Label {
+    label!("Raise", a = a, floor = floor)
+}
+
+fn cover(b: u64) -> Label {
+    label!("Cover", b = b)
+}
+
+fn collect(b: u64) -> Label {
+    label!("Collect", b = b)
+}
+
+fn forget(m: u64, b: u64) -> Label {
+    label!("Forget", m = m, b = b)
+}
+
+fn retire(n: u64) -> Label {
+    label!("Retire", n = n)
+}
+
+fn step_down(n: u64) -> Label {
+    label!("StepDown", n = n)
 }
 
 fn win(b: u64, who: &[u64], front: u64) -> Label {
-    label!("Win", b = b, who = set_of(who), front = front)
+    win_paged(b, who, &[], front)
+}
+
+/// Each page is an acceptor and the slot up to which the ballot heard it.
+fn win_paged(b: u64, who: &[u64], pages: &[(u64, u64)], front: u64) -> Label {
+    let pages = pages.iter().map(|(a, upto)| record! { a: *a, upto: *upto });
+    label!(
+        "Win",
+        b = b,
+        who = set_of(who),
+        pages = Value::set(pages),
+        front = front
+    )
+}
+
+fn jump(n: u64, upto: u64) -> Label {
+    label!("Jump", n = n, upto = upto)
 }
 
 fn propose(b: u64, s: u64, cmd: u64) -> Label {
@@ -100,7 +164,7 @@ fn restart(n: u64, upto: u64, lost: &[u64]) -> Label {
 #[test]
 fn each_rule_of_a_leader_has_its_control() {
     let mut run = three();
-    run.refuses(&prepare(1, 1, 1), "each slot below the first is chosen")
+    run.refuses(&prepare(1, 1, 1), "Phase 1 starts at the floor of the node")
         .refuses(&select(1, 1, &[1]), "a group needs matchmakers")
         .refuses(
             &ask(1, 1, 0, &[majority(&[1])]),
@@ -109,7 +173,6 @@ fn each_rule_of_a_leader_has_its_control() {
         .takes(&prepare(1, 1, 0))
         .refuses(&prepare(2, 1, 0), "a ballot is opened once")
         .refuses(&promise(2, 2, 0, &[]), "the ballot is open")
-        .refuses(&promise(2, 1, 1, &[]), "a promise is for the slots asked")
         .refuses(&promise(2, 1, 0, &[(0, 1, 7)]), "a report is a vote")
         .refuses(&win(1, &[1], 0), "a majority promised")
         .refuses(&win(1, &[1, 2], 0), "a counted promise was sent")
@@ -123,6 +186,7 @@ fn each_rule_of_a_leader_has_its_control() {
         .refuses(&win(1, &[1, 2], 1), "no vote was reported")
         .takes(&win(1, &[1, 2], 0))
         .refuses(&win(1, &[1, 2], 0), "a ballot wins once")
+        .refuses(&collect(1), "nobody forgets without matchmakers")
         .refuses(&propose(2, 0, 7), "the ballot that proposes is open")
         .refuses(&propose(1, 1, 7), "commands take the slots in order")
         .takes(&propose(1, 0, 7))
@@ -133,7 +197,6 @@ fn each_rule_of_a_leader_has_its_control() {
         .takes(&accept(1, 1, 0, 7))
         .refuses(&learn(3, 0, 7), "one vote chooses nothing")
         .takes(&accept(3, 1, 0, 7))
-        .refuses(&promise(3, 1, 0, &[(0, 1, 7)]), "a vote is a promise")
         .refuses(&learn(3, 0, 8), "a node learns the chosen value")
         .takes(&learn(3, 0, 7))
         .takes(&accept(1, 1, 1, 8))
@@ -143,11 +206,8 @@ fn each_rule_of_a_leader_has_its_control() {
         .refuses(&restart(3, 1, &[0]), "no slot below `upto` is lost")
         .refuses(&restart(3, 2, &[2]), "a lost slot was learned")
         .takes(&restart(3, 1, &[1]))
-        .refuses(
-            &label!("StepDown", n = 2),
-            "a node that steps down was the leader",
-        )
-        .takes(&label!("StepDown", n = 1))
+        .refuses(&step_down(2), "a node that steps down was the leader")
+        .takes(&step_down(1))
         .refuses(&propose(1, 2, 9), "a ballot that ended proposes nothing");
 }
 
@@ -178,10 +238,6 @@ fn each_rule_of_a_recovery_has_its_control() {
         .takes(&prepare(3, 3, 0))
         .refuses(&promise(1, 3, 0, &[]), "a promise reports each vote")
         .takes(&promise(1, 3, 0, &[(2, 1, 9)]))
-        .refuses(
-            &promise(1, 3, 0, &[(2, 1, 9)]),
-            "an acceptor promises a ballot once",
-        )
         .refuses(&promise(1, 2, 0, &[(2, 1, 9)]), "a promise never falls")
         .refuses(&win(3, &[1, 3], 0), "the front is above each reported vote")
         .takes(&win(3, &[1, 3], 3))
@@ -195,10 +251,16 @@ fn each_rule_of_a_recovery_has_its_control() {
         .takes(&accept(1, 3, 2, 6))
         .takes(&accept(3, 3, 2, 6))
         .holds("ahead", &Value::Bool(true));
-    // Slot 0 is chosen, so a new ballot may start above it, and proposes
-    // nothing below.
+    // Two learners hold slot 0, so a new ballot may start above it, and
+    // proposes nothing below.
     run.takes(&accept(1, 3, 0, NOOP))
         .takes(&accept(3, 3, 0, NOOP))
+        .takes(&learn(1, 0, NOOP))
+        .takes(&hold(1, 1))
+        .refuses(&raise(2, 1), "one of three learners is not enough")
+        .takes(&learn(3, 0, NOOP))
+        .takes(&hold(3, 1))
+        .takes(&raise(2, 1))
         .takes(&prepare(2, 4, 1))
         .takes(&promise(1, 4, 1, &[(2, 3, 6)]))
         .takes(&win(4, &[1, 2], 3))
@@ -352,12 +414,13 @@ fn each_rule_of_a_move_has_its_control() {
     let both = [majority(&[1]), majority(&[2])];
     run.takes(&select(1, 3, &[1]))
         .takes(&register(1, 3))
+        .takes(&cover(2))
         .takes(&go(2, 2, &both))
         .takes(&select(2, 4, &[1]))
         .takes(&register(1, 4))
         .refuses(&go(3, 2, &both), "a node moves to its own ballot");
-    // Ballot 5 recovers slot 1, does not propose it, and moves to ballot 6. No
-    // Phase 1 of ballot 6 asked for slot 1.
+    // Ballot 5 recovers slot 0, which is chosen, does not propose it, and moves to
+    // ballot 6. No Phase 1 of ballot 6 asked for slot 0.
     let mut run = start_with(3, majority(&[1, 2, 3]), 1);
     run.takes(&select(2, 4, &[1]))
         .takes(&register(1, 4))
@@ -383,83 +446,482 @@ fn each_rule_of_a_move_has_its_control() {
         .refuses(&go(6, 1, &both), "a promise passed the next ballot");
 }
 
+/// A move leads before the older groups promised it.
+#[test]
+fn each_rule_of_the_end_of_a_move_has_its_control() {
+    let [two, three] = [2, 3].map(|node| majority(&[node]));
+    let mut run = start_with(3, majority(&[1, 2, 3]), 1);
+    run.takes(&select(1, 1, &[2]))
+        .takes(&register(1, 1))
+        .takes(&ask(1, 1, 0, &[]))
+        .takes(&win(1, &[1], 0))
+        .takes(&select(1, 2, &[3]))
+        .takes(&register(1, 2))
+        .takes(&go(1, 0, std::slice::from_ref(&two)))
+        .refuses(&collect(2), "the older group can still choose")
+        .refuses(&cover(2), "the older group promised")
+        .refuses(&cover(9), "the ballot is open")
+        .takes(&select(1, 3, &[2]))
+        .takes(&register(1, 3));
+    let both = [two, three];
+    run.refuses(&go(2, 0, &both), "a move waits for the one before")
+        .takes(&promise(2, 2, 0, &[]))
+        .takes(&cover(2))
+        .refuses(&cover(2), "a move is covered once")
+        .takes(&go(2, 0, &both))
+        .takes(&promise(2, 3, 0, &[]))
+        .takes(&promise(3, 3, 0, &[]))
+        .takes(&step_down(1))
+        .refuses(&cover(3), "a ballot that ended covers nothing");
+    // Node 1 leads ballot 1, and the matchmaker answered ballot 2.
+    let leader = |next: u64| {
+        let mut run = start_with(3, majority(&[1, 2, 3]), 1);
+        run.takes(&select(1, 1, &[2]))
+            .takes(&register(1, 1))
+            .takes(&ask(1, 1, 0, &[]))
+            .takes(&win(1, &[1], 0))
+            .takes(&select(next, 2, &[3]))
+            .takes(&register(1, 2));
+        run
+    };
+    let two = [majority(&[2])];
+    leader(1)
+        .takes(&step_down(1))
+        .refuses(&go(1, 0, &two), "a leader that stepped down does not move");
+    leader(2).refuses(&go(1, 0, &two), "a leader moves to a ballot of its own");
+    leader(1)
+        .takes(&select(3, 3, &[3]))
+        .takes(&register(1, 3))
+        .takes(&ask(3, 3, 0, &both))
+        .takes(&promise(1, 3, 0, &[]))
+        .refuses(&go(1, 0, &two), "a promise passed the next ballot");
+    // Node 1 never used ballot 1, so its move from 2 to 3 does not ask the group.
+    let mut run = start_with(3, majority(&[1, 2, 3]), 1);
+    run.takes(&select(1, 1, &[3]))
+        .takes(&register(1, 1))
+        .takes(&select(1, 2, &[2]))
+        .takes(&register(1, 2))
+        .takes(&ask(1, 2, 0, &[]))
+        .takes(&win(2, &[1], 0))
+        .takes(&select(1, 3, &[1]))
+        .takes(&register(1, 3))
+        .takes(&go(2, 0, &two));
+    // Ballot 2 heard of a vote that is not chosen.
+    let all = majority(&[1, 2, 3]);
+    let mut run = start_with(3, all.clone(), 1);
+    run.takes(&select(1, 1, &[1, 2, 3]))
+        .takes(&register(1, 1))
+        .takes(&ask(1, 1, 0, &[]))
+        .takes(&win(1, &[1], 0))
+        .takes(&propose(1, 0, 7))
+        .takes(&accept(1, 1, 0, 7))
+        .takes(&select(2, 2, &[1, 2, 3]))
+        .takes(&register(1, 2))
+        .takes(&ask(2, 2, 0, std::slice::from_ref(&all)))
+        .takes(&promise(1, 2, 0, &[(0, 1, 7)]))
+        .takes(&win(2, &[1, 2], 1))
+        .takes(&select(2, 3, &[1, 2, 3]))
+        .takes(&register(1, 3))
+        .refuses(&go(2, 1, &[]), "a move waits for the recovery")
+        .takes(&propose(2, 0, 7))
+        .takes(&go(2, 1, &[]));
+}
+
+/// A promise in more than one page.
+#[test]
+fn each_rule_of_a_page_has_its_control() {
+    let mut run = three();
+    run.takes(&prepare(1, 1, 0))
+        .takes(&promise(2, 1, 0, &[]))
+        .takes(&win(1, &[1, 2], 0))
+        .takes(&propose(1, 0, 7))
+        .takes(&propose(1, 1, 8))
+        .takes(&accept(2, 1, 0, 7))
+        .takes(&accept(2, 1, 1, 8))
+        .takes(&prepare(3, 2, 0))
+        .takes(&page(2, 2, 0, Some(1), &[(0, 1, 7)]))
+        .refuses(&win(2, &[2, 3], 1), "a page is no whole promise")
+        // This page leaves out slot 1.
+        .takes(&page(2, 2, 2, None, &[]))
+        .refuses(&win(2, &[2, 3], 1), "a page after a gap counts for nothing")
+        .takes(&page(2, 2, 1, None, &[(1, 1, 8)]))
+        // An answer again takes nothing back.
+        .takes(&page(2, 2, 0, Some(1), &[(0, 1, 7)]))
+        .takes(&win(2, &[2, 3], 2))
+        .refuses(&propose(2, 0, 9), "the first page counts")
+        .takes(&propose(2, 0, 7));
+    // Ballot 2 needs no promise of acceptor 2, and reads its first page.
+    let mut run = three();
+    run.takes(&prepare(1, 1, 0))
+        .takes(&promise(2, 1, 0, &[]))
+        .takes(&win(1, &[1, 2], 0))
+        .takes(&propose(1, 0, 7))
+        .takes(&propose(1, 1, 8))
+        .takes(&accept(2, 1, 0, 7))
+        .takes(&accept(2, 1, 1, 8))
+        .takes(&prepare(3, 2, 0))
+        .takes(&promise(1, 2, 0, &[]))
+        .refuses(&win_paged(2, &[1, 3], &[(2, 1)], 0), "no page was sent")
+        .takes(&page(2, 2, 0, Some(1), &[(0, 1, 7)]))
+        .refuses(&win_paged(2, &[1, 3], &[(2, 1)], 0), "a page counts")
+        .refuses(&win_paged(2, &[1, 3], &[(2, 2)], 1), "a page ends")
+        .takes(&page(2, 2, 1, None, &[(1, 1, 8)]))
+        .refuses(&win_paged(2, &[1, 3], &[(2, 1)], 2), "one page was read")
+        .takes(&win_paged(2, &[1, 3], &[(2, 1)], 1))
+        .refuses(&propose(2, 0, 9), "the page has a vote")
+        .takes(&propose(2, 0, 7));
+    // A vote is a promise.
+    let mut run = three();
+    run.takes(&prepare(1, 1, 0))
+        .takes(&prepare(2, 2, 0))
+        .takes(&promise(1, 2, 0, &[]))
+        .takes(&win(2, &[1, 2], 0))
+        .takes(&propose(2, 0, 7))
+        .takes(&accept(3, 2, 0, 7))
+        .refuses(&promise(3, 1, 0, &[(0, 2, 7)]), "a vote is a promise");
+}
+
+/// A ballot that never led needs no promise of its group.
+#[test]
+fn each_rule_of_an_abandoned_ballot_has_its_control() {
+    let [two, three, four] = [2, 3, 4].map(|node| majority(&[node]));
+    let all = majority(&[1, 2, 3, 4]);
+    // Ballot 1 opens Phase 1 and never leads.
+    let mut run = start_with(4, all.clone(), 3);
+    run.takes(&select(1, 1, &[3]))
+        .takes(&register(1, 1))
+        .takes(&register(2, 1))
+        .takes(&ask(1, 1, 0, &[]))
+        .takes(&select(2, 2, &[4]))
+        .takes(&register(1, 2))
+        .takes(&register(2, 2))
+        .refuses(&ask(2, 2, 0, &[]), "the owner of ballot 1 said nothing yet")
+        .takes(&ask(2, 2, 0, std::slice::from_ref(&three)))
+        .refuses(&win(2, &[2], 0), "ballot 1 can still lead")
+        .takes(&promise(1, 2, 0, &[]))
+        .takes(&win(2, &[2], 0))
+        .takes(&select(1, 3, &[3]))
+        .takes(&register(1, 3))
+        .takes(&register(2, 3))
+        .refuses(
+            &ask(1, 3, 0, &[three.clone(), four.clone(), two.clone()]),
+            "a ballot asks only groups that it heard of",
+        )
+        .takes(&ask(1, 3, 0, &[three, four]))
+        .takes(&promise(2, 3, 0, &[]))
+        .refuses(&win(3, &[1, 2], 0), "ballot 2 led");
+    // One matchmaker answered ballot 1, and the others hold ballot 2.
+    let mut run = start_with(4, all.clone(), 3);
+    run.takes(&select(1, 1, &[3]))
+        .takes(&register(1, 1))
+        .takes(&select(2, 2, &[2]))
+        .takes(&register(1, 2))
+        .takes(&register(2, 2))
+        .refuses(&ask(2, 2, 0, &[]), "a matchmaker can still take ballot 1")
+        .takes(&register(3, 2))
+        .takes(&ask(2, 2, 0, &[]));
+    // One matchmaker answered ballot 1, one holds ballot 2, and one forgot.
+    let mut run = start_with(4, all, 3);
+    run.takes(&select(1, 1, &[3]))
+        .takes(&register(1, 1))
+        .takes(&select(2, 2, &[2]))
+        .takes(&register(2, 2))
+        .takes(&register(1, 2))
+        .takes(&ask(2, 2, 0, &[majority(&[3])]))
+        .takes(&promise(1, 2, 0, &[]))
+        .takes(&win(2, &[2], 0))
+        .takes(&collect(2))
+        .takes(&select(3, 3, &[3]))
+        .takes(&register(1, 3))
+        .takes(&register(2, 3))
+        .refuses(
+            &ask(3, 3, 0, std::slice::from_ref(&two)),
+            "ballot 1 can open",
+        )
+        .takes(&forget(3, 2))
+        .takes(&ask(3, 3, 0, &[two]));
+}
+
+/// Each node is the group of a ballot. Ballots 2, 4 and 5 lead in the groups of
+/// nodes 1, 2 and 3, and matchmaker 1 forgot the ballots below 4.
+fn collected() -> Script {
+    let [one, two] = [1, 2].map(|node| majority(&[node]));
+    let mut run = start_with(3, majority(&[1, 2, 3]), 3);
+    // Ballot 2 chooses a value in the group of node 1.
+    run.takes(&select(1, 2, &[1]))
+        .takes(&register(1, 2))
+        .takes(&register(2, 2))
+        .takes(&register(3, 2))
+        .takes(&ask(1, 2, 0, &[]))
+        .takes(&win(2, &[1], 0))
+        .takes(&propose(2, 0, 7))
+        .takes(&accept(1, 2, 0, 7))
+        .takes(&learn(1, 0, 7))
+        .refuses(&hold(1, 2), "a node holds what it reports")
+        .takes(&hold(1, 1))
+        .refuses(&hold(1, 0), "a report never falls")
+        .takes(&step_down(1))
+        .refuses(&collect(2), "a ballot that ended asks nothing")
+        .refuses(&collect(3), "the ballot is open");
+    // Ballot 4 recovers it in the group of node 2.
+    run.takes(&select(2, 4, &[2]))
+        .takes(&register(1, 4))
+        .takes(&register(2, 4))
+        .takes(&ask(2, 4, 0, std::slice::from_ref(&one)))
+        .takes(&promise(1, 4, 0, &[(0, 2, 7)]))
+        .takes(&win(4, &[1, 2], 1))
+        .takes(&propose(4, 0, 7))
+        .takes(&accept(2, 4, 0, 7))
+        .takes(&learn(2, 0, 7))
+        .takes(&hold(2, 1))
+        .refuses(&collect(4), "a later Phase 1 can ask for the slots below")
+        .refuses(&raise(2, 2), "nobody holds slot 1")
+        .refuses(&jump(1, 2), "nobody holds slot 1")
+        .takes(&jump(1, 1))
+        .takes(&hold(1, 1))
+        .holds("learnedChosen", &Value::Bool(true))
+        .takes(&raise(2, 1))
+        .refuses(&raise(2, 1), "a floor rises")
+        .refuses(&accept(2, 4, 0, 7), "no vote below the floor")
+        .refuses(
+            &restart(2, 0, &[0]),
+            "a crash loses nothing that was reported",
+        )
+        .refuses(&forget(1, 4), "a leader asks first")
+        .takes(&collect(4))
+        .refuses(&collect(4), "a leader asks once");
+    // Ballot 5 heard of ballot 2 before a matchmaker forgot it.
+    run.takes(&select(3, 5, &[3]))
+        .takes(&register(1, 5))
+        .takes(&register(2, 5))
+        .refuses(&ask(3, 5, 0, std::slice::from_ref(&two)), "ballot 2 counts")
+        .takes(&forget(1, 4))
+        .refuses(&retire(1), "one matchmaker of three is no majority")
+        .takes(&ask(3, 5, 0, std::slice::from_ref(&two)))
+        .refuses(
+            &promise(2, 5, 0, &[(0, 4, 7)]),
+            "an acceptor says that it has a floor",
+        )
+        .takes(&raise(3, 1))
+        .takes(&promise(2, 5, 1, &[]))
+        .takes(&win(5, &[2, 3], 1))
+        .refuses(
+            &collect(5),
+            "the learners of the ballot hold the slots below",
+        )
+        .takes(&learn(3, 0, 7))
+        .takes(&hold(3, 1))
+        .takes(&propose(5, 1, 8))
+        .takes(&accept(3, 5, 1, 8))
+        .takes(&learn(3, 1, 8))
+        .takes(&hold(3, 2))
+        .takes(&collect(5))
+        // The old leader learns of the floor.
+        .takes(&raise(2, 2))
+        .refuses(
+            &propose(4, 1, 9),
+            "a leader proposes nothing below its floor",
+        );
+    run
+}
+
+/// The learners, the floors, the ballots that the matchmakers forget, and a node
+/// that shuts down.
+#[test]
+fn each_rule_of_a_collection_has_its_control() {
+    let [one, two, three] = [1, 2, 3].map(|node| majority(&[node]));
+    let mut run = collected();
+    // One matchmaker forgot ballot 2 and one did not: the higher floor counts.
+    run.takes(&select(3, 6, &[3]))
+        .takes(&register(1, 6))
+        .takes(&register(3, 6))
+        .refuses(
+            &ask(3, 6, 1, &[one.clone(), two.clone(), three.clone()]),
+            "the higher floor counts",
+        )
+        .takes(&ask(3, 6, 1, &[two, three]));
+    // Node 1 shuts down.
+    run.takes(&forget(2, 4))
+        .refuses(&retire(2), "a ballot from the floor on names the node")
+        .takes(&retire(1))
+        .refuses(&retire(1), "a node shuts down once")
+        .refuses(
+            &promise(1, 4, 0, &[(0, 2, 7)]),
+            "a node that is gone promises nothing",
+        )
+        .refuses(&learn(1, 0, 7), "a node that is gone learns nothing")
+        .refuses(&hold(1, 1), "a node that is gone reports nothing")
+        .refuses(&raise(1, 1), "a node that is gone has no new floor")
+        .refuses(&jump(1, 1), "a node that is gone learns nothing")
+        .refuses(&restart(1, 0, &[]), "a node that is gone does not start")
+        .takes(&select(2, 8, &[1]))
+        .refuses(&register(1, 8), "no group names a node that is gone")
+        .takes(&select(3, 9, &[3]))
+        .takes(&register(1, 9));
+    // A matchmaker that forgot takes no ballot below, also when it holds none.
+    let mut run = start_with(3, one, 3);
+    run.takes(&select(1, 2, &[1]))
+        .takes(&register(1, 2))
+        .takes(&register(2, 2))
+        .takes(&ask(1, 2, 0, &[]))
+        .takes(&win(2, &[1], 0))
+        .takes(&collect(2))
+        .takes(&forget(3, 2))
+        .takes(&select(2, 1, &[2]))
+        .refuses(&register(3, 1), "a matchmaker forgot the ballots there")
+        // An old request takes no floor back.
+        .takes(&select(1, 5, &[1]))
+        .takes(&register(1, 5))
+        .takes(&register(2, 5))
+        .takes(&ask(1, 5, 0, &[majority(&[1])]))
+        .takes(&win(5, &[1], 0))
+        .takes(&collect(5))
+        .takes(&forget(3, 5))
+        .takes(&forget(3, 2))
+        .takes(&select(2, 4, &[2]))
+        .refuses(&register(3, 4), "a floor never falls");
+}
+
+/// The rules of the model that are no guard, and a wrong text in their place.
+const CHANGES: &[(&str, &str)] = &[
+    ("ballots' = ended(p).put(b", "ballots' = ballots.put(b"),
+    (
+        "    told == reports(a, first, upto),\n    prom' = prom.set(a, b)",
+        "    told == reports(a, first, upto),\n    prom' = prom",
+    ),
+    (
+        "if (r.bal > top.bal)",
+        "if (top.bal == 0 or r.bal < top.bal)",
+    ),
+    (
+        "if (s >= ballot.front) s == ballot.next\n",
+        "if (s >= ballot.front) true\n",
+    ),
+    ("cmd == ballot.heard.get(s).cmd", "true"),
+    (
+        "else s >= ballot.first and cmd == NOOP",
+        "else s >= ballot.first",
+    ),
+    ("else s >= ballot.first and cmd == NOOP", "else cmd == NOOP"),
+    (
+        "2 * who.size() > matchmakers.size()",
+        "2 * who.size() >= matchmakers.size()",
+    ),
+    (
+        "prior.forall(g => phase1(g, who) or",
+        "prior.exists(g => phase1(g, who) or",
+    ),
+    (
+        "phase1(g, who) or unused(b, g, promises.get(b).keys())",
+        "phase1(g, who)",
+    ),
+    (
+        "stuck(x) or (not(ballots.get(x).won)",
+        "(not(ballots.get(x).won)",
+    ),
+    ("not(ballots.get(x).won) and who", "who"),
+    ("and who.contains(ballots.get(x).owner)", ""),
+    ("answers.get(x).keys().contains(m)\n        or ", ""),
+    ("(forgot.get(m) <= x and registry", "(registry"),
+    (" and registry.get(m).forall(held => held < x))", ")"),
+    ("later.union(Set(least))", "Set(least)"),
+    ("max(told.map(t => t.floor), 0)", "0"),
+    (".filter(x => floor <= x)\n", "\n"),
+    ("prior.subseteq(named) and named", "named"),
+    (".forall(g => spare(g))", ".size() >= 0"),
+    (
+        "      unused(after(b), g, Set(ballots.get(b).owner)),\n",
+        "",
+    ),
+    (" or chosen.exists(c => c.slot == s)),", "),"),
+    (
+        "max(Set(before.next), ballots.get(b).first) < first",
+        "false",
+    ),
+    ("before.next == END or max", "max"),
+    ("before.votes.union(told)", "told"),
+    ("{ ...mine, next: floor }", "mine"),
+    ("{ ...mine, first: floor }", "mine"),
+    ("floor => max(Set(b), floor)", "_ => b"),
+    (
+        "2 * collects.get(b).size() > matchmakers",
+        "2 * collects.get(b).size() >= 0 * matchmakers",
+    ),
+    ("x < b or not(ballots", "x < 0 or not(ballots"),
+    (
+        "registry.get(m).forall(x =>\n        x < b or not(ballots.get(x).group.members.contains(n)))",
+        "true",
+    ),
+    ("s >= reported.get(n) and ", ""),
+    ("reported.get(n) >= slot", "true"),
+    (".size() >= g.keep", ".size() > 0"),
+    (
+        "ballots.get(b).group.members.contains(a) or a == ballots.get(b).owner",
+        "ballots.get(b).group.members.contains(a)",
+    ),
+    ("phase2(ballots.get(b).group, by)", "by != Set()"),
+    (
+        "ballots' = ended(old.owner).set(after(b)",
+        "ballots' = ballots.set(after(b)",
+    ),
+    ("prom' = prom.set(old.owner, after(b))", "prom' = prom"),
+    (
+        "...new, prior: prior, asked: front, first: front",
+        "...new, prior: prior, first: old.first",
+    ),
+    ("cmd: rounds.get((b, s)).cmd }", "cmd: NOOP }"),
+    (
+        "prom.get(a) <= b,\n    floors.get(a) <= s",
+        "prom.get(a) < b,\n    floors.get(a) <= s",
+    ),
+    (
+        "prom.get(a) <= b,\n    floors.get(a) <= first",
+        "prom.get(a) < b,\n    floors.get(a) <= first",
+    ),
+    (
+        "    prom' = prom.set(a, b),\n    votes'",
+        "    prom' = prom,\n    votes'",
+    ),
+    ("2 * who.intersect(g.members).size() >", "2 * who.size() >"),
+    (".size() > g.members.size()", ".size() >= g.members.size()"),
+    ("row.subseteq(who)", "row.intersect(who) != Set()"),
+    ("col.subseteq(who)", "col.intersect(who) != Set()"),
+    (
+        "s >= upto and s >= reported.get(n) and mine",
+        "s >= reported.get(n) and mine",
+    ),
+    (
+        "s >= reported.get(n) and mine.keys().contains(s)",
+        "s >= reported.get(n)",
+    ),
+    (
+        ".stage == \"leads\"),\n    ballots' = ended(n)",
+        ".stage == \"leads\"),\n    ballots' = ballots",
+    ),
+    (
+        "reported' = reported, gone' = gone, ballots' = ended(n)",
+        "reported' = reported, gone' = gone, ballots' = ballots",
+    ),
+    ("r.slot < page.upto", "true"),
+    ("page.upto <= promises.get(b)", "0 <= promises.get(b)"),
+];
+
 /// Without any one of the rules of the model, one of the scripts fails.
 #[test]
 fn each_rule_of_the_model_has_a_script() {
     each_rule_has_a_script(
         "Log.qnt",
-        &[
-            ("ballots' = ended(p).put(b", "ballots' = ballots.put(b"),
-            (
-                "    told == reports(a, first),\n    prom' = prom.set(a, b)",
-                "    told == reports(a, first),\n    prom' = prom",
-            ),
-            (
-                "if (r.bal > top.bal)",
-                "if (top.bal == 0 or r.bal < top.bal)",
-            ),
-            (
-                "if (s >= ballot.front) s == ballot.next\n",
-                "if (s >= ballot.front) true\n",
-            ),
-            ("cmd == ballot.heard.get(s).cmd", "true"),
-            (
-                "else s >= ballot.first and cmd == NOOP",
-                "else s >= ballot.first",
-            ),
-            ("else s >= ballot.first and cmd == NOOP", "else cmd == NOOP"),
-            (
-                "2 * who.size() > matchmakers.size()",
-                "2 * who.size() >= matchmakers.size()",
-            ),
-            (
-                "prior.forall(g => phase1(g, who))",
-                "prior.exists(g => phase1(g, who))",
-            ),
-            (
-                "ballots.get(b).group.members.contains(a) or a == ballots.get(b).owner",
-                "ballots.get(b).group.members.contains(a)",
-            ),
-            ("phase2(ballots.get(b).group, by)", "by != Set()"),
-            (
-                "ballots' = ended(old.owner).set(after(b)",
-                "ballots' = ballots.set(after(b)",
-            ),
-            ("prom' = prom.set(old.owner, after(b))", "prom' = prom"),
-            (
-                "...new, prior: prior, first: front",
-                "...new, prior: prior, first: old.first",
-            ),
-            ("cmd: rounds.get((b, s)).cmd }", "cmd: NOOP }"),
-            ("prom.get(a) <= b", "prom.get(a) < b"),
-            (
-                "    prom' = prom.set(a, b),\n    votes'",
-                "    prom' = prom,\n    votes'",
-            ),
-            ("2 * who.intersect(g.members).size() >", "2 * who.size() >"),
-            (".size() > g.members.size()", ".size() >= g.members.size()"),
-            ("row.subseteq(who)", "row.intersect(who) != Set()"),
-            ("col.subseteq(who)", "col.intersect(who) != Set()"),
-            (
-                "s >= upto and mine.keys().contains(s)",
-                "mine.keys().contains(s)",
-            ),
-            ("s >= upto and mine", "s >= upto or mine"),
-            (
-                ".stage == \"leads\"),\n    ballots' = ended(n)",
-                ".stage == \"leads\"),\n    ballots' = ballots",
-            ),
-            (
-                "mine.get(s))),\n    },\n    ballots' = ended(n)",
-                "mine.get(s))),\n    },\n    ballots' = ballots",
-            ),
-        ],
+        CHANGES,
         &[
             each_rule_of_a_leader_has_its_control,
             each_rule_of_a_recovery_has_its_control,
             each_quorum_of_a_grid_has_its_control,
             each_rule_of_a_matchmaker_has_its_control,
             each_rule_of_a_move_has_its_control,
+            each_rule_of_the_end_of_a_move_has_its_control,
+            each_rule_of_a_page_has_its_control,
+            each_rule_of_an_abandoned_ballot_has_its_control,
+            each_rule_of_a_collection_has_its_control,
         ],
     );
 }

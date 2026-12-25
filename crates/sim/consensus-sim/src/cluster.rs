@@ -3472,7 +3472,7 @@ struct Seen {
     /// skips them.
     known: Vec<(Slot, Cmd)>,
     /// The configurations of an open campaign (`H_b`), that a `Prepare`
-    /// of the batch opens Phase 1 over.
+    /// of the batch opens Phase 1 over, or the ones of a leader but its own.
     prior: Vec<Vec<NodeId>>,
     /// Whether a leader's move holds an open fence Phase 1.
     fenced: bool,
@@ -3491,9 +3491,12 @@ impl Seen {
                 .map(|(s, command)| (s, Cmd::of(command)))
                 .collect()
         });
-        let prior = node.proposer().election().map_or_else(Vec::new, |e| {
-            e.prior().iter().map(|c| c.members().to_vec()).collect()
-        });
+        let members = |config: &AcceptorConfig| config.members().to_vec();
+        let prior = match (node.proposer().election(), node.configs_in_force()) {
+            (Some(election), _) => election.prior().iter().map(members).collect(),
+            (None, Some((prior, _))) => prior.into_iter().map(members).collect(),
+            (None, None) => Vec::new(),
+        };
         Self {
             leading,
             known,
