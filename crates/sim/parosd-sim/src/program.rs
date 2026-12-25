@@ -151,7 +151,7 @@ pub mod waves {
 }
 
 /// The most time from the last fault until the cell is healthy: it did the rest of
-/// its work, and every judge of the quiet tail up to [`Runtime::starts_again`] held.
+/// its work, and every judge of [`Runtime::is_healthy`] held.
 const QUIET_FOR: Duration = Duration::from_secs(180);
 
 /// The far limit of one wait after that, where the harness stops a healthy machine.
@@ -470,8 +470,8 @@ impl Program {
         // The end of a run ends its faults too.
         let now = ctx.time().now();
         let last_fault = chaos_ended_at().max(self.last_attack);
-        // A run that did not end its work used all of its time. It is red, and the
-        // judges get new time to name the cause.
+        // A run that failed is red already, and its time may be over. Its judges get
+        // new time to name the cause.
         let last_fault = last_fault.filter(|_| !is_red);
         let end = last_fault.map_or(now, |at| at.min(now)) + QUIET_FOR;
         let tail = Box::pin(beside(runtime.quiet_tail(end), driver));
@@ -1380,6 +1380,9 @@ impl Runtime {
                 "liveness: the cell was healthy only {took} s after the last fault"
             )));
         }
+        if self.record.lost_one_for_good() {
+            self.asks_init(&plan).await?;
+        }
         // Only now: a machine that starts again loses what a judge above looks for.
         let cell = Box::pin(self.starts_again(&creator)).await?;
         // For `true_health`: the two journals of the cell settled before.
@@ -1403,7 +1406,7 @@ impl Runtime {
         creator: &Creator,
         end: Duration,
     ) -> SimulationResult<()> {
-        use Part::{Controller, Creation, Journals, State};
+        use Part::{Controller, Journals, State};
         let served = self.all_in_service(end);
         self.step(Controller, "every machine is in service", served)
             .await?;
@@ -1414,23 +1417,6 @@ impl Runtime {
         let settled = self.step(Journals, "the election journal settles", settled);
         let cell = Box::pin(self.controller_works(&control, creator, end));
         let (cell, ()) = future::try_join(cell, settled).await?;
-        let created = journals(&cell).map(|one| (cell.describe(&one.entry.booking), one));
-        let created = created.map(|(journal, one)| async move {
-            let old = self.lose_old_ids(&journal, end);
-            self.step(Journals, "a created journal loses old ids", old)
-                .await?;
-            let config = journal.config();
-            let chain = self.chain(config.journal, one.tenant.clone());
-            let settled = self.settles_with(&chain, &config, end, false, &[]);
-            self.step(Journals, "a created journal settles", settled)
-                .await?;
-            let read = self.reads_by_name(one, end);
-            self.step(Creation, "a created journal is read by name", read)
-                .await?;
-            self.record.count(Creation.line());
-            Ok::<(), SimulationError>(())
-        });
-        future::try_join_all(created).await?;
         // Only after the created journals settled: a machine that gets a question
         // reads the control journal, and then starts their tasks.
         let same = self.one_state(&cell, end);
@@ -1448,11 +1434,22 @@ impl Runtime {
         self.record.count(Journals.line());
         self.step(State, "each machine has one plan", self.one_plan(plan, end))
             .await?;
+        if !self.record.lost_one_for_good() {
+            self.asks_init(plan).await?;
+        }
         self.record.count(State.line());
         Ok(())
     }
 
-    /// One controller serves, creates and truncates. Gives the state of the cell.
+    /// [`Runtime::init_is_true`], as a part of the judge.
+    async fn asks_init(&self, plan: &Plan) -> SimulationResult<()> {
+        let truth = self.init_is_true(plan);
+        let what = "cell init says the truth";
+        self.step(Part::State, what, truth).await
+    }
+
+    /// One controller serves, creates and truncates, and the created journals work.
+    /// Gives the state of the cell.
     async fn controller_works(
         &self,
         control: &JournalConfig,
@@ -1469,14 +1466,45 @@ impl Runtime {
         let journal = self.has_journal(creator, end);
         self.step(Creation, "the cell creates a journal", journal)
             .await?;
-        let stays = self.one_stays(creator, end);
-        self.step(Controller, "one controller stays", stays).await?;
-        self.record.count(Controller.line());
+        // Side by side, because a controller that stays takes a fixed time to see.
+        // The first error in time names the cause, and at `end` the first in order.
+        let stays = async {
+            let stays = self.one_stays(creator, end);
+            self.step(Controller, "one controller stays", stays).await?;
+            self.record.count(Controller.line());
+            Ok(())
+        };
         let shorter = self.gets_shorter(control, creator, end);
-        self.step(Journals, "the control journal gets shorter", shorter)
-            .await?;
+        let shorter = self.step(Journals, "the control journal gets shorter", shorter);
+        let created = self.created_work(end);
+        future::try_join3(Box::pin(stays), Box::pin(shorter), Box::pin(created)).await?;
         self.step(Journals, "the state is read", self.reads_cell(control, end))
             .await
+    }
+
+    /// Each created journal loses the ids of machines that left, settles and is
+    /// read by its name.
+    async fn created_work(&self, end: Duration) -> SimulationResult<()> {
+        use Part::{Creation, Journals};
+        let cell = self.cell();
+        let created = journals(&cell).map(|one| (cell.describe(&one.entry.booking), one));
+        let created = created.map(|(journal, one)| async move {
+            let old = self.lose_old_ids(&journal, end);
+            self.step(Journals, "a created journal loses old ids", old)
+                .await?;
+            let config = journal.config();
+            let chain = self.chain(config.journal, one.tenant.clone());
+            let settled = self.settles_with(&chain, &config, end, false, &[]);
+            self.step(Journals, "a created journal settles", settled)
+                .await?;
+            let read = self.reads_by_name(one, end);
+            self.step(Creation, "a created journal is read by name", read)
+                .await?;
+            self.record.count(Creation.line());
+            Ok::<(), SimulationError>(())
+        });
+        future::try_join_all(created).await?;
+        Ok(())
     }
 
     /// A client that has only the name of `created` reads the whole journal.
@@ -1942,8 +1970,7 @@ impl Runtime {
         }
     }
 
-    /// Every machine gives `plan`, and `cell init` says that the cell is
-    /// formed.
+    /// Every machine gives `plan`.
     async fn one_plan(&self, plan: &Plan, end: Duration) -> SimulationResult<()> {
         for machine in self.running() {
             let calls = self.calls(vec![machine]);
@@ -1958,6 +1985,14 @@ impl Runtime {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// `cell init` says that the healthy cell of `plan` is formed. It does not say
+    /// it of a cell that lost a machine for good, and there it waits for that
+    /// machine for all of its own time. So only that wait is no part of the time to
+    /// heal.
+    async fn init_is_true(&self, plan: &Plan) -> SimulationResult<()> {
         // The journals of the cell answer now, also when they lost more
         // first machines than a quorum can.
         let mut formed = self.client.init(LIMITS).await;
@@ -1993,7 +2028,7 @@ impl Runtime {
             return Err(failed(format!("cell init answers for {sockets:?}")));
         }
         if self.planted == Some(Break::InitTrustsMachines) {
-            return self.outlives_its_cell(end).await;
+            return self.outlives_its_cell(self.far()).await;
         }
         Ok(())
     }
@@ -2096,6 +2131,9 @@ impl Runtime {
         }
         for (id, at) in lost {
             while self.id_at(at, end).await? == id {
+                if self.over(end) {
+                    return Err(failed(format!("the machine at {at} kept its disk")));
+                }
                 self.ctx.time().sleep(POLL).await.map_err(failed)?;
             }
         }

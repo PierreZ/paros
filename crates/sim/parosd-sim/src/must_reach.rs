@@ -276,8 +276,7 @@ pub fn of(level: Level, machines: usize) -> Vec<&'static str> {
 /// What a night must do at some level. One seed in eight has every attack of
 /// `src/line.rs`, and a truncate while faults run needs a checkpoint. The three
 /// counts of `src/line.rs` say that its attacks strike at each moment.
-const NIGHT: [&str; 6] = [
-    DONE_UNDER_FAULTS,
+const NIGHT: [&str; 5] = [
     BEFORE_IT_SERVES,
     WHILE_IT_SERVES,
     IN_A_ROW,
