@@ -17,7 +17,7 @@
 //! accessor of the deployment. A count that no rule reads stays in the
 //! `counters()` of its deployment.
 
-use crate::contract::write::RetireMark;
+use crate::contract::write::{Bound, RetireMark};
 use crate::membership::{
     AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, ProxyId,
 };
@@ -43,6 +43,14 @@ pub struct NodeFeedback {
     pub next_member: bool,
     /// The node pool it may draw a configuration from.
     pub pool: Vec<NodeId>,
+    /// The configuration its next campaign registers: the one it stores,
+    /// else the one it believes. The owner judges it against the retired
+    /// nodes that the matchmakers report (rule 1b of `paros-controller`).
+    pub campaign: AcceptorConfig,
+    /// What binds [`campaign`](Self::campaign) ([`Bound`]). The owner
+    /// echoes it in an adoption, so a node that left the owner's view
+    /// answers stale.
+    pub campaign_bound: Bound,
     /// Its durable retire mark.
     pub retire_mark: RetireMark,
     /// The floor that the node heard in a leader's beat, when it may retire
@@ -135,6 +143,12 @@ pub struct MatchmakerFeedback {
     /// a reconfiguration, so such a task reads
     /// [`reconfigured`](Self::reconfigured) too.
     pub registered: Option<(Ballot, AcceptorConfig)>,
+    /// The highest registration this matchmaker keeps for the journal whose
+    /// configuration names no node it holds retired, and its ballot; `None`
+    /// when it keeps none. The owner gives it to a node whose campaign
+    /// configuration no matchmaker quorum takes (rule 1b of
+    /// `paros-controller`).
+    pub unretired: Option<(Ballot, AcceptorConfig)>,
     /// The nodes this matchmaker holds retired: it refuses every
     /// registration that names one. A node that one matchmaker holds
     /// retired is no spare, whatever the node itself remembers.

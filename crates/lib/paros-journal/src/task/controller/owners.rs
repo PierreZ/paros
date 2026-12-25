@@ -470,7 +470,7 @@ impl<'a> World<'a> {
                 for feedback in &feedback {
                     let packet = Packet::Feedback {
                         ask: controller.asked,
-                        feedback: Feedback::Matchmaker(feedback.clone()),
+                        feedback: Feedback::Matchmaker(Box::new(feedback.clone())),
                     };
                     done(controller.take(packet));
                 }
@@ -936,7 +936,7 @@ fn a_handover_of_a_superseded_set_is_answered_stale() {
     for feedback in before {
         done(controller.take(Packet::Feedback {
             ask: controller.asked,
-            feedback: Feedback::Matchmaker(feedback),
+            feedback: Feedback::Matchmaker(Box::new(feedback)),
         }));
     }
     done(controller.take(hand_over_to([0, 1, 3])));
@@ -991,7 +991,7 @@ fn a_handover_of_the_set_in_force_is_answered_once_it_proposes() {
     for feedback in before {
         done(controller.take(Packet::Feedback {
             ask: controller.asked,
-            feedback: Feedback::Matchmaker(feedback),
+            feedback: Feedback::Matchmaker(Box::new(feedback)),
         }));
     }
     done(controller.take(hand_over_to([2, 3, 4])));
@@ -1024,7 +1024,7 @@ fn a_stale_promise_with_a_vote_does_not_refuse_the_call() {
     for feedback in before {
         done(controller.take(Packet::Feedback {
             ask: controller.asked,
-            feedback: Feedback::Matchmaker(feedback),
+            feedback: Feedback::Matchmaker(Box::new(feedback)),
         }));
     }
     done(controller.take(hand_over_to([2, 3, 4])));
@@ -1101,7 +1101,7 @@ fn a_handover_whose_target_was_already_chosen_is_answered_stale() {
     for feedback in before {
         done(controller.take(Packet::Feedback {
             ask: controller.asked,
-            feedback: Feedback::Matchmaker(feedback),
+            feedback: Feedback::Matchmaker(Box::new(feedback)),
         }));
     }
     done(controller.take(hand_over_to([2, 3, 4])));
@@ -1129,7 +1129,7 @@ fn a_controller_with_an_old_view_never_replaces_the_shard_of_a_later_set() {
     for feedback in before {
         done(late.take(Packet::Feedback {
             ask: late.asked,
-            feedback: Feedback::Matchmaker(feedback),
+            feedback: Feedback::Matchmaker(Box::new(feedback)),
         }));
     }
     world.run(100, &first_set(), [2, 3, 4]);
@@ -1168,7 +1168,7 @@ fn a_booking_of_a_replaced_set_by_a_controller_that_went_down_ends() {
             let feedback = world.matchmakers[&MatchmakerId(member)].feedback();
             done(stale.take(Packet::Feedback {
                 ask: stale.asked,
-                feedback: Feedback::Matchmaker(feedback),
+                feedback: Feedback::Matchmaker(Box::new(feedback)),
             }));
         }
         world.run(101, &first_set(), [0, 1, 3]);
@@ -1205,7 +1205,7 @@ fn a_stale_booking_ends_once_its_old_members_serve_a_later_set() {
         let feedback = world.matchmakers[&MatchmakerId(member)].feedback();
         done(stale.take(Packet::Feedback {
             ask: stale.asked,
-            feedback: Feedback::Matchmaker(feedback),
+            feedback: Feedback::Matchmaker(Box::new(feedback)),
         }));
     }
     world.run(101, &first_set(), [0, 1, 3]);

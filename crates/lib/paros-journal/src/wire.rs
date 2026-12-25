@@ -44,9 +44,12 @@ use std::collections::BTreeMap;
 
 use paros_consensus::contract::feedback::{MatchmakerFeedback, NodeFeedback, ProxyFeedback};
 use paros_consensus::contract::reply::{Reply, ResultBatch};
+use paros_consensus::contract::write::Bound;
 use paros_consensus::journal::{JournalView, Request, Seq};
 use paros_consensus::matchmaker::{FromMatchmaker, ToMatchmaker};
-use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet, ProxyId};
+use paros_consensus::membership::{
+    AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, ProxyId,
+};
 use paros_consensus::{Ballot, Message, NodeId, Value};
 
 use crate::config::Address;
@@ -189,16 +192,16 @@ pub enum Packet {
 pub enum Feedback {
     /// The feedback of a node.
     Node {
-        /// The feedback of its core.
-        node: NodeFeedback,
+        /// The feedback of its core (boxed: it carries two configurations).
+        node: Box<NodeFeedback>,
         /// Its store is whole: a scrub read all of it since the store
         /// opened, and the store knows of no damage since that pass began
         /// ([`Scrubbed`](crate::ports::Scrubbed)). A controller offers only
         /// a node with a whole store as a spare.
         whole: bool,
     },
-    /// The feedback of a matchmaker.
-    Matchmaker(MatchmakerFeedback),
+    /// The feedback of a matchmaker (boxed: it carries five configurations).
+    Matchmaker(Box<MatchmakerFeedback>),
     /// A node that no controller asked for feedback for
     /// [`Tunables::announce_ticks`](crate::config::Tunables::announce_ticks) ticks tells each
     /// controller where it is: a node that joined the journal after the
@@ -319,6 +322,25 @@ pub enum ClientCall {
     Publish {
         /// The set in force.
         set: MatchmakerSet,
+    },
+    /// An act of a journal controller (rule 1b of `paros_controller::rules`)
+    /// to the node that receives it, while no leader stands: take `config`,
+    /// which a matchmaker keeps registered at `at`, as the configuration of
+    /// the next campaign, bound to `at`
+    /// (`ColocatedNode::adopt_registered`). The node first learns the
+    /// endpoint of each member of `config`. It answers
+    /// [`ClientAnswer::Adopted`], or a refusal: `Stale` when what binds its
+    /// next campaign is no longer `bound` (it heard a leader, or took
+    /// another order), when it leads, or when it retired.
+    Adopt {
+        /// What bound the node's next campaign in the controller's view: a
+        /// compare-and-set.
+        bound: Bound,
+        /// The ballot of the registration.
+        at: Ballot,
+        /// The registered configuration, with the endpoint of each member
+        /// (boxed: a configuration is far larger than the other calls).
+        config: Box<AcceptorConfig>,
     },
 }
 
@@ -446,4 +468,7 @@ pub enum ClientAnswer {
     /// did not take this one, and nothing happened. Call again later, or
     /// at another node.
     Busy,
+    /// The node took the registered configuration of an
+    /// [`ClientCall::Adopt`] for its next campaign.
+    Adopted,
 }

@@ -41,6 +41,8 @@ impl ColocatedNode {
             since: self.acceptors_since(),
             next_member: self.campaign_config().contains(self.config.id),
             pool: self.pool().to_vec(),
+            campaign: self.campaign_config(),
+            campaign_bound: self.campaign_bound(),
             retire_mark: self.retire_mark(),
             retirement_unchecked,
             matchmakers: self.matchmakers.as_ref().map(|set| set.generation),

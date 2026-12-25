@@ -271,6 +271,7 @@ macro_rules! for_each_flavor {
             reconfiguring,
             retirement,
             retiring,
+            retiring_owner,
             slow_learners,
             old_leader,
             behind_replicas,
@@ -796,6 +797,30 @@ impl Flavor {
                 reach::SECOND_CONTROLLER,
             ],
             ..Self::retirement()
+        }
+    }
+
+    /// [`Flavor::retiring`] with the two journal controllers of
+    /// [`Flavor::healing`]: in the state of #1692 (no leader after a check
+    /// of a named node), every live node campaigns with a configuration
+    /// that no matchmaker quorum takes, and the owner's rule 1b gives such
+    /// a node a configuration that a matchmaker keeps registered
+    /// (`paros_controller::Order::Adopt`). [`Flavor::retiring`] stays apart:
+    /// it is the walk of the retirement trace spec (`Spec::Retire`), which
+    /// has no controller.
+    #[must_use]
+    pub fn retiring_owner() -> Self {
+        Self {
+            name: "retiring-owner",
+            controllers: true,
+            reach: &[
+                reach::RECONFIGURED,
+                reach::GC_ACKED,
+                reach::RETIRED,
+                reach::SECOND_CONTROLLER,
+                reach::CONTROL_ADOPTED,
+            ],
+            ..Self::retiring()
         }
     }
 
@@ -1494,6 +1519,12 @@ pub enum Mutant {
     /// Caught by [`HEALED`](crate::oracle::healed::HEALED) at the end of the
     /// settle rounds.
     DropRetires,
+    /// The driver drops every `Adopt` order of the journal controllers
+    /// (rule 1b). While a node still takes the configuration that a
+    /// matchmaker's refusal names (M11), the node heals the same state by
+    /// itself and `HEALED` stays green; the walk then never reaches
+    /// `CONTROL_ADOPTED`, which shows that the walk runs the rule.
+    NoAdopt,
     /// The driver feeds the fresh controller the rounds of the stale one:
     /// its view lags. Once the faults stop it replaces a member that the
     /// leader missed while it was down, and that runs again. Caught by
