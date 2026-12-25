@@ -23,6 +23,7 @@
 # Layer  Crate
 LAYER_TABLE='
 0 paros-consensus
+0 paros-metrics
 1 paros-controller
 1 paros-journal-port
 2 paros-journal

@@ -169,6 +169,10 @@ jobs:
       # machine runs, a lost disk, a new controller (`crates/lib/paros-control/examples/`).
       - name: Run cell
         run: nix develop --command cargo run -p paros-control --example cell
+      # A store records what it does, with no knowledge of where the numbers go
+      # (`crates/lib/paros-metrics/examples/`).
+      - name: Run the metrics example
+        run: nix develop --command cargo run -p paros-metrics --example record
       # A program that uses a cell on moonpool-rpc under moonpool-sim
       # (`crates/lib/paros-client/examples/`).
       - name: Run client
@@ -194,7 +198,7 @@ jobs:
           tail -1 forget.log; grep -q "^demo-cell: the journal does not give its records" forget.log
       # nextest runs no doc test, so the examples of the rustdoc run here.
       - name: Run the doc examples
-        run: nix develop --command cargo test --doc -p paros-consensus -p paros-controller
+        run: nix develop --command cargo test --doc -p paros-consensus -p paros-controller -p paros-metrics
 
       # The sans-IO core and the library facade stay portable to wasm32: paros-consensus
       # is zero-dep/std-only. The browser build itself is the `wasm` job.

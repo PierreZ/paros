@@ -73,10 +73,11 @@ run "cargo clippy" dev cargo clippy --all-targets -- --deny warnings
 # A link to a private or missing item is an error.
 run "rustdoc links" dev env RUSTDOCFLAGS="-D warnings" cargo doc --no-deps \
   -p paros-consensus -p paros-controller -p paros-journal -p paros-journal-moonpool \
-  -p paros-control -p paros-protocol -p paros-client -p parosctl -p parosd
+  -p paros-control -p paros-protocol -p paros-client -p parosctl -p parosd -p paros-metrics
 run "unit tests of the pure crates" dev cargo nextest run -p paros-consensus -p paros-controller --lib \
   --features paros-consensus/serde
 run "tests of the rules of a cell" dev cargo nextest run -p paros-control
+run "contract of the metrics" dev cargo nextest run -p paros-metrics
 
 echo
 if [ ${#failed[@]} -eq 0 ]; then

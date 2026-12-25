@@ -1071,6 +1071,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "paros-metrics"
+version = "0.3.0"
+
+[[package]]
 name = "paros-protocol"
 version = "0.3.0"
 dependencies = [
