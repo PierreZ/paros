@@ -1,10 +1,10 @@
 # journal-sim and parosd-sim every night, on many more seeds than a pull request runs, at
-# each level that the `journal-sim` job of rust.yml judges: every level,
+# each level that the `journal-sim` jobs of campaigns.yml judge: every level,
 # from calm to top, rot included.
 #
 # A path that needs several rare faults in one seed shows up once in
 # thousands of seeds: the 20 to 150 seeds of each campaign in the
-# `journal-sim` job of rust.yml see it only by luck. The runner draws new
+# `journal-sim` jobs of campaigns.yml see it only by luck. The runner draws new
 # seeds each night. Five jobs run each level (`part`); a run spreads its seeds
 # over the four cores of the runner (`Campaign::run`). A job fails on a red or
 # stalled seed: its log line names the level and the seed, to replay with
@@ -38,6 +38,9 @@ on:
       cell_seeds:
         description: Seeds of parosd-sim at each level (2 or more)
         default: '100'
+      parallel:
+        description: Level jobs that run at the same time
+        default: '20'
 
 permissions:
   contents: read
@@ -73,7 +76,7 @@ jobs:
     strategy:
       fail-fast: false
       # moonpool and the pull requests share the runners.
-      max-parallel: 20
+      max-parallel: ${{ fromJSON(inputs.parallel || '20') }}
       matrix:
         # The judge job below names the same levels, and
         # the logs of the cell: change both together.

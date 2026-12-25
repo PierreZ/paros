@@ -56,8 +56,8 @@ inherits = "release"
 incremental = true
 codegen-units = 256
 
-# The build of the campaigns of journal-sim (the `journal-sim` job of
-# `rust.yml`): release code, so that a campaign runs many seeds,
+# The build of the campaigns of journal-sim (the `journal-sim` jobs of
+# `campaigns.yml`): release code, so that a campaign runs many seeds,
 # with the checks of a debug build kept on (`debug_assert!` of moonpool and an
 # integer overflow are a red seed, as in the `test` job).
 [profile.campaigns]
