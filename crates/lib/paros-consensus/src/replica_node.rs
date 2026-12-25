@@ -360,8 +360,20 @@ impl ReplicaNode {
             }
             Message::CatchUpResponse { from, entries } => {
                 if self.in_pool(from) && entries.len() <= CATCHUP_BATCH {
+                    let chosen = self.replica.chosen_index();
+                    let first = entries.keys().next().copied();
                     for (slot, (ballot, command)) in entries {
                         self.learn(slot, ballot, &command);
+                    }
+                    // As a node does: a page that moved the prefix while a
+                    // beat told of more asks for the next one at once.
+                    if self
+                        .catch_up
+                        .next_page(first, chosen, self.replica.chosen_index())
+                    {
+                        let from_slot = self.replica.first_unchosen();
+                        self.request_catch_up(from, from_slot);
+                        self.catch_up.chained(from_slot);
                     }
                 } else {
                     self.counters.ignored += 1;
@@ -546,8 +558,11 @@ impl ReplicaNode {
             self.learn_read_basis(config, ballot, fence);
         }
         self.learn_config(ballot, config);
-        if self.catch_up.first_of(ballot, beat) && commit > self.replica.chosen_index() {
-            self.request_catch_up(from, self.replica.first_unchosen());
+        if self.catch_up.first_of(ballot, beat) {
+            self.catch_up.heard_beat(commit);
+            if commit > self.replica.chosen_index() {
+                self.request_catch_up(from, self.replica.first_unchosen());
+            }
         }
         // The replica's report answers the beat (frankenpaxos's
         // `ChosenWatermark`), synced before it leaves. It names the beat, so
