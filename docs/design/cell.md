@@ -1,10 +1,14 @@
 # The cell
 
-A **cell** is a group of machines that serves journals by name: a client
-creates the journal `orders` of the tenant `acme`, opens it, and then reads and
-writes it with no help from the cell. This page is the design of the whole
-cell. `nix run .#compose` runs a cell of five containers on one host
-(`docs/demo.md`). The order in which to read the code is in `crates/lib/paros-control/README.md`.
+A **cell** is a group of machines that serves journals by name: a client creates
+the journal `orders` of the tenant `acme`, opens it, and then reads and writes
+it with no help from the cell. This page is the design of the whole cell.
+[`universe.md`](universe.md) is the design of the levels around it. When they
+are built, the tenants move from the control journal to the directory of the
+universe, and the names of the journals to the catalog of their namespace. The
+machines and the bookings stay here. `nix run .#compose` runs a cell of five
+containers on one host (`docs/demo.md`). The order in which to read the code is
+in `crates/lib/paros-control/README.md`.
 
 ## The crates
 
@@ -45,7 +49,9 @@ test them.
 - **Tenants.** Each journal belongs to one tenant, and its name is unique in
   that tenant. A tenant and a journal have a name, a string, and an id, a
   `u64`. The two journals of the cell belong to the **cell tenant**, which has
-  no name: no client reaches them.
+  no name today: no client reaches them. It becomes the tenant `paros`, and the two
+  journals go in its namespace `paros/cell-<cell id>` ("The tenant of Paros" in
+  [`universe.md`](universe.md)).
 - **`cell init` forms it.** The operator runs it one time and names every
   machine. It draws one plan and gives it to each of them. The plan names the
   first machines by their random ids, and only `cell init` makes a machine
