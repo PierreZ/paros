@@ -10,6 +10,7 @@
 //! This is a tool for a person, not for CI. It runs the program `quint` of the
 //! dev shell, which downloads TLC once.
 
+use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::time::Instant;
@@ -22,12 +23,48 @@ struct Check {
     name: &'static str,
     model: &'static str,
     size: &'static [Change],
-    /// Whether TLC ends on the model without a wrong rule. When it does not in an
-    /// hour, only the wrong rules run.
+    /// Whether TLC ends on the model without a wrong rule. When it was not seen to
+    /// end, only the wrong rules run.
     ends: bool,
     /// The name of each wrong rule, and its changes.
     wrong: &'static [(&'static str, &'static [Change])],
 }
+
+/// One slot.
+const ONE_SLOT: Change = ("SLOTS = 0.to(1)", "SLOTS = 0.to(0)");
+/// Two nodes.
+const TWO_NODES: Change = ("  pure val NODES = 1.to(3)", "  pure val NODES = 1.to(2)");
+/// Two ballots, of two nodes.
+const TWO_BALLOTS: Change = ("Map(1 -> 1, 2 -> 2, 3 -> 3)", "Map(1 -> 1, 2 -> 2)");
+/// One matchmaker.
+const ONE_MATCHMAKER: Change = (
+    "MATCHMAKERS: Set[int] = Set()",
+    "MATCHMAKERS: Set[int] = 1.to(1)",
+);
+/// Three matchmakers.
+const THREE_MATCHMAKERS: Change = (
+    "MATCHMAKERS: Set[int] = Set()",
+    "MATCHMAKERS: Set[int] = 1.to(3)",
+);
+/// The groups {1} and {2}.
+const SINGLE_GROUPS: Change = (
+    "GROUPS = Set(FIRST)",
+    "GROUPS = Set(group(Set(1)), group(Set(2)))",
+);
+/// The ballots 1 and 3 are of node 1, and ballot 2 is of node 2.
+const BACK_AGAIN: Change = ("Map(1 -> 1, 2 -> 2, 3 -> 3)", "Map(1 -> 1, 2 -> 2, 3 -> 1)");
+/// The learners, the floors, and what the matchmakers forget.
+const COLLECTS: Change = ("COLLECTS = false", "COLLECTS = true");
+/// Ballot 1 has the group {1}, and each other one has {2}.
+const FIXED_GROUPS: Change = (
+    "      Select(OWNERS.get(b), b, g)\n",
+    "      all { g == group(Set(if (b == 1) 1 else 2)), Select(OWNERS.get(b), b, g) }\n",
+);
+/// No crash.
+const NO_CRASH: Change = (
+    "        Restart(n, 0, Set()),\n",
+    "        false, Restart(n, 0, Set()),\n",
+);
 
 /// Every check. A model finishes in the time that `docs/walk-traces.md` gives.
 const CHECKS: &[Check] = &[
@@ -114,12 +151,15 @@ const CHECKS: &[Check] = &[
     Check {
         name: "log-two-slots",
         model: "Log",
-        size: &[("Map(1 -> 1, 2 -> 2, 3 -> 3)", "Map(1 -> 1, 2 -> 2)")],
+        size: &[TWO_BALLOTS],
         ends: true,
         wrong: &[
             (
                 "a vote below the promise",
-                &[("    prom.get(a) <= b,\n", "")],
+                &[(
+                    "    prom.get(a) <= b,\n    floors.get(a) <= s,\n",
+                    "    floors.get(a) <= s,\n",
+                )],
             ),
             (
                 "any value, not the one it heard of",
@@ -137,7 +177,7 @@ const CHECKS: &[Check] = &[
     Check {
         name: "log-three-ballots",
         model: "Log",
-        size: &[("SLOTS = 0.to(1)", "SLOTS = 0.to(0)")],
+        size: &[ONE_SLOT],
         ends: true,
         wrong: &[
             (
@@ -153,7 +193,10 @@ const CHECKS: &[Check] = &[
             ),
             (
                 "a vote below the promise",
-                &[("    prom.get(a) <= b,\n", "")],
+                &[(
+                    "    prom.get(a) <= b,\n    floors.get(a) <= s,\n",
+                    "    floors.get(a) <= s,\n",
+                )],
             ),
             (
                 "a vote is no promise",
@@ -170,7 +213,7 @@ const CHECKS: &[Check] = &[
         size: &[
             ("  pure val NODES = 1.to(3)", "  pure val NODES = 1.to(4)"),
             ("Map(1 -> 1, 2 -> 2, 3 -> 3)", "Map(1 -> 1, 2 -> 4)"),
-            ("SLOTS = 0.to(1)", "SLOTS = 0.to(0)"),
+            ONE_SLOT,
         ],
         ends: true,
         wrong: &[(
@@ -185,29 +228,23 @@ const CHECKS: &[Check] = &[
         name: "matchmakers-three",
         model: "Log",
         size: &[
-            ("  pure val NODES = 1.to(3)", "  pure val NODES = 1.to(2)"),
-            ("Map(1 -> 1, 2 -> 2, 3 -> 3)", "Map(1 -> 1, 2 -> 2)"),
-            ("SLOTS = 0.to(1)", "SLOTS = 0.to(0)"),
-            (
-                "MATCHMAKERS: Set[int] = Set()",
-                "MATCHMAKERS: Set[int] = 1.to(3)",
-            ),
-            (
-                "GROUPS = Set(FIRST)",
-                "GROUPS = Set(group(Set(1)), group(Set(2)))",
-            ),
+            TWO_NODES,
+            TWO_BALLOTS,
+            ONE_SLOT,
+            THREE_MATCHMAKERS,
+            SINGLE_GROUPS,
         ],
         ends: true,
         wrong: &[
             (
                 "one matchmaker is enough",
-                &[("2 * who.size() > matchmakers.size()", "who.size() > 0")],
+                &[("most(gen, who.map(seat => seat._2)),", "who != Set(),")],
             ),
             (
                 "a matchmaker takes a lower ballot",
                 &[(
-                    "    registry.get(m).forall(held => held < b),\n",
-                    "    not(registry.get(m).contains(b)),\n",
+                    "    registry.get(seatOf(m)).forall(held => held < b),\n",
+                    "    not(registry.get(seatOf(m)).contains(b)),\n",
                 )],
             ),
         ],
@@ -216,24 +253,21 @@ const CHECKS: &[Check] = &[
         name: "matchmakers-two",
         model: "Log",
         size: &[
-            ("  pure val NODES = 1.to(3)", "  pure val NODES = 1.to(2)"),
-            ("Map(1 -> 1, 2 -> 2, 3 -> 3)", "Map(1 -> 1, 2 -> 2)"),
-            ("SLOTS = 0.to(1)", "SLOTS = 0.to(0)"),
+            TWO_NODES,
+            TWO_BALLOTS,
+            ONE_SLOT,
             (
                 "MATCHMAKERS: Set[int] = Set()",
                 "MATCHMAKERS: Set[int] = 1.to(2)",
             ),
-            (
-                "GROUPS = Set(FIRST)",
-                "GROUPS = Set(group(Set(1)), group(Set(2)))",
-            ),
+            SINGLE_GROUPS,
         ],
         ends: true,
         wrong: &[(
             "half of the matchmakers is enough",
             &[(
-                "2 * who.size() > matchmakers.size()",
-                "2 * who.size() + 1 > matchmakers.size()",
+                "2 * who.intersect(sets.get(gen)).size() > sets",
+                "2 * who.intersect(sets.get(gen)).size() >= sets",
             )],
         )],
     },
@@ -241,51 +275,45 @@ const CHECKS: &[Check] = &[
         name: "matchmakers-groups",
         model: "Log",
         size: &[
-            ("  pure val NODES = 1.to(3)", "  pure val NODES = 1.to(2)"),
-            ("Map(1 -> 1, 2 -> 2, 3 -> 3)", "Map(1 -> 1, 2 -> 2, 3 -> 1)"),
-            ("SLOTS = 0.to(1)", "SLOTS = 0.to(0)"),
-            (
-                "MATCHMAKERS: Set[int] = Set()",
-                "MATCHMAKERS: Set[int] = 1.to(1)",
-            ),
-            (
-                "GROUPS = Set(FIRST)",
-                "GROUPS = Set(group(Set(1)), group(Set(2)))",
-            ),
+            TWO_NODES,
+            BACK_AGAIN,
+            ONE_SLOT,
+            ONE_MATCHMAKER,
+            SINGLE_GROUPS,
         ],
         ends: true,
         wrong: &[
             (
                 "a matchmaker takes a lower ballot",
                 &[(
-                    "    registry.get(m).forall(held => held < b),\n",
-                    "    not(registry.get(m).contains(b)),\n",
+                    "    registry.get(seatOf(m)).forall(held => held < b),\n",
+                    "    not(registry.get(seatOf(m)).contains(b)),\n",
                 )],
             ),
             (
                 "any set of groups",
-                &[(
-                    "      prior == who.map(m => answers.get(b).get(m)).flatten().map(x => ballots.get(x).group),\n",
-                    "",
-                )],
+                &[(".forall(g => spare(g))", ".size() >= 0")],
             ),
             (
                 "Phase 1 on its own group only",
                 &[(
-                    "ballots.get(b).prior.forall(g => phase1(g, who))",
+                    "ballots.get(b).prior.forall(g => phase1(g, who) or unused(b, g, promises.get(b).keys()))",
                     "phase1(ballots.get(b).group, who)",
                 )],
             ),
             (
                 "Phase 1 on one of the groups",
                 &[(
-                    "prior.forall(g => phase1(g, who))",
+                    "prior.forall(g => phase1(g, who) or unused(b, g, promises.get(b).keys()))",
                     "prior.exists(g => phase1(g, who))",
                 )],
             ),
             (
                 "a vote below the promise",
-                &[("    prom.get(a) <= b,\n", "")],
+                &[(
+                    "    prom.get(a) <= b,\n    floors.get(a) <= s,\n",
+                    "    floors.get(a) <= s,\n",
+                )],
             ),
             (
                 "a vote is no promise",
@@ -312,21 +340,14 @@ const CHECKS: &[Check] = &[
                     "",
                 )],
             ),
-            (
-                "a no-op below the first slot",
-                &[("else s >= ballot.first and cmd == NOOP", "else cmd == NOOP")],
-            ),
         ],
     },
     Check {
         name: "matchmakers-union",
         model: "Log",
         size: &[
-            ("SLOTS = 0.to(1)", "SLOTS = 0.to(0)"),
-            (
-                "MATCHMAKERS: Set[int] = Set()",
-                "MATCHMAKERS: Set[int] = 1.to(1)",
-            ),
+            ONE_SLOT,
+            ONE_MATCHMAKER,
             (
                 "GROUPS = Set(FIRST)",
                 "GROUPS = Set(group(Set(1)), group(Set(2, 3)))",
@@ -336,7 +357,7 @@ const CHECKS: &[Check] = &[
         wrong: &[(
             "a majority of the union of the groups",
             &[(
-                "prior.forall(g => phase1(g, who))",
+                "prior.forall(g => phase1(g, who) or unused(b, g, promises.get(b).keys()))",
                 "prior.map(g => g.members).flatten() == Set() or phase1(group(ballots.get(b).prior.map(g => g.members).flatten()), who)",
             )],
         )],
@@ -347,40 +368,37 @@ const CHECKS: &[Check] = &[
         size: &[
             ("  pure val NODES = 1.to(3)", "  pure val NODES = 1.to(4)"),
             ("Map(1 -> 1, 2 -> 2, 3 -> 3)", "Map(1 -> 1, 2 -> 4)"),
-            ("SLOTS = 0.to(1)", "SLOTS = 0.to(0)"),
-            (
-                "MATCHMAKERS: Set[int] = Set()",
-                "MATCHMAKERS: Set[int] = 1.to(1)",
-            ),
+            ONE_SLOT,
+            ONE_MATCHMAKER,
             (
                 "GROUPS = Set(FIRST)",
                 "GROUPS = Set(group(Set(1, 2, 3)), group(Set(2, 3, 4)))",
             ),
         ],
         ends: true,
-        wrong: &[(
-            "Phase 1 on its own group only",
-            &[(
-                "ballots.get(b).prior.forall(g => phase1(g, who))",
-                "phase1(ballots.get(b).group, who)",
-            )],
-        )],
+        wrong: &[
+            (
+                "Phase 1 on its own group only",
+                &[(
+                    "ballots.get(b).prior.forall(g => phase1(g, who) or unused(b, g, promises.get(b).keys()))",
+                    "phase1(ballots.get(b).group, who)",
+                )],
+            ),
+            (
+                "a candidate wins after it promised a higher ballot",
+                &[("    prom.get(ballots.get(b).owner) <= b,\n", "")],
+            ),
+        ],
     },
     Check {
         name: "move",
         model: "Log",
         size: &[
-            ("  pure val NODES = 1.to(3)", "  pure val NODES = 1.to(2)"),
+            TWO_NODES,
             ("Map(1 -> 1, 2 -> 2, 3 -> 3)", "Map(1 -> 1, 2 -> 1, 3 -> 2)"),
-            ("SLOTS = 0.to(1)", "SLOTS = 0.to(0)"),
-            (
-                "MATCHMAKERS: Set[int] = Set()",
-                "MATCHMAKERS: Set[int] = 1.to(1)",
-            ),
-            (
-                "GROUPS = Set(FIRST)",
-                "GROUPS = Set(group(Set(1)), group(Set(2)))",
-            ),
+            ONE_SLOT,
+            ONE_MATCHMAKER,
+            SINGLE_GROUPS,
         ],
         ends: true,
         wrong: &[
@@ -396,14 +414,17 @@ const CHECKS: &[Check] = &[
                         "heard: rounds.keys().filter(r => r._1 == b + 9)",
                     ),
                     (
-                        "prior: prior, first: front, stage: \"leads\"",
-                        "prior: prior, first: old.first, stage: \"leads\"",
+                        "asked: front, first: front, stage: \"leads\"",
+                        "asked: front, first: old.first, stage: \"leads\"",
                     ),
                 ],
             ),
             (
                 "a move with no matchmaker",
-                &[("    matched(after(b), prior),\n", "")],
+                &[(
+                    "    matched(after(b), prior, g => or {",
+                    "    true or matched(after(b), prior, g => or {",
+                )],
             ),
         ],
     },
@@ -411,17 +432,11 @@ const CHECKS: &[Check] = &[
         name: "move-between",
         model: "Log",
         size: &[
-            ("  pure val NODES = 1.to(3)", "  pure val NODES = 1.to(2)"),
-            ("Map(1 -> 1, 2 -> 2, 3 -> 3)", "Map(1 -> 1, 2 -> 2, 3 -> 1)"),
-            ("SLOTS = 0.to(1)", "SLOTS = 0.to(0)"),
-            (
-                "MATCHMAKERS: Set[int] = Set()",
-                "MATCHMAKERS: Set[int] = 1.to(1)",
-            ),
-            (
-                "GROUPS = Set(FIRST)",
-                "GROUPS = Set(group(Set(1)), group(Set(2)))",
-            ),
+            TWO_NODES,
+            BACK_AGAIN,
+            ONE_SLOT,
+            ONE_MATCHMAKER,
+            SINGLE_GROUPS,
         ],
         ends: true,
         wrong: &[(
@@ -435,10 +450,10 @@ const CHECKS: &[Check] = &[
         size: &[
             ("  pure val NODES = 1.to(3)", "  pure val NODES = 1.to(4)"),
             ("Map(1 -> 1, 2 -> 2, 3 -> 3)", "Map(1 -> 1, 2 -> 4)"),
-            ("SLOTS = 0.to(1)", "SLOTS = 0.to(0)"),
+            ONE_SLOT,
             (
                 "FIRST = group(NODES)",
-                "FIRST = { members: NODES, rows: Set(Set(1, 2), Set(3, 4)), cols: Set(Set(1, 3), Set(2, 4)) }",
+                "FIRST = { members: NODES, rows: Set(Set(1, 2), Set(3, 4)), cols: Set(Set(1, 3), Set(2, 4)), learners: NODES, keep: 2 }",
             ),
         ],
         ends: true,
@@ -457,24 +472,264 @@ const CHECKS: &[Check] = &[
         name: "move-late",
         model: "Log",
         size: &[
-            ("  pure val NODES = 1.to(3)", "  pure val NODES = 1.to(2)"),
+            TWO_NODES,
             ("Map(1 -> 1, 2 -> 2, 3 -> 3)", "Map(1 -> 1, 2 -> 2, 3 -> 2)"),
-            ("SLOTS = 0.to(1)", "SLOTS = 0.to(0)"),
-            (
-                "MATCHMAKERS: Set[int] = Set()",
-                "MATCHMAKERS: Set[int] = 1.to(1)",
-            ),
-            (
-                "GROUPS = Set(FIRST)",
-                "GROUPS = Set(group(Set(1)), group(Set(2)))",
-            ),
+            ONE_SLOT,
+            ONE_MATCHMAKER,
+            SINGLE_GROUPS,
         ],
         ends: true,
         wrong: &[(
             "a move with no Phase 1 before it",
+            &[
+                (
+                    "      old.stage == \"leads\",\n",
+                    "      old.stage != \"matches\",\n",
+                ),
+                ("      old.covered,\n", ""),
+            ],
+        )],
+    },
+    Check {
+        name: "collect-two-ballots",
+        model: "Log",
+        size: &[
+            TWO_NODES,
+            TWO_BALLOTS,
+            ONE_SLOT,
+            ONE_MATCHMAKER,
+            SINGLE_GROUPS,
+            COLLECTS,
+        ],
+        ends: true,
+        wrong: &[(
+            "a floor of a ballot that never led",
             &[(
-                "      old.stage == \"leads\",\n",
-                "      old.stage != \"matches\",\n",
+                "        ballots.get(b).won,\n        heldBy",
+                "        heldBy",
+            )],
+        )],
+    },
+    Check {
+        name: "collect-three-ballots",
+        model: "Log",
+        size: &[
+            TWO_NODES,
+            BACK_AGAIN,
+            ONE_SLOT,
+            ONE_MATCHMAKER,
+            SINGLE_GROUPS,
+            COLLECTS,
+            FIXED_GROUPS,
+            NO_CRASH,
+        ],
+        ends: true,
+        wrong: &[
+            (
+                "a no-op below the first slot",
+                &[("else s >= ballot.first and cmd == NOOP", "else cmd == NOOP")],
+            ),
+            (
+                "a collection that no acceptor floor covers",
+                &[(
+                    "      phase2(mine.group, floors.keys().filter(a => floors.get(a) >= mine.front)),\n",
+                    "",
+                )],
+            ),
+            (
+                "a collection that no learner of the group covers",
+                &[("      heldBy(mine.group, mine.front),\n", "")],
+            ),
+            (
+                "a floor above what the leader chose",
+                &[("        alone or chosenBy(b, floor),\n", "")],
+            ),
+            (
+                "a floor of a ballot that never led",
+                &[(
+                    "        ballots.get(b).won,\n        heldBy",
+                    "        heldBy",
+                )],
+            ),
+            (
+                "a node shuts down while a ballot names it",
+                &[(
+                    "x < b or not(ballots.get(x).group.members.contains(n))",
+                    "true",
+                )],
+            ),
+            (
+                "Phase 1 leaves out any group",
+                &[(
+                    "not(ballots.get(x).won) and who.contains(ballots.get(x).owner)",
+                    "true",
+                )],
+            ),
+            (
+                "an acceptor hides that it dropped the votes below its floor",
+                &[
+                    ("    floors.get(a) <= first,\n", ""),
+                    (
+                        "mine.keys().filter(s => s >= first and",
+                        "mine.keys().filter(s => s >= first and s >= floors.get(a) and",
+                    ),
+                ],
+            ),
+        ],
+    },
+    Check {
+        name: "new-set-one",
+        model: "Log",
+        size: &[
+            TWO_NODES,
+            TWO_BALLOTS,
+            ONE_SLOT,
+            ONE_MATCHMAKER,
+            SINGLE_GROUPS,
+            (
+                "NEXT: Set[Set[int]] = Set()",
+                "NEXT: Set[Set[int]] = Set(Set(2))",
+            ),
+        ],
+        ends: true,
+        wrong: &[
+            (
+                "a new set with no ballots",
+                &[
+                    (
+                        "      held == from.map(seat => registry.get(seat)).flatten().filter(b => b >= floor),\n",
+                        "",
+                    ),
+                    (
+                        "      val held = from.map(seat => registry.get(seat)).flatten().filter(b => b >= floor)\n",
+                        "      val held = Set()\n",
+                    ),
+                ],
+            ),
+            (
+                "a new set before the old one stopped",
+                &[("      most(gen - 1, from.map(seat => seat._2)),\n", "")],
+            ),
+            (
+                "a matchmaker that stopped registers a ballot",
+                &[("    serves(m),\n    registry", "    registry")],
+            ),
+        ],
+    },
+    Check {
+        name: "new-set-three",
+        model: "Log",
+        size: &[
+            TWO_NODES,
+            TWO_BALLOTS,
+            ONE_SLOT,
+            THREE_MATCHMAKERS,
+            SINGLE_GROUPS,
+            FIXED_GROUPS,
+            NO_CRASH,
+            (
+                "NEXT: Set[Set[int]] = Set()",
+                "NEXT: Set[Set[int]] = Set(Set(4))",
+            ),
+        ],
+        ends: true,
+        wrong: &[(
+            "one matchmaker of three that stopped is enough",
+            &[("most(gen - 1, from.map(seat => seat._2))", "from != Set()")],
+        )],
+    },
+    Check {
+        name: "new-set-shared",
+        model: "Log",
+        size: &[
+            TWO_NODES,
+            TWO_BALLOTS,
+            ONE_SLOT,
+            THREE_MATCHMAKERS,
+            SINGLE_GROUPS,
+            FIXED_GROUPS,
+            NO_CRASH,
+            (
+                "NEXT: Set[Set[int]] = Set()",
+                "NEXT: Set[Set[int]] = Set(Set(3, 4, 5))",
+            ),
+        ],
+        ends: false,
+        wrong: &[(
+            "the answers of two sets count together",
+            &[(".filter(seat => seat._1 == gen).powerset()", ".powerset()")],
+        )],
+    },
+    Check {
+        name: "handover-chain",
+        model: "Handover",
+        size: &[
+            ("NAMES = 1.to(3)", "NAMES = 1.to(2)"),
+            ("FIRST = Set(1, 2)", "FIRST = Set(1)"),
+            (
+                "TARGETS = Set(FIRST, Set(3))",
+                "TARGETS = Set(Set(1), Set(2))",
+            ),
+        ],
+        ends: true,
+        wrong: &[
+            (
+                "the next set gets no floor",
+                &[("max(from.map(s => s.floor), 0)", "0")],
+            ),
+            (
+                "a matchmaker that stopped registers a ballot",
+                &[(
+                    "    serving.contains(m),\n    states.get(m).floor <= b,",
+                    "    states.get(m).floor <= b,",
+                )],
+            ),
+            (
+                "a boot before the set stopped",
+                &[(
+                    "        majority(sets.get(gen - 1), from.map(s => s.m)),\n",
+                    "",
+                )],
+            ),
+            (
+                "a boot from an older generation",
+                &[("stopped.filter(s => s.gen == gen - 1)", "stopped")],
+            ),
+        ],
+    },
+    Check {
+        name: "handover-decree",
+        model: "Handover",
+        size: &[
+            ("FIRST = Set(1, 2)", "FIRST = Set(1)"),
+            (
+                "TARGETS = Set(FIRST, Set(3))",
+                "TARGETS = Set(Set(2), Set(3))",
+            ),
+            ("BALLOTS = 1.to(2)", "BALLOTS = 1.to(1)"),
+            ("VOTES = 1.to(1)", "VOTES = 1.to(2)"),
+            ("LAST = 2", "LAST = 1"),
+        ],
+        ends: true,
+        wrong: &[(
+            "a set serves that the decree did not choose",
+            &[("    sets.get(gen) == members,\n", "")],
+        )],
+    },
+    Check {
+        name: "handover-two",
+        model: "Handover",
+        size: &[
+            ("TARGETS = Set(FIRST, Set(3))", "TARGETS = Set(Set(3))"),
+            ("BALLOTS = 1.to(2)", "BALLOTS = 1.to(1)"),
+            ("LAST = 2", "LAST = 1"),
+        ],
+        ends: true,
+        wrong: &[(
+            "half of a set is a majority",
+            &[(
+                "2 * who.size() > members.size()",
+                "2 * who.size() >= members.size()",
             )],
         )],
     },
@@ -500,7 +755,7 @@ fn main() -> ExitCode {
         if check.ends {
             ok &= report(check, "the model", &[], &Verdict::Holds);
         } else {
-            println!("     {}: the model: not run, TLC does not end", check.name);
+            println!("     {}: the model: not run, it is too large", check.name);
         }
         for (rule, changes) in check.wrong {
             ok &= report(check, rule, changes, &Verdict::Broken);
@@ -552,6 +807,11 @@ fn changed(check: &Check, changes: &[Change]) -> Result<String, String> {
 /// The verdict of TLC on the model `text`, and how many states it found.
 fn verify(check: &Check, text: &str) -> (Verdict, String) {
     let failed = |why: String| (Verdict::Failed(why), String::new());
+    // A free port, so that two checks can run at the same time.
+    let endpoint = match TcpListener::bind("localhost:0").and_then(|free| free.local_addr()) {
+        Ok(free) => format!("localhost:{}", free.port()),
+        Err(err) => return failed(err.to_string()),
+    };
     let folder = std::env::temp_dir().join(format!("check-models-{}", std::process::id()));
     let file = format!("{}.qnt", check.model);
     let written =
@@ -561,6 +821,7 @@ fn verify(check: &Check, text: &str) -> (Verdict, String) {
     }
     let output = Command::new("quint")
         .args(["verify", &file, "--backend", "tlc", "--invariant", "safe"])
+        .args(["--server-endpoint", &endpoint])
         .current_dir(&folder)
         .output();
     // Best effort: a folder left in the temporary directory changes no verdict.

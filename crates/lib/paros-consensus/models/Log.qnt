@@ -411,13 +411,15 @@ module Log {
   }
 
   /// The ballot `b` ends its Phase 1 on the promises of `who`, a Phase-1 quorum
-  /// of each group that it asked, less the groups that it does not need. `pages`
+  /// of each group that it asked, less the groups that it does not need. Its owner
+  /// promised no higher ballot: that one may count on it (`unused`). `pages`
   /// are the acceptors that it heard in part, each up to a slot: they are in no
   /// quorum, and their votes count. The new commands start at `front`, above
   /// every slot that it heard a vote for.
   action Win(b: int, who: Set[int], pages: Set[Page], front: int): bool = all {
     ballots.keys().contains(b),
     ballots.get(b).stage == "asks",
+    prom.get(ballots.get(b).owner) <= b,
     who.subseteq(promises.get(b).keys()),
     who.forall(a => promises.get(b).get(a).next == END),
     ballots.get(b).prior.forall(g => phase1(g, who) or unused(b, g, promises.get(b).keys())),
@@ -505,14 +507,25 @@ module Log {
   def heldBy(g: Group, slot: int): bool =
     g.learners.filter(n => reported.get(n) >= slot).size() >= g.keep
 
+  /// Each slot below `slot` is chosen at the ballot `b` or below it.
+  def chosenBy(b: int, slot: int): bool =
+    0.to(slot - 1).forall(s => rounds.keys().exists(r =>
+      r._2 == s and r._1 <= b and phase2(ballots.get(r._1).group, rounds.get(r).by)))
+
   /// The acceptor `a` votes in no slot below `floor` any more, and reports none.
-  /// The code drops the votes there: enough learners of one group hold those slots, or another acceptor
-  /// told it so.
+  /// The code drops the votes there: enough learners of the group of one leader
+  /// hold those slots, or another acceptor told it so. With matchmakers, the slots
+  /// are chosen at the ballot of that leader or below. A later ballot may have
+  /// another group, and the learners of the old one can shut down.
   action Raise(a: int, floor: int): bool = all {
     not(gone.contains(a)),
     floors.get(a) < floor,
     or {
-      ballots.keys().exists(b => heldBy(ballots.get(b).group, floor)),
+      ballots.keys().exists(b => and {
+        ballots.get(b).won,
+        heldBy(ballots.get(b).group, floor),
+        alone or chosenBy(b, floor),
+      }),
       floors.keys().exists(o => floors.get(o) >= floor),
     },
     floors' = floors.set(a, floor),

@@ -33,13 +33,20 @@ These walks have one, in the crate of the role (`crates/lib/paros-consensus/mode
 |---|---|---|
 | the single decree (`DecreeWalk::followed`) | `Decree.qnt` | `decree.rs` |
 | the batcher and the unbatcher (`BatcherWalk::followed`) | `Batcher.qnt` | `batcher.rs` |
-| the cell (`Cluster`), in each flavor with no handover of the matchmaker set and no faulty record | `Log.qnt` | `cluster.rs` |
+| the cell (`Cluster`), in each flavor with no faulty record | `Log.qnt` | `cluster.rs` |
+| the cell, in the five flavors that replace the set of matchmakers | `Handover.qnt` too | `handover.rs` |
 
 The coverage gate and the trace harness run these walks without the model. A walk of the cell runs
-first, and the model takes its events after it (`log_labels` gives the step of each event). The other
-flavors of the cell have no model yet (#2193 (a model for the cell walk)). The model takes each
-step of the code, so a planted bug that the oracles see on a rare seed only (`DecreeMutant::ForgetPromise`,
-`DecreeMutant::HideVote`, `BatchMutant::ReverseLane`) is red where it changes a step.
+first, and the model takes its events after it (`log_labels` and `handover_labels` give the step of
+each event). The flavors with a faulty record have no model.
+
+`Handover.qnt` has how a set of matchmakers gives its floor and its ballots to the next one, and how
+the next one is chosen. `Log.qnt` takes a new set as given: a majority of the set before stopped, and
+the new one holds what that majority held. That is what the invariant `closed` of `Handover.qnt` says.
+
+The model takes each step of the code, so a planted bug that the oracles see on a rare seed only
+(`DecreeMutant::ForgetPromise`, `DecreeMutant::HideVote`, `BatchMutant::ReverseLane`) is red where it
+changes a step.
 
 **What a green walk does not say.** The model judges the core together with the driver of the
 walk.
@@ -47,9 +54,10 @@ walk.
 - For the single decree, the driver picks each ballot, writes it, drops an answer of another ballot,
   and calls the acceptor in the order of its contract (`admit`, `set_promise`, `record_accepted`).
   The matchmaker handover has its own copy of these steps
-  (`paros-consensus/src/matchmaker/generation.rs` and `reconfigurer.rs`), and no model follows it.
+  (`paros-consensus/src/matchmaker/generation.rs` and `reconfigurer.rs`). `Handover.qnt` follows only
+  its votes: one set for each ballot, and one set chosen. It does not see a promise of that decree.
 - For the cell, the driver gives each message to the production `ColocatedNode`, and drops no refusal.
-  The model has no proxy leader and no read, and a replica is only a learner: the events of those take no
+  The models have no proxy leader and no read, and a replica is only a learner: the events of those take no
   step in it, and the oracles judge them. The model does not know what an fsync covered, so a disk that loses its
   chosen index (`Mutant::LoseChosenIndex`) is no wrong step in it.
 - For the batcher, the log and its client table are parties of the test. The table of the code is in
@@ -79,6 +87,9 @@ quint run Batcher.qnt --invariant neverAnswered --max-steps 60 --max-samples 500
 # The log.
 quint run Log.qnt --invariant safe --max-steps 60 --max-samples 50000
 quint run Log.qnt --invariant neverFilled --max-steps 60 --max-samples 50000
+# The handover.
+quint run Handover.qnt --invariant safe --max-steps 40 --max-samples 20000
+quint run Handover.qnt --invariant neverSkipped --max-steps 40 --max-samples 20000
 ```
 
 **Every state of a small size.** TLC explores every state of a model at a small size. A green run
@@ -98,15 +109,23 @@ cargo run -p consensus-sim --example check-models -- decree  # the names with "d
 | `decree-three-ballots` | three acceptors, a quorum in Phase 1, no refusal, no crash | no end in an hour; the wrong rule falls in 4 minutes | the last vote, not the highest |
 | `batcher-two-clients` | two clients with one write each, one journal | 6.1 million | a lane over the limits, a write that runs again |
 | `batcher-two-journals` | one client with two writes, two journals | 2.4 million | the same two |
-| `log-two-slots` | `Log.qnt`, three nodes, two ballots, two slots | 1.5 million | a vote below the promise, any value in place of a reported one, a front below a reported vote |
-| `log-three-ballots` | three nodes, three ballots, one slot | 0.9 million | the lowest vote, a vote that is no promise, and two of the ones above |
-| `log-four-nodes` | four nodes, two ballots, one slot | 54 thousand | half of a group is a quorum |
-| `log-grid` | a grid of two rows and two columns, two ballots, one slot | 93 thousand | one acceptor of a row, or of a column, is a quorum |
-| `matchmakers-three`, `matchmakers-two` | three (two) matchmakers, groups of one node, two ballots | 65 (5) thousand | one matchmaker, or half of them, is enough; a matchmaker takes a lower ballot |
-| `matchmakers-groups` | one matchmaker, groups of one node, three ballots | 0.1 million | ten rules: which groups Phase 1 asks, and the rules of the log over two groups |
-| `matchmakers-union` | one matchmaker, the groups {1} and {2, 3}, three ballots | 1.2 million | a majority of the union of the groups |
-| `matchmakers-majorities` | one matchmaker, the groups {1, 2, 3} and {2, 3, 4}, two ballots | 0.4 million | Phase 1 on the new group only |
-| `move`, `move-between`, `move-late` | one matchmaker, groups of one node, three ballots, of which two have one owner | 0.2 million | a move over a ballot of another node, from any slot, with no Phase 1 before it, with no matchmaker, or with no-ops in place of the open values |
+| `log-two-slots` | `Log.qnt`, three nodes, two ballots, two slots | 3.7 million | a vote below the promise, any value in place of a reported one, a front below a reported vote |
+| `log-three-ballots` | three nodes, three ballots, one slot | 1.4 million | the lowest vote, a vote that is no promise, and two of the ones above |
+| `log-four-nodes` | four nodes, two ballots, one slot | 91 thousand | half of a group is a quorum |
+| `log-grid` | a grid of two rows and two columns, two ballots, one slot | 0.2 million | one acceptor of a row, or of a column, is a quorum |
+| `matchmakers-three`, `matchmakers-two` | three (two) matchmakers, groups of one node, two ballots | 78 (7) thousand | one matchmaker, or half of them, is enough; a matchmaker takes a lower ballot |
+| `matchmakers-groups` | one matchmaker, groups of one node, three ballots | 0.2 million | nine rules: which groups Phase 1 asks, and the rules of the log over two groups |
+| `matchmakers-union` | one matchmaker, the groups {1} and {2, 3}, three ballots | 1.6 million | a majority of the union of the groups |
+| `matchmakers-majorities` | one matchmaker, the groups {1, 2, 3} and {2, 3, 4}, two ballots | 0.9 million | Phase 1 on the new group only, a candidate that wins after it promised a higher ballot |
+| `move`, `move-between`, `move-late` | one matchmaker, groups of one node, three ballots, of which two have one owner | 0.2 to 0.4 million | a move over a ballot of another node, from any slot, with no Phase 1 before it, with no matchmaker, or with no-ops in place of the open values |
+| `collect-two-ballots` | `Log.qnt` with learners, floors and collection: one matchmaker, groups of one node, two ballots, one slot | 0.5 million | a floor that the learners of a ballot that never led hold |
+| `collect-three-ballots` | the same with three ballots, one group for each ballot, no crash | 0.6 million | eight rules: a no-op below the first slot, a collection that no acceptor floor or no learner covers, a floor above what the leader chose, a node that shuts down while a ballot names it, a Phase 1 that leaves out any group, an acceptor that hides its floor |
+| `new-set-one` | one matchmaker, then another one; groups of one node, two ballots | 38 thousand | a new set with no ballots, or before the old one stopped; a matchmaker that registers after it stopped |
+| `new-set-three` | three matchmakers, then another one; two ballots, no crash | 50 thousand | one of three that stopped is enough |
+| `new-set-shared` | three matchmakers, then three with one in common | the model was not run to its end; the wrong rule falls in 4 minutes | the answers of two sets count together |
+| `handover-chain` | `Handover.qnt`: one matchmaker, two sets in turn, two generations, two ballots | 25 thousand | no floor for the next set, a ballot registered after the stop, a boot before the stop or from an older generation |
+| `handover-decree` | two sets proposed, two ballots of the decree | 356 | a set that the decree did not choose |
+| `handover-two` | two matchmakers, then one | 208 | half of a set is a majority |
 
 What no size judges:
 
@@ -116,6 +135,11 @@ What no size judges:
   acceptors judge it.
 - `Log.qnt`: more than one slot with matchmakers, groups of three nodes with more than one matchmaker,
   and a ballot that opens above a slot that is not chosen (it is safe, and it leaves a hole).
+- `Log.qnt`: a leader that asks to forget before its move is covered, and a node that shuts down when one
+  matchmaker of three forgot. No run of these sizes breaks agreement without the two rules. The
+  second one keeps a candidate from waiting for a node that is gone, which is no safety property.
+- `Handover.qnt`: a member of both sets that keeps its own higher floor. A lower floor there breaks no
+  invariant, because no majority had the higher one.
 - `Batcher.qnt`: a client table that forgets that a later write ran. The client waits for one write
   at a time, so `safe` stays true at these sizes. The script judges it.
 

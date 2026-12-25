@@ -290,6 +290,18 @@ fn each_rule_of_a_recovery_has_its_control() {
         .refuses(&propose(5, 1, NOOP), "a crash ends a ballot");
 }
 
+/// A candidate that promised a higher ballot never leads: that ballot may count on
+/// it, and leave out its group.
+#[test]
+fn a_candidate_that_promised_leads_no_more() {
+    three()
+        .takes(&prepare(1, 1, 0))
+        .takes(&promise(2, 1, 0, &[]))
+        .takes(&prepare(2, 2, 0))
+        .takes(&promise(1, 2, 0, &[]))
+        .refuses(&win(1, &[1, 2], 0), "node 1 promised ballot 2");
+}
+
 /// A grid of two rows and two columns: a row promises, a column votes.
 #[test]
 fn each_quorum_of_a_grid_has_its_control() {
@@ -794,6 +806,34 @@ fn each_rule_of_a_collection_has_its_control() {
         .refuses(&register(3, 4), "a floor never falls");
 }
 
+/// The learners of a leader hold the slots below a floor, and no later ballot
+/// chose one of them.
+#[test]
+fn each_rule_of_a_floor_has_its_control() {
+    let one = majority(&[1]);
+    let mut run = led(true);
+    run.takes(&propose(1, 1, 9))
+        .takes(&select(3, 5, &[3]))
+        .takes(&learn(3, 0, 7))
+        .takes(&hold(3, 1))
+        .refuses(&raise(2, 1), "node 3 is the learner of no leader");
+    // Ballot 2 chooses slot 1 in the group of node 2, and node 1 learns it.
+    run.takes(&select(2, 2, &[2]))
+        .takes(&register(1, 2))
+        .takes(&register(2, 2))
+        .takes(&ask(2, 2, 0, std::slice::from_ref(&one)))
+        .takes(&promise(1, 2, 0, &[(0, 1, 7)]))
+        .takes(&win(2, &[1, 2], 1))
+        .takes(&propose(2, 0, 7))
+        .takes(&propose(2, 1, 8))
+        .takes(&accept(2, 2, 1, 8))
+        .takes(&learn(1, 0, 7))
+        .takes(&learn(1, 1, 8))
+        .takes(&hold(1, 2))
+        .refuses(&raise(3, 2), "node 1 is not in the group that chose slot 1")
+        .takes(&raise(3, 1));
+}
+
 /// Three matchmakers and a leader at ballot 1, in the group of node 1. The
 /// matchmakers 1 and 2 hold it.
 fn led(chooses: bool) -> Script {
@@ -989,6 +1029,16 @@ const CHANGES: &[(&str, &str)] = &[
         "flatten(),\n    }),",
     ),
     ("val last = max(sets.keys(), 0)", "val last = 0"),
+    (
+        "        ballots.get(b).won,\n        heldBy",
+        "        heldBy",
+    ),
+    ("        alone or chosenBy(b, floor),\n", ""),
+    ("r._2 == s and r._1 <= b and phase2", "r._2 == s and phase2"),
+    (
+        "r._1 <= b and phase2(ballots.get(r._1).group, rounds.get(r).by)",
+        "r._1 <= b",
+    ),
     ("later.union(Set(least))", "Set(least)"),
     ("max(told.map(t => t.floor), 0)", "0"),
     (".filter(x => floor <= x)\n", "\n"),
@@ -1080,6 +1130,7 @@ fn each_rule_of_the_model_has_a_script() {
         &[
             each_rule_of_a_leader_has_its_control,
             each_rule_of_a_recovery_has_its_control,
+            a_candidate_that_promised_leads_no_more,
             each_quorum_of_a_grid_has_its_control,
             each_rule_of_a_matchmaker_has_its_control,
             each_rule_of_a_move_has_its_control,
@@ -1087,6 +1138,7 @@ fn each_rule_of_the_model_has_a_script() {
             each_rule_of_a_page_has_its_control,
             each_rule_of_an_abandoned_ballot_has_its_control,
             each_rule_of_a_collection_has_its_control,
+            each_rule_of_a_floor_has_its_control,
             each_rule_of_a_new_set_has_its_control,
             each_rule_of_an_answer_to_come_has_its_control,
         ],
