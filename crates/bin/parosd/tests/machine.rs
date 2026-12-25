@@ -1045,7 +1045,7 @@ fn init_never_says_ready_for_a_cell_that_healed_by_half() {
     // cells that are half healed.
     for _ in 0..40 {
         run(Case::HalfHealedCell(&HALVES));
-        if HALVES.load(Ordering::Relaxed) >= 5 {
+        if HALVES.load(Ordering::Relaxed) >= 8 {
             return;
         }
     }
