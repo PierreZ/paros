@@ -10,7 +10,7 @@ use paros_consensus::membership::QuorumSystem;
 use paros_control::cell::{Booking, IndexRole};
 
 use crate::JournalPath;
-use crate::status::{Asked, NEW};
+use crate::status::{Asked, NEW, title};
 
 /// One role of a journal, with its machines.
 struct Row {
@@ -121,12 +121,13 @@ fn rows(journal: &Description) -> Vec<Row> {
     for (role, _) in booking.shape.counts() {
         let places = booking.places.iter().filter(|(seat, _)| seat.role == role);
         let mut machines = places.flat_map(|(_, on)| on);
-        rows.push(match role {
-            IndexRole::Replica => row("Replicas", "replica", &mut machines),
-            IndexRole::ProxyLeader => row("Proxy leaders", "proxy leader", &mut machines),
-            IndexRole::Batcher => row("Batchers", "batcher", &mut machines),
-            IndexRole::Unbatcher => row("Unbatchers", "unbatcher", &mut machines),
-        });
+        let many = match role {
+            IndexRole::Replica => "Replicas",
+            IndexRole::ProxyLeader => "Proxy leaders",
+            IndexRole::Batcher => "Batchers",
+            IndexRole::Unbatcher => "Unbatchers",
+        };
+        rows.push(row(many, title(role), &mut machines));
     }
     rows
 }
