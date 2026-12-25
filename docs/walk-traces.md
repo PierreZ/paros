@@ -136,9 +136,11 @@ What no size judges:
   acceptors judge it.
 - `Log.qnt`: two slots with matchmakers and ballots of more than one node, groups of three nodes with more than one matchmaker,
   and a ballot that opens above a slot that is not chosen (it is safe, and it leaves a hole).
-- `Log.qnt`: a leader that asks to forget before its move is covered, and a node that shuts down when one
-  matchmaker of three forgot. No run of these sizes breaks agreement without the two rules. The
-  second one keeps a candidate from waiting for a node that is gone, which is no safety property.
+- `Log.qnt`: a node that shuts down when one matchmaker of three forgot. Agreement holds without this
+  rule in every state of three matchmakers and two ballots (2 million). The rule keeps a candidate from
+  waiting for a node that is gone, which is no safety property.
+- `Log.qnt`: a leader that asks to forget before its move is covered. TLC found no run that breaks
+  agreement without this rule in 5.5 million states, and did not end. The script judges it.
 - `Handover.qnt`: a member of both sets that keeps its own higher floor. A lower floor there breaks no
   invariant, because no majority had the higher one.
 - `Batcher.qnt`: a client table that forgets that a later write ran. The client waits for one write
