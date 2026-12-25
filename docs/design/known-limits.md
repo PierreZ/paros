@@ -299,8 +299,7 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
     one fewer of each.
   - A replica tier is fixed for the life of the journal (D15 of `paper-departures.md`): the core
     has no rule for a learner that leaves the tier (L35). A replica that lost its disk starts
-    again empty under its index, and a silent one slows the writes of a client (#2090 (a silent
-    replica slows writes)).
+    again empty under its index.
   - The cell gives the seats of a lost machine only to a new machine at the same address
     (`cell.md`, decision 4). A machine that is gone for good leaves its journal controllers and
     its spares with no replacement.

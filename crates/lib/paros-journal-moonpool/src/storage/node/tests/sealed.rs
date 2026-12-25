@@ -354,12 +354,15 @@ fn an_interim_state_that_rots_before_the_rebase_stops_the_task() {
 
 /// A crash keeps the base that the scrub wrote and loses the metainfo of
 /// its batch, which still holds the lost floor. The node boots from the
-/// base with every slot above it.
+/// base with every slot above it, and says so until a batch restates the
+/// metainfo. A node that goes on from an interim state did not lose a rebase.
 #[test]
 fn a_rebase_that_lost_its_metainfo_boots() {
     let dir = Dir::new("node-sealed-rebase-ahead");
     run(async {
-        drop(older_at_four(&dir).await);
+        let mut store = older_at_four(&dir).await;
+        assert!(!loaded(&mut store).await.sealed_rebased(), "interim");
+        drop(store);
         let base = (Slot(0), Slot(4), state(3, 4));
         let mut batch = Batch::new();
         let payload = postcard::to_allocvec(&base).expect("encode");
@@ -374,7 +377,11 @@ fn a_rebase_that_lost_its_metainfo_boots() {
         assert_eq!(image.learned_first(), Slot(4));
         assert_eq!(image.initial_state().0.chosen_index, Some(Slot(12)));
         assert!((4..=12).all(|slot| image.learned(Slot(slot)).is_some()));
+        assert!(image.sealed_rebased() && !image.sealed_ahead());
         assert_eq!(scrubbed(&mut store).await, Scrubbed::Pass);
+        votes(&mut store).await;
+        assert_eq!(on_disk(&dir).await.1, Slot(4), "restated");
+        assert!(!loaded(&mut store).await.sealed_rebased());
     });
 }
 
