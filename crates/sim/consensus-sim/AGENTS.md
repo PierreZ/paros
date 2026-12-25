@@ -54,12 +54,16 @@ Test only: `publish = false`, never a dependency of another crate.
   `examples/walk-traces.rs` writes their traces as NDJSON
   (`harness::ndjson`). A new event kind gets its encoding in
   `cluster/trace/encode.rs` and the `Spec`s that keep it, in the same PR.
-- **A Quint model follows the decree walk** (`DecreeModel::beside`, `tests/decree.rs`): it takes
+- **The single decree and the batcher are state machines of moonpool.** Each party is a `Machine`
+  around the unchanged core, and the `System` of moonpool-walk owns the messages, the disks and the
+  crashes, also a crash inside a step. An oracle is an `.always(..)` of the system, and the liveness
+  claim is its `.eventually(..)`. When the kit cannot say something, change it in moonpool.
+- **A Quint model follows both walks** (`DecreeWalk::followed`, `BatcherWalk::followed`): it takes
   each step of the code, and both must have the same state. The model is in the crate of the role,
   `crates/lib/paros-consensus/models/`. Write it from the paper, never from the code. Build the
-  label of a step from what the driver sent or wrote, never from what it should send. Each rule of
-  the model has its control in `each_rule_of_the_model_has_its_control`, and each planted bug of the
-  driver turns the model red. The model is one more judge: no oracle depends on it, and there is no
+  label of a step from what the party sent or wrote, never from what it should send. Each rule of
+  the model has its control in a scripted test (`each_rule_of_.._has_its_control`), and each planted
+  bug turns the model red. The model is one more judge: no oracle depends on it, and there is no
   list of steps that it may skip.
 - **A tool of this crate is an example, never a bin target.** The coverage job builds
   `tests/coverage.rs` with `paros-consensus` instrumented, and cargo links every bin of the
@@ -98,12 +102,14 @@ has its own; read them before you change the module.
 
 ## Tests and seeds
 
-- `tests/decree.rs`: the single decree, with its Quint model beside it, and the controls of both. It
-  runs the program `quint` of the dev shell, and fails without it.
-- `tests/flavors.rs`: one walk for each flavor, plus the batcher. The
+- `tests/models/decree.rs`, `tests/models/batcher.rs`: the single decree and the batcher, each with its Quint
+  model beside it, and the controls of the oracles, of the model and of each rule of the model. They
+  run the program `quint` of the dev shell, and fail without it. `script.rs` beside them loads a
+  model and scripts its steps.
+- `tests/flavors.rs`: one walk for each flavor. The
   `proxy-leaders`, `lost-proxy` and `lost-member` walks are the judges of the proxy leader, which has no other
   model in Rust.
-- `tests/mutants.rs`: each oracle catches its mutant (`tests/decree.rs` for the decree).
+- `tests/mutants.rs`: each oracle catches its mutant (`tests/models/decree.rs` and `tests/models/batcher.rs` for their walks).
 - `tests/differential.rs`: every flavor walks 12 fixed seeds and the digest of every batch is
   compared with `tests/differential.txt`. A change that says it changes no behaviour of the core
   leaves the file as it is. A pull request that changes the core's behaviour or a walk on

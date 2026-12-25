@@ -3,42 +3,47 @@
 //! that the matchmaker handover and `cluster init` run (TLA+ model
 //! `301b57d:specs/tla/decree/`).
 //!
-//! Two proposers compete for one value over three acceptors. A proposer
-//! keeps only its round counter on disk; a decree in flight dies with it.
-//! An acceptor keeps its promise and its vote on disk. The oracles:
+//! Two proposers compete for one value over three acceptors. Each party is a
+//! [`Machine`] around the unchanged core ([`AcceptorRole`], [`ProposerRole`]),
+//! and `moonpool-walk` owns the messages, the disks and the crashes: a party
+//! may crash between two steps, and inside a step before its writes are on the
+//! disk or before its messages leave. A proposer keeps only its round counter
+//! on disk; a decree in flight dies with it. An acceptor keeps its promise and
+//! its vote on disk. The oracles:
 //!
 //! - **One value** ([`ONE_VALUE`]): two
-//!   durable quorums never choose two values, judged from the disks with
+//!   durable quorums never choose two values, judged from the writes with
 //!   the independent [`Phase2Rule`].
 //! - **A decision is a decision**
 //!   ([`COMMIT_BACKED`]): a value a
 //!   decree reports chosen is backed by a durable quorum at its ballot.
 //! - **Persist before send**
 //!   ([`PERSIST_BEFORE_SEND`]):
-//!   a promise or a vote leaves an acceptor only once its disk holds it.
+//!   a promise or a vote leaves an acceptor only once its writes hold it, and
+//!   the disk of an acceptor that is up holds all that its memory holds.
 //!
 //! The liveness claim: once the faults stop, one proposer gets a value
 //! chosen.
 //!
-//! **A Quint model follows the walk** ([`DecreeModel::beside`]):
+//! **A Quint model follows the walk** ([`DecreeWalk::followed`]):
 //! `crates/lib/paros-consensus/models/Decree.qnt`, single-decree Paxos as its
 //! paper gives it. The model takes each step of the code, with every argument
 //! of the step, and after it both must have the same state: the promise and the
-//! vote of each acceptor, on its disk and in its memory, and the ballot, the
-//! value, the refusal and the open answers of each proposer. So a wrong step is
-//! red where it happens. The three oracles above do not depend on the model.
+//! vote of each acceptor, and the ballot, the value, the refusal and the open
+//! answers of each proposer. So a wrong step is red where it happens. The three
+//! oracles above do not depend on the model.
 //!
-//! The walk records each step of the model `301b57d:specs/tla/decree/Decree.tla`
-//! as a [`DecreeEvent`], and [`trace`] writes them as a trace for a
-//! model to check (`crate::harness`).
+//! The [`Ledger`] keeps each step of the model
+//! `301b57d:specs/tla/decree/Decree.tla` as a [`DecreeEvent`], and [`trace`]
+//! writes them as a trace for a model to check (`crate::harness`).
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
-use std::rc::Rc;
 
-use moonpool_machine::{Follow, Label, Value as Shown, View, label, record, view};
-use moonpool_walk::{Cx, Model, Phase, sometimes};
+use moonpool_machine::{
+    Done, Durable, Follow, Label, Machine, Modeled, Networked, Step, Value as Shown, View, label,
+    view,
+};
+use moonpool_walk::{Happened, Phase, Run, SimDisk, Stage, System, Weight, World, sometimes};
 use paros_consensus::acceptor::{AcceptOutcome, Acceptor, PrepareOutcome};
 use paros_consensus::contract::write::AcceptorWrite;
 use paros_consensus::decree::{AcceptFold, DECREE_SLOT, Decree, DecreePromise, Phase1Rule};
@@ -66,37 +71,26 @@ pub mod reach {
     pub const LOWER_LAST: &str = "decree: Phase 1 heard a lower vote after a higher one";
 }
 
-/// The definitions of the model that the walks must make true, each with its
-/// coverage site.
-pub const MODEL_REACH: [(&str, &str); 4] = [
-    ("adopted", model_reach::ADOPTED),
-    ("preempted", model_reach::PREEMPTED),
-    ("learned", model_reach::LEARNED),
-    ("split", model_reach::SPLIT),
-];
-
-/// The coverage sites of the model that follows the walk.
+/// The coverage sites of the model that follows the walk: the kit marks one for
+/// each definition of `MODEL_REACH` that a state of the model makes true.
 pub mod model_reach {
     /// A proposer took the value of a vote that it was told.
-    pub const ADOPTED: &str = "decree model: a proposer took a reported value";
+    pub const ADOPTED: &str = "the model reached adopted";
     /// A refusal stopped a decree.
-    pub const PREEMPTED: &str = "decree model: a refusal stopped a decree";
+    pub const PREEMPTED: &str = "the model reached preempted";
     /// A proposer knows that its value is chosen.
-    pub const LEARNED: &str = "decree model: a proposer learned its value is chosen";
+    pub const LEARNED: &str = "the model reached learned";
     /// Two acceptors hold votes for two values, and none is chosen: the next
     /// proposer must take the value of the higher ballot. No run of
     /// [`Phase1Rule::EveryAcceptor`](super::Phase1Rule::EveryAcceptor) reaches
     /// it, and the model holds that as an invariant.
-    pub const SPLIT: &str = "decree model: two values have votes, none is chosen";
+    pub const SPLIT: &str = "the model reached split";
 }
 
-/// Oracle: the model takes each step of the code, and both have the same state.
-pub const FOLLOWED: &str = "the model of the decree follows the code";
+/// The definitions of the model that some walk must make true.
+const MODEL_REACH: [&str; 4] = ["adopted", "preempted", "learned", "split"];
 
-/// The model that follows the walks of a campaign: each walk starts it again.
-pub type Beside = Rc<RefCell<dyn Follow>>;
-
-/// Acceptors of the walk.
+/// Acceptors of the walk, `NodeId(0)..`.
 const ACCEPTORS: u64 = 3;
 /// Proposers of the walk, `NodeId(PROPOSER_BASE)..`.
 const PROPOSERS: u64 = 2;
@@ -118,37 +112,41 @@ impl Fingerprint for Pick {
     }
 }
 
+/// The vote of an acceptor.
+type Vote = Option<(Ballot, Pick)>;
+
 /// A message of single-decree Paxos.
 #[derive(Clone, Debug)]
 pub enum DecreeMsg {
     /// Phase 1a, to an acceptor.
-    Prepare {
-        to: NodeId,
-        from: NodeId,
-        ballot: Ballot,
-    },
+    Prepare { from: NodeId, ballot: Ballot },
     /// Phase 1b, to a proposer.
     Promise {
-        to: NodeId,
         from: NodeId,
         ballot: Ballot,
         vote: Option<(Ballot, Pick)>,
     },
     /// Phase 2a, to an acceptor.
     Accept {
-        to: NodeId,
         from: NodeId,
         ballot: Ballot,
         value: Pick,
     },
     /// Phase 2b, to a proposer.
-    Accepted {
-        to: NodeId,
-        from: NodeId,
-        ballot: Ballot,
-    },
-    /// A refusal, to a proposer.
-    Nack { to: NodeId, promised: Ballot },
+    Accepted { from: NodeId, ballot: Ballot },
+    /// A refusal of `ballot`, to its proposer.
+    Nack { ballot: Ballot, promised: Ballot },
+}
+
+/// What a step of a party hands to the world.
+#[derive(Clone, Debug)]
+pub enum Output {
+    /// A message on its way to `to`.
+    Send { to: NodeId, message: DecreeMsg },
+    /// A proposer tells its client that `value` is chosen at `ballot`.
+    Chosen { ballot: Ballot, value: Pick },
+    /// The planted bug ([`DecreeMutant`]) changed what this step did.
+    Planted,
 }
 
 /// The bug of a control run, planted in the driver or the disk, never in
@@ -157,8 +155,8 @@ pub enum DecreeMsg {
 pub enum DecreeMutant {
     /// No bug.
     None,
-    /// A crash loses an acceptor's promise above its vote: the promise was
-    /// never synced. The oracle [`ONE_VALUE`] catches it on a rare seed.
+    /// The store does not sync a promise, so a crash may lose it. The oracle
+    /// [`ONE_VALUE`] sees it in a rare schedule only.
     ForgetPromise,
     /// The driver drops the vote from the promise it sends: the proposer
     /// does not see a prior vote. A model checked against the trace refuses
@@ -213,245 +211,6 @@ pub enum DecreeEvent {
     Chosen { ballot: Ballot, value: Pick },
 }
 
-/// The moves of the decree walk.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DecreeAction {
-    /// A proposer opens a new ballot.
-    Propose,
-    /// Every proposer re-sends to the acceptors that did not answer.
-    Retry,
-}
-
-/// A party that crashes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Who {
-    /// An acceptor.
-    Acceptor(NodeId),
-    /// A proposer.
-    Proposer(NodeId),
-}
-
-/// An acceptor's disk: its promise and its vote.
-#[derive(Clone, Debug, Default)]
-struct AcceptorDisk {
-    promised: Ballot,
-    vote: Option<(Ballot, Pick)>,
-}
-
-struct AcceptorSite {
-    id: NodeId,
-    disk: AcceptorDisk,
-    live: Option<Acceptor<Pick>>,
-}
-
-struct ProposerSite {
-    id: NodeId,
-    /// The highest round this proposer used: on its disk.
-    round: u64,
-    up: bool,
-    decree: Option<Decree<NodeId, Pick>>,
-    /// The highest vote that a promise reported to the decree.
-    heard: Ballot,
-}
-
-/// Single-decree Paxos under walk. See the module documentation.
-pub struct DecreeModel {
-    config: AcceptorConfig<NodeId>,
-    rule: Phase2Rule,
-    phase1: Phase1Rule,
-    mutant: DecreeMutant,
-    steer: DecreeSteer,
-    beside: Option<Beside>,
-    acceptors: Vec<AcceptorSite>,
-    proposers: Vec<ProposerSite>,
-    /// Every durable vote: ballot -> (value, voters).
-    votes: BTreeMap<Ballot, (Pick, BTreeSet<NodeId>)>,
-    /// The value a durable quorum chose, and the ballot.
-    chosen: Option<(Ballot, Pick)>,
-    /// What each proposer's decree reported chosen.
-    reported: Vec<(NodeId, Ballot, Pick)>,
-}
-
-impl Model for DecreeModel {
-    type Msg = DecreeMsg;
-    type Node = Who;
-    type Action = DecreeAction;
-    type Event = DecreeEvent;
-
-    fn new(_cx: &mut Cx<'_, Self>) -> Self {
-        Self::build(Phase1Rule::Quorum, DecreeMutant::None)
-    }
-
-    fn actions() -> &'static [DecreeAction] {
-        &[DecreeAction::Propose, DecreeAction::Retry]
-    }
-
-    fn weight(action: DecreeAction, phase: Phase) -> u32 {
-        match (action, phase) {
-            (DecreeAction::Propose, Phase::Chaos) => 10,
-            (DecreeAction::Retry, Phase::Chaos | Phase::Quiet) => 20,
-            (DecreeAction::Propose, Phase::Quiet | Phase::Settle) => 1,
-            (DecreeAction::Retry, Phase::Settle) => 2,
-        }
-    }
-
-    fn act(&mut self, action: DecreeAction, cx: &mut Cx<'_, Self>) {
-        match action {
-            DecreeAction::Propose => self.propose(cx),
-            DecreeAction::Retry => self.retry(cx),
-        }
-    }
-
-    fn deliver(&mut self, message: DecreeMsg, cx: &mut Cx<'_, Self>) {
-        match message {
-            DecreeMsg::Prepare { to, from, ballot } => self.on_prepare(to, from, ballot, cx),
-            DecreeMsg::Accept {
-                to,
-                from,
-                ballot,
-                value,
-            } => self.on_accept(to, from, ballot, value, cx),
-            DecreeMsg::Promise {
-                to,
-                from,
-                ballot,
-                vote,
-            } => self.on_promise(to, from, ballot, vote, cx),
-            DecreeMsg::Accepted { to, from, ballot } => self.on_accepted(to, from, ballot, cx),
-            DecreeMsg::Nack { to, promised } => {
-                if self.proposer(to).up {
-                    self.took(&label!("CountRefusal", p = to.0, n = rank(promised)));
-                }
-                let site = self.proposer_mut(to);
-                if let (true, Some(decree)) = (site.up, site.decree.as_mut())
-                    && promised > decree.ballot()
-                {
-                    decree.on_nack(promised);
-                    sometimes!(true, reach::PREEMPTED);
-                }
-            }
-        }
-    }
-
-    fn nodes(&self) -> Vec<Who> {
-        let mut parties: Vec<Who> = self.acceptors.iter().map(|a| Who::Acceptor(a.id)).collect();
-        parties.extend(self.proposers.iter().map(|p| Who::Proposer(p.id)));
-        parties
-    }
-
-    fn is_up(&self, who: &Who) -> bool {
-        match *who {
-            Who::Acceptor(id) => self.acceptor(id).live.is_some(),
-            Who::Proposer(id) => self.proposer(id).up,
-        }
-    }
-
-    fn crash(&mut self, who: &Who, cx: &mut Cx<'_, Self>) {
-        let forget = self.mutant == DecreeMutant::ForgetPromise;
-        match *who {
-            Who::Acceptor(id) => {
-                let site = self.acceptor_mut(id);
-                site.live = None;
-                if forget {
-                    // The mutant: the promise was never synced.
-                    let voted = site.disk.vote.map_or(Ballot::zero(), |(b, _)| b);
-                    if site.disk.promised != voted {
-                        cx.record(DecreeEvent::Planted);
-                    }
-                    site.disk.promised = voted;
-                }
-                self.took(&label!("CrashAcceptor", a = id.0));
-            }
-            Who::Proposer(id) => {
-                let site = self.proposer_mut(id);
-                site.up = false;
-                site.decree = None;
-                self.took(&label!("CrashProposer", p = id.0));
-            }
-        }
-    }
-
-    fn restart(&mut self, who: &Who, _cx: &mut Cx<'_, Self>) {
-        match *who {
-            Who::Acceptor(id) => {
-                let site = self.acceptor_mut(id);
-                if site.live.is_none() {
-                    site.live = Some(boot(&site.disk));
-                }
-            }
-            Who::Proposer(id) => self.proposer_mut(id).up = true,
-        }
-    }
-
-    fn check(&mut self) {
-        self.compare();
-        for (who, ballot, value) in &self.reported {
-            let backed = self
-                .votes
-                .get(ballot)
-                .is_some_and(|(v, voters)| v == value && self.rule.chooses(voters));
-            assert!(
-                backed,
-                "{COMMIT_BACKED}: proposer {} reported {value:?} chosen at {ballot:?}",
-                who.0
-            );
-        }
-    }
-
-    fn converged(&self) -> Result<(), String> {
-        // Once the faults stop, proposer 0 alone keeps proposing (Paxos
-        // liveness needs one distinguished proposer): it must learn the
-        // value, whatever a proposer reported during the chaos.
-        let distinguished = NodeId(PROPOSER_BASE);
-        if self
-            .reported
-            .iter()
-            .any(|(who, _, _)| *who == distinguished)
-        {
-            Ok(())
-        } else {
-            Err("the distinguished proposer reported no value chosen".into())
-        }
-    }
-
-    fn describe(&self) -> String {
-        let mut out = format!("chosen {:?}", self.chosen);
-        for site in &self.acceptors {
-            let _ = write!(
-                out,
-                "\n  acceptor {}: up={} disk {:?}",
-                site.id.0,
-                site.live.is_some(),
-                site.disk
-            );
-        }
-        for site in &self.proposers {
-            let _ = write!(
-                out,
-                "\n  proposer {}: up={} round {} decree {:?}",
-                site.id.0,
-                site.up,
-                site.round,
-                site.decree
-                    .as_ref()
-                    .map(|d| (d.ballot(), d.value().copied())),
-            );
-        }
-        out
-    }
-}
-
-impl ProposerSite {
-    /// The ballot of its round.
-    fn ballot(&self) -> Ballot {
-        Ballot {
-            round: self.round,
-            node: self.id,
-            step: 0,
-        }
-    }
-}
-
 /// A ballot of the walk as a number of the model, in the order of the ballots:
 /// 0 for the ballot that no proposer opens. No two ballots have one number.
 fn rank(ballot: Ballot) -> u64 {
@@ -468,373 +227,525 @@ fn rank(ballot: Ballot) -> u64 {
 }
 
 /// A vote as two numbers of the model: 0 and 0 for no vote.
-fn numbers(vote: Option<(Ballot, Pick)>) -> (u64, u64) {
+fn numbers(vote: Vote) -> (u64, u64) {
     vote.map_or((0, 0), |(ballot, pick)| (rank(ballot), pick.0))
 }
 
-/// A promise that `a` made (`Promise`), or that the proposer `p` took (`Count`).
-fn promise_label(
-    action: &str,
-    p: Option<NodeId>,
-    a: NodeId,
-    ballot: Ballot,
-    vote: Option<(Ballot, Pick)>,
-) -> Label {
-    let (vb, vv) = numbers(vote);
-    let label = Label::new(action)
-        .arg("a", a.0)
-        .arg("b", rank(ballot))
-        .arg("vb", vb)
-        .arg("vv", vv);
-    match p {
-        Some(p) => label.arg("p", p.0),
-        None => label,
+/// The one message of an answer.
+fn answer(to: NodeId, message: DecreeMsg) -> Vec<(u64, DecreeMsg)> {
+    vec![(to.0, message)]
+}
+
+/// The messages of an output.
+fn sent(output: Output) -> Vec<(u64, DecreeMsg)> {
+    match output {
+        Output::Send { to, message } => answer(to, message),
+        Output::Chosen { .. } | Output::Planted => Vec::new(),
     }
 }
 
-fn refusal_label(a: NodeId, p: NodeId, ballot: Ballot, promised: Ballot) -> Label {
-    label!(
-        "Refuse",
-        a = a.0,
-        p = p.0,
-        b = rank(ballot),
-        n = rank(promised)
-    )
+/// An acceptor's disk: its promise and its vote.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AcceptorDisk {
+    promised: Ballot,
+    vote: Vote,
 }
 
-fn acceptor_view(id: NodeId, promised: Ballot, vote: Option<(Ballot, Pick)>) -> View {
-    let (ballot, value) = numbers(vote);
-    view! { prom[id.0] = rank(promised), vbal[id.0] = ballot, vval[id.0] = value }
+/// A write of an acceptor, and whether the store syncs it.
+#[derive(Clone, Debug)]
+pub struct Saved {
+    write: AcceptorWrite<Pick>,
+    synced: bool,
 }
 
-/// An acceptor booted from its disk.
-fn boot(disk: &AcceptorDisk) -> Acceptor<Pick> {
-    let records = disk
-        .vote
-        .map_or_default(|vote| BTreeMap::from([(DECREE_SLOT, vote)]));
-    Acceptor::new(disk.promised, records, Slot(0), BTreeMap::new())
-}
+impl Durable for AcceptorDisk {
+    type Write = Saved;
 
-impl DecreeModel {
-    /// The walk's model under `phase1`, with the planted bug `mutant`.
-    #[must_use]
-    pub fn build(phase1: Phase1Rule, mutant: DecreeMutant) -> Self {
-        let members: Vec<NodeId> = (0..ACCEPTORS).map(NodeId).collect();
-        let config = AcceptorConfig::new(members.clone(), QuorumSystem::Majority);
-        Self {
-            rule: Phase2Rule::new(&members, QuorumSystem::Majority),
-            config,
-            phase1,
-            mutant,
-            steer: DecreeSteer::None,
-            beside: None,
-            acceptors: members
-                .iter()
-                .map(|id| AcceptorSite {
-                    id: *id,
-                    disk: AcceptorDisk::default(),
-                    live: Some(boot(&AcceptorDisk::default())),
-                })
-                .collect(),
-            proposers: (0..PROPOSERS)
-                .map(|i| ProposerSite {
-                    id: NodeId(PROPOSER_BASE + i),
-                    round: 0,
-                    up: true,
-                    decree: None,
-                    heard: Ballot::zero(),
-                })
-                .collect(),
-            votes: BTreeMap::new(),
-            chosen: None,
-            reported: Vec::new(),
-        }
-    }
-
-    /// The walk with `steer`.
-    #[must_use]
-    pub fn steered(mut self, steer: DecreeSteer) -> Self {
-        self.steer = steer;
-        self
-    }
-
-    /// The walk with the model `beside` it: `Decree.qnt`, started for this run.
-    ///
-    /// # Panics
-    ///
-    /// When the model does not start.
-    #[must_use]
-    pub fn beside(mut self, model: Beside) -> Self {
-        let start = label!(
-            "start",
-            names = Shown::set(self.acceptors.iter().map(|site| site.id.0)),
-            proposers = Shown::set(self.proposers.iter().map(|site| site.id.0)),
-            all_promise = self.phase1 == Phase1Rule::EveryAcceptor,
-        );
-        let started = model.borrow_mut().start(&start);
-        started.unwrap_or_else(|why| panic!("{FOLLOWED}: {why}"));
-        self.beside = Some(model);
-        self
-    }
-
-    /// The code took the step `label`, and so must the model.
-    fn took(&self, label: &Label) {
-        if let Some(model) = &self.beside {
-            let followed = model.borrow_mut().follow(label);
-            followed.unwrap_or_else(|why| panic!("{FOLLOWED}: {why}"));
-        }
-    }
-
-    /// Oracle: the state of the code is the state of the model.
-    fn compare(&self) {
-        let Some(model) = &self.beside else {
-            return;
-        };
-        let mut model = model.borrow_mut();
-        for view in self.views() {
-            let compared = model.compare(&view);
-            compared.unwrap_or_else(|why| panic!("{FOLLOWED}: {why}"));
-        }
-        for (definition, site) in MODEL_REACH {
-            let holds = model.holds(definition);
-            sometimes!(
-                holds.unwrap_or_else(|why| panic!("{FOLLOWED}: {why}")),
-                site
-            );
-        }
-    }
-
-    /// What the model has too: each disk, the memory of each acceptor that is
-    /// up, and each proposer.
-    fn views(&self) -> Vec<View> {
-        let mut views = Vec::new();
-        for site in &self.acceptors {
-            views.push(acceptor_view(site.id, site.disk.promised, site.disk.vote));
-            if let Some(live) = &site.live {
-                let vote = live.record(DECREE_SLOT).copied();
-                views.push(acceptor_view(site.id, live.promised(), vote));
+    fn apply(&mut self, saved: &Saved) {
+        match &saved.write {
+            AcceptorWrite::SetPromise(ballot) => self.promised = self.promised.max(*ballot),
+            AcceptorWrite::AppendAccepted {
+                slot,
+                ballot,
+                value,
+            } => {
+                assert!(*slot == DECREE_SLOT, "a decree votes at its one slot");
+                self.vote = Some((*ballot, *value));
             }
         }
-        for site in &self.proposers {
-            let id = site.id.0;
-            let last = if site.round == 0 {
-                0
-            } else {
-                rank(site.ballot())
-            };
-            let decree = site.decree.as_ref();
-            views.push(view! {
-                last[id] = last,
-                running[id] = decree.map_or(0, |d| rank(d.ballot())),
-                proposing[id] = decree.and_then(Decree::value).map_or(0, |pick| pick.0),
-                refused[id] = decree.and_then(Decree::preempted).map_or(0, rank),
-                waits[id] = Shown::set(
-                    decree.map_or_default(Decree::unanswered).iter().map(|a| a.0)
-                ),
-            });
+    }
+
+    fn relaxed(saved: &Saved) -> bool {
+        !saved.synced
+    }
+}
+
+/// What an acceptor of the walk is.
+#[derive(Clone, Copy, Debug)]
+pub struct AcceptorSetup {
+    me: NodeId,
+    mutant: DecreeMutant,
+}
+
+/// An acceptor of the core as a [`Machine`].
+pub struct AcceptorRole {
+    setup: AcceptorSetup,
+    core: Acceptor<Pick>,
+}
+
+impl AcceptorRole {
+    /// The promise and the vote in its memory.
+    fn holds(&self) -> AcceptorDisk {
+        AcceptorDisk {
+            promised: self.core.promised(),
+            vote: self.core.record(DECREE_SLOT).copied(),
         }
-        views.push(view! {
-            reported = Shown::set(self.reported.iter().map(|(who, ballot, value)| {
-                record! { prop: who.0, bal: rank(*ballot), value: value.0 }
-            })),
+    }
+
+    fn refusal(&self, ballot: Ballot) -> DecreeMsg {
+        DecreeMsg::Nack {
+            ballot,
+            promised: self.core.promised(),
+        }
+    }
+}
+
+impl Machine for AcceptorRole {
+    type Config = AcceptorSetup;
+    type Input = DecreeMsg;
+    type Output = Output;
+    type Disk = AcceptorDisk;
+
+    fn boot(setup: &AcceptorSetup, disk: &AcceptorDisk) -> Self {
+        let records = disk
+            .vote
+            .map_or_default(|vote| BTreeMap::from([(DECREE_SLOT, vote)]));
+        Self {
+            setup: *setup,
+            core: Acceptor::new(disk.promised, records, Slot(0), BTreeMap::new()),
+        }
+    }
+
+    fn step(&mut self, message: DecreeMsg) -> Step<Self> {
+        let me = self.setup.me;
+        let mut writes: Vec<AcceptorWrite<Pick>> = Vec::new();
+        let mut planted = false;
+        let (to, message) = match message {
+            DecreeMsg::Prepare { from, ballot } => {
+                let answer = match self.core.prepare(ballot, DECREE_SLOT, &mut writes) {
+                    PrepareOutcome::Promised { raised } => {
+                        let held = self.holds().vote;
+                        let hide = self.setup.mutant == DecreeMutant::HideVote;
+                        planted = raised && hide && held.is_some();
+                        DecreeMsg::Promise {
+                            from: me,
+                            ballot,
+                            vote: held.filter(|_| !hide),
+                        }
+                    }
+                    PrepareOutcome::Refused | PrepareOutcome::BelowFloor => self.refusal(ballot),
+                };
+                (from, answer)
+            }
+            DecreeMsg::Accept {
+                from,
+                ballot,
+                value,
+            } => {
+                let answer = match self.core.admit(ballot, DECREE_SLOT) {
+                    AcceptOutcome::Admitted => {
+                        self.core.set_promise(ballot, &mut writes);
+                        self.core
+                            .record_accepted(DECREE_SLOT, ballot, value, &mut writes);
+                        DecreeMsg::Accepted { from: me, ballot }
+                    }
+                    AcceptOutcome::Refused | AcceptOutcome::BelowFloor => self.refusal(ballot),
+                };
+                (from, answer)
+            }
+            DecreeMsg::Promise { .. } | DecreeMsg::Accepted { .. } | DecreeMsg::Nack { .. } => {
+                unreachable!("the walk sends an acceptor the messages of an acceptor")
+            }
+        };
+        let forget = self.setup.mutant == DecreeMutant::ForgetPromise;
+        Step::new()
+            .persist_all(writes.into_iter().map(|write| Saved {
+                synced: !(forget && matches!(write, AcceptorWrite::SetPromise(_))),
+                write,
+            }))
+            .send(Output::Send { to, message })
+            .send_all(planted.then_some(Output::Planted))
+    }
+}
+
+impl Networked for AcceptorRole {
+    type Message = DecreeMsg;
+
+    fn receive(message: DecreeMsg) -> Option<DecreeMsg> {
+        Some(message)
+    }
+
+    fn send(output: Output) -> Vec<(u64, DecreeMsg)> {
+        sent(output)
+    }
+}
+
+impl Modeled for AcceptorRole {
+    fn labels(&self, done: &Done<'_, Self>) -> Vec<Label> {
+        let a = self.setup.me.0;
+        let label = done.outputs.iter().find_map(|output| {
+            let Output::Send { to, message } = output else {
+                return None;
+            };
+            match (message, done.input) {
+                (DecreeMsg::Promise { ballot, vote, .. }, _) => {
+                    let (vb, vv) = numbers(*vote);
+                    let b = rank(*ballot);
+                    Some(label!("Promise", a = a, b = b, vb = vb, vv = vv))
+                }
+                (DecreeMsg::Accepted { ballot, .. }, Some(DecreeMsg::Accept { value, .. })) => {
+                    Some(label!("Vote", a = a, b = rank(*ballot), v = value.0))
+                }
+                (DecreeMsg::Nack { ballot, promised }, _) => {
+                    let (b, n) = (rank(*ballot), rank(*promised));
+                    Some(label!("Refuse", a = a, p = to.0, b = b, n = n))
+                }
+                _ => None,
+            }
         });
-        views
+        label.into_iter().collect()
     }
 
-    fn acceptor(&self, id: NodeId) -> &AcceptorSite {
-        &self.acceptors[usize::try_from(id.0).expect("small id")]
+    fn view(&self) -> View {
+        let a = self.setup.me.0;
+        let AcceptorDisk { promised, vote } = self.holds();
+        let (ballot, value) = numbers(vote);
+        view! { prom[a] = rank(promised), vbal[a] = ballot, vval[a] = value }
     }
 
-    fn acceptor_mut(&mut self, id: NodeId) -> &mut AcceptorSite {
-        &mut self.acceptors[usize::try_from(id.0).expect("small id")]
+    fn crash(setup: &AcceptorSetup, _disk: &AcceptorDisk) -> Vec<Label> {
+        vec![label!("CrashAcceptor", a = setup.me.0)]
+    }
+}
+
+/// A proposer's disk: the highest round that it used.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Round(u64);
+
+impl Durable for Round {
+    type Write = Round;
+
+    fn apply(&mut self, round: &Round) {
+        *self = *round;
+    }
+}
+
+/// What a proposer of the walk is.
+#[derive(Clone, Debug)]
+pub struct ProposerSetup {
+    me: NodeId,
+    acceptors: AcceptorConfig<NodeId>,
+    walk: DecreeWalk,
+}
+
+/// What makes a proposer take a step.
+#[derive(Clone, Debug)]
+pub enum ProposerInput {
+    /// Open a new ballot for this value.
+    Open(Pick),
+    /// Send again to the acceptors that did not answer.
+    Retry,
+    /// A message of an acceptor.
+    Message(DecreeMsg),
+}
+
+/// A proposer of the core as a [`Machine`]: its decree and its round.
+pub struct ProposerRole {
+    setup: ProposerSetup,
+    round: u64,
+    decree: Option<Decree<NodeId, Pick>>,
+    /// The highest vote that a promise reported to the decree.
+    heard: Ballot,
+}
+
+impl ProposerRole {
+    /// The ballot of its round.
+    fn ballot(&self) -> Ballot {
+        Ballot {
+            round: self.round,
+            node: self.setup.me,
+            step: 0,
+        }
     }
 
-    fn proposer(&self, id: NodeId) -> &ProposerSite {
-        &self.proposers[usize::try_from(id.0 - PROPOSER_BASE).expect("small id")]
+    /// Whether it has a decree that no refusal stopped.
+    fn runs(&self) -> bool {
+        self.decree
+            .as_ref()
+            .is_some_and(|d| d.preempted().is_none())
     }
 
-    fn proposer_mut(&mut self, id: NodeId) -> &mut ProposerSite {
-        &mut self.proposers[usize::try_from(id.0 - PROPOSER_BASE).expect("small id")]
+    /// Whether it proposed a value.
+    fn proposed(&self) -> bool {
+        self.decree.as_ref().is_some_and(|d| d.value().is_some())
     }
 
-    fn propose(&mut self, cx: &mut Cx<'_, Self>) {
-        let settled = cx.phase() != Phase::Chaos;
-        // Once the faults stop, one proposer keeps proposing, so two never
-        // duel forever.
-        let index = if settled {
+    /// The message of its phase to each of `acceptors`.
+    fn ask(&self, acceptors: &[NodeId]) -> Vec<Output> {
+        let Some(decree) = &self.decree else {
+            return Vec::new();
+        };
+        let (from, ballot) = (self.setup.me, decree.ballot());
+        let message = match decree.value() {
+            Some(value) => DecreeMsg::Accept {
+                from,
+                ballot,
+                value: *value,
+            },
+            None => DecreeMsg::Prepare { from, ballot },
+        };
+        acceptors
+            .iter()
+            .map(|to| Output::Send {
+                to: *to,
+                message: message.clone(),
+            })
+            .collect()
+    }
+
+    fn open(&mut self, value: Pick) -> Step<Self> {
+        let refused = self.decree.as_ref().and_then(Decree::preempted);
+        self.round = self.round.max(refused.map_or(0, |b| b.round)) + 1;
+        self.heard = Ballot::zero();
+        let ballot = self.ballot();
+        let acceptors = self.setup.acceptors.clone();
+        let rule = self.setup.walk.rule;
+        self.decree = Some(Decree::with_rule(ballot, acceptors, value, rule));
+        Step::new()
+            .persist(Round(self.round))
+            .send_all(self.ask(self.setup.acceptors.members()))
+    }
+
+    fn on_promise(&mut self, from: NodeId, ballot: Ballot, vote: Vote) -> Vec<Output> {
+        let Some(decree) = self.decree.as_mut().filter(|d| d.ballot() == ballot) else {
+            return Vec::new();
+        };
+        let open = decree.value().is_none() && decree.preempted().is_none();
+        let lower = open && vote.is_some_and(|(at, _)| at < self.heard);
+        sometimes!(lower, reach::LOWER_LAST);
+        let told = match self.setup.walk.mutant {
+            DecreeMutant::IgnoreVote => None,
+            // One step above the highest vote: no ballot of the walk has it.
+            DecreeMutant::LastVote if lower => vote.map(|(_, pick)| {
+                let step = self.heard.step + 1;
+                (Ballot { step, ..self.heard }, pick)
+            }),
+            _ => vote,
+        };
+        let planted = open && told != vote;
+        self.heard = self.heard.max(vote.map_or(Ballot::zero(), |(at, _)| at));
+        let mut outputs = Vec::new();
+        if let DecreePromise::Quorum(_) = decree.on_promise(from, told) {
+            sometimes!(decree.adopted_prior_vote(), reach::ADOPTED);
+            let mut to = self.setup.acceptors.members();
+            if self.setup.walk.steer == DecreeSteer::LoneVotes {
+                let kept = usize::try_from(self.round).expect("small") % to.len();
+                to = &to[kept..=kept];
+            }
+            outputs = self.ask(to);
+        }
+        outputs.extend(planted.then_some(Output::Planted));
+        outputs
+    }
+}
+
+impl Machine for ProposerRole {
+    type Config = ProposerSetup;
+    type Input = ProposerInput;
+    type Output = Output;
+    type Disk = Round;
+
+    fn boot(setup: &ProposerSetup, disk: &Round) -> Self {
+        Self {
+            setup: setup.clone(),
+            round: disk.0,
+            decree: None,
+            heard: Ballot::zero(),
+        }
+    }
+
+    fn step(&mut self, input: ProposerInput) -> Step<Self> {
+        let outputs = match input {
+            ProposerInput::Open(value) => return self.open(value),
+            ProposerInput::Retry => {
+                let to = self.decree.as_ref().map_or_default(Decree::unanswered);
+                self.ask(&to)
+            }
+            ProposerInput::Message(DecreeMsg::Promise { from, ballot, vote }) => {
+                self.on_promise(from, ballot, vote)
+            }
+            ProposerInput::Message(DecreeMsg::Accepted { from, ballot }) => {
+                let decree = self.decree.as_mut().filter(|d| d.ballot() == ballot);
+                match decree.map(|d| d.on_accepted(from)) {
+                    Some(AcceptFold::Chosen(value)) => vec![Output::Chosen { ballot, value }],
+                    _ => Vec::new(),
+                }
+            }
+            ProposerInput::Message(DecreeMsg::Nack { promised, .. }) => {
+                if let Some(decree) = self.decree.as_mut().filter(|d| promised > d.ballot()) {
+                    decree.on_nack(promised);
+                    sometimes!(true, reach::PREEMPTED);
+                }
+                Vec::new()
+            }
+            ProposerInput::Message(DecreeMsg::Prepare { .. } | DecreeMsg::Accept { .. }) => {
+                unreachable!("the walk sends a proposer the messages of a proposer")
+            }
+        };
+        Step::new().send_all(outputs)
+    }
+}
+
+impl Networked for ProposerRole {
+    type Message = DecreeMsg;
+
+    fn receive(message: DecreeMsg) -> Option<ProposerInput> {
+        Some(ProposerInput::Message(message))
+    }
+
+    fn send(output: Output) -> Vec<(u64, DecreeMsg)> {
+        sent(output)
+    }
+}
+
+impl Modeled for ProposerRole {
+    fn labels(&self, done: &Done<'_, Self>) -> Vec<Label> {
+        let p = self.setup.me.0;
+        let label = match done.input {
+            None | Some(ProposerInput::Retry) => return Vec::new(),
+            Some(ProposerInput::Open(value)) => {
+                label!("Open", p = p, b = rank(self.ballot()), v = value.0)
+            }
+            Some(ProposerInput::Message(message)) => match message {
+                DecreeMsg::Promise { from, ballot, vote } => {
+                    let (vb, vv) = numbers(*vote);
+                    let b = rank(*ballot);
+                    label!("Count", p = p, a = from.0, b = b, vb = vb, vv = vv)
+                }
+                DecreeMsg::Accepted { from, ballot } => {
+                    let told = done.outputs.iter().find_map(|output| match output {
+                        Output::Chosen { value, .. } => Some(value.0),
+                        Output::Send { .. } | Output::Planted => None,
+                    });
+                    let (b, told) = (rank(*ballot), told.unwrap_or(0));
+                    label!("CountVote", p = p, a = from.0, b = b, told = told)
+                }
+                DecreeMsg::Nack { promised, .. } => {
+                    label!("CountRefusal", p = p, n = rank(*promised))
+                }
+                DecreeMsg::Prepare { .. } | DecreeMsg::Accept { .. } => return Vec::new(),
+            },
+        };
+        vec![label]
+    }
+
+    fn view(&self) -> View {
+        let p = self.setup.me.0;
+        let decree = self.decree.as_ref();
+        let last = if self.round == 0 {
             0
         } else {
-            usize::try_from(cx.rng().below(PROPOSERS)).expect("small")
+            rank(self.ballot())
         };
-        let config = self.config.clone();
-        let phase1 = self.phase1;
-        let value = Pick(cx.rng().below(1_000) + 1);
-        let site = &mut self.proposers[index];
-        if !site.up
-            || (settled
-                && site
-                    .decree
-                    .as_ref()
-                    .is_some_and(|d| d.preempted().is_none()))
+        view! {
+            last[p] = last,
+            running[p] = decree.map_or(0, |d| rank(d.ballot())),
+            proposing[p] = decree.and_then(Decree::value).map_or(0, |pick| pick.0),
+            refused[p] = decree.and_then(Decree::preempted).map_or(0, rank),
+            waits[p] = Shown::set(decree.map_or_default(Decree::unanswered).iter().map(|a| a.0)),
+        }
+    }
+
+    fn crash(setup: &ProposerSetup, _disk: &Round) -> Vec<Label> {
+        vec![label!("CrashProposer", p = setup.me.0)]
+    }
+}
+
+/// What the oracles remember of one run.
+#[derive(Debug, Default)]
+pub struct Ledger {
+    /// What each acceptor gave to its disk.
+    saved: BTreeMap<NodeId, AcceptorDisk>,
+    /// Every durable vote: ballot -> (value, voters).
+    votes: BTreeMap<Ballot, (Pick, BTreeSet<NodeId>)>,
+    /// The value a durable quorum chose, and the ballot.
+    chosen: Option<(Ballot, Pick)>,
+    /// What each proposer reported chosen.
+    reported: Vec<(NodeId, Ballot, Pick)>,
+    /// The first rule that a step broke.
+    broken: Option<String>,
+    /// The steps of the run, for [`trace`].
+    events: Vec<DecreeEvent>,
+}
+
+impl Ledger {
+    /// The step broke the rule `why`.
+    fn breaks(&mut self, why: String) {
+        self.broken.get_or_insert(why);
+    }
+
+    /// An acceptor's step is on its disk.
+    fn on_acceptor(&mut self, id: NodeId, done: &Done<'_, AcceptorRole>) {
+        let before = self.saved.entry(id).or_default().clone();
+        let mut saved = before.clone();
+        let raised = done
+            .writes
+            .iter()
+            .any(|saved| matches!(saved.write, AcceptorWrite::SetPromise(_)));
+        for write in done.writes {
+            saved.apply(write);
+        }
+        self.saved.insert(id, saved.clone());
+        if saved.vote != before.vote
+            && let Some((ballot, value)) = saved.vote
         {
-            return;
+            self.events.push(DecreeEvent::Accept {
+                acceptor: id,
+                ballot,
+                value,
+            });
+            self.voted(id, ballot, value);
         }
-        let floor = site
-            .decree
-            .as_ref()
-            .and_then(Decree::preempted)
-            .map_or(0, |b| b.round);
-        site.round = site.round.max(floor) + 1;
-        let ballot = site.ballot();
-        site.decree = Some(Decree::with_rule(ballot, config, value, phase1));
-        site.heard = Ballot::zero();
-        let from = site.id;
-        cx.record(DecreeEvent::Prepare { ballot });
-        self.took(&label!("Open", p = from.0, b = rank(ballot), v = value.0));
-        for to in self.config.members().to_vec() {
-            cx.send(DecreeMsg::Prepare { to, from, ballot });
-        }
-    }
-
-    fn retry(&mut self, cx: &mut Cx<'_, Self>) {
-        let lone = self.steer == DecreeSteer::LoneVotes && cx.phase() == Phase::Chaos;
-        for site in &self.proposers {
-            let Some(decree) = site.decree.as_ref().filter(|_| site.up) else {
-                continue;
+        for output in done.outputs {
+            let message = match output {
+                Output::Send { message, .. } => message,
+                Output::Planted => {
+                    self.events.push(DecreeEvent::Planted);
+                    continue;
+                }
+                Output::Chosen { .. } => continue,
             };
-            if lone && decree.value().is_some() {
-                continue;
-            }
-            let ballot = decree.ballot();
-            for to in decree.unanswered() {
-                cx.send(match decree.value() {
-                    Some(value) => DecreeMsg::Accept {
-                        to,
-                        from: site.id,
-                        ballot,
-                        value: *value,
-                    },
-                    None => DecreeMsg::Prepare {
-                        to,
-                        from: site.id,
-                        ballot,
-                    },
-                });
-            }
-        }
-    }
-
-    fn on_prepare(&mut self, to: NodeId, from: NodeId, ballot: Ballot, cx: &mut Cx<'_, Self>) {
-        let site = self.acceptor_mut(to);
-        let Some(acceptor) = site.live.as_mut() else {
-            return;
-        };
-        let mut writes: Vec<AcceptorWrite<Pick>> = Vec::new();
-        let outcome = acceptor.prepare(ballot, DECREE_SLOT, &mut writes);
-        let held = acceptor.record(DECREE_SLOT).copied();
-        let promised = acceptor.promised();
-        self.persist(to, &writes);
-        let disk = &self.acceptor(to).disk;
-        match outcome {
-            PrepareOutcome::Promised { raised } => {
-                assert!(
-                    disk.promised >= ballot && disk.vote == held,
-                    "{PERSIST_BEFORE_SEND}: acceptor {} promised {ballot:?} with {disk:?} on disk",
-                    to.0
-                );
-                let hid = self.mutant == DecreeMutant::HideVote && held.is_some();
-                let vote = if self.mutant == DecreeMutant::HideVote {
-                    None
-                } else {
-                    held
-                };
-                if raised {
-                    if hid {
-                        cx.record(DecreeEvent::Planted);
+            let covered = match message {
+                DecreeMsg::Promise { ballot, vote, .. } => {
+                    if raised {
+                        self.events.push(DecreeEvent::Promise {
+                            acceptor: id,
+                            ballot: *ballot,
+                            vote: *vote,
+                        });
                     }
-                    cx.record(DecreeEvent::Promise {
-                        acceptor: to,
-                        ballot,
-                        vote,
-                    });
+                    saved.promised >= *ballot
                 }
-                self.took(&promise_label("Promise", None, to, ballot, vote));
-                cx.send(DecreeMsg::Promise {
-                    to: from,
-                    from: to,
-                    ballot,
-                    vote,
-                });
-            }
-            PrepareOutcome::Refused | PrepareOutcome::BelowFloor => {
-                self.took(&refusal_label(to, from, ballot, promised));
-                cx.send(DecreeMsg::Nack { to: from, promised });
-            }
-        }
-    }
-
-    fn on_accept(
-        &mut self,
-        to: NodeId,
-        from: NodeId,
-        ballot: Ballot,
-        value: Pick,
-        cx: &mut Cx<'_, Self>,
-    ) {
-        let site = self.acceptor_mut(to);
-        let Some(acceptor) = site.live.as_mut() else {
-            return;
-        };
-        let mut writes: Vec<AcceptorWrite<Pick>> = Vec::new();
-        match acceptor.admit(ballot, DECREE_SLOT) {
-            AcceptOutcome::Admitted => {
-                let fresh = acceptor.record(DECREE_SLOT).copied() != Some((ballot, value));
-                acceptor.set_promise(ballot, &mut writes);
-                acceptor.record_accepted(DECREE_SLOT, ballot, value, &mut writes);
-                self.persist(to, &writes);
-                let disk = &self.acceptor(to).disk;
-                assert!(
-                    disk.vote == Some((ballot, value)),
-                    "{PERSIST_BEFORE_SEND}: acceptor {} voted {value:?} at {ballot:?} with {disk:?} on disk",
-                    to.0
-                );
-                if fresh {
-                    cx.record(DecreeEvent::Accept {
-                        acceptor: to,
-                        ballot,
-                        value,
-                    });
+                DecreeMsg::Accepted { ballot, .. } => {
+                    saved.vote.is_some_and(|(at, _)| at == *ballot)
                 }
-                self.took(&label!("Vote", a = to.0, b = rank(ballot), v = value.0));
-                cx.send(DecreeMsg::Accepted {
-                    to: from,
-                    from: to,
-                    ballot,
-                });
-            }
-            AcceptOutcome::Refused | AcceptOutcome::BelowFloor => {
-                let promised = acceptor.promised();
-                self.took(&refusal_label(to, from, ballot, promised));
-                cx.send(DecreeMsg::Nack { to: from, promised });
-            }
-        }
-    }
-
-    /// The disk takes `writes`, and the oracle sees each vote.
-    fn persist(&mut self, id: NodeId, writes: &[AcceptorWrite<Pick>]) {
-        for write in writes {
-            let disk = &mut self.acceptor_mut(id).disk;
-            match write {
-                AcceptorWrite::SetPromise(ballot) => disk.promised = disk.promised.max(*ballot),
-                AcceptorWrite::AppendAccepted {
-                    slot,
-                    ballot,
-                    value,
-                } => {
-                    assert!(*slot == DECREE_SLOT, "a decree votes at its one slot");
-                    disk.vote = Some((*ballot, *value));
-                    self.voted(id, *ballot, *value);
-                }
+                _ => true,
+            };
+            if !covered {
+                self.breaks(format!(
+                    "{PERSIST_BEFORE_SEND}: acceptor {} sent {message:?} and saved {saved:?}",
+                    id.0
+                ));
             }
         }
     }
@@ -845,97 +756,243 @@ impl DecreeModel {
             .votes
             .entry(ballot)
             .or_insert_with(|| (value, BTreeSet::new()));
-        assert!(entry.0 == value, "one ballot proposes one value");
+        let proposed = entry.0;
         entry.1.insert(id);
-        if self.rule.chooses(&entry.1) {
+        let chosen = majority().chooses(&entry.1);
+        if proposed != value {
+            self.breaks(format!(
+                "one ballot proposes one value: {proposed:?} and {value:?} at {ballot:?}"
+            ));
+        }
+        if chosen {
             let known = *self.chosen.get_or_insert((ballot, value));
-            assert!(
-                known.1 == value,
-                "{ONE_VALUE}: {:?} chosen at {:?} and {value:?} at {ballot:?}",
-                known.1,
-                known.0
-            );
+            if known.1 != value {
+                self.breaks(format!(
+                    "{ONE_VALUE}: {:?} chosen at {:?} and {value:?} at {ballot:?}",
+                    known.1, known.0
+                ));
+            }
             sometimes!(true, reach::CHOSEN);
             sometimes!(known.0 < ballot, reach::LATE_PROPOSER);
         }
     }
 
-    fn on_promise(
-        &mut self,
-        to: NodeId,
-        from: NodeId,
-        ballot: Ballot,
-        vote: Option<(Ballot, Pick)>,
-        cx: &mut Cx<'_, Self>,
-    ) {
-        if self.proposer(to).up {
-            self.took(&promise_label("Count", Some(to), from, ballot, vote));
-        }
-        let mutant = self.mutant;
-        let steer = self.steer;
-        let site = self.proposer_mut(to);
-        let Some(decree) = site
-            .decree
-            .as_mut()
-            .filter(|d| site.up && d.ballot() == ballot)
-        else {
-            return;
-        };
-        let open = decree.value().is_none() && decree.preempted().is_none();
-        let lower = open && vote.is_some_and(|(at, _)| at < site.heard);
-        sometimes!(lower, reach::LOWER_LAST);
-        let told = match mutant {
-            DecreeMutant::IgnoreVote => None,
-            // One step above the highest vote: no ballot of the walk has it.
-            DecreeMutant::LastVote if lower => vote.map(|(_, pick)| {
-                let step = site.heard.step + 1;
-                (Ballot { step, ..site.heard }, pick)
-            }),
-            _ => vote,
-        };
-        if open && told != vote {
-            cx.record(DecreeEvent::Planted);
-        }
-        site.heard = site.heard.max(vote.map_or(Ballot::zero(), |(at, _)| at));
-        if let DecreePromise::Quorum(value) = decree.on_promise(from, told) {
-            sometimes!(decree.adopted_prior_vote(), reach::ADOPTED);
-            cx.record(DecreeEvent::Propose { ballot, value });
-            let mut members = decree.acceptors().members().to_vec();
-            if steer == DecreeSteer::LoneVotes && cx.phase() == Phase::Chaos {
-                let kept = cx
-                    .rng()
-                    .index(members.len())
-                    .expect("a decree has acceptors");
-                members = vec![members[kept]];
+    /// A proposer's step is on its disk.
+    fn on_proposer(&mut self, id: NodeId, done: &Done<'_, ProposerRole>) {
+        let mut proposed = None;
+        for output in done.outputs {
+            match (output, done.input) {
+                (Output::Planted, _) => self.events.push(DecreeEvent::Planted),
+                (Output::Chosen { ballot, value }, _) => {
+                    let (ballot, value) = (*ballot, *value);
+                    self.events.push(DecreeEvent::Chosen { ballot, value });
+                    self.reported.push((id, ballot, value));
+                }
+                (
+                    Output::Send {
+                        message: DecreeMsg::Accept { ballot, value, .. },
+                        ..
+                    },
+                    Some(ProposerInput::Message(_)),
+                ) => {
+                    proposed = Some(DecreeEvent::Propose {
+                        ballot: *ballot,
+                        value: *value,
+                    });
+                }
+                (
+                    Output::Send {
+                        message: DecreeMsg::Prepare { ballot, .. },
+                        ..
+                    },
+                    Some(ProposerInput::Open(_)),
+                ) => proposed = Some(DecreeEvent::Prepare { ballot: *ballot }),
+                (Output::Send { .. }, _) => {}
             }
-            for acceptor in members {
-                cx.send(DecreeMsg::Accept {
-                    to: acceptor,
-                    from: to,
-                    ballot,
-                    value,
-                });
+        }
+        self.events.extend(proposed);
+    }
+
+    /// Oracle: a durable quorum backs each report.
+    fn backed(&self) -> Result<(), String> {
+        for (who, ballot, value) in &self.reported {
+            let backed = self
+                .votes
+                .get(ballot)
+                .is_some_and(|(v, voters)| v == value && majority().chooses(voters));
+            if !backed {
+                return Err(format!(
+                    "proposer {} reported {value:?} chosen at {ballot:?}",
+                    who.0
+                ));
             }
+        }
+        Ok(())
+    }
+
+    /// The liveness claim: the distinguished proposer reported a value.
+    fn led(&self) -> Result<(), String> {
+        if self.reported.iter().any(|(who, _, _)| *who == LEADER) {
+            Ok(())
+        } else {
+            Err("the distinguished proposer reported no value chosen".into())
+        }
+    }
+}
+
+/// Once the faults stop, this proposer alone keeps proposing (Paxos liveness
+/// needs one distinguished proposer): it must learn the value, whatever a
+/// proposer reported during the chaos.
+const LEADER: NodeId = NodeId(PROPOSER_BASE);
+
+/// The names of the acceptors.
+fn acceptors() -> Vec<NodeId> {
+    (0..ACCEPTORS).map(NodeId).collect()
+}
+
+/// The oracle's own quorum rule.
+fn majority() -> Phase2Rule {
+    Phase2Rule::new(&acceptors(), QuorumSystem::Majority)
+}
+
+/// One run of single-decree Paxos.
+pub type DecreeWorld = World<DecreeMsg, Ledger>;
+
+/// The walks of single-decree Paxos: a Phase-1 rule, a planted bug and a steer.
+#[derive(Clone, Copy, Debug)]
+pub struct DecreeWalk {
+    rule: Phase1Rule,
+    mutant: DecreeMutant,
+    steer: DecreeSteer,
+}
+
+impl DecreeWalk {
+    /// The walks of the correct core under `rule`.
+    #[must_use]
+    pub fn new(rule: Phase1Rule) -> Self {
+        Self {
+            rule,
+            mutant: DecreeMutant::None,
+            steer: DecreeSteer::None,
         }
     }
 
-    fn on_accepted(&mut self, to: NodeId, from: NodeId, ballot: Ballot, cx: &mut Cx<'_, Self>) {
-        if self.proposer(to).up {
-            self.took(&label!("CountVote", p = to.0, a = from.0, b = rank(ballot)));
-        }
-        let site = self.proposer_mut(to);
-        let Some(decree) = site
-            .decree
-            .as_mut()
-            .filter(|d| site.up && d.ballot() == ballot)
-        else {
-            return;
-        };
-        if let AcceptFold::Chosen(value) = decree.on_accepted(from) {
-            cx.record(DecreeEvent::Chosen { ballot, value });
-            self.reported.push((to, ballot, value));
+    /// The walks with the planted bug `mutant`.
+    #[must_use]
+    pub fn with(self, mutant: DecreeMutant) -> Self {
+        Self { mutant, ..self }
+    }
+
+    /// The walks with `steer`.
+    #[must_use]
+    pub fn steered(self, steer: DecreeSteer) -> Self {
+        Self { steer, ..self }
+    }
+
+    /// The parties, the moves and the oracles.
+    #[must_use]
+    pub fn system(self) -> System<DecreeMsg, Ledger> {
+        let mutant = self.mutant;
+        let lone = self.steer == DecreeSteer::LoneVotes;
+        System::new()
+            .machines::<AcceptorRole>(0..ACCEPTORS, move |id| AcceptorSetup {
+                me: NodeId(id),
+                mutant,
+            })
+            .machines::<ProposerRole>(PROPOSER_BASE..PROPOSER_BASE + PROPOSERS, move |id| {
+                ProposerSetup {
+                    me: NodeId(id),
+                    acceptors: AcceptorConfig::new(acceptors(), QuorumSystem::Majority),
+                    walk: self,
+                }
+            })
+            .on("propose", Weight::chaos(10), |stage| {
+                let pick = Pick(stage.rng().below(1_000) + 1);
+                if let Some(id) = stage.any::<ProposerRole>() {
+                    stage.input::<ProposerRole>(id, ProposerInput::Open(pick));
+                }
+            })
+            // Once the faults stop, one proposer keeps proposing, so two never
+            // duel forever.
+            .on("lead", Weight::quiet(1), |stage| {
+                let pick = Pick(stage.rng().below(1_000) + 1);
+                let runs = stage.world().role::<ProposerRole>(LEADER.0);
+                if !runs.is_some_and(ProposerRole::runs) {
+                    stage.input::<ProposerRole>(LEADER.0, ProposerInput::Open(pick));
+                }
+            })
+            .on("retry", Weight::always(20), move |stage| retry(stage, lone))
+            .observe::<AcceptorRole>(|ledger: &mut Ledger, id, done| {
+                ledger.on_acceptor(NodeId(id), done);
+            })
+            .observe::<ProposerRole>(|ledger: &mut Ledger, id, done| {
+                ledger.on_proposer(NodeId(id), done);
+            })
+            .always("a step keeps the rules", |world: &DecreeWorld| {
+                world.ledger().broken.clone().map_or(Ok(()), Err)
+            })
+            .always(PERSIST_BEFORE_SEND, disks_hold_the_memory)
+            .always(COMMIT_BACKED, |world| world.ledger().backed())
+            .eventually("the walk converges", |world| world.ledger().led())
+    }
+
+    /// The system with `model` beside it: `Decree.qnt`.
+    #[must_use]
+    pub fn followed(self, model: impl Follow + 'static) -> System<DecreeMsg, Ledger> {
+        let every = self.rule == Phase1Rule::EveryAcceptor;
+        self.system()
+            .model(model, move |world| {
+                label!(
+                    "start",
+                    names = Shown::set(world.ids::<AcceptorRole>()),
+                    proposers = Shown::set(world.ids::<ProposerRole>()),
+                    all_promise = every,
+                )
+            })
+            .must_reach(MODEL_REACH)
+    }
+}
+
+/// Every proposer sends again to the acceptors that did not answer.
+fn retry(stage: &mut Stage<'_, '_, DecreeMsg, Ledger>, lone: bool) {
+    let lone = lone && stage.phase() == Phase::Chaos;
+    for id in stage.world().ids::<ProposerRole>() {
+        let role = stage.world().role::<ProposerRole>(id);
+        // The steer: no second vote of a ballot.
+        if !(lone && role.is_some_and(ProposerRole::proposed)) {
+            stage.input::<ProposerRole>(id, ProposerInput::Retry);
         }
     }
+}
+
+/// Oracle: the disk of each acceptor that is up holds what its memory holds.
+fn disks_hold_the_memory(world: &DecreeWorld) -> Result<(), String> {
+    for id in world.ids::<AcceptorRole>() {
+        let role = world.role::<AcceptorRole>(id).map(AcceptorRole::holds);
+        let disk = world.disk::<AcceptorRole>(id).map(SimDisk::state);
+        if role.is_some() && role != disk {
+            return Err(format!(
+                "acceptor {id} has {role:?} in memory and {disk:?} on disk"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The steps of a run, for [`trace`].
+#[must_use]
+pub fn events(run: &Run<DecreeWorld>) -> &[DecreeEvent] {
+    &run.model.ledger().events
+}
+
+/// Whether the planted bug changed a step of the run: the driver did it, or a
+/// crash lost a write that the store did not sync.
+#[must_use]
+pub fn planted(run: &Run<DecreeWorld>) -> bool {
+    events(run).contains(&DecreeEvent::Planted)
+        || run
+            .events()
+            .any(|fact| matches!(fact, Happened::LostBatches(..)))
 }
 
 /// The name of a value in a trace: `"v<n>"`.
@@ -1042,26 +1099,39 @@ mod tests {
 
     #[test]
     fn a_fresh_acceptor_promises_and_votes_once_durable() {
-        let mut model = DecreeModel::build(Phase1Rule::Quorum, DecreeMutant::None);
         let ballot = Ballot {
             round: 1,
-            node: NodeId(PROPOSER_BASE),
+            node: LEADER,
             step: 0,
         };
-        model.persist(
-            NodeId(0),
-            &[
-                AcceptorWrite::SetPromise(ballot),
-                AcceptorWrite::AppendAccepted {
-                    slot: DECREE_SLOT,
-                    ballot,
-                    value: Pick(3),
-                },
-            ],
-        );
-        assert_eq!(model.acceptor(NodeId(0)).disk.vote, Some((ballot, Pick(3))));
-        assert!(model.chosen.is_none(), "one vote of three");
-        model.voted(NodeId(1), ballot, Pick(3));
-        assert_eq!(model.chosen, Some((ballot, Pick(3))));
+        let vote = Some((ballot, Pick(3)));
+        let mut ledger = Ledger::default();
+        for id in 0..2 {
+            let setup = AcceptorSetup {
+                me: NodeId(id),
+                mutant: DecreeMutant::None,
+            };
+            let mut role = AcceptorRole::boot(&setup, &AcceptorDisk::default());
+            let step = role.step(DecreeMsg::Accept {
+                from: LEADER,
+                ballot,
+                value: Pick(3),
+            });
+            let done = Done {
+                input: None,
+                writes: step.writes(),
+                outputs: &[],
+            };
+            ledger.on_acceptor(NodeId(id), &done);
+            assert_eq!(
+                ledger.chosen,
+                vote.filter(|_| id == 1),
+                "two votes of three"
+            );
+            let mut disk = AcceptorDisk::default();
+            let _ = step.save(&mut disk);
+            assert_eq!(disk, AcceptorRole::boot(&setup, &disk).holds());
+            assert_eq!(disk.vote, vote);
+        }
     }
 }

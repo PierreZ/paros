@@ -126,17 +126,6 @@ fn results_from_another_node_are_caught_by_the_replier_oracle() {
 }
 
 #[test]
-fn a_batch_landed_with_no_client_table_is_caught_by_run_once() {
-    use consensus_sim::batcher::{BatchModel, BatchMutant, RUN_ONCE};
-    let walk = Walk::<BatchModel>::new()
-        .seeds(SEEDS)
-        .env_prefix(None)
-        .model(|_| BatchModel::build(BatchMutant::NoTable));
-    let failure = try_campaign(&walk, &[]).expect_err("the mutant is caught");
-    assert!(failure.contains(RUN_ONCE), "{failure}");
-}
-
-#[test]
 fn a_local_read_is_caught_by_the_read_oracle() {
     caught(Flavor::compartments(), Mutant::LocalRead, READ_SEES_WRITES);
 }
@@ -312,8 +301,10 @@ fn a_writer_with_two_requests_in_flight_is_caught_by_the_liveness_judge() {
 
 #[test]
 fn a_site_longer_than_the_table_keeps_is_refused() {
-    use consensus_sim::batcher::BatchModel;
-    let walk = Walk::<BatchModel>::new().seeds(1).env_prefix(None);
+    let walk = consensus_sim::batcher::BatcherWalk::default()
+        .system()
+        .walk();
+    let walk = walk.seeds(1).env_prefix(None);
     let long = "batcher walk: a site name that runs on past the sixty-three bytes of a slot";
     let failure = try_campaign(&walk, &[long]).expect_err("a long site is refused");
     assert!(failure.contains("longer than"), "{failure}");

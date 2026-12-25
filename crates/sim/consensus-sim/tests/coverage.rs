@@ -31,7 +31,7 @@ use std::process::{Child, Command, Stdio};
 
 use consensus_sim::campaign::{Coverage, try_campaign};
 use consensus_sim::cluster::{Cluster, Flavor};
-use consensus_sim::decree::{DecreeModel, DecreeMutant};
+use consensus_sim::decree::DecreeWalk;
 use consensus_sim::probes::core_probes;
 use moonpool_walk::{Model, Walk};
 use paros_consensus::decree::Phase1Rule;
@@ -235,12 +235,15 @@ fn run(name: &str) -> Reached {
             } else {
                 Phase1Rule::EveryAcceptor
             };
-            let walk = explore(Walk::<DecreeModel>::new())
-                .model(move |_| DecreeModel::build(rule, DecreeMutant::None));
+            let walk = explore(DecreeWalk::new(rule).system().walk());
             try_campaign(&walk, &[])
         }
         "batcher" => try_campaign(
-            &explore(Walk::<consensus_sim::batcher::BatchModel>::new()),
+            &explore(
+                consensus_sim::batcher::BatcherWalk::default()
+                    .system()
+                    .walk(),
+            ),
             &[],
         ),
         other => panic!("no walk is called {other:?}"),

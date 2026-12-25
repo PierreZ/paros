@@ -178,17 +178,28 @@ module Decree {
     keepRun, keepProposers,
   }
 
-  /// The proposer `p` takes the vote of `a`. With a quorum it reports its value
-  /// chosen. A vote counts after a refusal too: a refusal takes no vote back.
-  action CountVote(p: int, a: int, b: int): bool = {
+  /// The value that the proposer `p` learns is chosen when it takes a vote of `a`
+  /// at the ballot `b`: its own value, with a new vote that makes a quorum or adds
+  /// to one. Else 0.
+  def learns(p: int, a: int, b: int): int = {
+    val d = decree.get(p)
+    val by = d.votedBy.union(Set(a))
+    if (d.bal == b and quorum(by) and by != d.votedBy) d.value else 0
+  }
+
+  /// The proposer `p` takes the vote of `a`, and reports `told` chosen, 0 for no
+  /// report. The same vote again is no report. A vote counts after a refusal
+  /// too: a refusal takes no vote back.
+  action CountVote(p: int, a: int, b: int, told: int): bool = {
     val d = decree.get(p)
     val counts = d.bal == b
     val by = d.votedBy.union(Set(a))
     all {
       votes.exists(v => v.acc == a and v.bal == b),
+      told == learns(p, a, b),
       decree' = if (counts) decree.set(p, { ...d, votedBy: by }) else decree,
-      reported' = if (counts and quorum(by))
-        reported.union(Set({ prop: p, bal: b, value: d.value })) else reported,
+      reported' = if (told > 0)
+        reported.union(Set({ prop: p, bal: b, value: told })) else reported,
       last' = last,
       opened' = opened, promises' = promises, proposals' = proposals,
       votes' = votes, refusals' = refusals,
@@ -276,7 +287,7 @@ module Decree {
       all {
         fresh != Set(),
         nondet m = fresh.oneOf()
-        CountVote(p, m.acc, m.bal),
+        CountVote(p, m.acc, m.bal, learns(p, m.acc, m.bal)),
       }
     },
     {

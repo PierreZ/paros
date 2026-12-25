@@ -4,16 +4,18 @@
 //! the model refuses a step that it alone refuses.
 
 use std::cell::RefCell;
-use std::path::Path;
+use std::panic::catch_unwind;
 use std::rc::Rc;
 
+use crate::script::{Script, load};
 use consensus_sim::campaign::{campaign, try_campaign};
 use consensus_sim::decree::{
-    Beside, DecreeModel, DecreeMutant, DecreeSteer, FOLLOWED, model_reach, reach as decree,
+    DecreeMsg, DecreeMutant, DecreeSteer, DecreeWalk, DecreeWorld, Pick, ProposerInput,
+    ProposerRole, model_reach, planted, reach as decree,
 };
 use consensus_sim::oracle::ledger::ONE_VALUE;
-use moonpool_quint::{Follower, Label, Refusal, Value, label};
-use moonpool_walk::Walk;
+use moonpool_quint::{Follower, Label, Value, label};
+use moonpool_walk::Harness;
 use paros_consensus::decree::Phase1Rule;
 
 /// Seeds of the walks of the correct core, for each Phase-1 rule.
@@ -25,38 +27,24 @@ const CONTROL_SEEDS: u64 = 100;
 
 /// The model, compiled once for a campaign.
 fn model() -> Follower {
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib/paros-consensus/models/Decree.qnt");
-    Follower::load(path)
-        .and_then(|model| model.invariant("safe"))
-        .unwrap_or_else(|error| panic!("{error}"))
+    load("Decree.qnt")
 }
 
-/// The walk of `rule` with `mutant`, and the model beside it.
-fn followed(rule: Phase1Rule, mutant: DecreeMutant, model: &Beside) -> Walk<DecreeModel> {
-    let model = Rc::clone(model);
-    Walk::new().model(move |_| DecreeModel::build(rule, mutant).beside(Rc::clone(&model)))
-}
-
-/// The walk where acceptors hold votes of different ballots, so Phase 1 hears
+/// The walks where acceptors hold votes of different ballots, so Phase 1 hears
 /// of more than one.
-fn lone_votes(mutant: DecreeMutant, model: &Beside) -> Walk<DecreeModel> {
-    let model = Rc::clone(model);
-    Walk::new().model(move |_| {
-        DecreeModel::build(Phase1Rule::Quorum, mutant)
-            .steered(DecreeSteer::LoneVotes)
-            .beside(Rc::clone(&model))
-    })
+fn lone_votes(mutant: DecreeMutant) -> DecreeWalk {
+    DecreeWalk::new(Phase1Rule::Quorum)
+        .with(mutant)
+        .steered(DecreeSteer::LoneVotes)
 }
 
 #[test]
 fn single_decree() {
-    let follower = Rc::new(RefCell::new(model()));
-    let beside: Beside = Rc::clone(&follower) as Beside;
+    let model = Rc::new(RefCell::new(model()));
+    let followed = |walk: DecreeWalk| walk.followed(Rc::clone(&model)).walk().seeds(SEEDS);
     for rule in [Phase1Rule::Quorum, Phase1Rule::EveryAcceptor] {
-        let walk = followed(rule, DecreeMutant::None, &beside).seeds(SEEDS);
         campaign(
-            &walk,
+            &followed(DecreeWalk::new(rule)),
             &[
                 decree::CHOSEN,
                 decree::ADOPTED,
@@ -70,18 +58,18 @@ fn single_decree() {
     }
     // Many crashes and few deliveries: a decree dies between two votes, and
     // the next one does not hear of the first.
-    let sparse = followed(Phase1Rule::Quorum, DecreeMutant::None, &beside)
-        .seeds(SEEDS)
+    let sparse = followed(DecreeWalk::new(Phase1Rule::Quorum))
         .chaos_steps(150)
         .crash_weights(20, 20)
         .deliver_weights(20, 45);
     campaign(&sparse, &[model_reach::SPLIT]);
-    let lone = lone_votes(DecreeMutant::None, &beside).seeds(SEEDS);
+    let lone = followed(lone_votes(DecreeMutant::None));
     campaign(&lone, &[decree::LOWER_LAST, decree::ADOPTED]);
     // The walks take every action of the model. No view has the name of these
-    // variables. The views show `decree` through `running`, `proposing`,
-    // `refused` and `waits`, and the steps read the others.
-    let follower = follower.borrow();
+    // variables: the views show `decree` through `running`, `proposing`,
+    // `refused` and `waits`, `CountVote` names what `reported` gets, and the
+    // steps read the others.
+    let model = model.borrow();
     let actions = [
         "Count",
         "CountRefusal",
@@ -93,13 +81,9 @@ fn single_decree() {
         "Refuse",
         "Vote",
     ];
-    assert!(
-        follower.taken().keys().eq(actions),
-        "{:?}",
-        follower.taken()
-    );
+    assert!(model.taken().keys().eq(actions), "{:?}", model.taken());
     assert_eq!(
-        follower.never_compared(),
+        model.never_compared(),
         [
             "acceptors",
             "every",
@@ -109,6 +93,7 @@ fn single_decree() {
             "proposals",
             "votes",
             "refusals",
+            "reported",
         ]
     );
 }
@@ -117,82 +102,90 @@ fn single_decree() {
 /// where the bug changes a step.
 #[test]
 fn the_model_refuses_each_planted_bug() {
-    let beside: Beside = Rc::new(RefCell::new(model()));
-    for (mutant, wanted) in [
-        (DecreeMutant::ForgetPromise, "prom["),
-        (DecreeMutant::HideVote, "no step Promise("),
-        (DecreeMutant::IgnoreVote, "proposing["),
-        (DecreeMutant::LastVote, "proposing["),
+    let model = Rc::new(RefCell::new(model()));
+    let quorum = |mutant| DecreeWalk::new(Phase1Rule::Quorum).with(mutant);
+    for (walk, wanted) in [
+        (quorum(DecreeMutant::ForgetPromise), "prom["),
+        (quorum(DecreeMutant::HideVote), "no step Promise("),
+        (quorum(DecreeMutant::IgnoreVote), "proposing["),
+        (lone_votes(DecreeMutant::LastVote), "proposing["),
     ] {
-        let walk = if mutant == DecreeMutant::LastVote {
-            lone_votes(mutant, &beside)
-        } else {
-            followed(Phase1Rule::Quorum, mutant, &beside)
-        };
-        let walk = walk.seeds(CONTROL_SEEDS).env_prefix(None);
-        let failure = try_campaign(&walk, &[]).expect_err("the model refuses the bug");
-        let line = failure.lines().find(|line| line.contains(FOLLOWED));
-        let line = line.unwrap_or_else(|| panic!("{mutant:?}: {failure}"));
-        eprintln!("{mutant:?}: {line}");
-        assert!(line.contains(wanted), "{mutant:?}: {failure}");
+        let system = walk.followed(Rc::clone(&model)).walk();
+        let system = system.seeds(CONTROL_SEEDS).env_prefix(None);
+        let failure = try_campaign(&system, &[]).expect_err("the model refuses the bug");
+        let line = failure.lines().next().unwrap_or_default();
+        eprintln!("{walk:?}: {line}");
+        assert!(line.contains(wanted), "{walk:?}: {failure}");
     }
 }
 
-/// The oracle over the durable votes needs no model: alone, it catches a lost
-/// promise and a prior vote that Phase 1 did not hear of.
+/// The oracle over the durable votes needs no model: alone, it catches a prior
+/// vote that Phase 1 did not hear of.
 #[test]
-fn one_value_catches_a_bug_of_the_driver_without_the_model() {
-    for mutant in [DecreeMutant::ForgetPromise, DecreeMutant::IgnoreVote] {
-        let walk = Walk::<DecreeModel>::new()
-            .seeds(CONTROL_SEEDS)
-            .crash_weights(12, 12)
-            .env_prefix(None)
-            .model(move |_| DecreeModel::build(Phase1Rule::Quorum, mutant));
-        let failure = try_campaign(&walk, &[]).expect_err("the mutant is caught");
-        assert!(failure.contains(ONE_VALUE), "{mutant:?}: {failure}");
-    }
+fn one_value_catches_an_ignored_vote_without_the_model() {
+    let walk = DecreeWalk::new(Phase1Rule::Quorum).with(DecreeMutant::IgnoreVote);
+    let walk = walk.system().walk();
+    let walk = walk
+        .seeds(CONTROL_SEEDS)
+        .crash_weights(12, 12)
+        .env_prefix(None);
+    let failure = try_campaign(&walk, &[]).expect_err("the mutant is caught");
+    assert!(failure.contains(ONE_VALUE), "{failure}");
 }
 
-/// A run of the model alone, by hand.
-struct Script(Follower);
+/// A run without the model, where acceptor 1 promises two ballots, crashes,
+/// and then gets the `Accept` of both.
+fn crash_between_two_ballots(mutant: DecreeMutant) -> Harness<DecreeWorld> {
+    let mut run = DecreeWalk::new(Phase1Rule::Quorum)
+        .with(mutant)
+        .system()
+        .harness(1);
+    // Each proposer gets a quorum of promises, and both have acceptor 1.
+    for (proposer, acceptors) in [(10, [0, 1]), (11, [1, 2])] {
+        run.with(|world, cx| {
+            world.input::<ProposerRole>(proposer, ProposerInput::Open(Pick(proposer)), cx);
+        });
+        for acceptor in acceptors {
+            assert!(run.deliver_where(|m| m.to == acceptor
+                && matches!(m.message, DecreeMsg::Prepare { from, .. } if from.0 == proposer)));
+            assert!(run.deliver_where(|m| m.to == proposer
+                && matches!(m.message, DecreeMsg::Promise { from, .. } if from.0 == acceptor)));
+        }
+    }
+    run.with(|world, cx| world.crash_losing(1, 0, cx));
+    run.restart(&1);
+    for (proposer, acceptors) in [(10, [0, 1]), (11, [1, 2])] {
+        for acceptor in acceptors {
+            assert!(run.deliver_where(|m| m.to == acceptor
+                && matches!(m.message, DecreeMsg::Accept { from, .. } if from.0 == proposer)));
+        }
+    }
+    run
+}
 
-impl Script {
-    fn start(every: bool) -> Self {
-        let mut model = model();
-        let start = label!(
+/// The same oracle catches a promise that a crash lost, in the schedule that
+/// needs the promise. The correct core keeps it, and refuses the lower ballot.
+#[test]
+fn one_value_catches_a_lost_promise_without_the_model() {
+    let kept = crash_between_two_ballots(DecreeMutant::None);
+    assert!(!planted(&kept.into_run()), "a synced promise is never lost");
+    let lost = catch_unwind(|| drop(crash_between_two_ballots(DecreeMutant::ForgetPromise)));
+    let lost = lost.expect_err("the mutant is caught");
+    let why = lost.downcast_ref::<String>().map_or("", String::as_str);
+    assert!(why.contains(ONE_VALUE), "{why}");
+}
+
+/// A run of the model alone.
+fn start(every: bool) -> Script {
+    Script::start(
+        model(),
+        &label!(
             "start",
             names = Value::set(0..3),
             proposers = Value::set([10, 11]),
             all_promise = every,
-        );
-        model.start(&start).unwrap_or_else(|why| panic!("{why}"));
-        Self(model)
-    }
-
-    /// The model takes the step.
-    fn takes(&mut self, label: &Label) -> &mut Self {
-        self.0
-            .follow(label)
-            .unwrap_or_else(|why| panic!("a step of Paxos: {why}"));
-        self
-    }
-
-    /// The model refuses the step, because of `guard`.
-    fn refuses(&mut self, label: &Label, guard: &str) -> &mut Self {
-        let result = self.0.follow(label);
-        assert!(
-            matches!(result, Err(Refusal::NoStep { .. })),
-            "{guard}: {label}: {result:?}"
-        );
-        self
-    }
-
-    /// The definition `name` of the model is `value`.
-    fn holds(&mut self, name: &str, value: &Value) -> &mut Self {
-        let model = self.0.get(name).unwrap_or_else(|why| panic!("{why}"));
-        assert_eq!(&model, value, "{name}");
-        self
-    }
+        ),
+    )
 }
 
 fn open(p: u64, b: u64, v: u64) -> Label {
@@ -216,6 +209,10 @@ fn refuse(b: u64, n: u64) -> Label {
     label!("Refuse", a = 1, p = 10, b = b, n = n)
 }
 
+fn count_vote(p: u64, a: u64, b: u64, told: u64) -> Label {
+    label!("CountVote", p = p, a = a, b = b, told = told)
+}
+
 fn count_refusal(p: u64, n: u64) -> Label {
     label!("CountRefusal", p = p, n = n)
 }
@@ -234,8 +231,7 @@ fn refused(ten: u64, eleven: u64) -> Value {
 /// refuses, or a choice that this rule alone makes.
 #[test]
 fn each_rule_of_the_model_has_its_control() {
-    let mut run = Script::start(false);
-    let count_vote = |p: u64, a: u64, b: u64| label!("CountVote", p = p, a = a, b = b);
+    let mut run = start(false);
 
     // Ballot 2 gets one vote, for the value 20.
     run.refuses(&open(10, 2, 0), "a value is positive")
@@ -292,8 +288,8 @@ fn each_rule_of_the_model_has_its_control() {
         .takes(&vote(1, 3, 30))
         .holds("split", &Value::Bool(true))
         .holds("chosen", &Value::set(Vec::<u64>::new()))
-        .refuses(&count_vote(11, 2, 3), "a counted vote was sent")
-        .takes(&count_vote(11, 1, 3))
+        .refuses(&count_vote(11, 2, 3, 30), "a counted vote was sent")
+        .takes(&count_vote(11, 1, 3, 0))
         .holds("learned", &Value::Bool(false));
 
     // Ballot 4 hears of the votes at 2 and 3, and takes the higher one.
@@ -315,14 +311,25 @@ fn each_rule_of_the_model_has_its_control() {
         .holds("proposing", &proposing(0, 30))
         .takes(&count(10, 1, 4, 3, 30))
         .holds("proposing", &proposing(30, 30))
-        .refuses(&count_vote(10, 1, 4), "a counted vote is of the ballot")
+        .refuses(&count_vote(10, 1, 4, 0), "a counted vote is of the ballot")
         .takes(&vote(1, 4, 30))
         // A vote of an older ballot does not count.
-        .takes(&count_vote(10, 0, 2))
-        .takes(&count_vote(10, 1, 4))
+        .takes(&count_vote(10, 0, 2, 0))
+        .takes(&count_vote(10, 1, 4, 0))
+        .refuses(
+            &count_vote(10, 0, 2, 30),
+            "a vote of an older ballot makes no quorum",
+        )
+        .takes(&count_vote(10, 0, 2, 0))
         .holds("learned", &Value::Bool(false))
         .takes(&vote(2, 3, 30))
-        .takes(&count_vote(11, 2, 3))
+        .refuses(&count_vote(11, 2, 3, 0), "a quorum of votes is a report")
+        .refuses(&count_vote(11, 2, 3, 31), "a report is the proposed value")
+        .takes(&count_vote(11, 2, 3, 30))
+        .refuses(
+            &count_vote(11, 2, 3, 30),
+            "the same vote again is no report",
+        )
         .holds("learned", &Value::Bool(true))
         .holds("chosen", &Value::set([30]))
         // A crash takes the decree, and no disk.
@@ -341,7 +348,7 @@ fn each_rule_of_the_model_has_its_control() {
 /// messages does not matter.
 #[test]
 fn the_model_keeps_the_highest_vote_and_the_highest_refusal() {
-    let mut run = Script::start(false);
+    let mut run = start(false);
     // Two ballots leave one vote each.
     run.takes(&open(10, 2, 20))
         .takes(&promise(0, 2, 0, 0))
@@ -389,7 +396,7 @@ fn the_model_keeps_the_highest_vote_and_the_highest_refusal() {
 /// `Phase1Rule::EveryAcceptor`: a quorum of promises does not end Phase 1.
 #[test]
 fn every_acceptor_must_promise_under_the_second_rule() {
-    let mut run = Script::start(true);
+    let mut run = start(true);
     run.takes(&open(10, 2, 20))
         .takes(&promise(0, 2, 0, 0))
         .takes(&promise(1, 2, 0, 0))

@@ -53,7 +53,8 @@ is in `docs/design/paper-departures.md`.
 
 ## Models
 
-`models/` holds the Quint model of a role: `Decree.qnt` for `decree` and `acceptor`. A walk of
+`models/` holds the Quint model of a role: `Decree.qnt` for `decree` and `acceptor`, `Batcher.qnt`
+for `batcher`. A walk of
 `consensus-sim` gives each step of the code to it (`docs/walk-traces.md`). A change of a rule of
 the role changes the model in the same PR, from the paper. The crate itself never reads the file.
 

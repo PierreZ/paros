@@ -6,9 +6,6 @@ use consensus_sim::cluster::{Cluster, Flavor, reach};
 use moonpool_walk::Walk;
 use paros_consensus::journal::WriterMode;
 
-/// Seeds of the batcher walk.
-const SEEDS: u64 = 2 * consensus_sim::cluster::SEEDS;
-
 /// The sites every flavor of the cluster reaches.
 const COMMON: &[&str] = &[
     reach::CHOSEN,
@@ -71,20 +68,3 @@ macro_rules! walks {
 }
 
 consensus_sim::for_each_flavor!(walks);
-
-#[test]
-fn batcher() {
-    use consensus_sim::batcher::{BatchModel, reach as batch};
-    let walk = Walk::<BatchModel>::new().seeds(SEEDS);
-    campaign(
-        &walk,
-        &[
-            batch::MERGED,
-            batch::SCATTERED,
-            batch::ALONE,
-            batch::TWICE,
-            batch::RESENT,
-            batch::EMPTY_MERGED,
-        ],
-    );
-}

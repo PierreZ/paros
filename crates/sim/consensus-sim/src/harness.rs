@@ -20,9 +20,9 @@
 use moonpool_walk::Walk;
 use paros_consensus::decree::Phase1Rule;
 
-use crate::batcher::{self, BatchEvent, BatchModel, BatchMutant};
+use crate::batcher::{self, BatchEvent, BatchMutant, BatcherWalk, BatcherWorld};
 use crate::cluster::{Cluster, ClusterEvent, Flavor, Mutant, Rule, Spec, Steer, TAUGHT};
-use crate::decree::{self, DecreeEvent, DecreeModel, DecreeMutant};
+use crate::decree::{self, DecreeEvent, DecreeMutant, DecreeWalk, DecreeWorld};
 use crate::trace::Trace;
 
 /// The seeds a harness searches for walks that meet its rules, from seed 1.
@@ -172,12 +172,9 @@ impl Harness {
                     DECREE_RULES,
                     MAX_EVENTS,
                     |seed| {
-                        decree_walk(rule, DecreeMutant::None)
-                            .replay(seed)
-                            .unwrap_or_else(|failure| panic!("{failure}"))
-                            .events()
-                            .copied()
-                            .collect()
+                        let run = decree_walk(rule, DecreeMutant::None).replay(seed);
+                        let run = run.unwrap_or_else(|failure| panic!("{failure}"));
+                        decree::events(&run).to_vec()
                     },
                     |events| decree::trace(rule, events),
                 )
@@ -186,12 +183,8 @@ impl Harness {
                 BATCHER_RULES,
                 MAX_EVENTS,
                 |seed| {
-                    batcher_walk(BatchMutant::None)
-                        .replay(seed)
-                        .unwrap_or_else(|failure| panic!("{failure}"))
-                        .events()
-                        .cloned()
-                        .collect()
+                    let run = batcher_walk(BatchMutant::None).replay(seed);
+                    batcher::events(&run.unwrap_or_else(|failure| panic!("{failure}")))
                 },
                 |events| batcher::trace(events),
             ),
@@ -300,17 +293,12 @@ impl Control {
             match self {
                 Self::Decree(mutant) => {
                     let run = decree_walk(Phase1Rule::Quorum, *mutant).replay(seed).ok()?;
-                    let events: Vec<DecreeEvent> = run.events().copied().collect();
-                    events
-                        .iter()
-                        .any(|e| matches!(e, DecreeEvent::Planted))
-                        .then(|| decree::trace(Phase1Rule::Quorum, &events))
+                    decree::planted(&run)
+                        .then(|| decree::trace(Phase1Rule::Quorum, decree::events(&run)))
                 }
                 Self::BatcherReverseLane => {
                     let run = batcher_walk(BatchMutant::ReverseLane).replay(seed).ok()?;
-                    run.events()
-                        .any(|e| matches!(e, BatchEvent::Planted))
-                        .then(|| batcher::trace(run.events()))
+                    batcher::planted(&run).then(|| batcher::trace(&batcher::events(&run)))
                 }
                 Self::Cluster {
                     spec,
@@ -513,12 +501,14 @@ fn search<E, R: Met<E>>(
 }
 
 /// Short decree walks with many crashes: a trace of a few dozen events.
-fn decree_walk(rule: Phase1Rule, mutant: DecreeMutant) -> Walk<DecreeModel> {
-    Walk::<DecreeModel>::new()
+fn decree_walk(rule: Phase1Rule, mutant: DecreeMutant) -> Walk<DecreeWorld> {
+    DecreeWalk::new(rule)
+        .with(mutant)
+        .system()
+        .walk()
         .chaos_steps(150)
         .crash_weights(12, 12)
         .env_prefix(None)
-        .model(move |_| DecreeModel::build(rule, mutant))
 }
 
 /// The steps some decree walk must take.
@@ -535,11 +525,12 @@ const DECREE_RULES: &[EventRule<DecreeEvent>] = &[
     }),
 ];
 
-fn batcher_walk(mutant: BatchMutant) -> Walk<BatchModel> {
-    Walk::<BatchModel>::new()
+fn batcher_walk(mutant: BatchMutant) -> Walk<BatcherWorld> {
+    BatcherWalk::with(mutant)
+        .system()
+        .walk()
         .chaos_steps(60)
         .env_prefix(None)
-        .model(move |_| BatchModel::build(mutant))
 }
 
 /// The steps some batcher walk must take.

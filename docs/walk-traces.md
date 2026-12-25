@@ -26,11 +26,16 @@ A trace is checked after the run, by a tool. A Quint model can also follow the w
 process: after each step of the code, the model takes the same step, and both must have the same
 state. So a wrong step is red where it happens, on each seed.
 
-The decree walk has one: `crates/lib/paros-consensus/models/Decree.qnt`, beside the crate of the
-role. `DecreeModel::beside` gives it to the walk, and `crates/sim/consensus-sim/tests/decree.rs`
-runs it. The coverage gate and the trace harness walk the decree without it. The other walks have no model yet
-(<https://github.com/PierreZ/moonpool/issues/933>). The planted bugs of the decree
-(`DecreeMutant`), which the oracles miss on many seeds, each turn the model red.
+Two walks have one, beside the crate of the role in `crates/lib/paros-consensus/models/`:
+
+| Walk | Model | Test in `crates/sim/consensus-sim/tests/models/` |
+|---|---|---|
+| the single decree (`DecreeWalk::followed`) | `Decree.qnt` | `decree.rs` |
+| the batcher and the unbatcher (`BatcherWalk::followed`) | `Batcher.qnt` | `batcher.rs` |
+
+The coverage gate and the trace harness run these walks without the model. The walks of the cell
+have no model yet (#2193 (a model for the cell walk)). The planted bugs of the two walks
+(`DecreeMutant`, `BatchMutant`), which the oracles miss on many seeds, each turn the model red.
 
 A model file lives in the crate of its role, because it states the rules of that role, and more
 than one walk can use it. The program `quint` of the dev shell also runs it alone. These commands
@@ -44,9 +49,21 @@ quint run Decree.qnt --invariant safe --max-steps 40 --max-samples 100000
 quint run Decree.qnt --invariant neverSplit --max-steps 40 --max-samples 100000
 # Every state. Set BALLOTS to 1.to(2) first.
 quint verify Decree.qnt --backend tlc --invariant safe
+# The batcher.
+quint run Batcher.qnt --invariant safe --max-steps 60 --max-samples 50000
+quint run Batcher.qnt --invariant neverMerged --max-steps 60 --max-samples 50000
+quint run Batcher.qnt --invariant neverAnswered --max-steps 60 --max-samples 50000
+# Every state. Set the clients and the journals of `init`, and COUNTS, to one of the sizes below.
+quint verify Batcher.qnt --backend tlc --invariant safe
 ```
 
-With two ballots, three acceptors and two proposers, TLC explores every state (6.3 million) in about four minutes on four cores.
+TLC explores every state of these sizes, on four cores:
+
+| Model | Size | States | Time |
+|---|---|---|---|
+| `Decree.qnt` | two ballots, three acceptors, two proposers | 6.3 million | 4 min |
+| `Batcher.qnt` | two clients with one write each, one journal | 5.5 million | 6 min |
+| `Batcher.qnt` | one client with two writes, two journals | 0.2 million | 12 s |
 
 ## The hand models
 
