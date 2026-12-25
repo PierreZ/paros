@@ -2059,3 +2059,33 @@ fn a_replica_asks_for_the_next_page_at_once() {
         "the beat's commit is reached"
     );
 }
+
+/// A replica pulls nothing on a beat while an answer comes, as a node does
+/// (#2189): the first beat after a page that another one follows asks for
+/// nothing, and the second one is the retry.
+#[test]
+fn a_replica_waits_one_beat_for_the_rest_of_an_answer() {
+    let mut replica = plain_replica(Limits::DEFAULT);
+    let pulled = |replica: &mut ReplicaNode, number: u64| -> Vec<Slot> {
+        let mut message = heartbeat(0, 1, Some(Slot(5)), Some(majority(&[0, 1, 2])), None);
+        if let Message::Heartbeat { beat, .. } = &mut message {
+            *beat = number;
+        }
+        replica.step(message);
+        sent(replica)
+            .into_iter()
+            .filter_map(|(_, m)| match m {
+                Message::CatchUpRequest { from_slot, .. } => Some(from_slot),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(pulled(&mut replica, 1), vec![Slot(0)], "the beat pulls");
+    replica.step(Message::CatchUpResponse {
+        from: NodeId(0),
+        entries: BTreeMap::from([(Slot(0), (ballot(1), cmd(0)))]),
+        ends: None,
+    });
+    assert!(pulled(&mut replica, 2).is_empty(), "more is on its way");
+    assert_eq!(pulled(&mut replica, 3), vec![Slot(1)], "the retry");
+}

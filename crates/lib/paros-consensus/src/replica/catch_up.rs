@@ -166,7 +166,7 @@ impl CatchUp {
     /// driver may send copies of its last beat while its disk holds it: a
     /// learner that compared its chosen prefix with each of them would ask for
     /// the same page, or push it, one time for each copy, and the sender would
-    /// find them all at once. The next beat asks again for what was lost. Zero
+    /// find them all at once. A later beat asks again for what was lost. Zero
     /// is a beat with no number: it is never a copy.
     pub(crate) fn first_of(&mut self, ballot: Ballot, number: u64) -> bool {
         let copy = number > 0 && self.beat == Some((ballot, number));
@@ -181,8 +181,9 @@ impl CatchUp {
     /// Whether the learner, when it is behind, pulls for this beat: not while
     /// an answer still comes. On a slow link the pages of one answer outlast a
     /// beat, and a pull inside it would bring all the pages in flight again.
-    /// When the rest is lost, no page comes, and the beat after this one
-    /// pulls.
+    /// When the rest is lost, no page comes, and the second beat after the last
+    /// page pulls. A link that takes longer than a beat for one page still
+    /// gets a pull for each beat with no page.
     pub(crate) fn heard_beat(&mut self, commit: Option<Slot>) -> bool {
         self.heard = self.heard.max(commit);
         !std::mem::take(&mut self.coming)

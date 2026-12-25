@@ -43,11 +43,11 @@ const _: () = assert!(APPLY_BATCH > 0);
 
 /// The most decided slots one `CatchUpResponse` carries. A lagging peer that
 /// needs more asks for the next pages when an answer ends below what a beat
-/// told of (`CatchUp::asks_more`), and again on
-/// a beat that finds no answer on its way, the retry; so a large backlog drains over several pages,
-/// never one unbounded message. The server cuts each page at
-/// this bound, and a receiver ignores a longer page: a correct peer never
-/// sends one (decision 30, the trust rule).
+/// told of (`CatchUp::asks_more`), and again on a beat that finds no answer
+/// on its way, the retry; so a large backlog drains over several pages, never
+/// one unbounded message. The server cuts each page at this bound, and a
+/// receiver ignores a longer page: a correct peer never sends one
+/// (decision 30, the trust rule).
 pub const CATCHUP_BATCH: usize = 64;
 
 // A replay page that carries nothing could never heal a laggard.

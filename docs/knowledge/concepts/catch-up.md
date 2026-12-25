@@ -59,9 +59,9 @@ matter.
    #2178), so a long backlog drains at the pace of the answers. Only the end of an answer to the
    newest request asks: two answers can overlap, for example after a stalled repair asked too, and
    the end of the older one asks nothing. So at most one such request is in flight between two
-   beats (`overlapping_answers_keep_one_chain_of_requests`), and on a slow link no page crosses two
-   times (`a_beat_inside_an_answer_asks_for_nothing`). When the rest of an answer is lost, the
-   second beat after it pulls again. A replica of the tier does the same.
+   beats (`overlapping_answers_keep_one_chain_of_requests`), and while each beat finds a new page, no
+   page crosses two times (`a_beat_inside_an_answer_asks_for_nothing`). When the rest of an answer is
+   lost, the second beat after the last page pulls again. A replica of the tier does the same.
 
 ```mermaid
 sequenceDiagram
@@ -137,7 +137,8 @@ Phase-1 answers stay what they were (`"a trim-point jump never moves the promise
 
 - A follower behind a live leader catches up at the pace of the answers: each answer that
   ends below the beat's commit asks for the next one. A lost page inside an answer costs one more
-  request, and a lost first page, a lost end or a lost request costs one or two beats.
+  request, and the pages after it cross again. After a lost first page, end or request, the second
+  beat after the last page that came is the retry; pages of an older answer count too.
 - A follower whose path to the leader is dead still catches up from any peer after the
   fallback (#641). The beats of that leader do not end the chain with the peer that answers.
 - A leader behind its followers catches up through the push.
@@ -153,8 +154,9 @@ Phase-1 answers stay what they were (`"a trim-point jump never moves the promise
   runs no application, #186), not a snapshot of user data.
 - At most one request for the next slots is in flight between two beats: only the end of the newest
   answer asks again, and a beat pulls only when no answer comes. That pull heals a lost request.
-  Before the first page of an answer came, each beat pulls, so on a link slower than a beat the first
-  answer comes more than one time.
+  Before the first page of an answer came, each beat pulls, and so does each second beat with no page
+  between. So on a link that takes longer than a beat (50 ms) for one page, whole answers cross more
+  than one time, and a backlog of several small pages drains slower than one page for each request.
 
 ## 9. In paros
 
