@@ -449,7 +449,10 @@ fn a_journal_that_gave_no_answer_is_never_healthy() {
         ..users(&mut facts).clone()
     };
     assert_eq!(state(&facts, "acme/users"), JournalState::NoAnswer);
-    assert_eq!(value(&facts, "Health"), "Unknown (the state of 1 journal)");
+    assert_eq!(
+        value(&facts, "Health"),
+        "Unknown (1 journal does not answer)"
+    );
     assert_eq!(value(&facts, "Fault tolerance"), "unknown");
     assert_eq!(value(&facts, "Fewest spares left"), "unknown");
     assert_eq!(
