@@ -33,10 +33,41 @@ up() {
   echo "Waiting for the cell"
   for _ in $(seq 60); do
     ! available || return 0
+    # A cell of five can work with one or two machines down, and not with three.
+    ended 3
     sleep 1
   done
   docker compose exec -T shell parosctl status >&2 || true
+  ended 1
   fail "the cell is not available: \`docker compose ps' and \`docker compose logs' say why"
+}
+
+# ended LEAST: fails when LEAST machines or more ended by themselves, and says
+# why. The loop of compose.yaml starts a machine again after each failure that a
+# new start can cure.
+ended() {
+  local machines machine count old=() end
+  machines=$(docker compose ps --all --status exited --services | grep '^parosd') || return 0
+  count=$(wc -l <<<"$machines")
+  [ "$count" -ge "$1" ] || return 0
+  for machine in $machines; do
+    end=$(docker compose logs --no-log-prefix --tail 5 "$machine" 2>&1) || true
+    [[ "$end" != *"of another version"* ]] || old+=("$machine")
+  done
+  case ${#old[@]} in
+    0)
+      fail "$machine ended, and a new start does not help. The end of its log:
+$end"
+      ;;
+    1)
+      fail "the disk of ${old[0]} is of another version of paros, and this version cannot read it.
+\`nix run .#compose -- wipe ${old[0]#parosd}' gives it an empty disk"
+      ;;
+    *)
+      fail "the disks of ${old[*]} are of another version of paros, and this version cannot read them.
+\`docker compose down -v' deletes the cell and its records. Then run this command again"
+      ;;
+  esac
 }
 
 # Whether the cell answers and has a controller.

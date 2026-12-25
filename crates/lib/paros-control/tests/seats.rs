@@ -562,6 +562,14 @@ fn index_tasks(cell: &Cell, n: u64) -> BTreeSet<Task> {
     cell.bookings().flat_map(of).collect()
 }
 
+/// The tasks of [`index_tasks`] that keep nothing on disk. A replica has a
+/// store, so only a machine with its seat runs it.
+fn diskless(cell: &Cell, n: u64) -> BTreeSet<Task> {
+    let mut tasks = index_tasks(cell, n);
+    tasks.retain(|task| !matches!(task.role, Role::Replica(_)));
+    tasks
+}
+
 /// The tasks that the machine of `manifest` runs, all with no seat.
 fn inherits(manifest: &Manifest, cell: &Cell) -> BTreeSet<Task> {
     let work = work(manifest, Some(cell));
@@ -586,8 +594,8 @@ fn an_empty_machine_runs_the_tasks_with_no_disk_of_its_address() {
     // No node, no matchmaker and no controller of a journal.
     let formed = Cell::formed(&plan(5));
     assert_eq!(work(&manifest, None), work(&manifest, Some(&formed)));
-    assert_eq!(inherits(&manifest, &formed), index_tasks(&formed, 5));
-    let all = index_tasks(&cell, 5);
+    assert_eq!(inherits(&manifest, &formed), diskless(&formed, 5));
+    let all = diskless(&cell, 5);
     assert_eq!(inherits(&manifest, &cell), all);
     // The controller took it, and gave no seat.
     replace(&mut cell, 5, 50);
@@ -595,7 +603,9 @@ fn an_empty_machine_runs_the_tasks_with_no_disk_of_its_address() {
 
     seat_all(&mut cell);
     let seated = work(&manifest, Some(&cell));
-    for task in &all {
+    let seats = index_tasks(&cell, 5);
+    assert!(seats.len() > all.len(), "a replica waits for its seat");
+    for task in &seats {
         assert_eq!(seated[task].start, Start::First, "{task:?}");
     }
     // A cell that it read before the seats takes nothing away.
@@ -617,7 +627,7 @@ fn a_machine_that_lost_two_disks_inherits_each_task_one_time() {
     replace(&mut cell, 5, 51);
     let mut manifest = Manifest::new(MachineId(51), socket(5));
     manifest.take(plan(5)).expect("no plan before");
-    assert_eq!(inherits(&manifest, &cell), index_tasks(&cell, 5));
+    assert_eq!(inherits(&manifest, &cell), diskless(&cell, 5));
     let mut stranger = Manifest::new(MachineId(9), socket(9));
     stranger.take(plan(5)).expect("no plan before");
     assert!(inherits(&stranger, &cell).is_empty());

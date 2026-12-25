@@ -201,6 +201,18 @@ pub const MUST_REACH: &[Must] = &[
         "a node steps the packets that wait behind its input, and persists them once (group commit)",
     ),
     mark(
+        "paros-journal: learned slots waited their whole time",
+        "a quiet task writes the learned slots that waited for a sync (`Tunables::learned_wait`)",
+    ),
+    mark(
+        "paros-journal: many learned slots go to the disk with no sync",
+        "a task writes many learned slots before a sync comes (a buggify lowers the number)",
+    ),
+    mark(
+        "journal-sim: a crash takes learned slots that waited",
+        "a crash takes learned slots that no report named: the task learns them again",
+    ),
+    mark(
         "paros-journal: a replica persists the packets that wait at once",
         "a replica steps the packets that wait behind its input, and persists them once (group commit)",
     ),
@@ -412,6 +424,15 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "paros-journal: a node rests after a whole scrub",
         "a node whose store a pass found whole waits before the next pass \
+         (`Tunables::scrub_pass_rest`)",
+    ),
+    mark(
+        "paros-journal: a replica rests from its scrub",
+        "a replica leaves its disk to the journal after a scrub (`Tunables::scrub_rest`)",
+    ),
+    mark(
+        "paros-journal: a replica rests after a whole scrub",
+        "a replica whose store a pass found whole waits before the next pass \
          (`Tunables::scrub_pass_rest`)",
     ),
     mark(
