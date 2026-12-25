@@ -965,32 +965,35 @@ fn blocked(config: &AcceptorConfig, set: &MatchmakerSet, voters: &[&MatchmakerFe
 
 /// Rule 1b: with no leader, or while rule 2 holds on a node above the
 /// leader, the adoption of a registered configuration by the lowest fresh
-/// node whose campaign configuration is blocked. `None`
-/// when no set is in force, no such node exists, or no registration of a
-/// fresh, active member of the set in force passes the rule.
+/// node whose campaign configuration is blocked and for which a
+/// registration passes the rule: a node that no registration suits does not
+/// stop the search. `None` when no set is in force or no such node exists.
 fn adoption(view: &View, policy: &Policy) -> Option<Order> {
     let (set, voters) = set_in_force(view, policy)?;
     let fresh = fresh_nodes(view, policy);
-    let victim = view
+    let (victim, at, config) = view
         .nodes()
         .values()
         .filter(|aged| aged.age <= policy.max_age)
         .map(|aged| &aged.feedback)
         .filter(|node| node.leading.is_none() && !node.retire_mark.checked)
-        .find(|node| blocked(&node.campaign, set, &voters))?;
-    let (at, config) = voters
-        .iter()
-        .filter_map(|feedback| feedback.unretired.as_ref())
-        .filter(|(_, config)| {
-            !blocked(config, set, &voters)
-                && config
-                    .members()
-                    .iter()
-                    .all(|member| victim.pool.contains(member))
-                && keeps_the_tier(&victim.acceptors, config)
-                && is_live(config, &fresh)
-        })
-        .max_by_key(|(at, _)| *at)?;
+        .filter(|node| blocked(&node.campaign, set, &voters))
+        .find_map(|victim| {
+            voters
+                .iter()
+                .filter_map(|feedback| feedback.unretired.as_ref())
+                .filter(|(_, config)| {
+                    !blocked(config, set, &voters)
+                        && config
+                            .members()
+                            .iter()
+                            .all(|member| victim.pool.contains(member))
+                        && keeps_the_tier(&victim.acceptors, config)
+                        && is_live(config, &fresh)
+                })
+                .max_by_key(|(at, _)| *at)
+                .map(|(at, config)| (victim, at, config))
+        })?;
     assert!(
         victim.leading.is_none() && !victim.retire_mark.checked,
         "an adoption goes to a node that neither leads nor retired"

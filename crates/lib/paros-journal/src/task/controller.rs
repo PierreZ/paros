@@ -784,14 +784,19 @@ impl<'a, N: Network> Controller<'a, N> {
     /// configuration is a prior configuration of the leader, which the
     /// leader reports while it is in force, so the belief adds nothing,
     /// and a node that left by that move is a spare again.
+    /// The feedback of the nodes that reported within the policy's age.
+    fn fresh_feedback(
+        &self,
+    ) -> impl Iterator<Item = &paros_consensus::contract::feedback::NodeFeedback> {
+        self.view
+            .nodes()
+            .values()
+            .filter(|aged| aged.age <= self.policy.max_age)
+            .map(|aged| &aged.feedback)
+    }
+
     fn members(&self) -> BTreeSet<NodeId> {
-        let fresh = || {
-            self.view
-                .nodes()
-                .values()
-                .filter(|aged| aged.age <= self.policy.max_age)
-                .map(|aged| &aged.feedback)
-        };
+        let fresh = || self.fresh_feedback();
         let led = fresh()
             .filter(|node| node.leading.is_some())
             .map(|node| (node.ballot, node.since))
@@ -1011,13 +1016,7 @@ impl<'a, N: Network> Controller<'a, N> {
         // A fresh leader that no fresh node is above replaces every
         // campaign configuration: no adoption is needed any more. A node
         // above it refuses its beats, and rule 1b may still adopt for it.
-        let fresh = || {
-            self.view
-                .nodes()
-                .values()
-                .filter(|aged| aged.age <= self.policy.max_age)
-                .map(|aged| &aged.feedback)
-        };
+        let fresh = || self.fresh_feedback();
         let led = fresh()
             .filter(|node| node.leading.is_some())
             .map(|node| node.ballot)

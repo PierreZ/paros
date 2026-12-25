@@ -2915,8 +2915,11 @@ fn rule_1b_skips_a_candidate_with_no_live_quorum() {
     assert_eq!(decide(&view), Decision::Hold(HoldReason::NoLeader));
 }
 
+/// A blocked node that cannot address the members of the registration does
+/// not stop the search: the next blocked node gets the adoption, and its
+/// leadership then heals the first one.
 #[test]
-fn rule_1b_skips_a_candidate_outside_the_pool_of_the_node() {
+fn rule_1b_passes_over_a_node_outside_whose_pool_the_candidate_lies() {
     let kept = Some((ballot(3, 2), majority(&[2, 3, 4])));
     let mut view = blocked_view(&[kept.clone(), kept, None]);
     view.observe_node(NodeFeedback {
@@ -2925,8 +2928,25 @@ fn rule_1b_skips_a_candidate_outside_the_pool_of_the_node() {
     });
     assert_eq!(
         decide(&view),
+        adopt(3, ballot(3, 2), majority(&[2, 3, 4])),
+        "node 2 cannot address node 4, so node 3 adopts"
+    );
+}
+
+#[test]
+fn rule_1b_gives_nothing_when_no_blocked_node_can_address_the_candidate() {
+    let kept = Some((ballot(3, 2), majority(&[2, 3, 4])));
+    let mut view = blocked_view(&[kept.clone(), kept, None]);
+    for id in [2, 3, 4] {
+        view.observe_node(NodeFeedback {
+            pool: ids(&[1, 2, 3]),
+            ..follower(id, &majority(&[1, 2, 3]))
+        });
+    }
+    assert_eq!(
+        decide(&view),
         Decision::Hold(HoldReason::NoLeader),
-        "node 2, the lowest blocked node, cannot address node 4"
+        "no blocked node can address node 4"
     );
 }
 
@@ -2968,7 +2988,7 @@ fn rule_1b_skips_a_candidate_that_changes_the_tier_of_the_node() {
     });
     assert_eq!(
         decide(&view),
-        Decision::Hold(HoldReason::NoLeader),
-        "node 2, the lowest blocked node, refuses a configuration with no replica tier"
+        adopt(3, ballot(3, 2), majority(&[2, 3, 4])),
+        "node 2 keeps a replica tier that the candidate drops, so node 3 adopts"
     );
 }
