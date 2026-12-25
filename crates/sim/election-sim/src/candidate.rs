@@ -1,7 +1,7 @@
 //! The program of one member, in a process of its own: a candidate, and an
 //! observer beside it on the same handle.
 //!
-//! Until the quiet tail, the candidate waits for its turn, leads for a
+//! Until the attacks stop, the candidate waits for its turn, leads for a
 //! while, and then resigns, waits again with the same session, or forgets all
 //! it knew and starts again as a new candidate, as after a crash. It also
 //! gives up a wait, and its whole program stops at times and starts again. A

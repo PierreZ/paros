@@ -12,7 +12,7 @@ new candidate.
 
 ## A run
 
-1. **Faults on** (45 s). The seed draws the work of the run: 1 to 4 terms,
+1. **Faults on** (45 s). The seed draws the work of the run: 1 to 4 won turns,
    and one truncate on most seeds. The members go on when it is done. A candidate waits for its turn, leads for a while, and
    resigns, waits again with the same session, or forgets its session. It also
    gives up a wait. A leader is cut from the journal at times, for longer than
@@ -26,7 +26,7 @@ new candidate.
 2. **Faults off, moves on** (15 s). The faults of the journal stop. The members
    go on, so every level reaches the moves that need many calls. Then the
    members and their lines attack no more. A leader resigns only while the work asks
-   for more terms, and else it leads on until the truncates are done. A run that does not end it within 120 s after the faults
+   for more won turns, and else it leads on until the truncates are done. A run that does not end it within 120 s after the faults
    stopped is red, and the error names what is left (`liveness: the work did not
    end ...: 0 of 1 truncates`).
 3. **Quiet tail.** A candidate now only leads when it has the turn. The journal
@@ -34,17 +34,16 @@ new candidate.
    run ends when one leader stayed, the journal got shorter twice, and no
    record is missing below one that a read showed. A member reads several pages
    at once, so the last record can show before the one below it. A gap that
-   stays keeps the run open to its last second, and `truth` turns red. The tail
-   ends at the latest 120 s after the faults stopped, and the work that was left
-   takes a part of that time.
+   stays keeps the run open to its last second, and `truth` turns red. The
+   journal must settle within 120 s after the faults stopped, and the judges look
+   10 s later at most. The work that was left takes a part of that time.
 
 ## The judges
 
-Each judge but `work` is a pure function of the event stream and of the records of the
+`work` is a check of the run itself. Each other judge is a pure function of the event stream and of the records of the
 journal, and uses no paros crate. `src/truth.rs` has the rules of the election,
 written a second time. `tests/judges.rs` shows each judge on histories written
 by hand, and `tests/campaigns.rs` turns each one red with a planted break.
-The run itself checks `work`.
 
 | Judge | Rule | Planted break |
 |---|---|---|
