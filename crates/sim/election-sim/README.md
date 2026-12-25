@@ -12,7 +12,8 @@ new candidate.
 
 ## A run
 
-1. **Faults on** (30 s). A candidate waits for its turn, leads for a while, and
+1. **Faults on** (45 s). The seed draws the work of the run: 1 to 4 won turns,
+   and one truncate on most seeds. The members go on when it is done. A candidate waits for its turn, leads for a while, and
    resigns, waits again with the same session, or forgets its session. It also
    gives up a wait. A leader is cut from the journal at times, for longer than
    the timeout too, and another member can end its session just then. At other
@@ -23,17 +24,23 @@ new candidate.
    member and its handle loses answers, lands a write late, slows a checkpoint
    and leaves a truncate with no answer.
 2. **Faults off, moves on** (15 s). The faults of the journal stop. The members
-   go on, so every level reaches the moves that need many calls.
+   go on, so every level reaches the moves that need many calls. Then the
+   members and their lines attack no more. A leader resigns only while the work asks
+   for more won turns, and else it leads on until the truncates are done. A run that does not end it within 120 s after the faults
+   stopped is red, and the error names what is left (`liveness: the work did not
+   end ...: 0 of 1 truncates`).
 3. **Quiet tail.** A candidate now only leads when it has the turn. The journal
    settles, and a new candidate starts from the checkpoint at the floor. The
    run ends when one leader stayed, the journal got shorter twice, and no
    record is missing below one that a read showed. A member reads several pages
    at once, so the last record can show before the one below it. A gap that
-   stays keeps the run open to its last second, and `truth` turns red.
+   stays keeps the run open to its last second, and `truth` turns red. The
+   journal must settle within 120 s after the faults stopped, and the judges look
+   10 s later at most. The work that was left takes a part of that time.
 
 ## The judges
 
-Each judge is a pure function of the event stream and of the records of the
+`work` is a check of the run itself. Each other judge is a pure function of the event stream and of the records of the
 journal, and uses no paros crate. `src/truth.rs` has the rules of the election,
 written a second time. `tests/judges.rs` shows each judge on histories written
 by hand, and `tests/campaigns.rs` turns each one red with a planted break.
@@ -47,6 +54,7 @@ by hand, and `tests/campaigns.rs` turns each one red with a planted break.
 | patient | a candidate ends the session of another one only after the timeout, except by a record that the nemesis wrote | the times of a member are a quarter of those of the others |
 | reads | a candidate renews its session no later than one lease after the last read that got an answer | the reads of a blind member say that nothing is new |
 | contract | no call ends in a way that its contract excludes, and two reads show the same record at a position | a truncate goes one record into the checkpoint |
+| work | the members end the work that the seed asks, 120 s after the faults stopped at the latest | no truncate lands |
 | stays | after the faults stop, one live candidate leads, keeps its term for two timeouts, and every member and a new candidate name it | no renewal lands; nobody ends a dead leader |
 | short | after the faults stop, the journal lets records go twice and ends short, and a new candidate starts from a checkpoint; a run has no more checkpoints than its records ask for | no truncate lands; no checkpoint ends |
 
@@ -55,6 +63,8 @@ journal below too.
 
 A campaign also fails when no seed did one of the moves of `unreached`
 (`src/lib.rs`): a judge that reads no such move proves nothing about it.
+Three of them happen inside the 45 s of the faults: a candidate wins the turn, the
+journal lets records go, and all of the work ends.
 
 ## Run it
 

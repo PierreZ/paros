@@ -14,6 +14,7 @@ use journal_sim::level::Level;
 use journal_sim::operation::Writers;
 use journal_sim::system::{Connection, System};
 use journal_sim::under_test::ParosJournal;
+use journal_sim::workload::work::FAULTS_FOR;
 use moonpool_sim::{GroupFaults, SimContext, SimulationBuilder, SimulationResult};
 
 use crate::candidate::{CandidateProcess, GROUP, RECORD_FLOOR};
@@ -40,7 +41,8 @@ pub fn campaign(level: Level, planted: Option<Break>) -> Campaign {
         level: Level::default(),
         planted,
     };
-    Campaign::new(candidates, level).workload(move |_, level, tally| {
+    let campaign = Campaign::new(candidates, level).faults_for(FAULTS_FOR);
+    campaign.workload(move |_, level, tally| {
         let mut journal = candidates.journal;
         journal.at_level(level);
         Box::new(ElectionWorkload::new(journal, planted, tally))
