@@ -163,7 +163,8 @@ struct Node<'a, S, N, C> {
     relaxed: Relaxed,
     network: N,
     clock: C,
-    /// The last beat that this node sent as a leader.
+    /// The last beat that this node sent as a leader, or its last answer to
+    /// one.
     last_beat: LastBeat,
     /// The calls proposed in a slot, by slot.
     proposed: BTreeMap<Slot, Proposed>,
@@ -918,8 +919,8 @@ where
             .any(|floor| self.core.may_retire(*floor))
     }
 
-    /// Writes `writes` as one batch, and repeats the last beat while the disk
-    /// is slow. Whether there was something to write.
+    /// Writes `writes` as one batch, and repeats the last beat, or the last
+    /// answer to one, while the disk is slow. Whether there was something to write.
     async fn persist(&mut self, writes: &[WriteOp]) -> Result<bool, TaskError> {
         if writes.is_empty() {
             return Ok(false);
@@ -1580,16 +1581,22 @@ where
         }
     }
 
-    /// Sends the messages of one batch, and keeps the beat among them: the node
-    /// repeats it while it waits for its disk ([`repeat`]).
+    /// Sends the messages of one batch, and keeps the beat, or the answer to one,
+    /// among them: the node repeats it while it waits for its disk ([`repeat`]).
     async fn send(&mut self, pool: &[NodeId], messages: Vec<(Audience, Message)>) {
         for (audience, message) in messages {
             let packets = self.addressed(pool, &audience, &message);
             for (to, packet) in &packets {
                 let _ = self.network.send(to, packet.clone()).await;
             }
-            if let (Message::Heartbeat { ballot, .. }, Audience::Learners) = (message, audience) {
-                self.last_beat = LastBeat::new(ballot, packets, self.clock.now());
+            match (message, audience) {
+                (Message::Heartbeat { ballot, .. }, Audience::Learners) => {
+                    self.last_beat = LastBeat::new(ballot, packets, self.clock.now());
+                }
+                (Message::HeartbeatAck { ballot, .. }, _) => {
+                    self.last_beat = LastBeat::answer(ballot, packets, self.clock.now());
+                }
+                _ => {}
             }
         }
     }

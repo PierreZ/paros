@@ -331,7 +331,10 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   call starts the count again. So a leader whose disk hangs falls after 3.5 to 4 s, not 0.5 to
   1 s, and one whose disk answers each call after just less than 3 s stays, while calls of the clients time
   out and two healthy nodes wait. A follower behind such a leader also asks the whole pool later,
-  since it counts the beats and not their copies. What would decide it: a rule that compares the disks of the
+  since it counts the beats and not their copies. A follower repeats its answer to a beat in the same
+  way (#2189), 3 s at most for one answer. So the controller replaces a member whose disk hangs up to 3 s
+  later, and a leader whose followers all hang steps down up to 3 s later. Each new answer starts the
+  count again, so a member whose disk answers each call after just less than 3 s also stays. What would decide it: a rule that compares the disks of the
   members, with a simulation judge and a red control.
 - **L39. Slow disks can cost the cell its controller** (#2149 (a cell with no controller on slow
   disks)). The lease of the election (14 s) covers one renewal that landed and whose answer was
