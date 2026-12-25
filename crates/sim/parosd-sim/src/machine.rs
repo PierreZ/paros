@@ -7,8 +7,10 @@ use async_trait::async_trait;
 use journal_sim::level::Level;
 use journal_sim::runner::disk_failed;
 use moonpool_sim::{
-    Process, RandomProvider, RebootKind, SimContext, SimulationResult, TimeProvider,
+    Process, RandomProvider, RebootKind, SimContext, SimulationResult, StorageProvider,
+    TimeProvider,
 };
+use paros_client::Patience;
 use paros_client::election::Config;
 use paros_control::cell::health::SILENT_AFTER;
 use paros_control::cell::reign::Rules;
@@ -47,13 +49,20 @@ pub struct Machine {
     pub(crate) planted: Option<Break>,
 }
 
-/// The times of the controller, which each run draws one time.
+/// The times of the machines and of the program, which each run draws one time.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Pace {
     pub(crate) election: Config,
     reign: Rules,
     /// See `Settings::checkpoint_every`.
     pub(crate) checkpoint_every: u64,
+    /// See `Settings::slow_read`. On half of the seeds it is above the call
+    /// timeout of a journal, so that a request waits for a read that fails.
+    /// `parosctl status` keeps its own shorter wait: while faults run, such a
+    /// machine can then look silent to it.
+    slow_read: Duration,
+    /// How long one call of the program waits.
+    pub(crate) patience: Patience,
 }
 
 impl Pace {
@@ -69,6 +78,11 @@ impl Pace {
         // to read it. Half of the runs give up after the lease, so a takeover
         // can also outlive it.
         let takeover = lease.mul_f64(random.random_range(0.5..1.5));
+        let slow_read = if random.random_bool(0.5) {
+            call + millis(200..1_500)
+        } else {
+            Patience::DEFAULT.call / 3
+        };
         Self {
             election: Config {
                 poll,
@@ -84,6 +98,12 @@ impl Pace {
                 ..Rules::DEFAULT
             },
             checkpoint_every: random.random_range(1..16),
+            slow_read,
+            // A request waits for two reads at most.
+            patience: Patience {
+                call: 3 * slow_read,
+                ..Patience::DEFAULT
+            },
         }
     }
 }
@@ -94,6 +114,8 @@ fn settings(ctx: &SimContext, record: &Record, planted: Option<Break>) -> Settin
         election,
         mut reign,
         mut checkpoint_every,
+        slow_read,
+        ..
     } = record.pace(ctx);
     if planted == Some(Break::NeverTruncates) {
         checkpoint_every = u64::MAX;
@@ -119,6 +141,7 @@ fn settings(ctx: &SimContext, record: &Record, planted: Option<Break>) -> Settin
             Some(Break::TruncatesAtOnce) => Duration::ZERO,
             _ => election.lease,
         },
+        slow_read,
         follow: match planted {
             Some(Break::StopsReading) => NEVER,
             _ => Settings::new(socket(me), DIR, Vec::new()).follow,
@@ -164,6 +187,14 @@ impl Process for Machine {
                 let dir = format!("{DIR}/tasks/{}", task.name());
                 clear(ctx.storage(), &dir).await?;
                 record.lose(task, ctx);
+            }
+            if record.takes_doomed_disk(ctx.my_ip()) {
+                clear(ctx.storage(), &format!("{DIR}/manifest")).await?;
+                let tasks = format!("{DIR}/tasks");
+                for store in ctx.storage().list_dir(&tasks).await? {
+                    clear(ctx.storage(), &format!("{tasks}/{store}")).await?;
+                }
+                record.lose_disk(ctx);
             }
             let watch = Watched::new(ctx, &record, self.level, self.planted);
             let settings = settings(ctx, &record, self.planted);

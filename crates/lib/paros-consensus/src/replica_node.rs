@@ -134,7 +134,7 @@ use crate::journal::state::JournalState;
 use crate::journal::{ClientId, Command, Seq};
 use crate::membership::{AcceptorConfig, MAX_ROLE_COUNT, ReaderId, ReplicaId};
 use crate::quorum_read::{HeldReads, ReadBasis};
-use crate::replica::catch_up::serve::{Served, TablePage, serve};
+use crate::replica::catch_up::serve::{Served, SlotPage, TablePage, serve};
 use crate::replica::catch_up::{CatchUp, Page};
 use crate::replica::learned::{LearnedBoot, LearnedLog};
 use crate::replica::{Answers, Replica, UnbatcherTurn};
@@ -358,10 +358,19 @@ impl ReplicaNode {
                     self.counters.ignored += 1;
                 }
             }
-            Message::CatchUpResponse { from, entries } => {
+            Message::CatchUpResponse {
+                from,
+                entries,
+                ends,
+            } => {
                 if self.in_pool(from) && entries.len() <= CATCHUP_BATCH {
                     for (slot, (ballot, command)) in entries {
                         self.learn(slot, ballot, &command);
+                    }
+                    // As a node does: the end of an answer asks for the next
+                    // slots at once while a beat told of more.
+                    if self.catch_up.asks_more(ends, self.replica.chosen_index()) {
+                        self.request_catch_up(from, self.replica.first_unchosen());
                     }
                 } else {
                     self.counters.ignored += 1;
@@ -546,8 +555,11 @@ impl ReplicaNode {
             self.learn_read_basis(config, ballot, fence);
         }
         self.learn_config(ballot, config);
-        if self.catch_up.first_of(ballot, beat) && commit > self.replica.chosen_index() {
-            self.request_catch_up(from, self.replica.first_unchosen());
+        if self.catch_up.first_of(ballot, beat) {
+            let pulls = self.catch_up.heard_beat(commit);
+            if pulls && commit > self.replica.chosen_index() {
+                self.request_catch_up(from, self.replica.first_unchosen());
+            }
         }
         // The replica's report answers the beat (frankenpaxos's
         // `ChosenWatermark`), synced before it leaves. It names the beat, so
@@ -608,10 +620,18 @@ impl ReplicaNode {
                     ));
                 }
             }
-            Some(Served::Page(entries)) => self.pending_messages.push((
-                Audience::Node(from),
-                Message::CatchUpResponse { from: me, entries },
-            )),
+            Some(Served::Slots(pages)) => {
+                for SlotPage { entries, last } in pages {
+                    self.pending_messages.push((
+                        Audience::Node(from),
+                        Message::CatchUpResponse {
+                            from: me,
+                            entries,
+                            ends: last.then_some(from_slot),
+                        },
+                    ));
+                }
+            }
             None => return,
         }
         self.counters.served += 1;

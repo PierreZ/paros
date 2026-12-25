@@ -13,12 +13,15 @@ use journal_sim::level::Level;
 use moonpool_sim::engine::Kind;
 use moonpool_sim::{GroupFaults, SimulationBuilder};
 
+use crate::departure::Departure;
 use crate::machine::Machine;
 use crate::must_reach;
 use crate::planted::Break;
-use crate::program::{FORM_FOR, Program, USE_FOR, waves};
+use crate::program::{FAULTS_FOR, Program, waves};
+use crate::record::Record;
 use crate::replacements::{self, Replacements};
 use crate::rot::StoreRot;
+use crate::whole::{Longest, keep_longest};
 use crate::{GROUP, MACHINES};
 
 type Counts = BTreeMap<&'static str, u64>;
@@ -26,18 +29,21 @@ type Counts = BTreeMap<&'static str, u64>;
 /// How often each thing happened, over all the seeds, and the story of the
 /// last one.
 #[derive(Clone, Default)]
-pub(crate) struct Tally(Arc<Mutex<(Counts, Vec<String>)>>);
+pub(crate) struct Tally(Arc<Mutex<(Counts, Longest, Vec<String>)>>);
 
 impl Tally {
-    pub(crate) fn add(&self, counts: &Counts, story: Vec<String>) {
+    pub(crate) fn add(&self, record: &Record) {
         let mut all = self.lock();
-        for (what, count) in counts {
+        for (what, count) in record.counts() {
             *all.0.entry(what).or_default() += count;
         }
-        all.1 = story;
+        for (what, time) in record.longest() {
+            keep_longest(&mut all.1, what, time);
+        }
+        all.2 = record.story();
     }
 
-    fn lock(&self) -> MutexGuard<'_, (Counts, Vec<String>)> {
+    fn lock(&self) -> MutexGuard<'_, (Counts, Longest, Vec<String>)> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -87,6 +93,8 @@ pub struct Report {
     pub red: Vec<(u64, String)>,
     /// How often each thing happened, over all the seeds.
     pub counts: Counts,
+    /// The longest time of each step of the quiet tail, over all the seeds.
+    pub longest: BTreeMap<&'static str, Duration>,
     /// What happened in the replayed seed, in order.
     pub story: Vec<String>,
 }
@@ -121,7 +129,7 @@ impl Campaign {
     }
 
     /// Runs the faults in [`waves`], so that they strike a controller that
-    /// serves. Such a seed costs about eight times the CPU of another one,
+    /// serves. Such a seed costs more CPU than another one,
     /// because the cell works between two windows.
     #[must_use]
     pub fn in_waves(mut self) -> Self {
@@ -179,13 +187,15 @@ impl Campaign {
             seeds: 0,
             red: Vec::new(),
             counts: Counts::new(),
+            longest: Longest::new(),
             story: Vec::new(),
         };
         for (seeds, red) in parts {
             report.seeds += seeds;
             report.red.extend(red);
         }
-        let (counts, story) = tally.lock().clone();
+        let (counts, longest, story) = tally.lock().clone();
+        report.longest = longest;
         report.counts = counts;
         if self.replay.is_some() {
             report.story = story;
@@ -209,20 +219,26 @@ impl Campaign {
             level
         }
         .kinds();
+        // A run that replaces every first machine needs each of them back. An
+        // aimed run has only the stops that hit the controller.
+        let departs = level >= Level::LongDown && matches!(mode, Mode::Long | Mode::Waves);
+        if departs {
+            kinds.push(Kind::Stop);
+        }
         if mode == Mode::Aimed {
             kinds.retain(|kind| !matches!(kind, Kind::Reboot | Kind::Wipe));
         }
-        let use_for = if replaces {
-            replacements::USE_FOR
+        let faults_for = if replaces {
+            replacements::FAULTS_FOR
         } else {
-            USE_FOR
+            FAULTS_FOR
         };
         let builder = SimulationBuilder::new()
             .processes(self.machines, move || Box::new(Machine { level, planted }))
             .faults(GroupFaults::Dynamic)
             .only(&kinds)
-            // Each seed has some of the moves of `line.rs`. With all of them, a
-            // controller seldom serves long enough to change the cell.
+            // Each seed has some of the moves of `line.rs`: two attacks can hide
+            // each other.
             .swarm_operations();
         let tally = tally.clone();
         let builder = level
@@ -235,6 +251,7 @@ impl Campaign {
                     replaces,
                     planted,
                     early: None,
+                    last_attack: None,
                 })
             });
         let builder = if waves {
@@ -242,12 +259,15 @@ impl Campaign {
                 .chaos_duration(waves::EACH)
                 .chaos_rounds(waves::COUNT..=waves::COUNT, waves::GAP[0]..=waves::GAP[1])
         } else {
-            builder
-                .chaos_duration(FORM_FOR + use_for + Duration::from_secs(10))
-                .chaos_until_run_ends()
+            builder.chaos_duration(faults_for).chaos_until_run_ends()
         };
         let builder = if replaces {
             builder.fault_factory(|| Box::new(Replacements))
+        } else {
+            builder
+        };
+        let builder = if departs {
+            builder.fault_factory(|| Box::new(Departure))
         } else {
             builder
         };
@@ -320,6 +340,9 @@ impl Report {
         let _ = writeln!(text, "{level}: {} seeds, {red} red", self.seeds);
         for (what, count) in &self.counts {
             let _ = writeln!(text, "  {count:>6} {what}");
+        }
+        for (what, time) in &self.longest {
+            let _ = writeln!(text, "  longest {:>5.1} s: {what}", time.as_secs_f64());
         }
         let _ = writeln!(text, "{}", must_reach::END);
         text

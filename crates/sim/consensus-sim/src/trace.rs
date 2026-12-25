@@ -1,6 +1,6 @@
 //! What every trace of a walk shares (#1198 (trace checking)): a walk
 //! records the steps it took as a [`Trace`] of events, and
-//! [`crate::specular`] writes the traces for Specular.
+//! [`crate::harness`] writes the traces for a model to check.
 //!
 //! A walk records an event only for a step that changes a party's state,
 //! with every argument the step needs, so a trace spec follows the trace

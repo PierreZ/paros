@@ -24,7 +24,7 @@ const ROUNDS: usize = 10;
 
 /// Runs green rounds at `level` until each count of [`must_reach::of`] was
 /// reached. Where machines restart, a controller seldom serves under faults that
-/// never pause, so few journals are created before the quiet tail. There, two
+/// never pause, so few of the rare cases come. There, two
 /// more seeds of each round have their faults in waves. At level reboot, two aimed
 /// ones come too.
 fn holds(level: Level) {
@@ -286,6 +286,25 @@ fn a_journal_that_loses_two_members_of_its_grid_turns_red() {
 }
 
 #[test]
+fn an_init_that_says_ready_for_a_dead_cell_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::InitTrustsMachines,
+        &["nodes in force", "matchmakers in force"],
+    );
+}
+
+#[test]
+fn an_init_that_refuses_a_healed_cell_turns_red() {
+    // One seed: such a seed is long.
+    turn_red(
+        || Campaign::new(Level::Calm, 1).replaces(),
+        Break::InitTrustsPlan,
+        &["refuses a cell that runs"],
+    );
+}
+
+#[test]
 fn a_journal_that_keeps_its_matchmakers_on_a_dead_machine_turns_red() {
     // With four machines, no node can heal: only the matchmakers move.
     turns_red_with(
@@ -303,7 +322,17 @@ fn a_journal_that_retires_its_nodes_turns_red() {
 
 #[test]
 fn a_machine_that_stops_reading_the_control_journal_turns_red() {
-    turns_red(Level::Calm, Break::StopsReading, &["liveness:"]);
+    // A question makes it read, so only the tasks of a created journal show it.
+    turns_red(
+        Level::Calm,
+        Break::StopsReading,
+        &["whole: every journal: "],
+    );
+}
+
+#[test]
+fn a_machine_that_lists_an_old_state_turns_red() {
+    turns_red(Level::Calm, Break::ListsAnOldState, &["whole: one state: "]);
 }
 
 #[test]
@@ -323,12 +352,25 @@ fn a_takeover_that_goes_on_after_the_lease_turns_red() {
 
 #[test]
 fn a_controller_that_stops_on_a_refusal_turns_red() {
-    turns_red(Level::Calm, Break::StopsOnRefusal, &["liveness:"]);
+    turns_red(
+        Level::Calm,
+        Break::StopsOnRefusal,
+        &["whole: one controller: "],
+    );
 }
 
 #[test]
 fn a_controller_that_gives_no_seat_turns_red() {
-    turns_red(Level::Wipe, Break::NeverSeats, &["seats:"]);
+    turns_red(
+        Level::Wipe,
+        Break::NeverSeats,
+        &["whole: every journal: seats:"],
+    );
+}
+
+#[test]
+fn a_controller_that_books_no_journal_turns_red() {
+    turns_red(Level::Calm, Break::NeverBooks, &["whole: a new journal: "]);
 }
 
 #[test]
@@ -348,20 +390,28 @@ fn a_machine_that_opens_a_journal_as_it_was_turns_red() {
 
 #[test]
 fn a_controller_that_never_says_silent_turns_red() {
-    turns_red(Level::Calm, Break::NeverSilent, &["health:"]);
+    turns_red(
+        Level::Calm,
+        Break::NeverSilent,
+        &["whole: true health: health: "],
+    );
 }
 
 #[test]
 fn a_controller_that_hides_a_task_turns_red() {
-    turns_red(Level::Calm, Break::HealthHidesTask, &["health:"]);
+    turns_red(
+        Level::Calm,
+        Break::HealthHidesTask,
+        &["whole: true health: health: "],
+    );
 }
 
 #[test]
 fn a_controller_that_trusts_an_address_turns_red() {
-    // In waves a controller serves for longer, so it sees such a machine more
-    // often.
+    // A controller must serve while a machine is back on a new disk and did not
+    // register. That is rare, except where every machine loses its disk in turn.
     turn_red(
-        || Campaign::new(Level::Wipe, 4).in_waves(),
+        || Campaign::new(Level::Calm, 2).replaces(),
         Break::HealthTrustsAddress,
         &["and its disk is lost"],
     );
@@ -452,7 +502,7 @@ fn a_journal_that_forgets_a_record_turns_red() {
     turns_red(
         Level::Calm,
         Break::ForgetsARecord,
-        &["the journal acknowledged"],
+        &["whole: every record: the journal acknowledged"],
     );
 }
 

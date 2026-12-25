@@ -5,7 +5,7 @@
 # A path that needs several rare faults in one seed shows up once in
 # thousands of seeds: the 20 to 150 seeds of each campaign in the
 # `journal-sim` job of rust.yml see it only by luck. The runner draws new
-# seeds each night. Two jobs run each level (`part`); a run spreads its seeds
+# seeds each night. Five jobs run each level (`part`); a run spreads its seeds
 # over the four cores of the runner (`Campaign::run`). A job fails on a red or
 # stalled seed: its log line names the level and the seed, to replay with
 # `Campaign::replay`. The last job fails on an entry of the must-reach list of
@@ -14,16 +14,17 @@
 # itself.
 #
 # The part `journal` runs journal-sim: 1200 seeds, the canary, and 50 seeds
-# of two journals on the same machines. The part `users` runs what is built on
-# the journal: parosd-sim (a cell of five machines, 100 seeds, then 26
-# seeds with four machines, 26 with six, 8 seeds in waves, 3 with an
-# aimed stop and 3 that replace every first machine), the members of `replicated-state-machine-sim` (100 seeds with one
-# writer, 100 with many) and the candidates of `election-sim` (100 seeds).
+# of two journals on the same machines. The parts `cell-1` and `cell-2` run
+# parosd-sim: each has half of the 100 seeds with five machines. The part
+# `cell-long` runs the long seeds: 8 in waves, 3 with an aimed stop and 3 that
+# replace every first machine. It also runs 26 seeds with four machines. The part
+# `users` runs 26 seeds of the cell with six machines, the members of
+# `replicated-state-machine-sim` (100 seeds with one writer, 100 with many) and
+# the candidates of `election-sim` (100 seeds).
 #
-# Level calm is the slowest, about 30 minutes for each part. In one job the two
-# take 40 to 60 minutes at calm, longdown and messages, and a run that is cut
-# gives no verdict. The runs have 40 minutes of the 55 of a job; the build and
-# the upload have the rest.
+# A run that is cut gives no verdict. The runs have 40 minutes of the 55 of a
+# job; the build and the upload have the rest. At messages, the slowest level,
+# half of the 100 seeds of the cell take about 25 minutes.
 name: journal-sim nightly
 
 on:
@@ -35,7 +36,7 @@ on:
         description: Seeds of each level
         default: '1200'
       cell_seeds:
-        description: Seeds of parosd-sim at each level
+        description: Seeds of parosd-sim at each level (2 or more)
         default: '100'
 
 permissions:
@@ -47,10 +48,13 @@ jobs:
     timeout-minutes: 55
     strategy:
       fail-fast: false
+      # moonpool and the pull requests share the runners.
+      max-parallel: 20
       matrix:
-        # The judge job below names the same levels: change both together.
+        # The judge job below names the same levels, and
+        # the logs of the cell: change both together.
         level: [calm, reboot, messages, cuts, longdown, wipe, tornwrite, rot, top]
-        part: [journal, users]
+        part: [journal, cell-1, cell-2, cell-long, users]
     name: level (${{ matrix.level }}, ${{ matrix.part }})
     steps:
       - uses: actions/checkout@v7
@@ -78,19 +82,26 @@ jobs:
           record() {
             "${@:2}" 2>&1 | tee "target/nightly/$LEVEL$1.log" || status=1
           }
-          if [ "$PART" = journal ]; then
+          # Some seeds of a cell with <machines> machines: a quarter of the seeds.
+          of_size() {
+            record "-cell-$1" target/campaigns/cell run "$LEVEL" "$((CELL_SEEDS / 4 + 1))" "$1"
+          }
+          case "$PART" in
+          journal)
             record "" target/campaigns/nightly run "$LEVEL" "$SEEDS" "target/nightly/$LEVEL.hits"
             # The determinism canary: a share of seeds runs twice and must
             # draw the same both times.
             record -canary target/campaigns/nightly canary "$LEVEL" 20
             # Two journals on the same machines, each judged alone.
             record -two target/campaigns/nightly two "$LEVEL" "$((SEEDS / 24 + 1))"
-          else
-            record -cell target/campaigns/cell run "$LEVEL" "$CELL_SEEDS"
-            # The smallest cell, and one where a journal has two spare nodes.
-            for machines in 4 6; do
-              record "-cell-$machines" target/campaigns/cell run "$LEVEL" "$((CELL_SEEDS / 4 + 1))" "$machines"
-            done
+            ;;
+          cell-1)
+            record -cell target/campaigns/cell run "$LEVEL" "$((CELL_SEEDS / 2))"
+            ;;
+          cell-2)
+            record -cell-more target/campaigns/cell run "$LEVEL" "$((CELL_SEEDS - CELL_SEEDS / 2))"
+            ;;
+          cell-long)
             # The faults in waves, which strike a controller that serves: a
             # thirteenth of the seeds: each one is long.
             record -cell-waves target/campaigns/cell waves "$LEVEL" "$((CELL_SEEDS / 13 + 1))"
@@ -100,6 +111,12 @@ jobs:
             # Every first machine loses its disk in turn: a few seeds, each
             # one is long.
             record -cell-replaces target/campaigns/cell replaces "$LEVEL" "$((CELL_SEEDS / 50 + 1))"
+            # The smallest cell.
+            of_size 4
+            ;;
+          users)
+            # A cell where a journal has two spare nodes.
+            of_size 6
             # The members of a replicated state machine on the same journal,
             # at the same level: a twelfth of the seeds in each writer mode, at
             # about three times the time of a seed.
@@ -108,7 +125,12 @@ jobs:
             done
             # The election on the same journal, at the same level.
             record -election target/campaigns/election-campaign run "$LEVEL" "$((SEEDS / 12 + 1))"
-          fi
+            ;;
+          *)
+            echo "no runs for the part $PART"
+            status=1
+            ;;
+          esac
           exit "$status"
       - name: Keep what the level reached
         if: ${{ !cancelled() }}
@@ -155,7 +177,7 @@ jobs:
           # A report that is not there or that was cut fails here too.
           reports=()
           for level in calm reboot messages cuts longdown wipe tornwrite rot top; do
-            for run in cell cell-4 cell-6 cell-waves cell-aimed cell-replaces; do
+            for run in cell cell-more cell-4 cell-6 cell-waves cell-aimed cell-replaces; do
               reports+=("target/nightly/$level-$run.log")
             done
           done

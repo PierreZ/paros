@@ -85,8 +85,8 @@ rule.
   Each member of
   the matchmaker set in force is in the pool of matchmakers that the
   topology drew. A matchmaker of the set before the set in force that
-  froze must know its successor (L26, closed): item M3 of
-  `paros-controller` tells each party that missed the publication, a
+  froze must know its successor, unless its machine is kept off (L26,
+  closed): item M3 of `paros-controller` tells each party that missed the publication, a
   member of either set or a node, and item M2 replaces a member of the set
   in force that lost its store.
   Once the judge finds the journal settled, the view that its leader
@@ -125,8 +125,8 @@ the failures that the grid tolerates.
 A judge says that nothing wrong happened. It cannot say that the hard paths
 ran. So the workflow `.github/workflows/journal-sim-nightly.yml` runs the
 binary `nightly` every night: many new seeds at each level (calm, reboot,
-messages, cuts, long down, wipe, torn write, rot, top). A second job of each
-level runs what is built on the journal. The night fails when a seed is red
+messages, cuts, long down, wipe, torn write, rot, top). Four more jobs of each
+level run what is built on the journal. The night fails when a seed is red
 or stalled, and when an entry of the list below held on no seed of any
 level. Each level also runs 20 seeds twice under moonpool's determinism
 canary (`nightly canary`): a seed that draws differently the second time
@@ -290,6 +290,7 @@ node).
 | mark | `paros-journal: a replica rests from its scrub` | a replica leaves its disk to the journal after a scrub (`Tunables::scrub_rest`) |
 | mark | `paros-journal: a replica rests after a whole scrub` | a replica whose store a pass found whole waits before the next pass (`Tunables::scrub_pass_rest`) |
 | mark | `paros-journal: a leader repeats its beat during a disk wait` | a call of the storage of a leader outlasts a tick (`Tunables::repeated_beats`) |
+| mark | `paros-journal: a follower repeats its answer in a disk wait` | a call of the storage of a follower outlasts a tick (`Tunables::repeated_beats`) |
 
 ### Each step of a matchmaker handover (MMP §5)
 

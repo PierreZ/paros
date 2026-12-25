@@ -39,28 +39,6 @@
           targets = rustTargets;
         };
 
-        # Specular (docs/specular.md): agents that model the code in TLA+, check the
-        # model with TLC and reproduce its counterexamples. Built from its source over
-        # git (never a GitHub tarball, #727 (flake inputs over git)). `specular setup`
-        # downloads its TLC jars and builds its analyzer into ~/.specular at the first
-        # run; it needs the JDK and Maven of the `specular` shell.
-        specular = pkgs.python312Packages.buildPythonApplication {
-          pname = "specular-cli";
-          version = "1.7.1";
-          pyproject = true;
-          src = pkgs.fetchgit {
-            url = "https://github.com/specular-org/Specular";
-            rev = "5a2774ce6b343289d0a7381baddef561d1f316b1";
-            hash = "sha256-M2SkfOivCmeDQR7U+XK2wbLSNcWnPX8Wrdrk8M/CdRg=";
-          };
-          build-system = [ pkgs.python312Packages.hatchling ];
-          doCheck = false;
-        };
-
-        # The tools of a Specular run: Specular, Java 21 and Maven for its jars, git
-        # and gh for its code analysis.
-        specularTools = [ specular pkgs.jdk21 pkgs.maven pkgs.git pkgs.gh ];
-
         # parosd and parosctl, built by nix for the image. A document or a script
         # that changes builds nothing again.
         craneLib = (crane.mkLib pkgs).overrideToolchain (_: rust-toolchain);
@@ -160,13 +138,6 @@
           PLAYWRIGHT_DRIVER_VERSION = pkgs.playwright-driver.version;
         };
 
-        # Specular, run on demand (docs/specular.md): `nix develop .#specular`
-        # gives the `specular` command; `nix run .#specular -- [--byom] [options]`
-        # runs scripts/specular.sh from the checkout it is started in.
-        devShells.specular = pkgs.mkShell {
-          buildInputs = specularTools;
-        };
-
         # A cell of five parosd on this host (docs/demo.md): `nix run .#cell` builds
         # the programs of the checkout it is started in, and runs scripts/cell.sh.
         apps.cell = {
@@ -196,22 +167,8 @@
           }}/bin/paros-compose";
         };
 
-        packages = {
-          inherit specular;
-          # The image runs Linux programs, so only Linux builds it.
-        } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux { inherit image; };
-
-        apps.specular = {
-          type = "app";
-          program = "${pkgs.writeShellApplication {
-            name = "paros-specular";
-            runtimeInputs = specularTools ++ [ pkgs.nix ];
-            text = ''
-              root=$(git rev-parse --show-toplevel)
-              exec "$root/scripts/specular.sh" "$@"
-            '';
-          }}/bin/paros-specular";
-        };
+        # The image runs Linux programs, so only Linux builds it.
+        packages = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux { inherit image; };
       }
     );
 }

@@ -2,13 +2,13 @@
 // Simulation (#1444 (Engineering pages)): the walks of consensus-sim, their
 // oracles (read from the code) and the checks of each walk.
 import Doc from "../../layouts/Doc.astro";
-import { REPO, url } from "../../nav";
+import { REPO } from "../../nav";
 import { oracles } from "../../lib/source.mjs";
 const ORACLES = oracles();
 const SIM = `${REPO}/tree/main/crates/sim/consensus-sim`;
 ---
 <Doc title="Simulation" kicker="Engineering" section="engineering/"
-  description="Seeded random walks run the real state machines with faults on. Oracles that share no code with the core judge the run, and some walks are kept as traces for Specular.">
+  description="Seeded random walks run the real state machines with faults on. Oracles that share no code with the core judge the run, and some walks are kept as traces for a model to check.">
 
   <h2 id="problem">The problem</h2>
   <p>A model checks the model, not the code. A unit test checks the case that its author thought
@@ -27,10 +27,9 @@ const SIM = `${REPO}/tree/main/crates/sim/consensus-sim`;
     <tbody>{ORACLES.map((o) => <tr><td><a href={`${REPO}/blob/main/${o.file}`}><code>{o.name}</code></a></td><td>{o.says}</td></tr>)}</tbody>
   </table>
 
-  <h2 id="traces">Some walks are traces for Specular</h2>
-  <p>The flavors with a trace view write some of their walks in the trace format of
-  <a href={url("engineering/specular/")}>Specular</a>, which checks its TLA+ model against them on
-  demand. The planted bugs that the oracles miss give the traces that a model must refuse.</p>
+  <h2 id="traces">Some walks are traces for a model</h2>
+  <p>The flavors with a trace view write some of their walks as traces, so that a model of a rule
+  can be checked against real runs. The planted bugs that the oracles miss give the traces that a model must refuse.</p>
 
   <h2 id="probes">Every probe reached</h2>
   <p>A rare branch of the core is a <code>probe!</code> at its line. The walks branch from the runs

@@ -24,7 +24,7 @@
 //! judge of votes and the judge of the quiet tail.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -51,6 +51,7 @@ use crate::ledger::Ledger;
 use crate::machine::Pace;
 use crate::program::waves;
 use crate::reigns::Reigns;
+use crate::whole::{Longest, keep_longest};
 use crate::{seats, shape, socket};
 
 pub(crate) const KEY: &str = "parosd-sim record";
@@ -114,11 +115,17 @@ struct Inner {
     phase: Phase,
     /// Do the faults come in waves?
     waves: bool,
+    /// See [`Record::attacks_go_on`].
+    attacks: bool,
     first_machines: FirstMachines,
+    /// The machine that is gone for good ([`crate::departure`]).
+    left: Option<String>,
     /// The machines that the quiet tail holds down.
     held: BTreeSet<String>,
     /// The task whose store the disk of a machine loses before its next start.
     doomed: Option<(String, Task)>,
+    /// The machines that lose their whole disk before their next start.
+    doomed_disks: BTreeSet<String>,
     /// How many runs of a task began.
     runs: u64,
     /// The last move of each journal, by the ballot that ends it, with how
@@ -126,9 +133,28 @@ struct Inner {
     moves: BTreeMap<JournalId, (Ballot, u32)>,
     /// A long move began, and nobody looked at it.
     long_move: bool,
+    /// The machine that each call `open` of the program asks, and the place of
+    /// the creation of the journal that it names, while it has no answer.
+    opens: Vec<(IpAddr, Seq)>,
     counts: BTreeMap<&'static str, u64>,
+    /// The longest time of each step of the quiet tail.
+    longest: Longest,
     reds: Vec<String>,
     story: Vec<String>,
+}
+
+/// Whether `cell` has one of `ids` in service.
+fn has_one_in_service(cell: &Cell, ids: &[MachineId]) -> bool {
+    let mut known = ids.iter().filter_map(|id| cell.machines().get(id));
+    known.any(|one| one.in_service)
+}
+
+impl Inner {
+    /// Whether the machine at `ip` can run: one that is held down, or gone for
+    /// good, runs nothing.
+    fn can_run(&self, ip: &str) -> bool {
+        !self.held.contains(ip) && self.left.as_deref() != Some(ip)
+    }
 }
 
 /// What the store of a matchmaker holds, from the writes of its task.
@@ -325,6 +351,16 @@ impl Record {
         self.lock().counts.clone()
     }
 
+    /// The step `what` of the quiet tail took `time`.
+    pub(crate) fn took(&self, what: &'static str, time: Duration) {
+        keep_longest(&mut self.lock().longest, what, time);
+    }
+
+    /// The longest time of each step of the quiet tail.
+    pub(crate) fn longest(&self) -> Longest {
+        self.lock().longest.clone()
+    }
+
     /// Adds a line to the story of the run, which a replay prints.
     pub fn note(&self, ctx: &SimContext, what: impl std::fmt::Display) {
         let line = format!("{:>7} ms  {}  {what}", now_ms(ctx), ctx.my_ip());
@@ -422,9 +458,40 @@ impl Record {
         known.unwrap_or_else(|| *self.lock().pace.insert(Pace::draw(ctx)))
     }
 
+    /// Runs `open`, a call `open` with no position. `asked` is the machine that
+    /// it asks, and where the control journal creates the journal that it names.
+    /// With `None` the call does not count.
+    pub(crate) async fn while_open_waits<T>(
+        &self,
+        asked: Option<(IpAddr, Seq)>,
+        open: impl Future<Output = T>,
+    ) -> T {
+        self.lock().opens.extend(asked);
+        let answered = open.await;
+        let opens = &mut self.lock().opens;
+        if let Some(ended) = opens.iter().position(|one| Some(*one) == asked) {
+            opens.swap_remove(ended);
+        }
+        answered
+    }
+
+    /// Does the program ask `machine` to open a journal which a reader at
+    /// `from` did not read yet?
+    pub(crate) fn an_open_waits(&self, machine: IpAddr, from: Seq) -> bool {
+        let opens = &self.lock().opens;
+        opens
+            .iter()
+            .any(|(at, created)| *at == machine && *created >= from)
+    }
+
     /// The faults of this run come in waves.
     pub fn comes_in_waves(&self) {
         self.lock().waves = true;
+    }
+
+    /// The attacks of this crate go on after the last fault of moonpool, or end.
+    pub fn attacks_go_on(&self, on: bool) {
+        self.lock().attacks = on;
     }
 
     /// The program works before moonpool restarts a machine.
@@ -470,7 +537,8 @@ impl Record {
     }
 
     /// Does the run wait between two waves of faults, or after the last one?
-    fn in_a_gap(&self) -> bool {
+    #[must_use]
+    pub fn in_a_gap(&self) -> bool {
         self.lock().waves && !in_chaos()
     }
 
@@ -535,6 +603,36 @@ impl Record {
         !self.lock().held.is_empty()
     }
 
+    /// The machine at `ip` stopped, and never starts again.
+    pub fn leaves(&self, ip: &str) {
+        self.lock().left = Some(ip.to_owned());
+        self.count("machine gone for good");
+    }
+
+    /// Whether the machine at `ip` is gone for good.
+    #[must_use]
+    pub fn has_left(&self, ip: &str) -> bool {
+        self.lock().left.as_deref() == Some(ip)
+    }
+
+    /// Whether the machine at `ip` runs with an empty disk, and the cell still has
+    /// the id that it lost in service there.
+    #[must_use]
+    pub fn waits_for_its_new_id(&self, ip: &str) -> bool {
+        let Some(cell) = self.reigns().cell() else {
+            return false;
+        };
+        let inner = self.lock();
+        let lost = inner.machines.get(ip).map(|one| one.gone.as_slice());
+        inner.up.contains(ip) && has_one_in_service(&cell, lost.unwrap_or_default())
+    }
+
+    /// Whether a machine is gone for good.
+    #[must_use]
+    pub fn lost_one_for_good(&self) -> bool {
+        self.lock().left.is_some()
+    }
+
     /// Stops the machine at `ip` until [`Record::give_back`].
     pub fn hold(&self, ip: &str) {
         self.lock().held.insert(ip.to_owned());
@@ -557,26 +655,44 @@ impl Record {
         taken.map(|(_, task)| task)
     }
 
+    /// The machine at `ip` loses its whole disk before it starts again.
+    pub(crate) fn doom_disk(&self, ip: &str) {
+        self.lock().doomed_disks.insert(ip.to_owned());
+    }
+
+    /// Whether the machine at `ip` must lose its disk now
+    /// ([`Record::doom_disk`]).
+    pub(crate) fn takes_doomed_disk(&self, ip: &str) -> bool {
+        self.lock().doomed_disks.remove(ip)
+    }
+
     /// Did the last fault of the run end? Between two waves it is `false`, and
     /// [`Self::is_quiet`] is `true`.
     #[must_use]
     pub fn is_over(&self) -> bool {
-        self.lock().phase == Phase::Quiet || (self.in_a_gap() && waves::is_last())
+        let waves = self.lock().waves;
+        self.is_quiet() && (!waves || waves::is_last())
     }
 
     /// Did the faults stop, for good or until the next wave? The faults that
-    /// this crate makes itself stop with the ones of moonpool.
+    /// this crate makes itself count too ([`Self::attacks_go_on`]).
     #[must_use]
     pub fn is_quiet(&self) -> bool {
-        self.lock().phase == Phase::Quiet || self.in_a_gap()
+        let inner = self.lock();
+        match inner.phase {
+            Phase::Early => false,
+            Phase::Faults => !in_chaos() && !inner.attacks,
+            Phase::Quiet => true,
+        }
     }
 
     /// The most time between two writes to a created journal. With no fault a
     /// write tests little, and each record makes the fault engine slower for
-    /// the rest of the run, so the writer is slow in a gap.
+    /// the rest of the run, so the writer is slow between two windows. After the last
+    /// one it ends the work of the run.
     #[must_use]
     pub fn between_writes(&self) -> Duration {
-        if self.in_a_gap() {
+        if self.in_a_gap() && !waves::is_last() {
             Duration::from_secs(3)
         } else {
             Duration::from_millis(300)
@@ -636,15 +752,21 @@ impl Record {
         machine.fooled.clear();
         let disk_gone = wipes > machine.wipes;
         machine.wipes = wipes;
-        if disk_gone {
-            machine.gone.extend(machine.id.take());
-            machine.kept = false;
-        }
         drop(inner);
         self.note(ctx, format_args!("starts, disk wiped: {disk_gone}"));
         if disk_gone {
-            self.lose_all(ctx);
+            self.lose_disk(ctx);
         }
+    }
+
+    /// A fault took the whole disk of the machine of `ctx`.
+    pub(crate) fn lose_disk(&self, ctx: &SimContext) {
+        let mut inner = self.lock();
+        let machine = inner.machines.entry(ctx.my_ip().to_owned()).or_default();
+        machine.gone.extend(machine.id.take());
+        machine.kept = false;
+        drop(inner);
+        self.lose_all(ctx);
     }
 
     /// The machine of `ctx` starts as `id`, from what it `found` on its
@@ -961,9 +1083,7 @@ impl Record {
         let inner = self.lock();
         let now = |at: SocketAddr, task: &Task| {
             let ip = at.ip().to_string();
-            // A machine that is held down runs nothing.
-            let up = !inner.held.contains(&ip);
-            let machine = inner.machines.get(&ip).filter(|_| up)?;
+            let machine = inner.machines.get(&ip).filter(|_| inner.can_run(&ip))?;
             Some((machine.id?, machine.running.contains_key(task)))
         };
         shape::stopped(cell, now).collect()
@@ -1097,12 +1217,13 @@ impl Record {
 
     /// Each replica of `cell` that lost its store, is booked on a machine that
     /// has the id of the booking, and does not hold again what it reported. A
-    /// machine that is held down holds nothing again before it is back.
+    /// machine that is held down holds nothing again before it is back, and one
+    /// that is gone for good never does.
     pub(crate) fn behind(&self, cell: &Cell) -> Vec<Task> {
         let inner = self.lock();
         let runs = |on: MachineId| {
             let mut machines = inner.machines.iter();
-            machines.any(|(ip, one)| one.id == Some(on) && !inner.held.contains(ip))
+            machines.any(|(ip, one)| one.id == Some(on) && inner.can_run(ip))
         };
         let all = cell.bookings().flat_map(|booking| {
             let tasks = booking.tasks().filter(|(_, on)| runs(*on));
@@ -1273,6 +1394,13 @@ mod tests {
         };
         let plan = Plan::new(ids, machines, WriteLimits::DEFAULT).expect("a plan");
         let cell = Cell::formed(&plan);
+        let ids = [MachineId(1), MachineId(9)];
+        let waits = has_one_in_service(&cell, &ids);
+        assert!(
+            waits,
+            "its disk was wiped twice, and the id between is unknown"
+        );
+        assert!(!has_one_in_service(&cell, &ids[1..]));
         let record = Record::default();
         let mut inner = record.lock();
         inner.machines.entry("10.0.1.1".to_owned()).or_default().id = Some(MachineId(1));
@@ -1303,6 +1431,8 @@ mod tests {
         assert!(!behind(), "its machine is down");
         record.give_back(&ip);
         assert!(behind(), "its machine is back");
+        record.leaves(&ip);
+        assert!(!behind(), "its machine is gone for good");
     }
 
     fn floor(round: u64) -> [MatchmakerWriteOp; 1] {
