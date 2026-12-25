@@ -22,7 +22,7 @@ fn leader_of(rows: usize, cols: usize, proxies: usize) -> ColocatedNode {
             ColocatedNode::new(&storage, Limits::DEFAULT)
         })
         .collect();
-    make_leader(&mut nodes, 0);
+    lead_at_a_round_that_skips(&mut nodes);
     let mut leader = nodes.swap_remove(0);
     let _ = drain(&mut leader);
     leader
@@ -205,15 +205,13 @@ fn a_new_member_has_the_time_to_answer() {
 }
 
 /// What the leader heard outlives the leadership: the same node leads again
-/// at a later ballot, and its first round already skips the column.
+/// at a later ballot, and its first round that skips leaves out the column.
 #[test]
 fn a_leader_remembers_at_its_next_ballot_who_is_late() {
     let mut node = leader_of(2, 2, 3);
     beats(&mut node, 2, &[1, 2]);
     let before = node.ballot();
-    node.step_down();
-    node.campaign();
-    let _ = drain(&mut node);
+    campaign_to_a_round_that_skips(&mut node);
     let ballot = node.ballot();
     assert!(ballot > before);
     node.step(promise(1, ballot));
@@ -229,9 +227,7 @@ fn a_recovered_slot_skips_a_column_with_a_late_member() {
         let mut node = leader_of(2, 2, proxies);
         beats(&mut node, 2, &[1, 2]);
         let before = node.ballot();
-        node.step_down();
-        node.campaign();
-        let _ = drain(&mut node);
+        campaign_to_a_round_that_skips(&mut node);
         let reported = (0..4).map(|slot| (Slot(slot), (before, ucmd(1, slot + 1, 1))));
         node.step(promise(1, node.ballot()).accepted(reported.collect()));
         assert!(node.is_leader());
@@ -244,8 +240,8 @@ fn a_recovered_slot_skips_a_column_with_a_late_member() {
 
 /// A slot that stalls in every round meets every column with every proxy
 /// leader, also a late column: the one that is not late can be the
-/// one that no proxy leader reaches. In between, as many rounds in a row skip.
-/// With no proxy leader, every round skips.
+/// one that no proxy leader reaches. The rounds alternate, so one of three rounds
+/// in a row skips. With no proxy leader, every round skips.
 #[test]
 fn a_stalled_slot_meets_every_column_in_the_rounds_of_the_pair_rule() {
     for (cols, proxies) in [(2, 0), (3, 0), (2, 3), (3, 2), (4, 3)] {
@@ -256,12 +252,16 @@ fn a_stalled_slot_meets_every_column_in_the_rounds_of_the_pair_rule() {
         let pairs = (proxies.max(1) * cols) as u64;
         for slot in 0..2 * pairs {
             let mut met = std::collections::BTreeSet::new();
+            let mut in_a_row = 0;
             for round in 0..2 * pairs {
                 node.ballot.round = round;
                 let column = node.pick_column(Slot(slot)).expect("a grid");
-                if proxies == 0 || round < pairs {
+                if proxies == 0 || node.round_skips() {
+                    in_a_row = 0;
                     assert_ne!(column, cols - 1, "the last column is skipped");
                 } else {
+                    in_a_row += 1;
+                    assert!(in_a_row < 3, "a late column holds slots in few rounds");
                     met.insert((node.pick_proxy(Slot(slot)), column));
                 }
             }

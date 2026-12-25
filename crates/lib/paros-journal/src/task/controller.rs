@@ -556,8 +556,8 @@ impl<'a, N: Network> Controller<'a, N> {
         if moonpool_buggify::shard::is_active() {
             let host = |address: &Address| self.network.host(address);
             let (pool, gone) = self.pool_offer(&spares.nodes);
-            let pool = shard::hosts(&self.addresses, &pool, &host);
-            let gone = shard::hosts(&self.addresses, &gone, &host);
+            let pool = shard::placed(&self.addresses, &pool, &host);
+            let gone = shard::placed(&self.addresses, &gone, &host);
             shard::offer_pool(self.config, &self.me, &pool, &gone);
         }
         let decision = evaluate(&self.view, &spares, &self.policy);
@@ -1057,15 +1057,12 @@ impl<'a, N: Network> Controller<'a, N> {
         }
         if moonpool_buggify::shard::is_active() {
             let host = |a: &Address| self.network.host(a);
-            let hosts = shard::hosts(&self.addresses, members, &host);
-            let counted: Vec<NodeId> = shard::held(self.config, members)
-                .into_iter()
-                .filter(|id| proven.is_none_or(|answered| answered.contains(id)))
-                .collect();
-            let counted = shard::hosts(&self.addresses, &counted, &host);
+            let placed = shard::placed(&self.addresses, members, &host);
+            let mut counted = placed.clone();
+            counted.retain(|(_, id)| proven.is_none_or(|answered| answered.contains(id)));
             if self
                 .bookings
-                .book(self.config, &self.me, since, members, &hosts, &counted)
+                .book(self.config, &self.me, since, members, &placed, &counted)
             {
                 probe!(
                     reachable,

@@ -13,6 +13,8 @@ paros-client, because a machine finds the controller as a client does.
   "formatted", run the task. A task with an index and no store can run before
   (`Start::Inherited`). A lost manifest makes a new machine, and its stores are deleted first.
   `Watch::opened` hears of it before that.
+- `src/copies.rs` → what the machine tells the fault engine of a simulation about
+  its lost and new stores. The loss comes before the new task starts.
 - `src/follow.rs` → the reader of the control journal. It gives a state only
   after a whole read, and a failed read gives none. A request that waits for a
   read gets one that began after it.

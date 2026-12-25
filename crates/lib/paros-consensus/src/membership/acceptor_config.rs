@@ -548,8 +548,8 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     /// each slot to the next pair, so in `p * cols` rounds a slot meets
     /// every proxy with every column: a slot that a down proxy or a down
     /// acceptor holds reaches a live pair at a later round (`Recover`,
-    /// `node/recover.rs`). The leader can leave this rule: for another proxy,
-    /// for `p * cols` rounds at a time (`node/proxies.rs`), and for another
+    /// `node/recover.rs`). The leader can leave this rule: for another proxy
+    /// in every other round (`node/proxies.rs`), and for another
     /// column while this one is late (`node/columns.rs`). So the
     /// delegation of a round carries its column. The sum `slot + round` wraps at `u64::MAX`; a log and a round
     /// counter that both come near `2^63` are out of reach, so the walk

@@ -25,11 +25,12 @@ use election_sim::event::{Act, Life, Turn};
 use election_sim::line::act;
 use election_sim::truth::Truth;
 use paros_consensus::Value;
-use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
-use paros_control::cell::{Cell, Command, Plan, RequestId, Step};
+use paros_consensus::journal::{JournalId, JournalView, LeaderUuid, Seq};
+use paros_control::cell::{Cell, Command, Description, Plan, RequestId, Step};
 use paros_replicated_state_machine::StateMachine;
 use paros_replicated_state_machine::record::Record;
 
+use crate::creator::journals;
 use crate::seats;
 
 /// A call that takes the control journal.
@@ -67,6 +68,9 @@ struct Inner {
     born_wrong: Option<String>,
     /// The position after the last record of `cell`.
     next: u64,
+    /// Each description that `cell` gave of each created journal, with the
+    /// position of the record that made it, in the order of the positions.
+    described: BTreeMap<JournalId, Vec<(u64, Description)>>,
     /// The last step of each start that ran a controller.
     steps: BTreeMap<Life, Step>,
     /// The starts whose reign waits, after another step.
@@ -88,6 +92,8 @@ struct Inner {
     joined: BTreeMap<Life, Duration>,
     /// A controller that hears nothing, and until when.
     stall: Option<(Life, Duration)>,
+    /// The controller whose machine stops at its next read.
+    struck: Option<Life>,
     /// The writers whose call was late.
     came_late: BTreeSet<LeaderUuid>,
     /// The requests that a start of a machine wrote, and that got no answer.
@@ -99,6 +105,8 @@ struct Inner {
     mute: Option<LeaderUuid>,
     /// See [`Reigns::hold_truncates`].
     holds_truncates: bool,
+    /// The machines whose last start served to its end.
+    served: BTreeSet<String>,
 }
 
 /// The request of a record of the control journal.
@@ -144,6 +152,13 @@ impl Inner {
                 // The machines and the program judge what else it did.
                 let did = cell.apply(Seq(self.next), command);
                 self.born_wrong = self.born_wrong.take().or(born.filter(|_| did.is_ok()));
+                for created in journals(cell) {
+                    let now = cell.describe(&created.entry.booking);
+                    let all = self.described.entry(now.booking().journal).or_default();
+                    if all.last().is_none_or(|(_, last)| *last != now) {
+                        all.push((self.next, now));
+                    }
+                }
             }
             self.next += 1;
         }
@@ -162,6 +177,16 @@ impl Inner {
             _ => Ok(()),
         }
     }
+}
+
+/// Whether `one` is a version of `all` that was still the last one after the
+/// record at `asked`. Each version comes with the position that made it.
+fn is_one_of<T: PartialEq>(all: &[(u64, T)], one: &T, asked: Option<Seq>) -> bool {
+    let ends = all.iter().skip(1).map(|(at, _)| Some(*at));
+    all.iter()
+        .zip(ends.chain([None]))
+        .filter(|(_, end)| end.is_none_or(|end| asked.is_none_or(|asked| end > asked.0)))
+        .any(|((_, version), _)| version == one)
 }
 
 fn keep(records: &mut BTreeMap<u64, Vec<u8>>, at: u64, record: &[u8]) -> Result<(), String> {
@@ -208,6 +233,29 @@ impl Reigns {
         let mut inner = self.lock();
         inner.fold();
         inner.cell.clone()
+    }
+
+    /// Each description that the control journal gave of `journal`, the oldest
+    /// first, with the position of the record that made it.
+    #[must_use]
+    pub fn described(&self, journal: JournalId) -> Vec<(Seq, Description)> {
+        let mut inner = self.lock();
+        inner.fold();
+        let all = inner.described.get(&journal).into_iter().flatten();
+        all.map(|(at, one)| (Seq(*at), one.clone())).collect()
+    }
+
+    /// Whether `description` is what the control journal said of its journal
+    /// at one position, after the record at `asked` if there is one. The
+    /// booking of a journal grows, and a machine answers from what it read,
+    /// so an answer may be older than the end of the control journal, and
+    /// never older than the position that the request asks for.
+    #[must_use]
+    pub fn held(&self, description: &Description, asked: Option<Seq>) -> bool {
+        let mut inner = self.lock();
+        inner.fold();
+        let all = inner.described.get(&description.booking().journal);
+        all.is_some_and(|all| is_one_of(all, description, asked))
     }
 
     /// The control journal showed `records` from `from`.
@@ -280,6 +328,13 @@ impl Reigns {
         let mut inner = self.lock();
         let holder = inner.turn().ok().flatten().map(|(_, life)| life);
         holder.filter(|life| inner.steps.get(life) == Some(&Step::Serve))
+    }
+
+    /// The ip of the machine whose controller serves now.
+    #[must_use]
+    pub fn serving_ip(&self) -> Option<String> {
+        let life = self.serving()?;
+        self.lock().ips.get(&life).cloned()
     }
 
     /// Did the controller of `life` give its turn up itself?
@@ -416,6 +471,24 @@ impl Reigns {
         inner.cut = cut;
         inner.came_late.insert(taking.new);
         true
+    }
+
+    /// Was a call that takes the control journal late in this run?
+    #[must_use]
+    pub fn had_a_late_call(&self) -> bool {
+        !self.lock().came_late.is_empty()
+    }
+
+    /// The machine of the controller of `life` stops at the next read of it.
+    pub fn strike(&self, life: Life) {
+        self.lock().struck = Some(life);
+    }
+
+    /// Must the machine of `life` stop now ([`Reigns::strike`])? It answers yes
+    /// one time.
+    #[must_use]
+    pub fn is_struck(&self, life: Life) -> bool {
+        self.lock().struck.take_if(|one| *one == life).is_some()
     }
 
     /// The start `life` hears nothing until `past` the start of its lease.
@@ -566,6 +639,23 @@ impl Reigns {
         inner.open.len() < before
     }
 
+    /// The start `life` of a machine ends, so its controller serves no more.
+    pub fn ends(&self, life: Life) {
+        if self.serving() == Some(life) {
+            let mut inner = self.lock();
+            inner.steps.remove(&life);
+            let ip = inner.ips[&life].clone();
+            inner.served.insert(ip);
+        }
+    }
+
+    /// Did the controller of the start before this one serve until its machine
+    /// at `ip` stopped? Each start of a machine asks it one time.
+    #[must_use]
+    pub fn served_before(&self, ip: &str) -> bool {
+        self.lock().served.remove(ip)
+    }
+
     /// Whether the control journal holds the record of `asked`.
     #[must_use]
     pub fn holds(&self, asked: RequestId) -> bool {
@@ -580,6 +670,12 @@ impl Reigns {
 fn encoded(command: &Command) -> Vec<u8> {
     let record = Record::Command(Cell::encode(command)).encode();
     record.as_bytes().to_vec()
+}
+
+/// Whether `record` books a new journal.
+#[must_use]
+pub fn creates_one(record: &[u8]) -> bool {
+    matches!(command(record), Some(Command::Create { .. }))
 }
 
 /// Whether `record` registers a machine.
@@ -645,6 +741,20 @@ mod tests {
             new: LeaderUuid(new),
             old: old.map(LeaderUuid),
         }
+    }
+
+    /// The records at 4 and 9 made the versions `a` and `b`.
+    #[test]
+    fn an_answer_is_a_version_that_the_position_allows() {
+        let all = [(4, 'a'), (9, 'b')];
+        let is_right = |one, asked: Option<u64>| is_one_of(&all, &one, asked.map(Seq));
+        assert!(is_right('a', None) && is_right('b', None));
+        assert!(is_right('a', Some(4)) && is_right('a', Some(8)));
+        assert!(is_right('b', Some(4)) && is_right('b', Some(20)));
+        // Its reader named a position where `b` was the last version.
+        assert!(!is_right('a', Some(9)));
+        // The control journal never held it.
+        assert!(!is_right('c', None) && !is_right('c', Some(4)));
     }
 
     /// The answer to the call of the second writer is lost: a later read

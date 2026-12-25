@@ -323,7 +323,7 @@ fn quiet(events: &[Event]) -> Result<&[Event], String> {
 /// candidate that is wrongly silent is ended in this time.
 const STEADY: u64 = 2;
 
-pub(crate) fn stays(run: Run<'_>) -> Result<(), String> {
+fn stays(run: Run<'_>) -> Result<(), String> {
     let (_, timeout, _, count) = election(run.events)?;
     let gone: BTreeSet<usize> = run
         .events
@@ -385,10 +385,20 @@ pub(crate) fn stays(run: Run<'_>) -> Result<(), String> {
     Ok(())
 }
 
+/// May the quiet tail end now? One leader stayed, the journal got shorter,
+/// and no record is missing below one that a read showed. A member reads
+/// several pages at once, so a later record can show first: the read of the
+/// others is still under way. A record that is lost keeps the tail open to its
+/// last second, and the judges are red then.
+#[must_use]
+pub fn may_end(run: Run<'_>) -> bool {
+    stays(run).is_ok() && short(run).is_ok() && Truth::of(run.records).is_ok()
+}
+
 /// How often the journal lets records go in the quiet tail.
 const CUTS: usize = 2;
 
-pub(crate) fn short(run: Run<'_>) -> Result<(), String> {
+fn short(run: Run<'_>) -> Result<(), String> {
     let (_, _, every, _) = election(run.events)?;
     let quiet = quiet(run.events)?;
     let mut floors: Vec<u64> = Vec::new();

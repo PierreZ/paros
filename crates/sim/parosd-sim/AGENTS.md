@@ -14,11 +14,15 @@ recorders and the judges of journal-sim, and the truth of election-sim.
   second one strikes a controller that serves.
 - `src/chain.rs` → `Chain`, the clients of a created journal, which write one
   hash chain through `paros_client::Journal`, and the judge "chain".
+- `src/whole.rs` → the judge "whole": the six parts of the quiet tail, each with
+  its name in the report and in an error.
+- `src/departure.rs` → a machine that stops while the faults run and never starts
+  again, at the levels with long down times.
 - `src/creator.rs` → the part of the program that asks the controller, and the
   judge "create".
 - `src/line.rs` → `Line`, between a machine and the two journals of the cell: it
   records each call, brings the late call, the stop before an answer and the truncates with no answer, and
-  holds seven planted breaks.
+  holds planted breaks.
   `src/reigns.rs` → `Reigns`: every record of the two journals that somebody
   read, the state of the cell folded from them, and the judge "reign".
 - `src/shape.rs` → the judges "shape" and "whole again": where the cell books the
@@ -28,7 +32,10 @@ recorders and the judges of journal-sim, and the truth of election-sim.
   loses its disk in turn.
 - `src/rot.rs` → the fault that ruins the store of one node, at the levels
   with rot.
+- `src/journals.rs` → the judges of journal-sim on each journal of the cell.
+- `src/wall.rs` → the judge "wall": what a tenant sees of the other ones.
 - `src/ledger.rs` → what the program wrote, and its judge.
+- `src/must_reach.rs` → what the runs must reach, for each test and for a night.
 - `src/planted.rs` → the breaks that a judge must turn red.
 - `src/campaign.rs` + `src/bin/cell.rs` → many seeds at one level.
 - `tests/campaigns.rs` → each level and each control. The `journal-sim` job of
