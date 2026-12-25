@@ -17,8 +17,12 @@ use moonpool_sim::{FaultContext, FaultInjector, RandomProvider, SimulationResult
 use crate::GROUP;
 use crate::record::{KEY, Record};
 
-/// The time before each try, in milliseconds.
+/// The time before the first try, in milliseconds.
 const WAIT_MS: std::ops::Range<u64> = 5_000..30_000;
+
+/// The time before the next try, in milliseconds. Where machines lose their disks,
+/// a journal can lose one more only between two repairs, and that time is short.
+const AGAIN_MS: std::ops::Range<u64> = 2_000..8_000;
 
 fn record_of(ctx: &FaultContext) -> Option<Record> {
     ctx.state().get::<Record>(KEY)
@@ -38,8 +42,10 @@ impl FaultInjector for Departure {
         if !ctx.random().random_bool(0.5) {
             return Ok(());
         }
+        let mut waits = WAIT_MS;
         loop {
-            let wait = ctx.random().random_range(WAIT_MS);
+            let wait = ctx.random().random_range(waits);
+            waits = AGAIN_MS;
             ctx.sleep(Duration::from_millis(wait)).await?;
             if ctx.chaos_shutdown().is_cancelled() {
                 return Ok(());
