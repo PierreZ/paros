@@ -187,6 +187,7 @@ impl ColocatedNode {
         if !self.catch_up.first_of(ballot, beat) {
             return;
         }
+        self.catch_up.heard_beat(commit);
         let ci = self.replica.chosen_index();
         if commit > ci {
             // We are behind: a `Commit` (and its `Accept`) for a decided slot never
