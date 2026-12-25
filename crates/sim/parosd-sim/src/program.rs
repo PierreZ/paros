@@ -10,7 +10,8 @@
 //! **While the faults run.** A [`Creator`] asks the controller of the cell for
 //! tenants and journals. Late calls `register` arrive for machines that lost
 //! their disk. The clients of a [`Chain`] open each created
-//! journal by its name and use it. A reader reads each journal.
+//! journal by its name and use it. A reader reads each journal. A person runs
+//! `status`, and `cell init` again.
 //!
 //! **The quiet tail.** The program finishes `cell init` when it did not end,
 //! waits until each journal settles (the judge of the quiet tail of
@@ -507,6 +508,7 @@ impl Runtime {
         &self,
         ended: Result<Vec<(SocketAddr, Formed)>, InitError>,
     ) -> SimulationResult<()> {
+        let lost = self.record.lost_tasks();
         self.record
             .note(&self.ctx, format_args!("cell init: {ended:?}"));
         match ended {
@@ -524,7 +526,7 @@ impl Runtime {
                     }
                 }
                 self.learn_plan().await;
-                self.is_alive().await
+                self.is_alive(&lost).await
             }
             Err(InitError::NoAnswer(_) | InitError::Busy) => {
                 self.record.count("init gave up");
@@ -640,8 +642,12 @@ impl Runtime {
     /// never "ready" for a dead cell.
     async fn init_often(&self, end: Duration) -> SimulationResult<()> {
         let most = end.saturating_sub(self.ctx.time().now()) / 2;
-        while !self.over(end) {
-            self.sleep_up_to(most).await?;
+        loop {
+            let left = end.saturating_sub(self.ctx.time().now());
+            self.sleep_up_to(most.min(left)).await?;
+            if self.over(end) {
+                return Ok(());
+            }
             let ended = self.client.init(LIMITS).await;
             let lost = |(_, formed): &(SocketAddr, Formed)| *formed == Formed::LostItsDisk;
             if ended.as_ref().is_ok_and(|all| all.iter().any(lost)) {
@@ -649,7 +655,6 @@ impl Runtime {
             }
             self.formed(ended).await?;
         }
-        Ok(())
     }
 
     /// What the judge of the journal of `booking` knows of it now.
@@ -1507,6 +1512,7 @@ impl Runtime {
         // The journals of the cell answer now, also when they lost more
         // first machines than a quorum can.
         let mut formed = self.client.init(LIMITS).await;
+        let lost = self.record.lost_tasks();
         if self.record.lost_quorum(plan) {
             self.record.count("init found a cell that healed");
             if self.planted == Some(Break::InitTrustsPlan) && formed.is_ok() {
@@ -1519,7 +1525,7 @@ impl Runtime {
                 "ready: cell init refuses a cell that runs: {error}"
             ))
         })?;
-        self.is_alive().await?;
+        self.is_alive(&lost).await?;
         let sockets: Vec<SocketAddr> = formed.iter().map(|(at, _)| *at).collect();
         let mut machines = self.machines();
         machines.sort_unstable();
@@ -1532,15 +1538,14 @@ impl Runtime {
         Ok(())
     }
 
-    /// `cell init` said "ready". Then no journal of the cell is lost for good.
+    /// `cell init` said "ready" when the tasks of `lost` had lost their stores.
+    /// Then no journal of the cell is lost for good.
     ///
     /// What the harness knows of a move can be some seconds old, and a lost
-    /// journal never comes back, so it looks for some time. A store that is lost
-    /// after the answer does not count.
-    async fn is_alive(&self) -> SimulationResult<()> {
-        let lost = self.record.lost_tasks();
+    /// journal never comes back, so it looks for some time.
+    async fn is_alive(&self, lost: &BTreeSet<String>) -> SimulationResult<()> {
         let end = self.ctx.time().now() + DEAD_FOR;
-        while let Some(why) = self.lost_for_good(&lost) {
+        while let Some(why) = self.lost_for_good(lost) {
             if self.over(end) {
                 return Err(failed(format!(
                     "ready: cell init says that the cell is ready, but {why}"
@@ -1635,8 +1640,10 @@ impl Runtime {
             }
         }
         self.record.count("planted break");
-        match self.client.init(LIMITS).await {
-            Err(InitError::NotHealed) => self.is_alive().await,
+        let ended = self.client.init(LIMITS).await;
+        let lost = self.record.lost_tasks();
+        match ended {
+            Err(InitError::NotHealed) => self.is_alive(&lost).await,
             other => Err(failed(format!(
                 "planted break: a dead cell gives {other:?}"
             ))),

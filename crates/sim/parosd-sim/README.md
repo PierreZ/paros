@@ -99,8 +99,11 @@ state.
   then. Or it says "ready", also while faults run, but a journal of the cell lost
   the stores of more nodes or matchmakers in force than it can lose, and the
   harness knows nothing newer for 20 seconds. The faults of a run never bring a
-  cell that far, so only the control shows that second half red. A person runs
-  `cell init` again and again in every run.
+  cell that far, so only the control shows that second half red. It reads the
+  newest configuration alone, not the older ones that a move still needs: the
+  tests of `parosd` judge those (`init_never_says_ready_for_a_cell_that_healed_by_half`).
+  A person runs `cell init` again and again in every run whose cell forms while
+  faults run.
 - **Lost task**: a task runs again after its machine lost its disk.
 - **One id**: a machine has another id than at its last start, and no fault took
   its manifest.
