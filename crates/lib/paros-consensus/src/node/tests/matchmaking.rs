@@ -2240,129 +2240,41 @@ fn a_plain_win_writes_no_testimony() {
 }
 
 /// A campaign whose configuration names a node that a matchmaker quorum
-/// holds retired can never register: the refusals name the highest
-/// registration each matchmaker keeps, and the node stores it for its next
-/// campaign, which opens above it. One refusal proves nothing, whatever it
-/// names.
+/// holds retired can never register, and the node picks no other
+/// configuration itself: it stores nothing, a dead order stays, and the
+/// journal controller orders a registered configuration
+/// (`adopt_registered`, rule 1b of `paros-controller`). The refusals still
+/// end the campaign once no quorum can take it.
 #[test]
-fn a_refusal_naming_a_retired_node_stores_the_configuration_a_matchmaker_keeps() {
+fn a_refusal_naming_a_retired_node_stores_nothing() {
     let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2], 3);
     campaign(&mut n);
     let _ = drain_match_requests(&mut n);
     let b = n.ballot();
-    let kept = ballot(9, 1);
-    let retired = |node: u64, members: &[u64]| MatchRefusal::Retired {
-        node: NodeId(node),
-        newest: Some((kept, cfg(members))),
-    };
-    // The negative space: none of these changes the store.
-    let _ = n.on_match_reply(refused(0, b, retired(7, &[0, 1])));
-    let _ = n.on_match_reply(refused(0, b, retired(2, &[0, 2])));
-    let _ = n.on_match_reply(refused(0, b, retired(2, &[0, 9])));
-    let _ = n.on_match_reply(refused(0, b, retired(2, &[0, 1])));
-    assert_eq!(
-        n.stored_config(),
-        None,
-        "one matchmaker's refusal proves nothing"
-    );
-    let _ = n.on_match_reply(refused(1, b, retired(2, &[0, 1])));
-    assert_eq!(
-        n.stored_config(),
-        Some(&StoredConfig {
-            bound: Bound::Heard(kept),
-            config: cfg(&[0, 1]),
-        }),
-        "a matchmaker quorum refuses: the node stores the kept configuration"
-    );
-    // The next campaign registers it, above its registration.
-    let _ = drain(&mut n);
-    campaign(&mut n);
-    assert!(n.ballot().round > kept.round, "the campaign opens above it");
-    let requests = drain_match_requests(&mut n);
-    assert_ne!(requests, Vec::new());
-    assert!(
-        requests.iter().all(|(_, r)| r.config == cfg(&[0, 1])),
-        "the next campaign registers the kept configuration"
-    );
-}
-
-/// A kept configuration that names the retired node is never stored, even
-/// when the matchmakers that hold it retired make no quorum: here the
-/// quorum refuses the campaign for two different nodes.
-#[test]
-fn a_refusal_never_stores_a_configuration_that_names_the_retired_node() {
-    let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2], 3);
-    campaign(&mut n);
-    let _ = drain_match_requests(&mut n);
-    let b = n.ballot();
-    let one = MatchRefusal::Retired {
-        node: NodeId(1),
-        newest: None,
-    };
-    let _ = n.on_match_reply(refused(1, b, one));
-    let two = MatchRefusal::Retired {
-        node: NodeId(2),
-        newest: Some((ballot(9, 1), cfg(&[0, 2]))),
-    };
-    let _ = n.on_match_reply(refused(0, b, two));
-    assert_eq!(
-        n.stored_config(),
-        None,
-        "a configuration naming the retired node is no replacement"
-    );
-}
-
-/// A kept configuration outside the pool is never stored, even when a
-/// matchmaker quorum refuses the campaign: the node cannot reach a member
-/// it does not know.
-#[test]
-fn a_refusal_never_stores_a_configuration_outside_the_pool() {
-    let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2], 3);
-    campaign(&mut n);
-    let _ = drain_match_requests(&mut n);
-    let b = n.ballot();
+    let retired = MatchRefusal::Retired { node: NodeId(2) };
     for mm in 0..2 {
-        let refusal = MatchRefusal::Retired {
-            node: NodeId(2),
-            newest: Some((ballot(9, 1), cfg(&[0, 9]))),
-        };
-        let _ = n.on_match_reply(refused(mm, b, refusal));
+        let _ = n.on_match_reply(refused(mm, b, retired.clone()));
     }
-    assert_eq!(
-        n.stored_config(),
-        None,
-        "a configuration outside the pool is no replacement"
+    assert_eq!(n.stored_config(), None, "a refusal picks no configuration");
+    assert!(
+        !n.matchmaking_pending(),
+        "no quorum is left: the campaign ends"
     );
-}
 
-/// An owner's order that names a node a matchmaker quorum holds retired is
-/// dead: the refusals replace it with the configuration the matchmakers
-/// keep.
-#[test]
-fn a_refusal_naming_a_retired_node_replaces_an_order() {
+    // A dead order stays too: only the owner replaces it.
     let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2], 3);
     let _ = n.order_configuration(&cfg(&[0, 2]));
     let _ = drain(&mut n);
     campaign(&mut n);
     let requests = drain_match_requests(&mut n);
     assert!(requests.iter().all(|(_, r)| r.config == cfg(&[0, 2])));
+    let ordered = n.stored_config().cloned();
+    assert!(ordered.is_some(), "the campaign registers the order");
     let b = n.ballot();
-    let kept = ballot(9, 1);
     for mm in 0..2 {
-        let refusal = MatchRefusal::Retired {
-            node: NodeId(2),
-            newest: Some((kept, cfg(&[0, 1]))),
-        };
-        let _ = n.on_match_reply(refused(mm, b, refusal));
+        let _ = n.on_match_reply(refused(mm, b, retired.clone()));
     }
-    assert_eq!(
-        n.stored_config(),
-        Some(&StoredConfig {
-            bound: Bound::Heard(kept),
-            config: cfg(&[0, 1]),
-        }),
-        "the dead order is replaced"
-    );
+    assert_eq!(n.stored_config().cloned(), ordered, "the dead order stays");
 }
 
 /// The rule of `301b57d:specs/tla/owner-config/` (`Stale = "refuse"`), on the
