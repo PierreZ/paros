@@ -21,6 +21,11 @@ pub trait Terminal: Sync {
     /// not for the cell. No limit of time holds then.
     fn idle(&self, _idle: bool) {}
 
+    /// Whether a person reads the answer, and not a file or another program.
+    fn person(&self) -> bool {
+        false
+    }
+
     /// The next record of the input (stdin), or `None` at its end.
     fn poll_record(&self, context: &mut Context<'_>) -> Poll<Option<io::Result<Vec<u8>>>>;
 }

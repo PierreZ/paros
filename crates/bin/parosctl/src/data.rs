@@ -10,19 +10,20 @@ use futures::future::{Either, select};
 use moonpool_core::LocalTimeProvider as _;
 use moonpool_rpc::RpcProviders;
 use paros_client::{Client, Journal, JournalError, Seq, Value, WriteLimits};
+use serde_json::json;
 
 use crate::program::SILENCE;
 use crate::terminal::Terminal;
-use crate::{CommandError, JournalPath, Range};
+use crate::{Answer, CommandError, JournalPath, Out, Range};
 
 /// How often `read --follow` looks for new records at the end of a journal.
 const LOOK: Duration = Duration::from_millis(250);
 
 /// Takes the place of the writer of `path`, and writes `records` in one
 /// write.
-pub(crate) async fn write<P: RpcProviders>(
+pub(crate) async fn write<P: RpcProviders, T: Terminal>(
     client: &Client<P>,
-    terminal: &impl Terminal,
+    out: &Out<'_, T>,
     path: &JournalPath,
     records: &[String],
 ) -> Result<(), CommandError> {
@@ -30,7 +31,7 @@ pub(crate) async fn write<P: RpcProviders>(
     let values: Vec<Value> = values.collect();
     on_journal(client, path, async |journal| {
         journal.take_over().await?;
-        write_one(terminal, journal, values).await
+        write_one(out, path, journal, values).await
     })
     .await
 }
@@ -38,15 +39,15 @@ pub(crate) async fn write<P: RpcProviders>(
 /// Writes each record of the input of `terminal`, until its end. The records
 /// that are there at the same time go in one write. It takes the place of the
 /// writer when the first one is there.
-pub(crate) async fn write_input<P: RpcProviders>(
+pub(crate) async fn write_input<P: RpcProviders, T: Terminal>(
     client: &Client<P>,
-    terminal: &impl Terminal,
+    out: &Out<'_, T>,
     path: &JournalPath,
 ) -> Result<(), CommandError> {
     let limits = WriteLimits::DEFAULT;
     let [most, bytes] =
         [limits.records, limits.bytes].map(|n| usize::try_from(n).unwrap_or(usize::MAX));
-    let record = || poll_fn(|context| terminal.poll_record(context));
+    let record = || poll_fn(|context| out.terminal.poll_record(context));
     on_journal(client, path, async |journal| {
         // A record that did not fit in the write before.
         let mut held: Option<Vec<u8>> = None;
@@ -55,9 +56,9 @@ pub(crate) async fn write_input<P: RpcProviders>(
             let first = if let Some(first) = held.take() {
                 first
             } else {
-                terminal.idle(true);
+                out.terminal.idle(true);
                 let first = record().await;
-                terminal.idle(false);
+                out.terminal.idle(false);
                 let Some(first) = first else { break };
                 first.map_err(CommandError::Terminal)?
             };
@@ -82,10 +83,10 @@ pub(crate) async fn write_input<P: RpcProviders>(
             if journal.writer().is_none() {
                 journal.take_over().await?;
             }
-            write_one(terminal, journal, values).await?;
+            write_one(out, path, journal, values).await?;
         }
         if journal.writer().is_none() {
-            terminal.note("No record came: nothing is written\n");
+            out.terminal.note("No record came: nothing is written\n");
         }
         Ok(())
     })
@@ -93,28 +94,34 @@ pub(crate) async fn write_input<P: RpcProviders>(
 }
 
 /// One write of the writer, and what it prints.
-async fn write_one<P: RpcProviders>(
-    terminal: &impl Terminal,
+async fn write_one<P: RpcProviders, T: Terminal>(
+    out: &Out<'_, T>,
+    path: &JournalPath,
     journal: &mut Journal<'_, P>,
     values: Vec<Value>,
 ) -> Result<(), CommandError> {
     let count = values.len() as u64;
+    let start = out.clock();
     let at = journal.write(values).await.map_err(|error| match error {
         JournalError::NoAnswer | JournalError::Open(_) | JournalError::Trimmed(_) => {
             CommandError::MaybeWritten
         }
         error => error.into(),
     })?;
-    let printed = terminal.print(&committed(at, count));
-    printed.map_err(CommandError::Terminal)
+    out.say(&committed(
+        path,
+        at,
+        count,
+        out.clock().saturating_sub(start).as_millis(),
+    ))
 }
 
 /// Prints the records of `path` that `range` names. Without
 /// [`Range::follow`] it ends at the end that the journal has when the command
 /// starts.
-pub(crate) async fn read<P: RpcProviders>(
+pub(crate) async fn read<P: RpcProviders, T: Terminal>(
     client: &Client<P>,
-    terminal: &impl Terminal,
+    out: &Out<'_, T>,
     path: &JournalPath,
     range: &Range,
 ) -> Result<(), CommandError> {
@@ -136,7 +143,7 @@ pub(crate) async fn read<P: RpcProviders>(
         }
         let mut at = start;
         // A person who follows a journal waits as long as it takes.
-        terminal.idle(range.follow);
+        out.terminal.idle(range.follow);
         let mut away = false;
         while at < end {
             // Each page is printed at once: it is the progress of the command.
@@ -146,8 +153,8 @@ pub(crate) async fn read<P: RpcProviders>(
                 Either::Right((_, read)) => {
                     if range.follow && !away {
                         away = true;
-                        terminal.note(&format!(
-                            "The journal `{path}' does not answer: the command waits for it\n"
+                        out.terminal.note(&format!(
+                            "Journal {path} does not answer: the command waits for it\n"
                         ));
                     }
                     read.await
@@ -159,7 +166,8 @@ pub(crate) async fn read<P: RpcProviders>(
             };
             if away {
                 away = false;
-                terminal.note(&format!("The journal `{path}' answers again\n"));
+                out.terminal
+                    .note(&format!("Journal {path} answers again\n"));
             }
             if records.is_empty() {
                 if !range.follow {
@@ -169,16 +177,29 @@ pub(crate) async fn read<P: RpcProviders>(
                 paused.map_err(|error| CommandError::Network(std::io::Error::other(error)))?;
                 continue;
             }
+            let from = at;
             at = last(at, records.len() as u64);
-            let printed = terminal.print(&lines(&records));
+            let text = if out.json {
+                objects(from, &records)
+            } else if out.terminal.person() {
+                let title = if from == start {
+                    "POSITION  RECORD\n"
+                } else {
+                    ""
+                };
+                format!("{title}{}", numbered(from, &records))
+            } else {
+                lines(&records)
+            };
+            let printed = out.terminal.print(&text);
             printed.map_err(CommandError::Terminal)?;
         }
         if at == start {
-            terminal.note(&match range.from {
+            out.terminal.note(&match range.from {
                 Some(from) if view.first_seq < view.next_seq => {
-                    format!("The journal `{path}' has no records from position {from}\n")
+                    format!("Journal {path} has no records from position {from} on\n")
                 }
-                _ => format!("The journal `{path}' has no records\n"),
+                _ => format!("Journal {path} has no records\n"),
             });
         }
         Ok(())
@@ -203,11 +224,48 @@ async fn on_journal<P: RpcProviders, T>(
 
 /// What `write` prints for `count` records from the position `at`.
 #[must_use]
-pub fn committed(at: Seq, count: u64) -> String {
-    match count {
-        1 => format!("Committed (position {})\n", at.0),
-        _ => format!("Committed (positions {} to {})\n", at.0, at.0 + count - 1),
+pub fn committed(path: &JournalPath, at: Seq, count: u64, millis: u128) -> Answer {
+    let last = at.0 + count - 1;
+    let records = match count {
+        1 => format!("1 record written, position {last}"),
+        _ => format!("{count} records written, positions {} to {last}", at.0),
+    };
+    Answer {
+        text: format!("Journal {path}: {records} ({millis} ms)\n"),
+        json: json!({
+            "journal": path.to_string(),
+            "records": count,
+            "first_position": at.0,
+            "last_position": last,
+            "millis": millis,
+        }),
     }
+}
+
+/// What `read` prints for a person: the position before each record.
+#[must_use]
+pub fn numbered(from: Seq, records: &[Value]) -> String {
+    let lines = (from.0..).zip(records);
+    let lines = lines.map(|(at, record)| format!("{at:<8}  {}\n", escaped(record.as_bytes())));
+    lines.collect()
+}
+
+/// What `read --json` prints: one object on each line. A record that is no
+/// UTF-8 is there as its bytes in hex.
+#[must_use]
+pub fn objects(from: Seq, records: &[Value]) -> String {
+    let object = |(at, record): (u64, &Value)| {
+        let bytes = record.as_bytes();
+        let object = match std::str::from_utf8(bytes) {
+            Ok(text) => json!({"position": at, "record": text}),
+            Err(_) => {
+                let hex = bytes.iter().map(|byte| format!("{byte:02x}"));
+                json!({"position": at, "record_hex": hex.collect::<String>()})
+            }
+        };
+        format!("{object}\n")
+    };
+    (from.0..).zip(records).map(object).collect()
 }
 
 /// What `read` prints: one line for each record.

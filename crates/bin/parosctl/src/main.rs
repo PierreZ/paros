@@ -15,7 +15,7 @@ use moonpool_core::TokioProviders;
 use paros_client::{WriteLimits, variables};
 use parosctl::program::{self, Error};
 use parosctl::terminal::Terminal;
-use parosctl::{Cli, Command, CommandError};
+use parosctl::{Cli, Command, CommandError, JournalCommand};
 
 /// A wrong command line, or a variable that no program reads.
 const USAGE: u8 = 2;
@@ -54,6 +54,7 @@ fn largest() -> usize {
 struct Process {
     input: Mutex<Receiver<io::Result<Vec<u8>>>>,
     waiting: Arc<Waiting>,
+    json: bool,
 }
 
 impl Terminal for Process {
@@ -65,7 +66,14 @@ impl Terminal for Process {
     }
 
     fn note(&self, text: &str) {
-        let _ = io::stderr().write_all(text.as_bytes());
+        // A program that reads JSON gets nothing else.
+        if !self.json {
+            let _ = io::stderr().write_all(text.as_bytes());
+        }
+    }
+
+    fn person(&self) -> bool {
+        io::stdout().is_terminal()
     }
 
     fn poll_record(&self, context: &mut Context<'_>) -> Poll<Option<io::Result<Vec<u8>>>> {
@@ -152,8 +160,8 @@ fn main() -> ExitCode {
     if cli.reach.listen.is_none() {
         cli.reach.listen = cli.reach.machines.iter().copied().find_map(this_host);
     }
-    let types = matches!(&cli.command, Command::Write { records, .. } if records.is_empty());
-    if types && io::stdin().is_terminal() {
+    let types = matches!(&cli.command, Command::Journal(JournalCommand::Write { records, .. }) if records.is_empty());
+    if types && !cli.json && io::stdin().is_terminal() {
         eprintln!("Each line is a record. Ctrl-D ends.");
     }
     let waiting = Arc::<Waiting>::default();
@@ -165,6 +173,7 @@ fn main() -> ExitCode {
     let terminal = Process {
         input: Mutex::new(input),
         waiting,
+        json: cli.json,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -180,12 +189,15 @@ fn main() -> ExitCode {
         // not a bug. A write that ends early is: records are not written.
         Err(Error::Command(CommandError::Terminal(error)))
             if error.kind() == io::ErrorKind::BrokenPipe
-                && !matches!(cli.command, Command::Write { .. }) =>
+                && !matches!(cli.command, Command::Journal(JournalCommand::Write { .. })) =>
         {
             ExitCode::FAILURE
         }
         Err(error) => {
-            terminal.note(&format!("ERROR: {error}\n"));
+            if cli.json {
+                eprintln!("{}", error.json(&cli));
+            }
+            terminal.note(&format!("Error: {error}\n"));
             if let Some(hint) = error.hint(&cli) {
                 terminal.note(&format!("{hint}\n"));
             }

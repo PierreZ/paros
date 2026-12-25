@@ -17,7 +17,7 @@ use paros_client::{Client, ClientError, Patience, WriteLimits, rpc_config};
 use paros_journal_moonpool::JournalRpc;
 
 use crate::terminal::Terminal;
-use crate::{Cli, Command, CommandError};
+use crate::{Cli, Command, CommandError, JournalCommand};
 
 #[cfg(test)]
 mod tests;
@@ -82,6 +82,26 @@ impl std::error::Error for Error {
 }
 
 impl Error {
+    /// The error for a program, for the command of `cli`.
+    #[must_use]
+    pub fn json(&self, cli: &Cli) -> serde_json::Value {
+        let code = match self {
+            Self::Listen(_) => "listen",
+            Self::Network(_) => "network",
+            Self::TimedOut { .. } => "timed_out",
+            Self::Command(error) => error.code(),
+        };
+        let mut error = serde_json::json!({
+            "code": code,
+            "message": self.to_string(),
+            "hint": self.hint(cli),
+        });
+        if let Self::Command(CommandError::NoJournal { near, .. }) = self {
+            error["did_you_mean"] = near.as_ref().map(ToString::to_string).into();
+        }
+        serde_json::json!({ "error": error })
+    }
+
     /// What the person can do now, for the command of `cli`.
     #[must_use]
     pub fn hint(&self, cli: &Cli) -> Option<String> {
@@ -96,7 +116,8 @@ impl Error {
             }
             Self::Command(error) => error.hint(),
             Self::TimedOut { .. } => Some(
-                "`parosctl status' says what is wrong. `--timeout' gives more time.".to_owned(),
+                "See what is wrong: parosctl status cell\nWait longer: --timeout SECONDS"
+                    .to_owned(),
             ),
             Self::Listen(_) | Self::Network(_) => None,
         }
@@ -163,6 +184,10 @@ impl<T: Terminal, C: LocalTimeProvider + Sync> Terminal for Watched<'_, T, C> {
         *self.state() = (self.time.now(), idle);
     }
 
+    fn person(&self) -> bool {
+        self.inner.person()
+    }
+
     fn poll_record(&self, context: &mut Context<'_>) -> Poll<Option<io::Result<Vec<u8>>>> {
         self.inner.poll_record(context)
     }
@@ -209,7 +234,7 @@ pub async fn run<P: RpcProviders>(
     };
     let ended = async {
         match select(
-            pin!(cli.command.run(&client, &terminal)),
+            pin!(cli.command.run(&client, &terminal, cli.json)),
             pin!(driver.run()),
         )
         .await
@@ -223,7 +248,9 @@ pub async fn run<P: RpcProviders>(
     let limit = terminal.limit(after, speaks);
     match select(pin!(ended), pin!(limit)).await {
         Either::Left((ended, _)) => ended,
-        Either::Right(_) if matches!(cli.command, Command::Write { .. }) => {
+        Either::Right(_)
+            if matches!(cli.command, Command::Journal(JournalCommand::Write { .. })) =>
+        {
             Err(Error::Command(CommandError::MaybeWritten))
         }
         Either::Right(_) => Err(Error::TimedOut {

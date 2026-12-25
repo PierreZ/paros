@@ -1111,6 +1111,7 @@ dependencies = [
  "paros-journal",
  "paros-journal-moonpool",
  "paros-protocol",
+ "serde_json",
  "tokio",
 ]
 

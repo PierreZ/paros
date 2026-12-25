@@ -18,8 +18,9 @@ use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::RpcProviders;
 use paros_client::known::known;
 use paros_client::{
-    Client, ClientError, Description, JournalName, MachineId, Named, Patience, TenantName, Who,
+    Client, ClientError, Description, JournalName, MachineId, Named, Patience, Seq, TenantName, Who,
 };
+use paros_journal::handle::CallError;
 use paros_journal::wire::Members;
 use paros_protocol::{Health, MachinesRequest};
 
@@ -241,33 +242,45 @@ async fn tenants<P: RpcProviders>(near: &Until<P>) -> Option<Tenants> {
 
 /// The journal of `description`, with the members that it answers.
 async fn journal<P: RpcProviders>(near: &Until<P>, description: Description) -> JournalFact {
-    let members = near.get(members(&near.client, &description)).await;
+    let answers = near.get(members(&near.client, &description)).await;
+    let (members, records) = match answers {
+        Some(Ok((members, records))) => (Some(Ok::<_, ClientError>(members)), records),
+        Some(Err(error)) => (Some(Err(error)), None),
+        None => (None, None),
+    };
     JournalFact {
+        records,
         silent: matches!(members, Some(Ok(None))),
         description: Some(description),
         members: members.and_then(Result::ok).flatten(),
     }
 }
 
-/// The members in force, or `None` when no leader says them. There is one call
+/// The members in force and the positions, or `None` when no leader says them. There is one call
 /// for each node, and a call after one with no answer asks the next node.
 async fn members<P: RpcProviders>(
     client: &Client<P>,
     description: &Description,
-) -> Result<Option<Members>, ClientError> {
+) -> Result<(Option<Members>, Option<(u64, u64)>), ClientError> {
     let mut config = description.config();
     config.tunables.call_timeout = NODE;
     let (handle, receiver) = client.handle(config)?;
     let asks = async {
         for _ in description.booking().nodes.all() {
             if let Ok(members) = handle.members().await {
-                return Some(members);
+                let view = match handle.read(Seq(0), 1).await {
+                    Ok(page) => Some(page.view),
+                    Err(CallError::Truncated(view)) => Some(view),
+                    Err(_) => None,
+                };
+                let records = view.map(|view| (view.first_seq.0, view.next_seq.0));
+                return (Some(members), records);
             }
         }
-        None
+        (None, None)
     };
     match select(pin!(asks), pin!(receiver.run())).await {
-        Either::Left((members, _)) => Ok(members),
+        Either::Left((answers, _)) => Ok(answers),
         // The runtime of the tool failed: that says nothing of the journal.
         Either::Right((error, _)) => Err(ClientError::Runtime(error)),
     }

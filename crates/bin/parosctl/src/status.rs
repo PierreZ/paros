@@ -31,6 +31,7 @@
 //!   journal that is unavailable has none left, in a move too.
 
 pub mod gather;
+mod views;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -44,6 +45,7 @@ use paros_journal::wire::Members;
 use paros_protocol::Health;
 
 pub use gather::{FACTS, LONGEST, gather, who};
+pub use views::view;
 
 /// What the calls answered.
 #[derive(Clone, Debug)]
@@ -107,6 +109,8 @@ pub struct JournalFact {
     /// this is `false` and a fact is absent, nobody knows whether the journal
     /// answers: no call said its machines, or the time of the command was over.
     pub silent: bool,
+    /// Its first position and its next one, or `None` when no node said them.
+    pub records: Option<(u64, u64)>,
 }
 
 /// The state of a machine.
