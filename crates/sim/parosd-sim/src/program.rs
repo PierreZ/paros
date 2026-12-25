@@ -83,8 +83,9 @@ use crate::{GROUP, LIMITS, failed, socket};
 use crate::{replacements, seats};
 
 /// The longest time that one late call of `register` goes on: a cell gives
-/// itself a new controller in that time on most seeds.
-const REGISTER_FOR: Duration = Duration::from_secs(15);
+/// itself a new controller in that time on most seeds. The others end the silent
+/// session of a controller that died after 14 to 19 seconds.
+const REGISTER_FOR: Duration = Duration::from_secs(22);
 
 /// The longest time between two runs of `cell init` on the formed cell.
 const INIT_AGAIN: Duration = Duration::from_secs(20);
@@ -100,10 +101,11 @@ const CREATE_FOR: Duration = Duration::from_secs(120);
 /// many of their calls find no machine that serves.
 const USE_FIRST_FOR: Duration = Duration::from_secs(20);
 
-/// How long the program uses a cell that is formed while the faults run. The
-/// first controller of a cell serves after about 25 seconds, because the lease
-/// of the election is above two call timeouts of a journal. So a shorter time
-/// shows the controller almost only after the faults stopped.
+/// How long the program uses a cell that is formed while the faults run. With
+/// no fault, the first controller of a cell serves after about 3 seconds. But
+/// after a controller died, the others wait 14 to 19 seconds before they end
+/// its session. So a shorter time shows the controller almost only after the
+/// faults stopped.
 pub const USE_FOR: Duration = Duration::from_secs(60);
 
 /// The windows of faults of a run in waves. The cell forms in the first one.

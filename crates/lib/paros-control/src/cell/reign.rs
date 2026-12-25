@@ -71,7 +71,8 @@ pub struct Rules {
 }
 
 impl Rules {
-    /// Eight seconds, the lease of the election by default, and no pause.
+    /// Eight seconds, which is shorter than the default lease of the election,
+    /// and no pause.
     pub const DEFAULT: Self = Self {
         takeover: Duration::from_secs(8),
         pause: Duration::ZERO,

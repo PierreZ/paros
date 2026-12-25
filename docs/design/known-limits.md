@@ -328,17 +328,21 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   out and two healthy nodes wait. A follower behind such a leader also asks the whole pool later,
   since it counts the beats and not their copies. What would decide it: a rule that compares the disks of the
   members, with a simulation judge and a red control.
-- **L39. Slow disks can cost the cell its controller** (#2149 (a cell with
-  no controller on slow disks)). The lease of the election covers two calls with no answer (3 s
-  each), and the leader sees its renewal only at a later read. So a write that takes longer than a
-  call can end its turn, also when every task answers. In one simulated run no controller then stays
-  long enough to create a tenant; with a lease 4 s longer the same run is green. A machine that
-  stays off makes it worse. One replica in three and one unbatcher in three of the journal of the election are then
-  silent, and the slots that they owe get no answer (D11). The client asks again, and its write
-  takes a second slot. When two slots take longer than a call (3 s), the write ends with no answer,
-  and after some of these the lease of the leader ends. In two simulated runs with every fault,
-  a machine stayed off until the end: both runs were green, and the leader of the election still
-  lost its turn several times. A machine that comes back with an empty disk runs its
-  unbatcher at once, but its replica only when a controller gives it the seat. What would decide it: an answer from another unbatcher (#2090 (a silent
-  replica slows the writes)), a longer lease, or a rule that gives the tasks of a machine that is gone to
-  another address. Each one is a choice of design.
+- **L39. Slow disks can cost the cell its controller** (#2149 (a cell with no controller on slow
+  disks)). The lease of the election (14 s) covers one renewal that landed and whose answer was
+  lost, when each other call takes up to three quarters of the call timeout (3 s). A live leader
+  can still lose its turn when the calls are slower than that. On slow calls it can also lose it
+  when the renewal itself did not land, or when two answers in a row are lost. The lease also
+  leaves no room for the write that ends the session of a silent candidate, for a checkpoint and
+  for a truncate. In 62 simulated runs on slow disks a leader lost its turn 15 times, in 10 runs,
+  and each cell had a controller at the end. A machine that stays off makes it worse. One replica
+  in three and one unbatcher in three of the journal of the election are then silent, and the
+  slots that they owe get no answer (D11). The client asks again, and its write takes a second
+  slot. When two slots take longer than a call, the write ends with no answer, and after some of
+  these the lease of the leader ends. In two simulated runs with every fault, a machine stayed off
+  until the end: both runs were green, and the leader of the election still lost its turn several
+  times. A machine that comes back with an empty disk runs its unbatcher at once, but its replica
+  only when a controller gives it the seat. What would decide it: an answer from another unbatcher
+  (#2090 (a silent replica slows the writes)), a leader that renews before it reads, or a rule
+  that gives the tasks of a machine that is gone to another address. Each one is a choice of
+  design.

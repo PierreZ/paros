@@ -36,10 +36,11 @@ all of them, a controller seldom serves long enough to change the cell. One seed
 in eight still has them all.
 
 The faults come in one long window, or in waves: two windows with a pause
-between them. Where machines restart, most seeds stop the machine of the
-controller that serves when the last window opens. A machine restarts every few
-seconds in most windows, and a controller needs about 25 seconds to serve. So in a long window few controllers
-serve, and only a seed in waves surely strikes one that does.
+between them. A machine restarts every few seconds in most windows, and
+after a controller died the cell needs 14 to 19 seconds before the next one can
+start. So in a long window few controllers serve, and only a seed in waves
+surely strikes one that does. Where machines restart, most of these seeds stop the
+machine of the controller that serves when the last window opens.
 
 So a long window seldom creates a journal. On three seeds of four the program forms
 the cell before the machines restart, and creates a first journal. With one long
