@@ -478,9 +478,18 @@ async fn lost_disks(
 
     machines.start(ctx, one, new_disk).await?;
     let (new, _) = machines.found(ctx, one).await?;
+    // Before its seats: the nodes are lost, and it runs what keeps nothing on
+    // disk and has an index.
     let lost = tasks(plan, old, |role| matches!(role, Role::Node(_)));
-    let lost = lost.map(|task| (task, TaskHealth::Lost)).collect();
-    reports(ctx, calls, one, new, lost).await?;
+    let lost = lost.map(|task| (task, TaskHealth::Lost));
+    let index = tasks(plan, old, |role| {
+        matches!(
+            role,
+            Role::ProxyLeader(_) | Role::Batcher(_) | Role::Unbatcher(_)
+        )
+    });
+    let index = index.map(|task| (task, TaskHealth::Runs));
+    reports(ctx, calls, one, new, lost.chain(index).collect()).await?;
     let formed = client.init(WriteLimits::DEFAULT).await.map_err(failed)?;
     for (machine, state) in formed {
         assert_eq!(state == Formed::LostItsDisk, machine == one, "{machine}");

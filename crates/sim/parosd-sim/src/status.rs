@@ -4,13 +4,14 @@
 //! so the judge holds only what no moment of the calls can excuse. A machine
 //! that was down for all of them never shows as one that answers. Neither does
 //! a machine that lost its disk before them, whose address a new machine has,
-//! unless the cell knows the new one. No journal with such a member is healthy.
+//! unless the cell knows the new one. No journal with a member, a replica, a proxy
+//! leader, a batcher or an unbatcher on such a machine is healthy.
 //!
 //! A `status` never takes longer than [`LONGEST`].
 //!
 //! **In the quiet tail**, `status` must come to the truth: each machine that
 //! runs answers, the others do not, the controller is the machine that has the
-//! turn, and every journal is there, healthy, with its members in force. The
+//! turn, and every journal is there, in its true state, with its members in force. The
 //! judge compares the whole [`Report`] with the one that the harness makes
 //! ([`truth`]): also the spares, the fault tolerance, and the members and the
 //! spares of each machine.
@@ -20,9 +21,9 @@ use std::net::SocketAddr;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use moonpool_sim::{LocalTimeProvider, SimContext, SimProviders};
+use moonpool_sim::{LocalTimeProvider, RandomProvider, SimContext, SimProviders};
 use paros_client::{Client, MachineId};
-use paros_control::cell::{Cell, Machine, Shape};
+use paros_control::cell::{Booking, Cell, IndexRole, Machine, Shape};
 use paros_protocol::{Health, MachineHealth};
 use parosctl::status::{
     Asked, Controller, ControllerFact, FACTS, Facts, JournalFact, JournalLine, JournalState,
@@ -37,6 +38,10 @@ pub(crate) struct Looker {
     ctx: SimContext,
     record: Record,
     planted: Option<Break>,
+    /// The planted [`Break::StatusForgetsRoles`] keeps the state of the journal
+    /// and forgets only which roles are down. No journal is then falsely
+    /// healthy, so only the comparison with the truth can see it.
+    names_only: bool,
     /// The first controller that a planted break saw.
     first: Mutex<Option<ControllerFact>>,
     /// The first answer of the journal of the election that it saw.
@@ -49,6 +54,7 @@ impl Looker {
             ctx: ctx.clone(),
             record: Record::of(ctx),
             planted,
+            names_only: planted == Some(Break::StatusForgetsRoles) && ctx.random().random_bool(0.5),
             first: Mutex::default(),
             election: Mutex::default(),
         }
@@ -69,7 +75,17 @@ impl Looker {
             self.record.red(why);
         }
         self.change(&mut facts);
-        let said = report(&facts);
+        let mut said = report(&facts);
+        if self.planted == Some(Break::StatusForgetsRoles) {
+            for line in &mut said.journals {
+                line.down.clear();
+                if line.state == JournalState::Short && !self.names_only {
+                    line.state = JournalState::Healthy;
+                    line.tolerance = Some(Shape::CELL.tolerates());
+                }
+            }
+            said.tolerance = said.journals.iter().filter_map(|line| line.tolerance).min();
+        }
         self.record.count("status");
         let tenants = facts.tenants.iter().flat_map(BTreeMap::values).flatten();
         let journals = tenants.flat_map(BTreeMap::values);
@@ -96,6 +112,13 @@ impl Looker {
             count(
                 "status of a healing journal",
                 "status of a healing journal after the faults",
+            );
+        }
+        let short = |line: &JournalLine| !line.down.is_empty();
+        if said.journals.iter().any(short) {
+            count(
+                "status of a journal short of a role",
+                "status of a journal short of a role after the faults",
             );
         }
         let cannot = |line: &JournalLine| line.state == JournalState::CannotHeal;
@@ -214,12 +237,46 @@ fn lies(
     for line in &said.journals {
         let members = line.members.iter().flatten();
         for (member, why) in members.filter_map(|member| Some((member, gone(member)?))) {
-            if line.state == JournalState::Healthy {
-                lies.push(format!("{} is healthy, and {member} {why}", line.name));
+            // Both say that every member answers.
+            if matches!(line.state, JournalState::Healthy | JournalState::Short) {
+                lies.push(format!(
+                    "{} has whole members, and {member} {why}",
+                    line.name
+                ));
+            }
+        }
+        // A `Healthy` journal has every task with an index too.
+        let booking = cell.and_then(|cell| Some((cell, booked(cell, &line.name)?)));
+        if let Some((cell, booking)) = booking
+            && line.state == JournalState::Healthy
+        {
+            for (seat, on) in &booking.places {
+                let machine = on.last().and_then(|id| cell.machines().get(id));
+                if let Some(why) = machine.and_then(|machine| gone(&machine.socket)) {
+                    lies.push(format!(
+                        "{} is healthy, and the machine of its {:?} {why}",
+                        line.name, seat.role
+                    ));
+                }
             }
         }
     }
     lies
+}
+
+/// The booking of the journal that `status` calls `name`.
+fn booked<'a>(cell: &'a Cell, name: &str) -> Option<&'a Booking> {
+    match name {
+        "(cell)/control" => Some(cell.control()),
+        "(cell)/election" => Some(cell.election()),
+        _ => {
+            let mut of = cell.tenants().iter().flat_map(|(tenant, one)| {
+                let journals = one.journals.iter();
+                journals.map(move |(journal, entry)| (format!("{tenant}/{journal}"), entry))
+            });
+            of.find_map(|(one, entry)| (one == name).then_some(&entry.booking))
+        }
+    }
 }
 
 /// The members of one journal in force, and its spares, as the harness sees
@@ -239,10 +296,14 @@ pub(crate) struct InForce {
     pub(crate) lost_nodes: BTreeSet<MachineId>,
     /// The machines whose matchmaker of this journal lost its store.
     pub(crate) lost_matchmakers: BTreeSet<MachineId>,
+    /// The machine of each task with an index, now, and whether the task lost
+    /// its store.
+    pub(crate) index: Vec<(IndexRole, MachineId, bool)>,
 }
 
 /// The report of a cell that is `cell`, whose machines are in `states` and
-/// whose `journals` are healthy, or short of a node that no spare can replace:
+/// whose `journals` are healthy, short of a node that no spare can replace, or
+/// short of a task with an index:
 /// the two of the cell, then the ones of the tenants. `controller` has the turn.
 pub(crate) fn truth(
     cell: &Cell,
@@ -262,6 +323,11 @@ pub(crate) fn truth(
             let node = one.spare_nodes.contains(id) && whole(&one.lost_nodes);
             let matchmaker = one.spare_matchmakers.contains(id) && whole(&one.lost_matchmakers);
             !holds(one) && (node || matchmaker)
+        };
+        // A machine that lost its disk holds nothing.
+        let journals = match state(id) {
+            MachineState::Lost => &[],
+            _ => journals,
         };
         MachineLine {
             socket: machine.socket,
@@ -291,16 +357,38 @@ pub(crate) fn truth(
         let down = (one.nodes.iter()).filter(|id| !runs(id, &one.lost_nodes));
         let spares = ready(&one.spare_nodes, &one.lost_nodes);
         let short = if spares == 0 { down.count() } else { 0 };
+        let (mut index_down, mut left) = (BTreeSet::new(), BTreeMap::new());
+        for (role, on, lost) in &one.index {
+            let up = !lost && state(on) == MachineState::Answers;
+            *left.entry(*role).or_insert(0_usize) += usize::from(up);
+            if !up {
+                index_down.insert(*role);
+            }
+        }
+        // Three tasks of each role: a move needs two replicas, and one task of
+        // each other role is enough.
+        let spare_tasks = left.iter().map(|(role, left)| match role {
+            IndexRole::Replica => left.saturating_sub(2),
+            IndexRole::ProxyLeader | IndexRole::Batcher | IndexRole::Unbatcher => {
+                left.saturating_sub(1)
+            }
+        });
+        let spare_tasks = spare_tasks.min();
+        let ends_moves = left.get(&IndexRole::Replica).is_none_or(|left| *left >= 2);
+        let tolerance = Shape::CELL.tolerates().checked_sub(short);
         JournalLine {
             name: one.name.clone(),
-            state: if short == 0 {
+            state: if short > 0 || !ends_moves {
+                JournalState::CannotHeal
+            } else if index_down.is_empty() {
                 JournalState::Healthy
             } else {
-                JournalState::CannotHeal
+                JournalState::Short
             },
             members: Some(members),
+            down: index_down,
             spares: Some(spares.min(ready(&one.spare_matchmakers, &one.lost_matchmakers))),
-            tolerance: Shape::CELL.tolerates().checked_sub(short),
+            tolerance: tolerance.map(|nodes| spare_tasks.map_or(nodes, |tasks| nodes.min(tasks))),
         }
     };
     let lines: Vec<JournalLine> = journals.iter().map(line).collect();

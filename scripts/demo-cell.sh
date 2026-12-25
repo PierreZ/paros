@@ -17,8 +17,8 @@
 #
 # The steps of the page are in scripts/lib/demo-steps.sh. DEMO_MEASURE=1 also
 # prints the CPU time of one idle parosd, and what it writes to its disk. DEMO_LOGS=DIR keeps the log of each parosd.
-# DEMO_BREAK=forget is the control: it deletes the disks of two nodes of the
-# journal at once, and the script must fail.
+# DEMO_BREAK=forget is the control: it kills all five and deletes the disks of
+# two nodes of the journal, and the script must fail.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -266,13 +266,12 @@ rm cell/1/manifest/*.hint
 start 1
 wait_until "cat 1.log" "the manifest is damaged.* that it deletes: [1-9]" "$LIMIT"
 wait_until "parosctl init" "$(socket_of 1) .*lost its disk" "$LIMIT"
-says "$(socket_of 1)  *- .* (new machine, not registered)$" parosctl show acme/orders
 journals_work
 read_all
 
-# It is the second lost disk, and the first one took the one spare node of each
-# journal: the journals go on with three nodes of their grids.
-step_a_machine_loses_its_disk "Cannot heal (4 journals have "
+# It is the second lost disk, and each journal has one spare node: the new machine
+# took the seats of the first loss.
+step_a_machine_loses_its_disk 'Healthy$'
 
 echo "== SIGTERM ends each parosd with code 0"
 # shellcheck disable=SC2086

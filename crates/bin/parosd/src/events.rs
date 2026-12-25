@@ -18,6 +18,8 @@ pub(crate) enum Ended {
     Lost,
     /// Its store is damaged, and the machine deleted what was left.
     Damaged,
+    /// Its store is lost, and it runs again with an empty one.
+    StartsEmpty,
 }
 
 impl fmt::Display for Ended {
@@ -26,6 +28,7 @@ impl fmt::Display for Ended {
             Self::Retired => "the journal replaced it",
             Self::Lost => "its store is lost",
             Self::Damaged => "its store is damaged",
+            Self::StartsEmpty => "it lost its store, and starts again with an empty one",
         })
     }
 }
@@ -92,7 +95,9 @@ pub(crate) fn ended(manifest: &Manifest, cell: Option<&Cell>, task: Task, why: E
     let role = task.role.name();
     match why {
         Ended::Retired => tracing::info!("the {role} of {name} ended: {why}"),
-        Ended::Lost | Ended::Damaged => tracing::warn!("the {role} of {name} ended: {why}"),
+        Ended::Lost | Ended::Damaged | Ended::StartsEmpty => {
+            tracing::warn!("the {role} of {name} ended: {why}");
+        }
     }
 }
 
@@ -109,6 +114,18 @@ pub(crate) fn registered() {
 /// This controller took the new machine at `socket`.
 pub(crate) fn took(socket: SocketAddr) {
     tracing::info!("the new machine at {socket} is in the cell now");
+}
+
+/// This controller gave the places of the lost machines in `journals` journals
+/// to the machines that replaced them.
+pub(crate) fn seated(journals: usize) {
+    match journals {
+        0 => {}
+        1 => tracing::info!("the new machines take the places of the lost ones in 1 journal"),
+        _ => tracing::info!(
+            "the new machines take the places of the lost ones in {journals} journals"
+        ),
+    }
 }
 
 /// This controller truncated the control journal to its last checkpoint, at

@@ -139,7 +139,7 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   - **Replicas: a fixed tier.** A journal may run a replica tier (`JournalConfig::replicas`,
     `run_replica`, D15 of `paper-departures.md`), and journal-sim runs one on some seeds. No
     replica is ever added or replaced: a lost one starts again empty under its index. No
-    handle reads from a replica yet, and a cell of parosd books none (#1987).
+    handle reads from a replica yet. A cell of parosd books three for each journal (#1987).
   - **A lost matchmaker store is not healed under its id.** A wiped node never runs again
     under its id, and the controller moves the journal onto a spare. A matchmaker store with
     no identity mark refuses every bootstrap, so it never serves again under its id, and item
@@ -297,9 +297,9 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   - Nothing replaces a proxy leader, a batcher or an unbatcher: each is a fixed list of addresses
     of the `JournalConfig`, for the life of the journal. A machine that is lost for good leaves
     one fewer of each.
-  - A replica tier is fixed for the life of the journal (D15 of `paper-departures.md`): nothing
-    replaces a lost replica, which starts again empty under its index, and the core has no rule
-    for a learner that leaves the tier (L35).
+  - A replica tier is fixed for the life of the journal (D15 of `paper-departures.md`): the core
+    has no rule for a learner that leaves the tier (L35). A replica that lost its disk starts
+    again empty under its index.
   - The cell gives the seats of a lost machine only to a new machine at the same address
     (`cell.md`, decision 4). A machine that is gone for good leaves its journal controllers and
     its spares with no replacement.
@@ -328,3 +328,21 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   out and two healthy nodes wait. A follower behind such a leader also asks the whole pool later,
   since it counts the beats and not their copies. What would decide it: a rule that compares the disks of the
   members, with a simulation judge and a red control.
+- **L39. Slow disks can cost the cell its controller** (#2149 (a cell with no controller on slow
+  disks)). The lease of the election (14 s) covers one renewal that landed and whose answer was
+  lost, when each other call takes up to three quarters of the call timeout (3 s). A live leader
+  can still lose its turn when the calls are slower than that. On slow calls it can also lose it
+  when the renewal itself did not land, or when two answers in a row are lost. The lease also
+  leaves no room for the write that ends the session of a silent candidate, for a checkpoint and
+  for a truncate. In 62 simulated runs on slow disks a leader lost its turn 15 times, in 10 runs,
+  and each cell had a controller at the end. A machine that stays off makes it worse. One replica
+  in three and one unbatcher in three of the journal of the election are then silent, and the
+  slots that they owe get no answer (D11). The client asks again, and its write takes a second
+  slot. When two slots take longer than a call, the write ends with no answer, and after some of
+  these the lease of the leader ends. In two simulated runs with every fault, a machine stayed off
+  until the end: both runs were green, and the leader of the election still lost its turn several
+  times. A machine that comes back with an empty disk runs its unbatcher at once, but its replica
+  only when a controller gives it the seat. What would decide it: an answer from another unbatcher
+  (#2090 (a silent replica slows the writes)), a leader that renews before it reads, or a rule
+  that gives the tasks of a machine that is gone to another address. Each one is a choice of
+  design.

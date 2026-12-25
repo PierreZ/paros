@@ -3,11 +3,13 @@
 //! would leave them. [`Break::StopsReading`], [`Break::StopsOnRefusal`],
 //! [`Break::NeverSilent`], [`Break::NeverTruncates`] and
 //! [`Break::TruncatesAtOnce`] change the settings of the machine.
-//! [`Break::NoDiskless`] and [`Break::TwoProxyLeaders`] give a task a network
-//! that carries nothing. [`Break::StopsWithNoFault`] ends the machine from
-//! outside. [`Break::PastTheEdge`] stops more machines than a
+//! [`Break::NoDiskless`], [`Break::WaitsForSeat`], [`Break::TwoProxyLeaders`]
+//! and [`Break::TwoReplicas`] give a task a network that carries nothing.
+//! [`Break::StopsWithNoFault`] ends the machine from outside.
+//! [`Break::PastTheEdge`] stops more machines than a
 //! journal can lose (`program.rs`). [`Break::MatchmakersStay`] loses what the
-//! controllers of a journal send (`watch.rs`). The breaks of `status` change what
+//! controllers of a journal send, and [`Break::RetiresNodes`] adds a call to it
+//! (`watch.rs`). The breaks of `status` change what
 //! `parosctl` read, and [`Break::HealthHidesTask`] what the judge of the health
 //! read (`status.rs`). The breaks of the chain are in its clients (`chain.rs`).
 //! The other ones change the calls of the control journal ([`crate::line`]). The
@@ -46,15 +48,26 @@ pub enum Break {
     /// One machine, when it restarts, runs no task that keeps nothing on disk.
     /// The journals still answer on the tasks of the other machines.
     NoDiskless,
+    /// A machine that lost its disk runs no task of the machine before it until
+    /// it starts again with the seat.
+    WaitsForSeat,
     /// The first proxy leader of each journal hears and sends nothing, so a
     /// journal has two. The loss of the machines of both ends its writes.
     TwoProxyLeaders,
+    /// A machine forgets that it formatted the stores of its replicas, so it
+    /// formats them again.
+    ReplicaFormatsAgain,
+    /// Each journal runs with two of its three replicas.
+    TwoReplicas,
     /// At the end, two machines stop that carry nodes of one journal. A grid of
     /// 2 x 2 has then no whole row or no whole column.
     PastTheEdge,
     /// While a machine is held down at the end, the controllers of the journals
     /// say nothing to a matchmaker, so no set of matchmakers moves.
     MatchmakersStay,
+    /// The controllers of the journals ask each node to retire. A member refuses,
+    /// and a spare does it.
+    RetiresNodes,
     /// A machine takes the control journal with no turn.
     LeadsWithoutTerm,
     /// A machine that began to take the control journal goes on after its lease
@@ -86,6 +99,9 @@ pub enum Break {
     StatusKeepsMembers,
     /// `status` does not know which tasks lost their store.
     StatusForgetsLostTasks,
+    /// `parosctl status` does not look at the replicas, the proxy leaders, the
+    /// batchers and the unbatchers.
+    StatusForgetsRoles,
     /// `parosctl status` has no time limit for its facts.
     StatusHasNoLimit,
     /// A client of a created journal that takes the place again links to the
@@ -100,6 +116,11 @@ pub enum Break {
     /// `a_machine_that_was_replaced_stops_when_its_old_disk_comes_back` of
     /// parosd.
     RegistersUnasked,
+    /// No record of a controller that gives seats lands, and the controller gets
+    /// no answer.
+    NeverSeats,
+    /// The controller books a new journal with no spares, one time in two.
+    FewSpares,
     /// The controller writes no checkpoint of the control journal.
     NeverTruncates,
     /// The controller tries a truncate with no answer again at once, and takes
@@ -115,14 +136,19 @@ impl Break {
     /// does nothing shows nothing about its judge.
     fn changes_the_disk(self) -> bool {
         match self {
-            Self::FormatAgain | Self::OlderManifest | Self::LosesManifest | Self::LosesStore => {
-                true
-            }
+            Self::FormatAgain
+            | Self::OlderManifest
+            | Self::ReplicaFormatsAgain
+            | Self::LosesManifest
+            | Self::LosesStore => true,
             Self::StopsReading
             | Self::NoDiskless
+            | Self::WaitsForSeat
             | Self::TwoProxyLeaders
+            | Self::TwoReplicas
             | Self::PastTheEdge
             | Self::MatchmakersStay
+            | Self::RetiresNodes
             | Self::LeadsWithoutTerm
             | Self::LeadsLate
             | Self::StopsOnRefusal
@@ -135,10 +161,13 @@ impl Break {
             | Self::StatusKeepsController
             | Self::StatusKeepsMembers
             | Self::StatusForgetsLostTasks
+            | Self::StatusForgetsRoles
             | Self::StatusHasNoLimit
             | Self::ChainKeepsItsEnd
             | Self::ChainTrustsSilence
             | Self::RegistersUnasked
+            | Self::NeverSeats
+            | Self::FewSpares
             | Self::NeverTruncates
             | Self::TruncatesAtOnce
             | Self::StopsWithNoFault => false,
@@ -232,11 +261,33 @@ impl Break {
                 };
                 let entries = list.entries();
                 let end = entries.iter().rposition(is_store);
-                end.map(|end| entries[..end].to_vec())
+                // The replicas have their own break.
+                end.map(|end| {
+                    let later = entries[end..].iter().filter(|bytes| is_replica(bytes));
+                    entries[..end].iter().chain(later).cloned().collect()
+                })
+            }
+            (Self::ReplicaFormatsAgain, Some(list)) => {
+                let entries = list.entries();
+                let kept = entries.iter().filter(|bytes| !is_replica(bytes));
+                let kept: Vec<_> = kept.cloned().collect();
+                (kept.len() < entries.len()).then_some(kept)
             }
             _ => None,
         })
     }
+}
+
+/// Whether an entry of the manifest says that the store of a replica is
+/// formatted.
+fn is_replica(bytes: &[u8]) -> bool {
+    matches!(
+        Entry::from_bytes(bytes),
+        Some(Entry::Formatted {
+            role: Role::Replica(_),
+            ..
+        })
+    )
 }
 
 /// Writes a new list of `entries` in `dir`.

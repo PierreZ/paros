@@ -107,6 +107,25 @@ fn a_grid_on_four_machines_has_no_spare_node() {
     assert_eq!(table(&booking), expected);
 }
 
+/// The replicas of the first journal go on the machines that are the last ones
+/// of the team, each on its own.
+#[test]
+fn the_replicas_go_on_three_machines() {
+    for (machines, on) in [(4, [4, 3, 2]), (5, [5, 4, 3]), (6, [6, 5, 4])] {
+        let booking = placed(Shape::CELL, machines, &[], &[]).expect("enough machines");
+        let replicas = booking.tasks().filter_map(|(role, on)| match role {
+            Role::Replica(index) => Some((index, on.0)),
+            _ => None,
+        });
+        let replicas: BTreeMap<usize, u64> = replicas.collect();
+        assert_eq!(
+            replicas.into_values().collect::<Vec<_>>(),
+            on,
+            "{machines} machines"
+        );
+    }
+}
+
 /// Machine 6 has no matchmaker, so it has one task with data and gets the first
 /// task without data.
 #[test]
@@ -425,7 +444,19 @@ fn a_new_machine_takes_the_index_of_the_lost_one() {
         role: Role::Batcher(1),
     };
     assert_eq!(started[&task].start, Start::First);
+    let inherited = |work: &Work| work.start == Start::Inherited;
+    assert!(started.values().any(inherited));
     for (task, work) in started {
+        if work.start == Start::Inherited {
+            // The manifest takes no task that is booked on another machine.
+            let wrong = Entry::Formatted {
+                role: task.role,
+                journal: work.journal,
+            };
+            let entries = entries.iter().cloned().chain([wrong]);
+            assert_eq!(Manifest::replay(entries), None);
+            continue;
+        }
         let (role, journal) = (task.role, work.journal);
         let entry = Entry::Formatted {
             role,

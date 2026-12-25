@@ -14,6 +14,11 @@
 //! 2. [`Start::Again`]: run the task from its store, never format it. When
 //!    the store is empty or damaged, the disk lost it: a node runs as a
 //!    lost node, which votes no more.
+//! 3. [`Start::Inherited`]: run the task, and write nothing. An earlier
+//!    machine at the address of this one carried it, and the task keeps
+//!    nothing on disk. When the cell gives its seat to this machine, the
+//!    answer becomes [`Start::First`]: the machine then writes the task in the
+//!    manifest, and leaves the one that runs as it is.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -89,10 +94,6 @@ pub enum Entry {
 
 impl Entry {
     /// The entry in bytes.
-    ///
-    /// # Panics
-    ///
-    /// When the entry names a replica: a cell books none.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Writer::new();
@@ -114,7 +115,7 @@ impl Entry {
                     Role::ProxyLeader(index) => (4, *index as u64),
                     Role::Batcher(index) => (5, *index as u64),
                     Role::Unbatcher(index) => (6, *index as u64),
-                    Role::Replica(_) => panic!("a cell books no replica"),
+                    Role::Replica(index) => (3, *index as u64),
                 };
                 out.u8(2);
                 out.u8(kind);
@@ -145,6 +146,7 @@ impl Entry {
                     0 => Role::Node(NodeId(id)),
                     1 => Role::Matchmaker(MatchmakerId(id)),
                     2 => Role::Controller(NodeId(id)),
+                    3 => Role::Replica(usize::try_from(id).ok()?),
                     4 => Role::ProxyLeader(usize::try_from(id).ok()?),
                     5 => Role::Batcher(usize::try_from(id).ok()?),
                     6 => Role::Unbatcher(usize::try_from(id).ok()?),
@@ -372,6 +374,12 @@ pub enum Start {
     First,
     /// It ran before: use its store as it is.
     Again,
+    /// It is a task with an index, which keeps nothing on disk, and it is
+    /// booked on an earlier machine at the address of this one. Its journal
+    /// calls it at this address, so it runs here before the cell gives the
+    /// seat: the journal of the election can need it to elect the controller
+    /// that gives seats.
+    Inherited,
 }
 
 /// A task that the machine must run.
@@ -399,6 +407,9 @@ impl Work {
 /// names is always in the answer. Each task has the newest description of its
 /// journal: only the pool of a journal grows, so a task that starts again runs
 /// the same journal.
+///
+/// A task with an index stays at its address for ever, so an old `cell` names
+/// no address that a newer one takes back.
 #[must_use]
 pub fn work(manifest: &Manifest, cell: Option<&Cell>) -> BTreeMap<Task, Work> {
     let newest = manifest.newest(cell);
@@ -416,6 +427,15 @@ pub fn work(manifest: &Manifest, cell: Option<&Cell>) -> BTreeMap<Task, Work> {
             };
             let journal = journal.clone();
             work.insert(task, Work { journal, start });
+        }
+        for (seat, machines) in &journal.booking().places {
+            let mut at = machines.iter().map(|on| journal.machines()[on]);
+            if seat.role.keeps_nothing() && at.any(|at| at == manifest.socket) {
+                work.entry(task(journal, seat.task())).or_insert(Work {
+                    journal: journal.clone(),
+                    start: Start::Inherited,
+                });
+            }
         }
     }
     work

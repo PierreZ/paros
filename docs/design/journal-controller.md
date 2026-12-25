@@ -168,8 +168,11 @@ its next announcement, or from the configurations in the feedback of the nodes.
 a journal are spread: each runs on a machine of its own, so a machine holds at most one copy of
 the journal, and a fault of one machine costs one copy. The controller keeps it: it never
 replaces a member with a spare on a machine that already holds a member
-(`Controller::member_hosts` of `paros-journal`). journal-sim places each node and each
-matchmaker on a machine of its own.
+(`Controller::member_hosts` of `paros-journal`). A member whose store is lost is no copy, so its
+machine can run a new node, and that node may replace the member. The controller can hear the
+new node before it hears of the loss: the node then waits, and no rule retires it. journal-sim
+places each node and each matchmaker on a machine of its own, and parosd runs the new node of a
+machine at the address of the lost one.
 
 **Where a controller runs (decided by Pierre on 2026-12-12).** A controller is a stateless role,
 like the other stateless roles of Compartmentalized Paxos: the matchmakers store acceptor
@@ -427,7 +430,7 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   (a spare stays a spare) and by strict settle rule 5, Pierre's option B on 2026-12-20).** A node
   that left is a spare again, whether it voted or not (departure M3): its store keeps its
   promises and its votes. A controller offers each node of the journal, a member of the first
-  configuration too, that no configuration in force names (its machine holds no member of a
+  configuration too, that no configuration in force names (its machine holds no member with a store of a
   configuration that a fresh leader reports, of a prior configuration that it reports, or of
   the configuration that a fresh node believes at a ballot above that leader's, or at that
   ballot and bound no lower than the leader's configuration), that no
@@ -449,9 +452,9 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   its start), asked to retire (from the call on) or a member, so a late feedback does not take the
   copy out after a fault struck a member on its account. A node that was asked to retire and that a
   move takes again is no spare, but the pool holds its copy from the booking on. Rule 6
-  never retires a spare that the controller offers, so it retires a node that left only when it
-  does not offer it (its machine holds a member, a matchmaker holds it retired, or a check marked
-  it); an operator may retire a node that left (journal-sim retires a spare as an edge while no
+  never retires a spare that the controller offers, or a node that waits because its machine holds a
+  member or its store is not known whole. So it retires a node that left only when a matchmaker holds
+  it retired or a check marked it; an operator may retire a node that left (journal-sim retires a spare as an edge while no
   member is lost and another spare stays). [`specs/tla/retire-spare/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/retire-spare/) checks the rule: each
   campaign stays electable and no reconfiguration that opens names a node that a matchmaker holds
   retired (`spare_unvoted_small`; the model has no votes, so it books any removed node that runs);

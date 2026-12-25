@@ -399,8 +399,9 @@ fn an_id_is_used_once_in_the_life_of_the_cell() {
                 Role::Node(id) | Role::Controller(id) => id.0,
                 Role::Matchmaker(id) => id.0,
                 // An index is no id: it names the task of one journal.
-                Role::ProxyLeader(_) | Role::Batcher(_) | Role::Unbatcher(_) => continue,
-                Role::Replica(_) => panic!("not booked"),
+                Role::Replica(_) | Role::ProxyLeader(_) | Role::Batcher(_) | Role::Unbatcher(_) => {
+                    continue;
+                }
             };
             assert!(seen.insert(id), "a task id is new");
         }
@@ -908,8 +909,14 @@ fn only_a_machine_of_the_plan_forms_the_control_journal() {
     let mut blank = Manifest::new(MachineId(10), socket(1));
     assert!(work(&blank, None).is_empty());
     blank.take(plan.clone()).expect("no plan before");
-    assert!(work(&blank, None).is_empty());
-    assert!(work(&blank, Some(&cell)).is_empty());
+    // It formats no store, and runs only what keeps nothing on disk.
+    for known in [None, Some(&cell)] {
+        for (task, work) in work(&blank, known) {
+            assert_eq!(work.start, Start::Inherited);
+            let index = [Role::ProxyLeader(0), Role::Batcher(0), Role::Unbatcher(0)];
+            assert!(index.iter().any(|one| one.name() == task.role.name()));
+        }
+    }
 }
 
 #[test]

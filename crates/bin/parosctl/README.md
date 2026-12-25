@@ -34,15 +34,16 @@ Journal `acme/orders':
   Matchmakers            - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
   Spare matchmakers      - 10.0.1.4:4500
   Controllers            - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
-  Proxy leaders          - 10.0.1.4:4500, 10.0.1.1:4500, 10.0.1.2:4500
-  Batchers               - 10.0.1.3:4500, 10.0.1.4:4500, 10.0.1.1:4500
-  Unbatchers             - 10.0.1.2:4500, 10.0.1.3:4500, 10.0.1.4:4500
+  Replicas               - 10.0.1.4:4500, 10.0.1.3:4500, 10.0.1.2:4500
+  Proxy leaders          - 10.0.1.1:4500, 10.0.1.4:4500, 10.0.1.2:4500
+  Batchers               - 10.0.1.1:4500, 10.0.1.3:4500, 10.0.1.4:4500
+  Unbatchers             - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
 
 By machine:
-  10.0.1.1:4500          - node, matchmaker, controller, proxy leader, batcher
-  10.0.1.2:4500          - node, matchmaker, controller, proxy leader, unbatcher
-  10.0.1.3:4500          - node, matchmaker, controller, batcher, unbatcher
-  10.0.1.4:4500          - node, spare matchmaker, proxy leader, batcher, unbatcher (does not answer)
+  10.0.1.1:4500          - node, matchmaker, controller, proxy leader, batcher, unbatcher
+  10.0.1.2:4500          - node, matchmaker, controller, replica, proxy leader, unbatcher
+  10.0.1.3:4500          - node, matchmaker, controller, replica, batcher, unbatcher
+  10.0.1.4:4500          - node, spare matchmaker, replica, proxy leader, batcher (does not answer)
 
 The cell booked these machines when it created the journal.
 `parosctl status details' prints the nodes that are its members now.
@@ -65,15 +66,15 @@ Configuration:
 Cell:
   Machines               - 5 (1 does not answer)
   Controller             - 10.0.2.3:4500
-  Fault tolerance        - 1 machine
+  Fault tolerance        - 0 machines
 
 Journals:
   Tenants                - 1
   Count                  - 1
-  Health                 - Healthy
+  Health                 - Short (3 journals have a task that is down, and no spare for it)
   Fewest spares left     - 0
 
-The cell is available. 1 machine needs attention:
+The cell is available. 3 journals have a replica or an unbatcher that is down: some writes are slow. 1 machine needs attention:
   10.0.2.4:4500 does not answer
 ```
 
@@ -83,13 +84,34 @@ and one for each journal. The command ends in 12 seconds at most: what it did
 not read by then prints as `unknown`. With a `--timeout` below 12 seconds, the
 command can end with the error of the timeout and print no fact.
 
+The fault tolerance is how many machines can stop, whichever they are, while the
+weakest journal keeps a quorum of its members, two replicas, and one task of each
+other role. It does not count the spares: `Fewest spares left` says whether a
+journal can replace a lost member. `status` does not judge the controllers of a journal: when one is down, another one acts. `Health` is
+the state of the worst journal:
+
+- `Healthy`: every member, replica, proxy leader, batcher and unbatcher answers. A
+  spare can be down: see `Fewest spares left`.
+- `Short`: a replica, a proxy leader, a batcher or an unbatcher is down. These
+  have no spare: the journal works with the others, and is whole when the
+  machine is back. A new machine at the address takes their seats. Until
+  then, `status` counts them as down, also when the new machine runs a proxy leader,
+  a batcher or an unbatcher already. `status details` names the roles.
+- `Healing`: the journal changes its members, or must, or the state of a machine is
+  unknown.
+- `Cannot heal`: the journal works, and it has no spare for a member that is
+  down, or fewer than two replicas. Start a machine that is down. One with an
+  empty disk helps too: it takes the seats of the machine that it replaces.
+- `Unavailable`: too many tasks of one role are down. Start the machines.
+
 When journals have no spare left and no silent machine holds one, or when too few
-machines answer for a new journal, a sentence at the end says so. `status details` has no line for a disk that was lost when
-another machine has the address.
+machines answer for a new journal, a sentence at the end says so. `status details`
+has no line for a disk that was lost when another machine has the address.
 
 `show` asks each machine of the journal who it is. One with no mark answers, and
 is the one that the cell booked. `(new machine, not registered)` has the address
-of a machine that lost its disk, and runs none of these roles. `(unknown)`
+of a machine that lost its disk. It runs the proxy leaders, the batchers and the
+unbatchers of the list, and none of the other roles. `(unknown)`
 answers and does not say who it is. A machine that does not answer adds 2
 seconds: with a `--timeout` of a few seconds, the command can end with the error
 of the timeout.
@@ -172,7 +194,4 @@ moonpool-sim.
 - A `write` of the command line takes at most as many records as one write
   carries (1,024). The input has no limit of records, but one line fits in one
   write (10 MB).
-- `status` reads the members in force of a journal, and the two journals of the
-  cell from the plan. It does not know the spares that replace a lost machine
-  (#1912, new spares).
 - `status` prints no metrics.

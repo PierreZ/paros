@@ -10,8 +10,8 @@
 #
 # Besides the steps of the page (scripts/lib/demo-steps.sh) it checks that a
 # container starts parosd again after the code 75 only, and that a variable with
-# a typing error ends it. DEMO_BREAK=forget is the control: two nodes of the
-# journal lose their disks at once, and the script must fail.
+# a typing error ends it. DEMO_BREAK=forget is the control: all five die, two
+# nodes of the journal lose their disks, and the script must fail.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -92,7 +92,8 @@ breaks_and_heals "a cut of the network" \
   "docker compose exec -T @ ip link set eth0 up"
 
 step_the_controller_dies
-# The spare node of each journal takes the place of the lost one.
+# The spare node of each journal takes the place of the lost one, and the new
+# machine takes the seats of the old one.
 step_a_machine_loses_its_disk 'Healthy$'
 
 echo "== kill of all five, and a start on the same disks"

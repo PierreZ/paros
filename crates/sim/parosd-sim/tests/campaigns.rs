@@ -22,7 +22,7 @@ const ROUND: usize = 6;
 const ROUNDS: usize = 10;
 
 /// What every level must do.
-const ALWAYS: [&str; 32] = [
+const ALWAYS: [&str; 33] = [
     "chain: a client lost its place",
     "chain: a client left in a write",
     "chain: a write with no answer was there",
@@ -51,6 +51,7 @@ const ALWAYS: [&str; 32] = [
     "status showed a machine that is down",
     "status showed a whole cell",
     "status with no controller",
+    "status of a journal short of a role after the faults",
     "late register of a lost machine",
     "control journal truncated",
     "read starts at a checkpoint",
@@ -112,16 +113,23 @@ fn holds_with(machines: usize, level: Level, wanted: &[&'static str]) {
 
 /// Runs green rounds at `level` with the faults in waves, until a wave took the
 /// turn from a controller that served when it began, and a cell, maybe of
-/// another seed, answered a creation in a later wave.
-fn holds_in_waves(level: Level) {
-    let wanted = [
+/// another seed, answered a creation in a later wave, and each of `more`
+/// happened.
+fn holds_in_waves(level: Level, more: &[&str]) {
+    let mut wanted = vec![
         "faults take the turn from a controller that served",
         "creation answered in a later wave",
     ];
+    wanted.extend(more);
+    // One seed for each core: such a seed is long.
+    reaches(|| Campaign::new(level, 4).in_waves(), &wanted);
+}
+
+/// Runs green rounds of `campaign` until each of `wanted` happened.
+fn reaches(campaign: impl Fn() -> Campaign, wanted: &[&str]) {
     let mut seen = BTreeMap::new();
     for _ in 0..ROUNDS {
-        // One seed for each core: such a seed is long.
-        let report = Campaign::new(level, 4).in_waves().run();
+        let report = campaign().run();
         println!("{}", report.text());
         assert!(report.is_green(), "{}", report.text());
         for (what, count) in report.counts {
@@ -131,7 +139,7 @@ fn holds_in_waves(level: Level) {
             return;
         }
     }
-    panic!("{level:?}: no wave did all of {wanted:?}: {seen:?}");
+    panic!("the runs did not do all of {wanted:?}: {seen:?}");
 }
 
 /// Runs rounds at `level` with machines that break a rule, until a
@@ -213,6 +221,8 @@ fn a_cell_heals_from_a_lost_disk() {
         Level::Wipe,
         &[
             "machine lost its disk",
+            "journal got the seats of a lost machine",
+            "empty machine ran a task of the machine before it",
             "lost node answers",
             "lost node of a created journal answers",
             "journals went on without one machine",
@@ -223,7 +233,7 @@ fn a_cell_heals_from_a_lost_disk() {
             "status showed a replaced machine and one that is down",
             "machine registered",
             "machine with a new id starts at a checkpoint",
-            "register of a replaced machine",
+            "one more machine held down after the journals healed",
             "late register refused while faults ran",
             "machine with a matchmaker in force held down",
             "cell settled with its machine back",
@@ -241,6 +251,7 @@ fn a_cell_of_six_goes_on_without_two_machines() {
         &[
             "machine lost its disk",
             "journals went on without two machines",
+            "one more machine held down after the journals healed",
             "journal went on with one proxy leader",
             "health showed a replaced machine and one that is down",
             "status showed a replaced machine and one that is down",
@@ -249,8 +260,8 @@ fn a_cell_of_six_goes_on_without_two_machines() {
     );
 }
 
-/// The smallest cell. A journal has no spare node, so the fault engine takes no
-/// store of it. The machines restart, the network and the disks fail, and one
+/// The smallest cell. A journal has no spare node, so no fault takes the store
+/// of a node: only one of a matchmaker or of a replica. The machines restart, the network and the disks fail, and one
 /// machine is down at the end: the journals go on short of a node, and settle
 /// when it comes back.
 #[test]
@@ -283,6 +294,10 @@ fn a_cell_holds_on_rotting_disks() {
             "lost node found no store",
             "machine came back without the store of a node",
             "machine came back without the store of a matchmaker",
+            "machine came back without the store of a replica",
+            "replica store refused on damage",
+            "lost replica starts empty",
+            "lost replica holds again what it reported",
             "status with a lost store on a machine that answers",
         ],
     );
@@ -298,12 +313,29 @@ fn a_cell_holds_under_every_fault() {
 
 #[test]
 fn restarts_strike_a_controller_that_serves() {
-    holds_in_waves(Level::Reboot);
+    holds_in_waves(Level::Reboot, &[]);
 }
 
 #[test]
 fn every_fault_strikes_a_controller_that_serves() {
-    holds_in_waves(Level::Top);
+    holds_in_waves(Level::Top, &["register of a replaced machine"]);
+}
+
+/// Every first machine loses its disk, one after the other, and then the whole
+/// cell restarts. A journal loses more machines than it had spares.
+#[test]
+fn a_cell_outlives_every_first_machine() {
+    let wanted = [
+        "journal got the seats of a lost machine",
+        "first member of the control journal lost its disk",
+        "control journal lost more machines than its first spares",
+        "created journal lost more machines than its first spares",
+        "controller stopped after it gave seats",
+        "register of a replaced machine",
+        "whole cell restarted with no first machine",
+    ];
+    // Two seeds: such a seed is long.
+    reaches(|| Campaign::new(Level::Calm, 2).replaces(), &wanted);
 }
 
 #[test]
@@ -347,12 +379,37 @@ fn a_machine_that_starts_no_diskless_task_again_turns_red() {
 }
 
 #[test]
+fn an_empty_machine_that_waits_for_its_seats_turns_red() {
+    turns_red(
+        Level::Wipe,
+        Break::WaitsForSeat,
+        &["in the cell with no seat"],
+    );
+}
+
+#[test]
 fn a_journal_with_two_proxy_leaders_turns_red_when_it_loses_both() {
     turns_red_with(
         6,
         Level::Wipe,
         Break::TwoProxyLeaders,
         &["only proxy leader 0 of"],
+    );
+}
+
+#[test]
+fn a_machine_that_formats_a_replica_again_turns_red() {
+    let rule = "says that the store of a replica is lost before it formats a new one";
+    turns_red(Level::Reboot, Break::ReplicaFormatsAgain, &[rule]);
+}
+
+/// With one replica left of two, the move off the dead machine never ends.
+#[test]
+fn a_journal_with_two_replicas_turns_red_when_it_loses_one() {
+    turns_red(
+        Level::Calm,
+        Break::TwoReplicas,
+        &["status:", "changes its members"],
     );
 }
 
@@ -379,6 +436,11 @@ fn a_journal_that_keeps_its_matchmakers_on_a_dead_machine_turns_red() {
 }
 
 #[test]
+fn a_journal_that_retires_its_nodes_turns_red() {
+    turns_red(Level::Calm, Break::RetiresNodes, &["was asked to retire"]);
+}
+
+#[test]
 fn a_machine_that_stops_reading_the_control_journal_turns_red() {
     turns_red(Level::Calm, Break::StopsReading, &["liveness:"]);
 }
@@ -401,6 +463,16 @@ fn a_takeover_that_goes_on_after_the_lease_turns_red() {
 #[test]
 fn a_controller_that_stops_on_a_refusal_turns_red() {
     turns_red(Level::Calm, Break::StopsOnRefusal, &["liveness:"]);
+}
+
+#[test]
+fn a_controller_that_gives_no_seat_turns_red() {
+    turns_red(Level::Wipe, Break::NeverSeats, &["seats:"]);
+}
+
+#[test]
+fn a_controller_that_books_no_spares_turns_red() {
+    turns_red(Level::Calm, Break::FewSpares, &["spare nodes, and"]);
 }
 
 #[test]
@@ -451,6 +523,14 @@ fn a_status_that_keeps_old_members_turns_red() {
 #[test]
 fn a_status_that_forgets_a_lost_store_turns_red() {
     turns_red(Level::Rot, Break::StatusForgetsLostTasks, &["status:"]);
+}
+
+#[test]
+fn a_status_that_forgets_the_roles_with_an_index_turns_red() {
+    // A journal that is falsely healthy, and one whose roles that are down have
+    // no name: each of the two judges must see its own.
+    let rules = ["is healthy, and the machine of its", "status: the truth is"];
+    turns_red(Level::Wipe, Break::StatusForgetsRoles, &rules);
 }
 
 #[test]

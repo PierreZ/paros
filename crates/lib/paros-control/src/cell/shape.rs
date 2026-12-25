@@ -17,10 +17,13 @@ use paros_journal::config::Role;
 
 /// A role whose tasks have an index in place of an id.
 ///
-/// The order is the one of the tags in the bytes: 2 for a proxy leader, 3 for
-/// a batcher and 4 for an unbatcher. The tag 1 is kept for a replica.
+/// The order is the one of the tags in the bytes: 1 for a replica, 2 for a
+/// proxy leader, 3 for a batcher and 4 for an unbatcher.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum IndexRole {
+    /// A replica (§3.3). It holds the chosen records on its disk, and no
+    /// promise and no vote: a new store catches up from the others.
+    Replica,
     /// A proxy leader (§3.1).
     ProxyLeader,
     /// A batcher (§4.1).
@@ -31,13 +34,41 @@ pub enum IndexRole {
 
 impl IndexRole {
     /// Every role with an index, in their order.
-    pub const ALL: [Self; 3] = [Self::ProxyLeader, Self::Batcher, Self::Unbatcher];
+    pub const ALL: [Self; 4] = [
+        Self::Replica,
+        Self::ProxyLeader,
+        Self::Batcher,
+        Self::Unbatcher,
+    ];
+
+    /// How many of the `count` tasks of the role a journal needs to do all its
+    /// work: a majority of the replicas, because a move ends when that many hold
+    /// the log, and one task of each other role.
+    #[must_use]
+    pub fn needs(self, count: usize) -> usize {
+        match self {
+            Self::Replica => count / 2 + 1,
+            Self::ProxyLeader | Self::Batcher | Self::Unbatcher => 1,
+        }
+    }
 
     pub(super) fn tag(self) -> u8 {
         match self {
+            Self::Replica => 1,
             Self::ProxyLeader => 2,
             Self::Batcher => 3,
             Self::Unbatcher => 4,
+        }
+    }
+
+    /// Whether a task of the role keeps nothing on disk. Only such a task can
+    /// run on a machine that has no seat for it ([`Start::Inherited`]).
+    ///
+    /// [`Start::Inherited`]: super::Start::Inherited
+    pub(super) fn keeps_nothing(self) -> bool {
+        match self {
+            Self::ProxyLeader | Self::Batcher | Self::Unbatcher => true,
+            Self::Replica => false,
         }
     }
 
@@ -65,6 +96,7 @@ impl IndexSeat {
     pub fn task(self) -> Role {
         let index = usize::try_from(self.index).expect("a u32 fits a usize");
         match self.role {
+            IndexRole::Replica => Role::Replica(index),
             IndexRole::ProxyLeader => Role::ProxyLeader(index),
             IndexRole::Batcher => Role::Batcher(index),
             IndexRole::Unbatcher => Role::Unbatcher(index),
@@ -86,12 +118,17 @@ impl Shape {
     /// The shape of every new journal of a cell, the two of the cell itself
     /// included.
     pub const CELL: Self = Self::new(QuorumSystem::Grid { rows: 2, cols: 2 })
+        .with(IndexRole::Replica, Self::REPLICAS)
         .with(IndexRole::ProxyLeader, Self::STATELESS)
         .with(IndexRole::Batcher, Self::STATELESS)
         .with(IndexRole::Unbatcher, Self::STATELESS);
 
+    /// The replicas: `2f + 1` for one lost machine (Matchmaker Paxos §4.5). The
+    /// nodes drop their votes on a record once `f + 1` replicas hold it.
+    const REPLICAS: u32 = 3;
+
     /// The tasks of each role that keeps nothing on disk. One is enough to
-    /// work, and nothing replaces a lost one before a machine registers at its
+    /// work, and nothing replaces a lost one before a machine comes back at its
     /// address, so three of them live through two losses, as the nodes of a
     /// journal with two spares do.
     const STATELESS: u32 = 3;
@@ -167,11 +204,11 @@ impl Shape {
     pub fn tolerates(&self) -> usize {
         let nodes = self.quorum.tolerated_failures(self.members());
         let matchmakers = QuorumSystem::Majority.tolerated_failures(Self::MATCHMAKERS);
-        let one_is_enough = self.counts().map(|(_, count)| count - 1).min();
-        let one_is_enough = one_is_enough.map_or(usize::MAX, |least| {
-            usize::try_from(least).unwrap_or(usize::MAX)
+        let with_index = self.counts().map(|(role, count)| {
+            let count = usize::try_from(count).unwrap_or(usize::MAX);
+            count - role.needs(count)
         });
-        nodes.min(matchmakers).min(one_is_enough)
+        with_index.fold(nodes.min(matchmakers), usize::min)
     }
 
     /// Each role with an index that the journal has, with its count.

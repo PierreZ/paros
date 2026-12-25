@@ -30,6 +30,8 @@ use paros_control::cell::{Cell, Command, Plan, RequestId, Step};
 use paros_replicated_state_machine::StateMachine;
 use paros_replicated_state_machine::record::Record;
 
+use crate::seats;
+
 /// A call that takes the control journal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Taking {
@@ -61,6 +63,8 @@ struct Inner {
     turn: (usize, Option<Turn>),
     /// The state of the cell, once the plan is known.
     cell: Option<Cell>,
+    /// Why a journal of `cell` was born wrong.
+    born_wrong: Option<String>,
     /// The position after the last record of `cell`.
     next: u64,
     /// The last step of each start that ran a controller.
@@ -133,8 +137,13 @@ impl Inner {
         };
         while let Some(record) = self.control.get(&self.next) {
             if let Some(command) = command(record) {
-                // The machines and the program judge what it did.
-                let _ = cell.apply(Seq(self.next), command);
+                let born = match &command {
+                    Command::Create { booking, .. } => seats::few_spares(cell, booking),
+                    _ => None,
+                };
+                // The machines and the program judge what else it did.
+                let did = cell.apply(Seq(self.next), command);
+                self.born_wrong = self.born_wrong.take().or(born.filter(|_| did.is_ok()));
             }
             self.next += 1;
         }
@@ -205,13 +214,14 @@ impl Reigns {
     ///
     /// # Errors
     ///
-    /// It showed other ones before.
+    /// It showed other ones before, or a journal is born with too few spares.
     pub fn control(&self, from: Seq, records: &[Value]) -> Result<(), String> {
         let mut inner = self.lock();
         for (at, record) in (from.0..).zip(records) {
             keep(&mut inner.control, at, record.as_bytes())?;
         }
-        Ok(())
+        inner.fold();
+        inner.born_wrong.clone().map_or(Ok(()), Err)
     }
 
     /// A read of the journal of the election showed `records` from `from`.
@@ -576,6 +586,24 @@ fn encoded(command: &Command) -> Vec<u8> {
 #[must_use]
 pub fn registers(record: &[u8]) -> bool {
     matches!(command(record), Some(Command::Register { .. }))
+}
+
+/// Whether `record` gives the seats of a lost machine.
+#[must_use]
+pub fn seats_one(record: &[u8]) -> bool {
+    matches!(command(record), Some(Command::Seat { .. }))
+}
+
+/// `record` with no spare of any kind, when it creates a journal.
+#[must_use]
+pub fn without_spares(record: &[u8]) -> Option<Vec<u8>> {
+    let mut command = command(record)?;
+    let Command::Create { booking, .. } = &mut command else {
+        return None;
+    };
+    booking.nodes.spares.clear();
+    booking.matchmakers.spares.clear();
+    Some(encoded(&command))
 }
 
 /// The record of `other`, in the place of `record`. `None` when `record`

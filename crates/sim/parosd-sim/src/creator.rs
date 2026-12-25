@@ -153,7 +153,10 @@ impl Creator {
             } else if !self.create_tenant(end).await? {
                 return Ok(());
             }
-            let pause = self.ctx.random().random_ratio() * 0.3;
+            // A run that replaces every machine is long, and shows nothing more
+            // with many tenants.
+            let most = if self.record.is_replacing() { 5.0 } else { 0.3 };
+            let pause = self.ctx.random().random_ratio() * most;
             let slept = self.ctx.time().sleep(Duration::from_secs_f64(pause)).await;
             slept.map_err(failed)?;
         }
