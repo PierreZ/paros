@@ -197,14 +197,15 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// How long the journal may take, once the faults stop, to settle and take
 /// writes again (the liveness rule of the quiet tail). The last reads come
-/// after it and are bounded only by [`LAST_READS_FAR`].
+/// after it and are bounded only by [`LAST_READS_STALL`].
 pub const QUIET_FOR: Duration = Duration::from_secs(120);
 
-/// The far limit of the last reads of the quiet tail. The reads end when
-/// they read the whole journal, however long that takes: each read is sent
-/// again until it is answered. Only a journal that stops answering them
-/// meets this limit, and the run then names the blocks that are left.
-const LAST_READS_FAR: Duration = Duration::from_secs(600);
+/// The limit of the last reads of the quiet tail: how long they may go with
+/// no answered read. The reads end when they read the whole journal, however
+/// long that takes, as long as reads are answered: each read is sent again
+/// until it is answered. Only a journal that stops answering them meets
+/// this limit, and the run then names the blocks that are left.
+const LAST_READS_STALL: Duration = Duration::from_secs(60);
 
 /// The pause of the quiet tail before it tries again: a call that ended
 /// unknown, or a change that cannot start yet. It is the default resend
@@ -1105,16 +1106,16 @@ impl Client<'_> {
     /// asks for a full page under the write limits of the run, the most
     /// that a node returns: a client that reads a journal back reads it in
     /// the largest pages it can. The reads end when they are done, not at a
-    /// time; only [`LAST_READS_FAR`] bounds a journal that stops answering.
+    /// time; only [`LAST_READS_STALL`] bounds a journal that stops answering.
     async fn read_all(&mut self) -> SimulationResult<()> {
-        let far = now_ms(self.ctx) + millis(LAST_READS_FAR);
+        let mut answered = now_ms(self.ctx);
         let mut from = Seq(0);
         let mut call = self.new_call();
         loop {
-            if now_ms(self.ctx) > far {
+            if now_ms(self.ctx) > answered + millis(LAST_READS_STALL) {
                 return Err(SimulationError::InvalidState(format!(
-                    "liveness: the last reads did not end within {LAST_READS_FAR:?}: the blocks \
-                     from {} to {} are left to read",
+                    "liveness: the last reads got no answer for {LAST_READS_STALL:?}: the \
+                     blocks from {} to {} are left to read",
                     from.0, self.view.next_seq.0
                 )));
             }
@@ -1124,12 +1125,16 @@ impl Client<'_> {
             };
             match self.send(call, &op, false).await {
                 Answer::Records { blocks, view, .. } => {
+                    answered = now_ms(self.ctx);
                     from = Seq(from.0 + blocks.len() as u64);
                     if from >= view.next_seq {
                         return Ok(());
                     }
                 }
-                Answer::Truncated(view) => from = view.first_seq,
+                Answer::Truncated(view) => {
+                    answered = now_ms(self.ctx);
+                    from = view.first_seq;
+                }
                 Answer::Unknown => {
                     // The same read again, under the same call id.
                     let _ = self.ctx.time().sleep(PAUSE).await;
