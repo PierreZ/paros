@@ -105,9 +105,9 @@ step_first_record() {
 
 # The control: with these disks the records are gone, so the script fails here.
 step_forget() {
-  local nodes lost n
-  # All five die: a leader that lives can move the journal to its spare before
-  # it needs the two nodes, and then the replicas keep every record.
+  local nodes lost n at first now
+  # All five die: a leader that lives still knows every record, and it can answer
+  # a read before it stops, or move the journal to its spare.
   echo "== the control: all five die, and two nodes of the journal lose their disks"
   # The next command fails after this time. It is several times what a cell that
   # lost no disk needs to come back from a stop of all five.
@@ -119,6 +119,12 @@ step_forget() {
     ! grep -qxF "$(socket_of "$n")" <<<"$nodes" || lost="$lost $n"
   done
   [ "$(wc -w <<<"$lost")" -eq 2 ] || fail "\`show' does not name two rows of nodes: $nodes"
+  # `show' names the first members. After a move, these two could be in one row.
+  at='\([0-9.]*:[0-9]*\)'
+  first=$(parosctl show acme/orders | sed -n "s/^.*row [0-9]*: $at, $at\$/\1\n\2/p" | sort)
+  now=$(parosctl status details | sed -n 's/^  acme\/orders  *healthy  *members \(.*\)   spares.*/\1/p')
+  [ "$(tr -d ' ' <<<"$now" | tr , '\n' | sort)" = "$first" ] ||
+    fail "the journal moved before the loss: from ${first//$'\n'/, } to $now"
   # shellcheck disable=SC2086
   kill_machines $MACHINES
   for n in $MACHINES; do
