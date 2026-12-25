@@ -259,11 +259,13 @@ pub(crate) mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use moonpool_core::{TimeError, TimeProvider, TokioStorageProvider};
+    use moonpool_core::{TimeError, TokioStorageProvider};
 
     /// A clock on which every limit has passed while it is late, and none
     /// ever does while it is on time: both of its ways to wait agree. Its
-    /// clones share the switch.
+    /// clones share the switch. It is a [`LocalTimeProvider`] by itself: the
+    /// one that moonpool makes of a `TimeProvider` polls the I/O before the
+    /// timer, and an I/O that is fast enough then wins over a late clock.
     #[derive(Clone, Default)]
     pub(crate) struct Clock {
         late: Arc<AtomicBool>,
@@ -285,7 +287,7 @@ pub(crate) mod tests {
         }
     }
 
-    impl TimeProvider for Clock {
+    impl LocalTimeProvider for Clock {
         async fn sleep(&self, _duration: Duration) -> Result<(), TimeError> {
             if !self.is_late() {
                 std::future::pending::<()>().await;
@@ -303,8 +305,7 @@ pub(crate) mod tests {
 
         async fn timeout<F, R>(&self, _duration: Duration, future: F) -> Result<R, TimeError>
         where
-            F: Future<Output = R> + Send,
-            R: Send,
+            F: Future<Output = R>,
         {
             if self.is_late() {
                 Err(TimeError::Elapsed)

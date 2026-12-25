@@ -286,6 +286,25 @@ fn a_journal_that_loses_two_members_of_its_grid_turns_red() {
 }
 
 #[test]
+fn an_init_that_says_ready_for_a_dead_cell_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::InitTrustsMachines,
+        &["nodes in force", "matchmakers in force"],
+    );
+}
+
+#[test]
+fn an_init_that_refuses_a_healed_cell_turns_red() {
+    // One seed: such a seed is long.
+    turn_red(
+        || Campaign::new(Level::Calm, 1).replaces(),
+        Break::InitTrustsPlan,
+        &["refuses a cell that runs"],
+    );
+}
+
+#[test]
 fn a_journal_that_keeps_its_matchmakers_on_a_dead_machine_turns_red() {
     // With four machines, no node can heal: only the matchmakers move.
     turns_red_with(
