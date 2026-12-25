@@ -1,0 +1,20 @@
+# The model-based test of the single decree: the traces of Decree.qnt replayed on
+# paros-consensus. Its own workspace, so the workspace of paros builds without Quint.
+[package]
+name = "decree-mbt"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dev-dependencies]
+paros-consensus = { path = "../../../crates/lib/paros-consensus" }
+quint-connect = "0.1.2"
+# The `switch!` macro of quint-connect names it.
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+
+[[test]]
+name = "mbt"
+path = "tests/mbt.rs"
