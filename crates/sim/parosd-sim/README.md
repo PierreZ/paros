@@ -90,8 +90,11 @@ state.
   leaves it, names a slot that its store does not hold (`HeldSlots` of
   journal-sim, which has the controls).
 - **One state**: a machine that is asked for a created journal says that there is
-  none, or gives another booking. The client names the position of the creation,
-  or none, as a new client.
+  none, or gives a description that the control journal never held, or held only
+  before the position that the client names. The client names no position, as a new
+  client, or the position of the creation or of the newest description. A booking grows when a machine is replaced,
+  so a machine that is behind may give an older description. At the end of a run,
+  each machine must give the last one.
 - **Format**: a matchmaker does not read back all that it wrote to its store,
   or a node, a matchmaker or a replica finds its store gone or new and no fault
   took it.
@@ -218,7 +221,8 @@ takes a write with no answer for one that landed. `RegistersUnasked` writes the
 registration of an id that no machine has. `StopsWithNoFault` is a
 machine that stops as if its disk had failed. `NeverSeats` loses
 each record that gives the seats of a lost machine. `FewSpares` books one new
-journal in two with no spares. `NeverTruncates` writes no checkpoint.
+journal in two with no spares. `OpensOld` gives for ever the
+first description of a created journal. `NeverTruncates` writes no checkpoint.
 `TruncatesAtOnce` tries a truncate with no answer again before it takes a request. A judge
 must turn each one red.
 

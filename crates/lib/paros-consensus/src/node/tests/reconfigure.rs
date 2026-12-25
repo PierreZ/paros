@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::matchmaker::{MatchPurpose, RegistrationKind};
-use crate::node::OrderResult;
+use crate::node::{AdoptResult, OrderResult};
 
 fn accept_targets(msgs: &[(NodeId, Message)]) -> Vec<NodeId> {
     let mut targets = sent_to(msgs, "Accept");
@@ -859,6 +859,12 @@ fn a_deployed_replica_tier_keeps_its_size() {
             nodes[1].order_configuration(&changed),
             OrderResult::Refused(ReconfigureRefusal::TierChange),
             "an order that changes a deployed tier is refused"
+        );
+        let (seen, at) = (nodes[1].feedback().campaign_bound, nodes[0].ballot());
+        assert_eq!(
+            nodes[1].adopt_registered(seen, at, &changed),
+            AdoptResult::Refused(ReconfigureRefusal::TierChange),
+            "an adoption that changes a deployed tier is refused"
         );
     }
     assert!(

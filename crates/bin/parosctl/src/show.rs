@@ -70,8 +70,9 @@ pub fn show(
         writeln!(text, "  {socket:<22} - {roles}{trouble}").expect("a String takes every text");
     }
     text.push_str(
-        "\nThe cell booked these machines when it created the journal.
-`parosctl status details' prints the nodes that are its members now.\n",
+        "\nThe grid and the matchmakers are the first ones of the journal. A machine that lost its
+disk and joined again is also a spare here. `parosctl status details' prints the nodes
+that are its members now.\n",
     );
     text
 }
