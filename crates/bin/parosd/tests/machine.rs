@@ -553,12 +553,14 @@ async fn members_when(
 ) -> Members {
     let end = ctx.time().now() + NEVER;
     loop {
-        if let Ok(members) = journal.members().await
-            && wanted(&members)
+        let said = journal.members().await;
+        if let Ok(members) = &said
+            && wanted(members)
         {
-            return members;
+            return members.clone();
         }
-        assert!(ctx.time().now() < end, "the control journal never moves");
+        let more = ctx.time().now() < end;
+        assert!(more, "the control journal never moves: {said:?}");
     }
 }
 
@@ -745,10 +747,10 @@ async fn still_counts_on(
             Ok(now) => now,
             Err(error) => return Some(format!("{name:?} does not say its members: {error:?}")),
         };
-        let (nodes, matchmakers) = (&booking.nodes.members, &booking.matchmakers.members);
-        let node = now.members.iter().any(|one| nodes.get(one) == Some(&lost));
-        let mut set = now.matchmakers.members().iter();
-        let matchmaker = set.any(|one| matchmakers.get(one) == Some(&lost));
+        let mut nodes = booking.nodes.all().filter(|(_, on)| *on == lost);
+        let node = nodes.any(|(one, _)| now.members.contains(&one));
+        let mut matchmakers = booking.matchmakers.all().filter(|(_, on)| *on == lost);
+        let matchmaker = matchmakers.any(|(one, _)| now.matchmakers.members().contains(&one));
         if node || matchmaker || now.moving {
             return Some(format!("{name:?} still counts on {lost:?}: {now:?}"));
         }
