@@ -28,7 +28,8 @@
 //!   `status-forgets-roles`,
 //!   `status-has-no-limit`, `registers-unasked`, `chain-keeps-its-end`,
 //!   `chain-trusts-silence`, `never-truncates`, `truncates-at-once`,
-//!   `stops-with-no-fault`, `never-seats`, `few-spares`, `opens-by-name-alone`,
+//!   `stops-with-no-fault`, `never-seats`, `few-spares`, `opens-old`,
+//!   `opens-by-name-alone`,
 //!   `stores-another-value`, `forgets-a-record`, `init-changes-the-plan`.
 
 use std::process::ExitCode;
@@ -69,7 +70,7 @@ fn main() -> ExitCode {
              |status-has-no-limit\
              |registers-unasked|chain-keeps-its-end|chain-trusts-silence\
              |never-truncates|truncates-at-once|stops-with-no-fault\
-             |never-seats|few-spares\
+             |never-seats|few-spares|opens-old\
              |opens-by-name-alone|stores-another-value|forgets-a-record\
              |init-changes-the-plan \
              <level> <seeds> [<machines>] \
@@ -169,6 +170,7 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "chain-trusts-silence" => Break::ChainTrustsSilence,
                 "never-seats" => Break::NeverSeats,
                 "few-spares" => Break::FewSpares,
+                "opens-old" => Break::OpensOld,
                 "never-truncates" => Break::NeverTruncates,
                 "truncates-at-once" => Break::TruncatesAtOnce,
                 "stops-with-no-fault" => Break::StopsWithNoFault,

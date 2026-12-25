@@ -124,6 +124,10 @@ pub enum Break {
     NeverSeats,
     /// The controller books a new journal with no spares, one time in two.
     FewSpares,
+    /// A machine gives for ever the first description of a created journal. The
+    /// harness changes what the judge reads: it shows that the judge sees such
+    /// an answer.
+    OpensOld,
     /// The controller writes no checkpoint of the control journal.
     NeverTruncates,
     /// The controller tries a truncate with no answer again at once, and takes
@@ -164,6 +168,7 @@ impl Break {
             | Self::TwoReplicas
             | Self::PastTheEdge
             | Self::MatchmakersStay
+            | Self::OpensOld
             | Self::RetiresNodes
             | Self::LeadsWithoutTerm
             | Self::LeadsLate

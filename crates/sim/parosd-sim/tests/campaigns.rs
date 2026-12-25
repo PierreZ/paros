@@ -334,6 +334,16 @@ fn a_controller_that_books_no_spares_turns_red() {
 }
 
 #[test]
+fn a_machine_that_opens_a_journal_as_it_was_turns_red() {
+    // Each first machine is replaced, so each journal gets new seats.
+    turn_red(
+        || Campaign::new(Level::Calm, 2).replaces(),
+        Break::OpensOld,
+        &["opens as"],
+    );
+}
+
+#[test]
 fn a_controller_that_never_says_silent_turns_red() {
     turns_red(Level::Calm, Break::NeverSilent, &["health:"]);
 }
