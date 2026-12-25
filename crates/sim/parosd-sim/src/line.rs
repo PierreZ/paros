@@ -36,7 +36,9 @@
 use std::time::Duration;
 
 use election_sim::event::Life;
-use moonpool_sim::{RandomProvider, RebootKind, SimContext, TimeProvider, swarm_op_enabled};
+use moonpool_sim::{
+    RandomProvider, RebootKind, SimContext, TimeProvider, in_chaos, swarm_op_enabled,
+};
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
 use paros_control::cell::{MachineId, Step};
@@ -53,8 +55,8 @@ use crate::reigns::{
 use crate::{GROUP, socket};
 
 /// The swarm id of the late call. Each seed has about half of the moves with an
-/// id. The odds of a stop count on that. The late call and the silence strike again
-/// at each takeover: with higher odds, no controller gets to serve.
+/// id. The odds of a stop count on that. After some late calls and
+/// silences in a row, the next one waits for a controller that works ([`ROW`]).
 const LATE: u8 = 14;
 
 /// The swarm id of the stop just after a write.
@@ -64,8 +66,7 @@ const HALT: u8 = 15;
 /// journal.
 const TAKE_STALL: u8 = 17;
 
-/// The swarm id of the controller that hears nothing while it serves. On a seed
-/// that has both, few controllers get to serve.
+/// The swarm id of the controller that hears nothing while it serves.
 const SERVE_STALL: u8 = 18;
 
 /// The odds that a controller hears nothing from a read on, when it takes the
@@ -136,6 +137,19 @@ const FIRST_HALT_ODDS: f64 = 0.9;
 
 /// The odds that a call which takes the control journal is late.
 const ODDS: f64 = 0.4;
+
+/// The counts of the late calls and the silences.
+pub const BEFORE_IT_SERVES: &str = "attack on a controller before it serves";
+/// See [`BEFORE_IT_SERVES`].
+pub const WHILE_IT_SERVES: &str = "attack on a controller that serves";
+/// See [`BEFORE_IT_SERVES`].
+pub const IN_A_ROW: &str = "two attacks before a controller works";
+
+/// Each of these ids that the seed draws adds one to the late calls and silences
+/// that may strike in a row, before a controller answers for a creation. A row with
+/// no end lets no controller work, so no work meets a fault: only the seeds that
+/// draw all three, one in eight, have it, and only while moonpool's faults run.
+const ROW: [u8; 3] = [24, 25, 27];
 
 /// The same odds until one call was late: a healthy cell makes few such calls.
 const FIRST_ODDS: f64 = 0.8;
@@ -229,10 +243,35 @@ impl<J: Journal> Line<J> {
         } else {
             FIRST_ODDS
         };
-        reigns.is_late(taking)
-            || (has(LATE)
-                && self.ctx.random().random_bool(odds)
-                && reigns.delay(taking, self.ctx.random().random_bool(0.5)))
+        if reigns.is_late(taking) {
+            return true;
+        }
+        let random = self.ctx.random();
+        let strikes = has(LATE)
+            && self.may_strike()
+            && random.random_bool(odds)
+            && reigns.delay(taking, random.random_bool(0.5));
+        if strikes {
+            self.struck(BEFORE_IT_SERVES);
+        }
+        strikes
+    }
+}
+
+impl<J> Line<J> {
+    /// Whether one more late call or silence may strike ([`ROW`]).
+    fn may_strike(&self) -> bool {
+        let drawn = ROW.into_iter().filter(|id| swarm_op_enabled(*id)).count();
+        let has_no_end = drawn == ROW.len() && in_chaos();
+        has_no_end || self.record.reigns().strikes() <= drawn.min(2)
+    }
+
+    /// Counts the late call or the silence that just struck.
+    fn struck(&self, at: &'static str) {
+        self.record.count(at);
+        if self.record.reigns().strikes() > 1 {
+            self.record.count(IN_A_ROW);
+        }
     }
 }
 
@@ -263,6 +302,7 @@ impl<J: Journal> Line<J> {
         let late = self.planted == Some(Break::LeadsLate);
         let odds = match reigns.last_step(self.life) {
             Some(Step::Lead(_)) if late => 1.0,
+            _ if !self.may_strike() => 0.0,
             Some(Step::Lead(_)) if has(TAKE_STALL) => TAKE_STALLS,
             Some(Step::Serve) if !late && has(SERVE_STALL) => SERVE_STALLS,
             _ => 0.0,
@@ -272,7 +312,12 @@ impl<J: Journal> Line<J> {
             // one another machine has the turn.
             let longest = if random.random_bool(0.5) { 0.2 } else { 0.9 };
             let more = call.mul_f64(random.random_range(0.05..longest));
-            reigns.stall(self.life, self.longest_lease() + more);
+            if reigns.stall(self.life, self.longest_lease() + more) {
+                self.struck(match reigns.last_step(self.life) {
+                    Some(Step::Serve) => WHILE_IT_SERVES,
+                    _ => BEFORE_IT_SERVES,
+                });
+            }
         }
         let Some(left) = reigns.stalled(self.life, self.ctx.time().now()) else {
             return false;

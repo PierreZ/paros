@@ -24,7 +24,7 @@ const ROUNDS: usize = 10;
 
 /// Runs green rounds at `level` until each count of [`must_reach::of`] was
 /// reached. Where machines restart, a controller seldom serves under faults that
-/// never pause, so few journals are created before the quiet tail. There, two
+/// never pause, so few of the rare cases come. There, two
 /// more seeds of each round have their faults in waves. At level reboot, two aimed
 /// ones come too.
 fn holds(level: Level) {
@@ -408,10 +408,10 @@ fn a_controller_that_hides_a_task_turns_red() {
 
 #[test]
 fn a_controller_that_trusts_an_address_turns_red() {
-    // In waves a controller serves for longer, so it sees such a machine more
-    // often.
+    // A controller must serve while a machine is back on a new disk and did not
+    // register. That is rare, except where every machine loses its disk in turn.
     turn_red(
-        || Campaign::new(Level::Wipe, 4).in_waves(),
+        || Campaign::new(Level::Calm, 2).replaces(),
         Break::HealthTrustsAddress,
         &["and its disk is lost"],
     );

@@ -8,10 +8,23 @@
 //! A machine that is gone for good ([`crate::departure`]) stays away: a cell of
 //! five is then whole with four.
 
+use std::collections::BTreeMap;
+use std::time::Duration;
+
 use moonpool_sim::{SimulationError, SimulationResult};
 
 use crate::failed;
 use crate::record::Record;
+
+/// The longest time of each step of the quiet tail. The report prints it, so that a
+/// cell that gets slower to heal shows before it reaches a limit.
+pub(crate) type Longest = BTreeMap<&'static str, Duration>;
+
+/// Keeps `time` for `what` when it is longer than the one that `all` has.
+pub(crate) fn keep_longest(all: &mut Longest, what: &'static str, time: Duration) {
+    let longest = all.entry(what).or_default();
+    *longest = time.max(*longest);
+}
 
 /// A part of the judge ([module docs](self)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
