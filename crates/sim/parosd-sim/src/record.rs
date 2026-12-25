@@ -868,6 +868,24 @@ impl Record {
         machines.all(|one| one.id.is_some_and(is_in))
     }
 
+    /// The ids that the machines had on the disks that they lost, also the one
+    /// of a machine that did not start again since.
+    ///
+    /// # Panics
+    ///
+    /// When a machine has no ip: moonpool gives each one.
+    #[must_use]
+    pub fn all_gone(&self, ctx: &SimContext) -> BTreeSet<MachineId> {
+        let faults = ctx.faults();
+        let inner = self.lock();
+        let gone = inner.machines.iter().flat_map(|(ip, one)| {
+            let ip = ip.parse().expect("moonpool gives each process an ip");
+            let now = one.id.filter(|_| faults.wipes(ip) > one.wipes);
+            one.gone.iter().copied().chain(now)
+        });
+        gone.collect()
+    }
+
     /// The ids that the machine at `ip` had on the disks that it lost.
     #[must_use]
     pub fn gone(&self, ip: &str) -> Vec<MachineId> {

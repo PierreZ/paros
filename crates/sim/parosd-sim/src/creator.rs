@@ -16,6 +16,7 @@
 
 use std::collections::BTreeSet;
 use std::pin::pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -26,7 +27,7 @@ use moonpool_sim::{
 };
 use paros_client::{CallError, Calls};
 use paros_control::cell::{Cell, JournalEntry, JournalName, RequestId, TenantName};
-use paros_protocol::{CreateReply, CreateRequest, CreateTenantRequest};
+use paros_protocol::{CreateReply, CreateRequest, CreateTenantRequest, Status};
 
 use crate::failed;
 use crate::record::Record;
@@ -48,6 +49,12 @@ const STOPS: f64 = 0.2;
 
 /// How often the program looks whether the creation is written.
 const LOOK: Duration = Duration::from_millis(1);
+
+/// How long a journal waits at most for a machine that loses its disk.
+const LOSS_FOR: Duration = Duration::from_secs(90);
+
+/// How often the program looks for the loss.
+const LOSS_POLL: Duration = Duration::from_millis(50);
 
 /// The name of each created journal.
 pub(crate) fn journal_name() -> JournalName {
@@ -104,6 +111,8 @@ pub(crate) struct Creator {
     /// For each machine, the calls that ask it alone, one time. So the
     /// program sees each try that got no answer.
     calls: Vec<Calls<SimProviders>>,
+    /// The one that answered last: a client asks that machine first.
+    last: AtomicUsize,
 }
 
 impl Creator {
@@ -112,6 +121,7 @@ impl Creator {
             ctx: ctx.clone(),
             record: Record::of(ctx),
             calls,
+            last: AtomicUsize::new(0),
         }
     }
 
@@ -146,6 +156,7 @@ impl Creator {
             journals(&self.cell()).for_each(&mut give);
             let few = journals(&self.cell()).count() < JOURNALS;
             if few && self.ctx.random().random_bool(0.6) {
+                self.waits_for_a_loss(end).await?;
                 let some = self.ctx.time().now() + JOURNAL_FOR;
                 if let Some(journal) = self.create_journal(some.min(end)).await? {
                     give(journal);
@@ -159,6 +170,30 @@ impl Creator {
             let pause = self.ctx.random().random_ratio() * most;
             let slept = self.ctx.time().sleep(Duration::from_secs_f64(pause)).await;
             slept.map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    /// In a run that replaces every machine, the second journal waits until a
+    /// machine loses its disk and the cell does not know it yet: the first one
+    /// goes through every loss. The controller can still hold the machine for
+    /// one that answers, and must not book a member on it.
+    async fn waits_for_a_loss(&self, end: Duration) -> SimulationResult<()> {
+        let waits = self.record.is_replacing() && !self.record.is_quiet();
+        let until = end.min(self.ctx.time().now() + LOSS_FOR);
+        while waits && !self.over(until) {
+            let cell = self.cell();
+            // An older try can still make the second one.
+            if !(1..JOURNALS).contains(&journals(&cell).count()) {
+                return Ok(());
+            }
+            let is_in = |id| cell.machines().get(id).is_some_and(|one| one.in_service);
+            if self.record.all_gone(&self.ctx).iter().any(is_in) {
+                self.record
+                    .count("journal asked for just after a machine lost its disk");
+                return Ok(());
+            }
+            self.ctx.time().sleep(LOSS_POLL).await.map_err(failed)?;
         }
         Ok(())
     }
@@ -232,6 +267,46 @@ impl Creator {
         Ok(Some(created))
     }
 
+    /// Another client asks for the name of `created`, which `tenant` has, with a
+    /// request of its own: `same` sends the one that created it, for
+    /// `Break::SharesNames`. The cell must refuse it.
+    pub(crate) async fn name_is_taken(
+        &self,
+        created: &Created,
+        same: bool,
+        end: Duration,
+    ) -> SimulationResult<()> {
+        let request = if same {
+            created.entry.request
+        } else {
+            self.request()
+        };
+        let ask = CreateRequest {
+            tenant: created.tenant.to_string(),
+            name: journal_name().to_string(),
+            request: request.0.to_le_bytes().to_vec(),
+            position: None,
+        };
+        for calls in self.calls.iter().cycle() {
+            match calls.controller(|at| at.create(), &ask).await {
+                Err(CallError::Refused(Status::NameTaken)) => {
+                    self.record.count("second client refused a name");
+                    return Ok(());
+                }
+                Err(CallError::NotReady | CallError::NoAnswer) if self.over(end) => {
+                    return Err(failed("liveness: no answer about a name that is taken"));
+                }
+                Err(CallError::NotReady | CallError::NoAnswer) => {}
+                other => {
+                    let why =
+                        format!("create: two requests for one name, the second got {other:?}");
+                    return Err(failed(why));
+                }
+            }
+        }
+        unreachable!("the cell has machines")
+    }
+
     /// Sends `ask` until it has an answer, and again on a share of the tries.
     /// `None` without an answer before `end`.
     async fn ask(
@@ -271,7 +346,8 @@ impl Creator {
         end: Duration,
     ) -> SimulationResult<Option<CreateReply>> {
         let (mut lost, mut stopped) = (false, false);
-        for calls in self.calls.iter().cycle() {
+        let first = self.last.load(Ordering::Relaxed);
+        for (at, calls) in self.calls.iter().enumerate().cycle().skip(first) {
             let held = self.record.reigns().holds(request);
             let answer = async {
                 match ask {
@@ -291,6 +367,7 @@ impl Creator {
             };
             match answer {
                 Ok(reply) => {
+                    self.last.store(at, Ordering::Relaxed);
                     if lost && held {
                         self.record.count("create sent again after a lost answer");
                     }

@@ -47,6 +47,7 @@ pub mod rot;
 pub mod seats;
 pub mod shape;
 mod status;
+pub mod terms;
 mod wall;
 pub mod watch;
 pub mod whole;

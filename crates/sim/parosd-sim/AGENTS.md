@@ -21,14 +21,15 @@ recorders and the judges of journal-sim, and the truth of election-sim.
 - `src/creator.rs` → the part of the program that asks the controller, and the
   judge "create".
 - `src/line.rs` → `Line`, between a machine and the two journals of the cell: it
-  records each call, brings the late call, the stop before an answer, the truncates
-  with no answer and the reads that fail, and holds planted breaks.
+  records each call, brings the late call, the stop before an answer, the writes and
+  truncates with no answer and the reads that fail, and holds planted breaks.
   `src/reigns.rs` → `Reigns`: every record of the two journals that somebody
   read, the state of the cell folded from them, and the judge "reign".
+- `src/terms.rs` → the judge "tries": how a controller tries to serve in one term.
 - `src/shape.rs` → the judges "shape" and "whole again": where the cell books the
   tasks of a journal, and whether its replicas and the ones with no store run.
-- `src/seats.rs` → the judge "seats": the spares of a new journal, and who
-  carries the tasks of a lost machine. `src/replacements.rs` → every first machine
+- `src/seats.rs` → the judge "seats": the spares of a new journal, its
+  members on machines that are not lost, and who carries the tasks of a lost machine. `src/replacements.rs` → every first machine
   loses its disk in turn.
 - `src/rot.rs` → the fault that ruins the store of one node, at the levels
   with rot.
