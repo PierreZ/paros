@@ -6,7 +6,7 @@ use consensus_sim::campaign::try_campaign;
 use consensus_sim::cluster::{
     COLUMN_SERVES, Cluster, Flavor, GRID_ADVANCES, Mutant, NO_LOST_COLUMN, PROXY_FORGETS,
     PROXY_SERVES, READ_ANSWERED, READ_PAST_REFUSAL, READ_PAST_SILENCE, REMOVED_LEADER_ENDS,
-    REPLIER, ROW_SERVES, STEADY_GRID, STEADY_LEADER, WRITER_ANSWERED, WRITES_ADVANCE, reach,
+    REPLIER, ROW_SERVES, STEADY_GRID, STEADY_LEADER, WRITER_ANSWERED, WRITES_ADVANCE,
 };
 use consensus_sim::oracle::healed::{HEALED, NO_FALSE_SILENCE};
 use consensus_sim::oracle::journal::{JOURNAL_FOLD, ONCE_IN_JOURNAL};
@@ -423,27 +423,12 @@ fn a_controller_with_a_late_view_is_caught_by_no_false_silence() {
     caught(Flavor::healing(), Mutant::LateView, NO_FALSE_SILENCE);
 }
 
-/// While M11 stands, a node takes the configuration that a matchmaker's
-/// refusal names, so a walk with every `Adopt` order dropped stays green:
-/// rule 1b adds no state that the node's own rule does not heal. The walk
-/// then reaches no adoption, which shows that `retiring_owner` runs the
-/// rule. The control that dropping the adoption turns `HEALED` red comes
-/// when M11 goes (#1875 step 2).
+/// A node picks no configuration from a refusal that names a retired node:
+/// only the journal controller's adoption (rule 1b) heals a journal whose
+/// every node believes a configuration that no matchmaker quorum takes
+/// (#1692). With every `Adopt` order dropped, the journal stays without a
+/// leader after the settle rounds.
 #[test]
-fn a_dropped_adoption_stays_green_and_reaches_no_adoption() {
-    let flavor = Flavor::retiring_owner().with(Mutant::NoAdopt);
-    let walk = Walk::<Cluster>::new()
-        .seeds(SEEDS)
-        .env_prefix(None)
-        .chaos_steps(flavor.chaos_steps)
-        .deliveries_per_step(flavor.deliveries, 8)
-        .model(move |cx| Cluster::build(flavor.clone(), cx));
-    let Err(failure) = try_campaign(&walk, &[reach::CONTROL_ADOPTED]) else {
-        panic!("a walk with no adoption reached an adoption");
-    };
-    assert!(
-        failure.starts_with("every seed passed, but no seed reached")
-            && failure.contains(reach::CONTROL_ADOPTED),
-        "a dropped adoption failed another way:\n{failure}"
-    );
+fn a_dropped_adoption_is_caught_by_healed() {
+    caught(Flavor::retiring(), Mutant::NoAdopt, HEALED);
 }
