@@ -745,7 +745,8 @@ fn collected() -> Script {
         .refuses(
             &propose(4, 1, 9),
             "a leader proposes nothing below its floor",
-        );
+        )
+        .takes(&propose(4, 2, 9));
     run
 }
 
@@ -832,6 +833,41 @@ fn each_rule_of_a_floor_has_its_control() {
         .takes(&hold(1, 2))
         .refuses(&raise(3, 2), "node 1 is not in the group that chose slot 1")
         .takes(&raise(3, 1));
+}
+
+/// A candidate hears of a floor before it leads. A vote that it heard there can be
+/// an old one.
+#[test]
+fn a_leader_proposes_nothing_below_its_floor() {
+    let five = majority(&[1, 2, 3, 4, 5]);
+    let mut run = start_with(5, five, 0);
+    let ask = |p: u64, b: u64| ask(p, b, 0, &[majority(&[1, 2, 3, 4, 5])]);
+    // Ballot 1 leaves one vote for 7, and ballot 2 chooses 8.
+    run.takes(&ask(1, 1))
+        .takes(&promise(2, 1, 0, &[]))
+        .takes(&promise(3, 1, 0, &[]))
+        .takes(&win(1, &[1, 2, 3], 0))
+        .takes(&propose(1, 0, 7))
+        .takes(&accept(1, 1, 0, 7))
+        .takes(&ask(2, 2))
+        .takes(&promise(3, 2, 0, &[]))
+        .takes(&promise(4, 2, 0, &[]))
+        .takes(&win(2, &[2, 3, 4], 0))
+        .takes(&propose(2, 0, 8));
+    for a in [2, 3, 4] {
+        run.takes(&accept(a, 2, 0, 8));
+    }
+    for n in [2, 3, 4] {
+        run.takes(&learn(n, 0, 8)).takes(&hold(n, 1));
+    }
+    // Ballot 3 hears of 7 only: the others have a floor, and so does its owner.
+    run.takes(&ask(5, 3))
+        .takes(&promise(1, 3, 0, &[(0, 1, 7)]))
+        .takes(&raise(5, 1))
+        .takes(&raise(2, 1))
+        .takes(&promise(2, 3, 1, &[]))
+        .takes(&win(3, &[1, 2, 5], 1))
+        .refuses(&propose(3, 0, 7), "slot 0 is below the floor of node 5");
 }
 
 /// Three matchmakers and a leader at ballot 1, in the group of node 1. The
@@ -1139,6 +1175,7 @@ fn each_rule_of_the_model_has_a_script() {
             each_rule_of_an_abandoned_ballot_has_its_control,
             each_rule_of_a_collection_has_its_control,
             each_rule_of_a_floor_has_its_control,
+            a_leader_proposes_nothing_below_its_floor,
             each_rule_of_a_new_set_has_its_control,
             each_rule_of_an_answer_to_come_has_its_control,
         ],

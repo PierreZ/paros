@@ -507,16 +507,22 @@ const CHECKS: &[Check] = &[
             SINGLE_GROUPS,
         ],
         ends: true,
-        wrong: &[(
-            "a move with no Phase 1 before it",
-            &[
-                (
-                    "      old.stage == \"leads\",\n",
-                    "      old.stage != \"matches\",\n",
-                ),
-                ("      old.covered,\n", ""),
-            ],
-        )],
+        wrong: &[
+            (
+                "a move with no Phase 1 before it",
+                &[
+                    (
+                        "      old.stage == \"leads\",\n",
+                        "      old.stage != \"matches\",\n",
+                    ),
+                    ("      old.covered,\n", ""),
+                ],
+            ),
+            (
+                "a no-op below the first slot",
+                &[("else s >= ballot.first and cmd == NOOP", "else cmd == NOOP")],
+            ),
+        ],
     },
     Check {
         name: "collect-two-ballots",
@@ -553,10 +559,6 @@ const CHECKS: &[Check] = &[
         ],
         ends: true,
         wrong: &[
-            (
-                "a no-op below the first slot",
-                &[("else s >= ballot.first and cmd == NOOP", "else cmd == NOOP")],
-            ),
             (
                 "a collection that no acceptor floor covers",
                 &[(

@@ -438,12 +438,15 @@ module Log {
   /// The ballot `b` proposes `cmd` at the slot `s`, one time. Below its front,
   /// that is the value to recover, or a no-op when there is none and its Phase 1
   /// asked for the slot. From its front on, it is any command, in the next slot.
+  /// It proposes nothing below the floor of its owner: an acceptor with that floor
+  /// said nothing of the votes there, so the highest one that it heard can be old.
   action Propose(b: int, s: int, cmd: int): bool = all {
     ballots.keys().contains(b),
     not(rounds.keys().contains((b, s))),
     val ballot = ballots.get(b)
     all {
       ballot.stage == "leads",
+      floors.get(ballot.owner) <= s,
       if (s >= ballot.front) s == ballot.next
       else if (ballot.heard.keys().contains(s)) cmd == ballot.heard.get(s).cmd
       else s >= ballot.first and cmd == NOOP,
