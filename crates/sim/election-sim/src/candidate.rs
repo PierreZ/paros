@@ -118,8 +118,9 @@ impl Pace {
         } else {
             random.random_range(1..9usize)
         };
-        // The floor of `Config::lease`: two call timeouts, and in each half
-        // the time to read a record of every candidate. One more candidate
+        // Two call timeouts, and in each half the time to read a record of
+        // every candidate. That is below `Config::lease_for` on purpose: a
+        // short lease is as safe, and a run then sees more terms. One more candidate
         // comes in the quiet tail. A call that the journal answers takes
         // less than the re-send period.
         let candidates = ctx.topology().ips_in_group(GROUP).len() + 1;
