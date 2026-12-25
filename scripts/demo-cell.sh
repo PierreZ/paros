@@ -40,6 +40,20 @@ if [ -n "${DEMO_LOGS:-}" ]; then
   logs=$(realpath "$DEMO_LOGS")
 fi
 
+# The programs themselves, because a build with other packages can turn on more
+# features than the one that scripts/check-runtime.sh reads. A runtime leaves the
+# paths of its sources in the program. The client is on tokio, so it shows that
+# the search finds them.
+on_tokio() { grep -qaE '/tokio-[0-9.]+/src/runtime/' "$1"; }
+on_tokio "$journals" || {
+  echo "demo-cell: the search for tokio does not find it in $journals" >&2
+  exit 1
+}
+! on_tokio "$parosd" || {
+  echo "demo-cell: $parosd has the runtime of tokio" >&2
+  exit 1
+}
+
 MACHINES="1 2 3 4 5"
 LIMIT=120
 # shellcheck source=scripts/lib/demo-steps.sh

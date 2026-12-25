@@ -7,15 +7,16 @@
 
 use std::fmt;
 use std::fs::{File, TryLockError};
-use std::io::{ErrorKind, IsTerminal as _};
+use std::io::{self, ErrorKind, IsTerminal as _};
+use std::net::{SocketAddr, TcpListener};
 use std::path::Path;
 use std::pin::pin;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use clap::Parser;
-use compio::driver::DriverType;
-use compio::runtime::Runtime;
+use compio::driver::{DriverType, ProactorBuilder};
+use compio::runtime::{Runtime, RuntimeBuilder};
 use compio::signal::unix::signal;
 use futures::future::{Either, select};
 use moonpool_core::CompioProviders;
@@ -108,9 +109,11 @@ fn broken(what: impl fmt::Display) -> MachineError {
 /// Runs the machine until it fails, or until a signal stops the process.
 fn machine(flags: &Flags) -> Result<(), MachineError> {
     let settings = flags.settings().map_err(broken)?;
-    // The system frees the lock when the process is gone, and never before:
-    // a disk call of this process can still run when this function returns.
+    // The system frees the lock when the process is gone. A write of a store runs
+    // on a thread, and the system keeps the process until that call ends, so
+    // the next process never meets a write of this one.
     std::mem::forget(lock(&settings.dir)?);
+    wait_for_port(flags.listen).map_err(MachineError::Failed)?;
     info!("parosd {} in {}", settings.socket, settings.dir);
     // Each store of the machine holds about four open files, and the usual
     // soft limit of macOS is 256. A machine that cannot raise it still starts.
@@ -124,21 +127,33 @@ fn machine(flags: &Flags) -> Result<(), MachineError> {
     ended
 }
 
-/// The runtime of the machine, which is on `io_uring` on Linux. compio takes its
-/// polling driver with no error when the system refuses `io_uring`, and a machine
-/// does not start on it.
+/// The runtime of the machine, on `io_uring` only on Linux. compio left alone
+/// takes its polling driver with no error when `io_uring` fails.
 fn runtime() -> Result<Runtime, MachineError> {
-    let runtime = Runtime::new().map_err(MachineError::Failed)?;
-    let driver = runtime.driver_type();
-    if cfg!(target_os = "linux") && driver != DriverType::IoUring {
-        return Err(broken(
-            "the system refuses io_uring, and parosd runs on nothing else on Linux. \
-             In a container, the seccomp profile must allow io_uring_setup, io_uring_enter \
-             and io_uring_register. On a host, the sysctl kernel.io_uring_disabled must not forbid them",
-        ));
+    let mut driver = ProactorBuilder::new();
+    if cfg!(target_os = "linux") {
+        driver.driver_type(DriverType::IoUring);
     }
-    info!("the runtime is compio on {driver:?}");
+    let runtime = RuntimeBuilder::new().with_proactor(driver).build();
+    let runtime = runtime.map_err(|error| no_runtime(&error))?;
+    info!("the runtime is compio on {:?}", runtime.driver_type());
     Ok(runtime)
+}
+
+/// Why there is no runtime. A system that forbids `io_uring`, or has none, does
+/// so at the next start too. Any other failure, no memory for example, can pass.
+fn no_runtime(error: &io::Error) -> MachineError {
+    match error.kind() {
+        ErrorKind::PermissionDenied | ErrorKind::Unsupported => broken(format!(
+            "the system refuses io_uring ({error}), and parosd runs on nothing else on Linux. \
+             In a container, the seccomp profile must allow io_uring_setup, io_uring_enter \
+             and io_uring_register. On a host, the sysctl kernel.io_uring_disabled must not forbid them"
+        )),
+        _ => MachineError::Failed(io::Error::new(
+            error.kind(),
+            format!("cannot start the runtime: {error}"),
+        )),
+    }
 }
 
 /// The stores are safe against a crash, so a signal ends the machine at
@@ -151,6 +166,24 @@ async fn until_a_signal(settings: &Settings) -> Result<(), MachineError> {
     match select(pin!(run), select(stop, interrupt)).await {
         Either::Left((error, _)) => Err(error),
         Either::Right((signal, _)) => signal.factor_first().0.map_err(MachineError::Failed),
+    }
+}
+
+/// How long a new process waits for its address. The kernel closes the socket of
+/// the process before it some milliseconds after that one is gone, because
+/// `io_uring` still holds it.
+const PORT_WAIT: Duration = Duration::from_secs(1);
+
+/// Waits until no other process listens on `listen`.
+fn wait_for_port(listen: SocketAddr) -> io::Result<()> {
+    let began = Instant::now();
+    loop {
+        match TcpListener::bind(listen) {
+            Err(error) if error.kind() == ErrorKind::AddrInUse && began.elapsed() < PORT_WAIT => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            bound => return bound.map(drop),
+        }
     }
 }
 
@@ -178,5 +211,36 @@ fn lock(dir: &str) -> Result<File, MachineError> {
                 return Err(broken(format!("cannot lock {dir}: {error}")));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_system_that_forbids_io_uring_is_not_tried_again() {
+        for errno in [libc::EPERM, libc::EACCES, libc::ENOSYS] {
+            let refused = no_runtime(&io::Error::from_raw_os_error(errno));
+            assert!(matches!(refused, MachineError::Broken(_)), "{refused}");
+        }
+        for errno in [libc::ENOMEM, libc::EMFILE, libc::EAGAIN] {
+            let failed = no_runtime(&io::Error::from_raw_os_error(errno));
+            assert!(matches!(failed, MachineError::Failed(_)), "{failed}");
+        }
+    }
+
+    #[test]
+    fn a_start_waits_for_a_port_that_is_free_a_moment_later() {
+        let old = TcpListener::bind("127.0.0.1:0").expect("a free port");
+        let listen = old.local_addr().expect("a bound socket");
+        let busy = wait_for_port(listen).expect_err("the port has a listener");
+        assert_eq!(busy.kind(), ErrorKind::AddrInUse);
+        let freed = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(old);
+        });
+        wait_for_port(listen).expect("the port is free after 50 ms");
+        freed.join().expect("the thread only sleeps");
     }
 }
