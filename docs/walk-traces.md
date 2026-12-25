@@ -70,6 +70,9 @@ quint run Decree.qnt --invariant neverSplit --max-steps 40 --max-samples 100000
 quint run Batcher.qnt --invariant safe --max-steps 60 --max-samples 50000
 quint run Batcher.qnt --invariant neverMerged --max-steps 60 --max-samples 50000
 quint run Batcher.qnt --invariant neverAnswered --max-steps 60 --max-samples 50000
+# The log.
+quint run Log.qnt --invariant safe --max-steps 60 --max-samples 50000
+quint run Log.qnt --invariant neverFilled --max-steps 60 --max-samples 50000
 ```
 
 **Every state of a small size.** TLC explores every state of a model at a small size. A green run
@@ -90,12 +93,24 @@ cargo run -p consensus-sim --example check-models -- decree  # the names with "d
 | `batcher-two-clients` | two clients with one write each, one journal | 6.1 million | a lane over the limits, a write that runs again |
 | `batcher-two-journals` | one client with two writes, two journals | 2.4 million | the same two |
 
+| `log-two-slots` | `Log.qnt`, three nodes, two ballots, two slots | 1.5 million | a vote below the promise, any value in place of a reported one, a front below a reported vote |
+| `log-three-ballots` | three nodes, three ballots, one slot | 0.9 million | the lowest vote, a vote that is no promise, and two of the ones above |
+| `log-four-nodes` | four nodes, two ballots, one slot | 54 thousand | half of a group is a quorum |
+| `log-grid` | a grid of two rows and two columns, two ballots, one slot | 93 thousand | one acceptor of a row, or of a column, is a quorum |
+| `matchmakers-three`, `matchmakers-two` | three (two) matchmakers, groups of one node, two ballots | 65 (5) thousand | one matchmaker, or half of them, is enough; a matchmaker takes a lower ballot |
+| `matchmakers-groups` | one matchmaker, groups of one node, three ballots | 0.1 million | ten rules: which groups Phase 1 asks, and the rules of the log over two groups |
+| `matchmakers-union` | one matchmaker, the groups {1} and {2, 3}, three ballots | 1.2 million | a majority of the union of the groups |
+| `matchmakers-majorities` | one matchmaker, the groups {1, 2, 3} and {2, 3, 4}, two ballots | 0.4 million | Phase 1 on the new group only |
+| `move`, `move-between`, `move-late` | one matchmaker, groups of one node, three ballots, of which two have one owner | 0.2 million | a move over a ballot of another node, from any slot, with no Phase 1 before it, with no matchmaker, or with no-ops in place of the open values |
+
 What no size judges:
 
 - A guard that `step` always meets, because `step` gives the action the right argument (the value of
   a vote, the end of a journal, the order of a lane). The scripts judge these.
 - `Decree.qnt`: a majority of an even number of acceptors. The script and the walk with four
   acceptors judge it.
+- `Log.qnt`: more than one slot with matchmakers, groups of three nodes with more than one matchmaker,
+  and a ballot that opens above a slot that is not chosen (it is safe, and it leaves a hole).
 - `Batcher.qnt`: a client table that forgets that a later write ran. The client waits for one write
   at a time, so `safe` stays true at these sizes. The script judges it.
 

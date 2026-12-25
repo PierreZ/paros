@@ -111,6 +111,373 @@ const CHECKS: &[Check] = &[
             ("a write runs again", &[("same.contains(t)", "false")]),
         ],
     },
+    Check {
+        name: "log-two-slots",
+        model: "Log",
+        size: &[("Map(1 -> 1, 2 -> 2, 3 -> 3)", "Map(1 -> 1, 2 -> 2)")],
+        ends: true,
+        wrong: &[
+            (
+                "a vote below the promise",
+                &[("    prom.get(a) <= b,\n", "")],
+            ),
+            (
+                "any value, not the one it heard of",
+                &[("cmd == ballot.heard.get(s).cmd", "true")],
+            ),
+            (
+                "the front below a vote",
+                &[(
+                    "      front == max(heard.keys().map(s => s + 1), ballots.get(b).first),\n",
+                    "",
+                )],
+            ),
+        ],
+    },
+    Check {
+        name: "log-three-ballots",
+        model: "Log",
+        size: &[("SLOTS = 0.to(1)", "SLOTS = 0.to(0)")],
+        ends: true,
+        wrong: &[
+            (
+                "the lowest vote",
+                &[(
+                    "if (r.bal > top.bal)",
+                    "if (top.bal == 0 or r.bal < top.bal)",
+                )],
+            ),
+            (
+                "any value, not the one it heard of",
+                &[("cmd == ballot.heard.get(s).cmd", "true")],
+            ),
+            (
+                "a vote below the promise",
+                &[("    prom.get(a) <= b,\n", "")],
+            ),
+            (
+                "a vote is no promise",
+                &[(
+                    "    prom' = prom.set(a, b),\n    votes'",
+                    "    prom' = prom,\n    votes'",
+                )],
+            ),
+        ],
+    },
+    Check {
+        name: "log-four-nodes",
+        model: "Log",
+        size: &[
+            ("  pure val NODES = 1.to(3)", "  pure val NODES = 1.to(4)"),
+            ("Map(1 -> 1, 2 -> 2, 3 -> 3)", "Map(1 -> 1, 2 -> 4)"),
+            ("SLOTS = 0.to(1)", "SLOTS = 0.to(0)"),
+        ],
+        ends: true,
+        wrong: &[(
+            "half of a group is a quorum",
+            &[(
+                ".size() > g.members.size()",
+                ".size() + 1 > g.members.size()",
+            )],
+        )],
+    },
+    Check {
+        name: "matchmakers-three",
+        model: "Log",
+        size: &[
+            ("  pure val NODES = 1.to(3)", "  pure val NODES = 1.to(2)"),
+            ("Map(1 -> 1, 2 -> 2, 3 -> 3)", "Map(1 -> 1, 2 -> 2)"),
+            ("SLOTS = 0.to(1)", "SLOTS = 0.to(0)"),
+            (
+                "MATCHMAKERS: Set[int] = Set()",
+                "MATCHMAKERS: Set[int] = 1.to(3)",
+            ),
+            (
+                "GROUPS = Set(FIRST)",
+                "GROUPS = Set(group(Set(1)), group(Set(2)))",
+            ),
+        ],
+        ends: true,
+        wrong: &[
+            (
+                "one matchmaker is enough",
+                &[("2 * who.size() > matchmakers.size()", "who.size() > 0")],
+            ),
+            (
+                "a matchmaker takes a lower ballot",
+                &[(
+                    "    registry.get(m).forall(held => held < b),\n",
+                    "    not(registry.get(m).contains(b)),\n",
+                )],
+            ),
+        ],
+    },
+    Check {
+        name: "matchmakers-two",
+        model: "Log",
+        size: &[
+            ("  pure val NODES = 1.to(3)", "  pure val NODES = 1.to(2)"),
+            ("Map(1 -> 1, 2 -> 2, 3 -> 3)", "Map(1 -> 1, 2 -> 2)"),
+            ("SLOTS = 0.to(1)", "SLOTS = 0.to(0)"),
+            (
+                "MATCHMAKERS: Set[int] = Set()",
+                "MATCHMAKERS: Set[int] = 1.to(2)",
+            ),
+            (
+                "GROUPS = Set(FIRST)",
+                "GROUPS = Set(group(Set(1)), group(Set(2)))",
+            ),
+        ],
+        ends: true,
+        wrong: &[(
+            "half of the matchmakers is enough",
+            &[(
+                "2 * who.size() > matchmakers.size()",
+                "2 * who.size() + 1 > matchmakers.size()",
+            )],
+        )],
+    },
+    Check {
+        name: "matchmakers-groups",
+        model: "Log",
+        size: &[
+            ("  pure val NODES = 1.to(3)", "  pure val NODES = 1.to(2)"),
+            ("Map(1 -> 1, 2 -> 2, 3 -> 3)", "Map(1 -> 1, 2 -> 2, 3 -> 1)"),
+            ("SLOTS = 0.to(1)", "SLOTS = 0.to(0)"),
+            (
+                "MATCHMAKERS: Set[int] = Set()",
+                "MATCHMAKERS: Set[int] = 1.to(1)",
+            ),
+            (
+                "GROUPS = Set(FIRST)",
+                "GROUPS = Set(group(Set(1)), group(Set(2)))",
+            ),
+        ],
+        ends: true,
+        wrong: &[
+            (
+                "a matchmaker takes a lower ballot",
+                &[(
+                    "    registry.get(m).forall(held => held < b),\n",
+                    "    not(registry.get(m).contains(b)),\n",
+                )],
+            ),
+            (
+                "any set of groups",
+                &[(
+                    "      prior == who.map(m => answers.get(b).get(m)).flatten().map(x => ballots.get(x).group),\n",
+                    "",
+                )],
+            ),
+            (
+                "Phase 1 on its own group only",
+                &[(
+                    "ballots.get(b).prior.forall(g => phase1(g, who))",
+                    "phase1(ballots.get(b).group, who)",
+                )],
+            ),
+            (
+                "Phase 1 on one of the groups",
+                &[(
+                    "prior.forall(g => phase1(g, who))",
+                    "prior.exists(g => phase1(g, who))",
+                )],
+            ),
+            (
+                "a vote below the promise",
+                &[("    prom.get(a) <= b,\n", "")],
+            ),
+            (
+                "a vote is no promise",
+                &[(
+                    "    prom' = prom.set(a, b),\n    votes'",
+                    "    prom' = prom,\n    votes'",
+                )],
+            ),
+            (
+                "the lowest vote",
+                &[(
+                    "if (r.bal > top.bal)",
+                    "if (top.bal == 0 or r.bal < top.bal)",
+                )],
+            ),
+            (
+                "any value, not the one it heard of",
+                &[("cmd == ballot.heard.get(s).cmd", "true")],
+            ),
+            (
+                "the front below a vote",
+                &[(
+                    "      front == max(heard.keys().map(s => s + 1), ballots.get(b).first),\n",
+                    "",
+                )],
+            ),
+            (
+                "a no-op below the first slot",
+                &[("else s >= ballot.first and cmd == NOOP", "else cmd == NOOP")],
+            ),
+        ],
+    },
+    Check {
+        name: "matchmakers-union",
+        model: "Log",
+        size: &[
+            ("SLOTS = 0.to(1)", "SLOTS = 0.to(0)"),
+            (
+                "MATCHMAKERS: Set[int] = Set()",
+                "MATCHMAKERS: Set[int] = 1.to(1)",
+            ),
+            (
+                "GROUPS = Set(FIRST)",
+                "GROUPS = Set(group(Set(1)), group(Set(2, 3)))",
+            ),
+        ],
+        ends: true,
+        wrong: &[(
+            "a majority of the union of the groups",
+            &[(
+                "prior.forall(g => phase1(g, who))",
+                "prior.map(g => g.members).flatten() == Set() or phase1(group(ballots.get(b).prior.map(g => g.members).flatten()), who)",
+            )],
+        )],
+    },
+    Check {
+        name: "matchmakers-majorities",
+        model: "Log",
+        size: &[
+            ("  pure val NODES = 1.to(3)", "  pure val NODES = 1.to(4)"),
+            ("Map(1 -> 1, 2 -> 2, 3 -> 3)", "Map(1 -> 1, 2 -> 4)"),
+            ("SLOTS = 0.to(1)", "SLOTS = 0.to(0)"),
+            (
+                "MATCHMAKERS: Set[int] = Set()",
+                "MATCHMAKERS: Set[int] = 1.to(1)",
+            ),
+            (
+                "GROUPS = Set(FIRST)",
+                "GROUPS = Set(group(Set(1, 2, 3)), group(Set(2, 3, 4)))",
+            ),
+        ],
+        ends: true,
+        wrong: &[(
+            "Phase 1 on its own group only",
+            &[(
+                "ballots.get(b).prior.forall(g => phase1(g, who))",
+                "phase1(ballots.get(b).group, who)",
+            )],
+        )],
+    },
+    Check {
+        name: "move",
+        model: "Log",
+        size: &[
+            ("  pure val NODES = 1.to(3)", "  pure val NODES = 1.to(2)"),
+            ("Map(1 -> 1, 2 -> 2, 3 -> 3)", "Map(1 -> 1, 2 -> 1, 3 -> 2)"),
+            ("SLOTS = 0.to(1)", "SLOTS = 0.to(0)"),
+            (
+                "MATCHMAKERS: Set[int] = Set()",
+                "MATCHMAKERS: Set[int] = 1.to(1)",
+            ),
+            (
+                "GROUPS = Set(FIRST)",
+                "GROUPS = Set(group(Set(1)), group(Set(2)))",
+            ),
+        ],
+        ends: true,
+        wrong: &[
+            (
+                "a move goes on from any slot",
+                &[("      front == old.next,\n", "")],
+            ),
+            (
+                "a move fills with no-ops",
+                &[
+                    (
+                        "heard: rounds.keys().filter(r => r._1 == b)",
+                        "heard: rounds.keys().filter(r => r._1 == b + 9)",
+                    ),
+                    (
+                        "prior: prior, first: front, stage: \"leads\"",
+                        "prior: prior, first: old.first, stage: \"leads\"",
+                    ),
+                ],
+            ),
+            (
+                "a move with no matchmaker",
+                &[("    matched(after(b), prior),\n", "")],
+            ),
+        ],
+    },
+    Check {
+        name: "move-between",
+        model: "Log",
+        size: &[
+            ("  pure val NODES = 1.to(3)", "  pure val NODES = 1.to(2)"),
+            ("Map(1 -> 1, 2 -> 2, 3 -> 3)", "Map(1 -> 1, 2 -> 2, 3 -> 1)"),
+            ("SLOTS = 0.to(1)", "SLOTS = 0.to(0)"),
+            (
+                "MATCHMAKERS: Set[int] = Set()",
+                "MATCHMAKERS: Set[int] = 1.to(1)",
+            ),
+            (
+                "GROUPS = Set(FIRST)",
+                "GROUPS = Set(group(Set(1)), group(Set(2)))",
+            ),
+        ],
+        ends: true,
+        wrong: &[(
+            "a move over a ballot of another node",
+            &[("after(b: int): int = b + 1", "after(b: int): int = b + 2")],
+        )],
+    },
+    Check {
+        name: "log-grid",
+        model: "Log",
+        size: &[
+            ("  pure val NODES = 1.to(3)", "  pure val NODES = 1.to(4)"),
+            ("Map(1 -> 1, 2 -> 2, 3 -> 3)", "Map(1 -> 1, 2 -> 4)"),
+            ("SLOTS = 0.to(1)", "SLOTS = 0.to(0)"),
+            (
+                "FIRST = group(NODES)",
+                "FIRST = { members: NODES, rows: Set(Set(1, 2), Set(3, 4)), cols: Set(Set(1, 3), Set(2, 4)) }",
+            ),
+        ],
+        ends: true,
+        wrong: &[
+            (
+                "one acceptor of a row is a Phase-1 quorum",
+                &[("row.subseteq(who)", "row.intersect(who) != Set()")],
+            ),
+            (
+                "one acceptor of a column is a Phase-2 quorum",
+                &[("col.subseteq(who)", "col.intersect(who) != Set()")],
+            ),
+        ],
+    },
+    Check {
+        name: "move-late",
+        model: "Log",
+        size: &[
+            ("  pure val NODES = 1.to(3)", "  pure val NODES = 1.to(2)"),
+            ("Map(1 -> 1, 2 -> 2, 3 -> 3)", "Map(1 -> 1, 2 -> 2, 3 -> 2)"),
+            ("SLOTS = 0.to(1)", "SLOTS = 0.to(0)"),
+            (
+                "MATCHMAKERS: Set[int] = Set()",
+                "MATCHMAKERS: Set[int] = 1.to(1)",
+            ),
+            (
+                "GROUPS = Set(FIRST)",
+                "GROUPS = Set(group(Set(1)), group(Set(2)))",
+            ),
+        ],
+        ends: true,
+        wrong: &[(
+            "a move with no Phase 1 before it",
+            &[(
+                "      old.stage == \"leads\",\n",
+                "      old.stage != \"matches\",\n",
+            )],
+        )],
+    },
 ];
 
 /// What TLC says of a model.

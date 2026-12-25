@@ -3,5 +3,6 @@
 
 mod batcher;
 mod decree;
+mod log;
 mod rules;
 mod script;
