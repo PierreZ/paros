@@ -15,7 +15,7 @@ use crate::MACHINES;
 use crate::whole::Part;
 
 /// What every level must do.
-const ALWAYS: [&str; 39] = [
+const ALWAYS: [&str; 40] = [
     "chain: a client lost its place",
     "chain: a client left in a write",
     "chain: a write with no answer was there",
@@ -44,6 +44,7 @@ const ALWAYS: [&str; 39] = [
     "status showed a machine that is down",
     "status showed a whole cell",
     "status with no controller",
+    "status of a journal short of a role after the faults",
     "late register of a lost machine",
     "control journal truncated",
     "read starts at a checkpoint",
@@ -194,6 +195,10 @@ const WANTED: [Wanted; 11] = [
             "lost node found no store",
             "machine came back without the store of a node",
             "machine came back without the store of a matchmaker",
+            "machine came back without the store of a replica",
+            "replica store refused on damage",
+            "lost replica starts empty",
+            "lost replica holds again what it reported",
             "status with a lost store on a machine that answers",
         ],
     },

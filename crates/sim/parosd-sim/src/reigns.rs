@@ -88,6 +88,8 @@ struct Inner {
     joined: BTreeMap<Life, Duration>,
     /// A controller that hears nothing, and until when.
     stall: Option<(Life, Duration)>,
+    /// The controller whose machine stops at its next read.
+    struck: Option<Life>,
     /// The writers whose call was late.
     came_late: BTreeSet<LeaderUuid>,
     /// The requests that a start of a machine wrote, and that got no answer.
@@ -431,6 +433,18 @@ impl Reigns {
     #[must_use]
     pub fn had_a_late_call(&self) -> bool {
         !self.lock().came_late.is_empty()
+    }
+
+    /// The machine of the controller of `life` stops at the next read of it.
+    pub fn strike(&self, life: Life) {
+        self.lock().struck = Some(life);
+    }
+
+    /// Must the machine of `life` stop now ([`Reigns::strike`])? It answers yes
+    /// one time.
+    #[must_use]
+    pub fn is_struck(&self, life: Life) -> bool {
+        self.lock().struck.take_if(|one| *one == life).is_some()
     }
 
     /// The start `life` hears nothing until `past` the start of its lease.

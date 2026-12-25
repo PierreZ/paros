@@ -143,8 +143,8 @@ fn a_cell_of_six_goes_on_without_two_machines() {
     holds_with(6, Level::Wipe);
 }
 
-/// The smallest cell. A journal has no spare node, so the fault engine takes no
-/// store of it. The machines restart, the network and the disks fail, and one
+/// The smallest cell. A journal has no spare node, so no fault takes the store
+/// of a node: only one of a matchmaker or of a replica. The machines restart, the network and the disks fail, and one
 /// machine is down at the end: the journals go on short of a node, and settle
 /// when it comes back.
 #[test]
@@ -244,6 +244,22 @@ fn a_journal_with_two_proxy_leaders_turns_red_when_it_loses_both() {
         Level::Wipe,
         Break::TwoProxyLeaders,
         &["only proxy leader 0 of"],
+    );
+}
+
+#[test]
+fn a_machine_that_formats_a_replica_again_turns_red() {
+    let rule = "says that the store of a replica is lost before it formats a new one";
+    turns_red(Level::Reboot, Break::ReplicaFormatsAgain, &[rule]);
+}
+
+/// With one replica left of two, the move off the dead machine never ends.
+#[test]
+fn a_journal_with_two_replicas_turns_red_when_it_loses_one() {
+    turns_red(
+        Level::Calm,
+        Break::TwoReplicas,
+        &["status:", "changes its members"],
     );
 }
 
@@ -388,6 +404,14 @@ fn a_status_that_keeps_old_members_turns_red() {
 #[test]
 fn a_status_that_forgets_a_lost_store_turns_red() {
     turns_red(Level::Rot, Break::StatusForgetsLostTasks, &["status:"]);
+}
+
+#[test]
+fn a_status_that_forgets_the_roles_with_an_index_turns_red() {
+    // A journal that is falsely healthy, and one whose roles that are down have
+    // no name: each of the two judges must see its own.
+    let rules = ["is healthy, and the machine of its", "status: the truth is"];
+    turns_red(Level::Wipe, Break::StatusForgetsRoles, &rules);
 }
 
 #[test]

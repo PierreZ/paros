@@ -2,7 +2,8 @@
 //!
 //! Every journal of a run has the same name ([`journal_name`]), and most tenants
 //! have none. A stranger asks one machine at a time for that name in a tenant
-//! that has no journal, and for the journals of that tenant. While the faults
+//! that has no journal, and for the journals of that tenant. It does so while the
+//! faults run on half of the seeds, and on each seed after them. While the faults
 //! run, the cell can create one there at any moment, so the judge holds each
 //! answer to the tenant that the journal belongs to. After they stop, each
 //! machine must say that there is no journal, and give an empty list.
@@ -14,7 +15,9 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use moonpool_sim::{RandomProvider, SimContext, SimProviders, SimulationResult, TimeProvider};
+use moonpool_sim::{
+    RandomProvider, SimContext, SimProviders, SimulationResult, TimeProvider, swarm_op_enabled,
+};
 use paros_client::{CallError, Calls};
 use paros_consensus::journal::JournalId;
 use paros_control::cell::{Cell, Description, TenantName};
@@ -27,6 +30,10 @@ use crate::record::Record;
 
 /// The most time between two questions while the faults run.
 const PAUSE: Duration = Duration::from_secs(4);
+
+/// The swarm id of a stranger that asks while the faults run. It is one draw
+/// for the whole run, because [`Stranger::work`] runs two times in it.
+const ASKS: u8 = 22;
 
 /// The client that knows the name of a journal and not the tenant that has it.
 pub(crate) struct Stranger {
@@ -135,9 +142,15 @@ impl Stranger {
         Ok(true)
     }
 
-    /// Asks machines at random moments until `end`, while the faults run.
+    /// Asks machines at random moments until `end`, while the faults run. On half
+    /// of the seeds it asks none: a machine that is asked reads the control journal
+    /// at once, and that hides one that never reads by itself
+    /// ([`Break::StopsReading`]).
     pub(crate) async fn work(&self, end: Duration) -> SimulationResult<()> {
         let (time, random) = (self.ctx.time(), self.ctx.random());
+        if !swarm_op_enabled(ASKS) {
+            return Ok(());
+        }
         while time.now() < end {
             let pause = PAUSE.mul_f64(random.random_ratio());
             time.sleep(pause).await.map_err(failed)?;
