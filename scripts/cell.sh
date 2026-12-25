@@ -227,6 +227,12 @@ restart() {
 }
 
 wipe() {
+  local n
+  # The records that this disk holds must be on the other ones.
+  for n in $MACHINES; do
+    [ "$n" = "$1" ] || running pid "$n" >/dev/null ||
+      fail "machine $n is down, and a wipe of $1 too can delete records for ever: start $n first"
+  done
   end KILL "$1"
   rm -rf "${dir:?}/${1:?}"
   say "$1" "lost its disk"
@@ -380,7 +386,7 @@ case "$command" in
   up)
     up
     echo
-    echo "The cell runs. \`nix run .#cell' gives a shell on it, or type:"
+    echo "The cell runs. The same command with no \`up' gives a shell on it, or type:"
     echo "  export PATH=\"$(real "$programs"):\$PATH\" PAROS_CELL=$PAROS_CELL"
     ;;
   shell) in_a_shell ;;

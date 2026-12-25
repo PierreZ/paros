@@ -77,8 +77,14 @@ available() {
 }
 
 wipe() {
-  local n=$1
+  local n=$1 other up
   [[ "$n" = [1-5] ]] || fail "\`wipe' takes one machine, 1 to 5"
+  # The records that this disk holds must be on the other ones.
+  up=$(docker compose ps --status running --services)
+  for other in 1 2 3 4 5; do
+    [ "$other" = "$n" ] || grep -qx "parosd$other" <<<"$up" ||
+      fail "parosd$other does not run, and a wipe of parosd$n too can delete records for ever: start it first"
+  done
   docker compose rm --stop --force "parosd$n"
   docker volume rm "${COMPOSE_PROJECT_NAME:-paros}_disk$n"
   docker compose up --detach "parosd$n"
@@ -105,5 +111,6 @@ TEXT
     ;;
   up) up ;;
   wipe) wipe "${2:-}" ;;
+  help | -h | --help) sed -n '2,/^set /s/^# \{0,1\}//p' "$0" ;;
   *) fail "no command \`$1': give nothing, \`up' or \`wipe N'. \`docker compose' does the rest" ;;
 esac

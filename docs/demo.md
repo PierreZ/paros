@@ -11,7 +11,7 @@ nix run .#compose
 This builds the image with nix, starts the containers of `compose.yaml`, waits
 until the cell is available, and opens a shell on the network of the cell. The
 first build takes some minutes. The first start takes about five seconds, and a
-start on existing disks about fifteen. Leave the shell with Ctrl-D: the cell runs
+start on existing disks about twenty-five. Leave the shell with Ctrl-D: the cell runs
 on, and `docker compose exec shell bash` opens one more shell.
 
 The same command after a change of the code takes the new build to the machines.
@@ -63,7 +63,7 @@ parosctl read acme/orders
 
 The write and the read work: the four nodes of the journal are a grid of two
 rows and two columns, and it goes on without any one of them. `status`
-needs two to four seconds when a machine is silent. Then the journal can be
+needs two to four seconds when one machine is silent, and up to ten with more. Then the journal can be
 `Short`: a replica, a proxy leader, a batcher or an unbatcher was on that machine,
 and it has no spare. `parosctl status details` names the roles. While a replica or
 an unbatcher is down, each `parosctl write` can take a second or more, and none is
@@ -79,6 +79,9 @@ lost ([#2090](https://github.com/PierreZ/paros/issues/2090)).
 | a frozen machine | `docker compose pause parosd2` | `docker compose unpause parosd2` |
 | a cut of the network | `docker compose exec parosd2 ip link set eth0 down` | the same with `up` |
 
+`status` can say of a frozen machine "it is not known if … answers": it asked the
+machine, and the time was over first.
+
 Break one machine at a time to see the cell heal. With two broken at once, a
 journal can stop until one is back, and it loses no record.
 
@@ -92,8 +95,8 @@ parosctl status                          # another controller
 parosctl write acme/orders "the controller is dead"
 ```
 
-Another machine takes its place in ten to fifteen seconds, and `create` waits for
-it. Until then `status` names the dead one, or none. Writes and reads do not need
+Another machine takes its place in about twenty seconds. `create` waits for it, and
+says how long it still waits at most. Until then `status` names the dead one, or none. Writes and reads do not need
 the controller. Start the machine again with `docker compose start` and its name.
 
 ## Lose a disk
@@ -106,27 +109,29 @@ nix run .#compose -- wipe 4
 ```
 
 ```sh
-parosctl status                          # Short or Healing, then Healthy
+parosctl status                          # Healing or Short, then Healthy
 parosctl create acme/refunds             # The journal `acme/refunds' has been created
 parosctl write acme/refunds "on a new disk"
 parosctl read acme/orders                # every record
 ```
 
-The controller takes the new machine in a few seconds, and new journals can use
+Just after the wipe, `status` can also say for some seconds that the state of a
+journal is unknown. The controller takes the new machine in a few seconds, and new journals can use
 it. The journals that the machine had move to their spares, and the new machine
 becomes a spare of them. It also takes the replicas, the proxy leaders, the
-batchers and the unbatchers of the lost one, and `Short` ends with that. When the machine was the controller, all this takes ten
-to fifteen seconds more.
+batchers and the unbatchers of the lost one, and `Short` ends with that. When the
+machine was the controller, all this takes about twenty seconds more.
 
 So you can wipe every machine, one after the other. **Wipe one machine at a
 time, and only when `parosctl status` says `Healthy`.** Two at once can delete the
-records of a journal for ever. In a cell of five machines a journal has one
+records of a journal for ever, so `wipe` refuses while another machine is down.
+In a cell of five machines a journal has one
 spare node, and `status` shows it.
 
 ## Kill all five
 
 `docker compose kill` ends every container, the one of your shell too.
-`nix run .#compose` starts them again on the same disks, in about fifteen seconds:
+`nix run .#compose` starts them again on the same disks, in about twenty-five seconds:
 
 ```sh
 parosctl read acme/orders                # every record
@@ -162,22 +167,48 @@ cell clean                               # the records are deleted
 `CELL_PORT` give a second cell beside the first
 (`CELL_DIR=/tmp/other CELL_PORT=4600`).
 
-A machine is one process, and a cell needs neither of these scripts:
+A machine is one process, and a cell needs neither of these scripts. `cargo build
+--release` puts the programs in `target/release`. Start one `parosd` for each
+machine, at least four, each with its own port and directory, then form the cell
+with the addresses of all of them:
 
 ```
 parosd --listen 127.0.0.1:4501 --data ./cell/1
+parosctl --cell 127.0.0.1:4501,127.0.0.1:4502,127.0.0.1:4503,127.0.0.1:4504 init
 ```
 
-It ends with code 75 when its disk or its network failed, and whoever runs it then
-starts it again. `parosctl init` forms the cell one time. The README of `parosd`
+A `parosd` ends with code 75 when its disk or its network failed, and whoever runs it then
+starts it again. `parosctl init` is needed one time only. The README of `parosd`
 (`crates/bin/parosd/README.md`) has the flags and the codes.
 
 `scripts/demo-compose.sh` does this tour by itself, on a cell of its own that it
 deletes at the end. `scripts/demo-cell.sh` does it on processes, with no frozen
 machine and no cut of the network, and CI runs that one. Both run each `parosctl` command of this page and check what it prints.
 
+## Use a journal from Rust
+
+The crate `paros-client` is what `parosctl` uses: a program creates, lists, writes
+and reads journals with it. `crates/bin/parosd/examples/cell.rs` is a program that
+uses a cell of five machines, on a simulated network.
+
+## The roles in `show` and `status`
+
+All but the controller are names of the Compartmentalized Paxos and Matchmaker Paxos
+papers.
+
+- **Node** (acceptor): it votes and keeps the records. The nodes are the grid.
+- **Matchmaker**: it remembers which nodes a journal has used, so nodes can change.
+- **Batcher**: it puts several writes in one round of votes.
+- **Proxy leader**: it sends the rounds of the leader to the nodes and counts
+  their votes.
+- **Replica**: it applies the records in order, and serves the reads.
+- **Unbatcher**: it gives each writer its own answer.
+- **Controller**: the one of the cell, in `status`, gives machines to journals. The
+  ones of a journal, in `show`, move that journal from a lost machine to a spare.
+
 ## Limits
 
+- No command deletes a journal, a tenant or old records.
 - There is no TLS and no credential: who reaches a machine can do everything.
 - Linux x86_64 is tested. `nix run .#cell` can work on macOS, which is not tested.
   The image builds on Linux only.
