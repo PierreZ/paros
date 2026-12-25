@@ -168,6 +168,11 @@ lives() {
 must_live() {
   lives "$1" && return
   tail -n 4 "$dir/$1.log" >&2
+  if tail -n 4 "$dir/$1.log" | grep -q "of another version"; then
+    fail "the disk of machine $1 is of another version of paros, and this version cannot read it." \
+      "\`nix run .#cell -- clean' deletes the cell and its records, then run this command again." \
+      "When the other disks are good, \`nix run .#cell -- wipe $1' empties this one only"
+  fi
   fail "machine $1 does not stay up on $(socket_of "$1"). Its log is $dir/$1.log." \
     "When another cell has the port, give this one its own CELL_DIR and CELL_PORT (4600)"
 }
