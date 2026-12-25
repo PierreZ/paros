@@ -1,6 +1,7 @@
 # parosd
 
-The machine of a parosd cell: a library, and the program `parosd` on tokio.
+The machine of a parosd cell: a library, and the program `parosd` on compio,
+a runtime with one thread.
 
 ```
 parosd --listen 127.0.0.1:4501 --data ./cell/1 --cell 127.0.0.1:4501,127.0.0.1:4502,127.0.0.1:4503,127.0.0.1:4504
@@ -34,6 +35,13 @@ exit codes:
 
 The program raises its soft limit of open files to the hard one: each store
 holds about four files.
+
+On Linux the program runs on `io_uring` only. When the system refuses it, the
+program ends with code 70 and names the cause: the seccomp profile of the
+container must allow `io_uring_setup`, `io_uring_enter` and `io_uring_register`
+(the default one of Docker does not, `compose.seccomp.json` does), or the sysctl
+`kernel.io_uring_disabled` of the host forbids them. macOS has no `io_uring`: there
+it runs on the polling driver of compio, for development.
 
 Whoever runs the program starts it again after 75. `scripts/cell.sh` has the
 loop, and keeps a cell of five machines on one host (`nix run .#cell`).

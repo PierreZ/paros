@@ -14,13 +14,15 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use clap::Parser;
+use compio::driver::DriverType;
+use compio::runtime::Runtime;
+use compio::signal::unix::signal;
 use futures::future::{Either, select};
-use moonpool_core::TokioProviders;
+use moonpool_core::CompioProviders;
 use paros_client::variables;
 use paros_control::cell::MachineId;
 use parosd::flags::Flags;
 use parosd::{Found, MachineError, Reports, Settings};
-use tokio::signal::unix::{SignalKind, signal};
 use tracing::level_filters::LevelFilter;
 use tracing::{error, info, warn};
 
@@ -115,29 +117,40 @@ fn machine(flags: &Flags) -> Result<(), MachineError> {
     if let Err(error) = rlimit::increase_nofile_limit(u64::MAX) {
         warn!("cannot raise the limit of open files: {error}");
     }
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(MachineError::Failed)?;
+    let runtime = runtime()?;
     let ended = runtime.block_on(until_a_signal(&settings));
     // A call that the disk never ends must not hold the process.
-    runtime.shutdown_background();
+    std::mem::forget(runtime);
     ended
+}
+
+/// The runtime of the machine, which is on `io_uring` on Linux. compio takes its
+/// polling driver with no error when the system refuses `io_uring`, and a machine
+/// does not start on it.
+fn runtime() -> Result<Runtime, MachineError> {
+    let runtime = Runtime::new().map_err(MachineError::Failed)?;
+    let driver = runtime.driver_type();
+    if cfg!(target_os = "linux") && driver != DriverType::IoUring {
+        return Err(broken(
+            "the system refuses io_uring, and parosd runs on nothing else on Linux. \
+             In a container, the seccomp profile must allow io_uring_setup, io_uring_enter \
+             and io_uring_register. On a host, the sysctl kernel.io_uring_disabled must not forbid them",
+        ));
+    }
+    info!("the runtime is compio on {driver:?}");
+    Ok(runtime)
 }
 
 /// The stores are safe against a crash, so a signal ends the machine at
 /// once.
 async fn until_a_signal(settings: &Settings) -> Result<(), MachineError> {
-    let mut stop = signal(SignalKind::terminate()).map_err(MachineError::Failed)?;
-    let mut interrupt = signal(SignalKind::interrupt()).map_err(MachineError::Failed)?;
-    let signals = async {
-        select(pin!(stop.recv()), pin!(interrupt.recv())).await;
-    };
+    let stop = pin!(signal(libc::SIGTERM));
+    let interrupt = pin!(signal(libc::SIGINT));
     let watch = Reports(found);
-    let run = parosd::run(TokioProviders::new(), settings, &watch);
-    match select(pin!(run), pin!(signals)).await {
+    let run = parosd::run(CompioProviders::new(), settings, &watch);
+    match select(pin!(run), select(stop, interrupt)).await {
         Either::Left((error, _)) => Err(error),
-        Either::Right(_) => Ok(()),
+        Either::Right((signal, _)) => signal.factor_first().0.map_err(MachineError::Failed),
     }
 }
 
