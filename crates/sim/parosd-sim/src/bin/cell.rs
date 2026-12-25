@@ -26,6 +26,7 @@
 //!   `status-trusts-silence`, `status-trusts-address`,
 //!   `status-keeps-controller`, `status-keeps-members`, `status-forgets-lost`,
 //!   `status-forgets-roles`, `status-keeps-lost-spares`, `status-keeps-records`,
+//!   `status-miscounts-records`,
 //!   `status-has-no-limit`, `registers-unasked`, `chain-keeps-its-end`,
 //!   `chain-trusts-silence`, `never-truncates`, `truncates-at-once`,
 //!   `stops-with-no-fault`, `never-seats`, `never-books`, `few-spares`,
@@ -68,7 +69,8 @@ fn main() -> ExitCode {
              |health-hides-task|health-trusts-address\
              |status-trusts-silence|status-trusts-address|status-keeps-controller\
              |status-keeps-members|status-forgets-lost|status-forgets-roles\
-             |status-keeps-lost-spares|status-keeps-records|status-has-no-limit\
+             |status-keeps-lost-spares|status-keeps-records\
+             |status-miscounts-records|status-has-no-limit\
              |registers-unasked|chain-keeps-its-end|chain-trusts-silence\
              |never-truncates|truncates-at-once|stops-with-no-fault\
              |never-seats|never-books|few-spares|opens-old\
@@ -167,6 +169,7 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "status-forgets-roles" => Break::StatusForgetsRoles,
                 "status-keeps-lost-spares" => Break::StatusKeepsLostSpares,
                 "status-keeps-records" => Break::StatusKeepsRecords,
+                "status-miscounts-records" => Break::StatusMiscountsRecords,
                 "status-has-no-limit" => Break::StatusHasNoLimit,
                 "registers-unasked" => Break::RegistersUnasked,
                 "chain-keeps-its-end" => Break::ChainKeepsItsEnd,

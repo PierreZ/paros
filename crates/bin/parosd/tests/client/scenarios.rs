@@ -18,6 +18,7 @@ use paros_client::{
 };
 use paros_control::cell::{Description, MachineId, Task};
 use paros_protocol::{CatalogPlan, CatalogRef, PlanRequest, WHERE_IS, WhereIs, WhereRequest};
+use parosctl::status::{JournalFact, gather};
 
 use crate::cell::{
     self, MACHINES, Machines, POLL, failed, on_journal, parosctl, socket, untimed, with_client,
@@ -94,6 +95,8 @@ enum Case {
     Heals,
     /// `journal_goes_on_with_no_controller`
     NoController,
+    /// `status_keeps_the_members_when_its_time_ends`
+    StatusTime,
 }
 
 /// The one client process of a run.
@@ -124,6 +127,7 @@ impl Workload for Program {
                 }
                 Case::Heals => heals(ctx, machines, client).await,
                 Case::NoController => no_controller(ctx, machines, client).await,
+                Case::StatusTime => status_time(ctx, client).await,
             };
             done?;
             quiet(ctx, machines, client).await
@@ -625,6 +629,29 @@ async fn no_controller(
     created.await?.map(|_| ()).map_err(failed)
 }
 
+/// The time of a `status` ends between the answer with the members of a journal
+/// and the one with its records. The members stay known.
+async fn status_time(ctx: &SimContext, client: &Client<SimProviders>) -> SimulationResult<()> {
+    let of = client.tenant(acme());
+    create(ctx, &of, &orders()).await?;
+    let read = write(&of, &orders(), "one").await;
+    read.map_err(|error| failed(format!("status time: {error}")))?;
+    let mut between = 0;
+    // From no time at all to enough for every call.
+    for n in 0..200 {
+        let facts = gather(client, Duration::from_millis(5 * n)).await;
+        let named = facts.tenants.iter().flat_map(BTreeMap::values).flatten();
+        let mut all = vec![&facts.control, &facts.election];
+        all.extend(named.flat_map(BTreeMap::values));
+        let short = |fact: &&JournalFact| fact.members.is_some() && fact.records.is_none();
+        between += all.into_iter().filter(short).count();
+    }
+    if between == 0 {
+        return Err(failed("status time: no status has members and no records"));
+    }
+    Ok(())
+}
+
 fn red(case: Case) -> Option<(u64, String)> {
     let machines = Machines::default();
     let program = Program(machines.clone(), case);
@@ -712,4 +739,9 @@ fn open_while_the_journal_heals() {
 #[test]
 fn journal_goes_on_with_no_controller() {
     holds(Case::NoController);
+}
+
+#[test]
+fn status_keeps_the_members_when_its_time_ends() {
+    holds(Case::StatusTime);
 }

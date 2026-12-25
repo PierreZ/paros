@@ -109,6 +109,8 @@ pub enum Break {
     StatusKeepsLostSpares,
     /// `parosctl status` gives the first number of records that it saw for ever.
     StatusKeepsRecords,
+    /// `parosctl status` does not say the records, or counts one too many.
+    StatusMiscountsRecords,
     /// `parosctl status` has no time limit for its facts.
     StatusHasNoLimit,
     /// A client of a created journal that takes the place again links to the
@@ -194,6 +196,7 @@ impl Break {
             | Self::StatusForgetsRoles
             | Self::StatusKeepsLostSpares
             | Self::StatusKeepsRecords
+            | Self::StatusMiscountsRecords
             | Self::StatusHasNoLimit
             | Self::ChainKeepsItsEnd
             | Self::ChainTrustsSilence

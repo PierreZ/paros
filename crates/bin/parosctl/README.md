@@ -96,7 +96,8 @@ worst journal:
 - `STUCK`: the journal works, and it has no spare for a member that is
   down, or fewer than two replicas. Start a node that is down. One with an
   empty disk helps too: it takes the seats of the node that it replaces.
-- `UNAVAILABLE`: too many tasks of one role are down. Start the nodes.
+- `UNAVAILABLE`: too many tasks of one role are down or lost their store. Start the
+  nodes that are down.
 
 `status` prints only what `parosd` measures: it has no load, no disk space and no rate.
 

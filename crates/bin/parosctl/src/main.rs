@@ -142,13 +142,13 @@ fn main() -> ExitCode {
     let helps = matches!(&cli, Err(error) if !error.use_stderr());
     // The line can be wrong, and its reader still wants JSON.
     let json = std::env::args_os().any(|word| word == "--json");
-    let usage = |text: &str| {
-        let error = serde_json::json!({"code": "usage", "message": text, "hint": "See the options: --help"});
+    let usage = |text: &str, hint: &str| {
+        let error = serde_json::json!({"code": "usage", "message": text, "hint": hint});
         eprintln!("{}", serde_json::json!({ "error": error }));
     };
     if !helps && let Err(error) = variables::check(std::env::vars_os().map(|(name, _)| name)) {
         if json {
-            usage(&error.to_string());
+            usage(&error.to_string(), "See the variables: --help");
         } else {
             eprintln!("Error: {error}");
         }
@@ -159,8 +159,15 @@ fn main() -> ExitCode {
         Err(error) => {
             if json && error.use_stderr() {
                 let text = error.to_string();
-                let first = text.lines().next().unwrap_or_default();
-                usage(first.strip_prefix("error: ").unwrap_or(first));
+                if error.kind() == clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+                {
+                    usage("a command is missing", text.trim_end());
+                } else {
+                    // What is wrong, with the names and the tip of clap.
+                    let wrong = text.split("\n\nUsage:").next().unwrap_or_default();
+                    let wrong = wrong.strip_prefix("error: ").unwrap_or(wrong);
+                    usage(wrong.trim_end(), "See the options: --help");
+                }
             } else {
                 let _ = error.print();
             }

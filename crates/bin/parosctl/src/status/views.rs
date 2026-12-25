@@ -88,7 +88,7 @@ fn reason(line: &JournalLine) -> Option<&'static str> {
         JournalState::Healing(Healing::Unknown) => "the state of a node is unknown",
         JournalState::CannotHeal if few_replicas(line) => "too few replicas are up to move it",
         JournalState::CannotHeal => "no spare is left for a member that is down or lost its disk",
-        JournalState::Unavailable => "too many nodes are down",
+        JournalState::Unavailable => "too many tasks of one role are down or lost their store",
         JournalState::NoAnswer => "no leader of it answered",
     })
 }
@@ -155,6 +155,26 @@ fn cell_health(report: &Report) -> String {
     }
 }
 
+/// Whether a thing with the journals `lines` works, which are `all` of them or
+/// not. `None` when nobody could say.
+fn works(lines: &[JournalLine], all: bool) -> Option<bool> {
+    let is = |state| lines.iter().any(|line| line.state == state);
+    if is(JournalState::Unavailable) || is(JournalState::NoAnswer) {
+        Some(false)
+    } else {
+        (all && !is(JournalState::Unknown)).then_some(true)
+    }
+}
+
+/// The word for the state of a thing with several journals. One of them that is
+/// out does not take the others with it.
+fn word_of_all(state: JournalState) -> &'static str {
+    match state {
+        JournalState::Unavailable | JournalState::NoAnswer => "degraded",
+        state => word(state),
+    }
+}
+
 /// The first sentence on a `thing` that has the journals `lines`, which are
 /// `all` of them or not. An answer that is not there is never an outage.
 fn verdict(thing: &str, lines: &[JournalLine], all: bool, issues: &[String]) -> String {
@@ -178,7 +198,7 @@ fn verdict(thing: &str, lines: &[JournalLine], all: bool, issues: &[String]) -> 
     }
     if !why.is_empty() {
         format!("The {thing} is degraded: {}.", why.join(", "))
-    } else if !all || of(JournalState::Unknown) > 0 {
+    } else if works(lines, all).is_none() {
         format!("Nobody could say if the {thing} is available.")
     } else if issues.is_empty() {
         format!("The {thing} is available.")
@@ -241,6 +261,7 @@ fn up(report: &Report) -> Option<(usize, usize)> {
 
 fn universe(report: &Report) -> Answer {
     let state = overall(report);
+    let works = works(&report.journals, report.count.is_some());
     // One cell, and no cell has a name: an address of it stands for it.
     let name = if let Controller::At(socket) = report.controller {
         Some(socket)
@@ -260,7 +281,7 @@ fn universe(report: &Report) -> Answer {
         )]
     };
     let details = vec![
-        word(state).replace('_', " "),
+        word_of_all(state).to_owned(),
         up.map_or_else(
             || "nodes unknown".to_owned(),
             |(up, of)| format!("{up} of {of} nodes up"),
@@ -280,11 +301,11 @@ fn universe(report: &Report) -> Answer {
         )
         .details("Cell details", Some(vec![(format!("at {name}"), details)]));
     let json = json!({
-        "available": report.is_available(),
+        "available": works,
         "cells": [{
             "address": name,
-            "available": report.is_available(),
-            "state": word(state),
+            "available": works,
+            "state": word_of_all(state),
             "nodes": up.map(|up| up.1),
             "nodes_up": up.map(|up| up.0),
             "tenants": report.tenants,
@@ -400,21 +421,20 @@ pub fn cell(report: &Report, records: Option<u64>) -> Answer {
         })
     });
     let json = json!({
-        "available": report.is_available(),
-        "state": word(state),
+        "available": works(&report.journals, report.count.is_some()),
+        "state": word_of_all(state),
         "can_lose_nodes": report.tolerance,
         "controller": match report.controller {
             Controller::At(node) | Controller::Silent(node) => Some(node.to_string()),
             Controller::None | Controller::Unknown => None,
         },
-        "controller_state": match report.controller {
-            Controller::At(_) => "up",
-            Controller::Silent(_) => "down",
-            Controller::None => "none",
-            Controller::Unknown => "unknown",
-        },
+        "controller_state": controller_word(report.controller),
         "new_journals": {
             "acceptors": Shape::CELL.members(),
+            "grid": match Shape::CELL.quorum {
+                QuorumSystem::Majority => Json::Null,
+                QuorumSystem::Grid { rows, cols } => json!({"rows": rows, "columns": cols}),
+            },
             "replicas": replicas(),
             "most_spares": Shape::SPARES,
         },
@@ -429,6 +449,16 @@ pub fn cell(report: &Report, records: Option<u64>) -> Answer {
     Answer {
         text: page.end(),
         json,
+    }
+}
+
+/// The state of the controller of the cell, for a program.
+fn controller_word(controller: Controller) -> &'static str {
+    match controller {
+        Controller::At(_) => "up",
+        Controller::Silent(_) => "down",
+        Controller::None => "none",
+        Controller::Unknown => "unknown",
     }
 }
 
@@ -589,8 +619,12 @@ fn no_spare_left(report: &Report) -> Option<String> {
 }
 
 /// The roles of the machine of `line` in each journal where it has one. `None`
-/// when a journal is not known.
+/// when a journal is not known. A new machine that the cell did not take has
+/// none: the line still has the id of the machine that lost its disk.
 fn held<'a>(report: &'a Report, line: &MachineLine) -> Option<Vec<(&'a str, Vec<&'a RoleLine>)>> {
+    if line.state == MachineState::New {
+        return Some(Vec::new());
+    }
     report.count?;
     let of = |journal: &'a JournalLine| {
         let roles = journal.roles.as_ref()?.iter();
@@ -610,7 +644,8 @@ fn node(node: SocketAddr, report: &Report) -> Result<(Answer, bool), CommandErro
     let line = line.ok_or(CommandError::NoNode(node))?;
     let mut known: Vec<(String, Vec<String>)> = Vec::new();
     let mut unknown = Vec::new();
-    for journal in &report.journals {
+    let new = line.state == MachineState::New;
+    for journal in report.journals.iter().filter(|_| !new) {
         let Some(roles) = &journal.roles else {
             unknown.push(journal.name.as_str());
             continue;
@@ -639,7 +674,7 @@ fn node(node: SocketAddr, report: &Report) -> Result<(Answer, bool), CommandErro
         let unknown = unknown.join(", ");
         issues.push(format!("Nobody could say its roles in: {unknown}."));
     }
-    if report.count.is_none() {
+    if report.count.is_none() && !new {
         issues.push("Nobody could list all the journals of the cell.".to_owned());
     }
     let every = held(report, line).map(|held| held.len());
@@ -673,6 +708,7 @@ fn node(node: SocketAddr, report: &Report) -> Result<(Answer, bool), CommandErro
         "node": node.to_string(),
         "state": node_word(line.state),
         "controller": controls,
+        "controller_state": controller_word(report.controller),
         "every_journal_is_known": every.is_some(),
         "issues": issues,
         "journals": known.iter().map(|(name, roles)| json!({
@@ -708,6 +744,11 @@ fn tenant(tenant: &str, facts: &Facts, report: &Report) -> (Answer, bool) {
         Some(tolerance) => nodes(tolerance),
         None => nodes(None),
     };
+    let health_of_all = if lines.is_empty() {
+        "no journals".to_owned()
+    } else {
+        health(worst)
+    };
     let details = lines.iter().map(|line| {
         let records = facts[&line.name].len();
         let of = vec![
@@ -734,7 +775,7 @@ fn tenant(tenant: &str, facts: &Facts, report: &Report) -> (Answer, bool) {
         .section(
             "Tenant",
             [
-                ("Journal health", health(worst)),
+                ("Journal health", health_of_all),
                 ("Journals", lines.len().to_string()),
                 ("Records", number(records)),
                 ("Fault tolerance", tolerance),
@@ -743,8 +784,8 @@ fn tenant(tenant: &str, facts: &Facts, report: &Report) -> (Answer, bool) {
         .details("Journal details", Some(details.collect()));
     let json = json!({
         "tenant": tenant,
-        "available": available,
-        "state": word(state),
+        "available": works(lines, true),
+        "state": worst.map(|_| word_of_all(state)),
         "reason": worst.and_then(reason),
         "can_lose_nodes": least.flatten(),
         "issues": issues,
@@ -760,28 +801,28 @@ fn tenant(tenant: &str, facts: &Facts, report: &Report) -> (Answer, bool) {
     (Answer { text, json }, available)
 }
 
-/// What is wrong with the nodes of `roles`, one line for each node.
+/// What is wrong with the nodes of `roles`: one line for each node and state,
+/// with the tasks in it.
 fn away(roles: &[RoleLine]) -> Vec<String> {
-    let mut nodes: BTreeMap<SocketAddr, &RoleLine> = BTreeMap::new();
+    let mut nodes: BTreeMap<(SocketAddr, &str), Vec<&RoleLine>> = BTreeMap::new();
     for role in roles {
         if role.lost || role.state != MachineState::Answers {
-            nodes.entry(role.socket).or_insert(role);
+            let at = nodes.entry((role.socket, role_word(role))).or_default();
+            at.push(role);
         }
     }
-    let line = |(node, role): (&SocketAddr, &&RoleLine)| match role.state {
-        MachineState::Silent => format!("Node {node} is DOWN: parosctl status node {node}"),
-        MachineState::Unknown => format!("Nobody could say if node {node} is up."),
-        MachineState::Lost | MachineState::New => {
-            format!(
-                "Node {node} lost its disk, and a task of the journal with it: {}.",
-                title(role.duty)
-            )
-        }
-        MachineState::Answers => {
-            format!(
-                "Node {node} is up, and its {} lost its store.",
-                title(role.duty)
-            )
+    let line = |((node, _), roles): (&(SocketAddr, &str), &Vec<&RoleLine>)| {
+        let tasks: Vec<&str> = roles.iter().map(|role| title(role.duty)).collect();
+        let tasks = tasks.join(", ");
+        match roles[0].state {
+            MachineState::Silent => format!("Node {node} is DOWN: parosctl status node {node}"),
+            MachineState::Unknown => format!("Nobody could say if node {node} is up."),
+            MachineState::Lost | MachineState::New => {
+                format!("Node {node} lost its disk, and these tasks of the journal: {tasks}.")
+            }
+            MachineState::Answers => {
+                format!("Node {node} is up, and these tasks on it lost their store: {tasks}.")
+            }
         }
     };
     nodes.iter().map(line).collect()
@@ -853,7 +894,7 @@ fn journal(
     };
     let json = json!({
         "journal": name,
-        "available": line.state.works(),
+        "available": works(std::slice::from_ref(line), true),
         "state": word(line.state),
         "reason": reason(line),
         "issues": issues,

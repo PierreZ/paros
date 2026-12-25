@@ -16,6 +16,7 @@ use moonpool_rpc::{RpcConfig, RpcDriver, RpcProviders};
 use paros_client::{Client, ClientError, Patience, WriteLimits, rpc_config};
 use paros_journal_moonpool::JournalRpc;
 
+use crate::status::LONGEST;
 use crate::terminal::Terminal;
 use crate::{Cli, Command, CommandError, JournalCommand, NoCell, print_completion};
 
@@ -63,7 +64,7 @@ impl fmt::Display for Error {
             }
             Self::Network(error) => write!(f, "the network failed: {error}"),
             Self::TimedOut { after, changes } => {
-                write!(f, "nothing came from the cell in {} s", after.as_secs())?;
+                write!(f, "the command has no result after {} s", after.as_secs())?;
                 if *changes {
                     f.write_str(": it can still do what the command asked, or have done it")?;
                 }
@@ -121,6 +122,11 @@ impl Error {
                 ))
             }
             Self::Command(error) => error.hint(),
+            // The nodes can answer: this command only needs more time to ask them.
+            Self::TimedOut { .. } if matches!(cli.command, Command::Status(_)) => {
+                let longest = LONGEST.as_secs();
+                Some(format!("Give it {longest} s or more: --timeout SECONDS"))
+            }
             Self::TimedOut { .. } => Some(
                 "See what is wrong: parosctl status cell\nWait longer: --timeout SECONDS"
                     .to_owned(),

@@ -79,14 +79,23 @@ fn a_command_with_no_cell_ends_with_code_2_and_a_hint() {
 
 #[test]
 fn an_error_with_json_is_json_and_nothing_else() {
-    for (arguments, code) in [
-        (&["--json", "tenant", "list"][..], "no_cell"),
-        (&["--json", "tenant", "lost"], "usage"),
-        (&["journal", "read", "orders", "--json"], "usage"),
+    for (arguments, code, names) in [
+        (&["--json", "tenant", "list"][..], "no_cell", "which cell?"),
+        (&["--json", "tenant", "lost"], "usage", "'list'"),
+        (&["journal", "read", "orders", "--json"], "usage", "orders"),
+        (
+            &["--json", "journal", "create"],
+            "usage",
+            "<TENANT/JOURNAL>",
+        ),
+        (&["--json", "status"], "usage", "universe"),
     ] {
         let (out, err, _) = alone(arguments);
         assert_eq!(out, "");
         let error: serde_json::Value = err.parse().expect("JSON");
         assert_eq!(error["error"]["code"], code, "{err}");
+        // It names what is wrong, or what to choose from.
+        let words = ["message", "hint"].map(|name| error["error"][name].to_string());
+        assert!(words.concat().contains(names), "{err}");
     }
 }

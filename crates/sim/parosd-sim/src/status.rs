@@ -7,7 +7,9 @@
 //! unless the cell knows the new one. No journal with a member, a replica, a proxy
 //! leader, a batcher or an unbatcher on such a machine is healthy.
 //!
-//! The records of a journal hold each write that had its answer before the calls.
+//! The records of a journal hold each write that had its answer before the calls. In
+//! the quiet tail, its positions are between those that a read gives before the
+//! calls and after them ([`miscounted`]).
 //!
 //! A `status` never takes longer than [`LONGEST`].
 //!
@@ -46,6 +48,9 @@ pub(crate) struct Looker {
     /// and forgets only which roles are down. No journal is then falsely
     /// healthy, so only the comparison with the truth can see it.
     names_only: bool,
+    /// The planted [`Break::StatusMiscountsRecords`] forgets the records. Else
+    /// it counts one too many.
+    forgets: bool,
     /// The first controller that a planted break saw.
     first: Mutex<Option<ControllerFact>>,
     /// The first answer of the journal of the election that it saw.
@@ -61,14 +66,17 @@ impl Looker {
             record: Record::of(ctx),
             planted,
             names_only: planted == Some(Break::StatusForgetsRoles) && ctx.random().random_bool(0.5),
+            forgets: planted == Some(Break::StatusMiscountsRecords)
+                && ctx.random().random_bool(0.5),
             first: Mutex::default(),
             election: Mutex::default(),
             records: Mutex::default(),
         }
     }
 
-    /// One `status`, judged as one that runs with the faults.
-    pub(crate) async fn look(&self, client: &Client<SimProviders>) -> Report {
+    /// One `status`, judged as one that runs with the faults, and the positions
+    /// that it gives.
+    pub(crate) async fn look(&self, client: &Client<SimProviders>) -> (Report, Positions) {
         let before = self.record.presence();
         let written = self.record.written();
         let began = self.ctx.time().timer();
@@ -161,7 +169,7 @@ impl Looker {
             let text = text(&said);
             self.record.red(format!("status: {why}, in:\n{text}"));
         }
-        said
+        (said, self::journals(&facts).filter_map(positions).collect())
     }
 
     /// Changes the answer to `health` as a wrong controller would give it.
@@ -219,6 +227,13 @@ impl Looker {
                     facts.election = first.get_or_insert(facts.election.clone()).clone();
                 }
             }
+            Some(Break::StatusMiscountsRecords) => {
+                let tenants = facts.tenants.iter_mut().flat_map(BTreeMap::values_mut);
+                for fact in tenants.flatten().flat_map(BTreeMap::values_mut) {
+                    let more = fact.records.map(|(first, next)| (first, next + 1));
+                    fact.records = more.filter(|_| !self.forgets);
+                }
+            }
             Some(Break::StatusKeepsRecords) => {
                 let mut first = self.records.lock().unwrap_or_else(PoisonError::into_inner);
                 let tenants = facts.tenants.iter_mut().flat_map(BTreeMap::values_mut);
@@ -231,6 +246,29 @@ impl Looker {
             _ => {}
         }
     }
+}
+
+/// The first position and the next one of each journal that gave them.
+pub(crate) type Positions = BTreeMap<JournalId, (u64, u64)>;
+
+/// What `said` says wrong of the positions of the journals. They were `before`
+/// when the `status` started, and `after` when it was over, and they only grow.
+pub(crate) fn miscounted(
+    said: &Positions,
+    before: &Positions,
+    after: &Positions,
+) -> Option<String> {
+    after.iter().find_map(|(id, after)| {
+        let Some(said) = said.get(id) else {
+            return Some(format!("status said no records of {id:?}"));
+        };
+        let before = before.get(id).copied().unwrap_or_default();
+        let grows = |a: (u64, u64), b: (u64, u64)| a.0 <= b.0 && a.1 <= b.1;
+        let is_true = grows(before, *said) && grows(*said, *after);
+        (!is_true).then(|| {
+            format!("status said the positions {said:?} of {id:?}, from {before:?} to {after:?}")
+        })
+    })
 }
 
 /// Every journal of `facts`.

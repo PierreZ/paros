@@ -184,7 +184,15 @@ fn answer(facts: &Facts) -> (String, Json) {
     assert_eq!(available, report.is_available());
     let starts = answer.text.starts_with("The cell is available");
     assert_eq!(starts, available, "{}", answer.text);
-    assert_eq!(answer.json["available"], json!(available));
+    // Not available is one of two: an outage, or nobody could say.
+    assert_eq!(answer.json["available"] == true, available);
+    let nobody = answer.text.starts_with("Nobody could say");
+    assert_eq!(
+        answer.json["available"].is_null(),
+        nobody,
+        "{}",
+        answer.text
+    );
     (answer.text, answer.json)
 }
 
@@ -648,7 +656,7 @@ fn a_journal_that_gave_no_answer_is_never_healthy() {
         ..users(&mut facts).clone()
     };
     assert_eq!(state(&facts, "acme/users"), JournalState::NoAnswer);
-    assert_eq!(summary(&facts), is(false, "no_answer", "unknown"));
+    assert_eq!(summary(&facts), is(false, "degraded", "unknown"));
     assert_eq!(report(&facts).spares, None);
     let users = json!({
         "journal": "acme/users", "state": "no_answer", "can_lose_nodes": null, "spares": null,
@@ -910,7 +918,7 @@ fn a_journal_with_no_quorum_is_unavailable() {
     let report = report(&facts);
     assert_eq!(line(&report, "acme/users").state, JournalState::Unavailable);
     assert_eq!(report.tolerance, Some(0));
-    assert_eq!(summary(&facts), is(false, "unavailable", "0 nodes"));
+    assert_eq!(summary(&facts), is(false, "degraded", "0 nodes"));
     assert_eq!(
         issues(&facts),
         [
@@ -942,7 +950,7 @@ fn an_unavailable_journal_is_worse_than_a_silent_one() {
         silent: true,
         ..JournalFact::default()
     };
-    assert_eq!(summary(&facts), is(false, "unavailable", "unknown"));
+    assert_eq!(summary(&facts), is(false, "degraded", "unknown"));
     let issues = issues(&facts);
     let unavailable = "1 journal is unavailable: acme/users.";
     assert_eq!(
@@ -980,7 +988,7 @@ fn the_fault_tolerance_is_the_one_of_the_weakest_journal() {
 fn a_journal_of_the_cell_counts_as_every_other_one() {
     let mut facts = well();
     (facts.election.members, facts.election.silent) = (None, true);
-    assert_eq!(summary(&facts), is(false, "no_answer", "unknown"));
+    assert_eq!(summary(&facts), is(false, "degraded", "unknown"));
     assert_eq!(value(&facts, "Journals"), "3, and 2 of the cell");
     assert_eq!(
         issues(&facts),
@@ -1028,7 +1036,7 @@ fn a_cell_with_no_controller_says_what_still_works() {
         silent: true,
         ..users(&mut facts).clone()
     };
-    assert_eq!(summary(&facts), is(false, "no_answer", "unknown"));
+    assert_eq!(summary(&facts), is(false, "degraded", "unknown"));
     assert_eq!(
         issues(&facts),
         ["1 journal does not answer: acme/users.", none]
@@ -1164,7 +1172,7 @@ fn a_journal_that_did_not_heal_yet_names_the_lost_disk() {
     let mut facts = replaced();
     users_now(&mut facts).members = [1, 4, 5, 2].map(NodeId).to_vec();
     let (users, _) = view(&users_level(), &facts).expect("an answer");
-    let lost = "Node 10.0.0.4:4500 lost its disk, and a task of the journal with it: acceptor.";
+    let lost = "Node 10.0.0.4:4500 lost its disk, and these tasks of the journal: acceptor.";
     assert!(users.text.contains(lost), "{}", users.text);
     assert!(users.text.contains("10.0.0.4:4500 (lost its disk)"));
     // The member is not one of the new machine.
@@ -1177,7 +1185,7 @@ fn a_task_that_lost_its_store_shows_on_a_node_that_is_up() {
     let mut facts = well();
     lose(&mut facts, Role::Node(NodeId(4)));
     let (users, _) = view(&users_level(), &facts).expect("an answer");
-    let lost = "Node 10.0.0.4:4500 is up, and its acceptor lost its store.";
+    let lost = "Node 10.0.0.4:4500 is up, and these tasks on it lost their store: acceptor.";
     assert!(users.text.contains(lost), "{}", users.text);
     let (node, _) = view(&Level::Node { node: socket(4) }, &facts).expect("an answer");
     assert!(
@@ -1249,4 +1257,59 @@ fn the_first_sentence_never_calls_an_unknown_state_an_outage() {
     kill(&mut facts, 5);
     let of = "The journal acme/users is unavailable.";
     assert_eq!(first(&users_level(), &facts), of);
+}
+
+#[test]
+fn a_new_machine_that_the_cell_did_not_take_has_no_roles() {
+    let mut facts = well();
+    facts.asked.insert(socket(4), Asked::Is(id(6)));
+    let level = Level::Node { node: socket(4) };
+    let (node, up) = view(&level, &facts).expect("an answer");
+    assert!(!up);
+    assert!(node.text.contains("  Journals               - 0\n"));
+    assert!(
+        node.text.ends_with("Role details:\n  none\n"),
+        "{}",
+        node.text
+    );
+    assert_eq!(node.json["journals"], json!([]));
+    let four = "10.0.0.4:4500          (new; 0 journals)";
+    assert_eq!(row(&facts, "10.0.0.4:4500"), four);
+    // The journal names every task that is gone with the disk.
+    let (users, _) = view(&users_level(), &facts).expect("an answer");
+    let lost = "Node 10.0.0.4:4500 lost its disk, and these tasks of the journal: \
+                acceptor, matchmaker, replica, proxy leader, batcher, unbatcher, controller.";
+    assert!(users.text.contains(lost), "{}", users.text);
+}
+
+#[test]
+fn an_outage_with_every_node_up_names_no_dead_node() {
+    let mut facts = well();
+    for n in [1, 2] {
+        lose(&mut facts, Role::Matchmaker(MatchmakerId(10 + n)));
+    }
+    lose(&mut facts, Role::Matchmaker(MatchmakerId(14)));
+    let of = line(&report(&facts), "acme/users").state;
+    assert_eq!(of, JournalState::Unavailable);
+    let (users, _) = view(&users_level(), &facts).expect("an answer");
+    let health = "UNAVAILABLE: too many tasks of one role are down or lost their store\n";
+    assert!(users.text.contains(health), "{}", users.text);
+    assert!(!users.text.contains("DOWN"), "{}", users.text);
+}
+
+#[test]
+fn a_tenant_with_no_journal_has_no_health() {
+    let mut facts = well();
+    let tenants = facts.tenants.as_mut().expect("the tenants");
+    tenants.insert(tenant("empty"), Some(BTreeMap::new()));
+    let level = Level::Tenant {
+        tenant: tenant("empty"),
+    };
+    let (empty, _) = view(&level, &facts).expect("an answer");
+    assert!(
+        empty
+            .text
+            .contains("  Journal health         - no journals\n")
+    );
+    assert_eq!(empty.json["state"], Json::Null);
 }

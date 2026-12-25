@@ -18,7 +18,8 @@ use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::RpcProviders;
 use paros_client::known::known;
 use paros_client::{
-    Client, Description, JournalName, MachineId, Named, Patience, Seq, TenantName, Who,
+    Client, Description, JournalHandle, JournalName, MachineId, Named, Patience, Seq, TenantName,
+    Who,
 };
 use paros_journal::handle::{CallError, Page};
 use paros_protocol::{Health, MachinesRequest};
@@ -239,6 +240,26 @@ async fn tenants<P: RpcProviders>(near: &Until<P>) -> Option<Tenants> {
     Some(all)
 }
 
+/// The first position of the journal of `description` and its next one. A read
+/// has the time to ask two nodes, and both can be lost in a journal that healed.
+/// The next read starts one node further.
+async fn positions<P: RpcProviders>(
+    near: &Until<P>,
+    handle: &JournalHandle<P>,
+    description: &Description,
+) -> Option<(u64, u64)> {
+    for _ in description.booking().nodes.all() {
+        match near.get(handle.read(Seq(0), 1)).await? {
+            Ok(Page { view, .. }) | Err(CallError::Truncated(view)) => {
+                return Some((view.first_seq.0, view.next_seq.0));
+            }
+            Err(CallError::Unknown) => {}
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
 /// The journal of `description`, with the members and the positions that it
 /// answers. There is one call for each node, and a call after one with no answer
 /// asks the next node.
@@ -255,12 +276,7 @@ async fn journal<P: RpcProviders>(near: &Until<P>, description: Description) -> 
                 if let Ok(members) = members {
                     fact.members = Some(members);
                     // The members stay known when the time ends in this call.
-                    fact.records = match near.get(handle.read(Seq(0), 1)).await {
-                        Some(Ok(Page { view, .. }) | Err(CallError::Truncated(view))) => {
-                            Some((view.first_seq.0, view.next_seq.0))
-                        }
-                        Some(Err(_)) | None => None,
-                    };
+                    fact.records = positions(near, &handle, &description).await;
                     return;
                 }
             }

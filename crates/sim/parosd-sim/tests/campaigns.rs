@@ -448,6 +448,12 @@ fn a_status_that_keeps_an_old_number_of_records_turns_red() {
 }
 
 #[test]
+fn a_status_that_miscounts_the_records_turns_red() {
+    let rules = ["status said no records", "status said the positions"];
+    turns_red(Level::Calm, Break::StatusMiscountsRecords, &rules);
+}
+
+#[test]
 fn a_status_with_no_time_limit_turns_red() {
     turns_red(Level::LongDown, Break::StatusHasNoLimit, &["is the limit"]);
 }
