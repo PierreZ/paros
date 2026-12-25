@@ -125,8 +125,8 @@ the failures that the grid tolerates.
 A judge says that nothing wrong happened. It cannot say that the hard paths
 ran. So the workflow `.github/workflows/journal-sim-nightly.yml` runs the
 binary `nightly` every night: many new seeds at each level (calm, reboot,
-messages, cuts, long down, wipe, torn write, rot, top). A second job of each
-level runs what is built on the journal. The night fails when a seed is red
+messages, cuts, long down, wipe, torn write, rot, top). Three more jobs of each
+level run what is built on the journal. The night fails when a seed is red
 or stalled, and when an entry of the list below held on no seed of any
 level. Each level also runs 20 seeds twice under moonpool's determinism
 canary (`nightly canary`): a seed that draws differently the second time
