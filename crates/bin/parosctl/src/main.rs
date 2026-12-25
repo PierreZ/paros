@@ -164,7 +164,9 @@ fn main() -> ExitCode {
                     usage("a command is missing", text.trim_end());
                 } else {
                     // What is wrong, with the names and the tip of clap.
-                    let wrong = text.split("\n\nUsage:").next().unwrap_or_default();
+                    let ends = ["\n\nUsage:", "\n\nFor more information"];
+                    let ends = ends.iter().filter_map(|end| text.find(end));
+                    let wrong = &text[..ends.min().unwrap_or(text.len())];
                     let wrong = wrong.strip_prefix("error: ").unwrap_or(wrong);
                     usage(wrong.trim_end(), "See the options: --help");
                 }

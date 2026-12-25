@@ -104,8 +104,9 @@ worst journal:
 ## JSON
 
 `--json` works on every command. A command prints one object, and `journal read`
-prints one object on each line: none when it has no record to print. A record that is no UTF-8 has `record_hex` in place of
-`record`. An error is one object on stderr, with `code`, `message` and `hint`:
+prints one object on each line: none when it has no record to print. A record that is
+no UTF-8 has `record_hex` in place of `record`. In `status`, `available` is `true`,
+`false`, or `null` when nobody could say. An error is one object on stderr, with `code`, `message` and `hint`:
 
 ```
 $ parosctl journal read acme/orders --json

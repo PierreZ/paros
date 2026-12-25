@@ -1,7 +1,7 @@
 //! The calls of `status`: they fill [`Facts`].
 //!
 //! ```text
-//! who answers -> machines, plan, controller, tenants -> journals -> members
+//! who answers -> machines, plan, controller, tenants -> journals -> members -> positions
 //! ```
 //!
 //! A status ends in [`LONGEST`], whatever the cell does: the calls for the
@@ -9,10 +9,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::time::Duration;
 
-use futures::future::{join, join_all, join4, select};
+use futures::future::{Either, join, join_all, join4, select};
 use futures::stream::{self, StreamExt};
 use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::RpcProviders;
@@ -222,10 +222,17 @@ async fn tenants<P: RpcProviders>(near: &Until<P>) -> Option<Tenants> {
     });
     let facts = every(named.map(|(tenant, name)| async move {
         let of = near.client.tenant(tenant.clone());
-        let fact = match near.get(of.describe(&name)).await {
-            Some(Ok(description)) => journal(near, description).await,
-            Some(Err(_)) | None => JournalFact::default(),
+        let (fact, open) = match near.get(of.describe(&name)).await {
+            Some(Ok(description)) => members(near, description).await,
+            Some(Err(_)) | None => Default::default(),
         };
+        (tenant, name, fact, open)
+    }));
+    // The positions come last: a journal that answers no read takes no time from
+    // the state of the others.
+    let facts = facts.await.into_iter();
+    let facts = every(facts.map(|(tenant, name, mut fact, open)| async move {
+        fact.records = positions(near, &fact, open).await;
         (tenant, name, fact)
     }));
     let facts = facts.await;
@@ -240,34 +247,30 @@ async fn tenants<P: RpcProviders>(near: &Until<P>) -> Option<Tenants> {
     Some(all)
 }
 
-/// The first position of the journal of `description` and its next one. A read
-/// has the time to ask two nodes, and both can be lost in a journal that healed.
-/// The next read starts one node further.
-async fn positions<P: RpcProviders>(
-    near: &Until<P>,
-    handle: &JournalHandle<P>,
-    description: &Description,
-) -> Option<(u64, u64)> {
-    for _ in description.booking().nodes.all() {
-        match near.get(handle.read(Seq(0), 1)).await? {
-            Ok(Page { view, .. }) | Err(CallError::Truncated(view)) => {
-                return Some((view.first_seq.0, view.next_seq.0));
-            }
-            Err(CallError::Unknown) => {}
-            Err(_) => return None,
-        }
-    }
-    None
-}
+/// A handle on a journal, and its runtime, which takes the answers.
+type Open<P, R> = (JournalHandle<P>, Pin<Box<R>>);
 
 /// The journal of `description`, with the members and the positions that it
-/// answers. There is one call for each node, and a call after one with no answer
-/// asks the next node.
+/// answers.
 async fn journal<P: RpcProviders>(near: &Until<P>, description: Description) -> JournalFact {
+    let (mut fact, open) = members(near, description).await;
+    fact.records = positions(near, &fact, open).await;
+    fact
+}
+
+/// The journal of `description`, with the members that it answers, and the
+/// handle that heard them. There is one call for each node, and a call after one
+/// with no answer asks the next node.
+async fn members<P: RpcProviders>(
+    near: &Until<P>,
+    description: Description,
+) -> (JournalFact, Option<Open<P, impl Future>>) {
     let mut fact = JournalFact::default();
     let mut config = description.config();
     config.tunables.call_timeout = NODE;
+    let mut open = None;
     if let Ok((handle, receiver)) = near.client.handle(config) {
+        let mut runtime = Box::pin(receiver.run());
         let asks = async {
             for _ in description.booking().nodes.all() {
                 let Some(members) = near.get(handle.members()).await else {
@@ -275,16 +278,42 @@ async fn journal<P: RpcProviders>(near: &Until<P>, description: Description) -> 
                 };
                 if let Ok(members) = members {
                     fact.members = Some(members);
-                    // The members stay known when the time ends in this call.
-                    fact.records = positions(near, &handle, &description).await;
                     return;
                 }
             }
             fact.silent = true;
         };
         // A runtime of the tool that failed says nothing of the journal.
-        select(pin!(asks), pin!(receiver.run())).await;
+        let runs = matches!(select(pin!(asks), &mut runtime).await, Either::Left(_));
+        open = (runs && fact.members.is_some()).then_some((handle, runtime));
     }
     fact.description = Some(description);
-    fact
+    (fact, open)
+}
+
+/// The first position of the journal `fact` and its next one, as the handle of
+/// its members reads them. A read has the time to ask two nodes, and both can be
+/// lost in a journal that healed. The next read starts one node further.
+async fn positions<P: RpcProviders>(
+    near: &Until<P>,
+    fact: &JournalFact,
+    open: Option<Open<P, impl Future>>,
+) -> Option<(u64, u64)> {
+    let ((handle, runtime), description) = open.zip(fact.description.as_ref())?;
+    let asks = async {
+        for _ in description.booking().nodes.all() {
+            match near.get(handle.read(Seq(0), 1)).await? {
+                Ok(Page { view, .. }) | Err(CallError::Truncated(view)) => {
+                    return Some((view.first_seq.0, view.next_seq.0));
+                }
+                Err(CallError::Unknown) => {}
+                Err(_) => return None,
+            }
+        }
+        None
+    };
+    match select(pin!(asks), runtime).await {
+        Either::Left((positions, _)) => positions,
+        Either::Right(_) => None,
+    }
 }

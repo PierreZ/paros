@@ -683,6 +683,8 @@ fn node(node: SocketAddr, report: &Report) -> Result<(Answer, bool), CommandErro
         None => format!("{} known, and others can be there", known.len()),
     };
     let controls = match report.controller {
+        // The controller was the machine that lost its disk.
+        _ if new => Some(false),
         Controller::At(at) | Controller::Silent(at) => Some(at == node),
         Controller::None => Some(false),
         Controller::Unknown => None,

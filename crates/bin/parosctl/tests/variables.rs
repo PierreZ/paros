@@ -97,5 +97,6 @@ fn an_error_with_json_is_json_and_nothing_else() {
         // It names what is wrong, or what to choose from.
         let words = ["message", "hint"].map(|name| error["error"][name].to_string());
         assert!(words.concat().contains(names), "{err}");
+        assert!(!err.contains("For more information"), "{err}");
     }
 }

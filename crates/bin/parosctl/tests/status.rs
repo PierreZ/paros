@@ -461,6 +461,8 @@ fn a_cell_that_is_well() {
     assert_eq!(summary(&facts), is(true, "healthy", "1 node"));
     assert_eq!(report(&facts).spares, Some(1));
     assert_eq!(issues(&facts), [""; 0]);
+    let grid = &answer(&facts).1["new_journals"]["grid"];
+    assert_eq!(*grid, json!({"rows": 2, "columns": 2}));
 }
 
 #[test]
@@ -1207,6 +1209,7 @@ fn a_node_never_hides_what_is_not_known() {
     let (text, json) = of(&facts, 2);
     assert!(text.contains("- yes, and it does not answer\n"), "{text}");
     assert_eq!(json["controller"], true);
+    assert_eq!(json["controller_state"], "down");
     assert_eq!(of(&facts, 1).1["controller"], false);
     assert_eq!(answer(&facts).1["controller_state"], "down");
     facts.named = Controller::Unknown;
@@ -1273,6 +1276,12 @@ fn a_new_machine_that_the_cell_did_not_take_has_no_roles() {
         node.text
     );
     assert_eq!(node.json["journals"], json!([]));
+    // It is not the controller, also when the machine before it was the one.
+    let mut gone = facts.clone();
+    (gone.controller, gone.named) = (None, Controller::Silent(socket(4)));
+    let (node, _) = view(&level, &gone).expect("an answer");
+    assert!(node.text.contains("  Controls the cell      - no\n"));
+    assert_eq!(node.json["controller"], false);
     let four = "10.0.0.4:4500          (new; 0 journals)";
     assert_eq!(row(&facts, "10.0.0.4:4500"), four);
     // The journal names every task that is gone with the disk.

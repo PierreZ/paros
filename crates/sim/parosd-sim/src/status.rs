@@ -262,7 +262,7 @@ pub(crate) fn miscounted(
         let Some(said) = said.get(id) else {
             return Some(format!("status said no records of {id:?}"));
         };
-        let before = before.get(id).copied().unwrap_or_default();
+        let before = *before.get(id)?;
         let grows = |a: (u64, u64), b: (u64, u64)| a.0 <= b.0 && a.1 <= b.1;
         let is_true = grows(before, *said) && grows(*said, *after);
         (!is_true).then(|| {

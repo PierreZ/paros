@@ -868,7 +868,8 @@ impl Runtime {
             let why = status::untrue(&said, &truth)
                 .or_else(|| status::miscounted(&counted, &before, &after))
                 .or_else(|| {
-                    let every = after.len() == cell.bookings().count();
+                    let count = cell.bookings().count();
+                    let every = before.len() == count && after.len() == count;
                     (!every).then(|| "a journal gives no positions".to_owned())
                 });
             let Some(why) = why else {
