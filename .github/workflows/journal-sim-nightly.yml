@@ -36,7 +36,7 @@ on:
         description: Seeds of each level
         default: '1200'
       cell_seeds:
-        description: Seeds of parosd-sim at each level
+        description: Seeds of parosd-sim at each level (2 or more)
         default: '100'
 
 permissions:
@@ -49,7 +49,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The judge job below names the same levels: change both together.
+        # The judge job below names the same levels, and
+        # the logs of the cell: change both together.
         level: [calm, reboot, messages, cuts, longdown, wipe, tornwrite, rot, top]
         part: [journal, cell-1, cell-2, users]
     name: level (${{ matrix.level }}, ${{ matrix.part }})
