@@ -31,7 +31,8 @@ use paros_journal::handle::CallError;
 use parosctl::{Cli, CommandError, data, program};
 
 use crate::cell::{
-    self, Machines, POLL, Person, cut, failed, heal, on_journal, parosctl, types, with_client,
+    self, HEALS, Machines, POLL, Person, cut, failed, heal, on_journal, parosctl, types,
+    with_client,
 };
 
 /// The journal of every test.
@@ -966,7 +967,11 @@ async fn time_limit(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     let create = timed(LIMIT, &["tenant", "create", "beta"]).await?;
     assert_eq!(create, Err(ClientError::NotReady.to_string()));
     run.machines.lock().down.clear();
-    ctx.time().sleep(LIMIT).await.map_err(failed)?;
+    // The journal answers again.
+    let end = ctx.time().now() + HEALS;
+    while let Err(error) = timed(LIMIT, &["read", ORDERS]).await? {
+        assert!(ctx.time().now() < end, "the journal never heals: {error}");
+    }
     let wrote = timed(LIMIT, &["write", ORDERS, "one"]).await?;
     assert_eq!(wrote, Ok(data::committed(Seq(0), 1)));
     Ok(())
