@@ -9,8 +9,8 @@
 //! - `cell waves <level> <seeds>`: seeds whose faults come in waves, so that
 //!   they strike a controller that serves. It fails also when no window of
 //!   faults opened on such a controller.
-//! - `cell aimed <level> <seeds>`: seeds in waves where only an aimed stop, and
-//!   no timer, stops a machine. `cell replay-aimed <level> <seed>` replays one.
+//! - `cell aimed <level> <seeds>`: seeds in waves where the fault engine
+//!   restarts and wipes no machine ([`Campaign::aimed`]). `cell replay-aimed <level> <seed>` replays one.
 //! - `cell replay <level> <seed>`: one seed that a report named, and
 //!   `cell replay-waves <level> <seed>` when the report says `waves`.
 //! - `cell judge <report>...`: reads the reports of the runs of a night, and
@@ -82,7 +82,7 @@ fn main() -> ExitCode {
     let report = campaign.run();
     print!("{}", report.text());
     let has_struck = report.counts.contains_key(STRIKES);
-    let needs_strike = matches!(args[0].as_str(), "waves" | "aimed");
+    let needs_strike = args[0] == "waves";
     if needs_strike && !has_struck {
         println!("no run has: {STRIKES}");
     }

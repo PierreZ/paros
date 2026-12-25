@@ -129,9 +129,11 @@ impl Campaign {
         self
     }
 
-    /// Runs the faults in [`waves`], and no machine stops by a timer: only the
-    /// stops that `line.rs` aims at the controller, beside the network, the
-    /// disks, the clocks and the CPU of the level. With timed restarts the
+    /// Runs the faults in [`waves`], and the fault engine restarts and wipes no
+    /// machine: no timed restart, no power loss, no crash at a hint or after
+    /// rot. A machine stops only when `line.rs` aims at the controller, or when
+    /// its own disk failed. The faults of the network, the disks, the clocks and
+    /// the CPU stay as the level gives them. With timed restarts the
     /// journal of the election seldom has a quorum for long, so no other machine
     /// takes the turn of a controller that stopped. These seeds come beside
     /// those of [`Campaign::in_waves`], which have every fault.

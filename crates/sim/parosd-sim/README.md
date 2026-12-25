@@ -43,7 +43,9 @@ surely strikes one that does. Where machines restart, most of these seeds stop t
 machine of the controller that serves when the last window opens. With timed
 restarts the journal of the election then seldom has a quorum for long enough to
 give the turn to another machine. So a few more seeds in waves (`cell aimed`) have
-every other fault of the level, and only that aimed stop and those of `src/line.rs`.
+no restart, power loss or wipe by the fault engine: a machine stops only when
+`src/line.rs` stops it, or when its own disk failed. The network, the disks, the
+clocks and the CPU fail as at each level.
 
 So a long window seldom creates a journal. On three seeds of four the program forms
 the cell before the machines restart, and creates a first journal. With one long
