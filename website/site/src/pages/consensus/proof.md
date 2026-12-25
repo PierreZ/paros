@@ -16,7 +16,8 @@ order, but it checks the model, not the code.
 Seeded walks run the code with faults on, and oracles judge each step. A flavor with a
 trace view also writes some walks as traces, for a model to check. The [Engineering](../../engineering/) pages show each technique,
 and the safety case lists each claim of the core. Beside the single decree and the batcher, a
-[Quint](https://quint-lang.org) model takes each step that the code takes, and both must have the same state.
+[Quint](https://quint-lang.org) model takes each step that the code takes. The model must allow the step, and
+the state that each party of the walk shows must be the one of the model.
 
 ## Each flavor and its judges
 

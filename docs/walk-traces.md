@@ -23,8 +23,9 @@ cargo run --release -p consensus-sim --example walk-traces -- target/walk-traces
 ## A model that follows a walk
 
 A trace is checked after the run, by a tool. A Quint model can also follow the walk in the same
-process: after each step of the code, the model takes the same step, and both must have the same
-state. So a wrong step is red where it happens, on each seed.
+process: after each step of the code, the model takes the same step. The model must allow the
+step, and the state that each party shows must be the one of the model. So a wrong step is red
+where it happens, on each seed.
 
 Two walks have one, beside the crate of the role in `crates/lib/paros-consensus/models/`:
 
@@ -38,6 +39,23 @@ have no model yet (#2193 (a model for the cell walk)). The model takes each
 step of the code, so a planted bug that the oracles see on a rare seed only (`DecreeMutant::ForgetPromise`,
 `DecreeMutant::HideVote`, `BatchMutant::ReverseLane`) is red where it changes a step.
 
+**What a green walk does not say.** The model judges the core together with the driver of the
+walk.
+
+- For the single decree, the driver picks each ballot, writes it, drops an answer of another ballot,
+  and calls the acceptor in the order of its contract (`admit`, `set_promise`, `record_accepted`).
+  The matchmaker handover has its own copy of these steps
+  (`paros-consensus/src/matchmaker/generation.rs` and `reconfigurer.rs`), and no model follows it.
+- For the batcher, the log and its client table are parties of the test. The table of the code is in
+  `journal/state.rs`.
+
+A driver must not repeat a guard of the core: the core would never see the input that its guard
+refuses, and a core without the guard would stay green.
+
+**Each rule of a model has its control.** `each_rule_of_the_model_has_a_script` takes each guard out
+of the model, one at a time, and changes each other rule of a list. A script of the model must fail
+on each of these wrong models. So a new guard that no script needs is red.
+
 A model file lives in the crate of its role, because it states the rules of that role, and more
 than one walk can use it. The program `quint` of the dev shell also runs it alone. These commands
 are for a person, not for CI:
@@ -48,23 +66,38 @@ cd crates/lib/paros-consensus/models
 quint run Decree.qnt --invariant safe --max-steps 40 --max-samples 100000
 # This one must find a run that breaks it: the state is reachable.
 quint run Decree.qnt --invariant neverSplit --max-steps 40 --max-samples 100000
-# Every state. Set BALLOTS to 1.to(2) first.
-quint verify Decree.qnt --backend tlc --invariant safe
 # The batcher.
 quint run Batcher.qnt --invariant safe --max-steps 60 --max-samples 50000
 quint run Batcher.qnt --invariant neverMerged --max-steps 60 --max-samples 50000
 quint run Batcher.qnt --invariant neverAnswered --max-steps 60 --max-samples 50000
-# Every state. Set `init`, COUNTS and LANE to one of the sizes below.
-quint verify Batcher.qnt --backend tlc --invariant safe
 ```
 
-TLC explores every state of these sizes, on four cores:
+**Every state of a small size.** TLC explores every state of a model at a small size. A green run
+says little by itself: with two ballots, a wrong rule "take the last vote, not the highest"
+passes, because each reported vote is then of ballot 1. So each size has a list of wrong rules,
+and TLC must refute each of them at that size. The sizes and the lists are in the example
+`check-models`:
 
-| Model | Size | States | Time |
+```sh
+cargo run -p consensus-sim --example check-models            # all
+cargo run -p consensus-sim --example check-models -- decree  # the names with "decree"
+```
+
+| Check | Size | States | Wrong rules that it refutes |
 |---|---|---|---|
-| `Decree.qnt` | two ballots, three acceptors, two proposers | 6.3 million | 4 min |
-| `Batcher.qnt` | `start(Set(1, 2), Set(0), 1, 1)`, `COUNTS = 1.to(1)`, `LANE = 2`: two clients with one write each | 6.1 million | 6 min |
-| `Batcher.qnt` | `start(Set(1), Set(0, 1), 2, 2)`, `COUNTS = 1.to(2)`, `LANE = 2`: one client with two writes, two journals | 2.4 million | 2 min |
+| `decree-two-ballots` | three acceptors, both rules of Phase 1, refusals and crashes | 6.3 million | a vote or a promise below the promise, a vote that is no promise, the own value in place of a reported one, no Phase 1 |
+| `decree-three-ballots` | three acceptors, a quorum in Phase 1, no refusal, no crash | no end in an hour; the wrong rule falls in 4 minutes | the last vote, not the highest |
+| `batcher-two-clients` | two clients with one write each, one journal | 6.1 million | a lane over the limits, a write that runs again |
+| `batcher-two-journals` | one client with two writes, two journals | 2.4 million | the same two |
+
+What no size judges:
+
+- A guard that `step` always meets, because `step` gives the action the right argument (the value of
+  a vote, the end of a journal, the order of a lane). The scripts judge these.
+- `Decree.qnt`: a majority of an even number of acceptors. The script and the walk with four
+  acceptors judge it.
+- `Batcher.qnt`: a client table that forgets that a later write ran. The client waits for one write
+  at a time, so `safe` stays true at these sizes. The script judges it.
 
 ## The hand models
 

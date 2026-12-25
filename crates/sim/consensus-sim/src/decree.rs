@@ -3,7 +3,8 @@
 //! that the matchmaker handover and `cluster init` run (TLA+ model
 //! `301b57d:specs/tla/decree/`).
 //!
-//! Two proposers compete for one value over three acceptors. Each party is a
+//! Two proposers compete for one value over three acceptors, or over as many as
+//! [`DecreeWalk::over`] says. Each party is a
 //! [`Machine`] around the unchanged core ([`AcceptorRole`], [`ProposerRole`]),
 //! and `moonpool-walk` owns the messages, the disks and the crashes: a party
 //! may crash between two steps, and inside a step before its writes are on the
@@ -605,9 +606,10 @@ impl Machine for ProposerRole {
                 }
             }
             ProposerInput::Message(DecreeMsg::Nack { promised, .. }) => {
-                if let Some(decree) = self.decree.as_mut().filter(|d| promised > d.ballot()) {
+                // The core drops a refusal that is not above its ballot.
+                if let Some(decree) = self.decree.as_mut() {
                     decree.on_nack(promised);
-                    sometimes!(true, reach::PREEMPTED);
+                    sometimes!(decree.preempted().is_some(), reach::PREEMPTED);
                 }
                 Vec::new()
             }
@@ -708,7 +710,7 @@ impl Ledger {
     }
 
     /// An acceptor's step is on its disk.
-    fn on_acceptor(&mut self, id: NodeId, done: &Done<'_, AcceptorRole>) {
+    fn on_acceptor(&mut self, id: NodeId, done: &Done<'_, AcceptorRole>, rule: &Phase2Rule) {
         let before = self.saved.entry(id).or_default().clone();
         let mut saved = before.clone();
         let mut raised = false;
@@ -725,7 +727,7 @@ impl Ledger {
                 ballot,
                 value,
             });
-            self.voted(id, ballot, value);
+            self.voted(id, ballot, value, rule);
         }
         for output in done.outputs {
             let message = match output {
@@ -764,14 +766,14 @@ impl Ledger {
     }
 
     /// Oracle: one value per decree, over the durable votes.
-    fn voted(&mut self, id: NodeId, ballot: Ballot, value: Pick) {
+    fn voted(&mut self, id: NodeId, ballot: Ballot, value: Pick, rule: &Phase2Rule) {
         let entry = self
             .votes
             .entry(ballot)
             .or_insert_with(|| (value, BTreeSet::new()));
         let proposed = entry.0;
         entry.1.insert(id);
-        let chosen = majority().chooses(&entry.1);
+        let chosen = rule.chooses(&entry.1);
         if proposed != value {
             self.breaks(format!(
                 "one ballot proposes one value: {proposed:?} and {value:?} at {ballot:?}"
@@ -827,12 +829,12 @@ impl Ledger {
     }
 
     /// Oracle: a durable quorum backs each report.
-    fn backed(&self) -> Result<(), String> {
+    fn backed(&self, rule: &Phase2Rule) -> Result<(), String> {
         for (who, ballot, value) in &self.reported {
             let backed = self
                 .votes
                 .get(ballot)
-                .is_some_and(|(v, voters)| v == value && majority().chooses(voters));
+                .is_some_and(|(v, voters)| v == value && rule.chooses(voters));
             if !backed {
                 return Err(format!(
                     "proposer {} reported {value:?} chosen at {ballot:?}",
@@ -858,36 +860,34 @@ impl Ledger {
 /// proposer reported during the chaos.
 const LEADER: NodeId = NodeId(PROPOSER_BASE);
 
-/// The names of the acceptors.
-fn acceptors() -> Vec<NodeId> {
-    (0..ACCEPTORS).map(NodeId).collect()
-}
-
-/// The oracle's own quorum rule.
-fn majority() -> Phase2Rule {
-    Phase2Rule::new(&acceptors(), QuorumSystem::Majority)
-}
-
 /// One run of single-decree Paxos.
 pub type DecreeWorld = World<DecreeMsg, Ledger>;
 
 /// The walks of single-decree Paxos: a Phase-1 rule, a planted bug and a steer.
 #[derive(Clone, Copy, Debug)]
 pub struct DecreeWalk {
+    acceptors: u64,
     rule: Phase1Rule,
     mutant: DecreeMutant,
     steer: DecreeSteer,
 }
 
 impl DecreeWalk {
-    /// The walks of the correct core under `rule`.
+    /// The walks of the correct core under `rule`, over three acceptors.
     #[must_use]
     pub fn new(rule: Phase1Rule) -> Self {
         Self {
+            acceptors: ACCEPTORS,
             rule,
             mutant: DecreeMutant::None,
             steer: DecreeSteer::None,
         }
+    }
+
+    /// The walks over `acceptors` acceptors.
+    #[must_use]
+    pub fn over(self, acceptors: u64) -> Self {
+        Self { acceptors, ..self }
     }
 
     /// The walks with the planted bug `mutant`.
@@ -907,15 +907,19 @@ impl DecreeWalk {
     pub fn system(self) -> System<DecreeMsg, Ledger> {
         let mutant = self.mutant;
         let lone = self.steer == DecreeSteer::LoneVotes;
+        let acceptors: Vec<NodeId> = (0..self.acceptors).map(NodeId).collect();
+        // The oracles have their own quorum rule.
+        let voted = Phase2Rule::new(&acceptors, QuorumSystem::Majority);
+        let reported = voted.clone();
         System::new()
-            .machines::<AcceptorRole>(0..ACCEPTORS, move |id| AcceptorSetup {
+            .machines::<AcceptorRole>(0..self.acceptors, move |id| AcceptorSetup {
                 me: NodeId(id),
                 mutant,
             })
             .machines::<ProposerRole>(PROPOSER_BASE..PROPOSER_BASE + PROPOSERS, move |id| {
                 ProposerSetup {
                     me: NodeId(id),
-                    acceptors: AcceptorConfig::new(acceptors(), QuorumSystem::Majority),
+                    acceptors: AcceptorConfig::new(acceptors.clone(), QuorumSystem::Majority),
                     walk: self,
                 }
             })
@@ -935,8 +939,8 @@ impl DecreeWalk {
                 }
             })
             .on("retry", Weight::always(20), move |stage| retry(stage, lone))
-            .observe::<AcceptorRole>(|ledger: &mut Ledger, id, done| {
-                ledger.on_acceptor(NodeId(id), done);
+            .observe::<AcceptorRole>(move |ledger: &mut Ledger, id, done| {
+                ledger.on_acceptor(NodeId(id), done, &voted);
             })
             .observe::<ProposerRole>(|ledger: &mut Ledger, id, done| {
                 ledger.on_proposer(NodeId(id), done);
@@ -945,7 +949,7 @@ impl DecreeWalk {
                 world.ledger().broken.clone().map_or(Ok(()), Err)
             })
             .always(PERSIST_BEFORE_SEND, disks_hold_the_memory)
-            .always(COMMIT_BACKED, |world| world.ledger().backed())
+            .always(COMMIT_BACKED, move |world| world.ledger().backed(&reported))
             .eventually("the walk converges", |world| world.ledger().led())
     }
 
@@ -1119,6 +1123,7 @@ mod tests {
         };
         let vote = Some((ballot, Pick(3)));
         let mut ledger = Ledger::default();
+        let majority = Phase2Rule::new(&[0, 1, 2].map(NodeId), QuorumSystem::Majority);
         for id in 0..2 {
             let setup = AcceptorSetup {
                 me: NodeId(id),
@@ -1135,7 +1140,7 @@ mod tests {
                 writes: step.writes(),
                 outputs: &[],
             };
-            ledger.on_acceptor(NodeId(id), &done);
+            ledger.on_acceptor(NodeId(id), &done, &majority);
             assert_eq!(
                 ledger.chosen,
                 vote.filter(|_| id == 1),

@@ -3,25 +3,25 @@
 //! seed, each planted bug turns the model red, and each guard of the model
 //! refuses a step that it alone refuses.
 
-use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::script::{Script, load};
+use crate::rules::each_rule_has_a_script;
+use crate::script::{Model, Script, load};
 use consensus_sim::batcher::{BatchMutant, BatcherWalk, RUN_ONCE, model_reach, reach as batch};
 use consensus_sim::campaign::{campaign, try_campaign, walk_of};
-use moonpool_quint::{Follower, Label, Value, label, record};
+use moonpool_quint::{Label, Value, label, record};
 
 /// Seeds of the walk.
 const SEEDS: u64 = 2 * consensus_sim::cluster::SEEDS;
 
-/// The model, compiled once for a campaign.
-fn model() -> Follower {
+/// The model, compiled once for a test.
+fn model() -> Model {
     load("Batcher.qnt")
 }
 
 #[test]
 fn batcher() {
-    let model = Rc::new(RefCell::new(model()));
+    let model = model();
     let walk = walk_of(BatcherWalk::default().followed(Rc::clone(&model)));
     campaign(
         &walk.seeds(SEEDS),
@@ -74,7 +74,7 @@ fn batcher() {
 /// Each planted bug turns the model red where it changes a step.
 #[test]
 fn the_model_refuses_each_planted_bug() {
-    let model = Rc::new(RefCell::new(model()));
+    let model = model();
     for (mutant, wanted) in [
         (BatchMutant::ReverseLane, "no step Flush("),
         (BatchMutant::NoTable, "no step Land("),
@@ -236,6 +236,7 @@ fn each_rule_of_the_batcher_has_its_control() {
             "the held batches go to the new leader",
         )
         .takes(&learn(1, &[(0, &[31]), (1, &[22])]))
+        .holds("guess", &Value::from(1))
         .holds("holds", &Value::from(0));
     // A crash takes the lanes and the held batches.
     run.takes(&push(31))
@@ -307,4 +308,52 @@ fn each_rule_of_a_landing_has_its_control() {
         )
         .takes(&land(0, &[11, 21], 3, &[(21, 2, 0)]))
         .holds("ends", &Value::map([(0, 3), (1, 1)]));
+}
+
+/// Without any one of the rules of the model, one of the scripts fails.
+#[test]
+fn each_rule_of_the_model_has_a_script() {
+    each_rule_has_a_script(
+        "Batcher.qnt",
+        &[
+            (
+                "records(ws) <= maxRecords and bytes(ws) <= maxBytes",
+                "bytes(ws) <= maxBytes",
+            ),
+            (" and bytes(ws) <= maxBytes", ""),
+            (
+                "      ws == lanes.get(j),\n",
+                "      ws.length() == lanes.get(j).length(),\n",
+            ),
+            (
+                "ws == lanes.get(j)",
+                "ws.indices().forall(i => i < lanes.get(j).length() and ws[i] == lanes.get(j)[i])",
+            ),
+            ("ws.length() == 1", "ws.length() > 0"),
+            ("lanes' = lanes.set(j, List())", "lanes' = lanes"),
+            ("held' = if (l == guess) held else List()", "held' = held"),
+            ("held' = if (l == guess) held", "held' = if (false) held"),
+            ("guess' = l,", "guess' = guess,"),
+            ("lanes' = lanes.keys().mapBy(_ => List())", "lanes' = lanes"),
+            (
+                "held' = List(),\n    guess' = 0,\n    batches' = batches, results",
+                "held' = held,\n    guess' = 0,\n    batches' = batches, results",
+            ),
+            (
+                "guess' = 0,\n    batches' = batches, results",
+                "guess' = guess,\n    batches' = batches, results",
+            ),
+            ("same.exists(u => writes.get(u).k > w.k)", "false"),
+            ("same.contains(t)", "false"),
+            (" and writes.get(u).jr == j)\n", ")\n"),
+            (
+                "if (waits.get(w) == t) waits.set(w, 0) else waits",
+                "waits.set(w, 0)",
+            ),
+        ],
+        &[
+            each_rule_of_the_batcher_has_its_control,
+            each_rule_of_a_landing_has_its_control,
+        ],
+    );
 }

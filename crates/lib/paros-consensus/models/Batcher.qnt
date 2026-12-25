@@ -7,6 +7,12 @@
 /// journal, and each replica of the log would run it in the same way. A replica
 /// runs each write of a batch alone, in order.
 ///
+/// The log side (`Land`, `ranOnce`, `answersAreTrue`) is there to judge the
+/// batcher: does a write keep its client and its count, so that a table can run
+/// it once? In the walk, the log and its client table are a party of the test.
+/// The table of the code is in `journal/state.rs`, and this model does not
+/// judge it.
+///
 /// Where it is not the paper, on purpose:
 /// - A batcher has one lane for each journal, and a batch is of one journal.
 /// - A batch has limits. A write over the limits by itself goes alone.

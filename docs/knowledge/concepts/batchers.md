@@ -130,7 +130,8 @@ control `table_none`, a replica without the table runs a write two times) and th
   held batches, of a landing through the client table and of the scatter. It follows each step of
   the batcher walk of `consensus-sim`: each step names the writes, the batches and the results that
   the code sent, in order, and the model must allow it. `tests/models/batcher.rs` has the planted bugs that
-  turn it red, and a control for each rule of the model.
+  turn it red, and a control for each rule of the model. The log of this walk is a party of the test
+  with its own client table, so the model does not judge the table of `journal/state.rs`.
 - `consensus-sim`'s batcher walk (`src/batcher.rs`): closed-loop clients, two leaders, a
   network that drops and duplicates. Oracles "a batch holds the writes of one journal", "a
   merged batch stays within the limits", "a batch holds each write's own records", "the

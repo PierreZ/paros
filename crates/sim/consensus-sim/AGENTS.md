@@ -63,7 +63,9 @@ Test only: `publish = false`, never a dependency of another crate.
   `crates/lib/paros-consensus/models/`. Write it from the paper, never from the code. Build the
   label of a step from what the party sent or wrote, never from what it should send. Each rule of
   the model has its control in a scripted test (`each_rule_of_.._has_its_control`), and each planted
-  bug turns the model red. The model is one more judge: no oracle depends on it, and there is no
+  bug turns the model red. `each_rule_of_the_model_has_a_script` takes each guard out of the model
+  and must see a script fail; add a rule that is not a guard to its list. The driver of a role
+  never repeats a guard of the core, or the core could lose it and stay green. The model is one more judge: no oracle depends on it, and there is no
   list of steps that it may skip.
 - **A tool of this crate is an example, never a bin target.** The coverage job builds
   `tests/coverage.rs` with `paros-consensus` instrumented, and cargo links every bin of the
@@ -105,7 +107,9 @@ has its own; read them before you change the module.
 - `tests/models/decree.rs`, `tests/models/batcher.rs`: the single decree and the batcher, each with its Quint
   model beside it, and the controls of the oracles, of the model and of each rule of the model. They
   run the program `quint` of the dev shell, and fail without it. `script.rs` beside them loads a
-  model and scripts its steps.
+  model and scripts its steps, and `rules.rs` takes a rule out of it.
+- `examples/check-models.rs`: TLC over every state of a small size of each model, and the wrong
+  rules that the size must refute. For a person, not for CI (`docs/walk-traces.md`).
 - `tests/flavors.rs`: one walk for each flavor. The
   `proxy-leaders`, `lost-proxy` and `lost-member` walks are the judges of the proxy leader, which has no other
   model in Rust.

@@ -3,4 +3,5 @@
 
 mod batcher;
 mod decree;
+mod rules;
 mod script;

@@ -3,18 +3,18 @@
 //! seed, each planted bug of the driver turns the model red, and each guard of
 //! the model refuses a step that it alone refuses.
 
-use std::cell::RefCell;
 use std::panic::catch_unwind;
 use std::rc::Rc;
 
-use crate::script::{Script, load};
+use crate::rules::each_rule_has_a_script;
+use crate::script::{Model, Script, load};
 use consensus_sim::campaign::{campaign, try_campaign, walk_of};
 use consensus_sim::decree::{
     DecreeMsg, DecreeMutant, DecreeSteer, DecreeWalk, DecreeWorld, Pick, ProposerInput,
     ProposerRole, model_reach, planted, reach as decree,
 };
 use consensus_sim::oracle::ledger::{ONE_VALUE, PERSIST_BEFORE_SEND};
-use moonpool_quint::{Follower, Label, Value, label};
+use moonpool_quint::{Label, Value, label};
 use moonpool_walk::Harness;
 use paros_consensus::decree::Phase1Rule;
 
@@ -25,8 +25,8 @@ const SEEDS: u64 = 2 * consensus_sim::cluster::SEEDS;
 /// names a seed of its own.
 const CONTROL_SEEDS: u64 = 100;
 
-/// The model, compiled once for a campaign.
-fn model() -> Follower {
+/// The model, compiled once for a test.
+fn model() -> Model {
     load("Decree.qnt")
 }
 
@@ -40,7 +40,7 @@ fn lone_votes(mutant: DecreeMutant) -> DecreeWalk {
 
 #[test]
 fn single_decree() {
-    let model = Rc::new(RefCell::new(model()));
+    let model = model();
     let followed = |walk: DecreeWalk| walk_of(walk.followed(Rc::clone(&model))).seeds(SEEDS);
     for rule in [Phase1Rule::Quorum, Phase1Rule::EveryAcceptor] {
         campaign(
@@ -55,6 +55,9 @@ fn single_decree() {
                 model_reach::LEARNED,
             ],
         );
+        // With four acceptors, half of them is no majority.
+        let four = followed(DecreeWalk::new(rule).over(4)).seeds(SEEDS / 2);
+        campaign(&four, &[decree::CHOSEN, decree::ADOPTED]);
     }
     // Many crashes and few deliveries: a decree dies between two votes, and
     // the next one does not hear of the first.
@@ -102,7 +105,7 @@ fn single_decree() {
 /// where the bug changes a step.
 #[test]
 fn the_model_refuses_each_planted_bug() {
-    let model = Rc::new(RefCell::new(model()));
+    let model = model();
     let quorum = |mutant| DecreeWalk::new(Phase1Rule::Quorum).with(mutant);
     for (walk, wanted) in [
         (quorum(DecreeMutant::ForgetPromise), "prom["),
@@ -187,11 +190,15 @@ fn one_value_catches_a_lost_promise_without_the_model() {
 
 /// A run of the model alone.
 fn start(every: bool) -> Script {
+    start_over(3, every)
+}
+
+fn start_over(acceptors: u64, every: bool) -> Script {
     Script::start(
         model(),
         &label!(
             "start",
-            names = Value::set(0..3),
+            names = Value::set(0..acceptors),
             proposers = Value::set([10, 11]),
             all_promise = every,
         ),
@@ -418,4 +425,89 @@ fn every_acceptor_must_promise_under_the_second_rule() {
         .takes(&count(10, 2, 2, 0, 0))
         .holds("proposing", &proposing(20, 0))
         .takes(&vote(0, 2, 20));
+}
+
+/// Two of four acceptors end no phase.
+#[test]
+fn half_of_the_acceptors_is_no_quorum() {
+    let mut run = start_over(4, false);
+    run.takes(&open(10, 2, 20));
+    for a in 0..3 {
+        run.holds("proposing", &proposing(0, 0))
+            .takes(&promise(a, 2, 0, 0))
+            .takes(&count(10, a, 2, 0, 0));
+    }
+    run.holds("proposing", &proposing(20, 0));
+    for a in 0..3 {
+        run.holds("learned", &Value::Bool(false))
+            .takes(&vote(a, 2, 20))
+            .takes(&count_vote(10, a, 2, if a == 2 { 20 } else { 0 }));
+    }
+    run.holds("learned", &Value::Bool(true));
+}
+
+/// Without any one of the rules of the model, one of the scripts fails.
+#[test]
+fn each_rule_of_the_model_has_a_script() {
+    each_rule_has_a_script(
+        "Decree.qnt",
+        &[
+            (
+                "2 * s.size() > acceptors.size()",
+                "2 * s.size() >= acceptors.size()",
+            ),
+            ("every implies s == acceptors", "true"),
+            (
+                "opened.contains({ prop: p, bal: b })",
+                "opened.exists(o => o.bal == b)",
+            ),
+            (
+                "    vb == vbal.get(a),\n    vv == vval.get(a),\n    prom' = prom.set(a, b)",
+                "    vb == vbal.get(a),\n    vv == vval.get(a),\n    prom' = prom",
+            ),
+            (
+                "d.bal == b and d.refused == 0 and d.value == 0",
+                "d.refused == 0 and d.value == 0",
+            ),
+            (
+                "d.bal == b and d.refused == 0 and d.value == 0\n",
+                "d.bal == b and d.value == 0\n",
+            ),
+            (
+                "== b and d.refused == 0 and d.value == 0",
+                "== b and d.refused == 0",
+            ),
+            ("vb > d.vbal", "vb > 0"),
+            ("if (vb > d.vbal)", "if (vb < d.vbal or d.vbal == 0)"),
+            ("top.vbal > 0", "false"),
+            ("not(phase1Done(by))", "false"),
+            (
+                "promises.contains({ acc: a, bal: b, vbal: vb, vval: vv })",
+                "promises.exists(m => m.acc == a and m.bal == b)",
+            ),
+            ("p.bal == b and p.value == v", "p.value == v"),
+            ("== b and p.value == v", "== b"),
+            (
+                "b >= prom.get(a),\n    prom' = prom.set(a, b),\n    vbal' = vbal.set",
+                "b >= prom.get(a),\n    prom' = prom,\n    vbal' = vbal.set",
+            ),
+            ("d.bal == b and quorum(by)", "quorum(by)"),
+            ("quorum(by) and by != d.votedBy", "by != d.votedBy"),
+            (" and by != d.votedBy", ""),
+            ("val counts = d.bal == b\n", "val counts = true\n"),
+            (
+                "d.bal > 0 and n > d.bal and n > d.refused)\n",
+                "n > d.bal and n > d.refused)\n",
+            ),
+            ("n > d.bal and n > d.refused)\n", "n > d.refused)\n"),
+            (" and n > d.refused)\n", ")\n"),
+            ("decree.set(p, NO_DECREE)", "decree"),
+        ],
+        &[
+            each_rule_of_the_model_has_its_control,
+            the_model_keeps_the_highest_vote_and_the_highest_refusal,
+            every_acceptor_must_promise_under_the_second_rule,
+            half_of_the_acceptors_is_no_quorum,
+        ],
+    );
 }

@@ -10,6 +10,9 @@
 /// - An acceptor that refuses says so, with its promise (§2.5 suggests it for
 ///   speed). After a refusal its proposer counts no promise, and still counts
 ///   votes, because a refusal takes no vote back.
+/// - A refusal names no ballot. So a late refusal of an older ballot also stops
+///   a decree, when it names a higher promise. That is safe: the decree only
+///   proposes nothing.
 /// - `every` is the second Phase-1 rule of paros: a quorum is not enough.
 ///
 /// Every message ever sent stays in its set, so a message that is lost, late or
@@ -74,8 +77,8 @@ module Decree {
     bal: 0, own: 0, promisedBy: Set(), vbal: 0, vval: 0, value: 0, votedBy: Set(), refused: 0,
   }
 
-  def quorum(s: Set[int]): bool =
-    s.subseteq(acceptors) and 2 * s.size() > acceptors.size()
+  /// A majority. Only an acceptor promises and votes, so `s` holds no other name.
+  def quorum(s: Set[int]): bool = 2 * s.size() > acceptors.size()
 
   /// The promises of `s` end Phase 1.
   def phase1Done(s: Set[int]): bool = quorum(s) and (every implies s == acceptors)
@@ -95,9 +98,15 @@ module Decree {
     refusals' = Set(),
     reported' = Set(),
   }
-  /// The checkers of Quint explore the two rules of Phase 1.
+  /// The bounds of `init` and of `step`: the rules of Phase 1, the ballots, and
+  /// whether an acceptor refuses and a node crashes. `docs/walk-traces.md` has
+  /// the sizes that a checker finishes, and the rules that each size judges.
+  pure val RULES = Set(false, true)
+  pure val BALLOTS = 1.to(3)
+  pure val FAULTS = true
+
   action init = {
-    nondet rule = Set(false, true).oneOf()
+    nondet rule = RULES.oneOf()
     start(Set(0, 1, 2), Set(10, 11), rule)
   }
 
@@ -239,9 +248,6 @@ module Decree {
     keepRun, keepAcceptors,
   }
 
-  /// The ballots of `step`.
-  pure val BALLOTS = 1.to(3)
-
   /// Each choice of a step. A message that changes nothing (a promise counted
   /// before, a refusal that is not higher) is left out: it leads to the same state.
   action step = any {
@@ -258,6 +264,7 @@ module Decree {
       Promise(a, o.bal, vbal.get(a), vval.get(a))
     },
     all {
+      FAULTS,
       opened != Set(),
       nondet a = acceptors.oneOf()
       nondet o = opened.oneOf()
@@ -300,8 +307,8 @@ module Decree {
         CountRefusal(p, m.promised),
       }
     },
-    { nondet a = acceptors.oneOf() CrashAcceptor(a) },
-    { nondet p = decree.keys().oneOf() CrashProposer(p) },
+    all { FAULTS, nondet a = acceptors.oneOf() CrashAcceptor(a) },
+    all { FAULTS, nondet p = decree.keys().oneOf() CrashProposer(p) },
   }
 
   /// What a proposer still waits for: the acceptors that a repeated message
