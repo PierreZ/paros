@@ -19,12 +19,13 @@
 //! - What the leader heard outlives the leadership. A slot that a proxy leader
 //!   holds when it stops ends the ballot, and the same node leads again at the
 //!   next one: it must not learn again who is behind.
-//! - The rounds alternate: for `p * cols` rounds a leader skips, and for the
-//!   next `p * cols` rounds the pair rule stands. An answer to a beat does not
-//!   show that a proxy leader reaches the acceptors. One that answers before
-//!   the others and reaches none takes every slot, and the pair rule moves
-//!   each slot past it. Without such a fault, a leadership whose node
-//!   already heard the answers lasts at a round that skips.
+//! - The rounds alternate ([`ColocatedNode::round_skips`]): a leader skips in
+//!   one round, and the pair rule stands in the next one. An answer to a beat
+//!   does not show that a proxy leader reaches the acceptors. One that answers
+//!   before the others and reaches none takes every slot, and the pair rule
+//!   moves each slot past it. Without such a fault, a leadership whose node
+//!   already heard the answers lasts at a round that skips, and one of three
+//!   rounds in a row does.
 //! - The choice changes no decision: a proxy leader contributes nothing to
 //!   it ([`crate::proxy_leader`]). The column of the round is the pick of the
 //!   leader too (`node/columns.rs`), and the delegation names it.
@@ -62,9 +63,18 @@ impl ColocatedNode {
     /// Whether the rounds of this ballot skip a proxy leader that is behind and
     /// a late column. Else the pair rule stands. A leader with no proxy leader
     /// skips in each one: what it hears is what it reaches.
+    ///
+    /// The pair of a slot depends on the rank of the round in its run of
+    /// `p * cols` rounds. So each rank skips in every second run, and the
+    /// pair rule stands at it in the others: in `2 * p * cols` rounds a slot
+    /// meets every pair by the pair rule, and at most two rounds in a row do
+    /// not skip. A new campaign can read a long log, so a leader that must
+    /// skip to last does not wait for a whole run.
     pub(super) fn round_skips(&self) -> bool {
         let config = self.belief.config();
-        config.proxy_count() == 0 || (self.ballot.round / config.pairs()).is_multiple_of(2)
+        let run = self.ballot.round / config.pairs();
+        let rank = self.ballot.round % config.pairs();
+        config.proxy_count() == 0 || run.is_multiple_of(2) == rank.is_multiple_of(2)
     }
 
     /// The proxy leader that this leader hands the round of `slot` to: the

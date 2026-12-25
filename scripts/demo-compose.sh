@@ -50,7 +50,7 @@ trap 'exit 130' INT TERM
 socket_of() { echo "10.213.45.1$1:4500"; }
 kill_machines() { docker compose kill "${@/#/parosd}"; }
 start_machine() { docker compose start "parosd$1"; }
-wipe_machine() { scripts/compose.sh wipe "$1" >/dev/null; }
+wipe_machine() { scripts/compose.sh wipe "$1" --force >/dev/null; }
 
 # The commands of the page are typed in the shell of the cell.
 mkdir "$work/bin"

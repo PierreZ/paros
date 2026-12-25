@@ -24,7 +24,7 @@
 //!   `status-forgets-roles`,
 //!   `status-has-no-limit`, `registers-unasked`, `chain-keeps-its-end`,
 //!   `chain-trusts-silence`, `never-truncates`, `truncates-at-once`,
-//!   `stops-with-no-fault`, `never-seats`, `few-spares`.
+//!   `stops-with-no-fault`, `never-seats`, `few-spares`, `opens-old`.
 
 use std::process::ExitCode;
 
@@ -57,7 +57,7 @@ fn main() -> ExitCode {
              |status-has-no-limit\
              |registers-unasked|chain-keeps-its-end|chain-trusts-silence\
              |never-truncates|truncates-at-once|stops-with-no-fault\
-             |never-seats|few-spares \
+             |never-seats|few-spares|opens-old \
              <level> <seeds> [<machines>] \
              | cell replay|replay-waves|replay-replaces <level> <seed> [<machines>]"
         );
@@ -125,6 +125,7 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "chain-trusts-silence" => Break::ChainTrustsSilence,
                 "never-seats" => Break::NeverSeats,
                 "few-spares" => Break::FewSpares,
+                "opens-old" => Break::OpensOld,
                 "never-truncates" => Break::NeverTruncates,
                 "truncates-at-once" => Break::TruncatesAtOnce,
                 "stops-with-no-fault" => Break::StopsWithNoFault,

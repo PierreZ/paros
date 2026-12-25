@@ -27,7 +27,11 @@ parosd=$programs/parosd
 parosctl=$programs/parosctl
 journals=$programs/examples/cell_journals
 for program in "$parosd" "$parosctl" "$journals"; do
-  [ -x "$program" ] || { echo "demo-cell: no program $program: build it first" >&2; exit 1; }
+  [ -x "$program" ] || {
+    echo "demo-cell: no program $program. This builds it:" >&2
+    echo "  nix develop --command cargo build --release -p parosd -p parosctl --bins --examples" >&2
+    exit 1
+  }
 done
 
 logs=
