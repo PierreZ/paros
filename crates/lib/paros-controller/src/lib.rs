@@ -54,6 +54,7 @@ pub mod view;
 pub use self::rules::{evaluate, matchmakers_in_force};
 pub use self::view::View;
 
+use paros_consensus::contract::Bound;
 use paros_consensus::membership::{AcceptorConfig, MatchmakerId, MatchmakerSet};
 use paros_consensus::{Ballot, NodeId};
 
@@ -199,6 +200,28 @@ pub enum Order {
         set: MatchmakerSet,
         /// Who missed it.
         to: Learner,
+    },
+    /// **The owner's adoption** (rule 1b): with no leader, the node `node`
+    /// takes `config`, which a matchmaker of the set in force keeps
+    /// registered at `at`, as the configuration of its next campaign, bound
+    /// to `at` (`ColocatedNode::adopt_registered`). The matchmakers refuse
+    /// the configuration of its next campaign: each one names a node that
+    /// enough of them hold retired. `bound` is what bound that campaign in
+    /// the view; a node that left the view (it heard a leader, it took
+    /// another order or adoption) answers stale. An adoption is not an
+    /// order: it points a node to a registration that the matchmakers keep,
+    /// bound to its ballot, so a matchmaker whose GC floor passed `at`
+    /// refuses it as released unless it keeps the same configuration.
+    Adopt {
+        /// The node whose campaign configuration is blocked.
+        node: NodeId,
+        /// What bound its next campaign in the view
+        /// (`NodeFeedback::campaign_bound`).
+        bound: Bound,
+        /// The ballot of the registration.
+        at: Ballot,
+        /// The registered configuration.
+        config: AcceptorConfig,
     },
 }
 

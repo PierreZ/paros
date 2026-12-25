@@ -211,10 +211,12 @@ fn control_bytes(config: &JournalConfig) -> usize {
     // Beside its pages, a packet carries at most a few configurations (an
     // `Accept` with its configuration, a matchmaker answer with its set, a
     // matchmaker's feedback with its set, the successor, the newest
-    // registration and the newest reconfiguration), a list of the pool with
-    // a count each (a feedback), two addresses and its fixed fields.
+    // registration, the newest registration that names no retired node and
+    // the newest reconfiguration; a node's feedback with its belief and its
+    // campaign configuration), a list of the pool with a count each (a
+    // feedback), two addresses and its fixed fields.
     let beside =
-        4 * configuration + pool * 2 * VARINT + 2 * (VARINT + ADDRESS_BYTES) + PACKET_FIXED;
+        5 * configuration + pool * 2 * VARINT + 2 * (VARINT + ADDRESS_BYTES) + PACKET_FIXED;
     registrations.saturating_add(retired).saturating_add(beside)
 }
 
@@ -604,7 +606,7 @@ mod tests {
             },
             Packet::Feedback {
                 ask: u64::MAX,
-                feedback: Feedback::Matchmaker(MatchmakerFeedback {
+                feedback: Feedback::Matchmaker(Box::new(MatchmakerFeedback {
                     id: MatchmakerId(u64::MAX),
                     set: set.clone(),
                     active: true,
@@ -612,9 +614,10 @@ mod tests {
                     successor: Some(set.clone()),
                     lost: true,
                     reconfigured: Some((ballot(), whole.clone())),
-                    registered: Some((ballot(), whole)),
+                    registered: Some((ballot(), whole.clone())),
+                    unretired: Some((ballot(), whole)),
                     retired,
-                }),
+                })),
             },
         ]
     }
@@ -666,11 +669,13 @@ mod tests {
             Packet::Feedback {
                 ask: u64::MAX,
                 feedback: Feedback::Node {
-                    node: NodeFeedback {
+                    node: Box::new(NodeFeedback {
                         id: NodeId(u64::MAX),
                         ballot: ballot(),
                         acceptors: whole.clone(),
                         since: ballot(),
+                        campaign: whole.clone(),
+                        campaign_bound: paros_consensus::contract::Bound::Heard(ballot()),
                         next_member: true,
                         pool: pool.clone(),
                         retire_mark: RetireMark { checked: true },
@@ -683,7 +688,7 @@ mod tests {
                             gc_effective: Some(ballot()),
                             missed: pool.iter().map(|node| (*node, u64::MAX)).collect(),
                         }),
-                    },
+                    }),
                     whole: true,
                 },
             },
