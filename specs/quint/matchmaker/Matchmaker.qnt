@@ -298,29 +298,58 @@ module Matchmaker {
     keepMatchmakers, keepProposers, keepPaxosMsgs, keepGcMsgs,
   }
 
-  action step = {
+  // One action for each step, with the choices of that step alone.
+
+  action stepChoose = {
     nondet b = BALLOTS.oneOf()
     nondet c = CONFIGS.oneOf()
+    choose(b, c)
+  }
+  action stepRegister = {
     nondet m = MATCHMAKERS.oneOf()
+    nondet b = BALLOTS.oneOf()
+    register(m, b)
+  }
+  action stepCloseMatch = {
+    nondet b = BALLOTS.oneOf()
+    nondet s = answers.get(b).powerset().oneOf()
+    closeMatch(b, s)
+  }
+  action stepPromise = {
     nondet a = ACCEPTORS.oneOf()
+    nondet b = BALLOTS.oneOf()
+    promise(a, b)
+  }
+  action stepPropose = {
+    nondet b = BALLOTS.oneOf()
+    nondet s = msgs1b.filter(p => p.bal == b).powerset().oneOf()
     nondet v = VALUES.oneOf()
-    nondet answerSet = answers.get(b).powerset().oneOf()
-    nondet promiseSet = msgs1b.filter(p => p.bal == b).powerset().oneOf()
-    any {
-      choose(b, c),
-      register(m, b),
-      closeMatch(b, answerSet),
-      promise(a, b),
-      propose(b, promiseSet, v, c),
-      all {
-        msgs2a.exists(p => p.bal == b),
-        nondet proposal = msgs2a.filter(p => p.bal == b).oneOf()
-        accept(a, proposal),
-      },
-      gcAsk(b),
-      gcAck(m, b),
-      shutdown(a),
-    }
+    nondet c = CONFIGS.oneOf()
+    propose(b, s, v, c)
+  }
+  action stepAccept = all {
+    msgs2a != Set(),
+    nondet a = ACCEPTORS.oneOf()
+    nondet m = msgs2a.oneOf()
+    accept(a, m),
+  }
+  action stepGcAsk = {
+    nondet b = BALLOTS.oneOf()
+    gcAsk(b)
+  }
+  action stepGcAck = {
+    nondet m = MATCHMAKERS.oneOf()
+    nondet b = BALLOTS.oneOf()
+    gcAck(m, b)
+  }
+  action stepShutdown = {
+    nondet a = ACCEPTORS.oneOf()
+    shutdown(a)
+  }
+
+  action step = any {
+    stepChoose, stepRegister, stepCloseMatch, stepPromise, stepPropose,
+    stepAccept, stepGcAsk, stepGcAck, stepShutdown,
   }
 
   // Properties
