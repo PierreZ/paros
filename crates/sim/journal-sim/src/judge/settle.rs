@@ -255,6 +255,16 @@ impl Settle {
             .map_or_else(|_| Vec::new(), |(_, _, report)| report.members.clone())
     }
 
+    /// The members of the last configuration that a node reported, also when
+    /// no node leads now; empty when none reported.
+    #[must_use]
+    pub fn last_members(&self) -> Vec<AcceptorId> {
+        let reports = self.nodes.values().map(|(_, report)| report);
+        reports
+            .max_by_key(|report| report.since)
+            .map_or_else(Vec::new, |report| report.members.clone())
+    }
+
     /// The matchmakers of the set in force; empty when none reported.
     #[must_use]
     pub fn matchmakers(&self) -> Vec<MatchmakerRef> {

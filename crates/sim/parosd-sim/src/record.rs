@@ -121,6 +121,8 @@ struct Inner {
     held: BTreeSet<String>,
     /// The task whose store the disk of a machine loses before its next start.
     doomed: Option<(String, Task)>,
+    /// The machines that lose their whole disk before their next start.
+    doomed_disks: BTreeSet<String>,
     /// How many runs of a task began.
     runs: u64,
     /// The last move of each journal, by the ballot that ends it, with how
@@ -603,6 +605,17 @@ impl Record {
         taken.map(|(_, task)| task)
     }
 
+    /// The machine at `ip` loses its whole disk before it starts again.
+    pub(crate) fn doom_disk(&self, ip: &str) {
+        self.lock().doomed_disks.insert(ip.to_owned());
+    }
+
+    /// Whether the machine at `ip` must lose its disk now
+    /// ([`Record::doom_disk`]).
+    pub(crate) fn takes_doomed_disk(&self, ip: &str) -> bool {
+        self.lock().doomed_disks.remove(ip)
+    }
+
     /// Did the last fault of the run end? Between two waves it is `false`, and
     /// [`Self::is_quiet`] is `true`.
     #[must_use]
@@ -682,15 +695,21 @@ impl Record {
         machine.fooled.clear();
         let disk_gone = wipes > machine.wipes;
         machine.wipes = wipes;
-        if disk_gone {
-            machine.gone.extend(machine.id.take());
-            machine.kept = false;
-        }
         drop(inner);
         self.note(ctx, format_args!("starts, disk wiped: {disk_gone}"));
         if disk_gone {
-            self.lose_all(ctx);
+            self.lose_disk(ctx);
         }
+    }
+
+    /// A fault took the whole disk of the machine of `ctx`.
+    pub(crate) fn lose_disk(&self, ctx: &SimContext) {
+        let mut inner = self.lock();
+        let machine = inner.machines.entry(ctx.my_ip().to_owned()).or_default();
+        machine.gone.extend(machine.id.take());
+        machine.kept = false;
+        drop(inner);
+        self.lose_all(ctx);
     }
 
     /// The machine of `ctx` starts as `id`, from what it `found` on its

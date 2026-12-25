@@ -36,10 +36,13 @@ use std::fmt;
 
 use paros_consensus::NodeId;
 use paros_consensus::journal::{JournalId, WriterMode};
-use paros_consensus::membership::MatchmakerId;
+use paros_consensus::membership::{MatchmakerId, QuorumSystem};
 use paros_journal::config::Role;
+use paros_journal::wire::Members;
 
+use super::health::{Report, TaskHealth};
 use super::id::{MachineId, TaskId, TenantId};
+use super::machine::Task;
 use super::shape::{IndexRole, IndexSeat, Shape};
 use super::team::{Loads, Now, choose};
 
@@ -136,6 +139,48 @@ impl Booking {
             .iter()
             .flat_map(|(seat, on)| on.iter().map(|on| (seat.task(), *on)));
         nodes.chain(matchmakers).chain(controllers).chain(places)
+    }
+
+    /// Whether the journal needs none of the disks that its cell lost, as its
+    /// leader (`members`) and the machines (`reports`) show it now:
+    ///
+    /// - It is not in a move: until a move ends, a new leader needs the nodes
+    ///   before it too.
+    /// - Most matchmakers in force run. Without them no node can lead the
+    ///   journal any more, and no other set can take their place.
+    /// - No more nodes in force are lost than the quorum system tolerates. An
+    ///   acceptor grid that lost one column still answers its leader, and no
+    ///   other node can lead it.
+    ///
+    /// It says nothing about the leader: a read shows that there is one.
+    #[must_use]
+    pub fn healed(&self, members: &Members, reports: &[Report]) -> bool {
+        let runs = |role: Role, on: MachineId| {
+            let task = Task {
+                tenant: self.tenant,
+                journal: self.journal,
+                role,
+            };
+            let name = task.name();
+            reports.iter().any(|report| {
+                report.machine == on && report.tasks.get(&name) == Some(&TaskHealth::Runs)
+            })
+        };
+        let set = members.matchmakers.members();
+        let matchmakers = self.matchmakers.all();
+        let matchmakers = matchmakers
+            .filter(|(id, on)| set.contains(id) && runs(Role::Matchmaker(*id), *on))
+            .count();
+        let nodes = self.nodes.all();
+        let nodes = nodes
+            .filter(|(id, on)| members.members.contains(id) && runs(Role::Node(*id), *on))
+            .count();
+        let holds = |quorum: QuorumSystem, all: usize, left: usize| {
+            all.saturating_sub(left) <= quorum.tolerated_failures(all)
+        };
+        !members.moving
+            && holds(QuorumSystem::Majority, set.len(), matchmakers)
+            && holds(self.shape.quorum, members.members.len(), nodes)
     }
 
     /// The ids of the tasks that have one.
