@@ -69,12 +69,14 @@ impl Pace {
         let random = ctx.random();
         let millis = |range| Duration::from_millis(random.random_range(range));
         let (poll, heartbeat) = (millis(100..400), millis(300..1_000));
-        // Two calls with no answer do not end a term, as the docs of
-        // `Config::lease` ask, and the leader has time for the calls of a
-        // checkpoint. On some seeds one call takes about a second for the
-        // whole run, also after the faults stop.
+        // The rule of `Config::DEFAULT`, which the machine asserts: a term
+        // outlives slow calls and the lost answer of one renewal.
         let call = Tunables::DEFAULT.call_timeout;
-        let lease = heartbeat + 2 * poll + 2 * call + millis(0..2_000);
+        let lease = Config::lease_for(poll, heartbeat, call) + millis(0..2_000);
+        // Above one call with no answer, and the time to take the journal and
+        // to read it. Half of the runs give up after the lease, so a takeover
+        // can also outlive it.
+        let takeover = lease.mul_f64(random.random_range(0.5..1.5));
         let slow_read = if random.random_bool(0.5) {
             call + millis(200..1_500)
         } else {
@@ -91,9 +93,7 @@ impl Pace {
                 ..Config::DEFAULT
             },
             reign: Rules {
-                // Above one call with no answer, and the time to take the
-                // journal and to read it.
-                takeover: call + millis(1_000..9_000),
+                takeover,
                 ..Rules::DEFAULT
             },
             checkpoint_every: random.random_range(1..16),
@@ -189,7 +189,7 @@ impl Process for Machine {
             }
             let watch = Watched::new(ctx, &record, self.level, self.planted);
             let settings = settings(ctx, &record, self.planted);
-            let run = parosd::run(ctx.providers().clone(), &settings, &watch);
+            let run = Box::pin(parosd::run(ctx.providers().clone(), &settings, &watch));
             if self.planted != Some(Break::StopsWithNoFault) {
                 return Err::<(), _>(run.await);
             }

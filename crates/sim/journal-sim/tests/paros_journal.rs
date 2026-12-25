@@ -22,6 +22,7 @@ use journal_sim::campaign::{Campaign, RedSeed, Report};
 use journal_sim::inputs::{CLASSES, OUTSIDE_THE_CONTRACT};
 use journal_sim::level::Level;
 use journal_sim::system::System as _;
+use journal_sim::under_test::held::Late;
 use journal_sim::under_test::journals::ParosJournals;
 use journal_sim::under_test::lossy::Loss;
 use journal_sim::under_test::planted::Break;
@@ -422,6 +423,46 @@ fn a_stale_accept_turns_red() {
     assert!(
         !report.red.is_empty(),
         "no seed turned red at a stale accept"
+    );
+}
+
+/// Runs the journal whose nodes and replicas report slots before they are
+/// durable, and checks that the judge of the watermarks turns red with `rule`,
+/// and that no seed turns red for another reason. Every seed of the first batch
+/// was red when measured, for each of the two breaks.
+fn an_early_report_turns_red(late: Late, rule: &str) {
+    let red = red_until(
+        ParosJournal::reports_early(late),
+        Level::Reboot,
+        (LOSS_SEEDS, BATCH),
+        rule,
+    );
+    assert!(!red.is_empty(), "no seed turned red at an early report");
+    for red in &red {
+        assert!(
+            red.cause.contains(rule),
+            "red for another reason, seed {}: {}",
+            red.seed,
+            red.cause
+        );
+    }
+}
+
+/// The planted break of a report that is durable before its slots.
+#[test]
+fn a_store_that_holds_a_report_before_its_slots_turns_red() {
+    an_early_report_turns_red(
+        Late::Learned,
+        "a store holds a report above its learned slots",
+    );
+}
+
+/// The planted break of a report that leaves before it is durable.
+#[test]
+fn a_report_that_leaves_before_its_slots_are_durable_turns_red() {
+    an_early_report_turns_red(
+        Late::Report,
+        "a learner reports a slot that its disk does not hold",
     );
 }
 
