@@ -430,7 +430,7 @@ fn other_receipt(to: NodeId, message: &Message, before: &NodeSnapshot) -> String
              {}.",
             from.0, from_slot.0
         ),
-        Message::CatchUpResponse { from, entries } => format!(
+        Message::CatchUpResponse { from, entries, .. } => format!(
             "{node} receives a catch-up from node {} carrying {} decided slot(s). Its applied \
              prefix ends at {}.",
             from.0,

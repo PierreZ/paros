@@ -20,6 +20,7 @@
 //!   expected. The breaks: `format-again`, `older-manifest`, `loses-manifest`,
 //!   `loses-store`, `no-diskless`, `waits-for-seat`, `two-proxy-leaders`,
 //!   `two-replicas`, `replica-formats-again`, `past-the-edge`,
+//!   `init-trusts-machines`, `init-trusts-plan`,
 //!   `matchmakers-stay`, `retires-nodes`, `stops-reading`, `leads-without-term`,
 //!   `leads-late`, `stops-on-refusal`, `new-id-on-repeat`,
 //!   `never-silent`, `health-hides-task`, `health-trusts-address`,
@@ -62,7 +63,7 @@ fn main() -> ExitCode {
         eprintln!(
             "usage: cell run|waves|aimed|replaces|canary|canary-waves|format-again|older-manifest|loses-manifest|loses-store\
              |no-diskless|waits-for-seat|two-proxy-leaders|two-replicas|replica-formats-again\
-             |past-the-edge|matchmakers-stay|retires-nodes|stops-reading\
+             |past-the-edge|init-trusts-machines|init-trusts-plan|matchmakers-stay|retires-nodes|stops-reading\
              |leads-without-term|leads-late\
              |stops-on-refusal|new-id-on-repeat|never-silent\
              |health-hides-task|health-trusts-address\
@@ -149,6 +150,12 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "replica-formats-again" => Break::ReplicaFormatsAgain,
                 "two-replicas" => Break::TwoReplicas,
                 "past-the-edge" => Break::PastTheEdge,
+                "init-trusts-machines" => Break::InitTrustsMachines,
+                "init-trusts-plan" => {
+                    // Only a cell that lost all its first machines shows it.
+                    let campaign = Campaign::new(level, seeds).replaces();
+                    return Some(campaign.plant(Break::InitTrustsPlan));
+                }
                 "matchmakers-stay" => Break::MatchmakersStay,
                 "retires-nodes" => Break::RetiresNodes,
                 "stops-reading" => Break::StopsReading,
@@ -158,7 +165,11 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "new-id-on-repeat" => Break::NewIdOnRepeat,
                 "never-silent" => Break::NeverSilent,
                 "health-hides-task" => Break::HealthHidesTask,
-                "health-trusts-address" => Break::HealthTrustsAddress,
+                "health-trusts-address" => {
+                    // In waves a controller serves for longer.
+                    let campaign = Campaign::new(level, seeds).in_waves();
+                    return Some(campaign.plant(Break::HealthTrustsAddress));
+                }
                 "status-trusts-silence" => Break::StatusTrustsSilence,
                 "status-trusts-address" => Break::StatusTrustsAddress,
                 "status-keeps-controller" => Break::StatusKeepsController,

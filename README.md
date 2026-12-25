@@ -28,8 +28,7 @@ rule at the heart of Paxos safety.
 The repository holds the consensus core (Matchmaker Paxos and Compartmentalized Paxos, built
 as their papers give them), the journal controller, a journal built on the core (on moonpool
 for its network and storage), the [`paros`](crates/lib/paros) facade, the simulations of the core and of the journal, and
-the Paxos pages of the site. [Specular](https://github.com/specular-org/Specular) checks the
-protocol rules in TLA+ on demand ([docs/specular.md](docs/specular.md)).
+the Paxos pages of the site.
 
 The journal service that came before (`parosd`, `parosctl`, `paros-bench` and the `paros-sim`
 simulation) is at the git tag
@@ -57,7 +56,7 @@ of five containers on your host, and `nix run .#cell` one of five processes
 | [`crates/lib/paros-journal-port`](crates/lib/paros-journal-port) | the four calls of a journal as one trait, and a journal in memory |
 | [`crates/lib/paros-replicated-state-machine`](crates/lib/paros-replicated-state-machine) | a state kept on a journal: the parosd cell will use it |
 | [`crates/lib/paros`](crates/lib/paros) | the facade a program depends on |
-| [`crates/sim/consensus-sim`](crates/sim/consensus-sim) | the random walks, the Specular trace harness and the coverage gate of the core |
+| [`crates/sim/consensus-sim`](crates/sim/consensus-sim) | the random walks, the trace harness and the coverage gate of the core |
 | [`crates/sim/journal-sim`](crates/sim/journal-sim) | the journal under deterministic simulation, with its judges |
 | [`crates/sim/parosd-sim`](crates/sim/parosd-sim) | a cell of five machines under deterministic simulation: `cell init`, restarts, lost disks |
 | [`crates/sim/replicated-state-machine-sim`](crates/sim/replicated-state-machine-sim) | a replicated state machine on that journal, under the same faults, with its judges |
@@ -112,7 +111,6 @@ Enter the Nix dev shell (`nix develop`, or rely on direnv), then:
 cargo build
 cargo nextest run                  # or: cargo test
 cargo fmt && cargo clippy --all-targets -- -D warnings
-nix run .#specular                 # Specular on the protocol rules (on demand, hours)
 ```
 
 ## License

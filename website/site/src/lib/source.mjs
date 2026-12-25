@@ -183,8 +183,8 @@ export function simFlavors(text = repoFile("crates/sim/consensus-sim/src/cluster
 /**
  * The planted bugs of `consensus-sim`: `all` holds each variant of its mutant
  * enums, `caught` those that a test of `tests/mutants.rs` plants in a walk
- * and an oracle must catch. The others are controls of a Specular run: the
- * oracles miss them.
+ * and an oracle must catch. The others are controls of the traces: the
+ * oracles miss them, and a model checked against the traces must refuse them.
  * @returns {{ all: Set<string>, caught: Set<string> }}
  */
 export function plantedBugs(

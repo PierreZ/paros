@@ -6,10 +6,9 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
 
 ## The consensus core
 
-- **L2. Model traces are not replayed on the core as a conformance run.** The check goes the
-  other way: Specular checks its model against the walks of `consensus-sim`
-  (`docs/specular.md`), and each counterexample it reproduces becomes a red unit test before
-  the fix.
+- **L2. Model traces are not replayed on the core as a conformance run.** The walks of
+  `consensus-sim` write traces for a model to check (`docs/walk-traces.md`), and no model reads
+  them today.
 - **L17. The size rules of a matchmaker set are rules of the caller, with no check.** "Only a
   resize record changes the size" and "a resize waits for the handover" (`consensus-overview.md`) need a control journal that records the size. The core proposes the
   target that the caller names and does not check a size. The TLA+ check of the resize rule
@@ -100,7 +99,7 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   node that believes one. A member of the set in force that lost its store cannot activate on
   that (it holds no bootstrap of the set), and item M2 hands the set over off it, or to itself
   when no spare answers. The quiet-tail judge of journal-sim now judges the members of the set
-  before the set in force too.
+  before the set in force too, except one whose machine the harness keeps off.
 - **L27. Bounds of the moonpool adapter and of a node's memory** (fresh review C5 of the stage 1
   close-out, 2026-12-12). These bounds are known and not checked at the call:
   - A node remembers each client call that it took for `pending_ticks` (L25), and holds each
@@ -332,7 +331,10 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   call starts the count again. So a leader whose disk hangs falls after 3.5 to 4 s, not 0.5 to
   1 s, and one whose disk answers each call after just less than 3 s stays, while calls of the clients time
   out and two healthy nodes wait. A follower behind such a leader also asks the whole pool later,
-  since it counts the beats and not their copies. What would decide it: a rule that compares the disks of the
+  since it counts the beats and not their copies. A follower repeats its answer to a beat in the same
+  way (#2189), 3 s at most for one answer. So the controller replaces a member whose disk hangs up to 3 s
+  later, and a leader whose followers all hang steps down up to 3 s later. Each new answer starts the
+  count again, so a member whose disk answers each call after just less than 3 s also stays. What would decide it: a rule that compares the disks of the
   members, with a simulation judge and a red control.
 - **L39. Slow disks can cost the cell its controller** (#2149 (a cell with no controller on slow
   disks)). The lease of the election (14 s) covers one renewal that landed and whose answer was

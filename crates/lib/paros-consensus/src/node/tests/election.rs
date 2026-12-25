@@ -1055,6 +1055,7 @@ fn a_replayed_slot_chosen_above_a_phase_one_campaign_closes_it() {
     n.step(Message::CatchUpResponse {
         from: NodeId(2),
         entries: BTreeMap::from([(Slot(0), (above, ucmd(7, 7, 2)))]),
+        ends: Some(Slot(0)),
     });
     assert_eq!(chosen_at(&n, 0), Some(val(2)), "the slot is learned chosen");
     assert_eq!(n.hard_state().max_promised_ballot, b, "the promise stays");

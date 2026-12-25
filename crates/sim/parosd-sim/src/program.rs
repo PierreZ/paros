@@ -10,7 +10,8 @@
 //! **While the faults run.** A [`Creator`] asks the controller of the cell for
 //! tenants and journals. Late calls `register` arrive for machines that lost
 //! their disk. The clients of a [`Chain`] open each created
-//! journal by its name and use it. A reader reads each journal.
+//! journal by its name and use it. A reader reads each journal. A person runs
+//! `status`, and `cell init` again.
 //!
 //! **The quiet tail.** The program finishes `cell init` when it did not end,
 //! waits until each journal settles (the judge of the quiet tail of
@@ -57,7 +58,7 @@ use paros_client::{
 };
 use paros_consensus::NodeId;
 use paros_consensus::journal::{JournalId, JournalView, Seq};
-use paros_consensus::membership::AcceptorConfig;
+use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
 use paros_control::cell::{
     Booking, Cell, CellIds, Description, IndexRole, MachineId, Plan, Shape, Task, TenantName,
 };
@@ -157,6 +158,10 @@ const SAME_FOR: Duration = Duration::from_secs(5);
 /// More records than a checkpoint of the cell of a run has.
 const CHECKPOINT: u64 = 6;
 
+/// How long the harness looks at a journal of the cell that seems lost for
+/// good.
+const DEAD_FOR: Duration = Duration::from_secs(20);
+
 /// The time between two looks of the quiet tail.
 const POLL: Duration = Duration::from_millis(500);
 
@@ -224,12 +229,36 @@ fn keeps_diskless_without(booking: &Booking, gone: &BTreeSet<MachineId>) -> bool
 
 /// What the judge of the quiet tail reads of the nodes of `booking` on the
 /// machines of `down`: their stores are gone. The record of the run does not
-/// hold it, because these machines come back. [`Runtime::matchmakers_leave`]
-/// judges the matchmakers.
+/// hold it, because these machines come back. [`kept_off`] tells the
+/// matchmakers.
 fn away(booking: &Booking, down: &BTreeSet<MachineId>) -> Vec<Event> {
     let nodes = booking.nodes.all().filter(|(_, on)| down.contains(on));
     let events = nodes.map(|(id, _)| Event::Wiped {
         acceptor: AcceptorId(node_task(id).0.into()),
+    });
+    events.collect()
+}
+
+/// What the judge of the quiet tail reads of the tasks of `booking` on the
+/// machines that the harness keeps off. The stores of a machine that `left` for
+/// good are gone. The record of the run does not hold that, because `status` must
+/// say that this machine is silent, and not that it lost a store. Nobody can tell
+/// a set to a matchmaker of that machine, or of one that is `held` down, until it
+/// is back. [`Runtime::matchmakers_leave`] judges that the set in force leaves
+/// them.
+fn kept_off(
+    booking: &Booking,
+    left: impl Fn(MachineId) -> bool,
+    held: impl Fn(MachineId) -> bool,
+) -> Vec<Event> {
+    let events = booking.tasks().filter_map(|(role, on)| match role {
+        Role::Node(id) if left(on) => Some(Event::Wiped {
+            acceptor: AcceptorId(node_task(id).0.into()),
+        }),
+        Role::Matchmaker(id) if left(on) || held(on) => Some(Event::MatchmakerDown {
+            matchmaker: MatchmakerRef(matchmaker_task(id).0.into()),
+        }),
+        _ => None,
     });
     events.collect()
 }
@@ -482,7 +511,7 @@ impl Runtime {
             journals.clone(),
             me,
             machines,
-            Patience::DEFAULT,
+            Record::of(ctx).pace(ctx).patience,
         );
         let runtime = Self {
             ctx: ctx.clone(),
@@ -548,13 +577,14 @@ impl Runtime {
         &self,
         ended: Result<Vec<(SocketAddr, Formed)>, InitError>,
     ) -> SimulationResult<()> {
+        let lost = self.record.lost_tasks();
         self.record
             .note(&self.ctx, format_args!("cell init: {ended:?}"));
         match ended {
             // The quiet tail judges whether the journals go on without the
             // first machines.
-            Err(InitError::LostQuorum) => {
-                self.record.count("init found a lost quorum");
+            Err(InitError::NotHealed) => {
+                self.record.count("init found no healed cell");
                 self.learn_plan().await;
                 Ok(())
             }
@@ -565,7 +595,7 @@ impl Runtime {
                     }
                 }
                 self.learn_plan().await;
-                Ok(())
+                self.is_alive(&lost).await
             }
             Err(InitError::NoAnswer(_) | InitError::Busy) => {
                 self.record.count("init gave up");
@@ -603,7 +633,7 @@ impl Runtime {
             self.journals.clone(),
             self.me,
             machines,
-            Patience::DEFAULT,
+            self.record.pace(&self.ctx).patience,
         )
     }
 
@@ -631,7 +661,7 @@ impl Runtime {
     fn calls_for(&self, machines: Vec<SocketAddr>, total: Duration) -> Calls<SimProviders> {
         let patience = Patience {
             total,
-            ..Patience::DEFAULT
+            ..self.record.pace(&self.ctx).patience
         };
         let providers = self.ctx.providers().clone();
         Calls::new(providers, self.rpc.clone(), machines, patience)
@@ -680,44 +710,59 @@ impl Runtime {
             .map(|_| ())
     }
 
-    /// An operator runs `cell init` again on the formed cell, at random moments
-    /// until `end`. It must find the cell formed with the same plan, or give up
-    /// when a machine is down. Not where machines lose their disks: the plan then
-    /// names machines that are gone.
+    /// A person runs `cell init` on the formed cell again until `end`. It changes
+    /// no plan. While faults run it can say "ready" or not, but never "ready" for a
+    /// dead cell.
     async fn init_again(&self, end: Duration) -> SimulationResult<()> {
-        if self.level >= Level::Wipe || self.record.is_replacing() {
-            return Ok(());
-        }
+        let can_lose = self.level >= Level::Wipe || self.record.is_replacing();
+        // A run of init that asks the journals too takes long.
+        let pause = if can_lose { 3 * INIT_AGAIN } else { INIT_AGAIN };
         loop {
-            self.sleep_up_to(INIT_AGAIN).await?;
+            self.sleep_up_to(pause).await?;
             if self.over(end) {
                 return Ok(());
             }
-            let machines = match self.client.init(LIMITS).await {
-                Ok(machines) => machines,
+            let ended = self.client.init(LIMITS).await;
+            let is_ready = ended.is_ok();
+            match &ended {
+                Ok(machines) => {
+                    let lost = |(_, formed): &(SocketAddr, Formed)| *formed == Formed::LostItsDisk;
+                    if machines.iter().any(lost) {
+                        if !can_lose {
+                            return Err(failed("cell init on a formed cell: no disk was lost"));
+                        }
+                        self.record.count("init said ready after a lost disk");
+                    }
+                    self.record.count("init on a formed cell");
+                }
                 Err(InitError::NoAnswer(_) | InitError::Busy) => {
                     self.record.count("init on a formed cell gave up");
-                    continue;
                 }
-                Err(error) => {
-                    return Err(failed(format!("cell init on a formed cell: {error}")));
+                Err(InitError::NotHealed) if !can_lose => {
+                    return Err(failed("cell init: not healed, and no disk was lost"));
                 }
-            };
-            let lost = |formed: &Formed| *formed == Formed::LostItsDisk;
-            if machines.iter().any(|(_, formed)| lost(formed)) {
-                return Err(failed("cell init on a formed cell: no disk was lost"));
+                Err(_) => {}
             }
-            let Ok(mut plan) = join::plan(&self.calls(self.machines())).await else {
-                continue;
-            };
-            if self.planted == Some(Break::InitChangesThePlan) {
-                plan = with_other_ids(&plan);
+            // First, because it looks at the stores that are lost now.
+            self.formed(ended).await?;
+            if is_ready {
+                self.is_one_plan().await?;
             }
-            if self.record.plan() != Some(plan) {
-                return Err(failed("one plan: cell init on a formed cell changed it"));
-            }
-            self.record.count("init on a formed cell");
         }
+    }
+
+    /// The machines still give the plan that the cell was formed with.
+    async fn is_one_plan(&self) -> SimulationResult<()> {
+        let Ok(mut plan) = join::plan(&self.calls(self.machines())).await else {
+            return Ok(());
+        };
+        if self.planted == Some(Break::InitChangesThePlan) {
+            plan = with_other_ids(&plan);
+        }
+        if self.record.plan() != Some(plan) {
+            return Err(failed("one plan: cell init on a formed cell changed it"));
+        }
+        Ok(())
     }
 
     /// Runs `parosctl status` at random moments until `end`, and at the start
@@ -893,7 +938,8 @@ impl Runtime {
     ///
     /// A machine that did not read the creation says "not ready", and never
     /// that there is no such journal: neither to the client that created it,
-    /// nor to a new one, which names no position.
+    /// nor to a new one, which names no position. On some seeds every machine is
+    /// asked at the same time first: few of them are behind, and not for long.
     async fn knows(
         &self,
         machines: Vec<SocketAddr>,
@@ -905,7 +951,9 @@ impl Runtime {
         // names the creation, or a later record: the one that made the newest
         // description, which no older one may answer.
         let versions = self.record.reigns().described(id);
+        let asks_all = !self.record.is_quiet() && line::fails_reads();
         let position = match (self.ctx.random().random_range(0..4), versions.last()) {
+            _ if asks_all => None,
             (0 | 1, _) => None,
             (2, Some((newest, _))) => {
                 if versions.len() > 1 {
@@ -921,18 +969,42 @@ impl Runtime {
             name: journal_name().to_string(),
             position,
         };
-        let calls = self.calls(machines);
+        let refused = |error: &CallsError| {
+            failed(format!(
+                "one state: open {id:?} after its creation: {error}"
+            ))
+        };
+        let ask = |machine: SocketAddr| {
+            let (calls, request) = (self.calls_once(machine), &request);
+            // An `open` with a position gets "not ready" from an old state too.
+            let asked = position
+                .is_none()
+                .then_some((machine.ip(), created.entry.at));
+            async move {
+                let open = calls.catalog(|at| at.open(), request);
+                self.record.while_open_waits(asked, open).await
+            }
+        };
+        if asks_all {
+            for answer in future::join_all(machines.iter().copied().map(ask)).await {
+                match answer {
+                    Ok(_) | Err(CallsError::NoAnswer | CallsError::NotReady) => {}
+                    Err(error) => return Err(refused(&error)),
+                }
+            }
+        }
         let reply = loop {
-            match calls.catalog(|at| at.open(), &request).await {
+            // One known machine at a time, so that its read can fail.
+            let machine = machines[self.ctx.random().random_range(0..machines.len())];
+            match ask(machine).await {
                 Ok(reply) => break reply,
                 Err(CallsError::NoAnswer | CallsError::NotReady) if self.over(end) => {
                     return Ok(None);
                 }
-                Err(CallsError::NoAnswer | CallsError::NotReady) => {}
-                Err(error) => {
-                    let why = format!("one state: open {id:?} after its creation: {error}");
-                    return Err(failed(why));
+                Err(CallsError::NoAnswer | CallsError::NotReady) => {
+                    self.ctx.time().sleep(POLL).await.map_err(failed)?;
                 }
+                Err(error) => return Err(refused(&error)),
             }
         };
         let mut known = Description::from_bytes(&reply.description);
@@ -1665,29 +1737,156 @@ impl Runtime {
                 }
             }
         }
-        let formed = match self.client.init(LIMITS).await {
+        // The journals of the cell answer now, also when they lost more
+        // first machines than a quorum can.
+        let mut formed = self.client.init(LIMITS).await;
+        if self.record.lost_one_for_good() {
             // It cannot tell a machine that is gone from one that is late.
-            Err(InitError::NoAnswer(at)) if self.record.has_left(&at.ip().to_string()) => {
-                return Ok(());
-            }
-            formed if self.record.lost_one_for_good() => {
-                return Err(failed(format!(
+            return match formed {
+                Err(InitError::NoAnswer(at)) if self.record.has_left(&at.ip().to_string()) => {
+                    Ok(())
+                }
+                formed => Err(failed(format!(
                     "cell init: {formed:?}, and a machine of it is gone for good"
-                )));
+                ))),
+            };
+        }
+        let lost = self.record.lost_tasks();
+        if self.record.lost_quorum(plan) {
+            self.record.count("init found a cell that healed");
+            if self.planted == Some(Break::InitTrustsPlan) && formed.is_ok() {
+                self.record.count("planted break");
+                formed = Err(InitError::NotHealed);
             }
-            Err(InitError::LostQuorum) if self.record.lost_quorum(plan) => return Ok(()),
-            Ok(_) if self.record.lost_quorum(plan) => {
-                return Err(failed("cell init: ready, but a journal lost its quorum"));
-            }
-            formed => formed.map_err(failed)?,
-        };
+        }
+        let formed = formed.map_err(|error| {
+            failed(format!(
+                "ready: cell init refuses a cell that runs: {error}"
+            ))
+        })?;
+        self.is_alive(&lost).await?;
         let sockets: Vec<SocketAddr> = formed.iter().map(|(at, _)| *at).collect();
         let mut machines = self.machines();
         machines.sort_unstable();
         if sockets != machines {
             return Err(failed(format!("cell init answers for {sockets:?}")));
         }
+        if self.planted == Some(Break::InitTrustsMachines) {
+            return self.outlives_its_cell(end).await;
+        }
         Ok(())
+    }
+
+    /// `cell init` said "ready" when the tasks of `lost` had lost their stores.
+    /// Then no journal of the cell is lost for good.
+    ///
+    /// What the harness knows of a move can be some seconds old, and a lost
+    /// journal never comes back, so it looks for some time.
+    async fn is_alive(&self, lost: &BTreeSet<String>) -> SimulationResult<()> {
+        let end = self.ctx.time().now() + DEAD_FOR;
+        while let Some(why) = self.lost_for_good(lost) {
+            if self.over(end) {
+                return Err(failed(format!(
+                    "ready: cell init says that the cell is ready, but {why}"
+                )));
+            }
+            self.ctx.time().sleep(POLL).await.map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    /// Why a journal of the cell can never have a new leader without the tasks
+    /// of `lost`, if one cannot: too many of its nodes or matchmakers in force
+    /// are among them. `None` also while the harness does not know the cell.
+    fn lost_for_good(&self, lost: &BTreeSet<String>) -> Option<String> {
+        let cell = self.record.reigns().cell()?;
+        let bookings = [cell.control(), cell.election()];
+        bookings.into_iter().find_map(|booking| {
+            let settle = self.settle(&cell, booking);
+            let gone = |role: Role| {
+                let task = Task {
+                    tenant: booking.tenant,
+                    journal: booking.journal,
+                    role,
+                };
+                lost.contains(&task.name())
+            };
+            let nodes: BTreeSet<u64> = settle.last_members().iter().map(|id| id.0).collect();
+            let set: BTreeSet<u64> = settle.matchmakers().iter().map(|id| id.0).collect();
+            let lost_nodes = (booking.nodes.all().map(|(id, _)| id))
+                .filter(|id| nodes.contains(&u64::from(node_task(*id).0)))
+                .filter(|id| gone(Role::Node(*id)));
+            let lost_matchmakers = (booking.matchmakers.all().map(|(id, _)| id))
+                .filter(|id| set.contains(&u64::from(matchmaker_task(*id).0)))
+                .filter(|id| gone(Role::Matchmaker(*id)));
+            let kinds = [
+                (
+                    lost_nodes.count(),
+                    nodes.len(),
+                    booking.shape.quorum,
+                    "nodes",
+                ),
+                (
+                    lost_matchmakers.count(),
+                    set.len(),
+                    QuorumSystem::Majority,
+                    "matchmakers",
+                ),
+            ];
+            let dead = kinds
+                .into_iter()
+                .filter(|(lost, all, quorum, _)| *lost > quorum.tolerated_failures(*all));
+            let dead: Vec<String> = dead
+                .map(|(lost, all, _, kind)| format!("lost {lost} of its {all} {kind} in force"))
+                .collect();
+            let journal = booking.journal.0;
+            (!dead.is_empty()).then(|| format!("journal {journal:x} {}", dead.join(" and ")))
+        })
+    }
+
+    /// Takes the disks of two nodes or two matchmakers in force of one journal of
+    /// the cell at the same time, and reads the refusal of `cell init` as "ready"
+    /// ([`Break::InitTrustsMachines`]).
+    async fn outlives_its_cell(&self, end: Duration) -> SimulationResult<()> {
+        let cell = self.cell();
+        let bookings = [cell.control(), cell.election()];
+        let booking = bookings[self.ctx.random().random_range(0..bookings.len())];
+        let on: Vec<MachineId> = if self.ctx.random().random_bool(0.5) {
+            self.matchmakers_on(&cell, booking).into_iter().collect()
+        } else {
+            let members = self.settle(&cell, booking).last_members();
+            let nodes = booking.nodes.all();
+            let nodes = nodes.filter(|(id, _)| {
+                let id = u64::from(node_task(*id).0);
+                members.iter().any(|member| member.0 == id)
+            });
+            nodes.map(|(_, on)| on).collect()
+        };
+        let lost = on.iter().take(2);
+        let lost: Vec<_> = lost.map(|id| (*id, cell.machines()[id].socket)).collect();
+        for (_, at) in &lost {
+            let ip = at.ip().to_string();
+            self.record.doom_disk(&ip);
+            self.record.hold(&ip);
+        }
+        self.ctx.time().sleep(POLL).await.map_err(failed)?;
+        for (_, at) in &lost {
+            self.record.give_back(&at.ip().to_string());
+        }
+        for (id, at) in lost {
+            while self.id_at(at, end).await? == id {
+                self.ctx.time().sleep(POLL).await.map_err(failed)?;
+            }
+        }
+        self.record.count("planted break");
+        let ended = self.client.init(LIMITS).await;
+        let lost = self.record.lost_tasks();
+        match ended {
+            Err(InitError::NotHealed) => self.is_alive(&lost).await,
+            other => Err(failed(format!(
+                "planted break: a dead cell gives {other:?}"
+            ))),
+        }
     }
 
     /// A person runs `status` again and again after the machine at `at`
@@ -2134,10 +2333,7 @@ impl Runtime {
             .filter(|booking| !self.record.heals_without(booking, &gone))
             .map(|booking| booking.journal)
             .collect();
-        let is_held = |on: &MachineId| {
-            let machine = &cell.machines()[on];
-            machine.in_service && self.record.is_held(&machine.socket.ip().to_string())
-        };
+        let is_held = |on: &MachineId| self.is_held(cell, *on);
         let back: BTreeSet<MachineId> = (gone.iter().copied())
             .filter(|on| !short.is_empty() && is_held(on) && !away.contains(on))
             .collect();
@@ -2423,7 +2619,7 @@ impl Runtime {
     ) -> SimulationResult<()> {
         let mut judge = Settle::default();
         let mut read = 0;
-        let mut away = [away, &self.departed(config.journal)].concat();
+        let mut away = [away, &self.kept_off(config.journal)].concat();
         loop {
             registry.record(self.now_ms(), Event::Poll);
             for event in registry.since(read) {
@@ -2463,26 +2659,20 @@ impl Runtime {
         }
     }
 
-    /// What the judge of the quiet tail reads of the tasks of `journal` on the
-    /// machine that is gone for good: their stores are gone. The record of the
-    /// run does not hold it, because `status` must say that this machine is
-    /// silent, and not that it lost a store.
-    fn departed(&self, journal: JournalId) -> Vec<Event> {
+    /// What [`kept_off`] says of `journal` now.
+    fn kept_off(&self, journal: JournalId) -> Vec<Event> {
         let cell = self.cell();
         let mut bookings = cell.bookings();
         let booking = bookings.find(|one| one.journal == journal);
-        let tasks = booking.expect("a journal of the cell").tasks();
-        let tasks = tasks.filter(|(_, on)| self.is_on_the_departed(&cell, *on));
-        let events = tasks.filter_map(|(role, _)| match role {
-            Role::Node(id) => Some(Event::Wiped {
-                acceptor: AcceptorId(node_task(id).0.into()),
-            }),
-            Role::Matchmaker(id) => Some(Event::MatchmakerLost {
-                matchmaker: MatchmakerRef(matchmaker_task(id).0.into()),
-            }),
-            _ => None,
-        });
-        events.collect()
+        let booking = booking.expect("a journal of the cell");
+        let left = |on| self.is_on_the_departed(&cell, on);
+        kept_off(booking, left, |on| self.is_held(&cell, on))
+    }
+
+    /// Whether the harness holds `machine` down now.
+    fn is_held(&self, cell: &Cell, machine: MachineId) -> bool {
+        let one = &cell.machines()[&machine];
+        one.in_service && self.record.is_held(&one.socket.ip().to_string())
     }
 
     /// Whether `machine` had the address of the machine that is gone for good.
@@ -2537,4 +2727,54 @@ async fn view(journal: &SimHandle) -> SimulationResult<Option<JournalView>> {
 /// A refusal that a correct journal never gives to this program.
 fn refused(error: &CallError) -> SimulationError {
     failed(format!("a journal refused a correct call: {error:?}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use paros_control::cell::{TenantId, WriteLimits};
+
+    use super::*;
+
+    #[test]
+    fn a_matchmaker_is_down_while_its_machine_is_kept_off() {
+        let ids = CellIds {
+            tenant: TenantId(1),
+            control: JournalId(2),
+            election: JournalId(3),
+        };
+        let machines = (1..=5).map(|n| {
+            let ip = [10, 0, 0, u8::try_from(n).expect("small")];
+            (MachineId(n), SocketAddr::from((ip, 4500)))
+        });
+        let plan = Plan::new(ids, machines, WriteLimits::DEFAULT).expect("a plan");
+        let cell = Cell::formed(&plan);
+        let booking = cell.control();
+        let none = |_| false;
+        assert_eq!(kept_off(booking, none, none), Vec::new());
+
+        for machine in (1..=5).map(MachineId) {
+            let is_it = |on| on == machine;
+            let nodes = booking.nodes.all().filter(|(_, on)| *on == machine);
+            let nodes = nodes.map(|(id, _)| Event::Wiped {
+                acceptor: AcceptorId(node_task(id).0.into()),
+            });
+            let nodes: Vec<Event> = nodes.collect();
+            let matchmakers = booking.matchmakers.all();
+            let matchmakers = matchmakers.filter(|(_, on)| *on == machine);
+            let matchmakers = matchmakers.map(|(id, _)| Event::MatchmakerDown {
+                matchmaker: MatchmakerRef(matchmaker_task(id).0.into()),
+            });
+            let matchmakers: Vec<Event> = matchmakers.collect();
+            assert_eq!(kept_off(booking, none, is_it), matchmakers);
+            let left = kept_off(booking, is_it, none);
+            assert_eq!(left.len(), nodes.len() + matchmakers.len());
+            assert!(
+                nodes
+                    .iter()
+                    .chain(&matchmakers)
+                    .all(|one| left.contains(one))
+            );
+            assert_eq!(away(booking, &BTreeSet::from([machine])), nodes);
+        }
+    }
 }

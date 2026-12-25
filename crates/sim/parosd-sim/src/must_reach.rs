@@ -93,6 +93,7 @@ const WANTED: [Wanted; 11] = [
             "takeover that outlives its lease",
             "read that outlives the lease",
             "late register refused while faults ran",
+            "machine fails to read a new journal that a client opens",
         ],
     },
     Wanted {
@@ -113,7 +114,10 @@ const WANTED: [Wanted; 11] = [
     Wanted {
         level: Level::Messages,
         machines: MACHINES,
-        counts: &["init stopped in the middle"],
+        counts: &[
+            "init stopped in the middle",
+            "machine fails to read a new journal that a client opens",
+        ],
     },
     Wanted {
         level: Level::Cuts,
@@ -121,6 +125,7 @@ const WANTED: [Wanted; 11] = [
         counts: &[
             "init stopped in the middle",
             "takeover that outlives its lease",
+            "machine fails to read a new journal that a client opens",
         ],
     },
     Wanted {
@@ -229,7 +234,7 @@ pub fn waves(level: Level) -> Vec<&'static str> {
 }
 
 /// What the runs that replace every first machine must do.
-pub const REPLACES: [&str; 11] = [
+pub const REPLACES: [&str; 13] = [
     "journal got the seats of a lost machine",
     "first member of the control journal lost its disk",
     "control journal lost more machines than its first spares",
@@ -239,6 +244,8 @@ pub const REPLACES: [&str; 11] = [
     "register of a replaced machine",
     "journal opened at its newest description",
     "whole cell restarted with no first machine",
+    "init found a cell that healed",
+    "init said ready after a lost disk",
     "two machines lost at one address",
     "machine crashed while a journal healed",
 ];

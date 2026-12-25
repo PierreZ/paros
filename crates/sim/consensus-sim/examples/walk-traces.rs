@@ -1,20 +1,20 @@
-//! Write the traces of every harness of `consensus_sim::specular` as the
-//! NDJSON files of a Specular trace harness (`docs/specular.md`).
+//! Write the traces of every harness of `consensus_sim::harness` as NDJSON
+//! files (`docs/walk-traces.md`).
 //!
-//! `cargo run --release -p consensus-sim --example specular-traces -- <folder>`
+//! `cargo run --release -p consensus-sim --example walk-traces -- <folder>`
 //! writes `<folder>/<harness>-<seed>.ndjson` for each kept walk and
 //! `<folder>/controls/<control>-<seed>.ndjson` for each walk that holds a
 //! planted bug and passes the oracles, and fails when a harness leaves a
-//! rule unmet. `scripts/specular.sh` runs it.
+//! rule unmet.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use consensus_sim::specular::{Control, Harness, Recorded};
+use consensus_sim::harness::{Control, Harness, Recorded, ndjson};
 
 fn main() -> ExitCode {
     let Some(folder) = std::env::args_os().nth(1).map(PathBuf::from) else {
-        eprintln!("usage: specular-traces <folder>");
+        eprintln!("usage: walk-traces <folder>");
         return ExitCode::FAILURE;
     };
     if let Err(err) = std::fs::create_dir_all(&folder) {
@@ -64,9 +64,7 @@ fn write(folder: &std::path::Path, name: &str, recorded: &[Recorded]) -> bool {
     let mut ok = true;
     for one in recorded {
         let file = folder.join(format!("{name}-{}.ndjson", one.seed));
-        let written = one
-            .trace
-            .to_specular_ndjson()
+        let written = ndjson(&one.trace)
             .map_err(|err| err.to_string())
             .and_then(|text| std::fs::write(&file, text).map_err(|err| err.to_string()));
         if let Err(err) = written {
