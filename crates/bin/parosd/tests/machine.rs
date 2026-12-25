@@ -1048,9 +1048,11 @@ async fn failed_read(
             .await
     };
     // It has a state from a whole read.
-    while list(&calls).await.is_err() {
-        ctx.time().sleep(POLL).await.map_err(failed)?;
-    }
+    let missing = async || {
+        let said = list(&calls).await.err();
+        said.map(|error| format!("{up} says: {error}"))
+    };
+    converges(ctx, missing).await?;
     let down = Life {
         fault: Some(Fault::Down),
         ..FIRST
