@@ -269,9 +269,8 @@ wait_until "parosctl init" "$(socket_of 1) .*lost its disk" "$LIMIT"
 journals_work
 read_all
 
-# It is the second lost disk, and each journal has one spare node: the new machine
-# took the seats of the first loss.
-step_a_machine_loses_its_disk 'Healthy$'
+# Machine 1 lost its disk above, so these are losses two to four.
+step_three_disks_are_lost
 
 echo "== SIGTERM ends each parosd with code 0"
 # shellcheck disable=SC2086
