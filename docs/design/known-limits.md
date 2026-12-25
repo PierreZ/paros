@@ -7,9 +7,8 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
 ## The consensus core
 
 - **L2. Model traces are not replayed on the core as a conformance run.** The check goes the
-  other way: Specular checks its model against the walks of `consensus-sim`
-  (`docs/specular.md`), and each counterexample it reproduces becomes a red unit test before
-  the fix.
+  other way: the walks of `consensus-sim` write traces for a model to check
+  (`docs/walk-traces.md`).
 - **L17. The size rules of a matchmaker set are rules of the caller, with no check.** "Only a
   resize record changes the size" and "a resize waits for the handover" (`consensus-overview.md`) need a control journal that records the size. The core proposes the
   target that the caller names and does not check a size. The TLA+ check of the resize rule

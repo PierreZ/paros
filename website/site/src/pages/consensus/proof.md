@@ -3,7 +3,7 @@ layout: ../../layouts/Doc.astro
 kicker: Consensus
 section: consensus/
 title: How it is checked
-description: Each flavor of paros-consensus, with the walks that run the code with faults on, and the trace view that Specular checks its TLA+ model against.
+description: Each flavor of paros-consensus, with the walks that run the code with faults on, and the trace view that a model is checked against.
 ---
 
 ## The problem
@@ -14,8 +14,7 @@ order, but it checks the model, not the code.
 ## The technique
 
 Seeded walks run the code with faults on, and oracles judge each step. A flavor with a
-trace view also writes some walks as traces, and [Specular](../../engineering/specular/) checks a
-TLA+ model against them on demand. The [Engineering](../../engineering/) pages show each technique,
+trace view also writes some walks as traces, for a model to check. The [Engineering](../../engineering/) pages show each technique,
 and the safety case lists each claim of the core.
 
 ## Each flavor and its judges
@@ -42,7 +41,7 @@ Each flavor of `for_each_flavor!` has its row, or the build fails.
 
 <aside class="callout" data-tag="What it does not do">
 <ul>
-<li>Specular runs on demand, not on each pull request. TLC checks small instances of its models.</li>
+<li>No model is checked against the traces on a pull request. The hand TLA+ models stopped at commit <code>301b57d</code>.</li>
 <li>A walk runs the core alone, with a test driver. No driver that does real I/O is checked.</li>
 <li>The walks cover the branches of the core, not the states of a model.</li>
 </ul>
@@ -50,11 +49,11 @@ Each flavor of `for_each_flavor!` has its row, or the build fails.
 
 ## In paros
 
-- [`docs/specular.md`](https://github.com/PierreZ/paros/blob/main/docs/specular.md): how a
-  Specular run works, and `nix run .#specular` to start one. The hand models before Specular
-  are at the git tag [commit `301b57d`](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla).
+- [`docs/walk-traces.md`](https://github.com/PierreZ/paros/blob/main/docs/walk-traces.md): what
+  the trace harness gives. The hand TLA+ models
+  are at [commit `301b57d`](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla).
 - [`crates/sim/consensus-sim/`](https://github.com/PierreZ/paros/tree/main/crates/sim/consensus-sim):
-  the walks (`tests/flavors.rs`), the trace harness (`src/specular.rs`, `tests/specular.rs`),
+  the walks (`tests/flavors.rs`), the trace harness (`src/harness.rs`, `tests/harness.rs`),
   the coverage gate (`tests/coverage.rs`) and the planted bugs (`tests/mutants.rs`). Its
   `AGENTS.md` has the rules.
 - [`scripts/mutants.sh`](https://github.com/PierreZ/paros/blob/main/scripts/mutants.sh):

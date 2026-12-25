@@ -1,24 +1,21 @@
-//! The walks as a Specular trace harness (`docs/specular.md`).
+//! The walks as a trace harness (`docs/walk-traces.md`).
 //!
-//! [Specular](https://github.com/specular-org/Specular) writes a TLA+ model
-//! of the code, a trace spec and a harness that makes the code emit NDJSON
-//! traces, and validates the model against the traces. The walks of this
-//! crate are that harness already: a seed is a run of the real core, the
-//! walk records each step that changes a party's state, and
-//! [`moonpool_tla::Trace::to_specular_ndjson`] writes the run in Specular's
-//! format. `examples/specular-traces.rs` writes the files; a Specular run
-//! takes the folder as its traces.
+//! A model of the code is checked against traces of real runs. The walks of
+//! this crate are the harness that makes those traces: a seed is a run of
+//! the real core, the walk records each step that changes a party's state,
+//! and [`ndjson`] writes the run as NDJSON.
+//! `examples/walk-traces.rs` writes the files.
 //!
 //! Each [`Harness`] is one view of the walks: a [`Spec`] (the steps it
 //! keeps and how it names them) over one [`Flavor`], or the decree and
 //! batcher walks. A harness names the rules its traces must meet
 //! ([`Spec::rules`]): a promise that reports a vote, a restart, a
 //! retirement. [`Harness::traces`] searches the seeds for walks that meet
-//! them, so the traces show Specular every step that the rules name.
+//! them, so the traces show a model every step that the rules name.
 //!
 //! Each [`Control`] is a planted bug of the driver that the oracles miss on
-//! some seeds; its traces are the controls of a Specular trace validation:
-//! the trace spec must refuse some trace of each.
+//! some seeds; its traces are the controls of a trace validation: the model
+//! must refuse some trace of each.
 
 use moonpool_walk::Walk;
 use paros_consensus::decree::Phase1Rule;
@@ -79,6 +76,16 @@ pub struct Recorded {
     pub seed: u64,
     /// The walk's steps, in the trace format.
     pub trace: Trace,
+}
+
+/// Write `trace` as NDJSON: a `config` line, then one `trace` line per event.
+///
+/// # Errors
+///
+/// When a value of the trace cannot be written (an integer above 32 bits, a
+/// field that is no identifier).
+pub fn ndjson(trace: &Trace) -> Result<String, moonpool_tla::ValueError> {
+    trace.to_specular_ndjson()
 }
 
 /// What [`Harness::traces`] found: the kept traces, and the rules that no
@@ -222,8 +229,8 @@ impl Harness {
 }
 
 /// A planted bug of the driver that the oracles miss on some seeds and
-/// that a model must refuse: the control of a Specular trace validation
-/// (`docs/specular.md`). A model that accepts every trace of a control
+/// that a model must refuse: the control of a trace validation
+/// (`docs/walk-traces.md`). A model that accepts every trace of a control
 /// judges too little.
 #[derive(Clone, Debug)]
 pub enum Control {

@@ -8,7 +8,7 @@
 import Doc from "../../layouts/Doc.astro";
 import { REPO, url } from "../../nav";
 import { plantedBugs } from "../../lib/source.mjs";
-// The hand models before Specular (docs/specular.md) stay at this tag.
+// The hand models stay at this commit.
 const TLA = `${REPO}/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla`;
 const BLOB = `${REPO}/blob/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla`;
 const ISSUE = (n: number) => `${REPO}/issues/${n}`;
@@ -171,15 +171,15 @@ const LABEL: Record<State, { text: string; cls: string }> = {
 const count = (rows: Claim[], s: State) => rows.filter((r) => r.state === s).length;
 const ALL = CONSENSUS;
 
-// A planted bug is caught by a walk of CI, or it is a control of a Specular
-// run: the tests of consensus-sim say which.
+// A planted bug is caught by a walk of CI, or it is a control of the traces:
+// the tests of consensus-sim say which.
 const BUGS = plantedBugs();
 for (const m of ALL.flatMap((r) => r.mutants)) if (!BUGS.all.has(m)) throw new Error(`the safety case names a mutant that is gone: ${m}`);
 /** What must die for a claim: [who sees it, the names]. */
 const mustDie = (r: Claim) => ([
   ["TLC", r.controls],
   ["walk", r.mutants.filter((m) => BUGS.caught.has(m))],
-  ["Specular", r.mutants.filter((m) => !BUGS.caught.has(m))],
+  ["trace", r.mutants.filter((m) => !BUGS.caught.has(m))],
 ] as [string, string[]][]).filter(([, names]) => names.length > 0);
 ---
 <Doc title="Engineering" kicker="Engineering" section="engineering/" siblings={[]}
@@ -193,8 +193,8 @@ const mustDie = (r: Claim) => ([
   </div>
 
   <h2 id="read">How to read it</h2>
-  <p>Each row is one safety claim, with its judges: a hand TLA+ model and trace spec at commit <code>301b57d</code>, and a seeded <a href={url("engineering/simulation/")}>walk</a> with its oracle. <a href={url("engineering/specular/")}>Specular</a> now checks the rules on demand. A <b>checked</b> claim had its models and trace specs green at that tag and has its walk green in CI, a <b>model only</b> claim has no code yet, and an <b>open</b> claim names its issue.</p>
-  <p>"Must die" lists the tests of the judges: a TLC control that fails without its rule, a <a href={url("engineering/mutants/")}>mutant</a> that a walk of CI catches, and one that only Specular sees.</p>
+  <p>Each row is one safety claim, with its judges: a hand TLA+ model and trace spec at commit <code>301b57d</code>, and a seeded <a href={url("engineering/simulation/")}>walk</a> with its oracle. A <b>checked</b> claim had its models and trace specs green at that tag and has its walk green in CI, a <b>model only</b> claim has no code yet, and an <b>open</b> claim names its issue.</p>
+  <p>"Must die" lists the tests of the judges: a TLC control that fails without its rule, a <a href={url("engineering/mutants/")}>mutant</a> that a walk of CI catches, and one that only a model checked against the traces sees.</p>
 
   {[
     { id: "consensus", title: "paros-consensus", rows: CONSENSUS, intro: "The walks run the ColocatedNode, ProxyLeader, ReplicaNode and Matchmaker of the crate." },
@@ -243,7 +243,6 @@ const mustDie = (r: Claim) => ([
 
   <h2 id="pages">The techniques</h2>
   <ol class="index-list">
-    <li><a href={url("engineering/specular/")}>Specular</a><span class="desc">Agents model each rule in TLA+ and reproduce what TLC finds.</span></li>
     <li><a href={url("engineering/simulation/")}>Simulation</a><span class="desc">Seeded walks with faults on the core, judged by oracles.</span></li>
     <li><a href={url("engineering/mutants/")}>Mutants and assertions</a><span class="desc">cargo-mutants on the core, and hard assertions in release.</span></li>
     <li><a href={url("engineering/grid-quorums/")}>Grid quorums</a><span class="desc">Stop acceptors of a grid and see what still works.</span></li>

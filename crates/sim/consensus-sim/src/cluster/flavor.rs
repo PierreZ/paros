@@ -1404,7 +1404,7 @@ pub enum Mutant {
     /// The driver drops the votes from every `Promise` it sends. The
     /// oracle [`ONE_VALUE`](crate::oracle::ledger::ONE_VALUE) catches it
     /// only when a second value is chosen; a model checked against the trace refuses the
-    /// first promise that hid a vote (a Specular control).
+    /// first promise that hid a vote (a control of the traces).
     HideVotes,
     /// The driver gives a leader no election clock and never sends a
     /// `Recover`, so no new round heals a round whose messages were lost.
@@ -1421,7 +1421,7 @@ pub enum Mutant {
     /// A proxy leader crashes and the driver keeps it running with its
     /// rounds. Its later `Commit`s are backed, so the oracles pass; the
     /// model checked against the trace refuses the `Commit` of a round the crash lost
-    /// (a Specular control; hand trace spec
+    /// (a control of the traces; hand trace spec
     /// `301b57d:specs/tla/node/ProxyLeaderTrace.tla`).
     KeepProxyRounds,
     /// The driver sends every copy of an `Accept` after the first with a
@@ -1434,7 +1434,7 @@ pub enum Mutant {
     /// before a majority of its configuration learned the slots below its
     /// frontier. Safety breaks only if an old configuration then decides
     /// alone; a model checked against the trace refuses the request
-    /// (a Specular control; hand trace spec
+    /// (a control of the traces; hand trace spec
     /// `301b57d:specs/tla/node/MatchmakerTrace.tla`). On a walk whose
     /// replicas lose stores, [`GC_HELD`](crate::oracle::ledger::GC_HELD)
     /// catches it.
@@ -1444,21 +1444,21 @@ pub enum Mutant {
     /// (the fence before PR #1074, `Fence = "belief"` of `reads/`). A read
     /// goes stale only when a lagging acceptor promised a newer campaign
     /// that chose a write; a model checked against the trace refuses the answer itself
-    /// (a Specular control; hand trace spec
+    /// (a control of the traces; hand trace spec
     /// `301b57d:specs/tla/node/ReadsTrace.tla`).
     BeliefFence,
     /// The driver drops the vote watermark from each `PreReadAck`: the
     /// sender says it never voted. A read goes stale only when every
     /// answer that holds a completed write is hidden and the fence is
     /// below it; a model checked against the trace refuses the first answer whose watermark
-    /// is not its sender's (a Specular control; hand trace spec
+    /// is not its sender's (a control of the traces; hand trace spec
     /// `301b57d:specs/tla/node/ReadsTrace.tla`).
     HideWatermark,
     /// The disk compacts each `WriteOp::Truncate` to the end of the chosen
     /// prefix, past the slots that still hold records at or above
     /// `first_seq` (`FloorRule = "slot"` of `truncation/`). A reader loses
     /// a record only when it asks that disk for it; the model checked
-    /// against the trace refuses the compaction itself (a Specular control; hand trace spec
+    /// against the trace refuses the compaction itself (a control of the traces; hand trace spec
     /// `301b57d:specs/tla/node/TruncationTrace.tla`).
     CompactPastFold,
     /// The disk raises its acceptor floor with each compaction, to a floor
@@ -1534,20 +1534,20 @@ pub enum Mutant {
     /// a lost value reads as no vote (`Tally = "none"` of `truncation/`).
     /// A value is lost only when the candidate fills a chosen slot with a
     /// `Noop` over it; a model checked against the trace refuses the first promise that hid
-    /// a faulty record (a Specular control; hand trace spec
+    /// a faulty record (a control of the traces; hand trace spec
     /// `301b57d:specs/tla/node/FaultsTrace.tla`).
     HideFaulty,
     /// The operator retires a node with no evidence: no effective floor,
     /// no check by the matchmakers. It retires once, and only a node that
     /// the leader's configuration leaves out, so the walk keeps its quorum
     /// and no oracle sees it; a model checked against the trace refuses the retirement
-    /// (a Specular control; hand trace spec
+    /// (a control of the traces; hand trace spec
     /// `301b57d:specs/tla/node/RetireTrace.tla`).
     RetireUnchecked,
     /// The network drops the lowest record from each bootstrap of a
     /// handover. The successor generation then lacks a
     /// registration that a quorum of the frozen one held; the model checked
-    /// against the trace refuses the bootstrap (a Specular control; hand trace spec
+    /// against the trace refuses the bootstrap (a control of the traces; hand trace spec
     /// `301b57d:specs/tla/generations/HandoverTrace.tla`).
     ShrinkBootstrap,
     /// The network raises each report of a replica that was seated again to
