@@ -109,6 +109,10 @@ struct Moving {
     since: u64,
 }
 
+/// The most ticks for which a simulation holds the garbage collection of
+/// one ballot of a node ([`Node::holds_gc`]): 10 s at the default tick.
+const GC_HOLD_TICKS: u64 = 200;
+
 /// Where a move started at `moving` stands for a node at `ballot` that
 /// leads or not ([`Node::answer_moves`]).
 #[derive(Debug, PartialEq, Eq)]
@@ -218,8 +222,9 @@ struct Node<'a, S, N, C> {
     /// the first draw.
     drawn: Option<Place>,
     /// The ballot at which a simulation last drew whether this node holds
-    /// its garbage collection, and the draw; `None` before the first.
-    gc_hold: Option<(Ballot, bool)>,
+    /// its garbage collection, the draw, and the tick of the draw; `None`
+    /// before the first.
+    gc_hold: Option<(Ballot, bool, u64)>,
     /// Whether the node drained a batch since it last opened a page
     /// ([`Node::drain_and_open_page`]): the core may have one more.
     drained: bool,
@@ -1177,20 +1182,23 @@ where
     /// Whether this node holds its garbage collection now. A simulation
     /// draws it once for each ballot of the node, and only while the faults
     /// run: the registrations of the campaigns stay above the watermark for
-    /// one leadership, so that a handover of the matchmakers hands over a
-    /// registry of many pages. A late collection is inside the contract
-    /// (it is liveness only), and the core asks again at each `resend_gc`.
+    /// at most [`GC_HOLD_TICKS`] ticks of that ballot, so that a handover of
+    /// the matchmakers can hand over a registry of many pages. A late
+    /// collection is inside the contract (it is liveness only), and the core
+    /// asks again at each `resend_gc`. The hold ends on its own, so a
+    /// leadership that lasts for ever still ends the move it started.
     fn holds_gc(&mut self) -> bool {
-        let ballot = self.core.ballot();
-        let held = match self.gc_hold {
-            Some((drawn, held)) if drawn == ballot => held,
+        let (ballot, now) = (self.core.ballot(), self.core.ticks());
+        let (held, since) = match self.gc_hold {
+            Some((drawn, held, since)) if drawn == ballot => (held, since),
             _ => {
                 let held = buggify_fault_with_prob!(0.3);
-                self.gc_hold = Some((ballot, held));
-                held
+                self.gc_hold = Some((ballot, held, now));
+                (held, now)
             }
         };
-        held && !moonpool_buggify::buggify_is_recovering()
+        held && now.saturating_sub(since) < GC_HOLD_TICKS
+            && !moonpool_buggify::buggify_is_recovering()
     }
 
     /// The beat: one tick of the core, with the re-sends around it (the
