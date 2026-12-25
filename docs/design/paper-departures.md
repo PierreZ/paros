@@ -547,7 +547,8 @@ configuration"). A node also takes a configuration from a matchmaker's `Released
   it: both take stable storage that keeps what it wrote. MMP reuses a node that left (M3). paros: a
   node reports in its feedback that its store is whole (`Feedback::Node::whole`) once a scrub read
   all of it, with no damage found, in a pass that began after the store opened and after the node
-  last left its configuration (`Storage::scrub`), and each entry that the store knows to be damaged
+  last left its configuration (`Storage::scrub`), also when it joined and left between two scrubs,
+  and each entry that the store knows to be damaged
   is written again: a vote, a learned record, also one above the chosen prefix, and the sealed
   state. Damage that only a merge of the files removes also keeps the store from being whole until
   the merge is done. A store that learns of damage after that pass takes its report back: a new
