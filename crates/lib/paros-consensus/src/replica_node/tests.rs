@@ -1996,3 +1996,35 @@ fn a_replica_ignores_a_trim_point_page_it_cannot_take() {
         "a page of exactly the ceiling jumps"
     );
 }
+
+/// A replica behind a beat's commit asks for the next page as soon as a page
+/// moves its prefix, as a node does (#2178); a copy of the page asks
+/// nothing, and neither does a page that reaches the beat's commit.
+#[test]
+fn a_replica_asks_for_the_next_page_at_once() {
+    let mut replica = plain_replica(Limits::DEFAULT);
+    let asked = |replica: &mut ReplicaNode| -> Vec<(NodeId, Slot)> {
+        sent(replica)
+            .into_iter()
+            .filter_map(|(to, m)| match m {
+                Message::CatchUpRequest { from_slot, .. } => Some((to, from_slot)),
+                _ => None,
+            })
+            .collect()
+    };
+    replica.step(heartbeat(0, 1, Some(Slot(5)), Some(majority(&[0, 1, 2])), None));
+    assert_eq!(asked(&mut replica), vec![(NodeId(0), Slot(0))], "the beat pulls");
+    let page = |slots: std::ops::Range<u64>| -> BTreeMap<Slot, (Ballot, Command)> {
+        slots.map(|s| (Slot(s), (ballot(1), cmd(s)))).collect()
+    };
+    let mut answer = |slots| {
+        replica.step(Message::CatchUpResponse {
+            from: NodeId(0),
+            entries: page(slots),
+        });
+        asked(&mut replica)
+    };
+    assert_eq!(answer(0..3), vec![(NodeId(0), Slot(3))], "the next page");
+    assert!(answer(0..3).is_empty(), "a copy asks nothing");
+    assert!(answer(3..6).is_empty(), "the beat's commit is reached");
+}

@@ -42,8 +42,9 @@ pub const APPLY_BATCH: usize = 64;
 const _: () = assert!(APPLY_BATCH > 0);
 
 /// The most decided slots one `CatchUpResponse` carries. A lagging peer that
-/// needs more asks again on the next beat, so a large backlog drains over
-/// several pages, never one unbounded message. The server cuts each page at
+/// needs more asks for the next page when a page moves its prefix (and on
+/// the next beat, the retry), so a large backlog drains over several pages,
+/// never one unbounded message. The server cuts each page at
 /// this bound, and a receiver ignores a longer page: a correct peer never
 /// sends one (decision 30, the trust rule).
 pub const CATCHUP_BATCH: usize = 64;

@@ -50,7 +50,11 @@ matter.
    that would pass the byte budget `Limits::page_bytes` (no budget by default); the first one
    always goes in.
 4. The requester learns each entry (`on_catchup_response` → `mark_chosen`) and walks its prefix
-   on. If more is missing, the next beat pulls again.
+   on. If the page moved its chosen index and a beat told of a higher one, it asks the same peer
+   for the next page at once (`CatchUp::next_page`, #2178), so a long backlog drains at the pace
+   of the answers. At most one such request is in flight between two beats: only the answer of
+   the last one asks again, and a copy of a page moves nothing and asks nothing. A lost answer
+   stops the chain, and the next beat pulls again. A replica of the tier does the same.
 
 ```mermaid
 sequenceDiagram

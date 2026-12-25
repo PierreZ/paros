@@ -1055,3 +1055,75 @@ fn a_replay_page_stops_at_its_byte_budget() {
     );
     assert_eq!(replay_under(1), vec![Slot(1)], "the first entry crosses");
 }
+
+/// A node behind a beat's commit asks for the next page as soon as a page
+/// moves its prefix, from the same peer: a long backlog drains at the pace
+/// of the answers, not one page per beat (#2178). A copy of a page, a page
+/// that answers no request for a next page, and a page that reaches what
+/// the beat told of ask nothing; the next beat pulls again, as the retry of
+/// a lost answer.
+#[test]
+fn a_page_below_the_beat_asks_for_the_next_page_at_once() {
+    let mut n = node(1, &[0, 1, 2]);
+    let b = n.hard_state().max_promised_ballot;
+    let page = |slots: std::ops::Range<u64>| -> BTreeMap<Slot, (Ballot, Command)> {
+        slots
+            .map(|s| (Slot(s), (ballot(7, 0), crate::journal::Command::Noop)))
+            .collect()
+    };
+    let asked = |n: &mut ColocatedNode| -> Vec<(NodeId, Slot)> {
+        drain(n)
+            .into_iter()
+            .filter_map(|(to, m)| match m {
+                Message::CatchUpRequest { from_slot, .. } => Some((to, from_slot)),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut message = beat(0, b).commit(Some(Slot(9)));
+    if let Message::Heartbeat { beat, .. } = &mut message {
+        *beat = 1;
+    }
+    n.step(message);
+    assert_eq!(asked(&mut n), vec![(NodeId(0), Slot(0))], "the beat pulls");
+
+    let answer = |n: &mut ColocatedNode, slots| {
+        n.step(Message::CatchUpResponse {
+            from: NodeId(0),
+            entries: page(slots),
+        });
+    };
+    answer(&mut n, 0..3);
+    assert_eq!(
+        asked(&mut n),
+        vec![(NodeId(0), Slot(3))],
+        "a page below the beat asks for the next one at once"
+    );
+    answer(&mut n, 0..3);
+    assert!(asked(&mut n).is_empty(), "a copy moves nothing and asks nothing");
+    answer(&mut n, 3..6);
+    assert_eq!(asked(&mut n), vec![(NodeId(0), Slot(6))], "the chain goes on");
+    answer(&mut n, 7..8);
+    assert!(
+        asked(&mut n).is_empty(),
+        "a page that answers no request for a next page asks nothing"
+    );
+    answer(&mut n, 6..7);
+    assert_eq!(
+        asked(&mut n),
+        vec![(NodeId(0), Slot(8))],
+        "the answer of the open request goes on past what the stray page taught"
+    );
+    let mut message = beat(0, b).commit(Some(Slot(9)));
+    if let Message::Heartbeat { beat, .. } = &mut message {
+        *beat = 2;
+    }
+    n.step(message);
+    assert_eq!(asked(&mut n), vec![(NodeId(0), Slot(8))], "the next beat pulls");
+    answer(&mut n, 8..10);
+    assert!(
+        asked(&mut n).is_empty(),
+        "a page that reaches the beat's commit asks nothing"
+    );
+    assert_eq!(n.replica.chosen_index(), Some(Slot(9)));
+}
