@@ -133,6 +133,12 @@ struct Inner {
     story: Vec<String>,
 }
 
+/// Whether `cell` has one of `ids` in service.
+fn has_one_in_service(cell: &Cell, ids: &[MachineId]) -> bool {
+    let mut known = ids.iter().filter_map(|id| cell.machines().get(id));
+    known.any(|one| one.in_service)
+}
+
 impl Inner {
     /// Whether the machine at `ip` can run: one that is held down, or gone for
     /// good, runs nothing.
@@ -565,9 +571,8 @@ impl Record {
             return false;
         };
         let inner = self.lock();
-        let lost = inner.machines.get(ip).and_then(|one| one.gone.last());
-        let serves = lost.and_then(|id| cell.machines().get(id));
-        inner.up.contains(ip) && serves.is_some_and(|one| one.in_service)
+        let lost = inner.machines.get(ip).map(|one| one.gone.as_slice());
+        inner.up.contains(ip) && has_one_in_service(&cell, lost.unwrap_or_default())
     }
 
     /// Whether a machine is gone for good.
@@ -1313,6 +1318,13 @@ mod tests {
         };
         let plan = Plan::new(ids, machines, WriteLimits::DEFAULT).expect("a plan");
         let cell = Cell::formed(&plan);
+        let ids = [MachineId(1), MachineId(9)];
+        let waits = has_one_in_service(&cell, &ids);
+        assert!(
+            waits,
+            "its disk was wiped twice, and the id between is unknown"
+        );
+        assert!(!has_one_in_service(&cell, &ids[1..]));
         let record = Record::default();
         let mut inner = record.lock();
         inner.machines.entry("10.0.1.1".to_owned()).or_default().id = Some(MachineId(1));

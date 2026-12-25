@@ -131,6 +131,8 @@ state.
   took it.
 - **Ready**: `cell init` says that the cell is ready, but a journal lost more of
   its first members with their disks than its quorums can lose, or the reverse.
+  With a machine gone for good, it says anything else than that this machine did
+  not answer.
 - **Lost task**: a task runs again after its machine lost its disk.
 - **One id**: a machine has another id than at its last start, and no fault took
   its manifest.

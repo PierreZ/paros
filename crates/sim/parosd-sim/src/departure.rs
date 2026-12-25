@@ -55,11 +55,13 @@ impl FaultInjector for Departure {
             waits && !ctx.is_dead(ip)
         };
         let mut waits = WAIT_MS;
+        // After a refused stop of an empty machine, the next try takes any one.
+        let mut looks = takes_empty;
         loop {
             let wait = Duration::from_millis(ctx.random().random_range(waits));
             waits = AGAIN_MS;
             let mut empty = None;
-            if takes_empty {
+            if looks {
                 let mut slept = Duration::ZERO;
                 while slept < wait && empty.is_none() && !ctx.chaos_shutdown().is_cancelled() {
                     ctx.sleep(LOOK).await?;
@@ -85,6 +87,7 @@ impl FaultInjector for Departure {
             if up.is_empty() {
                 continue;
             }
+            looks = takes_empty && empty.is_none();
             let any = ctx.random().random_range(0..up.len());
             let ip = &empty.unwrap_or_else(|| up.swap_remove(any));
             ctx.crash(ip)?;
