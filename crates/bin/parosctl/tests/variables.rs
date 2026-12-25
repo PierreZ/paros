@@ -1,5 +1,5 @@
 //! The program `parosctl` refuses a variable that no program of paros reads,
-//! and an empty list of machines.
+//! and an empty list of machines. Its exit code says what `status` prints.
 
 use std::process::Command;
 
@@ -33,4 +33,19 @@ fn an_empty_list_of_machines_is_refused() {
     let (code, printed) = start(&["status"], "PAROS_CELL", "");
     assert_eq!(code, Some(2), "{printed}");
     assert!(printed.contains("no address is there"), "{printed}");
+}
+
+#[test]
+fn a_status_with_no_answer_ends_with_code_1_and_no_error() {
+    let arguments = ["--cell", "127.0.0.1:1", "status"];
+    let mut parosctl = Command::new(env!("CARGO_BIN_EXE_parosctl"));
+    let ended = parosctl
+        .args(arguments)
+        .env_remove("PAROS_TIMEOUT")
+        .output();
+    let ended = ended.expect("parosctl starts");
+    let text = "The cell is unavailable. No machine answered:\n  127.0.0.1:1\n";
+    assert_eq!(String::from_utf8_lossy(&ended.stdout), text);
+    assert_eq!(String::from_utf8_lossy(&ended.stderr), "");
+    assert_eq!(ended.status.code(), Some(1));
 }

@@ -163,7 +163,7 @@ pub enum Command {
         range: Range,
     },
     /// Print the state of the cell: its machines, its controller and its
-    /// journals.
+    /// journals. The exit code is 0 when the cell is available.
     Status {
         /// Print each machine and each journal too.
         #[arg(value_enum)]
@@ -229,6 +229,9 @@ pub enum CommandError {
     Network(io::Error),
     /// The output takes no more text, or the input failed.
     Terminal(io::Error),
+    /// [`Command::Status`] printed that the cell is not available, or that it
+    /// is not known. The person needs no other text.
+    NotAvailable,
 }
 
 impl CommandError {
@@ -292,6 +295,7 @@ impl fmt::Display for CommandError {
             ),
             Self::Network(error) => write!(f, "the network failed: {error}"),
             Self::Terminal(error) => write!(f, "the input or the output failed: {error}"),
+            Self::NotAvailable => f.write_str("the cell is not available"),
         }
     }
 }
@@ -306,7 +310,8 @@ impl std::error::Error for CommandError {
             | Self::NoTenant(_)
             | Self::NoJournal(_)
             | Self::LineTooLarge(_)
-            | Self::MaybeWritten => None,
+            | Self::MaybeWritten
+            | Self::NotAvailable => None,
             Self::Network(error) | Self::Terminal(error) => Some(error),
         }
     }
@@ -389,10 +394,16 @@ impl Command {
             }
             Self::Status { details } => {
                 let report = status::report(&status::gather(client, status::FACTS).await);
-                match details {
+                let text = match details {
                     Some(Details::Details) => status::print_details(&report),
                     None => status::print(&report),
-                }
+                };
+                terminal.print(&text).map_err(CommandError::Terminal)?;
+                return if report.is_available() {
+                    Ok(())
+                } else {
+                    Err(CommandError::NotAvailable)
+                };
             }
             Self::Show { journal } => {
                 let tenant = client.tenant(journal.tenant.clone());

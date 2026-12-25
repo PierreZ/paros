@@ -22,6 +22,17 @@ pub const RECOVERY_BATCH: usize = 64;
 // A page bound of zero would stall the recovery for good.
 const _: () = assert!(RECOVERY_BATCH > 0);
 
+/// Maximum `Noop` rounds one fill toward a read's watermark opens
+/// (`ColocatedNode::fill_to_watermark`). It does not follow
+/// [`Limits::recovery_page`]: a deployment that draws a small recovery page
+/// must not make a read wait longer than its call for the slots that a
+/// former leader's orphan votes left empty (#2158 (slow fill of old empty
+/// slots)).
+pub(crate) const FILL_PAGE: usize = RECOVERY_BATCH;
+
+// A fill page of zero would make every held read wait for ever.
+const _: () = assert!(FILL_PAGE > 0);
+
 /// Maximum slots the contiguous apply walk releases in one batch — the
 /// ceiling of the page `replica::Replica::advance` walks ([`Limits::apply_page`],
 /// #338), so one `Ready` never hands the driver an unbounded run.

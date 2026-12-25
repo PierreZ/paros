@@ -161,7 +161,8 @@ and does not read the segment table at a matchmaker quorum on each read (decided
   gap fill; the read may expire ambiguous. That is a longer wait, never a stale answer. A vote of
   an earlier ballot outside the new leader's promise quorum (an orphan) is reported by no
   promise, and on an idle log no client writes its slot again: a settled leader proposes a `Noop`
-  into each slot up to the vote watermarks it hears (`fill_to_watermark`): D12 of
+  into each slot up to the vote watermarks it hears (`fill_to_watermark`), one page of
+  `FILL_PAGE` (64) rounds per call, whatever the recovery page: D12 of
   [`paper-departures.md`](../../design/paper-departures.md), checked by [`specs/tla/reads-live/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/reads-live/)
   (#1673 (reads/ checks for the fill and the expiry)).
 - The read window is fixed (`READ_TTL_TICKS` = 20 ticks); a driver answers the client inside
