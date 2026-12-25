@@ -86,7 +86,7 @@ pub struct Config {
     /// landed. Floor: above `heartbeat` and two times `poll`, the longest
     /// time between two renewals on a journal that answers at once. Keep it
     /// at or above [`Config::lease_for`] the call timeout of the journal
-    /// ([`Config::outlives`] checks that): below it, one renewal with no
+    /// ([`Config::outlives`] checks that): below it, one lost
     /// answer can end a term on a slow journal. The leader
     /// does not renew inside a checkpoint, so keep it also above the time to
     /// write one, `heartbeat`, two times `poll` and one write. And a candidate
@@ -138,9 +138,10 @@ impl Config {
             && self.checkpoint_every >= 8
     }
 
-    /// The lease that outlives one renewal with no answer on a slow journal:
-    /// that write takes all of `call`, the call timeout of the journal, and
-    /// each other call takes up to three quarters of it.
+    /// The lease that outlives one renewal that landed and whose answer was
+    /// lost, on a slow journal: that write takes all of `call`, the call
+    /// timeout of the journal, and each other call takes up to three quarters
+    /// of it.
     ///
     /// A leader makes one call after the other, and it leads for one lease
     /// from the time when it sent the last renewal that it saw land:
@@ -153,8 +154,8 @@ impl Config {
     /// 4. A pause, and the read that shows that it landed.
     ///
     /// The calls that end the session of a silent candidate, write a
-    /// checkpoint and truncate are not in it. When each call takes all of
-    /// `call`, a leader can still lose its turn.
+    /// checkpoint and truncate are not in it. A leader can still lose its turn
+    /// when each call takes all of `call`, or when the renewal did not land.
     #[must_use]
     pub fn lease_for(poll: Duration, heartbeat: Duration, call: Duration) -> Duration {
         let slow = call * 3 / 4;

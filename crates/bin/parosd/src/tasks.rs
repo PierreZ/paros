@@ -8,17 +8,18 @@ use futures::stream::{FuturesUnordered, StreamExt};
 use moonpool_core::LocalStorageProvider;
 use moonpool_rpc::RpcProviders;
 use paros_control::cell::{Description, Task};
-use paros_journal::config::Role;
+use paros_journal::config::{JournalConfig as ConfigOfJournal, Role};
+use paros_journal::shard;
 use paros_journal::task::{
     Policy, TaskError, run_batcher, run_controller, run_lost_node, run_matchmaker, run_node,
-    run_proxy_leader, run_unbatcher,
+    run_proxy_leader, run_replica, run_unbatcher,
 };
 use paros_journal_moonpool::storage::{self, JournalConfig, StoreKind, journal_id};
 use paros_journal_moonpool::{
     JournalRpc, MatchmakerStore, MoonpoolClock, MoonpoolRandom, NodeStore,
 };
 
-use crate::disk::store_dir;
+use crate::disk::{format_replica, store_dir};
 use crate::events::Ended;
 use crate::machine::MachineError;
 use crate::watch::Watch;
@@ -62,7 +63,8 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
     }
 
     /// Runs one task. It returns when the task has nothing more to do: a
-    /// node that retired, or a matchmaker whose store is lost.
+    /// node that retired, or a matchmaker whose store is lost. A replica whose
+    /// store is lost runs again.
     async fn one(&self, job: Job) -> Result<(), MachineError> {
         let Job {
             task,
@@ -121,7 +123,39 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
                 Ok(Box::pin(run_proxy_leader(&config, index, network()?)).await?)
             }
             Role::Unbatcher(index) => Ok(run_unbatcher(&config, index, network()?).await?),
-            Role::Replica(_) => unreachable!("a cell books no replica"),
+            Role::Replica(index) => Box::pin(self.replica(task, index, &config)).await,
+        }
+    }
+
+    /// Runs the replica `task`, which has `index` in the journal of `config`. It
+    /// holds no promise and no vote: when its store is lost, it starts again
+    /// with an empty one, under the same index.
+    async fn replica(
+        &self,
+        task: Task,
+        index: usize,
+        config: &ConfigOfJournal,
+    ) -> Result<(), MachineError> {
+        let me = config.address(task.role).expect("a task of its journal");
+        let dir = store_dir(&self.dir, task);
+        let of = journal_id(task.journal, StoreKind::Replica, index as u64);
+        loop {
+            let (storage, store) = (self.storage.clone(), self.store.clone());
+            let kept = NodeStore::new(storage.clone(), &dir, of, store.clone());
+            let kept = self.watch.replica(task, kept);
+            // It takes the place of the network of the run before.
+            let network = self.journals.network(config, me)?;
+            let network = self.watch.network(task, network);
+            let clock = MoonpoolClock(self.providers.time().clone());
+            let ended = run_replica(config, index, kept, network, clock).await;
+            if lost(&ended).is_none() {
+                return Ok(ended?);
+            }
+            // First: what is left of the store is no copy of the log.
+            shard::lose_replica(config, index);
+            self.loss(&dir, &ended).await?;
+            self.tell(task, Ended::StartsEmpty);
+            format_replica(storage, &dir, store, task, config, index).await?;
         }
     }
 
@@ -130,30 +164,42 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
         let _ = self.ended.unbounded_send((task, why));
     }
 
-    /// Whether the task `ended` because its store is lost. What is left of
-    /// the store is then deleted, so that no later start reads it.
+    /// Whether the task `ended` because its store is lost, for good.
     async fn is_lost(
         &self,
         task: Task,
         dir: &str,
         ended: &Result<(), TaskError>,
     ) -> Result<bool, MachineError> {
-        let why = match ended {
-            Err(TaskError::Blank(_)) => Ended::Lost,
-            Err(TaskError::Storage(error))
-                if storage::is_damage(error) || storage::is_gone(error) =>
-            {
-                let clear = pin!(storage::clear(&self.storage, dir));
-                clear.await?;
-                if storage::is_gone(error) {
-                    Ended::Lost
-                } else {
-                    Ended::Damaged
-                }
-            }
-            _ => return Ok(false),
-        };
-        self.tell(task, why);
-        Ok(true)
+        let why = self.loss(dir, ended).await?;
+        if let Some(why) = why {
+            self.tell(task, why);
+        }
+        Ok(why.is_some())
+    }
+
+    /// How the store in `dir` was lost, when its task `ended` for that. What is
+    /// left of the store is then deleted, so that no later start reads it.
+    async fn loss(
+        &self,
+        dir: &str,
+        ended: &Result<(), TaskError>,
+    ) -> Result<Option<Ended>, MachineError> {
+        let why = lost(ended);
+        if why.is_some() && !matches!(ended, Err(TaskError::Blank(_))) {
+            let clear = pin!(storage::clear(&self.storage, dir));
+            clear.await?;
+        }
+        Ok(why)
+    }
+}
+
+/// How the store of a task was lost, when the task `ended` for that.
+fn lost(ended: &Result<(), TaskError>) -> Option<Ended> {
+    match ended {
+        Err(TaskError::Blank(_)) => Some(Ended::Lost),
+        Err(TaskError::Storage(error)) if storage::is_gone(error) => Some(Ended::Lost),
+        Err(TaskError::Storage(error)) if storage::is_damage(error) => Some(Ended::Damaged),
+        _ => None,
     }
 }

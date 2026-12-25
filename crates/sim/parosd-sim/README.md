@@ -29,9 +29,10 @@ On some seeds, the control journal answers no truncate while faults run, and in
 the quiet tail until a creation landed.
 
 The faults come in one long window, or in waves: two windows with a pause
-between them. A machine restarts every few seconds in most windows, and a
-controller needs about 25 seconds to serve. So in a long window few controllers
-serve, and only a seed in waves surely strikes one that does.
+between them. A machine restarts every few seconds in most windows, and
+after a controller died the cell needs 14 to 19 seconds before the next one can
+start. So in a long window few controllers serve, and only a seed in waves
+surely strikes one that does.
 
 In a third kind of run (`src/replacements.rs`), every first machine loses its
 disk, one after the other, and then the whole cell restarts. After that, no
@@ -81,13 +82,19 @@ state.
   matchmakers refuse the node for ever, and its machine gets no other one.
 - **Shape**: two tasks of one role of a journal are on one machine in service.
 - **Whole again**: after the faults stop, a machine does not run a task that is
-  booked on it and that keeps nothing on disk. A task that ended does not run.
-  A machine that the harness holds down is judged from the time that it is back.
+  booked on it and that keeps nothing on disk, or a replica. A task that ended
+  does not run. Or a replica that lost its store does not hold again what it
+  reported. A machine that the harness holds down is judged from the time that it
+  is back.
+- **Report**: a watermark that a node or a replica writes to its store, or that
+  leaves it, names a slot that its store does not hold (`HeldSlots` of
+  journal-sim, which has the controls).
 - **One state**: a machine that is asked for a created journal says that there is
   none, or gives another booking. The client names the position of the creation,
   or none, as a new client.
 - **Format**: a matchmaker does not read back all that it wrote to its store,
-  or a node or a matchmaker finds its store gone and no fault took it.
+  or a node, a matchmaker or a replica finds its store gone or new and no fault
+  took it.
 - **Ready**: `cell init` says that the cell is ready, but a journal lost more of
   its first members with their disks than its quorums can lose, or the reverse.
 - **Lost task**: a task runs again after its machine lost its disk.
@@ -118,7 +125,8 @@ state.
   heal without a machine and others cannot. It takes only a machine that every
   journal can heal without or go on without: the nodes in force that are left are
   a quorum of each phase, most matchmakers in force are left, with enough stores
-  for the set, and each role with no disk keeps one task.
+  for the set, a majority of the replicas is left, and each role with no disk
+  keeps one task.
 - **Lost machines that stay away**: while the machine that is down, and one that
   lost its disk before, stay away, a journal takes no write, does not move its
   matchmakers off them, or, when it has
@@ -146,8 +154,10 @@ At the levels with rot, `src/rot.rs` also damages every copy of one record of
 a node. The store of that node then refuses to load, and its machine must
 answer that the node is lost. The fault engine seldom allows it, because a lost
 disk uses the same spare. So on half of the seeds, one machine that answers stops
-in the quiet tail and comes back without the store of one task, a node or a
-matchmaker, that its journal can lose. `status` must then say so.
+in the quiet tail and comes back without the store of a node or a matchmaker that its
+journal can lose. `status` must then say so. On half of the seeds, one does the same
+without the store of a replica: `status` does not name the replicas, and the replica must
+hold again what it reported.
 
 The network of a machine also loses the first garbage collections of some moves
 of a journal, so that a `status` can run in the middle of one. The leader sends
@@ -165,6 +175,12 @@ tasks of the other machines, and only the judge "whole again" sees it.
 `WaitsForSeat` is a machine that lost its disk and runs no task of the machine
 before it until it starts again with the seat. `TwoProxyLeaders` leaves a journal two proxy leaders of its three, so the loss
 of two machines can end its writes.
+`ReplicaFormatsAgain` forgets in the manifest that the stores of the replicas are
+formatted: a replica that reported then starts empty, and nobody said that it is lost.
+`TwoReplicas` leaves a journal two replicas of its three, and a machine with one of
+them stops. The move of the grid off that machine then never ends, because the old
+configuration goes only when `f + 1` replicas hold the log (Matchmaker Paxos §4.5
+deploys `2f + 1` replicas). `status` says for ever that the journal changes its members.
 `PastTheEdge` stops two machines that carry members of one grid: that journal
 must not settle.
 `RetiresNodes` makes the controllers of the journals ask each node to retire.

@@ -606,8 +606,8 @@ fn the_default_lease_outlives_the_calls_of_the_journal() {
 }
 
 /// Every call is slow, and each second renewal has no answer. A leader keeps
-/// its term for as long as it renews with the lease of the rule, and loses it
-/// with a lease of one heartbeat, one pause and two calls.
+/// its term for as long as it renews with the lease of the rule. It loses it
+/// with a lease that is a little shorter, which leaves less than the pauses take.
 #[test]
 fn a_term_outlives_slow_calls_and_a_renewal_with_no_answer() {
     run(|journal| {
@@ -620,7 +620,13 @@ fn a_term_outlives_slow_calls_and_a_renewal_with_no_answer() {
             for (heartbeat, lease, keeps) in [
                 (heartbeat, Config::lease_for(poll, heartbeat, call), true),
                 (2 * call, Config::lease_for(poll, 2 * call, call), true),
-                (heartbeat, heartbeat + 2 * poll + 2 * call, false),
+                (
+                    heartbeat,
+                    Config::lease_for(poll, heartbeat, call)
+                        .checked_sub(3 * poll)
+                        .expect("the rule has four pauses"),
+                    false,
+                ),
             ] {
                 let slow = Config {
                     heartbeat,
