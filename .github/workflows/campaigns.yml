@@ -1,0 +1,74 @@
+# The campaigns of election-sim, journal-sim, parosd-sim and
+# replicated-state-machine-sim, and the slow tests of parosd: the `CAMPAIGNS`
+# filter of `rust.yml`, which calls this workflow. They run in the `campaigns`
+# profile of Cargo.toml (release with debug assertions and overflow checks):
+# each runs dozens of seeds of the whole journal, too slow in debug for the
+# `test` job.
+name: Campaigns
+
+on:
+  workflow_call:
+    inputs:
+      filter:
+        description: The nextest filter of the campaigns
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # The test binaries, built once and kept as one nextest archive. Each shard
+  # downloads the archive and only runs tests: a shard that builds for itself
+  # spends 4 to 6 minutes on the same build.
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/nix
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: journal-sim
+          cache-on-failure: true
+      - name: Build the campaigns into one archive
+        run: nix develop --command cargo nextest archive --cargo-profile campaigns -p election-sim -p journal-sim -p parosd -p parosd-sim -p replicated-state-machine-sim --archive-file campaigns.tar.zst
+      # The archive is compressed already. Only this run reads it.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: campaigns
+          path: campaigns.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  # A campaign runs its seeds on every core, and nextest runs as many
+  # campaigns at once as the runner has cores, so a runner holds up to
+  # cores x cores simulations at once (about 260 MB for one campaign). The
+  # campaigns fill the four cores of one runner for about 200 minutes. The
+  # ten shards take every tenth test each (`--partition slice`): about 14 to
+  # 25 minutes for a shard on a normal runner, and up to twice as long on a
+  # slow one, so a shard has 60 minutes. With more shards a pull request ends
+  # sooner and takes more of the 40 jobs of the account.
+  journal-sim:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    name: journal-sim (${{ matrix.shard }}/10)
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/nix
+      - uses: actions/download-artifact@v4
+        with:
+          name: campaigns
+      - name: Run the campaigns
+        env:
+          FILTER: ${{ inputs.filter }}
+        run: nix develop --command cargo nextest run --profile ci --archive-file campaigns.tar.zst -E "$FILTER" --partition slice:${{ matrix.shard }}/10
