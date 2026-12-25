@@ -93,7 +93,7 @@ breaks_and_heals "a cut of the network" \
 
 step_the_controller_dies
 # The spare node of each journal takes the place of the lost one.
-step_a_machine_loses_its_disk 'Healthy$'
+step_three_disks_are_lost
 
 echo "== kill of all five, and a start on the same disks"
 docker compose kill

@@ -153,25 +153,28 @@ step_the_controller_dies() {
   says "^The cell is available\.$" parosctl status
 }
 
-# step_a_machine_loses_its_disk HEALTH: it joins again as a new machine, and then
-# `status' gives the health of the journals as HEALTH.
-step_a_machine_loses_its_disk() {
-  local began health=$1
-  echo "== a machine loses its disk: it joins again as a new machine"
-  # The journals must heal between two losses.
-  says "^  Health  *- Healthy$" parosctl status
-  began=$(now)
-  wipe_machine 4
-  # `status details' says that the address answers once the cell holds the new
-  # machine there.
-  says "^  $(socket_of 4)  *answers" parosctl status details
-  echo "the cell took the new machine $(since "$began") after the start of the wipe"
-  says "^  Health  *- $health" parosctl status
-  echo "\`status' says '$health' $(since "$began") after the start of the wipe"
-  says "^The cell is available\.$" parosctl status
-  wrote parosctl write acme/orders "a disk is lost"
+# Three of the five machines lose their disks, one after the other: more than the
+# spares of a journal at its birth, so the controller must give new ones. Each
+# machine joins again as a new one, and the journals are healthy before the next.
+step_three_disks_are_lost() {
+  local began n
+  for n in 4 1 2; do
+    echo "== machine $n loses its disk: it joins again as a new machine"
+    # The journals must heal between two losses.
+    says "^  Health  *- Healthy$" parosctl status
+    began=$(now)
+    wipe_machine "$n"
+    # `status details' says that the address answers once the cell holds the new
+    # machine there.
+    says "^  $(socket_of "$n")  *answers" parosctl status details
+    echo "the cell took the new machine $(since "$began") after the start of the wipe"
+    says "^  Health  *- Healthy$" parosctl status
+    echo "\`status' says Healthy $(since "$began") after the start of the wipe"
+    says "^The cell is available\.$" parosctl status
+    wrote parosctl write acme/orders "disk $n is lost"
+    read_all
+  done
   parosctl create acme/refunds
   parosctl write acme/refunds "on a new disk"
   [ "$(parosctl read acme/refunds)" = "on a new disk" ] || fail "the new journal lost its record"
-  read_all
 }
