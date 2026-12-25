@@ -952,10 +952,7 @@ fn a_handover_carries_only_completed_retirements_to_the_successor() {
     }
     assert!(matches!(
         register(&mut pool[1], 40, 9, 0),
-        MatchOutcome::Refused(MatchRefusal::Retired {
-            node: NodeId(9),
-            ..
-        })
+        MatchOutcome::Refused(MatchRefusal::Retired { node: NodeId(9) })
     ));
     let mut r = MatchmakerReconfigurer::new(NodeId(7), 7);
     r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 3]))
@@ -987,10 +984,7 @@ fn a_handover_carries_only_completed_retirements_to_the_successor() {
     for mut mm in [pool[3].clone(), rebooted] {
         assert!(matches!(
             register(&mut mm, 60, 8, 1),
-            MatchOutcome::Refused(MatchRefusal::Retired {
-                node: NodeId(8),
-                ..
-            })
+            MatchOutcome::Refused(MatchRefusal::Retired { node: NodeId(8) })
         ));
         assert!(matches!(
             register(&mut mm, 61, 9, 1),

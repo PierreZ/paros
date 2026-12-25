@@ -48,8 +48,7 @@ These paths are judges. Read each change to them line by line.
 | Path | Loosened means |
 |---|---|
 | an `assert!` in `crates/lib/paros-consensus/` | an assertion deleted or made weaker with no Paxos rule named in its place |
-| `crates/sim/consensus-sim/src/specular.rs`, `cluster/trace/rules.rs` | a rule or a control deleted; a smaller search; a step that a view no longer keeps |
-| `docs/specular-guidance.md` | a priority question or an assumption removed with no reason named |
+| `crates/sim/consensus-sim/src/harness.rs`, `cluster/trace/rules.rs` | a rule or a control deleted; a smaller search; a step that a view no longer keeps |
 | `crates/lib/paros-consensus/src/models/` (the model checkers) | a property deleted; fewer seeds or a shorter schedule |
 | `.github/workflows/`, `scripts/check.sh`, `scripts/check-*.sh`, `scripts/ci-plan.py`, `.claude/settings.json`, `.claude/hooks/` | a job or a step removed; a new `paths-ignore` or plan rule that skips a job when one of its inputs changed (`AGENTS.md`, "A job runs only when it can find something"); `continue-on-error`; a retry; a deny rule or a step of the Stop hook removed |
 | `clippy.toml`, `[workspace.lints]`, a new `#[allow]` | a lint turned off |
@@ -85,9 +84,8 @@ The site states facts about the code, and a false sentence there is a bug
 - A comparison of ballots, a promise, a leader uuid fence, a generation fence, a retire leg or a
   quorum predicate: the description names the Paxos rule, and a unit test shows the bug with the
   rule off. A rule that the paper does not have needs a simulation judge with a red control, and
-  its question in #1949 (questions for Specular), because Specular runs are postponed
-  (`AGENTS.md`, "Follow the papers"). A missing Specular verdict is no finding. A rule that
-  Compartmentalized Paxos does not give needs its entry in `docs/design/paper-departures.md`.
+  its question in #1949 (questions for a model check) (`AGENTS.md`, "Follow the papers"). A
+  rule that Compartmentalized Paxos does not give needs its entry in `docs/design/paper-departures.md`.
 - Every quorum question goes through `membership/`. A count compared with a threshold in
   another place is a finding.
 - The plain Multi-Paxos path sends and persists the same things as before.

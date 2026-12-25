@@ -103,9 +103,8 @@ manager; a missing tool goes in `flake.nix`. On Claude Code on the web, set Nix 
 - `cargo nextest run` (the whole suite; `scripts/check.sh` runs only the pure crates' units)
 - `cargo clippy --all-targets -- -D warnings`: pedantic is on for the workspace. Never
   `#[allow]`; a wrong lint on one item gets `#[expect(clippy::<lint>, reason = "..")]`.
-- `scripts/specular.sh` (Specular, postponed: `docs/specular.md`)
 
-CI runs more (examples, doc tests, wasm, layers, coverage gate, the Specular trace harness,
+CI runs more (examples, doc tests, wasm, layers, coverage gate, the trace harness,
 mutants of the changed lines, journal campaigns): read `.github/workflows/rust.yml` and
 `scripts/ci-plan.py`. A PR that changes only Markdown, `docs/` or `website/site/` starts no
 job of `rust.yml` (its `paths-ignore`); the site workflow runs when its paths match. Other
@@ -121,11 +120,9 @@ Each line points to the file that owns the detail.
 
 - **Follow the papers.** paros builds a protocol as its paper and reference implementation
   give it, and uses the paper's names (proxy leader, acceptor grid, matchmaker, batcher).
-  Specular runs are postponed until Pierre says otherwise: a run needs a bigger machine. No
-  pull request waits for a run, and nobody asks Pierre for one. Until then, a change to a
-  protocol merges on green CI, an independent review and a simulation judge, with a control
-  without the rule that turns the judge red. Its pull request says that no Specular run checked
-  the rule, and adds the question for the later run to #1949 (questions for Specular,
+  A change to a protocol merges on green CI, an independent review and a simulation judge,
+  with a control without the rule that turns the judge red. Its pull request adds its question
+  to #1949 (questions for a model check,
   <https://github.com/PierreZ/paros/issues/1949>). Do not argue safety in prose: show it with the
   judge. A rule that Compartmentalized Paxos does not give gets its entry in
   `docs/design/paper-departures.md`, in the PR that adds it.
@@ -149,7 +146,7 @@ Each line points to the file that owns the detail.
 Each crate has its own `AGENTS.md`; read it before you change the crate. What the code does
 not show:
 
-- The hand TLA+ models before Specular are at commit `301b57d`; a name
+- The hand TLA+ models are at commit `301b57d`; a name
   `301b57d:specs/tla/<folder>/` cites one.
 - `docs/README.md` is the index of the design notes, the knowledge base and the references.
 - `REVIEW.md` is what a reviewer checks.

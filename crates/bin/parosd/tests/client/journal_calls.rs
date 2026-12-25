@@ -10,6 +10,7 @@
 
 use std::collections::BTreeSet;
 use std::io;
+use std::net::SocketAddr;
 use std::pin::pin;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -27,11 +28,13 @@ use paros_client::{
     ClientError, Journal, JournalError, JournalName, LeaderUuid, Patience, Seq, TenantName, Value,
     WriteLimits,
 };
+use paros_control::cell::health::TaskHealth;
 use paros_journal::handle::CallError;
 use parosctl::{Cli, CommandError, data, program};
 
 use crate::cell::{
-    self, Machines, POLL, Person, cut, failed, heal, on_journal, parosctl, types, with_client,
+    self, HEALS, Machines, POLL, Person, cut, failed, heal, on_journal, parosctl, types,
+    with_client,
 };
 
 /// The journal of every test.
@@ -624,8 +627,19 @@ async fn input_and_follow(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     let every = (count + 2).to_string();
     let words = ["read", ORDERS, "--follow", "--limit", &every];
     let late = async {
+        let printed = || reader.printed().lines().count() as u64;
+        let end = ctx.time().now() + HEALS;
+        while printed() < count {
+            let more = ctx.time().now() < end;
+            assert!(
+                more,
+                "the reader never prints {count} records: {}",
+                printed()
+            );
+            ctx.time().sleep(POLL).await.map_err(failed)?;
+        }
         ctx.time().sleep(LATE).await.map_err(failed)?;
-        assert_eq!(reader.printed().lines().count() as u64, count);
+        assert_eq!(printed(), count);
         cut(ctx, &run.machines, Duration::from_hours(1)).await?;
         // Longer than the patience of the reader.
         ctx.time().sleep(6 * LATE).await.map_err(failed)?;
@@ -687,6 +701,36 @@ async fn deposed(ctx: &SimContext, again: bool) -> SimulationResult<()> {
     typed.judge(&read_all(ctx).await?).map_err(failed)
 }
 
+/// Waits until the loss of one more machine leaves the journal a quorum: the
+/// machine `back` runs its tasks again, and no move of the members is on its
+/// way.
+async fn is_whole(ctx: &SimContext, back: SocketAddr) -> SimulationResult<()> {
+    let call = Patience::DEFAULT.call;
+    with_client(ctx, Patience::DEFAULT, async |client| {
+        on_journal(&client.tenant(acme()), &orders(), async |journal| {
+            let end = ctx.time().now() + HEALS;
+            loop {
+                let report = client.calls().report(back, call).await;
+                let runs = report.as_ref().is_some_and(|one| {
+                    let runs = one.tasks.values().all(|task| *task == TaskHealth::Runs);
+                    one.position.is_some() && !one.tasks.is_empty() && runs
+                });
+                let members = journal.handle().members().await;
+                if runs && members.as_ref().is_ok_and(|now| !now.moving) {
+                    return Ok(());
+                }
+                if ctx.time().now() >= end {
+                    let now = format!("{back} reports {report:?}, the members are {members:?}");
+                    return Err(failed(format!("the journal never heals: {now}")));
+                }
+                ctx.time().sleep(POLL).await.map_err(failed)?;
+            }
+        })
+        .await
+    })
+    .await
+}
+
 /// Each machine with a first node of the journal dies in turn. The commands
 /// go on, and each one ends before its patience does.
 async fn one_machine_dies(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
@@ -695,10 +739,11 @@ async fn one_machine_dies(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
         tenant.describe(&orders()).await.map_err(failed)
     })
     .await?;
-    let Patience { call, total, .. } = Patience::DEFAULT;
+    let total = Patience::DEFAULT.total;
     let mut typed = Typed::default();
     for (n, node) in of.booking().nodes.members.values().enumerate() {
-        let machine = of.machines()[node].ip().to_string();
+        let at = of.machines()[node];
+        let machine = at.ip().to_string();
         let kill = async {
             let wait = Duration::from_millis(ctx.random().random_range(0..300));
             ctx.time().sleep(wait).await.map_err(failed)?;
@@ -722,8 +767,7 @@ async fn one_machine_dies(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
         commands?;
         kill?;
         run.machines.lock().down.remove(&machine);
-        // It catches up before the next one dies.
-        ctx.time().sleep(call).await.map_err(failed)?;
+        is_whole(ctx, at).await?;
     }
     typed.judge(&read_all(ctx).await?).map_err(failed)
 }
@@ -966,7 +1010,21 @@ async fn time_limit(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     let create = timed(LIMIT, &["tenant", "create", "beta"]).await?;
     assert_eq!(create, Err(ClientError::NotReady.to_string()));
     run.machines.lock().down.clear();
-    ctx.time().sleep(LIMIT).await.map_err(failed)?;
+    // The journal answers again.
+    let end = ctx.time().now() + HEALS;
+    while let Err(error) = timed(LIMIT, &["read", ORDERS]).await? {
+        let again = [ClientError::NoAnswer, ClientError::NotReady].map(|one| one.to_string());
+        let after = LIMIT;
+        let silent = JournalError::NoAnswer.to_string();
+        let late = program::Error::TimedOut {
+            after,
+            changes: false,
+        }
+        .to_string();
+        let again = again.contains(&error) || error == silent || error == late;
+        assert!(again, "{error}");
+        assert!(ctx.time().now() < end, "the journal never heals: {error}");
+    }
     let wrote = timed(LIMIT, &["write", ORDERS, "one"]).await?;
     assert_eq!(wrote, Ok(data::committed(Seq(0), 1)));
     Ok(())

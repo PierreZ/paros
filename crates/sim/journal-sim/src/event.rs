@@ -356,6 +356,13 @@ pub enum Event {
         /// The matchmaker.
         matchmaker: MatchmakerRef,
     },
+    /// The harness keeps the machine of a matchmaker off now. It is in the
+    /// story that a judge gets, not in the record of the run: a machine can
+    /// come back.
+    MatchmakerDown {
+        /// The matchmaker.
+        matchmaker: MatchmakerRef,
+    },
     /// A machine runs a new matchmaker under a new id, after the store of
     /// its matchmaker was lost (#1869 (pool refills)): the matchmaker joins
     /// the matchmaker pool of the journal, beside the pool that the topology
@@ -576,6 +583,7 @@ impl Event {
             | Event::Limits(_)
             | Event::Pool(_)
             | Event::MatchmakerPool(_)
+            | Event::MatchmakerDown { .. }
             | Event::FirstMembers(_)
             | Event::WritePath(_)
             | Event::Writers(_)

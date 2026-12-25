@@ -19,7 +19,7 @@ parked. Goals 2 and 11 also guide the journal controller. The website reads this
 | 6 | **Everything can move** | A namespace moves to another cell with no change of protocol, and a cell is rolled out by evacuation. |
 | 7 | **Layers that stand alone** | Each layer is a crate that a program that is not paros can use alone. A layer depends only on the layers below it. The core has no tenant. |
 | 8 | **Every role is a pure actor** | A deterministic step, persist before send, a refusal is data. I/O is only in adapters. So each layer has its model, its walk and its trace check. |
-| 9 | **Proved before built** | No protocol rule merges before a check that passes with it and a control that fails without it, and no excuse in simulation. The check is a simulation judge while Specular runs are postponed (`docs/specular.md`). |
+| 9 | **Proved before built** | No protocol rule merges before a check that passes with it and a control that fails without it, and no excuse in simulation. The check is a simulation judge. |
 | 10 | **Everything simulates, and it runs in the browser** | Every layer, and the whole service, runs in the deterministic simulation. The same code compiles to wasm and runs in a browser. |
 | 11 | **Easy to operate** | The service operates itself: it heals and it scales with no person in the loop. What a person would do by hand, a component does. Each component has one duty, and offers it as a call. |
 

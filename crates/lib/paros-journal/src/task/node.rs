@@ -163,7 +163,8 @@ struct Node<'a, S, N, C> {
     relaxed: Relaxed,
     network: N,
     clock: C,
-    /// The last beat that this node sent as a leader.
+    /// The last beat that this node sent as a leader, or its last answer to
+    /// one.
     last_beat: LastBeat,
     /// The calls proposed in a slot, by slot.
     proposed: BTreeMap<Slot, Proposed>,
@@ -918,8 +919,8 @@ where
             .any(|floor| self.core.may_retire(*floor))
     }
 
-    /// Writes `writes` as one batch, and repeats the last beat while the disk
-    /// is slow. Whether there was something to write.
+    /// Writes `writes` as one batch, and repeats the last beat, or the last
+    /// answer to one, while the disk is slow. Whether there was something to write.
     async fn persist(&mut self, writes: &[WriteOp]) -> Result<bool, TaskError> {
         if writes.is_empty() {
             return Ok(false);
@@ -1580,16 +1581,22 @@ where
         }
     }
 
-    /// Sends the messages of one batch, and keeps the beat among them: the node
-    /// repeats it while it waits for its disk ([`repeat`]).
+    /// Sends the messages of one batch, and keeps the beat, or the answer to one,
+    /// among them: the node repeats it while it waits for its disk ([`repeat`]).
     async fn send(&mut self, pool: &[NodeId], messages: Vec<(Audience, Message)>) {
         for (audience, message) in messages {
             let packets = self.addressed(pool, &audience, &message);
             for (to, packet) in &packets {
                 let _ = self.network.send(to, packet.clone()).await;
             }
-            if let (Message::Heartbeat { ballot, .. }, Audience::Learners) = (message, audience) {
-                self.last_beat = LastBeat::new(ballot, packets, self.clock.now());
+            match (message, audience) {
+                (Message::Heartbeat { ballot, .. }, Audience::Learners) => {
+                    self.last_beat = LastBeat::new(ballot, packets, self.clock.now());
+                }
+                (Message::HeartbeatAck { ballot, .. }, _) => {
+                    self.last_beat = LastBeat::answer(ballot, packets, self.clock.now());
+                }
+                _ => {}
             }
         }
     }
@@ -1901,7 +1908,7 @@ fn mark_answer(answer: &ClientAnswer) {
         // race inside one read window that no steer of the walk aims at. It
         // has no mark. The two places that refuse a call or a read past
         // the bound of a node mark `Busy` themselves. consensus-sim judges
-        // an adoption (`retiring_owner`): no journal walk builds a
+        // an adoption (`retiring`): no journal walk builds a
         // matchmaker that holds a named node retired.
         ClientAnswer::NotServed | ClientAnswer::Busy | ClientAnswer::Adopted => {}
         ClientAnswer::Members(_) => {
@@ -3358,9 +3365,10 @@ mod tests {
         )]));
     }
 
-    /// A matchmaker that refuses a campaign names the newest configuration
-    /// it keeps: a node whose `JournalConfig` names no live node learns its
-    /// members there.
+    /// A matchmaker that refuses a released belief names the newest
+    /// configuration it keeps: a node whose `JournalConfig` names no live
+    /// node learns its members there. (A refusal for a retired node names
+    /// none: the controller's adoption carries the members then.)
     #[test]
     fn a_node_learns_the_members_that_a_refusal_names() {
         let refused = |refusal| {
@@ -3386,25 +3394,24 @@ mod tests {
         ));
         let released = MatchRefusal::Released {
             watermark: Ballot::default(),
-            newest: newest.clone(),
-        };
-        let retired = MatchRefusal::Retired {
-            node: NodeId(3),
             newest,
         };
-        for refusal in [released, retired] {
+        assert!(
+            promises_to_node_9(vec![refused(released), prepare_of_node_9(bare_config())]),
+            "node 9 is a stranger after a released refusal"
+        );
+        for refusal in [
+            MatchRefusal::Inactive,
+            MatchRefusal::Retired { node: NodeId(3) },
+        ] {
             assert!(
-                promises_to_node_9(vec![
+                !promises_to_node_9(vec![
                     refused(refusal.clone()),
                     prepare_of_node_9(bare_config())
                 ]),
-                "node 9 is a stranger after {refusal:?}"
+                "node 9 is known after {refusal:?}"
             );
         }
-        assert!(!promises_to_node_9(vec![
-            refused(MatchRefusal::Inactive),
-            prepare_of_node_9(bare_config())
-        ]));
     }
 
     /// A heartbeat of the node `leader` at `round`, with nodes 1, 2 and 3 in

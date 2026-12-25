@@ -138,8 +138,8 @@ pub enum BatchAction {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BatchEvent {
     /// The planted bug ([`BatchMutant`]) changed what this step did. The
-    /// trace leaves it out: it marks the walks of a Specular control that
-    /// hold the bug (`crate::specular::Control`).
+    /// trace leaves it out: it marks the walks of a control of the traces that
+    /// hold the bug (`crate::harness::Control`).
     Planted,
     /// A writer made the write `token`: `count` records and `bytes` bytes
     /// for the journal `journal`.

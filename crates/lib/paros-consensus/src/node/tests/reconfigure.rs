@@ -196,10 +196,7 @@ fn a_reconfiguration_refused_by_a_quorum_as_naming_a_retired_node_is_abandoned()
                 mm,
                 0,
                 b,
-                MatchOutcome::Refused(MatchRefusal::Retired {
-                    node: NodeId(3),
-                    newest: None,
-                }),
+                MatchOutcome::Refused(MatchRefusal::Retired { node: NodeId(3) }),
             )
         })
     };
@@ -249,10 +246,7 @@ fn a_node_refused_as_retired_itself_asks_nothing_new() {
             0,
             0,
             b,
-            MatchOutcome::Refused(MatchRefusal::Retired {
-                node: NodeId(0),
-                newest: None,
-            }),
+            MatchOutcome::Refused(MatchRefusal::Retired { node: NodeId(0) }),
         )
     });
     assert!(matches!(step, MatchStep::Ignored), "{step:?}");

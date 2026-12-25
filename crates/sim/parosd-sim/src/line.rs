@@ -1,7 +1,7 @@
 //! The line between a machine and a journal of its cell.
 //!
 //! It notes every call for the judges ([`crate::reigns`], [`crate::ledger`]).
-//! It holds planted breaks. And it brings four faults that are rare
+//! It holds planted breaks. And it brings five faults that are rare
 //! without help.
 //!
 //! The controller **stops** just after a write that it owes an answer for,
@@ -23,6 +23,10 @@
 //! Then the call lands just before the one of the next controller, which has
 //! the turn and is refused.
 //!
+//! A machine **fails to read** the control journal while a client waits for it
+//! to open a journal that this read brings. It must not answer from its old
+//! state.
+//!
 //! And a controller that takes the control journal, or that serves, **hears
 //! nothing** from either journal, until just after its lease ran out. The last
 //! read of the control journal in that time is slow and gets its answer after
@@ -32,7 +36,9 @@
 use std::time::Duration;
 
 use election_sim::event::Life;
-use moonpool_sim::{RandomProvider, RebootKind, SimContext, TimeProvider, swarm_op_enabled};
+use moonpool_sim::{
+    RandomProvider, RebootKind, SimContext, TimeProvider, in_chaos, swarm_op_enabled,
+};
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
 use paros_control::cell::{MachineId, Step};
@@ -49,8 +55,8 @@ use crate::reigns::{
 use crate::{GROUP, socket};
 
 /// The swarm id of the late call. Each seed has about half of the moves with an
-/// id. The odds of a stop count on that. The late call and the silence strike again
-/// at each takeover: with higher odds, no controller gets to serve.
+/// id. The odds of a stop count on that. After some late calls and
+/// silences in a row, the next one waits for a controller that works ([`ROW`]).
 const LATE: u8 = 14;
 
 /// The swarm id of the stop just after a write.
@@ -60,8 +66,7 @@ const HALT: u8 = 15;
 /// journal.
 const TAKE_STALL: u8 = 17;
 
-/// The swarm id of the controller that hears nothing while it serves. On a seed
-/// that has both, few controllers get to serve.
+/// The swarm id of the controller that hears nothing while it serves.
 const SERVE_STALL: u8 = 18;
 
 /// The odds that a controller hears nothing from a read on, when it takes the
@@ -96,6 +101,18 @@ pub(crate) fn is_mute() -> bool {
 /// The odds of a truncate with no answer on the other seeds.
 const MUTE_ODDS: f64 = 0.5;
 
+/// The swarm id of the reads of the control journal that fail while a client
+/// waits for a machine.
+const FAIL: u8 = 23;
+
+/// Do reads of the control journal fail in this seed while a client waits?
+pub(crate) fn fails_reads() -> bool {
+    has(FAIL)
+}
+
+/// The odds that such a read fails.
+const READ_FAILS: f64 = 0.6;
+
 /// The odds that a controller stops between a write and its answer.
 const HALT_ODDS: f64 = 0.2;
 
@@ -120,6 +137,19 @@ const FIRST_HALT_ODDS: f64 = 0.9;
 
 /// The odds that a call which takes the control journal is late.
 const ODDS: f64 = 0.4;
+
+/// The counts of the late calls and the silences.
+pub const BEFORE_IT_SERVES: &str = "attack on a controller before it serves";
+/// See [`BEFORE_IT_SERVES`].
+pub const WHILE_IT_SERVES: &str = "attack on a controller that serves";
+/// See [`BEFORE_IT_SERVES`].
+pub const IN_A_ROW: &str = "two attacks before a controller works";
+
+/// Each of these ids that the seed draws adds one to the late calls and silences
+/// that may strike in a row, before a controller answers for a creation. A row with
+/// no end lets no controller work, so no work meets a fault: only the seeds that
+/// draw all three, one in eight, have it, and only while moonpool's faults run.
+const ROW: [u8; 3] = [24, 25, 27];
 
 /// The same odds until one call was late: a healthy cell makes few such calls.
 const FIRST_ODDS: f64 = 0.8;
@@ -213,10 +243,35 @@ impl<J: Journal> Line<J> {
         } else {
             FIRST_ODDS
         };
-        reigns.is_late(taking)
-            || (has(LATE)
-                && self.ctx.random().random_bool(odds)
-                && reigns.delay(taking, self.ctx.random().random_bool(0.5)))
+        if reigns.is_late(taking) {
+            return true;
+        }
+        let random = self.ctx.random();
+        let strikes = has(LATE)
+            && self.may_strike()
+            && random.random_bool(odds)
+            && reigns.delay(taking, random.random_bool(0.5));
+        if strikes {
+            self.struck(BEFORE_IT_SERVES);
+        }
+        strikes
+    }
+}
+
+impl<J> Line<J> {
+    /// Whether one more late call or silence may strike ([`ROW`]).
+    fn may_strike(&self) -> bool {
+        let drawn = ROW.into_iter().filter(|id| swarm_op_enabled(*id)).count();
+        let has_no_end = drawn == ROW.len() && in_chaos();
+        has_no_end || self.record.reigns().strikes() <= drawn.min(2)
+    }
+
+    /// Counts the late call or the silence that just struck.
+    fn struck(&self, at: &'static str) {
+        self.record.count(at);
+        if self.record.reigns().strikes() > 1 {
+            self.record.count(IN_A_ROW);
+        }
     }
 }
 
@@ -247,6 +302,7 @@ impl<J: Journal> Line<J> {
         let late = self.planted == Some(Break::LeadsLate);
         let odds = match reigns.last_step(self.life) {
             Some(Step::Lead(_)) if late => 1.0,
+            _ if !self.may_strike() => 0.0,
             Some(Step::Lead(_)) if has(TAKE_STALL) => TAKE_STALLS,
             Some(Step::Serve) if !late && has(SERVE_STALL) => SERVE_STALLS,
             _ => 0.0,
@@ -256,7 +312,12 @@ impl<J: Journal> Line<J> {
             // one another machine has the turn.
             let longest = if random.random_bool(0.5) { 0.2 } else { 0.9 };
             let more = call.mul_f64(random.random_range(0.05..longest));
-            reigns.stall(self.life, self.longest_lease() + more);
+            if reigns.stall(self.life, self.longest_lease() + more) {
+                self.struck(match reigns.last_step(self.life) {
+                    Some(Step::Serve) => WHILE_IT_SERVES,
+                    _ => BEFORE_IT_SERVES,
+                });
+            }
         }
         let Some(left) = reigns.stalled(self.life, self.ctx.time().now()) else {
             return false;
@@ -321,6 +382,19 @@ impl<J: Journal> Line<J> {
     }
 }
 
+impl<J> Line<J> {
+    /// The records that the planted break never writes to the control journal.
+    fn never_written(&self) -> Option<fn(&[u8]) -> bool> {
+        match self.planted? {
+            Break::NeverSeats => Some(seats_one),
+            Break::NeverBooks => Some(creates_one),
+            // The new machine stays at the old address for long enough.
+            Break::HealthTrustsAddress => Some(registers),
+            _ => None,
+        }
+    }
+}
+
 impl<J: Journal> Journal for Line<J> {
     async fn write(
         &self,
@@ -332,12 +406,7 @@ impl<J: Journal> Journal for Line<J> {
             return Err(CallError::Unknown);
         }
         let reigns = self.record.reigns();
-        let never: Option<fn(&[u8]) -> bool> = match self.planted {
-            Some(Break::NeverSeats) => Some(seats_one),
-            Some(Break::NeverBooks) => Some(creates_one),
-            _ => None,
-        };
-        if let Some(never) = never
+        if let Some(never) = self.never_written()
             && self.is_control
             && records.iter().any(|one| never(one.as_bytes()))
         {
@@ -432,6 +501,20 @@ impl<J: Journal> Journal for Line<J> {
 
     async fn read(&self, from: Seq, max: usize) -> Result<Page, CallError> {
         if self.is_cut().await || self.stalls().await {
+            return Err(CallError::Unknown);
+        }
+        // A client asks this machine for a journal, and its state is too old
+        // to know it. The read is the one of the state, not of a controller.
+        let me = self.ctx.my_ip().parse().expect("the address of a machine");
+        if self.is_control
+            && !self.record.is_quiet()
+            && !self.record.reigns().has_turn(self.life)
+            && self.record.an_open_waits(me, from)
+            && fails_reads()
+            && self.ctx.random().random_bool(READ_FAILS)
+        {
+            self.record
+                .count("machine fails to read a new journal that a client opens");
             return Err(CallError::Unknown);
         }
         let page = self.inner.read(from, max).await;

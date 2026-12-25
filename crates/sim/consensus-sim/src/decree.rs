@@ -21,8 +21,8 @@
 //! chosen.
 //!
 //! The walk records each step of the model `301b57d:specs/tla/decree/Decree.tla`
-//! as a [`DecreeEvent`], and [`trace`] writes them as a trace for
-//! Specular (`crate::specular`).
+//! as a [`DecreeEvent`], and [`trace`] writes them as a trace for a
+//! model to check (`crate::harness`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -127,8 +127,8 @@ pub enum DecreeMutant {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecreeEvent {
     /// The planted bug ([`DecreeMutant`]) changed what this step did. The
-    /// trace leaves it out: it marks the walks of a Specular control that
-    /// hold the bug (`crate::specular::Control`).
+    /// trace leaves it out: it marks the walks of a control of the traces that
+    /// hold the bug (`crate::harness::Control`).
     Planted,
     /// A proposer opened `ballot` (`Prepare`).
     Prepare { ballot: Ballot },

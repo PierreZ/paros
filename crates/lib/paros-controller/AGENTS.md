@@ -29,7 +29,7 @@ its own crate so that a change of a rule does not change the consensus core.
 - The walk that judges the controller is the `healing` flavor of `consensus-sim`, and
   `healing_grid`, where two members of a grid stop for good, and
   `healing_grid_handover`, where the matchmaker set moves during the heal, and
-  `retiring_owner`, where retirements block a campaign and rule 1b gives a node a registration
+  `retiring`, where retirements block a campaign and rule 1b gives a node a registration
   (`crates/sim/consensus-sim/src/cluster/control.rs`, the oracles of
   `crates/sim/consensus-sim/src/oracle/healed.rs`).
 

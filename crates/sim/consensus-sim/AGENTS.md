@@ -49,23 +49,23 @@ Test only: `publish = false`, never a dependency of another crate.
   A step is recorded when its batch reached the disk; a message sent again is not a step.
   Each event names its step with every argument, so a trace spec follows the trace with no
   search.
-- **The walks are Specular's trace harness** (`src/specular.rs`, `docs/specular.md`).
+- **The walks are a trace harness** (`src/harness.rs`, `docs/walk-traces.md`).
   `Harness::all` lists the views (a `Spec` over a flavor, the decree and batcher walks);
-  `examples/specular-traces.rs` writes their traces as Specular NDJSON
-  (`Trace::to_specular_ndjson` of moonpool-tla). A new event kind gets its encoding in
+  `examples/walk-traces.rs` writes their traces as NDJSON
+  (`harness::ndjson`). A new event kind gets its encoding in
   `cluster/trace/encode.rs` and the `Spec`s that keep it, in the same PR.
 - **A tool of this crate is an example, never a bin target.** The coverage job builds
   `tests/coverage.rs` with `paros-consensus` instrumented, and cargo links every bin of the
   package for it; a bin cannot link the sancov runtime, a dev-dependency (moonpool-explorer).
 - **Every view names the rules its traces must meet** (`Spec::rules`,
-  `cluster/trace/rules.rs`), the ones of its own flavor too. `tests/specular.rs` fails when no
-  searched walk meets a rule: a trace that never takes a step shows Specular nothing. When the
+  `cluster/trace/rules.rs`), the ones of its own flavor too. `tests/harness.rs` fails when no
+  searched walk meets a rule: a trace that never takes a step shows a model nothing. When the
   walks cannot meet a rule, add the walk move or the steer, as for a probe.
 - **Every planted bug of the driver that the oracles miss is a control of the traces**
   (`Control::all`): its walks that hold the bug and pass every oracle go to
-  `traces/controls/`, and a Specular model must refuse some trace of each. A walk holds the
+  `traces/controls/`, and a model checked against the traces must refuse some trace of each. A walk holds the
   bug when the bug's site recorded a `Planted` event (the bug changed a step); a new control
-  records `Planted` at its site. `tests/specular.rs` fails when no walk of a control within
+  records `Planted` at its site. `tests/harness.rs` fails when no walk of a control within
   `CONTROL_SEEDS` holds the bug and passes the oracles (when the oracles catch every walk,
   it is an oracle control: move it to `tests/mutants.rs`).
 
@@ -87,7 +87,7 @@ has its own; read them before you change the module.
 | a member of a grid that is down, slow or cut off under steady writes | `src/cluster/lost_member.rs` |
 | the steps of a walk as events, one view for each hand trace spec | `src/cluster/trace.rs`, `src/cluster/trace/` |
 | the single decree and the batcher, each under its own walk | `src/decree.rs`, `src/batcher.rs` |
-| the views and controls of the Specular trace harness | `src/specular.rs`, `src/trace.rs` |
+| the views and controls of the trace harness | `src/harness.rs`, `src/trace.rs` |
 
 ## Tests and seeds
 
@@ -106,7 +106,7 @@ has its own; read them before you change the module.
   --release --target-dir target/sancov -p consensus-sim --test coverage --no-capture`. Without
   it only the probes steer. The `test` job leaves the gate out, because it is too long in debug;
   the `Coverage nightly` workflow runs it with more seeds.
-- `tests/specular.rs`: each view meets its rules within the seed search, and each control keeps
+- `tests/harness.rs`: each view meets its rules within the seed search, and each control keeps
   a walk that the oracles pass. One bound of seeds serves every control: no pinned seed.
 - A long run: `MOONPOOL_WALK_SEEDS=1500 cargo nextest run --release -p consensus-sim`. One seed:
   `MOONPOOL_WALK_SEED=17`. The other knobs: `MOONPOOL_WALK_FROM`, `_STEPS`, `_TAIL`, and

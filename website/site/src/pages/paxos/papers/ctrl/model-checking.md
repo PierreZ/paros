@@ -36,9 +36,7 @@ network failures, and [the fault model of CTRL](../fault-model/) adds the faults
 <p>In paros a slot with a faulty record needs a Phase 1 quorum in <strong>every</strong> earlier
 configuration, not one majority. At an old commit, TLA+ models of this rule passed, and their controls
 failed, also the one where a faulty record counts as "no vote"
-(<a href="https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md">departure D13</a>).
-<a href="https://github.com/PierreZ/paros/blob/main/docs/specular.md">Runs of the new tool, Specular,
-are postponed</a>.</p>
+(<a href="https://github.com/PierreZ/paros/blob/main/docs/design/paper-departures.md">departure D13</a>).</p>
 <p>Today, random walks of the real code with rotted records check that a slot never has two values
 (<a href="https://github.com/PierreZ/paros/blob/main/crates/sim/consensus-sim/src/cluster/faults.rs"><code>faults.rs</code></a>).</p>
 </aside>
