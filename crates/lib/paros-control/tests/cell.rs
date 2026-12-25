@@ -763,6 +763,53 @@ fn a_state_that_no_record_builds_is_refused() {
     assert_eq!(Cell::restore(&twice), None);
 }
 
+/// The cell finds a tenant and a journal by id, so each id is there once.
+#[test]
+fn a_state_with_an_id_of_two_tenants_or_journals_is_refused() {
+    // No other bytes of the state look like these ids.
+    let tenants = [
+        TenantId(0xA1A2_A3A4_A5A6_A7A8),
+        TenantId(0xB1B2_B3B4_B5B6_B7B8),
+    ];
+    let journals = [
+        JournalId(0xC1C2_C3C4_C5C6_C7C8),
+        JournalId(0xD1D2_D3D4_D5D6_D7D8),
+    ];
+    let mut cell = formed(&plan(5));
+    let mut at = cell.position().0..;
+    let mut write = |cell: &mut Cell, command| {
+        let at = Seq(at.next().expect("a position"));
+        assert!(cell.apply(at, command).is_ok());
+    };
+    for (index, text) in ["one", "two"].into_iter().enumerate() {
+        let (owner, orders) = (tenant(text), name("orders"));
+        let created = cell.create_tenant(&owner, RequestId(1), tenants[index]);
+        let Ok(Creation::Write(command)) = created else {
+            panic!("a new tenant");
+        };
+        write(&mut cell, command);
+        let created = cell.create(&owner, &orders, RequestId(2), journals[index], |_| true);
+        let Ok(Creation::Write(command)) = created else {
+            panic!("a new journal");
+        };
+        write(&mut cell, command);
+    }
+    let bytes = cell.checkpoint();
+    assert_eq!(Cell::restore(&bytes), Some(cell));
+    for [id, other] in [tenants.map(|id| id.0), journals.map(|id| id.0)] {
+        let mut twice = bytes.clone();
+        let mut changed = 0;
+        for at in 0..=twice.len() - 8 {
+            if twice[at..at + 8] == other.to_le_bytes() {
+                twice[at..at + 8].copy_from_slice(&id.to_le_bytes());
+                changed += 1;
+            }
+        }
+        assert!(changed > 0);
+        assert_eq!(Cell::restore(&twice), None, "{id:x} for {other:x}");
+    }
+}
+
 #[test]
 fn a_machine_registers_once_at_one_address() {
     let mut cell = formed(&plan(4));
