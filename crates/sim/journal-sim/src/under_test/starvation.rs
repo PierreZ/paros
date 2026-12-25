@@ -1,7 +1,8 @@
-//! The starvation: nodes of a journal that hear nothing of what was chosen,
-//! for as long as a strike of a nemesis needs them to lag, and what the
-//! disks of the nodes hold ([`super::aimed_loss`], [`super::late_move`],
-//! [`super::older_state`]).
+//! The starvation: nodes of a journal that hear nothing, or only a part
+//! ([`Appetite`]), of what was chosen, for as long as a strike of a nemesis
+//! needs them to lag, and what the disks of the nodes hold
+//! ([`super::aimed_loss`], [`super::late_move`], [`super::older_state`],
+//! [`super::base_again`]).
 //!
 //! A starved node votes and follows its leader like any other. Only the
 //! messages that teach a slot ([`teaches`]) are lost on their way to it. A
@@ -10,16 +11,16 @@
 //! network, and the starvation ends with the strike ([`Hunger`]), so the node
 //! then learns the log.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use moonpool_sim::shard::Replica;
 use moonpool_sim::{FaultContext, SimulationResult, StateHandle};
-use paros_consensus::Message;
-use paros_consensus::journal::JournalId;
+use paros_consensus::journal::{Command, Control, JournalId, Op, Request};
 use paros_consensus::membership::QuorumSystem;
+use paros_consensus::{Message, NodeId, Slot};
 use paros_journal::config::Address;
 use paros_journal::ports::Network;
 use paros_journal::wire::Packet;
@@ -41,10 +42,74 @@ pub(super) const TRY_MS: u64 = 100;
 /// The key of the starved nodes of a journal.
 const HUNGER: &str = "journal-sim hunger";
 
+/// What a node learns while a strike runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Appetite {
+    /// Every slot.
+    All,
+    /// No slot.
+    Nothing,
+    /// Each slot below the first truncate after slot `after` that is on its
+    /// way to the node. A message that teaches the truncate is lost whole, with
+    /// the slots below it: the node learns them from another one. `held` is the
+    /// slot of that truncate, once a message carried it.
+    UntilTruncate {
+        after: Option<Slot>,
+        held: Option<Slot>,
+    },
+    /// No slot, only the trim point of a peer.
+    Trims,
+    /// What the catch-up of this node teaches, and nothing else.
+    From(NodeId),
+}
+
+impl Appetite {
+    /// Does the node learn from `message`, which teaches a slot?
+    fn takes(&mut self, message: &Message) -> bool {
+        match self {
+            Self::All => true,
+            Self::Nothing => false,
+            Self::Trims => matches!(message, Message::TrimmedTo { .. }),
+            Self::From(peer) => match message {
+                Message::CatchUpResponse { from, .. } | Message::TrimmedTo { from, .. } => {
+                    from == peer
+                }
+                _ => false,
+            },
+            Self::UntilTruncate { after, held } => {
+                let taught: Vec<(Slot, &Command)> = match message {
+                    Message::Commit { slot, command, .. } => vec![(*slot, command)],
+                    Message::CatchUpResponse { entries, .. } => entries
+                        .iter()
+                        .map(|(slot, (_, command))| (*slot, command))
+                        .collect(),
+                    // A trim point stands for a truncate.
+                    _ => return false,
+                };
+                let truncate = taught
+                    .iter()
+                    .find(|(slot, command)| Some(*slot) > *after && truncates(command))
+                    .map(|(slot, _)| *slot);
+                *held = match (*held, truncate) {
+                    (Some(held), Some(slot)) => Some(held.min(slot)),
+                    (held, slot) => held.or(slot),
+                };
+                held.is_none_or(|held| taught.iter().all(|(slot, _)| *slot < held))
+            }
+        }
+    }
+}
+
+/// Does `command` hold a truncate?
+fn truncates(command: &Command) -> bool {
+    let truncate = |request: &Request| matches!(request.op, Op::Control(Control::Truncate { .. }));
+    command.requests().iter().any(truncate)
+}
+
 /// What a strike does to the messages of a journal now.
 struct Diet {
-    /// The members that learn. Every other node of the journal starves.
-    fed: BTreeSet<TaskId>,
+    /// What each node learns. Every other node of the journal starves.
+    fed: BTreeMap<TaskId, Appetite>,
     /// No node gets a write ([`Hunger::quiet`]).
     quiet: bool,
 }
@@ -56,9 +121,9 @@ fn shared(state: &StateHandle, journal: JournalRef) -> Shared {
     of_journal::<Shared>(state, HUNGER, journal)
 }
 
-/// The network of a node that loses each message that teaches a slot, while
-/// a strike starves the node, and each write, while a strike keeps the
-/// journal quiet.
+/// The network of a node that loses each message that teaches a slot which
+/// its [`Appetite`] does not take, while a strike starves the node, and each
+/// write, while a strike keeps the journal quiet.
 pub struct Starving<N> {
     inner: N,
     diet: Shared,
@@ -76,11 +141,18 @@ impl<N> Starving<N> {
     }
 
     fn loses(&self, packet: &Packet) -> bool {
-        let diet = self.diet.lock().unwrap_or_else(PoisonError::into_inner);
-        diet.as_ref().is_some_and(|diet| {
-            (teaches(packet) && !diet.fed.contains(&self.task))
-                || (diet.quiet && matches!(packet, Packet::Propose { .. }))
-        })
+        let mut diet = self.diet.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(diet) = diet.as_mut() else {
+            return false;
+        };
+        match packet {
+            Packet::Propose { .. } => diet.quiet,
+            Packet::Peer { message, .. } | Packet::FromProxy { message, .. } if teaches(packet) => {
+                let appetite = diet.fed.get_mut(&self.task);
+                !appetite.is_some_and(|appetite| appetite.takes(message))
+            }
+            _ => false,
+        }
     }
 }
 
@@ -144,11 +216,29 @@ impl Hunger {
             return None;
         }
         *now = Some(Diet {
-            fed: picked.clone(),
+            fed: picked.iter().map(|task| (*task, Appetite::All)).collect(),
             quiet: false,
         });
         drop(now);
         Some(Self(diet))
+    }
+
+    /// Changes what `task` learns from now on.
+    pub fn feed(&self, task: TaskId, appetite: Appetite) {
+        let mut now = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(diet) = now.as_mut() {
+            diet.fed.insert(task, appetite);
+        }
+    }
+
+    /// The slot of the truncate that waits on its way to `task`
+    /// ([`Appetite::UntilTruncate`]).
+    pub fn held(&self, task: TaskId) -> Option<Slot> {
+        let now = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match now.as_ref()?.fed.get(&task)? {
+            Appetite::UntilTruncate { held, .. } => *held,
+            _ => None,
+        }
     }
 
     /// Loses every write on its way to a node, or stops that. In a quiet
