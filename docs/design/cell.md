@@ -344,14 +344,16 @@ library in its own machine, and the journal of the election is the only server.
   of the cell from the first machine that answers. It can be one that did not
   read the last seats yet. Then `status` shows an older cell, and `init` can
   refuse a cell that healed.
-- The fault tolerance of `parosctl status` counts only the nodes and the
-  matchmakers of a journal, until #1987 adds the other roles. After the loss of
-  two machines, a journal can have one proxy leader or one replica left, and
-  `status` does not say that its machine must not stop.
 - While the machine of one replica is down, a client waits for its own re-send,
   0.5 s or more, on about every second write, and on each write when it takes the
   lead every time, as `parosctl write` does. No write is lost
-  (#2090 (a silent replica slows writes)).
+  (#2090 (a silent replica slows writes)). `parosctl status` says that some
+  writes are slow.
+- A new machine runs the proxy leaders, the batchers and the unbatchers of the
+  one that it replaces before it has their seats. `parosctl status` counts them as
+  down until the seats are there: no call says that they run.
+- `parosctl status` counts a replica that starts again from an empty store as
+  whole while it catches up: no call says how much of the log a replica holds.
 - A second machine that is gone for good can take the second of the three
   replicas of a journal. The journal still takes writes, but its next move does
   not end, because `f + 1` replicas must hold the log. It ends when one of the

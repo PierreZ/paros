@@ -148,8 +148,8 @@ state.
 - **Status**: `parosctl status` shows as one that answers a machine that was
   down for the whole command, or one whose address a new machine has. After the
   faults stop, it does not come to the truth: the machines with their members
-  and spares, the controller, and each journal with its members, its spares and
-  its fault tolerance. Or it takes longer than its time limit.
+  and spares, the controller, and each journal with its members, its spares, its
+  roles that are down and its fault tolerance. Or it takes longer than its time limit.
 - A machine stops with no fault of its disk, or an assert fails. Any fault of its
   disk since its start, or damage that is there, explains a stop: the judge does
   not compare it with the error.
@@ -207,8 +207,8 @@ The names in `Status` are a `parosctl status` that takes no answer for an answer
 (`StatusTrustsSilence`), does not look which machine has an address
 (`StatusTrustsAddress`), believes the first controller or the first members of a
 journal for ever (`StatusKeepsController`, `StatusKeepsMembers`), does not know which
-tasks lost their store (`StatusForgetsLostTasks`), and has no time limit
-(`StatusHasNoLimit`). `ChainKeepsItsEnd` is a client that takes the place
+tasks lost their store (`StatusForgetsLostTasks`), does not look at the roles with
+an index (`StatusForgetsRoles`), and has no time limit (`StatusHasNoLimit`). `ChainKeepsItsEnd` is a client that takes the place
 again and links to the last block that it wrote. `ChainTrustsSilence` is one that
 takes a write with no answer for one that landed. `RegistersUnasked` writes the
 registration of an id that no machine has. `StopsWithNoFault` is a

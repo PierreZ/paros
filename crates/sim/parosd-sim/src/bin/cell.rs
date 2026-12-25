@@ -22,6 +22,7 @@
 //!   `never-silent`, `health-hides-task`, `health-trusts-address`,
 //!   `status-trusts-silence`, `status-trusts-address`,
 //!   `status-keeps-controller`, `status-keeps-members`, `status-forgets-lost`,
+//!   `status-forgets-roles`,
 //!   `status-has-no-limit`, `registers-unasked`, `chain-keeps-its-end`,
 //!   `chain-trusts-silence`, `never-truncates`, `truncates-at-once`,
 //!   `stops-with-no-fault`, `never-seats`, `few-spares`.
@@ -53,7 +54,8 @@ fn main() -> ExitCode {
              |stops-on-refusal|new-id-on-repeat|never-silent\
              |health-hides-task|health-trusts-address\
              |status-trusts-silence|status-trusts-address|status-keeps-controller\
-             |status-keeps-members|status-forgets-lost|status-has-no-limit\
+             |status-keeps-members|status-forgets-lost|status-forgets-roles\
+             |status-has-no-limit\
              |registers-unasked|chain-keeps-its-end|chain-trusts-silence\
              |never-truncates|truncates-at-once|stops-with-no-fault\
              |never-seats|few-spares \
@@ -123,6 +125,7 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "status-keeps-controller" => Break::StatusKeepsController,
                 "status-keeps-members" => Break::StatusKeepsMembers,
                 "status-forgets-lost" => Break::StatusForgetsLostTasks,
+                "status-forgets-roles" => Break::StatusForgetsRoles,
                 "status-has-no-limit" => Break::StatusHasNoLimit,
                 "registers-unasked" => Break::RegistersUnasked,
                 "chain-keeps-its-end" => Break::ChainKeepsItsEnd,

@@ -183,6 +183,22 @@ fn record_of(entry: &Entry) -> io::Result<(Ballot, Command)> {
     Ok((id_ballot(&entry.id), command))
 }
 
+/// How the state that a load took stands against the metainfo.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Found {
+    /// The metainfo covers the floors of the state, and none of the other
+    /// cases holds. This is also the case of a store with no state.
+    #[default]
+    Named,
+    /// The entry holds a floor that the metainfo does not.
+    Ahead,
+    /// A scrub wrote the base again, and the metainfo still names the higher
+    /// floor of the state that was damaged ([`rebase`]).
+    Rebased,
+    /// The entry reads damaged: the node has no state.
+    Damaged,
+}
+
 /// The sealed state that a load read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Sealed {
@@ -192,9 +208,7 @@ struct Sealed {
     state: JournalState,
     /// The promise of the batch that wrote the entry, which its id holds.
     promise: Ballot,
-    damaged: bool,
-    /// The entry holds a floor that the metainfo does not.
-    ahead: bool,
+    found: Found,
     /// The floor that the entry at [`SEALED`] held before its damage, until
     /// the replica holds every slot below it again.
     lost: Option<Slot>,
@@ -285,7 +299,13 @@ async fn load_sealed<P: LocalStorageProvider>(
     let mut loaded = match base {
         Ok(entry) => {
             let (first, floor, state) = decode_sealed(&entry)?;
-            let ahead = first > meta.first || floor > meta.learned_first;
+            let found = if first > meta.first || floor > meta.learned_first {
+                Found::Ahead
+            } else if lost.is_none() && floor < meta.learned_first {
+                Found::Rebased
+            } else {
+                Found::Named
+            };
             meta.first = meta.first.max(first);
             meta.learned_first = floor;
             meta.sealed = JournalState::default();
@@ -293,7 +313,7 @@ async fn load_sealed<P: LocalStorageProvider>(
             meta.hard.chosen_index = meta.hard.chosen_index.max(below);
             Sealed {
                 state,
-                ahead,
+                found,
                 ..Sealed::default()
             }
         }
@@ -302,7 +322,7 @@ async fn load_sealed<P: LocalStorageProvider>(
             meta.sealed = JournalState::default();
             meta.hard.chosen_index = None;
             Sealed {
-                damaged: true,
+                found: Found::Damaged,
                 ..Sealed::default()
             }
         }
@@ -355,7 +375,7 @@ impl NodeImage {
     /// did not: a crash kept the entry of a batch and lost its metainfo.
     #[must_use]
     pub fn sealed_ahead(&self) -> bool {
-        self.sealed.ahead
+        self.sealed.found == Found::Ahead
     }
 
     /// Whether the crash before this load kept a vote of the last batch and
@@ -369,7 +389,15 @@ impl NodeImage {
     /// empty one and no floor, and learns it again from a peer.
     #[must_use]
     pub fn sealed_damaged(&self) -> bool {
-        self.sealed.damaged
+        self.sealed.found == Found::Damaged
+    }
+
+    /// Whether the node boots from a base that a scrub wrote again, while the
+    /// metainfo still names the higher floor of the state that was damaged: a
+    /// crash lost the metainfo of that batch.
+    #[must_use]
+    pub fn sealed_rebased(&self) -> bool {
+        self.sealed.found == Found::Rebased
     }
 
     /// The entries of the sealed state that read damaged. The node can boot
