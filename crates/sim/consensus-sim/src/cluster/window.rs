@@ -38,16 +38,17 @@ pub(super) fn old_records(replica: &Replica, disk: &MemStorage) -> Vec<(Slot, Co
     .collect()
 }
 
-/// A record leaves the memory only once an fsync covers it: a relaxed write can
-/// still be in a buffer of the store, where no read finds it.
+/// Judge the records of `replica` below its window: each is `durable`, or its
+/// `disk` knows it as damaged. A relaxed write can still be in a buffer of the
+/// store, where a crash loses it.
 ///
 /// # Panics
 ///
-/// If one of `records` is not durable.
-fn judge_durable(records: &BTreeMap<Slot, (Ballot, Command)>, durable: impl Fn(Slot) -> bool) {
-    for slot in records.keys() {
+/// If one of them is not.
+pub(super) fn judge_durable(replica: &Replica, disk: &MemStorage, durable: impl Fn(Slot) -> bool) {
+    for slot in replica.chosen().range(..replica.window()) {
         assert!(
-            durable(*slot),
+            durable(*slot) || disk.learned_faulty().contains(slot),
             "an old record is durable: slot {} is not",
             slot.0
         );
@@ -65,13 +66,21 @@ enum Recall {
     Damaged,
 }
 
-/// The driver's answer to a party that waits for `slots`. Until the walk
+/// The driver's answer to a party that waits for `slots`, all retained. Until the walk
 /// settles, the disk is late half the time, and a read ends after any slot: a
 /// slow disk is no fault.
+///
+/// # Panics
+///
+/// If the party names a slot that its disk dropped, or lost with no damage.
 fn recall(disk: &MemStorage, slots: &[Slot], cx: &mut Cx<'_, Cluster>) -> Recall {
     if slots.is_empty() {
         return Recall::Later;
     }
+    assert!(
+        slots.iter().all(|slot| *slot >= disk.learned_first()),
+        "a party waits only for retained records"
+    );
     let slow = cx.phase() != Phase::Settle;
     if slow && cx.rng().chance(1, 2) {
         sometimes!(true, reach::RECALL_LATE);
@@ -85,6 +94,10 @@ fn recall(disk: &MemStorage, slots: &[Slot], cx: &mut Cx<'_, Cluster>) -> Recall
     let count = usize::try_from(count).expect("a small page");
     let records = read(disk, &slots[..count]);
     if records.is_empty() {
+        assert!(
+            disk.learned_faulty().contains(&slots[0]),
+            "a record that the disk does not have is damaged"
+        );
         sometimes!(true, reach::RECALL_DAMAGED);
         return Recall::Damaged;
     }
@@ -102,7 +115,6 @@ impl Cluster {
         match recall(&site.disk, &node.recalls(), cx) {
             Recall::Later => {}
             Recall::Records(records) => {
-                judge_durable(&records, |slot| site.durable_learned(slot));
                 let node = site.live.as_mut();
                 node.expect("it runs still").recalled(records);
             }
@@ -128,7 +140,6 @@ impl Cluster {
         match recall(&site.disk, &replica.recalls(), cx) {
             Recall::Later => {}
             Recall::Records(records) => {
-                judge_durable(&records, |slot| site.durable_learned(slot));
                 let replica = site.live.as_mut();
                 replica.expect("it runs still").recalled(records);
             }

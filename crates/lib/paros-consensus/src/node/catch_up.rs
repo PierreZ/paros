@@ -142,13 +142,19 @@ impl ColocatedNode {
         let marks = self.durable_marks();
         self.learned.recall(self.replica.window(), records);
         self.advance_chosen_index();
+        self.answer_old_pulls();
+        self.learned.forget_recalled(self.replica.fold_reads());
+        self.assert_marks_monotone(marks);
+        self.assert_invariants();
+    }
+
+    /// Answer the requests that waited for old records and no longer do. Each
+    /// place that brings records back or raises the learned floor calls it.
+    pub(super) fn answer_old_pulls(&mut self) {
         for (to, from_slot, table_from) in (self.old_pulls).take_ready(&self.replica, &self.learned)
         {
             self.serve_catchup(to, from_slot, table_from);
         }
-        self.learned.forget_recalled(self.replica.fold_reads());
-        self.assert_marks_monotone(marks);
-        self.assert_invariants();
     }
 
     /// Let go of the oldest learned records past the memory limit
@@ -305,6 +311,7 @@ impl ColocatedNode {
         // The acceptor floor stays, as at a compaction: only a floor point
         // moves it.
         self.drop_work_below(point);
+        self.answer_old_pulls();
         // The jump answers every request open below the point.
         self.catch_up.answered();
         // Postconditions: the floor lands exactly on the point and never

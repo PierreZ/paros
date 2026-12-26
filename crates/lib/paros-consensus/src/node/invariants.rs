@@ -128,6 +128,7 @@ impl ColocatedNode {
             self.learned.floor() <= self.first_unchosen(),
             "the learned floor never outruns the chosen prefix"
         );
+        self.old_pulls.assert_invariants(self.learned.floor());
         // The replica's and the proposer's own maps against the acceptor's
         // floor.
         self.acceptor.assert_invariants();

@@ -1132,6 +1132,7 @@ impl Model for Cluster {
     fn check(&mut self) {
         for site in &self.nodes {
             let Some(node) = &site.live else { continue };
+            window::judge_durable(node.replica(), &site.disk, |s| site.durable_learned(s));
             for (slot, command) in window::old_records(node.replica(), &site.disk) {
                 self.ledger
                     .learned(&format!("node {}", site.id.0), slot, &command);
@@ -1153,6 +1154,7 @@ impl Model for Cluster {
         }
         for site in &self.replicas {
             let Some(replica) = &site.live else { continue };
+            window::judge_durable(replica.replica(), &site.disk, |s| site.durable_learned(s));
             for (slot, command) in window::old_records(replica.replica(), &site.disk) {
                 self.ledger
                     .learned(&format!("replica {}", site.id.0), slot, &command);

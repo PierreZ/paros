@@ -312,6 +312,7 @@ impl OldPulls {
     /// then kept until [`OldPulls::take_ready`].
     pub(crate) fn defer(&mut self, replica: &Replica, log: &LearnedLog, pull: Pull) -> bool {
         if !waits(replica, log, pull.1) {
+            self.0.retain(|(from, ..)| *from != pull.0);
             return false;
         }
         probe!(reachable, "window: a catch-up answer waits for old records");
@@ -324,7 +325,8 @@ impl OldPulls {
         true
     }
 
-    /// Take the requests that no longer wait.
+    /// Take the requests that no longer wait: their first record came back, or
+    /// the floor passed it, and the answer is the trim point.
     pub(crate) fn take_ready(&mut self, replica: &Replica, log: &LearnedLog) -> Vec<Pull> {
         let pulls = std::mem::take(&mut self.0);
         let (kept, ready) = pulls
@@ -332,6 +334,15 @@ impl OldPulls {
             .partition(|(_, from, _)| waits(replica, log, *from));
         self.0 = kept;
         ready
+    }
+
+    /// Check that each kept request names a slot at or above `floor`: the disk
+    /// holds no record below it.
+    pub(crate) fn assert_invariants(&self, floor: Slot) {
+        assert!(
+            self.0.iter().all(|(_, from, _)| *from >= floor),
+            "a request that waits names a retained slot"
+        );
     }
 
     /// What `replica` over `log` waits for, a bounded part of it: its fold and

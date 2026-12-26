@@ -119,3 +119,140 @@ fn a_read_below_the_window_names_the_slots_on_disk() {
     };
     assert_eq!(page.records.len(), 1);
 }
+
+/// The request of a learner that waits for old records ends when a truncation
+/// drops them: the answer is the trim point, and the node names no slot that its
+/// disk dropped.
+#[test]
+fn a_truncation_answers_the_learner_that_waits() {
+    let mut nodes = small_leader();
+    nodes[0].step(Message::CatchUpRequest {
+        from: NodeId(1),
+        from_slot: Slot(1),
+        table_from: None,
+    });
+    assert_eq!(nodes[0].recalls(), vec![Slot(1), Slot(2)]);
+    let _ = nodes[0].propose_anonymous_control(Control::Truncate {
+        leader: LeaderUuid(1),
+        up_to: Seq(2),
+        seen: Seq(u64::MAX),
+    });
+    // Every record below the new floor is folded and old, so the cut needs no
+    // record and lands before the disk answers.
+    let mut answers = Vec::new();
+    for _ in 0..8 {
+        let sent = drain(&mut nodes[0]);
+        let to_learner = sent.iter().filter(|(to, _)| *to == NodeId(1));
+        answers.extend(to_learner.filter_map(|(_, m)| match m {
+            Message::TrimmedTo { point, .. } => Some(*point),
+            _ => None,
+        }));
+        for (to, m) in sent {
+            let peer = usize::try_from(to.0).expect("an index");
+            nodes[peer].step(m);
+            for (_, reply) in drain(&mut nodes[peer]) {
+                nodes[0].step(reply);
+            }
+        }
+    }
+    let floor = nodes[0].learned_floor();
+    assert_eq!(floor, nodes[0].replica().window(), "the truncation landed");
+    assert_eq!(nodes[0].recalls(), vec![], "nothing waits");
+    assert_eq!(answers.first(), Some(&floor), "the request has its answer");
+}
+
+/// A leader that holds a slot which its waiting fold did not reach ignores the
+/// `Recover` of a follower that missed it.
+#[test]
+fn a_recover_for_a_held_slot_opens_no_round_while_the_fold_waits() {
+    let mut nodes = small_leader();
+    let _ = nodes[0].propose_entry(entry(1, 0, 10));
+    pump(&mut nodes, 0);
+    assert!(nodes[0].replica().fold_waits() && nodes[0].replica().is_chosen(Slot(3)));
+    let ballot = nodes[0].ballot();
+    nodes[0].step(Message::Recover {
+        from: NodeId(1),
+        ballot,
+        slot: Slot(3),
+    });
+    assert!(nodes[0].is_leader() && nodes[0].ballot() == ballot);
+}
+
+/// A fold that waits for an old record below a damaged one still reports the
+/// damaged slot as its need: the node pulls it, and never counts it as held.
+#[test]
+fn a_fold_that_waits_names_the_hole_above_it() {
+    let mut nodes = small_leader();
+    // Slot 3 is one more write, slot 4 a retry of slot 1, slot 5 a write.
+    for seq in [2, 0, 3] {
+        let _ = nodes[0].propose_entry(entry(1, seq, 10));
+        pump(&mut nodes, 0);
+        let records = on_disk(&nodes[1], &nodes[0].recalls());
+        if !records.is_empty() {
+            nodes[0].recalled(records);
+        }
+    }
+    for _ in 0..3 {
+        nodes[0].tick();
+        pump(&mut nodes, 0);
+    }
+    let healed = on_disk(&nodes[1], &[Slot(3)]);
+    let mut disk = MemStorage::from_node(&nodes[1]);
+    disk.rot_learned(Slot(3));
+    disk.rot_learned(Slot(5));
+    let mut n = ColocatedNode::new(&disk, SMALL);
+    for _ in 0..2 {
+        nodes[0].tick();
+        for (to, beat) in drain(&mut nodes[0]) {
+            if to == NodeId(1) {
+                n.step(beat);
+            }
+        }
+        let _ = drain(&mut n);
+    }
+    assert_eq!(n.replica().window(), Slot(3), "the old records are on disk");
+    n.step(Message::CatchUpResponse {
+        from: NodeId(0),
+        entries: healed,
+        ends: None,
+    });
+    assert!(n.replica().fold_waits(), "the retry at slot 4 reads slot 1");
+    assert_eq!(n.replica().fold_hole(), Some(Slot(5)));
+}
+
+/// A crash that keeps the chosen index over a `Truncate` and loses the cut of
+/// the log: the boot folds the truncation again and cuts the log.
+#[test]
+fn a_boot_cuts_the_log_of_a_truncation_that_lost_its_cut() {
+    let mut nodes = small_leader();
+    let mut disk = MemStorage::from_node(&nodes[1]);
+    let _ = nodes[0].propose_anonymous_control(Control::Truncate {
+        leader: LeaderUuid(1),
+        up_to: Seq(1),
+        seen: Seq(u64::MAX),
+    });
+    let sent = drain(&mut nodes[0]);
+    deliver_all(&mut nodes, sent);
+    pump(&mut nodes, 0);
+    let cut = nodes[1].learned_floor();
+    assert!(cut > Slot(0), "the truncation cut the log");
+    let slot = nodes[1].replica().chosen_index().expect("a chosen slot");
+    let (ballot, command) = nodes[1].learned_record(slot).expect("held");
+    disk.apply(&[
+        WriteOp::Learned {
+            slot,
+            ballot,
+            command: command.clone(),
+        },
+        WriteOp::SetChosenIndex(slot),
+    ]);
+    let mut n = ColocatedNode::new(&disk, Limits::DEFAULT);
+    assert_eq!(n.learned_floor(), cut);
+    let writes = n.ready().writes().to_vec();
+    assert!(
+        writes
+            .iter()
+            .any(|op| matches!(op, WriteOp::Truncate { first, .. } if *first == cut)),
+        "the first batch writes the cut"
+    );
+}

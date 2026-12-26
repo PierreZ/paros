@@ -182,6 +182,11 @@ impl ColocatedNode {
             );
             return;
         }
+        if self.replica.fold_waits() && self.replica.is_chosen(slot) {
+            // The slot is chosen here, and the walk waits for this node's own
+            // disk below it: the next beats name it.
+            return;
+        }
         if self.probe_holds(slot) {
             // The repair probe of this leadership holds the slot (Case 3):
             // it keeps asking the members that did not answer, and it

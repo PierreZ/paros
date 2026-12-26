@@ -999,6 +999,7 @@ impl ReplicaNode {
         self.log.drop_below(first);
         self.pending_writes
             .push(WriteOp::Truncate { first, sealed });
+        self.answer_old_pulls();
         assert!(
             self.pending_writes.len() == writes + 1,
             "a truncation is one durable write"
@@ -1026,6 +1027,7 @@ impl ReplicaNode {
             state: sealed,
         });
         self.counters.trim_jumps += 1;
+        self.answer_old_pulls();
         assert!(
             self.log.floor() == point,
             "a replica's trim jump lands its floor on the point"
@@ -1058,6 +1060,7 @@ impl ReplicaNode {
             "a replica's floor never outruns its chosen prefix"
         );
         self.replica.assert_invariants(self.log.floor());
+        self.old_pulls.assert_invariants(self.log.floor());
         let retained = self.replica.chosen_in_memory();
         // The records are exactly the slots the replica knows chosen, from its
         // window up: one
@@ -1289,12 +1292,18 @@ impl ReplicaNode {
         let marks = self.marks();
         self.log.recall(self.replica.window(), records);
         self.advance();
-        for (from, from_slot, table_from) in self.old_pulls.take_ready(&self.replica, &self.log) {
-            self.on_catchup_request(from, from_slot, table_from);
-        }
+        self.answer_old_pulls();
         self.log.forget_recalled(self.replica.fold_reads());
         self.assert_marks_monotone(marks);
         self.assert_invariants();
+    }
+
+    /// Answer the requests that waited for old records and no longer do, as
+    /// the node's method of this name.
+    fn answer_old_pulls(&mut self) {
+        for (from, from_slot, table_from) in self.old_pulls.take_ready(&self.replica, &self.log) {
+            self.on_catchup_request(from, from_slot, table_from);
+        }
     }
 
     /// The node whose beat this replica heard last, if any.

@@ -70,7 +70,8 @@ consensus_sim::for_each_flavor!(walks);
 
 /// Every flavor again with no memory for old learned records
 /// ([`Flavor::small_memory`]): a truncation, a retry, a catch-up and a reboot
-/// that need old records, in every kind of cell.
+/// that need old records, in every kind of cell. A flavor whose disk damages
+/// records damages an old one too.
 macro_rules! small_memory {
     ($($flavor:ident),* $(,)?) => {
         mod small_memory {
@@ -79,12 +80,16 @@ macro_rules! small_memory {
                 #[test]
                 fn $flavor() {
                     let flavor = Flavor::$flavor().small_memory();
+                    let mut sites = vec![reach::RECALLED, reach::RECALL_LATE];
+                    if flavor.reach.contains(&reach::SCRUBBED) {
+                        sites.push(reach::RECALL_DAMAGED);
+                    }
                     let walk = Walk::<Cluster>::new()
                         .seeds(flavor.seeds)
                         .chaos_steps(flavor.chaos_steps)
                         .deliveries_per_step(flavor.deliveries, 8)
                         .model(move |cx| Cluster::build(flavor.clone(), cx));
-                    campaign(&walk, &[reach::RECALLED, reach::RECALL_LATE]);
+                    campaign(&walk, &sites);
                 }
             )*
         }

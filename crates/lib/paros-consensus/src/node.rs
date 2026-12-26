@@ -807,6 +807,7 @@ impl ColocatedNode {
         // below `first` are needed until `f + 1` learners hold the slots, and
         // here one learner is known to.
         self.drop_work_below(first);
+        self.answer_old_pulls();
         // Postconditions: the floor strictly rose (the no-op path returned
         // above) and stayed clamped inside the chosen prefix.
         assert!(

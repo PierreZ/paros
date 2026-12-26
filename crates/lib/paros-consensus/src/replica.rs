@@ -770,9 +770,9 @@ impl Replica {
         self.folded
     }
 
-    /// The slot the fold is stopped at, when it is stopped below the first
-    /// unchosen slot: a slot of the prefix whose value this node does not
-    /// hold, that a catch-up must bring back before anything past it applies.
+    /// The first slot below the first unchosen one whose value this node does
+    /// not hold: a catch-up must bring it back before anything past it
+    /// applies. The fold is stopped at it, or waits for an old record below it.
     ///
     /// # Panics
     ///
@@ -780,9 +780,18 @@ impl Replica {
     /// fails: a programmer error, never an operating condition.
     #[must_use]
     pub fn fold_hole(&self) -> Option<Slot> {
-        // A fold that waits for an old record holds its slot.
-        let stops = self.folded < self.first_unchosen() && !self.fold_waits();
-        let hole = stops.then_some(self.folded);
+        let mut hole = self.folded;
+        if self.fold_waits() {
+            // A fold that waits for an old record holds its slot, and may hold
+            // more slots before the hole.
+            for held in self.chosen.range(self.folded..) {
+                if *held != hole {
+                    break;
+                }
+                hole = Slot(hole.0 + 1);
+            }
+        }
+        let hole = (hole < self.first_unchosen()).then_some(hole);
         if let Some(hole) = hole {
             // The fold stops only at a slot of the prefix it does not hold.
             assert!(
