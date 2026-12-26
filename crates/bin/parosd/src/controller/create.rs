@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 use std::net::SocketAddr;
 
 use moonpool_buggify::{buggify_named, hint};
-use moonpool_core::RandomProvider;
+use moonpool_core::{LocalTimeProvider, RandomProvider};
 use moonpool_rpc::{IncomingRequest, ReplyHandle, RpcMethod, RpcProviders};
 use paros_client::forming;
 use paros_consensus::journal::JournalId;
@@ -24,13 +24,15 @@ use paros_control::cell::{
     Answer, Cell, Command, Creation, Done, JournalName, MachineId, Refusal, Report, RequestId,
     Step, TenantId, TenantName, View,
 };
+use paros_metrics::Metrics;
 use paros_protocol::{CreateReply, CreateRequest, CreateTenantRequest, Status};
 use paros_replicated_state_machine::journal::Journal;
 
-use super::Reigning;
 use super::health::ask;
+use super::{CallerOf, Reigning};
 use crate::answer;
 use crate::machine::MachineError;
+use crate::metrics::Caller;
 use crate::watch::Watch;
 
 /// How many random ids the controller draws for one request. Two equal ones
@@ -39,15 +41,17 @@ const DRAWS: usize = 3;
 
 /// Gives its answer to the caller of a request: the outcome of a command, or
 /// `None` for "not ready".
-pub(super) type Reply = Box<dyn FnOnce(Option<Outcome>) + Send + Sync>;
+pub(super) type Reply<C> = Box<dyn FnOnce(C, Option<Outcome>) + Send + Sync>;
 
 /// What became of a command.
 pub(super) type Outcome = Result<Done, Refusal>;
 
 /// A request that the controller took.
-pub(super) struct Asked {
+pub(super) struct Asked<C> {
     what: What,
-    reply: Reply,
+    /// Who asked.
+    caller: C,
+    reply: Reply<C>,
 }
 
 /// What a request asks.
@@ -69,30 +73,33 @@ pub(super) enum What {
     },
 }
 
-fn replies<M: RpcMethod<Reply = CreateReply>>(reply: ReplyHandle<M>) -> Reply {
-    Box::new(move |outcome| {
-        // A caller that left does not read its answer.
-        let _ = reply.send(&outcome.map_or_default(answer::created));
-    })
+fn replies<'a, T: LocalTimeProvider, N: Metrics, M: RpcMethod<Reply = CreateReply>>(
+    reply: ReplyHandle<M>,
+) -> Reply<Caller<'a, T, N>> {
+    Box::new(move |caller, outcome| caller.gets(reply, &outcome.map_or_default(answer::created)))
 }
 
 /// Tells the caller that its request has no meaning.
-fn refuse<M: RpcMethod<Reply = CreateReply>>(reply: ReplyHandle<M>) {
-    let _ = reply.send(&CreateReply {
+fn refuse<T: LocalTimeProvider, N: Metrics, M: RpcMethod<Reply = CreateReply>>(
+    caller: Caller<'_, T, N>,
+    reply: ReplyHandle<M>,
+) {
+    let answer = CreateReply {
         status: Status::BadRequest.into(),
         ..CreateReply::default()
-    });
+    };
+    caller.gets(reply, &answer);
 }
 
-impl Asked {
+impl<'a, T: LocalTimeProvider, N: Metrics> Asked<Caller<'a, T, N>> {
     /// The request to create a journal. A bad one gets its answer here.
-    pub(super) fn journal<M>(asked: IncomingRequest<M>) -> Option<Self>
+    pub(super) fn journal<M>(caller: Caller<'a, T, N>, asked: IncomingRequest<M>) -> Option<Self>
     where
         M: RpcMethod<Request = CreateRequest, Reply = CreateReply>,
     {
         let IncomingRequest { request, reply } = asked;
         let Some((tenant, name, id)) = answer::creation(&request) else {
-            refuse(reply);
+            refuse(caller, reply);
             return None;
         };
         let what = What::Journal {
@@ -101,35 +108,43 @@ impl Asked {
             request: id,
             position: request.position,
         };
-        Some(Self::new(what, replies(reply)))
+        Some(Self::new(what, caller, replies(reply)))
     }
 
     /// The request to create a tenant. A bad one gets its answer here.
-    pub(super) fn tenant<M>(asked: IncomingRequest<M>) -> Option<Self>
+    pub(super) fn tenant<M>(caller: Caller<'a, T, N>, asked: IncomingRequest<M>) -> Option<Self>
     where
         M: RpcMethod<Request = CreateTenantRequest, Reply = CreateReply>,
     {
         let IncomingRequest { request, reply } = asked;
         let Some((name, request)) = answer::tenant_creation(&request) else {
-            refuse(reply);
+            refuse(caller, reply);
             return None;
         };
         let what = What::Tenant { name, request };
-        Some(Self::new(what, replies(reply)))
+        Some(Self::new(what, caller, replies(reply)))
     }
 
-    pub(super) fn new(what: What, reply: Reply) -> Self {
-        Self { what, reply }
+    pub(super) fn new(
+        what: What,
+        caller: Caller<'a, T, N>,
+        reply: Reply<Caller<'a, T, N>>,
+    ) -> Self {
+        Self {
+            what,
+            caller,
+            reply,
+        }
     }
 
     /// Gives the caller the outcome of its command.
     fn answer(self, outcome: Outcome) {
-        (self.reply)(Some(outcome));
+        (self.reply)(self.caller, Some(outcome));
     }
 
     /// The caller asks again.
     pub(super) fn not_ready(self) {
-        (self.reply)(None);
+        (self.reply)(self.caller, None);
     }
 }
 
@@ -174,7 +189,7 @@ fn draw<I>(
     created
 }
 
-impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
+impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
     /// Reads the control journal to its end, before a write. `false` when the
     /// controller may not write now.
     pub(super) async fn reads(&mut self) -> Result<bool, MachineError> {
@@ -195,7 +210,10 @@ impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
 
     /// Does what `asked` asks, and answers it. The request waits when its
     /// write has no answer.
-    pub(super) async fn carry_out(&mut self, asked: Asked) -> Result<(), MachineError> {
+    pub(super) async fn carry_out(
+        &mut self,
+        asked: Asked<CallerOf<'a, P, W>>,
+    ) -> Result<(), MachineError> {
         if !self.reads().await? {
             asked.not_ready();
             return Ok(());

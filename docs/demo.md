@@ -156,13 +156,19 @@ parosctl status                          # The cell is available.
   The memory grows with each write, and a restart does not free it: a write of one short
   record costs a machine about 1 kB. Many records in one command cost far less for each
   record, because they share their writes.
+- `http://10.213.45.11:5500/metrics`, to `10.213.45.15`: the numbers of each machine
+  for a Prometheus server on this host (on Linux: Docker on macOS does not give the
+  host these addresses). `paros_cell_controller` is 1 on one machine,
+  `paros_cell_machines` says there how many answer, and the rate of
+  `paros_store_write_time_seconds_total` over the one of `paros_store_writes_total` is
+  the time of a disk write.
 - `docker compose stop`: the cell stops, and the records stay.
 - `docker compose down -v`: the cell and its records are deleted.
 
 ## With no Docker
 
 `nix run .#cell` runs the five machines as processes of your host, at 127.0.0.1,
-with ports 4501 to 4505. It builds with cargo, so a small change of the code runs
+with ports 4501 to 4505, and their numbers at 5501 to 5505. It builds with cargo, so a small change of the code runs
 sooner, and it is the one for work on paros itself. Its shell has `parosctl` and
 `cell`:
 
@@ -171,6 +177,7 @@ cell kill 2                              # start, stop, restart, pause, resume, 
 cell kill controller
 cell ps                                  # process, CPU, memory and disk
 cell logs 1
+cell metrics controller                  # its numbers, as Prometheus reads them
 cell down                                # the records stay
 cell clean                               # the records are deleted
 ```

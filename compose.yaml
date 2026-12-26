@@ -14,6 +14,8 @@ x-machine: &machine
   environment: &cell
     PAROS_CELL: 10.213.45.11:4500,10.213.45.12:4500,10.213.45.13:4500,10.213.45.14:4500,10.213.45.15:4500
     PAROSD_LOG: ${PAROSD_LOG:-info}
+    # The numbers of each machine, at http://10.213.45.11:5500/metrics and so on.
+    PAROSD_METRICS: 0.0.0.0:5500
   # parosd ends with 75 when its disk or its network failed: start it again. Each
   # other code (70: a wrong flag or a bug) ends the container. Compose cannot
   # tell them apart, so this loop does.

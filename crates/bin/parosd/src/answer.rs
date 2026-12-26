@@ -14,6 +14,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
+use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::IncomingRequest;
 use paros_consensus::journal::Seq;
 use paros_control::cell::health::TaskHealth;
@@ -21,12 +22,15 @@ use paros_control::cell::{
     self, Cell, CellId, Done, JournalName, MachineId, Manifest, Refusal, RequestId, Task,
     TenantName, View,
 };
+use paros_metrics::Metrics;
 use paros_protocol::{
     CatalogRef, CatalogRequest, CellControllerRef, CellControllerRequest, CreateReply,
     CreateRequest, CreateTenantRequest, FormationRef, Health, HealthReply, ListReply, ListRequest,
     ListTenantsRequest, Listed, MachineHealth, MachineOf, MachinesReply, OpenReply, OpenRequest,
     PlanReply, RegisterReply, RegisterRequest, ReportReply, Status, TaskReport, ToCell, WhereReply,
 };
+
+use crate::metrics::Caller;
 
 /// The most names of one page of [`list`] and [`list_tenants`].
 pub const PAGE: usize = 1000;
@@ -57,19 +61,23 @@ pub fn is_for(cell: Option<CellId>, request: &impl ToCell) -> bool {
 
 /// Gives the answer [`Status::OtherCell`] in place of the one of the call.
 macro_rules! other_cell {
-    ($reply:expr, $type:ident) => {{
-        // A caller that left does not read its answer.
-        let _ = $reply.send(&$type {
+    ($caller:ident, $reply:expr, $type:ident) => {{
+        let answer = $type {
             status: Status::OtherCell.into(),
             ..$type::default()
-        });
+        };
+        $caller.gets($reply, &answer);
         None
     }};
 }
 
 /// `request`, when a machine in `cell` serves it. Any other one gets its answer
 /// here.
-pub(crate) fn catalog_of(cell: Option<CellId>, request: CatalogRequest) -> Option<CatalogRequest> {
+pub(crate) fn catalog_of<T: LocalTimeProvider, M: Metrics>(
+    cell: Option<CellId>,
+    request: CatalogRequest,
+    caller: Caller<'_, T, M>,
+) -> Option<(Caller<'_, T, M>, CatalogRequest)> {
     let is_for = match &request {
         CatalogRequest::Open(asked) => is_for(cell, &asked.request),
         CatalogRequest::List(asked) => is_for(cell, &asked.request),
@@ -79,23 +87,24 @@ pub(crate) fn catalog_of(cell: Option<CellId>, request: CatalogRequest) -> Optio
         CatalogRequest::Machines(asked) => is_for(cell, &asked.request),
     };
     if is_for {
-        return Some(request);
+        return Some((caller, request));
     }
     match request {
-        CatalogRequest::Open(asked) => other_cell!(asked.reply, OpenReply),
-        CatalogRequest::List(asked) => other_cell!(asked.reply, ListReply),
-        CatalogRequest::ListTenants(asked) => other_cell!(asked.reply, ListReply),
-        CatalogRequest::Plan(asked) => other_cell!(asked.reply, PlanReply),
-        CatalogRequest::Report(asked) => other_cell!(asked.reply, ReportReply),
-        CatalogRequest::Machines(asked) => other_cell!(asked.reply, MachinesReply),
+        CatalogRequest::Open(asked) => other_cell!(caller, asked.reply, OpenReply),
+        CatalogRequest::List(asked) => other_cell!(caller, asked.reply, ListReply),
+        CatalogRequest::ListTenants(asked) => other_cell!(caller, asked.reply, ListReply),
+        CatalogRequest::Plan(asked) => other_cell!(caller, asked.reply, PlanReply),
+        CatalogRequest::Report(asked) => other_cell!(caller, asked.reply, ReportReply),
+        CatalogRequest::Machines(asked) => other_cell!(caller, asked.reply, MachinesReply),
     }
 }
 
 /// As [`catalog_of`], for the requests to the controller of `cell`.
-pub(crate) fn controller_of(
+pub(crate) fn controller_of<T: LocalTimeProvider, M: Metrics>(
     cell: CellId,
     request: CellControllerRequest,
-) -> Option<CellControllerRequest> {
+    caller: Caller<'_, T, M>,
+) -> Option<(Caller<'_, T, M>, CellControllerRequest)> {
     let cell = Some(cell);
     let is_for = match &request {
         CellControllerRequest::Create(asked) => is_for(cell, &asked.request),
@@ -104,18 +113,17 @@ pub(crate) fn controller_of(
         CellControllerRequest::Health(asked) => is_for(cell, &asked.request),
     };
     if is_for {
-        return Some(request);
+        return Some((caller, request));
     }
     match request {
-        CellControllerRequest::Create(asked) => other_cell!(asked.reply, CreateReply),
-        CellControllerRequest::CreateTenant(asked) => other_cell!(asked.reply, CreateReply),
+        CellControllerRequest::Create(asked) => other_cell!(caller, asked.reply, CreateReply),
+        CellControllerRequest::CreateTenant(asked) => other_cell!(caller, asked.reply, CreateReply),
         CellControllerRequest::Register(asked) => {
-            let _ = asked.reply.send(&RegisterReply {
-                status: Status::OtherCell.into(),
-            });
+            let status = Status::OtherCell.into();
+            caller.gets(asked.reply, &RegisterReply { status });
             None
         }
-        CellControllerRequest::Health(asked) => other_cell!(asked.reply, HealthReply),
+        CellControllerRequest::Health(asked) => other_cell!(caller, asked.reply, HealthReply),
     }
 }
 
@@ -278,24 +286,24 @@ pub fn machines(cell: Option<&Cell>) -> MachinesReply {
     }
 }
 
-/// The answer to `request` from `cell`.
-pub(crate) fn catalog(cell: Option<&Cell>, held: Option<&Manifest>, request: CatalogRequest) {
-    // A caller that left does not read its answer.
-    let _ = match request {
-        CatalogRequest::Plan(IncomingRequest { reply, .. }) => reply.send(&plan(held)),
-        CatalogRequest::Open(IncomingRequest { request, reply }) => {
-            reply.send(&open(cell, &request))
+/// Gives `caller` the answer to `request` from `cell`.
+pub(crate) fn catalog<T: LocalTimeProvider, M: Metrics>(
+    cell: Option<&Cell>,
+    held: Option<&Manifest>,
+    request: CatalogRequest,
+    caller: Caller<'_, T, M>,
+) {
+    match request {
+        CatalogRequest::Plan(asked) => caller.gets(asked.reply, &plan(held)),
+        CatalogRequest::Open(asked) => caller.gets(asked.reply, &open(cell, &asked.request)),
+        CatalogRequest::List(asked) => caller.gets(asked.reply, &list(cell, &asked.request)),
+        CatalogRequest::ListTenants(asked) => {
+            caller.gets(asked.reply, &list_tenants(cell, &asked.request));
         }
-        CatalogRequest::List(IncomingRequest { request, reply }) => {
-            reply.send(&list(cell, &request))
-        }
-        CatalogRequest::ListTenants(IncomingRequest { request, reply }) => {
-            reply.send(&list_tenants(cell, &request))
-        }
-        CatalogRequest::Machines(IncomingRequest { reply, .. }) => reply.send(&machines(cell)),
+        CatalogRequest::Machines(asked) => caller.gets(asked.reply, &machines(cell)),
         // The machine answers it itself, with `report`.
-        CatalogRequest::Report(_) => return,
-    };
+        CatalogRequest::Report(_) => {}
+    }
 }
 
 /// Whether `cell`, an old state, is enough to answer `request`: it holds the

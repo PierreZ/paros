@@ -41,6 +41,11 @@ pub struct Flags {
     /// machine enters no other cell, also when --cell names the wrong machines.
     #[arg(long, env = "PAROS_CELL_ID", value_name = "ID")]
     pub cell_id: Option<CellId>,
+    /// Answers the numbers of the machine at http://IP:PORT/metrics, for a
+    /// Prometheus server. The port has no credential: use an address that only
+    /// your own network reaches. Without it, no such port is open.
+    #[arg(long, env = "PAROSD_METRICS", value_name = "IP:PORT")]
+    pub metrics: Option<SocketAddr>,
     /// How much the machine logs on stderr: off, error, warn, info, debug or
     /// trace.
     #[arg(
@@ -57,6 +62,8 @@ pub struct Flags {
 pub enum BadFlags {
     /// The address has no port, or no IP that another machine can call.
     Listen(SocketAddr),
+    /// The address of the metrics has no port, or it is the one of the machine.
+    Metrics(SocketAddr),
     /// The directory has no absolute path in UTF-8.
     Data(PathBuf),
 }
@@ -67,6 +74,10 @@ impl fmt::Display for BadFlags {
             Self::Listen(socket) => write!(
                 f,
                 "--listen {socket} is not an address that another machine can call"
+            ),
+            Self::Metrics(at) => write!(
+                f,
+                "--metrics {at} needs a port of its own, and not the one of --listen"
             ),
             Self::Data(dir) => write!(f, "--data {} is not a path in UTF-8", dir.display()),
         }
@@ -87,6 +98,11 @@ impl Flags {
         let listen = self.listen;
         if listen.port() == 0 || listen.ip().is_unspecified() {
             return Err(BadFlags::Listen(listen));
+        }
+        // Every address of the host has the port of the machine too.
+        let taken = |at: SocketAddr| at.port() == 0 || at.port() == listen.port();
+        if let Some(at) = self.metrics.filter(|at| taken(*at)) {
+            return Err(BadFlags::Metrics(at));
         }
         let bad = || BadFlags::Data(self.data.clone());
         let dir = std::path::absolute(&self.data).map_err(|_| bad())?;

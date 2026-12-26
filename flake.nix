@@ -98,6 +98,8 @@
 
             # The scripts of `scripts/`.
             python3
+            # promtool, for the numbers of a machine.
+            prometheus.cli
           ]
           # scripts/demo-cell.sh refuses io_uring to parosd with it.
           ++ lib.optional stdenv.hostPlatform.isLinux strace;

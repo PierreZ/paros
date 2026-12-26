@@ -1,0 +1,294 @@
+//! The judge of the numbers that a machine records (`parosd::metrics`).
+//!
+//! The harness counts what passes at the ports of the tasks by itself, and never
+//! believes the numbers. It compares the two at the end of each life of a
+//! machine, and one time more when the cell is whole. Three rules:
+//!
+//! - **A count is true.** The writes of the stores and the packets are the ones
+//!   that the harness saw, with their outcome.
+//! - **What is taken is given back.** At the end of a life no call waits, no task runs
+//!   and no controller serves.
+//! - **The gauges show the cell.** Once it is whole, one machine says that it is the
+//!   controller, and each one says the tenants and the journals that there are.
+//!
+//! A fourth rule needs two runs: to record changes nothing
+//! ([`Report::seals`](crate::campaign::Report::seals)).
+
+use std::collections::BTreeMap;
+use std::io;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use moonpool_sim::{RandomProvider, SimContext};
+use paros_consensus::NodeId;
+use paros_consensus::membership::MatchmakerId;
+use paros_control::cell::Cell;
+use paros_journal::config::{Address, Role};
+use paros_journal::measured::{NETWORK_PACKETS, STORE_WRITES};
+use paros_journal::ports::Network;
+use paros_journal::wire::Packet;
+use paros_metrics::{Definition, MemoryMetrics, Metrics};
+use parosd::metrics::{CALLS_ACTIVE, CONTROLLER, JOURNALS, MACHINES, TASKS, TENANTS};
+
+use crate::planted::Break;
+
+/// The numbers of a whole cell are the truth.
+pub(crate) const OF_A_CELL: &str = "numbers: the truth of a whole cell";
+
+/// The numbers of a life of a machine are the truth.
+pub(crate) const OF_A_LIFE: &str = "numbers: the truth of a life that ended";
+
+/// How many roles a task can have, one of each.
+const ROLES: [Role; 7] = [
+    Role::Node(NodeId(1)),
+    Role::Matchmaker(MatchmakerId(1)),
+    Role::Controller(NodeId(1)),
+    Role::Batcher(0),
+    Role::Unbatcher(0),
+    Role::ProxyLeader(0),
+    Role::Replica(0),
+];
+
+/// The labels of a series, and its value.
+type Series = BTreeMap<Vec<&'static str>, i128>;
+
+/// What the harness saw in one life of a machine.
+#[derive(Default)]
+struct Truth {
+    writes: Series,
+    packets: Series,
+    tasks: Series,
+}
+
+/// The numbers of one life of a machine, and what the harness saw of it.
+pub struct Numbers {
+    /// `None` when this campaign keeps no numbers.
+    kept: Option<MemoryMetrics>,
+    planted: Option<Break>,
+    ctx: SimContext,
+    truth: Mutex<Truth>,
+}
+
+impl Numbers {
+    /// For a machine that starts. It keeps its numbers when `kept`.
+    pub(crate) fn new(ctx: &SimContext, kept: bool, planted: Option<Break>) -> Self {
+        Self {
+            kept: kept.then(MemoryMetrics::new),
+            planted,
+            ctx: ctx.clone(),
+            truth: Mutex::default(),
+        }
+    }
+
+    fn truth(&self) -> MutexGuard<'_, Truth> {
+        self.truth.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The store of a task of `role` answered a write.
+    pub(crate) fn wrote(&self, role: Role, ok: bool) {
+        let series = vec![role.name(), outcome(ok)];
+        *self.truth().writes.entry(series).or_default() += 1;
+    }
+
+    fn moved(&self, role: Role, direction: &'static str, ok: bool) {
+        let series = vec![role.name(), direction, outcome(ok)];
+        *self.truth().packets.entry(series).or_default() += 1;
+    }
+
+    /// Why the counts of this life are false now.
+    fn false_count(&self) -> Option<String> {
+        let kept = self.kept.as_ref()?;
+        let truth = self.truth();
+        let compare = |metric: &'static Definition, truth: &Series, labels: &[&'static str]| {
+            let (saw, says) = (
+                truth.get(labels).copied().unwrap_or(0),
+                kept.value(metric, labels),
+            );
+            // A series that is not there is as good as a zero.
+            (saw != says.unwrap_or(0)).then(|| {
+                format!(
+                    "{} {labels:?} is {says:?}, and the harness saw {saw}",
+                    metric.name
+                )
+            })
+        };
+        ROLES.iter().find_map(|role| {
+            [OK, FAILED].iter().find_map(|ended| {
+                let writes = STORE_WRITES.definition();
+                compare(writes, &truth.writes, &[role.name(), ended]).or_else(|| {
+                    [SENT, RECEIVED].iter().find_map(|direction| {
+                        let packets = NETWORK_PACKETS.definition();
+                        compare(packets, &truth.packets, &[role.name(), direction, ended])
+                    })
+                })
+            })
+        })
+    }
+
+    /// Why the numbers are false after the end of this life.
+    pub(crate) fn false_after_its_end(&self) -> Option<String> {
+        let kept = self.kept.as_ref()?;
+        let given_back = [
+            CALLS_ACTIVE.definition(),
+            TASKS.definition(),
+            CONTROLLER.definition(),
+            MACHINES.definition(),
+        ];
+        self.false_count().or_else(|| {
+            given_back.into_iter().find_map(|level| {
+                let left = kept.total(level);
+                (left != 0)
+                    .then(|| format!("{} is {left} after the end of the machine", level.name))
+            })
+        })
+    }
+
+    /// Why the numbers of a machine that runs in the whole `cell` are false now.
+    fn false_in(&self, cell: &Cell) -> Option<String> {
+        let kept = self.kept.as_ref()?;
+        let differs = |metric: &'static Definition, labels: &[&'static str], there: i128| {
+            let says = kept.value(metric, labels);
+            (says.unwrap_or(0) != there)
+                .then(|| format!("{} {labels:?} is {says:?}, and it is {there}", metric.name))
+        };
+        let tenants = cell.tenants();
+        let journals: usize = tenants.values().map(|one| one.journals.len()).sum();
+        let tasks = self.truth().tasks.clone();
+        self.false_count()
+            .or_else(|| differs(TENANTS.definition(), &[], tenants.len() as i128))
+            .or_else(|| differs(JOURNALS.definition(), &[], journals as i128))
+            .or_else(|| differs(CALLS_ACTIVE.definition(), &[], 0))
+            .or_else(|| {
+                ROLES.iter().find_map(|role| {
+                    let runs = tasks.get(&[role.name()][..]).copied().unwrap_or(0);
+                    differs(TASKS.definition(), &[role.name()], runs)
+                })
+            })
+    }
+}
+
+/// Why the numbers of `machines`, all that run in the whole `cell`, are false now.
+/// The other machines in service are down.
+pub(crate) fn false_number(
+    cell: &Cell,
+    machines: &BTreeMap<String, Arc<Numbers>>,
+) -> Option<String> {
+    for (ip, numbers) in machines {
+        if let Some(why) = numbers.false_in(cell) {
+            return Some(format!("{ip}: {why}"));
+        }
+    }
+    let kept = || machines.values().filter_map(|one| one.kept.as_ref());
+    let mut controllers = kept().filter(|one| one.total(CONTROLLER.definition()) == 1);
+    let (controller, other) = (controllers.next(), controllers.next());
+    kept().next()?;
+    let (Some(controller), None) = (controller, other) else {
+        return Some("the machines do not say that there is one controller".to_owned());
+    };
+    let sees = |health| controller.value(MACHINES.definition(), &[health]);
+    let in_service = cell.machines().values().filter(|one| one.in_service);
+    let up = machines.len() as i128;
+    let there = (Some(up), Some(in_service.count() as i128 - up));
+    let says = (sees("answers"), sees("silent"));
+    (says != there).then(|| {
+        format!("the controller says {says:?} machines answer and are silent, and it is {there:?}")
+    })
+}
+
+/// It records as [`MemoryMetrics`] does, unless a break changes it.
+impl Metrics for Numbers {
+    fn add(&self, counter: &'static Definition, labels: &[&'static str], by: u64) {
+        let is_forgotten = self.planted == Some(Break::ForgetsAStore)
+            && counter == STORE_WRITES.definition()
+            && labels[0] == "matchmaker";
+        if let Some(kept) = &self.kept
+            && !is_forgotten
+        {
+            if self.planted == Some(Break::RecordingDraws) {
+                let _: u64 = self.ctx.random().random();
+            }
+            kept.add(counter, labels, by);
+        }
+    }
+
+    fn change(&self, level: &'static Definition, labels: &[&'static str], by: i64) {
+        let is_kept = self.planted == Some(Break::KeepsACall)
+            && level == CALLS_ACTIVE.definition()
+            && by < 0
+            && self.ctx.random().random_bool(0.01);
+        if let Some(kept) = &self.kept
+            && !is_kept
+        {
+            kept.change(level, labels, by);
+        }
+    }
+
+    fn set(&self, gauge: &'static Definition, labels: &[&'static str], value: u64) {
+        if let Some(kept) = &self.kept {
+            kept.set(gauge, labels, value);
+        }
+    }
+}
+
+const OK: &str = "ok";
+const FAILED: &str = "failed";
+const SENT: &str = "sent";
+const RECEIVED: &str = "received";
+
+fn outcome(ok: bool) -> &'static str {
+    if ok { OK } else { FAILED }
+}
+
+/// The network of a task as the machine gives it: the harness counts each packet
+/// here, below everything that the harness itself changes. While it lives, the
+/// task runs.
+pub struct Counted<N> {
+    inner: N,
+    role: Role,
+    /// A node that only answers that its store is lost is no task.
+    is_task: bool,
+    numbers: Arc<Numbers>,
+}
+
+impl<N> Counted<N> {
+    pub(crate) fn new(inner: N, role: Role, is_task: bool, numbers: Arc<Numbers>) -> Self {
+        let counted = Self {
+            inner,
+            role,
+            is_task,
+            numbers,
+        };
+        counted.runs(1);
+        counted
+    }
+
+    fn runs(&self, by: i128) {
+        if self.is_task {
+            let mut truth = self.numbers.truth();
+            *truth.tasks.entry(vec![self.role.name()]).or_default() += by;
+        }
+    }
+}
+
+impl<N> Drop for Counted<N> {
+    fn drop(&mut self) {
+        self.runs(-1);
+    }
+}
+
+impl<N: Network> Network for Counted<N> {
+    async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
+        let sent = self.inner.send(to, packet).await;
+        self.numbers.moved(self.role, SENT, sent.is_ok());
+        sent
+    }
+
+    async fn receive(&self) -> io::Result<Packet> {
+        let received = self.inner.receive().await;
+        self.numbers.moved(self.role, RECEIVED, received.is_ok());
+        received
+    }
+
+    fn host(&self, address: &Address) -> String {
+        self.inner.host(address)
+    }
+}

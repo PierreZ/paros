@@ -77,6 +77,7 @@ use crate::creator::{Created, Creator, JOURNALS, TENANT, asked_journals, journal
 use crate::journals;
 use crate::line;
 use crate::neighbour::{self, LostCaller, NEIGHBOUR_PROGRAM, PROGRAM};
+use crate::numbers::{self, OF_A_CELL};
 use crate::planted::Break;
 use crate::record::{LATE_REGISTER, Record};
 use crate::shape::{self, diskless};
@@ -1439,6 +1440,25 @@ impl Runtime {
         self.step(Part::Health, "the health check says the truth", health)
             .await?;
         self.record.count(Part::Health.line());
+        self.record.seal(&self.ctx);
+        let numbers = self.true_numbers(self.far());
+        self.step(Part::Health, "the numbers say the truth", numbers)
+            .await?;
+        self.record.count(OF_A_CELL);
+        Ok(())
+    }
+
+    /// The numbers of the machines say what is there in the whole cell. A call
+    /// comes and goes, and a new controller takes a round to see the machines, so
+    /// this waits for a moment when all of it is true.
+    async fn true_numbers(&self, end: Duration) -> SimulationResult<()> {
+        while let Some(why) = numbers::false_number(&self.cell(), &self.record.numbers()) {
+            if self.over(end) {
+                return Err(failed(format!("numbers: {why}")));
+            }
+            let moment = Duration::from_millis(self.ctx.random().random_range(20..200));
+            self.ctx.time().sleep(moment).await.map_err(failed)?;
+        }
         Ok(())
     }
 

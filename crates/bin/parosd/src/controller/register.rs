@@ -12,38 +12,39 @@
 
 use std::net::SocketAddr;
 
+use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::{IncomingRequest, RpcMethod, RpcProviders};
 use paros_control::cell::{Done, MachineId};
+use paros_metrics::Metrics;
 use paros_protocol::{RegisterReply, RegisterRequest, Status};
 use paros_replicated_state_machine::journal::Journal;
 
 use super::Reigning;
 use super::create::{Asked, Next, What};
+use crate::metrics::Caller;
 use crate::watch::Watch;
 use crate::{answer, events};
 
-impl Asked {
+impl<'a, T: LocalTimeProvider, N: Metrics> Asked<Caller<'a, T, N>> {
     /// The request to register a machine. A bad one gets its answer here.
-    pub(super) fn machine<M>(asked: IncomingRequest<M>) -> Option<Self>
+    pub(super) fn machine<M>(caller: Caller<'a, T, N>, asked: IncomingRequest<M>) -> Option<Self>
     where
         M: RpcMethod<Request = RegisterRequest, Reply = RegisterReply>,
     {
         let IncomingRequest { request, reply } = asked;
-        // A caller that left does not read its answer.
         let Some((machine, socket)) = answer::registration(&request) else {
-            let _ = reply.send(&RegisterReply {
-                status: Status::BadRequest.into(),
-            });
+            let status = Status::BadRequest.into();
+            caller.gets(reply, &RegisterReply { status });
             return None;
         };
         let what = What::Machine { machine, socket };
-        let reply = move |outcome: Option<_>| {
+        let reply = move |caller: Caller<'a, T, N>, outcome: Option<_>| {
             if matches!(outcome, Some(Ok(Done::Registered))) {
                 events::took(socket);
             }
-            let _ = reply.send(&outcome.map_or_default(answer::registered));
+            caller.gets(reply, &outcome.map_or_default(answer::registered));
         };
-        Some(Self::new(what, Box::new(reply)))
+        Some(Self::new(what, caller, Box::new(reply)))
     }
 }
 

@@ -45,7 +45,7 @@ use futures::FutureExt;
 use futures::channel::mpsc::UnboundedSender;
 use futures::future::{self, Either};
 use moonpool_buggify::hint;
-use moonpool_core::{LocalTimeProvider, RandomProvider, TimeError};
+use moonpool_core::{LocalProviders, LocalTimeProvider, RandomProvider, TimeError};
 use moonpool_rpc::{AccessClass, RpcHandle, RpcProviders};
 use paros_client::election::{Error as ElectionError, Leader, Lost};
 use paros_client::{Calls, Election, forming};
@@ -61,6 +61,7 @@ use prost::Message;
 
 use crate::events::Office;
 use crate::machine::{MachineError, Settings};
+use crate::metrics::{CONTROLLER, Called, Caller};
 use crate::watch::{CellJournal, Watch};
 use crate::{answer, journal};
 use create::{Asked, Declared};
@@ -82,6 +83,16 @@ pub struct Machinery<'a, P: RpcProviders, W> {
     pub settings: &'a Settings,
     /// What sees the calls of the controller.
     pub watch: &'a W,
+}
+
+/// A caller that waits for its answer from this machine.
+pub(crate) type CallerOf<'a, P, W> = Caller<'a, <P as LocalProviders>::Time, <W as Watch>::Metrics>;
+
+impl<'a, P: RpcProviders, W: Watch> Machinery<'a, P, W> {
+    /// The caller of `request`, which came now.
+    pub(crate) fn caller_of(&self, request: &impl Called) -> CallerOf<'a, P, W> {
+        Caller::of(request, self.providers.time(), self.watch.metrics())
+    }
 }
 
 /// Runs the candidate of this machine, and the controller while it has the
@@ -157,50 +168,56 @@ struct Requests {
     cell: CellId,
 }
 
+/// A request to the controller, and who asked.
+type Request<'a, P, W> = (CallerOf<'a, P, W>, CellControllerRequest);
+
 impl Requests {
     /// The next request for this cell. One for another cell gets its answer here.
-    async fn next(&mut self) -> Option<CellControllerRequest> {
+    async fn next<'a, P: RpcProviders, W: Watch>(
+        &mut self,
+        on: &Machinery<'a, P, W>,
+    ) -> Option<Request<'a, P, W>> {
         loop {
             let request = self.server.next().await?;
-            if let Some(request) = answer::controller_of(self.cell, request) {
+            let caller = on.caller_of(&request);
+            if let Some(request) = answer::controller_of(self.cell, request, caller) {
                 return Some(request);
             }
         }
     }
 }
 
-/// Answers `request` that this machine cannot serve it now.
-fn refuse(request: CellControllerRequest) {
-    // A caller that left does not read its answer.
+/// Answers a request that this machine cannot serve it now.
+fn refuse<P: RpcProviders, W: Watch>((caller, request): Request<'_, P, W>) {
     match request {
-        CellControllerRequest::Create(asked) => {
-            let _ = asked.reply.send(&CreateReply::default());
-        }
+        CellControllerRequest::Create(asked) => caller.gets(asked.reply, &CreateReply::default()),
         CellControllerRequest::CreateTenant(asked) => {
-            let _ = asked.reply.send(&CreateReply::default());
+            caller.gets(asked.reply, &CreateReply::default());
         }
         CellControllerRequest::Register(asked) => {
-            let _ = asked.reply.send(&RegisterReply::default());
+            caller.gets(asked.reply, &RegisterReply::default());
         }
-        CellControllerRequest::Health(asked) => {
-            let _ = asked.reply.send(&HealthReply::default());
-        }
+        CellControllerRequest::Health(asked) => caller.gets(asked.reply, &HealthReply::default()),
     }
 }
 
 /// Does `work`, and refuses each request that comes meanwhile.
-async fn busy<T>(server: &mut Requests, work: impl Future<Output = T>) -> Result<T, MachineError> {
+async fn busy<P: RpcProviders, W: Watch, T>(
+    on: &Machinery<'_, P, W>,
+    server: &mut Requests,
+    work: impl Future<Output = T>,
+) -> Result<T, MachineError> {
     let mut work = pin!(work.fuse());
     loop {
         futures::select_biased! {
             done = work => return Ok(done),
-            request = server.next().fuse() => refuse(request.ok_or_else(gone)?),
+            request = server.next(on).fuse() => refuse::<P, W>(request.ok_or_else(gone)?),
         }
     }
 }
 
 /// One machine of the cell, as a candidate for the controller.
-struct Candidate<'a, P: RpcProviders, W, J> {
+struct Candidate<'a, P: RpcProviders, W: Watch, J> {
     on: &'a Machinery<'a, P, W>,
     server: Requests,
     control: &'a J,
@@ -236,7 +253,7 @@ impl<P: RpcProviders, W: Watch, J: Journal> Candidate<'_, P, W, J> {
         election: &mut Election<P, T>,
     ) -> Result<(), MachineError> {
         let ended = |error: ElectionError| election_ended(&error);
-        let won = Box::pin(busy(&mut self.server, election.lead())).await?;
+        let won = Box::pin(busy(self.on, &mut self.server, election.lead())).await?;
         let mut term = won.map_err(ended)?;
         let number = term.number();
         let holding = Holding::new(term.lease());
@@ -273,13 +290,13 @@ impl<P: RpcProviders, W: Watch, J: Journal> Candidate<'_, P, W, J> {
                 holding.goes_on(term.lease());
             }
         }
-        let gave_up = Box::pin(busy(&mut self.server, election.resign())).await?;
+        let gave_up = Box::pin(busy(self.on, &mut self.server, election.resign())).await?;
         gave_up.map_err(ended)
     }
 }
 
 /// The reign of one term.
-struct Reigning<'a, P: RpcProviders, W, J> {
+struct Reigning<'a, P: RpcProviders, W: Watch, J> {
     on: &'a Machinery<'a, P, W>,
     server: &'a mut Requests,
     holding: &'a Holding<P::Time>,
@@ -289,12 +306,12 @@ struct Reigning<'a, P: RpcProviders, W, J> {
     /// The controller's own copy of the cell, new for each reign.
     member: Member<Held<'a, J, P::Time>, Cell>,
     /// The request that this controller took, while its write has no answer.
-    asked: Option<Asked>,
+    asked: Option<Asked<CallerOf<'a, P, W>>>,
     /// The new journal of that request, declared to a simulation, while the
     /// state does not show its booking.
     declared: Option<Declared>,
     /// Set from the first time that this reign serves.
-    office: Option<Office>,
+    office: Option<Office<paros_metrics::Held<&'a W::Metrics>>>,
     /// The last checkpoint or truncate did not end well: the time of the next
     /// try.
     compact_at: Option<Duration>,
@@ -353,21 +370,21 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
                         .providers
                         .time()
                         .sleep(self.on.settings.election.poll);
-                    let slept: Result<(), TimeError> = busy(self.server, wait).await?;
+                    let slept: Result<(), TimeError> = busy(self.on, self.server, wait).await?;
                     slept.map_err(|_| gone())?;
                 }
                 Step::Lead(uuid) => {
-                    let led = busy(self.server, self.member.lead(uuid)).await?;
+                    let led = busy(self.on, self.server, self.member.lead(uuid)).await?;
                     if self.ended(&led).await? == Answer::Done {
                         hint!("parosd: the cell controller took the control journal").await;
                     }
                 }
                 Step::Settle => {
-                    let settled = busy(self.server, self.member.settle()).await?;
+                    let settled = busy(self.on, self.server, self.member.settle()).await?;
                     self.ended(&settled).await?;
                 }
                 Step::Sync => {
-                    let read = busy(self.server, self.member.sync()).await?;
+                    let read = busy(self.on, self.server, self.member.sync()).await?;
                     self.ended(&read).await?;
                 }
                 Step::Unbook => {
@@ -379,7 +396,9 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
                     self.rules.ended(Answer::Done, self.now());
                 }
                 Step::Serve => {
-                    self.office.get_or_insert_with(Office::take);
+                    let metrics = self.on.watch.metrics();
+                    self.office
+                        .get_or_insert_with(|| Office::take(CONTROLLER.hold(metrics, [], 1)));
                     self.serve().await?;
                 }
                 Step::Resign => {
@@ -429,7 +448,7 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
         let Some(mut declared) = self.declared.take() else {
             return Ok(());
         };
-        let read = busy(self.server, self.member.sync()).await?;
+        let read = busy(self.on, self.server, self.member.sync()).await?;
         let mut bookings = self.member.state().into_iter().flat_map(Cell::bookings);
         if read.is_ok() && !bookings.any(|one| one.journal == declared.journal) {
             declared.sent = false;
@@ -447,10 +466,10 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
 
     /// The next request. `None` when none comes before the next try of a
     /// truncate, or when none waits while a journal misses a seat.
-    async fn request(&mut self) -> Result<Option<CellControllerRequest>, MachineError> {
+    async fn request(&mut self) -> Result<Option<Request<'a, P, W>>, MachineError> {
         let now = self.now();
         let at = self.missing().map(|_| now).or(self.compact_at);
-        let next = self.server.next();
+        let next = self.server.next(self.on);
         let Some(at) = at else {
             return next.await.map(Some).ok_or_else(gone);
         };
@@ -481,13 +500,13 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
         }
         // The next request has its turn now.
         self.gave_a_seat = false;
-        let Some(request) = self.request().await? else {
+        let Some((caller, request)) = self.request().await? else {
             return Ok(());
         };
         let asked = match request {
-            CellControllerRequest::Create(asked) => Asked::journal(asked),
-            CellControllerRequest::CreateTenant(asked) => Asked::tenant(asked),
-            CellControllerRequest::Register(asked) => Asked::machine(asked),
+            CellControllerRequest::Create(asked) => Asked::journal(caller, asked),
+            CellControllerRequest::CreateTenant(asked) => Asked::tenant(caller, asked),
+            CellControllerRequest::Register(asked) => Asked::machine(caller, asked),
             CellControllerRequest::Health(asked) => {
                 // The wait for the request can outlast the turn, and then the
                 // view is an old one.
@@ -496,8 +515,7 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
                 } else {
                     HealthReply::default()
                 };
-                // A caller that left does not read its answer.
-                let _ = asked.reply.send(&reply);
+                caller.gets(asked.reply, &reply);
                 None
             }
         };

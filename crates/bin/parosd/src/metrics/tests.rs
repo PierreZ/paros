@@ -1,0 +1,104 @@
+use std::cell::Cell;
+
+use moonpool_core::{DiskSpace, TimeError};
+use paros_metrics::{MemoryMetrics, check_definitions};
+
+use super::*;
+
+#[test]
+fn the_definitions_are_sound() {
+    let all: Vec<_> = definitions().collect();
+    assert_eq!(check_definitions(&all), Ok(()));
+}
+
+/// A clock that a test moves.
+#[derive(Clone, Default)]
+struct Hand(std::rc::Rc<Cell<Duration>>);
+
+impl LocalTimeProvider for Hand {
+    async fn sleep(&self, _: Duration) -> Result<(), TimeError> {
+        pending().await
+    }
+
+    fn now(&self) -> Duration {
+        self.0.get()
+    }
+
+    fn timer(&self) -> Duration {
+        self.now()
+    }
+
+    fn wall_clock(&self) -> Duration {
+        self.now()
+    }
+
+    async fn timeout<F, T>(&self, _: Duration, future: F) -> Result<T, TimeError>
+    where
+        F: Future<Output = T>,
+    {
+        Ok(future.await)
+    }
+}
+
+struct Open;
+
+impl Called for Open {
+    fn call(&self) -> &'static str {
+        "Catalog.open"
+    }
+}
+
+#[test]
+fn a_caller_that_nobody_answers_is_a_dropped_one() {
+    let (metrics, hand) = (MemoryMetrics::new(), Hand::default());
+    let caller = Caller::of(&Open, &hand, &metrics);
+    assert_eq!(metrics.total(CALLS_ACTIVE.definition()), 1);
+    // Each outcome is there from the first call on, so that a rate of it starts
+    // from zero.
+    let ended = |outcome| metrics.value(CALLS.definition(), &["Catalog.open", outcome]);
+    assert_eq!([OK, REFUSED, AGAIN, DROPPED].map(ended), [Some(0); 4]);
+    hand.0.set(Duration::from_millis(7));
+    drop(caller);
+    assert_eq!(
+        [OK, REFUSED, AGAIN, DROPPED].map(ended),
+        [0, 0, 0, 1].map(Some)
+    );
+    assert_eq!(metrics.total(CALL_TIME.definition()), 7_000_000);
+    assert_eq!(metrics.total(CALLS_ACTIVE.definition()), 0);
+}
+
+fn sample_of(process: u64, disk_free: Option<u64>) -> SystemSample {
+    SystemSample {
+        at: Duration::ZERO,
+        process_cpu: Duration::from_nanos(process),
+        cores: 4,
+        machine_busy: Duration::ZERO,
+        machine_total: Duration::from_nanos(50),
+        run_loop_busy: None,
+        disk: None,
+        space: disk_free.map(|free_bytes| DiskSpace {
+            total_bytes: 100,
+            free_bytes,
+        }),
+    }
+}
+
+#[test]
+fn a_counter_of_the_host_takes_what_came_since_the_last_reading() {
+    let (metrics, mut host) = (MemoryMetrics::new(), Host::default());
+    for (process, free) in [(5, 90), (12, 80)] {
+        host.says(&metrics, &sample_of(process, Some(free)));
+    }
+    assert_eq!(metrics.value(PROCESS_CPU.definition(), &[]), Some(12));
+    assert_eq!(metrics.value(DISK_FREE.definition(), &[]), Some(80));
+    // A host that gives a smaller sum does not take the counter back.
+    host.says(&metrics, &sample_of(3, None));
+    assert_eq!(metrics.value(PROCESS_CPU.definition(), &[]), Some(12));
+}
+
+#[test]
+fn what_the_host_does_not_know_has_no_series() {
+    let metrics = MemoryMetrics::new();
+    Host::default().says(&metrics, &sample_of(0, None));
+    assert_eq!(metrics.families(), []);
+}

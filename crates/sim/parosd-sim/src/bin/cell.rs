@@ -35,7 +35,7 @@
 //!   `opens-old`,
 //!   `opens-by-name-alone`, `lists-an-old-state`, `stores-another-value`,
 //!   `forgets-a-record`, `init-changes-the-plan`, `serves-any-cell`,
-//!   `names-no-cell`.
+//!   `names-no-cell`, `forgets-a-store`, `keeps-a-call`.
 
 use std::process::ExitCode;
 
@@ -77,7 +77,7 @@ fn main() -> ExitCode {
              |never-truncates|truncates-at-once|stops-with-no-fault\
              |never-seats|never-books|few-spares|opens-old\
              |opens-by-name-alone|lists-an-old-state|stores-another-value|forgets-a-record\
-             |init-changes-the-plan|serves-any-cell|names-no-cell \
+             |init-changes-the-plan|serves-any-cell|names-no-cell|forgets-a-store|keeps-a-call \
              <level> <seeds> [<machines>] \
              | cell replay|replay-beside|replay-waves|replay-aimed|replay-replaces <level> <seed> [<machines>] \
              | cell judge <report>..."
@@ -202,6 +202,8 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "never-truncates" => Break::NeverTruncates,
                 "truncates-at-once" => Break::TruncatesAtOnce,
                 "stops-with-no-fault" => Break::StopsWithNoFault,
+                "forgets-a-store" => Break::ForgetsAStore,
+                "keeps-a-call" => Break::KeepsACall,
                 "init-changes-the-plan" => Break::InitChangesThePlan,
                 "lists-an-old-state" => Break::ListsAnOldState,
                 "opens-by-name-alone" => Break::OpensByNameAlone,

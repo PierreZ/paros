@@ -9,6 +9,8 @@ use moonpool_core::LocalStorageProvider;
 use moonpool_rpc::RpcProviders;
 use paros_control::cell::{Description, Task};
 use paros_journal::config::{JournalConfig as ConfigOfJournal, Role};
+use paros_journal::measured::{MeasuredNetwork, MeasuredStorage};
+use paros_journal::ports::{Network, Storage};
 use paros_journal::shard;
 use paros_journal::task::{
     Policy, TaskError, run_batcher, run_controller, run_lost_node, run_matchmaker, run_node,
@@ -23,6 +25,7 @@ use crate::copies;
 use crate::disk::{format_replica, store_dir};
 use crate::events::Ended;
 use crate::machine::MachineError;
+use crate::metrics::{self, Exact, SLOW_WRITE, TASKS};
 use crate::watch::Watch;
 
 /// A task to run, from its store.
@@ -77,8 +80,9 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
         // The next network of a task takes the place of the one before.
         let network = || {
             let network = self.journals.network(&journal.config(), me)?;
-            Ok::<_, std::io::Error>(self.watch.network(task, network))
+            Ok::<_, std::io::Error>(self.watch.network(task, self.counts(task, network)))
         };
+        let runs = || TASKS.hold(self.watch.metrics(), [task.role.name()], 1);
         let clock = MoonpoolClock(self.providers.time().clone());
         let random = MoonpoolRandom(self.providers.random().clone());
         let (storage, store) = (self.storage.clone(), self.store.clone());
@@ -88,9 +92,11 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
                 let of = journal_id(task.journal, StoreKind::Node, id.0);
                 if !lost {
                     let kept = NodeStore::new(storage, &dir, of, store);
-                    let kept = self.watch.node(task, kept);
+                    let kept = self.watch.node(task, self.measures(task, kept));
                     let node = run_node(&config, id, kept, network()?, clock, random);
+                    let runs = runs();
                     let ended = Box::pin(node).await;
+                    drop(runs);
                     if !self.is_lost(task, &journal, &dir, &ended).await? {
                         ended?;
                         self.tell(task, Ended::Retired);
@@ -100,9 +106,10 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
                 Ok(run_lost_node(&config, id, network()?).await?)
             }
             Role::Matchmaker(id) => {
+                let _runs = runs();
                 let of = journal_id(task.journal, StoreKind::Matchmaker, id.0);
                 let kept = MatchmakerStore::new(storage, &dir, of, store);
-                let kept = self.watch.matchmaker(task, kept);
+                let kept = self.watch.matchmaker(task, self.measures(task, kept));
                 let matchmaker = run_matchmaker(&config, id, kept, network()?, clock);
                 let ended = Box::pin(matchmaker).await;
                 // It never serves again, and the journal replaces it.
@@ -112,19 +119,28 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
                 Ok(ended?)
             }
             Role::Controller(id) => {
+                let _runs = runs();
                 let policy = self.policy;
                 let run = run_controller(&config, id, network()?, clock, random, policy);
                 Ok(Box::pin(run).await?)
             }
             // These three keep nothing on disk: they end only with the process.
             Role::Batcher(index) => {
+                let _runs = runs();
                 Ok(Box::pin(run_batcher(&config, index, network()?, clock)).await?)
             }
             Role::ProxyLeader(index) => {
+                let _runs = runs();
                 Ok(Box::pin(run_proxy_leader(&config, index, network()?)).await?)
             }
-            Role::Unbatcher(index) => Ok(run_unbatcher(&config, index, network()?).await?),
-            Role::Replica(index) => Box::pin(self.replica(task, index, &config)).await,
+            Role::Unbatcher(index) => {
+                let _runs = runs();
+                Ok(run_unbatcher(&config, index, network()?).await?)
+            }
+            Role::Replica(index) => {
+                let _runs = runs();
+                Box::pin(self.replica(task, index, &config)).await
+            }
         }
     }
 
@@ -143,10 +159,10 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
         loop {
             let (storage, store) = (self.storage.clone(), self.store.clone());
             let kept = NodeStore::new(storage.clone(), &dir, of, store.clone());
-            let kept = self.watch.replica(task, kept);
+            let kept = self.watch.replica(task, self.measures(task, kept));
             // It takes the place of the network of the run before.
             let network = self.journals.network(config, me)?;
-            let network = self.watch.network(task, network);
+            let network = self.watch.network(task, self.counts(task, network));
             let clock = MoonpoolClock(self.providers.time().clone());
             let ended = run_replica(config, index, kept, network, clock).await;
             if lost(&ended).is_none() {
@@ -160,7 +176,23 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
         }
     }
 
+    /// The `network` of `task`, which counts its packets.
+    fn counts<N: Network>(&self, task: Task, network: N) -> MeasuredNetwork<N, &W::Metrics> {
+        MeasuredNetwork::new(network, self.watch.metrics(), task.role)
+    }
+
+    /// The `store` of `task`, which counts its writes.
+    fn measures<K: Storage>(
+        &self,
+        task: Task,
+        store: K,
+    ) -> MeasuredStorage<K, Exact<P::Time>, &W::Metrics> {
+        let clock = Exact(self.providers.time().clone());
+        MeasuredStorage::new(store, clock, self.watch.metrics(), task.role, SLOW_WRITE)
+    }
+
     fn tell(&self, task: Task, why: Ended) {
+        metrics::ended(self.watch.metrics(), task.role.name(), why);
         // The machine reads it as long as it runs.
         let _ = self.ended.unbounded_send((task, why));
     }

@@ -28,6 +28,7 @@ use parosd::{CellJournal, Found, Watch};
 use crate::journals::{Voted, forgets};
 use crate::line::Line;
 use crate::neighbour;
+use crate::numbers::{Counted, Numbers, OF_A_LIFE};
 use crate::planted::Break;
 use crate::record::{LATE_REGISTER, Record, Run};
 use crate::seats::INHERITS;
@@ -50,6 +51,8 @@ pub struct Watched {
     /// The judge of the watermarks of each node and replica, which its store
     /// and its network share. A node has the judge of its reports too.
     judges: Mutex<BTreeMap<Task, (Option<WholeReports>, HeldSlots)>>,
+    /// What this start records, and what passes at its ports.
+    numbers: Arc<Numbers>,
 }
 
 /// The stores that a start of a machine opened, by their task: `false`
@@ -63,8 +66,15 @@ fn lock<T>(by_task: &Mutex<BTreeMap<Task, T>>) -> MutexGuard<'_, BTreeMap<Task, 
 impl Watched {
     /// The machine of `ctx` starts.
     #[must_use]
-    pub fn new(ctx: &SimContext, record: &Record, level: Level, planted: Option<Break>) -> Self {
+    pub fn new(
+        ctx: &SimContext,
+        record: &Record,
+        level: Level,
+        planted: Option<Break>,
+        numbers: Arc<Numbers>,
+    ) -> Self {
         record.starts(ctx);
+        record.records(ctx, Some(Arc::clone(&numbers)));
         let machines = neighbour::machines(ctx);
         let first = machines.first().is_some_and(|ip| ip == ctx.my_ip());
         let mute = planted == Some(Break::NoDiskless) && first && record.ran_before(ctx);
@@ -78,6 +88,7 @@ impl Watched {
             planted,
             served_before: record.reigns().served_before(ctx.my_ip()),
             judges: Mutex::default(),
+            numbers,
         }
     }
 
@@ -97,6 +108,7 @@ impl Watched {
             ctx: self.ctx.clone(),
             record: self.record.clone(),
             stores: Arc::clone(&self.stores),
+            numbers: Arc::clone(&self.numbers),
         }
     }
 }
@@ -104,6 +116,13 @@ impl Watched {
 impl Drop for Watched {
     fn drop(&mut self) {
         self.record.stops(self.ctx.my_ip());
+        self.record.records(&self.ctx, None);
+        // The machine dropped its tasks and its calls before this.
+        if let Some(why) = self.numbers.false_after_its_end() {
+            self.record
+                .red(format!("numbers: {}: {why}", self.ctx.my_ip()));
+        }
+        self.record.count(OF_A_LIFE);
         self.record.reigns().ends(self.life);
         if self.record.reigns().stopped(self.life) {
             self.record.count("controller stopped before its answer");
@@ -128,9 +147,15 @@ impl Watch for Watched {
         S: Storage<Write = MatchmakerWriteOp>,
         S::Image: RegistryStorage;
 
-    type Network<N: Network> = Seen<N>;
+    type Network<N: Network> = Seen<Counted<N>>;
+
+    type Metrics = Numbers;
 
     type Journal<J: Journal> = Line<J>;
+
+    fn metrics(&self) -> &Numbers {
+        &self.numbers
+    }
 
     fn opened(&self, machine: MachineId, found: Found) {
         let what = format_args!("is {:x}, found {found:?}", machine.0);
@@ -250,7 +275,11 @@ impl Watch for Watched {
         self.record.round(self.ctx.my_ip(), view, trusts);
     }
 
-    fn network<N: Network>(&self, task: Task, network: N) -> Seen<N> {
+    fn network<N: Network>(&self, task: Task, network: N) -> Seen<Counted<N>> {
+        let store = lock(&self.stores).get(&task).copied();
+        let is_lost = matches!(task.role, Role::Node(_)) && store != Some(true);
+        let numbers = Arc::clone(&self.numbers);
+        let network = Counted::new(network, task.role, !is_lost, numbers);
         let inherits = self.record.inherits(task, &self.ctx);
         if inherits && self.planted == Some(Break::WaitsForSeat) {
             self.record.count("planted break");
@@ -274,8 +303,7 @@ impl Watch for Watched {
             self.record.count("planted break");
             return Seen::Mute(network, Some(run));
         }
-        let store = lock(&self.stores).get(&task).copied();
-        if matches!(task.role, Role::Node(_)) && store != Some(true) {
+        if is_lost {
             if store.is_none() {
                 // The task of a machine that was at this address before.
                 self.record.lose_with_disk(task, &self.ctx);
@@ -431,6 +459,7 @@ pub struct Losing<S: Storage> {
     ctx: SimContext,
     record: Record,
     stores: Stores,
+    numbers: Arc<Numbers>,
 }
 
 impl<S: Storage> Losing<S> {
@@ -475,6 +504,7 @@ impl<S: Storage> Storage for Losing<S> {
 
     async fn persist(&mut self, writes: &[S::Write]) -> io::Result<()> {
         let persisted = self.inner.persist(writes).await;
+        self.numbers.wrote(self.task.role, persisted.is_ok());
         self.judge(persisted)
     }
 

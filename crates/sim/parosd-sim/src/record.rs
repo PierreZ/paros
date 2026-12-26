@@ -24,6 +24,7 @@
 //! judge of votes and the judge of the quiet tail.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -50,6 +51,7 @@ use crate::creator::{Asks, journals};
 use crate::ledger::Ledger;
 use crate::machine::Pace;
 use crate::neighbour;
+use crate::numbers::Numbers;
 use crate::program::waves;
 use crate::reigns::Reigns;
 use crate::whole::{Longest, keep_longest};
@@ -142,6 +144,10 @@ struct Inner {
     longest: Longest,
     reds: Vec<String>,
     story: Vec<String>,
+    /// The numbers of each machine that runs.
+    numbers: BTreeMap<String, Arc<Numbers>>,
+    /// See [`Record::seal`].
+    seal: Option<u64>,
 }
 
 /// Whether `cell` has one of `ids` in service.
@@ -392,6 +398,36 @@ impl Record {
     #[must_use]
     pub fn planting(&self, ctx: &SimContext) -> Option<Vec<Vec<u8>>> {
         self.lock().machines.get(ctx.my_ip())?.planting.clone()
+    }
+
+    /// The machine of `ctx` runs and records `numbers`, or it stopped.
+    pub(crate) fn records(&self, ctx: &SimContext, numbers: Option<Arc<Numbers>>) {
+        let ip = ctx.my_ip().to_owned();
+        let mut inner = self.lock();
+        match numbers {
+            Some(numbers) => inner.numbers.insert(ip, numbers),
+            None => inner.numbers.remove(&ip),
+        };
+    }
+
+    /// The numbers of each machine that runs.
+    pub(crate) fn numbers(&self) -> BTreeMap<String, Arc<Numbers>> {
+        self.lock().numbers.clone()
+    }
+
+    /// Seals all that happened up to now, with its times: two runs with one seal
+    /// went the same way.
+    pub(crate) fn seal(&self, ctx: &SimContext) {
+        let mut inner = self.lock();
+        let mut all = DefaultHasher::new();
+        ctx.time().now().hash(&mut all);
+        (&inner.story, &inner.counts).hash(&mut all);
+        inner.seal = Some(all.finish());
+    }
+
+    /// The seal of the run, when it came so far.
+    pub(crate) fn sealed(&self) -> Option<u64> {
+        self.lock().seal
     }
 
     /// What happened, in order.

@@ -138,17 +138,19 @@ pub(crate) fn truncated(first: Seq) {
 }
 
 /// Says that this machine is the controller of the cell, and when it stops
-/// being it: the value goes away with the reign.
-pub(crate) struct Office(());
+/// being it: the value goes away with the reign, and gives back what it `counts`.
+pub(crate) struct Office<H> {
+    _counts: H,
+}
 
-impl Office {
-    pub(crate) fn take() -> Self {
+impl<H> Office<H> {
+    pub(crate) fn take(counts: H) -> Self {
         tracing::info!("this machine is now the controller of the cell");
-        Self(())
+        Self { _counts: counts }
     }
 }
 
-impl Drop for Office {
+impl<H> Drop for Office<H> {
     fn drop(&mut self) {
         tracing::info!("this machine is no longer the controller of the cell");
     }
