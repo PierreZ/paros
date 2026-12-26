@@ -1,0 +1,33 @@
+[package]
+name = "paros-bench"
+description = "The load generator of a parosd cell: the throughput and the latency of its journals"
+version.workspace = true
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords.workspace = true
+categories.workspace = true
+# Agent notes stay in the repository, out of a packaged crate.
+exclude = ["AGENTS.md", "CLAUDE.md"]
+
+# Layer 8 of `scripts/layers.sh`: a program on top of paros-client, beside
+# parosctl. It never depends on parosctl.
+[dependencies]
+paros-client = { path = "../../lib/paros-client" }
+moonpool-core = { version = "0.9.0", default-features = false, features = ["select", "tokio-providers"] }
+moonpool-rpc = "0.9.0"
+clap = { version = "4", features = ["derive", "env"] }
+futures = "0.3"
+# The latencies. The report has them as counts, so no format of the crate.
+hdrhistogram = { version = "7", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt"] }
+
+[lints]
+workspace = true

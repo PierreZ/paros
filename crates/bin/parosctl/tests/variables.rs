@@ -140,3 +140,25 @@ fn an_error_with_json_is_json_and_nothing_else() {
         assert!(!err.contains("For more information"), "{err}");
     }
 }
+
+/// A reader of stderr that left, as in `parosctl ... 2>&1 | true`, changes no exit
+/// code.
+#[test]
+fn a_reader_of_stderr_that_left_changes_no_exit_code() {
+    for arguments in [
+        &["tenant", "list"][..],
+        &["tenant", "list", "--json"],
+        &["--wrong"],
+        &["--wrong", "--json"],
+    ] {
+        let (reader, writer) = std::io::pipe().expect("a pipe");
+        drop(reader);
+        let mut parosctl = Command::new(env!("CARGO_BIN_EXE_parosctl"));
+        let parosctl = parosctl
+            .args(arguments)
+            .env_remove("PAROS_CELL")
+            .env_remove("PAROS_UNIVERSE");
+        let ended = parosctl.stderr(writer).status().expect("parosctl starts");
+        assert_eq!(ended.code(), Some(2), "{arguments:?}");
+    }
+}
