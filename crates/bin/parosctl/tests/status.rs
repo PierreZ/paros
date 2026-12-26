@@ -1344,6 +1344,30 @@ Roles:
     assert!(node.text.contains("  Journals               - 1\n"));
 }
 
+/// The new machine went down before the journal heard of its node.
+#[test]
+fn a_spare_that_the_journal_does_not_know_yet_is_a_spare() {
+    let mut facts = replaced();
+    users_now(&mut facts).pool = (1..=5).map(NodeId).collect();
+    facts.asked.insert(socket(4), Asked::Silent);
+    set_health(&mut facts, 6, Health::Silent);
+    let (users, _) = view(&users_level(), &facts).expect("an answer");
+    let acceptors = "  Spare acceptors        - 10.0.0.4:4500 (DOWN)\n";
+    assert!(users.text.contains(acceptors), "{}", users.text);
+    let matchmakers = "  Spare matchmakers      - 10.0.0.3:4500, 10.0.0.4:4500 (DOWN)\n";
+    assert!(users.text.contains(matchmakers), "{}", users.text);
+    assert!(users.text.contains("  Spares left            - 0\n"));
+
+    // Once the machine is up, its node can take the place of a lost member.
+    facts.asked.insert(socket(4), Asked::Is(id(6)));
+    set_health(&mut facts, 6, Health::Answers);
+    let (users, _) = view(&users_level(), &facts).expect("an answer");
+    assert!(users.text.contains("  Spares left            - 1\n"));
+    kill(&mut facts, 2);
+    let is = state(&facts, "acme/users");
+    assert!(matches!(is, JournalState::Healing(_)), "{is:?}");
+}
+
 #[test]
 fn a_journal_that_did_not_heal_yet_names_the_lost_disk() {
     let mut facts = replaced();

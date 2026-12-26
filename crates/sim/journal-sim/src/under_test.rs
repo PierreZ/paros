@@ -138,7 +138,7 @@ use paros_journal::task::{
 use paros_journal::wire::{ChangeRefusal, ClientCall, Packet, RetireWait};
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, RpcNetwork, storage};
 
-use crate::event::{JournalRef, Registry, journal_key, of_journal};
+use crate::event::{CallId, JournalRef, Registry, journal_key, of_journal};
 use crate::judge::settle::SILENT_WINDOWS;
 use crate::level::Level;
 use crate::operation::{
@@ -2636,18 +2636,17 @@ struct ParosClient {
     hosts: std::collections::BTreeMap<NodeId, String>,
     /// The nodes that no declaration names any more.
     undeclared: Undeclared,
-    /// The ticket of each write under the unset uuid that ended unknown, by
-    /// its records: the workload sends the same write again under it, so the
+    /// The ticket of each write under the unset uuid that has no outcome, by
+    /// its call: the workload sends the same write again under it, so the
     /// journal runs it once. A ticket stays until its write has an outcome
     /// or the workload gives the write up ([`JournalClient::forget`]).
-    tickets: std::sync::Mutex<
-        std::collections::BTreeMap<Vec<Value>, Ticket<WorkloadNetwork, WorkloadClock>>,
-    >,
+    tickets: std::sync::Mutex<Tickets>,
     /// How many times a write waited on its ticket again
     /// ([`Event::Copy`](crate::event::Event::Copy)).
     waits: Arc<AtomicU64>,
 }
 
+type Tickets = std::collections::BTreeMap<CallId, Ticket<WorkloadNetwork, WorkloadClock>>;
 type WorkloadNetwork = writers::Writers<SimNetwork>;
 type WorkloadClock = MoonpoolClock<SimTimeProvider>;
 
@@ -2684,7 +2683,7 @@ fn refusal(error: CallError) -> Answer {
 }
 
 impl ParosClient {
-    async fn answer(&self, op: &Operation) -> Answer {
+    async fn answer(&self, call: CallId, op: &Operation) -> Answer {
         let handle = &self.handle;
         match op {
             Operation::Write {
@@ -2697,7 +2696,7 @@ impl ParosClient {
                     .map(|block| Value::from(block.to_bytes()))
                     .collect();
                 let result = if leader.0 == 0 {
-                    self.unfenced(CoreSeq(seq.0), records).await
+                    self.unfenced(call, CoreSeq(seq.0), records).await
                 } else {
                     handle
                         .write(LeaderUuid(leader.0), CoreSeq(seq.0), records)
@@ -2758,21 +2757,23 @@ impl ParosClient {
 }
 
 impl ParosClient {
-    /// A write of `records` at `seq` under the unset uuid (a journal
+    fn tickets(&self) -> std::sync::MutexGuard<'_, Tickets> {
+        self.tickets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The write `call` of `records` at `seq` under the unset uuid (a journal
     /// with no leader takes it at its next position, whatever `seq` names): under
-    /// the ticket of the same write that ended unknown, or a new one. A
+    /// the ticket of `call` when it has one, or a new one. A
     /// wait that the call timeout of the workload drops keeps the ticket.
     async fn unfenced(
         &self,
+        call: CallId,
         seq: CoreSeq,
         records: Vec<Value>,
     ) -> Result<paros_journal::handle::Written, CallError> {
-        let held = self
-            .tickets
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&records)
-            .cloned();
+        let held = self.tickets().get(&call).cloned();
         let ticket = if let Some(ticket) = held {
             assert_sometimes!(
                 true,
@@ -2781,13 +2782,8 @@ impl ParosClient {
             self.waits.fetch_add(1, Ordering::Relaxed);
             ticket
         } else {
-            let ticket = self
-                .handle
-                .write_ticket(LeaderUuid::UNSET, seq, records.clone())?;
-            self.tickets
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(records.clone(), ticket.clone());
+            let ticket = self.handle.write_ticket(LeaderUuid::UNSET, seq, records)?;
+            self.tickets().insert(call, ticket.clone());
             ticket
         };
         let result = if self.random.random_bool(TWO_WAITS_ODDS) {
@@ -2803,10 +2799,7 @@ impl ParosClient {
             ticket.wait().await
         };
         if result != Err(CallError::Unknown) {
-            self.tickets
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(&records);
+            self.tickets().remove(&call);
         }
         result
     }
@@ -3193,26 +3186,17 @@ fn change_refusal(error: CallError) -> ChangeAnswer {
 
 #[async_trait]
 impl JournalClient for ParosClient {
-    async fn call(&self, op: &Operation, timeout: Duration) -> Answer {
+    async fn call(&self, call: CallId, op: &Operation, timeout: Duration) -> Answer {
         self.time
-            .timeout(timeout, Box::pin(self.answer(op)))
+            .timeout(timeout, Box::pin(self.answer(call, op)))
             .await
             .unwrap_or(Answer::Unknown)
     }
 
-    fn forget(&self, op: &Operation) {
-        if let Operation::Write { blocks, .. } = op {
-            let records: Vec<Value> = blocks
-                .iter()
-                .map(|block| Value::from(block.to_bytes()))
-                .collect();
-            // The ticket drops, and its client of the client table goes
-            // back to the handle.
-            self.tickets
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(&records);
-        }
+    fn forget(&self, call: CallId) {
+        // The ticket drops, and its client of the client table goes back to
+        // the handle.
+        self.tickets().remove(&call);
     }
 
     async fn change(&self, change: &Change, timeout: Duration) -> ChangeAnswer {
