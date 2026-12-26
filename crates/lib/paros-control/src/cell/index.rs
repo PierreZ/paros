@@ -6,15 +6,15 @@ use std::collections::BTreeMap;
 
 use paros_consensus::journal::JournalId;
 
-use super::id::{JournalName, TenantId, TenantName};
-use super::state::Tenant;
+use super::id::{JournalName, NamespacePath, TenantId, TenantName};
+use super::tenant::Tenant;
 
 /// The names of each id of the tenants and of their journals. It is made
 /// from the tenants alone, and no checkpoint has it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Index {
     tenants: BTreeMap<TenantId, TenantName>,
-    journals: BTreeMap<JournalId, (TenantName, JournalName)>,
+    journals: BTreeMap<JournalId, (NamespacePath, JournalName)>,
 }
 
 impl Index {
@@ -23,8 +23,12 @@ impl Index {
         let mut index = Self::default();
         for (name, tenant) in tenants {
             index.add_tenant(tenant.id, name.clone());
-            for (journal, entry) in &tenant.journals {
-                index.add_journal(entry.booking.journal, name.clone(), journal.clone());
+            for (namespace, journal, entry) in tenant.journals() {
+                let path = NamespacePath {
+                    tenant: name.clone(),
+                    namespace: namespace.clone(),
+                };
+                index.add_journal(entry.booking.journal, path, journal.clone());
             }
         }
         index
@@ -34,8 +38,8 @@ impl Index {
         self.tenants.insert(id, name);
     }
 
-    pub(super) fn add_journal(&mut self, id: JournalId, tenant: TenantName, name: JournalName) {
-        self.journals.insert(id, (tenant, name));
+    pub(super) fn add_journal(&mut self, id: JournalId, path: NamespacePath, name: JournalName) {
+        self.journals.insert(id, (path, name));
     }
 
     /// The name of the tenant `id`.
@@ -43,8 +47,8 @@ impl Index {
         self.tenants.get(&id)
     }
 
-    /// The names of the tenant and of the journal `id`.
-    pub(super) fn journal(&self, id: JournalId) -> Option<&(TenantName, JournalName)> {
+    /// The names of the namespace and of the journal `id`.
+    pub(super) fn journal(&self, id: JournalId) -> Option<&(NamespacePath, JournalName)> {
         self.journals.get(&id)
     }
 }

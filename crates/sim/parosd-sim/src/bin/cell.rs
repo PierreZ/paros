@@ -85,6 +85,7 @@ fn main() -> ExitCode {
              |never-seats|never-books|few-spares|books-lost|opens-old\
              |opens-by-name-alone|lists-an-old-state|stores-another-value|forgets-a-record\
              |init-changes-the-plan|serves-any-cell|names-no-cell\
+             |serves-any-owner|writes-to-any-owner\
              |status-mistakes-the-cell|status-forgets-another-cell\
              |takes-again-at-once|never-settles\
              |never-resigns|two-records|shares-names|places-too-early|leaves-declared \
@@ -230,6 +231,8 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "stops-with-no-fault" => Break::StopsWithNoFault,
                 "init-changes-the-plan" => Break::InitChangesThePlan,
                 "lists-an-old-state" => Break::ListsAnOldState,
+                "serves-any-owner" => Break::ServesAnyOwner,
+                "writes-to-any-owner" => Break::WritesToAnyOwner,
                 "opens-by-name-alone" => Break::OpensByNameAlone,
                 "stores-another-value" => Break::StoresAnotherValue,
                 "forgets-a-record" => Break::ForgetsARecord,

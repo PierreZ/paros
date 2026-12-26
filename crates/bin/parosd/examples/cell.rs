@@ -20,7 +20,8 @@ use moonpool_sim::{
     TimeProvider, Workload,
 };
 use paros_client::{
-    Client, JournalName, Patience, Seq, Tenant, TenantName, Value, WriteLimits, rpc_config,
+    Client, JournalName, Namespace, NamespacePath, Patience, Seq, TenantName, Value, WriteLimits,
+    rpc_config,
 };
 use paros_journal_moonpool::JournalRpc;
 use parosd::{Reports, Settings};
@@ -139,11 +140,14 @@ async fn use_cell(
     let [acme, beta] = ["acme", "beta"].map(|name| TenantName::new(name).expect("a name"));
     for name in [&acme, &beta] {
         client.create_tenant(name).await.map_err(failed)?;
-        let tenant = client.tenant(name.clone());
+        let tenant = client.namespace(NamespacePath::default_of(name.clone()));
         let id = tenant.create(&orders).await.map_err(failed)?;
         println!("{name}/orders is {id:?}");
     }
-    let (acme, beta) = (client.tenant(acme), client.tenant(beta));
+    let (acme, beta) = (
+        client.namespace(NamespacePath::default_of(acme)),
+        client.namespace(NamespacePath::default_of(beta)),
+    );
 
     append(&acme, &orders, &["a1", "a2"]).await?;
     append(&beta, &orders, &["b1", "b2", "b3"]).await?;
@@ -177,7 +181,7 @@ async fn use_cell(
 
 /// Writes `texts` at the end of the journal, as its one writer.
 async fn append(
-    tenant: &Tenant<'_, SimProviders>,
+    tenant: &Namespace<'_, SimProviders>,
     name: &JournalName,
     texts: &[&str],
 ) -> SimulationResult<()> {
@@ -198,7 +202,7 @@ async fn append(
 
 /// Every record that the journal still has.
 async fn read(
-    tenant: &Tenant<'_, SimProviders>,
+    tenant: &Namespace<'_, SimProviders>,
     name: &JournalName,
 ) -> SimulationResult<Vec<Value>> {
     let (mut journal, receiving) = tenant.journal(name).await.map_err(failed)?;
@@ -214,7 +218,7 @@ async fn read(
 
 /// Lets every record before `up_to` go.
 async fn trim(
-    tenant: &Tenant<'_, SimProviders>,
+    tenant: &Namespace<'_, SimProviders>,
     name: &JournalName,
     up_to: Seq,
 ) -> SimulationResult<()> {
@@ -222,7 +226,11 @@ async fn trim(
     let work = async {
         let seen = journal.take_over().await.map_err(failed)?.next_seq;
         let writer = journal.writer().expect("it took over");
-        let trimmed = journal.handle().truncate(writer, up_to, seen).await;
+        let trimmed = journal
+            .handle()
+            .map_err(failed)?
+            .truncate(writer, up_to, seen)
+            .await;
         trimmed.map_err(|error| failed(format!("{error:?}")))
     };
     let view = match select(pin!(work), pin!(receiving.run())).await {

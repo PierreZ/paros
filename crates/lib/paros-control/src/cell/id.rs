@@ -12,11 +12,12 @@ use std::str::FromStr;
 use paros_consensus::NodeId;
 use paros_consensus::membership::MatchmakerId;
 
-/// The most bytes of a [`TenantName`] or a [`JournalName`].
+/// The most bytes of a [`TenantName`], a [`NamespaceName`] or a [`JournalName`].
 pub const NAME_BYTES: usize = 64;
 
 /// Whether `text` is a name: 1 to [`NAME_BYTES`] ASCII letters, digits, `-`,
-/// `_` and `.`. A name holds no `/`, so `tenant/journal` reads one way.
+/// `_` and `.`. A name holds no `/`, so `tenant/namespace/journal`
+/// reads one way.
 fn is_name(text: &str) -> bool {
     let good = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
     (1..=NAME_BYTES).contains(&text.len()) && text.bytes().all(good)
@@ -56,10 +57,96 @@ name! {
     TenantName
 }
 
+impl TenantName {
+    /// `paros`, the tenant of the journals that Paros keeps for itself.
+    #[must_use]
+    pub fn paros() -> Self {
+        Self("paros".to_owned())
+    }
+
+    /// Whether the name is for Paros alone: `paros`, or one that starts with
+    /// `paros-`. No person gets a tenant with it.
+    #[must_use]
+    pub fn is_reserved(&self) -> bool {
+        self.0 == "paros" || self.0.starts_with("paros-")
+    }
+}
+
 name! {
-    /// The name of a journal, unique in its tenant: 1 to [`NAME_BYTES`]
+    /// The name of a namespace, unique in its tenant: 1 to [`NAME_BYTES`]
+    /// ASCII letters, digits, `-`, `_` and `.`.
+    NamespaceName
+}
+
+impl Default for NamespaceName {
+    /// `default`, the namespace that each tenant is born with.
+    fn default() -> Self {
+        Self("default".to_owned())
+    }
+}
+
+impl NamespaceName {
+    /// `cell-<cell id>`, the namespace of the tenant `paros` for the journals
+    /// of `cell` itself.
+    #[must_use]
+    pub fn of_cell(cell: CellId) -> Self {
+        Self(format!("cell-{cell}"))
+    }
+}
+
+name! {
+    /// The name of a journal, unique in its namespace: 1 to [`NAME_BYTES`]
     /// ASCII letters, digits, `-`, `_` and `.`.
     JournalName
+}
+
+impl JournalName {
+    /// `control`, the control journal of a cell.
+    #[must_use]
+    pub fn control() -> Self {
+        Self("control".to_owned())
+    }
+
+    /// `election`, the journal of the election of a cell.
+    #[must_use]
+    pub fn election() -> Self {
+        Self("election".to_owned())
+    }
+}
+
+/// The whole name of a namespace. Its text is `tenant/namespace`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NamespacePath {
+    /// The tenant.
+    pub tenant: TenantName,
+    /// The namespace of the tenant.
+    pub namespace: NamespaceName,
+}
+
+impl NamespacePath {
+    /// The namespace `default` of `tenant`.
+    #[must_use]
+    pub fn default_of(tenant: TenantName) -> Self {
+        Self {
+            tenant,
+            namespace: NamespaceName::default(),
+        }
+    }
+
+    /// The namespace of the journals of `cell` itself, `paros/cell-<cell id>`.
+    #[must_use]
+    pub fn of_cell(cell: CellId) -> Self {
+        Self {
+            tenant: TenantName::paros(),
+            namespace: NamespaceName::of_cell(cell),
+        }
+    }
+}
+
+impl fmt::Display for NamespacePath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.tenant, self.namespace)
+    }
 }
 
 macro_rules! hex_id {
@@ -130,7 +217,7 @@ impl fmt::Display for MachineId {
     }
 }
 
-/// The id of one request to create a tenant or a journal: a random value that
+/// The id of one request to create a tenant, a namespace or a journal: a random value that
 /// the client draws once, and keeps for each repeat of the request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RequestId(pub u128);
