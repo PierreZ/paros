@@ -12,8 +12,8 @@
 # journal must hold every record, one time.
 # Each parosd starts with a low limit of open files, which it must raise.
 # It also checks that a parosd which cannot listen starts again, what a
-# parosd refuses, and how it stops. The `checks` job of
-# rust.yml runs it on a debug build.
+# parosd refuses, and how it stops. On Linux it needs strace, which the Nix dev
+# shell has. The `checks` job of rust.yml runs it on a debug build.
 #
 # The steps of the page are in scripts/lib/demo-steps.sh. DEMO_MEASURE=1 also
 # prints the CPU time of one idle parosd, and what it writes to its disk. DEMO_LOGS=DIR keeps the log of each parosd.
@@ -39,6 +39,20 @@ if [ -n "${DEMO_LOGS:-}" ]; then
   mkdir -p "$DEMO_LOGS"
   logs=$(realpath "$DEMO_LOGS")
 fi
+
+# The programs themselves, because a build with other packages can turn on more
+# features than the one that scripts/check-runtime.sh reads. A runtime leaves the
+# paths of its sources in the program. The client is on tokio, so it shows that
+# the search finds them.
+on_tokio() { grep -qaE '/tokio-[0-9.]+/src/runtime/' "$1"; }
+on_tokio "$journals" || {
+  echo "demo-cell: the search for tokio does not find it in $journals" >&2
+  exit 1
+}
+! on_tokio "$parosd" || {
+  echo "demo-cell: $parosd has the runtime of tokio" >&2
+  exit 1
+}
 
 MACHINES="1 2 3 4 5"
 LIMIT=120
@@ -156,11 +170,13 @@ start() {
   loops[$1]=$!
 }
 
-# refused TEXT ARGS..: a parosd that must end with code 70 and TEXT.
+# refused TEXT ARGS..: a parosd that must end with code 70 and TEXT. The array
+# `under` is a command that runs it.
+under=()
 refused() {
   local text=$1 printed code=0
   shift
-  printed=$(timeout "$LIMIT" "$parosd" "$@" 2>&1) || code=$?
+  printed=$(timeout "$LIMIT" ${under[@]+"${under[@]}"} "$parosd" "$@" 2>&1) || code=$?
   [ "$code" -eq 70 ] || fail "parosd $*: code $code, not 70: $printed"
   grep -qF -- "$text" <<<"$printed" || fail "parosd $*: no \`$text' in: $printed"
 }
@@ -284,6 +300,13 @@ for n in $MACHINES; do
   [ "$(cat "$n.code")" -eq 0 ] || fail "parosd $n ended with $(cat "$n.code")"
 done
 refused "the machine moved" --listen "$(socket_of 1)" --data ./cell/2
+
+if [ "$(uname)" = Linux ]; then
+  echo "== a system that refuses io_uring: parosd says so, and runs on nothing else"
+  under=(strace -f -o /dev/null -e trace=io_uring_setup -e inject=io_uring_setup:error=EPERM)
+  refused "the system refuses io_uring" --listen "$(socket_of 1)" --data ./cell/1
+  under=()
+fi
 
 if grep -n "panicked\|ended with 70" ./*.log; then
   fail "a parosd broke"

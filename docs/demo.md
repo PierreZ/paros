@@ -224,6 +224,13 @@ the controller of paros.
 - **Controller**: the one of the cell, in `status cell`, gives nodes to journals. The
   ones of a journal, in `status journal`, move that journal from a lost node to a spare.
 
+## What the machines need from the host
+
+`parosd` runs on `io_uring`, and on nothing else on Linux. The default seccomp profile
+of Docker blocks its three calls, so `compose.yaml` gives each machine the profile
+`compose.seccomp.json`: the default one, and these calls. Where `io_uring` is not
+allowed, `parosd` ends at once with code 70 and says what to allow.
+
 ## Limits
 
 - No command deletes a journal, a tenant or old records.

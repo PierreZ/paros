@@ -11,7 +11,7 @@ pub(super) struct Passes {
     /// the store knew of damage ([`Scrubbed::Damage`]). Two after the node
     /// left or joined its configuration: the pass under way began before.
     owed: u8,
-    /// The node was out of its configuration at its last scrub.
+    /// The node is out of its configuration, as [`Passes::stands`] last heard.
     spare: bool,
 }
 
@@ -21,15 +21,20 @@ impl Passes {
         Self { owed: 1, spare }
     }
 
-    /// The node scrubs, and it is a `spare` or a member. Returns whether
-    /// something waits for the end of a pass: a move waits only for the pass
-    /// that a spare still owes.
-    pub(super) fn begin(&mut self, spare: bool) -> bool {
+    /// The node is a `spare` or a member now. It says so before each packet that
+    /// it takes and before each scrub, because it can join and leave between two
+    /// scrubs: it owes a pass for that too.
+    pub(super) fn stands(&mut self, spare: bool) {
         if spare != self.spare {
             self.spare = spare;
             self.owed = 2;
         }
-        spare && self.owes()
+    }
+
+    /// Whether something waits for the end of a pass: a move waits only for the
+    /// pass that a spare still owes.
+    pub(super) fn soon(&self) -> bool {
+        self.spare && self.owes()
     }
 
     /// Whether the node owes a pass: the report of its store waits for the
@@ -47,13 +52,6 @@ impl Passes {
             Scrubbed::Damage => self.owed = self.owed.max(1),
         }
     }
-
-    /// Whether a node that is a `spare` or a member now owes no pass. One
-    /// that left or joined since its last scrub starts a new pass at its
-    /// next beat: until then its count is a member's.
-    pub(super) fn done(&self, spare: bool) -> bool {
-        self.owed == 0 && self.spare == spare
-    }
 }
 
 #[cfg(test)]
@@ -66,17 +64,17 @@ mod tests {
     #[test]
     fn a_node_that_leaves_owes_a_pass_that_began_after_it() {
         let mut passes = Passes::after_load(false);
-        assert!(!passes.begin(false), "nothing waits for a member");
+        assert!(!passes.soon(), "nothing waits for a member");
         passes.end(Scrubbed::Pass);
-        assert!(passes.done(false));
-        assert!(!passes.done(true), "it left, and scrubbed nothing since");
-        assert!(passes.begin(true));
+        assert!(!passes.owes());
+        passes.stands(true);
+        assert!(passes.soon(), "it left, and scrubbed nothing since");
         passes.end(Scrubbed::Pass);
-        assert!(!passes.done(true), "this pass began before it left");
-        assert!(passes.begin(true));
+        assert!(passes.soon(), "this pass began before it left");
+        passes.stands(true);
         passes.end(Scrubbed::Pass);
-        assert!(passes.done(true));
-        assert!(!passes.begin(true), "nothing waits after the pass");
+        assert!(!passes.owes());
+        assert!(!passes.soon(), "nothing waits after the pass");
     }
 
     /// Known damage takes back the pass that ended, and adds none to those
@@ -85,14 +83,14 @@ mod tests {
     fn known_damage_owes_one_pass() {
         let mut passes = Passes::after_load(true);
         passes.end(Scrubbed::Pass);
-        assert!(passes.done(true));
+        assert!(!passes.owes());
         for _ in 0..3 {
             passes.end(Scrubbed::Damage);
-            assert!(!passes.done(true));
+            assert!(passes.owes());
         }
         passes.end(Scrubbed::Part);
-        assert!(!passes.done(true));
+        assert!(passes.owes());
         passes.end(Scrubbed::Pass);
-        assert!(passes.done(true));
+        assert!(!passes.owes());
     }
 }

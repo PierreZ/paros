@@ -64,6 +64,8 @@ export PAROS_TIMEOUT=$LIMIT
 
 echo "== the image, and five containers"
 scripts/compose.sh up
+drivers=$(docker compose logs --no-log-prefix | grep -c "the runtime is compio on IoUring") || true
+[ "$drivers" -eq 5 ] || fail "$drivers machines of 5 say that they run on io_uring"
 
 step_first_record
 step_claim
@@ -135,5 +137,12 @@ ends 1 "ends with 1" "${fake[@]}"
 
 echo "== a variable with a typing error ends the machine"
 ends 70 "unknown variable PAROS_CEL" -e PAROS_CEL=x parosd1
+
+echo "== the default profile of Docker blocks io_uring, and the machine says so"
+code=0
+printed=$(timeout "$LIMIT" docker run --rm --entrypoint parosd paros:local --listen 127.0.0.1:4500 --data /data 2>&1) || code=$?
+[ "$code" -eq 70 ] || fail "parosd ended with $code, not 70: $printed"
+[[ "$printed" == *"must allow io_uring_setup, io_uring_enter and io_uring_register"* ]] ||
+  fail "parosd did not name the calls: $printed"
 
 echo "demo-compose: every step passed"

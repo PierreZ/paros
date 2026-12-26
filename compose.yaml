@@ -34,6 +34,9 @@ x-machine: &machine
     - parosd
   # For `ip link set eth0 down' in the container: the network cut.
   cap_add: [NET_ADMIN]
+  # parosd runs on io_uring only, and the default profile of Docker blocks it.
+  # This is a copy of that profile, with the three calls of io_uring.
+  security_opt: ["seccomp=compose.seccomp.json"]
 
 services:
   parosd1:

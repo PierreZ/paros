@@ -1,6 +1,7 @@
 # parosd
 
-The machine of a parosd cell: a library, and the program `parosd` on tokio.
+The machine of a parosd cell: a library, and the program `parosd` on compio,
+a runtime with one thread.
 
 ```
 parosd --listen 127.0.0.1:4501 --data ./cell/1 --cell 127.0.0.1:4501,127.0.0.1:4502,127.0.0.1:4503,127.0.0.1:4504
@@ -24,8 +25,8 @@ list is `paros_client::variables`. Kubernetes adds such variables for a service
 with the name `paros`: `enableServiceLinks: false` in the pod stops that.
 
 SIGINT and SIGTERM end the program at once with code 0. A start waits up to ten
-seconds for the lock, because the process before it can still end. The other
-exit codes:
+seconds for the lock and one second for the port, because the process before it
+can still end. The other exit codes:
 
 | Code | Meaning |
 |---|---|
@@ -34,6 +35,14 @@ exit codes:
 
 The program raises its soft limit of open files to the hard one: each store
 holds about four files.
+
+On Linux the program runs on `io_uring` only. When the system refuses
+`io_uring_setup`, the program ends with code 70 and names what can forbid it: the seccomp profile of the
+container must allow `io_uring_setup`, `io_uring_enter` and `io_uring_register`
+(the default one of Docker does not, `compose.seccomp.json` does), or the sysctl
+`kernel.io_uring_disabled` of the host. When the runtime cannot start for another
+reason, no memory for example, the code is 75. macOS has no `io_uring`: there
+it runs on the polling driver of compio, for development.
 
 Whoever runs the program starts it again after 75. `scripts/cell.sh` has the
 loop, and keeps a cell of five machines on one host (`nix run .#cell`).
@@ -102,7 +111,7 @@ The rules of a cell are in `crates/lib/paros-control`, and the design is in
 
 When the disk fails or does not answer in time, `run` returns
 `MachineError::Failed`. The program must end the whole process and start it
-again: a late write of the old process can still land.
+again: a write that ran out of time can still land until its process is gone.
 
 ## Examples
 

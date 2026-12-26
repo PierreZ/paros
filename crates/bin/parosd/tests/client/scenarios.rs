@@ -633,20 +633,26 @@ async fn status_time(ctx: &SimContext, client: &Client<SimProviders>) -> Simulat
     create(ctx, &of, &orders()).await?;
     let read = write(&of, &orders(), "one").await;
     read.map_err(|error| failed(format!("status time: {error}")))?;
-    let mut between = 0;
-    // From no time at all to enough for every call.
-    for n in 0..200 {
-        let facts = gather(client, Duration::from_millis(5 * n)).await;
-        let named = facts.tenants.iter().flat_map(BTreeMap::values).flatten();
-        let mut all = vec![&facts.control, &facts.election];
-        all.extend(named.flat_map(BTreeMap::values));
-        let short = |fact: &&JournalFact| fact.members.is_some() && fact.records.is_none();
-        between += all.into_iter().filter(short).count();
+    // From no time at all to enough for every call. The two answers can be close,
+    // so each round looks two times closer.
+    for round in 0..8 {
+        let step = Duration::from_millis(5) / (1 << round);
+        for n in 0.. {
+            let facts = gather(client, step * n).await;
+            let named = facts.tenants.iter().flat_map(BTreeMap::values).flatten();
+            let mut all = vec![&facts.control, &facts.election];
+            all.extend(named.flat_map(BTreeMap::values));
+            let short = |fact: &&JournalFact| fact.members.is_some() && fact.records.is_none();
+            if all.iter().any(short) {
+                return Ok(());
+            }
+            // The two journals of the cell, and the created one.
+            if all.len() == 3 && all.iter().all(|fact| fact.records.is_some()) {
+                break;
+            }
+        }
     }
-    if between == 0 {
-        return Err(failed("status time: no status has members and no records"));
-    }
-    Ok(())
+    Err(failed("status time: no status has members and no records"))
 }
 
 fn red(case: Case) -> Option<(u64, String)> {
