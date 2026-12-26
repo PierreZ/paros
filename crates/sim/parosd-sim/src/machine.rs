@@ -20,7 +20,7 @@ use paros_journal_moonpool::storage::{JournalConfig, clear};
 use parosd::{MachineError, Settings};
 
 use crate::neighbour;
-use crate::numbers::Numbers;
+use crate::numbers::{Keeps, Numbers};
 use crate::planted::Break;
 use crate::record::{Record, disk_explains_restart, disk_faults};
 use crate::watch::Watched;
@@ -52,8 +52,8 @@ pub struct Machine {
     pub(crate) group: &'static str,
     pub(crate) level: Level,
     pub(crate) planted: Option<Break>,
-    /// It keeps its numbers.
-    pub(crate) counts: bool,
+    /// What becomes of its numbers.
+    pub(crate) keeps: Keeps,
 }
 
 /// The times of the machines and of the program, which each run draws one time.
@@ -219,7 +219,7 @@ impl Process for Machine {
                 }
                 record.lose_disk(ctx);
             }
-            let numbers = Arc::new(Numbers::new(ctx, self.counts, self.planted));
+            let numbers = Arc::new(Numbers::new(ctx, self.keeps, self.planted));
             let watch = Watched::new(ctx, &record, self.level, self.planted, numbers);
             let settings = settings(ctx, &record, self.planted);
             let run = Box::pin(parosd::run(ctx.providers().clone(), &settings, &watch));
