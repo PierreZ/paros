@@ -1454,7 +1454,7 @@ fn a_spare_that_the_journal_does_not_know_yet_is_a_spare() {
     let (users, _) = view(&users_level(), &facts).expect("an answer");
     assert!(users.text.contains("  Spares left            - 1\n"));
     kill(&mut facts, 2);
-    let is = state(&facts, "acme/users");
+    let is = state(&facts, "acme/default/users");
     assert!(matches!(is, JournalState::Healing(_)), "{is:?}");
 }
 
