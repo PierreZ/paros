@@ -64,6 +64,7 @@ paros-client, because a machine finds the controller as a client does.
   `cell init` refuse, and what a machine says of its disk. parosd-sim runs the machine under faults.
 - `tests/client/` → clients of a cell of five real machines, in the campaigns
   profile. `cell.rs` has the machines and the faults that a test asks for,
+  `slow_disk.rs` a disk that is slow to make a store,
   `journal_calls.rs` two clients that write and read one journal, and
   `scenarios.rs` the client scenarios of `docs/design/cell.md`. A client or a
   machine that breaks a rule must turn its judge red.
