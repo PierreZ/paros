@@ -938,10 +938,16 @@ impl Runtime {
     /// One `parosctl status`. With two cells in the run, the person names the machines
     /// of both, and the id of their own cell.
     async fn look(&self) -> (Report, status::Positions) {
+        match self.person() {
+            Some(client) => self.looker.look(&client).await,
+            None => self.looker.look(&self.client).await,
+        }
+    }
+
+    /// The client of a person who names the machines of both cells, in a run with two.
+    fn person(&self) -> Option<Client<SimProviders>> {
         let near = neighbour::others(&self.ctx);
-        let Some(plan) = self.record.plan().filter(|_| !near.is_empty()) else {
-            return self.looker.look(&self.client).await;
-        };
+        let plan = self.record.plan().filter(|_| !near.is_empty())?;
         let machines = [near, neighbour::own(&self.ctx)].concat();
         let calls = self.client.calls();
         let client = self.client.reaching(machines, calls.patience());
@@ -949,7 +955,7 @@ impl Runtime {
             let why = format!("cell: a client of {} is in the cell {cell}", plan.cell());
             self.record.red(why);
         }
-        self.looker.look(&client).await
+        Some(client)
     }
 
     /// Runs `parosctl status` at random moments until `end`, and at the start
@@ -1110,6 +1116,14 @@ impl Runtime {
                     let every = before.len() == count && after.len() == count;
                     (!every).then(|| "a journal gives no positions".to_owned())
                 });
+            let why = match why {
+                None => {
+                    let person = self.person();
+                    let client = person.as_ref().unwrap_or(&self.client);
+                    self.looker.parts(client, cell, &truth).await
+                }
+                why => why,
+            };
             let Some(why) = why else {
                 if self.knows_a_lost_store(cell, &states) {
                     self.record

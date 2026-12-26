@@ -583,6 +583,12 @@ fn a_controller_that_trusts_an_address_turns_red() {
 }
 
 #[test]
+fn a_status_that_mixes_the_namespaces_turns_red() {
+    let rule = ["status: namespace "];
+    turns_red(Level::Calm, Break::StatusMixesNamespaces, &rule);
+}
+
+#[test]
 fn a_status_that_trusts_silence_turns_red() {
     turns_red(Level::Reboot, Break::StatusTrustsSilence, &["status:"]);
 }

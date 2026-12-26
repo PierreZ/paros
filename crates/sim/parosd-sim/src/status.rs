@@ -23,22 +23,26 @@
 //! turn, and every journal is there, in its true state, with its members in force. The
 //! judge compares the whole [`Report`] with the one that the harness makes
 //! ([`truth`]): also the spares, the fault tolerance, each task of a journal with
-//! its machine, and the members and the spares of each machine.
+//! its machine, and the members and the spares of each machine. Then `status namespace`
+//! and `status tenant` show their own journals, all of them and no other
+//! ([`Looker::parts`]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::net::SocketAddr;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use moonpool_sim::{LocalTimeProvider, RandomProvider, SimContext, SimProviders};
-use paros_client::{CellId, Client, MachineId};
+use paros_client::{CellId, Client, MachineId, NamespacePath};
 use paros_consensus::journal::JournalId;
 use paros_consensus::membership::QuorumSystem;
 use paros_control::cell::{Booking, Cell, IndexRole, Load, Machine, Owner, Plan, Shape};
 use paros_protocol::{Health, MachineHealth};
+use parosctl::Level;
 use parosctl::status::{
     Asked, Controller, ControllerFact, Duty, FACTS, Facts, JournalFact, JournalLine, JournalState,
-    LONGEST, MachineLine, MachineState, Report, RoleLine, cell, gather, report,
+    LONGEST, MachineLine, MachineState, Report, RoleLine, cell, gather, gather_level, report, view,
 };
 
 use crate::load;
@@ -88,6 +92,136 @@ impl Looker {
             election: Mutex::default(),
             records: Mutex::default(),
         }
+    }
+
+    /// The levels `namespace` and `tenant` of `status` in the quiet tail: why one of them
+    /// does not say the same of its journals as `truth`.
+    ///
+    /// It looks at any namespace of `cell`, at a namespace whose tenant holds a journal in
+    /// another namespace, because only there a mix of the two shows, and at a tenant that
+    /// holds a journal, because only there one can miss.
+    pub(crate) async fn parts(
+        &self,
+        client: &Client<SimProviders>,
+        cell: &Cell,
+        truth: &Report,
+    ) -> Option<String> {
+        let owners = [Owner::Paros, Owner::Person].into_iter();
+        let tenants = owners.flat_map(|owner| cell.tenants_of(owner).map(move |one| (owner, one)));
+        let all: Vec<_> = tenants
+            .flat_map(|(owner, (tenant, one))| {
+                one.namespaces.iter().map(move |(namespace, one)| {
+                    let path = NamespacePath {
+                        tenant: tenant.clone(),
+                        namespace: namespace.clone(),
+                    };
+                    (owner, path, one.pinned)
+                })
+            })
+            .collect();
+        let journals_of = |part: &dyn fmt::Display| {
+            let start = format!("{part}/");
+            let lines = truth.journals.iter();
+            lines.filter(|line| line.name.starts_with(&start)).count()
+        };
+        let beside = all.iter();
+        let beside = beside.filter(|(_, path, _)| journals_of(&path.tenant) > journals_of(path));
+        let of_persons = all
+            .iter()
+            .filter(|(owner, path, _)| *owner == Owner::Person && journals_of(&path.tenant) > 0);
+        let level = |path: &NamespacePath| Level::Namespace {
+            namespace: path.clone(),
+        };
+        let of = |(owner, path, pinned): &(Owner, NamespacePath, bool), seen| {
+            (level(path), *owner, Some(*pinned), seen)
+        };
+        let looks = [
+            self.one_of(all.iter())
+                .map(|one| of(one, "status of a namespace")),
+            self.one_of(beside)
+                .map(|one| of(one, "status of a namespace beside a journal of its tenant")),
+            self.one_of(of_persons).map(|(owner, path, _)| {
+                let tenant = path.tenant.clone();
+                (Level::Tenant { tenant }, *owner, None, "status of a tenant")
+            }),
+        ];
+        for (level, owner, pinned, seen) in looks.into_iter().flatten() {
+            let why = self.part(client, &level, owner, pinned, truth).await;
+            if why.is_some() {
+                return why;
+            }
+            self.record.count(seen);
+        }
+        None
+    }
+
+    /// One of `all`, at random, or `None` when there is none.
+    fn one_of<T>(&self, all: impl Iterator<Item = T>) -> Option<T> {
+        let mut all: Vec<T> = all.collect();
+        let at = (!all.is_empty()).then(|| self.ctx.random().random_range(0..all.len()))?;
+        Some(all.swap_remove(at))
+    }
+
+    /// One `status` of `level`, a tenant or a namespace: why it does not say the same of
+    /// its journals as `truth`. It does not judge the number of records, which can grow
+    /// since `truth`.
+    async fn part(
+        &self,
+        client: &Client<SimProviders>,
+        level: &Level,
+        owner: Owner,
+        pinned: Option<bool>,
+        truth: &Report,
+    ) -> Option<String> {
+        let (name, tenant) = match level {
+            Level::Namespace { namespace } => (namespace.to_string(), &namespace.tenant),
+            Level::Tenant { tenant } => (tenant.to_string(), tenant),
+            _ => unreachable!("a tenant or a namespace"),
+        };
+        let shown = match self.planted {
+            Some(Break::StatusMixesNamespaces) => &Level::Tenant {
+                tenant: tenant.clone(),
+            },
+            _ => level,
+        };
+        let began = self.ctx.time().timer();
+        let facts = gather_level(client, shown, FACTS).await;
+        let took = self.ctx.time().timer().saturating_sub(began);
+        if took > LONGEST {
+            let why = format!("status: {name} took {took:?}, and {LONGEST:?} is the limit");
+            self.record.red(why);
+        }
+        let mut answer = match view(shown, &facts) {
+            Ok((answer, _)) => answer,
+            Err(error) => return Some(format!("{name}: {error}")),
+        };
+        if shown != level {
+            answer.json["pinned"] = pinned.into();
+        }
+        let start = format!("{name}/");
+        let lines = truth.journals.iter();
+        let lines: Vec<_> = lines.filter(|line| line.name.starts_with(&start)).collect();
+        let journals = lines
+            .iter()
+            .map(|line| (line.name.as_str(), line.state.word(), line.tolerance));
+        let said = answer.json["journals"].as_array().into_iter().flatten();
+        let said = said.map(|one| {
+            let word = |key: &str| one[key].as_str().unwrap_or_default();
+            let tolerance = one["can_lose_nodes"].as_u64();
+            let tolerance = tolerance.and_then(|lose| usize::try_from(lose).ok());
+            (word("journal"), word("state"), tolerance)
+        });
+        let is_true = said.eq(journals)
+            && answer.json["pinned"].as_bool() == pinned
+            && answer.json["used_by_paros"] == (owner == Owner::Paros)
+            && answer.json["available"] == lines.iter().all(|line| line.state.works());
+        (!is_true).then(|| {
+            let kind = pinned.map_or("tenant", |_| "namespace");
+            format!(
+                "{kind} {name}: the truth is\n{lines:#?}\nin:\n{}",
+                answer.text
+            )
+        })
     }
 
     /// One `status`, judged as one that runs with the faults, and the positions

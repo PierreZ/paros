@@ -19,16 +19,16 @@ use moonpool_rpc::RpcProviders;
 use paros_client::known::known;
 use paros_client::load;
 use paros_client::{
-    Client, ClientError, Description, JournalHandle, MachineId, Named, Owner, Patience, Seq,
-    TenantName, UniverseId, Who,
+    Client, ClientError, Description, JournalHandle, MachineId, Named, NamespacePath, Owner,
+    Patience, Seq, TenantName, UniverseId, Who,
 };
 use paros_control::cell::health::TaskHealth;
 use paros_journal::handle::{CallError, Page};
 use paros_protocol::{Health, HealthReply, MachinesRequest};
 
-use crate::{JournalPath, journals_of};
+use crate::{JournalPath, Level, journals_of};
 
-use super::{Asked, Controller, ControllerFact, Facts, JournalFact, MachineFact};
+use super::{Asked, Controller, ControllerFact, Facts, JournalFact, MachineFact, NamespaceFact};
 
 /// How long a machine is asked who it is, and the controller for the health. The
 /// network can refuse a try with no fault of the machine: such a try is made again
@@ -54,6 +54,12 @@ pub(crate) struct Limits {
 }
 
 impl Limits {
+    /// The usual time for each step, and `facts` for the calls for the facts.
+    fn usual(facts: Duration) -> Self {
+        let answer = ANSWER;
+        Self { answer, facts }
+    }
+
     /// The limits of a gather that ends in `total`. With less time than [`LONGEST`],
     /// each step gets less, and what is not read is unknown.
     pub(crate) fn within(total: Duration) -> Self {
@@ -122,20 +128,55 @@ impl<P: RpcProviders> Until<P> {
 /// Asks the cell of `client` for everything that `status` prints. The calls
 /// for the facts take no longer than `facts_for` together.
 pub async fn gather<P: RpcProviders>(client: &Client<P>, facts_for: Duration) -> Facts {
-    let limits = Limits {
-        answer: ANSWER,
-        facts: facts_for,
-    };
-    gather_about(client, limits, None).await
+    gather_about(client, Limits::usual(facts_for), None).await
 }
 
-/// As [`gather()`], and with a journal in `about` it asks for no other journal. A
-/// node that lost its controller still knows where a journal is, and lists none. The
-/// journals of the cell itself come with their own calls in both cases.
+/// What one `status` is about, when it is less than the whole cell.
+#[derive(Clone, Copy)]
+pub(crate) enum About<'a> {
+    Tenant(&'a TenantName),
+    Namespace(&'a NamespacePath),
+    Journal(&'a JournalPath),
+}
+
+impl<'a> About<'a> {
+    pub(crate) fn of(level: &'a Level) -> Option<Self> {
+        match level {
+            Level::Tenant { tenant } => Some(Self::Tenant(tenant)),
+            Level::Namespace { namespace } => Some(Self::Namespace(namespace)),
+            Level::Journal { journal } => Some(Self::Journal(journal)),
+            Level::Universe | Level::Cell(_) | Level::Node { .. } => None,
+        }
+    }
+
+    /// Whether it is about what paros keeps for itself.
+    fn is_own(self) -> bool {
+        let tenant = match self {
+            Self::Tenant(tenant) => tenant,
+            Self::Namespace(path) => &path.tenant,
+            Self::Journal(path) => &path.of.tenant,
+        };
+        *tenant == TenantName::paros()
+    }
+}
+
+/// As [`gather()`], for what `status` of `level` prints: it asks only for the journals
+/// of the level.
+pub async fn gather_level<P: RpcProviders>(
+    client: &Client<P>,
+    level: &Level,
+    facts_for: Duration,
+) -> Facts {
+    gather_about(client, Limits::usual(facts_for), About::of(level)).await
+}
+
+/// As [`gather()`], and with `about` it asks for no other journal. A node that lost its
+/// controller still knows where a journal is, and lists none. The journals of the cell
+/// itself come with their own calls in both cases.
 pub(crate) async fn gather_about<P: RpcProviders>(
     client: &Client<P>,
     limits: Limits,
-    about: Option<&JournalPath>,
+    about: Option<About<'_>>,
 ) -> Facts {
     let time = client.calls().providers().time();
     let started = time.timer();
@@ -161,6 +202,7 @@ pub(crate) async fn gather_about<P: RpcProviders>(
         control: JournalFact::default(),
         election: JournalFact::default(),
         tenants: None,
+        namespace: NamespaceFact::Unknown,
     };
     if !up.is_empty() {
         let slow = asked.iter().filter(|(_, asked)| **asked == Asked::Late);
@@ -170,24 +212,35 @@ pub(crate) async fn gather_about<P: RpcProviders>(
                 .min(started.saturating_add(limits.answer + limits.facts)),
             client: client.reaching(up, TRY),
         };
-        let (machines, (controller, named), (universe, journals), tenants) = Box::pin(join4(
-            machines(&near),
-            controller(&near, limits.answer, !slow.is_empty()),
-            async {
-                match about {
-                    Some(path) if !path.is_own() => Default::default(),
-                    _ => of_the_cell(&near).await,
-                }
-            },
-            async {
-                match about {
-                    Some(path) if path.is_own() => None,
-                    Some(path) => of_one(&near, path).await,
-                    None => tenants(&near).await,
-                }
-            },
-        ))
-        .await;
+        let (machines, (controller, named), (universe, journals), (tenants, namespace)) =
+            Box::pin(join4(
+                machines(&near),
+                controller(&near, limits.answer, !slow.is_empty()),
+                async {
+                    match about {
+                        Some(about) if !about.is_own() => Default::default(),
+                        _ => of_the_cell(&near).await,
+                    }
+                },
+                async {
+                    match about {
+                        Some(About::Namespace(path)) => of_namespace(&near, path).await,
+                        Some(about) if about.is_own() => Default::default(),
+                        Some(About::Journal(path)) => {
+                            (of_one(&near, path).await, NamespaceFact::Unknown)
+                        }
+                        Some(About::Tenant(tenant)) => {
+                            let tenants = vec![tenant.clone()];
+                            (
+                                Some(tenants_of(&near, tenants).await),
+                                NamespaceFact::Unknown,
+                            )
+                        }
+                        None => (tenants(&near).await, NamespaceFact::Unknown),
+                    }
+                },
+            ))
+            .await;
         let more = machines.iter().flat_map(BTreeMap::values);
         let more: BTreeSet<SocketAddr> = more.map(|machine| machine.socket).collect();
         let more = more.into_iter().filter(|at| !asked.contains_key(at));
@@ -214,6 +267,7 @@ pub(crate) async fn gather_about<P: RpcProviders>(
         facts.heard = still;
         (facts.machines, facts.controller, facts.tenants) = (machines, controller, tenants);
         facts.named = named;
+        facts.namespace = namespace;
         facts.universe = universe;
         [facts.control, facts.election] = journals;
     }
@@ -449,12 +503,59 @@ async fn tenants<P: RpcProviders>(near: &Until<P>) -> Option<Tenants> {
         .into_iter()
         .filter(|one| one.owner == Owner::Person)
         .map(|one| one.name);
-    let lists = every(tenants.map(|name| async move {
-        let journals = near.get(journals_of(&near.client, &name)).await;
-        (name, journals.and_then(Result::ok))
+    Some(tenants_of(near, tenants.collect()).await)
+}
+
+/// The journals of `tenants`. One that the cell does not have is not in the answer.
+async fn tenants_of<P: RpcProviders>(near: &Until<P>, tenants: Vec<TenantName>) -> Tenants {
+    let lists = every(tenants.into_iter().map(|name| async move {
+        match near.get(journals_of(&near.client, &name)).await {
+            Some(Ok(journals)) => Some((name, Some(journals))),
+            Some(Err(ClientError::UnknownTenant)) => None,
+            Some(Err(_)) | None => Some((name, None)),
+        }
     }));
-    let lists = lists.await;
-    // One list for the whole cell, so that the limit is for all its calls.
+    let lists: Vec<_> = lists.await.into_iter().flatten().collect();
+    read(near, &lists).await
+}
+
+/// The namespace `path`, and its tenant with the journals of this namespace only. The
+/// journals of paros come with [`of_the_cell`].
+async fn of_namespace<P: RpcProviders>(
+    near: &Until<P>,
+    path: &NamespacePath,
+) -> (Option<Tenants>, NamespaceFact) {
+    let pinned = match near.get(near.client.namespaces(&path.tenant)).await {
+        Some(Ok(all)) => match all.iter().find(|one| one.name == path.namespace) {
+            Some(one) => one.pinned,
+            None => return (None, NamespaceFact::Missing),
+        },
+        Some(Err(ClientError::UnknownTenant)) => return (None, NamespaceFact::NoTenant),
+        Some(Err(_)) | None => return (None, NamespaceFact::Unknown),
+    };
+    let there = NamespaceFact::There { pinned };
+    if About::Namespace(path).is_own() {
+        return (None, there);
+    }
+    let of = near.client.namespace(path.clone());
+    let journals = near.get(of.list()).await.and_then(Result::ok);
+    let journals = journals.map(|all| {
+        let named = all.into_iter().map(|(journal, _)| JournalPath {
+            of: path.clone(),
+            journal,
+        });
+        named.collect()
+    });
+    let list = (path.tenant.clone(), journals);
+    (Some(read(near, &[list]).await), there)
+}
+
+/// The facts of the journals in `lists`: of each tenant, the ones that a node gave.
+async fn read<P: RpcProviders>(
+    near: &Until<P>,
+    lists: &[(TenantName, Option<Vec<JournalPath>>)],
+) -> Tenants {
+    // One list for all the tenants, so that the limit is for all the calls.
     let named = lists
         .iter()
         .flat_map(|(_, journals)| journals.iter().flatten());
@@ -482,7 +583,7 @@ async fn tenants<P: RpcProviders>(near: &Until<P>) -> Option<Tenants> {
             journals.insert(path.clone(), fact);
         }
     }
-    Some(all)
+    all
 }
 
 /// A handle on a journal, and its runtime, which takes the answers.

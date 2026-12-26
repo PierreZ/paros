@@ -108,12 +108,16 @@ step_first_record() {
   [ "$followed" = "$(printf '%s\n' "${written[@]}")" ] || fail "the reader has: $followed"
   says "^acme$" parosctl tenant list
   says "^acme/default/orders$" parosctl journal list acme
+  parosctl namespace create acme/billing
+  says "^acme/billing$" parosctl namespace list acme
+  parosctl journal create acme/billing/orders
   says "$AVAILABLE" parosctl status cell
   # The code of each level is 0 when what it asks about works.
   parosctl status universe || fail "\`status universe' ends with code $?"
   parosctl status cell || fail "\`status cell' ends with code $?"
   parosctl status node "$(socket_of 1)" || fail "\`status node' ends with code $?"
   parosctl status tenant acme || fail "\`status tenant' ends with code $?"
+  parosctl status namespace acme/billing || fail "\`status namespace' ends with code $?"
   parosctl status journal acme/default/orders || fail "\`status journal' ends with code $?"
 }
 

@@ -25,10 +25,11 @@ See all: parosctl journal list acme
 | --- | --- |
 | `cell init` | forms a cell from new nodes |
 | `tenant create`, `tenant list` | the tenants |
+| `namespace create`, `namespace list` | the namespaces of a tenant |
 | `journal create`, `journal list` | the journals of a tenant |
 | `journal write`, `journal read` | the records of a journal |
 | `journal claim`, `journal release` | one writer for a journal, or everyone again |
-| `status universe`, `cell`, `node`, `tenant`, `journal` | the health of one thing |
+| `status universe`, `cell`, `node`, `tenant`, `namespace`, `journal` | the health of one thing |
 | `completion` | prints the completion of a shell, as in `source <(parosctl completion bash)` |
 
 `docs/demo.md` is a tour on a local cell.
@@ -121,7 +122,9 @@ that a node did not measure is absent, or `not measured`. No decision of paros u
 prints one object on each line: none when it has no record to print. A record that is
 no UTF-8 has `record_hex` in place of `record`. In `status`, `available` is `true`,
 `false`, or `null` when nobody could say. `tenant list` gives for each tenant its name
-(`tenant`) and `used_by_paros`, which is `true` for the tenant of paros itself. The `load` of a node has
+(`tenant`) and `used_by_paros`, which is `true` for the tenant of paros itself.
+`namespace list` gives the same for each `namespace`, with `pinned`: `true` for the one that
+holds the state of its cell and never moves. The `load` of a node has
 `null` for a number that the node did not measure, and `is_old` is `true` when the controller no longer hears the node. `writer` of `status journal` is `everyone`,
 `claimed`, or `paros` for a journal that only paros writes. An error is one object on stderr, with `code`, `message` and `hint`:
 
@@ -134,7 +137,7 @@ $ parosctl journal read acme/default/orders --json
 
 `--universe`, or the variable `PAROS_UNIVERSE`, takes nodes with commas between them. They can
 be of any cell, and one that answers is enough: it gives the map that says which cell has a
-namespace. A command on a name (`tenant`, `journal`, `status tenant`, `status journal`) then
+namespace. A command on a name (`tenant`, `namespace`, `journal`, and `status` of one of them) then
 asks the nodes of that cell. `tenant list` shows only the tenants of the cell that answers:
 today a universe has one cell.
 
@@ -161,7 +164,9 @@ gave.
 
 ## Write and read
 
-A journal is always `tenant/namespace/journal`. Each tenant that a person creates has the namespace `default`.
+A journal is always `tenant/namespace/journal`. A new tenant has the namespace `default`,
+and `namespace create acme/billing` makes one more. Two namespaces can have a journal of
+the same name.
 
 The tenant `paros` holds the two journals that the cell keeps for itself: `control` and
 `election`, in the namespace `cell-<id of the cell>`. Everyone can read them, and only paros

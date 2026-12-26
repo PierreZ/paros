@@ -52,8 +52,8 @@ use paros_protocol::Health;
 
 use crate::JournalPath;
 
-pub use gather::{FACTS, LONGEST, gather};
-pub(crate) use gather::{Limits, gather_about};
+pub(crate) use gather::{About, Limits, gather_about};
+pub use gather::{FACTS, LONGEST, gather, gather_level};
 pub(crate) use views::in_other_cell;
 pub use views::{cell, view};
 
@@ -83,6 +83,33 @@ pub struct Facts {
     /// The tenants of the persons, each with its journals. `None` is a list that no
     /// machine gave.
     pub tenants: Option<BTreeMap<TenantName, Option<BTreeMap<JournalPath, JournalFact>>>>,
+    /// The namespace that [`Level::Namespace`](crate::Level::Namespace) asks about.
+    pub namespace: NamespaceFact,
+}
+
+/// What the calls answered for one namespace.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NamespaceFact {
+    /// Nobody was asked, or nobody could say.
+    #[default]
+    Unknown,
+    /// The cell has no such tenant.
+    NoTenant,
+    /// The tenant has no such namespace.
+    Missing,
+    /// It is there.
+    There {
+        /// It holds the state of its cell, so it never moves.
+        pinned: bool,
+    },
+}
+
+/// The note on a tenant or a namespace that paros uses itself, or that stays in its
+/// cell.
+pub(crate) fn note(is_own: bool, pinned: bool) -> String {
+    let notes = [(is_own, "used by paros"), (pinned, "stays in its cell")];
+    let notes = notes.iter().filter(|(is, _)| *is).map(|(_, note)| *note);
+    notes.collect::<Vec<_>>().join(", ")
 }
 
 /// What answered the tool at an address.
@@ -364,8 +391,23 @@ impl Report {
 }
 
 impl JournalState {
+    /// The word for it, in the JSON and in most of the text.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Healthy => "healthy",
+            Self::Short => "short",
+            Self::Healing(_) => "healing",
+            Self::CannotHeal => "stuck",
+            Self::Unavailable => "unavailable",
+            Self::NoAnswer => "no_answer",
+            Self::Unknown => "unknown",
+        }
+    }
+
     /// Whether the journal is known to answer.
-    fn works(self) -> bool {
+    #[must_use]
+    pub fn works(self) -> bool {
         match self {
             Self::Healthy | Self::Short | Self::Healing(_) | Self::CannotHeal => true,
             Self::Unavailable | Self::NoAnswer | Self::Unknown => false,

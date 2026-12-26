@@ -31,10 +31,21 @@ parosctl status journal acme/default/orders      # its health, and the nodes of 
 parosctl status cell                             # The cell is available.
 ```
 
+The tenant `acme` has the namespace `default` from its start. A namespace holds journals,
+and a tenant can have more of them:
+
+```sh
+parosctl namespace create acme/billing      # Namespace acme/billing created
+parosctl namespace list acme                # acme/billing and acme/default
+parosctl journal create acme/billing/orders # another journal than acme/default/orders
+parosctl status namespace acme/billing      # the health of its journals
+```
+
 A command is a thing and what to do with it: `parosctl journal create`. `status`
-is a question on the health, at five levels: `universe`, `cell`, `node`, `tenant` and
-`journal`, with the layout of `status` in `fdbcli`. `parosctl` alone lists the things, and `parosctl journal` the commands of
-one. With `--json`, each command prints JSON for a script, its errors too.
+is a question on the health, at six levels: `universe`, `cell`, `node`, `tenant`,
+`namespace` and `journal`, with the layout of `status` in `fdbcli`. `parosctl` alone lists
+the things, and `parosctl journal` the commands of one. With `--json`, each command prints
+JSON for a script, its errors too.
 
 A machine of the cell is a node. `status cell` lists the nodes and names the
 controller of the cell. Node 2 is the container `parosd2`, at the address

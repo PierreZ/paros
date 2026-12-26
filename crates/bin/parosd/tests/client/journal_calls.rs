@@ -477,6 +477,7 @@ enum Case {
     /// The first client fails before the journal exists.
     NoJournal,
     ReleasedClaim,
+    Namespaces,
 }
 
 /// The first client. It forms the cell, and judges at the end.
@@ -526,6 +527,7 @@ impl First {
             }
             Case::NoJournal => unreachable!("it ended before the journal"),
             Case::ReleasedClaim => released_claim(ctx, run).await,
+            Case::Namespaces => two_namespaces(ctx).await,
         }
     }
 }
@@ -575,6 +577,83 @@ async fn form(ctx: &SimContext) -> SimulationResult<()> {
     assert_eq!(person.printed(), "");
     let empty = format!("Journal {ORDERS} has no records\n");
     assert!(person.notes().ends_with(&empty), "{}", person.notes());
+    Ok(())
+}
+
+/// A person makes a second namespace: a journal of it has the name of one in `default`,
+/// and each namespace shows its own.
+async fn two_namespaces(ctx: &SimContext) -> SimulationResult<()> {
+    let prints = async |words: &[&str]| parosctl(ctx, words).await?.map_err(failed);
+    let created = prints(&["namespace", "create", "acme/billing"]).await?;
+    assert!(created.starts_with("Namespace acme/billing created ("));
+    let list = "NAMESPACE     NOTE\nacme/billing\nacme/default\n";
+    assert_eq!(prints(&["namespace", "list", TENANT]).await?, list);
+    let empty = prints(&["status", "namespace", "acme/billing"]).await?;
+    assert!(empty.contains("  Journals               - 0\n"), "{empty}");
+    for journal in ["acme/billing/orders", "acme/billing/bills"] {
+        prints(&["journal", "create", journal]).await?;
+    }
+    let journals = async |words: &[&str]| {
+        let shown = prints(&[&["--json"], words].concat()).await?;
+        let shown: serde_json::Value = serde_json::from_str(&shown).map_err(failed)?;
+        assert_eq!(shown["available"], true, "{shown}");
+        let all = shown["journals"].as_array().cloned().unwrap_or_default();
+        let names = all.iter().filter_map(|one| one["journal"].as_str());
+        Ok::<_, SimulationError>(names.map(str::to_owned).collect::<Vec<_>>())
+    };
+    let bills = ["acme/billing/bills", "acme/billing/orders"];
+    assert_eq!(
+        journals(&["status", "namespace", "acme/billing"]).await?,
+        bills
+    );
+    assert_eq!(
+        journals(&["status", "namespace", "acme/default"]).await?,
+        [ORDERS]
+    );
+    let tenant = journals(&["status", "tenant", TENANT]).await?;
+    assert_eq!(tenant, [&bills[..], &[ORDERS]].concat());
+
+    let own = prints(&["namespace", "list", "paros"]).await?;
+    assert!(
+        own.contains("  used by paros, stays in its cell\n"),
+        "{own}"
+    );
+    let cell = own
+        .split_whitespace()
+        .find(|word| word.starts_with("paros/"));
+    let own = journals(&["status", "namespace", cell.expect("the namespace")]).await?;
+    assert_eq!(own.len(), 2, "{own:?}");
+
+    for (words, says) in [
+        (
+            ["namespace", "create", "acme/billing"],
+            "namespace acme/billing exists already",
+        ),
+        (
+            ["namespace", "create", "bank/billing"],
+            "tenant bank does not exist",
+        ),
+        (
+            ["namespace", "create", "paros/mine"],
+            "this tenant belongs to paros itself",
+        ),
+        (["namespace", "list", "bank"], "tenant bank does not exist"),
+        (
+            ["status", "namespace", "acme/bills"],
+            "namespace acme/bills does not exist",
+        ),
+        (
+            ["status", "namespace", "bank/default"],
+            "tenant bank does not exist",
+        ),
+        (["status", "tenant", "bank"], "tenant bank does not exist"),
+    ] {
+        assert_eq!(
+            parosctl(ctx, &words).await?,
+            Err(says.to_owned()),
+            "{words:?}"
+        );
+    }
     Ok(())
 }
 
@@ -1711,6 +1790,11 @@ fn a_write_with_no_answer_goes_again_and_lands_once() {
 #[test]
 fn a_command_with_no_answer_says_that_the_records_can_be_there() {
     holds(Case::CommandWithoutAnswer, 2);
+}
+
+#[test]
+fn each_namespace_shows_its_own_journals() {
+    holds(Case::Namespaces, 4);
 }
 
 #[test]

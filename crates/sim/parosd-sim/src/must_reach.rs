@@ -22,7 +22,7 @@ use crate::program::DONE_UNDER_FAULTS;
 use crate::whole::Part;
 
 /// What every level must do.
-const ALWAYS: [&str; 51] = [
+const ALWAYS: [&str; 54] = [
     "journal created after the faults",
     "chain: a client lost its place",
     "chain: a client left in a write",
@@ -56,6 +56,9 @@ const ALWAYS: [&str; 51] = [
     "status of a journal short of a role after the faults",
     "status of a claimed journal",
     "status of a journal that everyone writes",
+    "status of a namespace",
+    "status of a namespace beside a journal of its tenant",
+    "status of a tenant",
     "late register of a lost machine",
     "control journal truncated",
     "read starts at a checkpoint",

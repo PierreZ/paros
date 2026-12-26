@@ -29,8 +29,8 @@ use clap_complete::Shell;
 use moonpool_core::LocalTimeProvider as _;
 use moonpool_rpc::RpcProviders;
 use paros_client::{
-    CellId, Client, ClientError, Formed, InitError, JournalError, JournalName, ListedTenant,
-    NamespaceName, NamespacePath, Owner, TenantName, Universe, WriteLimits,
+    CellId, Client, ClientError, Formed, InitError, JournalError, JournalName, ListedNamespace,
+    ListedTenant, NamespaceName, NamespacePath, Owner, TenantName, Universe, WriteLimits,
 };
 use paros_control::cell::Shape;
 use serde_json::{Value as Json, json};
@@ -239,10 +239,7 @@ impl FromStr for JournalPath {
             _ => return Err(BadName::NotThree { meant: None }),
         };
         Ok(Self {
-            of: NamespacePath {
-                tenant: tenant_name(tenant)?,
-                namespace: NamespaceName::new(namespace).ok_or(BadName::Letters)?,
-            },
+            of: namespace_path(&format!("{tenant}/{namespace}"))?,
             journal: JournalName::new(journal).ok_or(BadName::Letters)?,
         })
     }
@@ -257,10 +254,13 @@ pub enum Command {
     /// Create and list tenants
     #[command(subcommand)]
     Tenant(TenantCommand),
+    /// Create and list the namespaces of a tenant
+    #[command(subcommand)]
+    Namespace(NamespaceCommand),
     /// Create, list, write and read journals
     #[command(subcommand)]
     Journal(JournalCommand),
-    /// Show the health of the universe, a cell, a node, a tenant or a journal
+    /// Show the health of the universe, a cell, a node, a tenant, a namespace or a journal
     #[command(subcommand)]
     Status(Level),
     /// Print the completion of a shell, for its start file
@@ -395,6 +395,12 @@ pub enum Level {
         #[arg(value_parser = tenant_name)]
         tenant: TenantName,
     },
+    /// One namespace, and its journals
+    Namespace {
+        /// The namespace, as in `acme/default`.
+        #[arg(value_name = "TENANT/NAMESPACE", value_parser = namespace_path)]
+        namespace: NamespacePath,
+    },
     /// One journal, and the nodes of each role
     Journal {
         /// The journal, as in `acme/default/orders`.
@@ -431,6 +437,23 @@ pub enum TenantCommand {
     List,
 }
 
+/// A command on the namespaces.
+#[derive(Clone, Debug, PartialEq, Eq, Subcommand)]
+pub enum NamespaceCommand {
+    /// Create a namespace in a tenant
+    Create {
+        /// The namespace, as in `acme/billing`.
+        #[arg(value_name = "TENANT/NAMESPACE", value_parser = namespace_path)]
+        namespace: NamespacePath,
+    },
+    /// List the namespaces of a tenant
+    List {
+        /// The tenant.
+        #[arg(value_parser = tenant_name)]
+        tenant: TenantName,
+    },
+}
+
 /// Why a command failed. Its text is the one to print.
 #[derive(Debug)]
 pub enum CommandError {
@@ -440,6 +463,8 @@ pub enum CommandError {
     Journal(Box<JournalPath>, JournalError),
     /// The tenant to create is there already.
     TenantExists(TenantName),
+    /// The namespace to create is there already.
+    NamespaceExists(NamespacePath),
     /// The journal to create is there already.
     JournalExists(JournalPath),
     /// The cell has no such tenant.
@@ -490,8 +515,16 @@ impl CommandError {
                 path: path.clone(),
                 near: None,
             },
-            ClientError::UnknownNamespace => Self::NoNamespace(path.of.clone()),
-            error => Self::of_tenant(error, &path.of.tenant),
+            error => Self::of_namespace(error, &path.of),
+        }
+    }
+
+    /// The error of a call on the namespace `path`, with its names.
+    fn of_namespace(error: ClientError, path: &NamespacePath) -> Self {
+        match error {
+            ClientError::NameTaken => Self::NamespaceExists(path.clone()),
+            ClientError::UnknownNamespace => Self::NoNamespace(path.clone()),
+            error => Self::of_tenant(error, &path.tenant),
         }
     }
 
@@ -535,6 +568,7 @@ impl CommandError {
             Self::Journal(_, JournalError::Trimmed(_)) => "records_gone",
             Self::Journal(..) => "journal",
             Self::TenantExists(_) => "tenant_exists",
+            Self::NamespaceExists(_) => "namespace_exists",
             Self::JournalExists(_) => "journal_exists",
             Self::NoTenant(_) => "tenant_not_found",
             Self::NoNamespace(_) => "namespace_not_found",
@@ -561,13 +595,14 @@ impl CommandError {
                 "See all: parosctl tenant list\nCreate it: parosctl tenant create {tenant}"
             )),
             Self::NoNamespace(path) => {
-                let all = format!("See all: parosctl journal list {}", path.tenant);
-                // The tenant of paros has no namespace `default`.
+                let all = format!("See all: parosctl namespace list {}", path.tenant);
+                // Nobody creates a namespace in the tenant of paros.
                 if path.tenant == TenantName::paros() {
                     return Some(all);
                 }
-                let born = NamespaceName::default();
-                Some(format!("{all}\nEach tenant has the namespace {born}"))
+                Some(format!(
+                    "{all}\nCreate it: parosctl namespace create {path}"
+                ))
             }
             Self::NoJournal { path, near } => {
                 let near = near.as_ref();
@@ -631,6 +666,7 @@ impl fmt::Display for CommandError {
             Self::Client(error) => error.fmt(f),
             Self::Journal(path, error) => write!(f, "journal {path}: {error}"),
             Self::TenantExists(tenant) => write!(f, "tenant {tenant} exists already"),
+            Self::NamespaceExists(path) => write!(f, "namespace {path} exists already"),
             Self::JournalExists(path) => write!(f, "journal {path} exists already"),
             Self::NoTenant(tenant) => write!(f, "tenant {tenant} does not exist"),
             Self::NoNamespace(path) => write!(f, "namespace {path} does not exist"),
@@ -668,6 +704,7 @@ impl std::error::Error for CommandError {
             Self::Client(error) => Some(error),
             Self::Journal(_, error) => Some(error),
             Self::TenantExists(_)
+            | Self::NamespaceExists(_)
             | Self::JournalExists(_)
             | Self::NoTenant(_)
             | Self::NoNamespace(_)
@@ -747,6 +784,7 @@ impl Command {
         match self {
             Self::Cell(CellCommand::Init(_))
             | Self::Tenant(TenantCommand::Create { .. })
+            | Self::Namespace(NamespaceCommand::Create { .. })
             | Self::Journal(
                 JournalCommand::Create { .. }
                 | JournalCommand::Write { .. }
@@ -754,6 +792,7 @@ impl Command {
                 | JournalCommand::Release { .. },
             ) => true,
             Self::Tenant(TenantCommand::List)
+            | Self::Namespace(NamespaceCommand::List { .. })
             | Self::Journal(JournalCommand::List { .. } | JournalCommand::Read { .. })
             | Self::Status(_)
             | Self::Completion { .. } => false,
@@ -767,7 +806,11 @@ impl Command {
         match self {
             Self::Cell(CellCommand::Init(cell))
             | Self::Status(Level::Cell(cell) | Level::Node { cell, .. }) => Some(cell),
-            Self::Tenant(_) | Self::Journal(_) | Self::Status(_) | Self::Completion { .. } => None,
+            Self::Tenant(_)
+            | Self::Namespace(_)
+            | Self::Journal(_)
+            | Self::Status(_)
+            | Self::Completion { .. } => None,
         }
     }
 
@@ -775,10 +818,13 @@ impl Command {
     fn namespace(&self) -> Option<NamespacePath> {
         match self {
             Self::Tenant(TenantCommand::Create { name: tenant })
+            | Self::Namespace(NamespaceCommand::List { tenant })
             | Self::Journal(JournalCommand::List { tenant })
             | Self::Status(Level::Tenant { tenant }) => {
                 Some(NamespacePath::default_of(tenant.clone()))
             }
+            Self::Namespace(NamespaceCommand::Create { namespace })
+            | Self::Status(Level::Namespace { namespace }) => Some(namespace.clone()),
             Self::Journal(
                 JournalCommand::Create { journal }
                 | JournalCommand::Write { journal, .. }
@@ -885,6 +931,21 @@ impl Command {
                 let tenants = client.tenants().await?;
                 listed(&tenants)
             }
+            Self::Namespace(NamespaceCommand::Create { namespace }) => {
+                let created = client.create_namespace(namespace).await;
+                created.map_err(|error| CommandError::of_namespace(error, namespace))?;
+                let millis = millis();
+                Answer {
+                    text: format!("Namespace {namespace} created ({millis} ms)\n"),
+                    json: json!({"namespace": namespace.to_string(), "millis": millis}),
+                }
+            }
+            Self::Namespace(NamespaceCommand::List { tenant }) => {
+                let namespaces = client.namespaces(tenant).await;
+                let namespaces =
+                    namespaces.map_err(|error| CommandError::of_tenant(error, tenant))?;
+                listed_in(tenant, &namespaces)
+            }
             Self::Journal(JournalCommand::Create { journal }) => {
                 let tenant = client.namespace(journal.of.clone());
                 let created = tenant.create(&journal.journal).await;
@@ -932,35 +993,38 @@ impl Command {
             Self::Completion { shell } => {
                 return print_completion(*shell, out.terminal, out.json);
             }
-            Self::Status(level) => {
-                let about = match level {
-                    Level::Journal { journal } => Some(journal),
-                    _ => None,
-                };
-                let limits = status::Limits::within(client.calls().patience().total);
-                let facts = status::gather_about(client, limits, about).await;
-                let viewed = status::view(level, &facts);
-                if let Ok((answer, _)) = &viewed {
-                    out.say(answer)?;
-                }
-                // The note follows what the person sees.
-                let unknown = match &viewed {
-                    Ok((answer, _)) => answer.has_unknown(),
-                    Err(error) => matches!(error.cause(), CommandError::Unknown(_)),
-                };
-                if limits.are_short() && unknown && !out.json {
-                    let more = "This status had little time. Give it more: --timeout SECONDS\n";
-                    out.terminal.note(more);
-                }
-                let (_, available) = viewed?;
-                return if available {
-                    Ok(())
-                } else {
-                    Err(CommandError::NotAvailable)
-                };
-            }
+            Self::Status(level) => return status_of(level, client, out).await,
         };
         out.say(&answer)
+    }
+}
+
+/// Prints the `status` of `level`. It fails when what it is about is not available.
+async fn status_of<P: RpcProviders, T: Terminal>(
+    level: &Level,
+    client: &Client<P>,
+    out: &Out<'_, T>,
+) -> Result<(), CommandError> {
+    let limits = status::Limits::within(client.calls().patience().total);
+    let facts = status::gather_about(client, limits, status::About::of(level)).await;
+    let viewed = status::view(level, &facts);
+    if let Ok((answer, _)) = &viewed {
+        out.say(answer)?;
+    }
+    // The note follows what the person sees.
+    let unknown = match &viewed {
+        Ok((answer, _)) => answer.has_unknown(),
+        Err(error) => matches!(error.cause(), CommandError::Unknown(_)),
+    };
+    if limits.are_short() && unknown && !out.json {
+        let more = "This status had little time. Give it more: --timeout SECONDS\n";
+        out.terminal.note(more);
+    }
+    let (_, available) = viewed?;
+    if available {
+        Ok(())
+    } else {
+        Err(CommandError::NotAvailable)
     }
 }
 
@@ -984,14 +1048,36 @@ pub(crate) async fn journals_of<P: RpcProviders>(
     Ok(all)
 }
 
+/// What `namespace list` prints for `tenant`. The ones of paros show with a note.
+#[must_use]
+pub fn listed_in(tenant: &TenantName, namespaces: &[ListedNamespace]) -> Answer {
+    let is_own = *tenant == TenantName::paros();
+    let path = |one: &ListedNamespace| NamespacePath {
+        tenant: tenant.clone(),
+        namespace: one.name.clone(),
+    };
+    let rows = (namespaces.iter())
+        .map(|one| vec![path(one).to_string(), status::note(is_own, one.pinned)]);
+    let each = namespaces.iter().map(|one| {
+        json!({
+            "namespace": path(one).to_string(),
+            "used_by_paros": is_own,
+            "pinned": one.pinned,
+        })
+    });
+    Answer {
+        text: table(&["NAMESPACE", "NOTE"], rows),
+        json: json!({"namespaces": each.collect::<Vec<_>>()}),
+    }
+}
+
 /// What `tenant list` prints. The tenant of paros itself is there too, with a note.
 #[must_use]
 pub fn listed(tenants: &[ListedTenant]) -> Answer {
     let is_own = |one: &ListedTenant| one.owner == Owner::Paros;
-    let rows = tenants.iter().map(|one| {
-        let note = if is_own(one) { "used by paros" } else { "" };
-        vec![one.name.to_string(), note.to_owned()]
-    });
+    let rows = tenants
+        .iter()
+        .map(|one| vec![one.name.to_string(), status::note(is_own(one), false)]);
     let each = tenants
         .iter()
         .map(|one| json!({"tenant": one.name.to_string(), "used_by_paros": is_own(one)}));
@@ -1086,6 +1172,8 @@ pub enum BadName {
         /// The journal in the namespace `default`, for a name with no namespace.
         meant: Option<Box<JournalPath>>,
     },
+    /// The name of a namespace that is not `tenant/namespace`.
+    NotTwo,
     /// A letter that no name has, or too few or too many of them.
     Letters,
 }
@@ -1096,6 +1184,9 @@ impl fmt::Display for BadName {
         match self {
             Self::NotThree { meant: Some(meant) } => write!(f, "{THREE}. Did you mean {meant}?"),
             Self::NotThree { meant: None } => write!(f, "{THREE}, as in acme/default/orders"),
+            Self::NotTwo => {
+                f.write_str("a namespace is named tenant/namespace, as in acme/billing")
+            }
             Self::Letters => f.write_str("a name has 1 to 64 letters, digits, '-', '_' or '.'"),
         }
     }
@@ -1122,4 +1213,16 @@ fn address(text: &str) -> Result<SocketAddr, String> {
 
 fn tenant_name(text: &str) -> Result<TenantName, BadName> {
     TenantName::new(text).ok_or(BadName::Letters)
+}
+
+/// The name of a namespace as a person types it: `tenant/namespace`.
+fn namespace_path(text: &str) -> Result<NamespacePath, BadName> {
+    let names: Vec<&str> = text.split('/').collect();
+    let [tenant, namespace] = names[..] else {
+        return Err(BadName::NotTwo);
+    };
+    Ok(NamespacePath {
+        tenant: tenant_name(tenant)?,
+        namespace: NamespaceName::new(namespace).ok_or(BadName::Letters)?,
+    })
 }

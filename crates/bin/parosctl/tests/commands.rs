@@ -8,12 +8,12 @@ use std::time::Duration;
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
 use clap_complete::Shell;
-use paros_client::{CellId, Formed, Seq, TenantName, Value};
+use paros_client::{CellId, Formed, NamespacePath, Seq, TenantName, Value};
 use parosctl::data::{committed, escaped, lines, numbered, objects};
 use parosctl::program::Error;
 use parosctl::{
     CellCommand, CellReach, Cli, Command, CommandError, JournalCommand, JournalPath, Level,
-    NoNodes, Range, Reach, TenantCommand, completion, formed,
+    NamespaceCommand, NoNodes, Range, Reach, TenantCommand, completion, formed,
 };
 use serde_json::json;
 
@@ -34,9 +34,62 @@ fn the_definition_is_sound() {
     Cli::command().debug_assert();
 }
 
+fn acme() -> TenantName {
+    TenantName::new("acme").expect("a name")
+}
+
+/// `line` of a person, with two nodes of the universe, is `command`.
+fn means(line: &str, command: Command) {
+    let line = format!("parosctl --universe 10.0.1.1:4500,10.0.1.2:4500 {line}");
+    let machines = vec![socket(1), socket(2)];
+    let listen = None;
+    let reach = Reach { machines, listen };
+    let cli = Cli {
+        reach,
+        timeout: Duration::from_secs(30),
+        json: false,
+        command,
+    };
+    assert_eq!(parse(&line), Ok(cli), "{line}");
+}
+
+#[test]
+fn a_person_types_a_command_on_a_namespace() {
+    let namespace = || NamespacePath::default_of(acme());
+    for (line, command) in [
+        (
+            "namespace create acme/default",
+            Command::Namespace(NamespaceCommand::Create {
+                namespace: namespace(),
+            }),
+        ),
+        (
+            "namespace list acme",
+            Command::Namespace(NamespaceCommand::List { tenant: acme() }),
+        ),
+        (
+            "status namespace acme/default",
+            Command::Status(Level::Namespace {
+                namespace: namespace(),
+            }),
+        ),
+    ] {
+        means(line, command);
+    }
+    for (name, says) in [
+        ("acme", "tenant/namespace, as in acme/billing"),
+        ("paros", "tenant/namespace, as in acme/billing"),
+        ("a/b/c", "tenant/namespace, as in acme/billing"),
+        ("acme/", "a name has 1 to 64 letters"),
+    ] {
+        let line = ["parosctl", "namespace", "create", name];
+        let error = Cli::try_parse_from(line).expect_err("a bad name");
+        assert!(error.to_string().contains(says), "{name}: {error}");
+    }
+}
+
 #[test]
 fn a_person_types_a_command() {
-    let acme = || TenantName::new("acme").expect("a name");
     let journal = || path("acme/default/orders");
     let read = |range| {
         Command::Journal(JournalCommand::Read {
@@ -118,17 +171,7 @@ fn a_person_types_a_command() {
             Command::Status(Level::Journal { journal: journal() }),
         ),
     ] {
-        let line = format!("parosctl --universe 10.0.1.1:4500,10.0.1.2:4500 {line}");
-        let machines = vec![socket(1), socket(2)];
-        let listen = None;
-        let reach = Reach { machines, listen };
-        let cli = Cli {
-            reach,
-            timeout: Duration::from_secs(30),
-            json: false,
-            command,
-        };
-        assert_eq!(parse(&line), Ok(cli), "{line}");
+        means(line, command);
     }
 }
 
