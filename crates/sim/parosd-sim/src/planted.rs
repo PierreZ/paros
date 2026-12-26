@@ -145,6 +145,25 @@ pub enum Break {
     /// `a_machine_that_was_replaced_stops_when_its_old_disk_comes_back` of
     /// parosd.
     RegistersUnasked,
+    /// A controller that is refused takes the control journal again at once. The
+    /// harness adds the step: it shows that the judge sees it.
+    TakesAgainAtOnce,
+    /// A controller serves again while a write has no answer. The harness
+    /// adds the step: it shows that the judge sees it.
+    NeverSettles,
+    /// A controller that cannot serve keeps its turn.
+    NeverResigns,
+    /// The record of a creation holds the request id of an older one.
+    TwoRecords,
+    /// The cell creates a journal while too few machines answer. The harness brings
+    /// the machine back before it asks: it shows that the judge sees it.
+    PlacesTooEarly,
+    /// The second client that asks for a name gets the journal of the first one.
+    /// The harness sends the request of the first one again.
+    SharesNames,
+    /// At the end, a new journal that nobody wrote is still declared to the
+    /// fault engine.
+    LeavesDeclared,
     /// No record of a controller that gives seats lands, and the controller gets
     /// no answer.
     NeverSeats,
@@ -152,6 +171,9 @@ pub enum Break {
     NeverBooks,
     /// The controller books a new journal with no spares, one time in two.
     FewSpares,
+    /// The controller books a new journal with a member on a machine that lost
+    /// its disk.
+    BooksLost,
     /// A machine gives for ever the first description of a created journal. The
     /// harness changes what the judge reads: it shows that the judge sees such
     /// an answer.
@@ -233,9 +255,17 @@ impl Break {
             | Self::ChainKeepsItsEnd
             | Self::ChainTrustsSilence
             | Self::RegistersUnasked
+            | Self::TakesAgainAtOnce
+            | Self::NeverSettles
+            | Self::NeverResigns
+            | Self::TwoRecords
+            | Self::SharesNames
+            | Self::PlacesTooEarly
+            | Self::LeavesDeclared
             | Self::NeverSeats
             | Self::NeverBooks
             | Self::FewSpares
+            | Self::BooksLost
             | Self::NeverTruncates
             | Self::TruncatesAtOnce
             | Self::StopsWithNoFault

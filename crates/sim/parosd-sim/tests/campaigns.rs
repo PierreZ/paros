@@ -429,8 +429,65 @@ fn a_controller_that_books_no_journal_turns_red() {
 }
 
 #[test]
+fn a_controller_that_takes_the_journal_again_at_once_turns_red() {
+    turns_red(Level::Calm, Break::TakesAgainAtOnce, &["on a renewal of"]);
+}
+
+#[test]
+fn a_controller_that_serves_before_it_settles_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::NeverSettles,
+        &["serves before it settles"],
+    );
+}
+
+#[test]
+fn a_controller_that_never_resigns_turns_red() {
+    turns_red(Level::Cuts, Break::NeverResigns, &["and keeps its turn"]);
+}
+
+#[test]
+fn a_request_with_two_records_turns_red() {
+    turns_red(Level::Calm, Break::TwoRecords, &["has a second record"]);
+}
+
+#[test]
+fn a_name_with_two_journals_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::SharesNames,
+        &["two requests for one name"],
+    );
+}
+
+#[test]
+fn a_journal_on_too_few_machines_turns_red() {
+    turns_red_with(
+        4,
+        Level::Top,
+        Break::PlacesTooEarly,
+        &["a journal on too few machines"],
+    );
+}
+
+#[test]
+fn a_journal_that_stays_declared_turns_red() {
+    turns_red(Level::Calm, Break::LeavesDeclared, &["still wait for"]);
+}
+
+#[test]
 fn a_controller_that_books_no_spares_turns_red() {
     turns_red(Level::Calm, Break::FewSpares, &["spare nodes, and"]);
+}
+
+#[test]
+fn a_controller_that_books_a_lost_machine_turns_red() {
+    turns_red(
+        Level::Wipe,
+        Break::BooksLost,
+        &["lost its disk before the controller looked"],
+    );
 }
 
 #[test]
