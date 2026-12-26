@@ -7,6 +7,7 @@
 //! - [`join`]: the two calls that bring a machine in the cell.
 //! - [`controller`]: the controller of the cell, which one elected machine
 //!   runs.
+//! - [`place`]: which namespaces the cell of the machine has.
 //! - `follow`: the reader of the control journal.
 //! - [`watch`]: what a program sees of the disk and of the tasks of its
 //!   machine.
@@ -24,6 +25,7 @@ mod follow;
 pub mod join;
 mod journal;
 pub mod machine;
+pub mod place;
 mod tasks;
 pub mod watch;
 

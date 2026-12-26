@@ -5,7 +5,8 @@
 //! cell below the position of the request answers the same.
 //!
 //! A machine that has a plan serves only the requests for its own cell
-//! ([`is_for`]). Every other one gets [`Status::OtherCell`].
+//! ([`is_for`]). Every other one gets [`Status::OtherCell`]. A call on a namespace that
+//! the map gives to another cell gets [`Status::NotHere`].
 //!
 //! An answer that says what the cell does not hold (no such journal, no such
 //! tenant, a list of names) comes from a read that began after the request: any client
@@ -21,13 +22,16 @@ use paros_control::cell::{
     self, Cell, CellId, Done, JournalName, MachineId, Manifest, NamespaceName, NamespacePath,
     Owner, Refusal, RequestId, Task, TenantName, View,
 };
+use paros_control::universe::Map;
 use paros_protocol::{
     CatalogRef, CatalogRequest, CellControllerRef, CellControllerRequest, CreateNamespaceRequest,
     CreateReply, CreateRequest, CreateTenantRequest, FormationRef, Health, HealthReply,
     ListNamespacesRequest, ListReply, ListRequest, ListTenantsRequest, Listed, MachineHealth,
-    MachineOf, MachinesReply, OpenReply, OpenRequest, PlanReply, RegisterReply, RegisterRequest,
-    ReportReply, Status, TaskReport, ToCell, WhereReply,
+    MachineOf, MachinesReply, MapReply, OpenReply, OpenRequest, PlanReply, RegisterReply,
+    RegisterRequest, ReportReply, Status, TaskReport, ToCell, WhereReply,
 };
+
+use crate::place;
 
 /// The most names of one page of [`list`], [`list_namespaces`] and [`list_tenants`].
 pub const PAGE: usize = 1000;
@@ -56,72 +60,126 @@ pub fn is_for(cell: Option<CellId>, request: &impl ToCell) -> bool {
     cell.is_none_or(|cell| cell.0 == request.cell())
 }
 
-/// Gives the answer [`Status::OtherCell`] in place of the one of the call.
-macro_rules! other_cell {
-    ($reply:expr, $type:ident) => {{
+/// Why a machine of `cell` with the `newest` map does not serve `request`, a call on
+/// the namespace `path`: the status, and the version of the map.
+fn gate(
+    cell: Option<CellId>,
+    newest: Option<&Map>,
+    request: &impl ToCell,
+    path: Option<NamespacePath>,
+) -> Option<(Status, u64)> {
+    if !is_for(cell, request) {
+        return Some((Status::OtherCell, 0));
+    }
+    let ((cell, map), path) = cell.zip(newest).zip(path)?;
+    let refusal = place::refusal(map, cell, &path)?;
+    Some((refusal, map.version()))
+}
+
+/// Answers a call that the [`gate`] refuses.
+macro_rules! refused {
+    ($reply:expr, $why:expr, $type:ident { $($map:ident)? }) => {{
         // A caller that left does not read its answer.
         let _ = $reply.send(&$type {
-            status: Status::OtherCell.into(),
+            status: $why.0.into(),
+            $($map: $why.1,)?
             ..$type::default()
         });
         None
     }};
 }
 
-/// `request`, when a machine in `cell` serves it. Any other one gets its answer
-/// here.
-pub(crate) fn catalog_of(cell: Option<CellId>, request: CatalogRequest) -> Option<CatalogRequest> {
-    let is_for = match &request {
-        CatalogRequest::Open(asked) => is_for(cell, &asked.request),
-        CatalogRequest::List(asked) => is_for(cell, &asked.request),
-        CatalogRequest::ListNamespaces(asked) => is_for(cell, &asked.request),
-        CatalogRequest::ListTenants(asked) => is_for(cell, &asked.request),
-        CatalogRequest::Plan(asked) => is_for(cell, &asked.request),
-        CatalogRequest::Report(asked) => is_for(cell, &asked.request),
-        CatalogRequest::Machines(asked) => is_for(cell, &asked.request),
+/// `request`, when a machine in `cell` with the `newest` map serves it. Any other one
+/// gets its answer here.
+pub(crate) fn catalog_of(
+    cell: Option<CellId>,
+    newest: Option<&Map>,
+    request: CatalogRequest,
+) -> Option<CatalogRequest> {
+    let why = match &request {
+        CatalogRequest::Open(IncomingRequest { request, .. }) => {
+            let path = namespace(&request.tenant, &request.namespace);
+            gate(cell, newest, request, path)
+        }
+        CatalogRequest::List(IncomingRequest { request, .. }) => {
+            let path = namespace(&request.tenant, &request.namespace);
+            gate(cell, newest, request, path)
+        }
+        CatalogRequest::ListNamespaces(IncomingRequest { request, .. }) => {
+            let path = default_of(&request.tenant);
+            gate(cell, newest, request, path)
+        }
+        CatalogRequest::ListTenants(asked) => gate(cell, newest, &asked.request, None),
+        CatalogRequest::Plan(asked) => gate(cell, newest, &asked.request, None),
+        CatalogRequest::Report(asked) => gate(cell, newest, &asked.request, None),
+        CatalogRequest::Machines(asked) => gate(cell, newest, &asked.request, None),
+        CatalogRequest::Map(_) => None,
     };
-    if is_for {
+    let Some(why) = why else {
         return Some(request);
-    }
+    };
     match request {
-        CatalogRequest::Open(asked) => other_cell!(asked.reply, OpenReply),
-        CatalogRequest::List(asked) => other_cell!(asked.reply, ListReply),
-        CatalogRequest::ListNamespaces(asked) => other_cell!(asked.reply, ListReply),
-        CatalogRequest::ListTenants(asked) => other_cell!(asked.reply, ListReply),
-        CatalogRequest::Plan(asked) => other_cell!(asked.reply, PlanReply),
-        CatalogRequest::Report(asked) => other_cell!(asked.reply, ReportReply),
-        CatalogRequest::Machines(asked) => other_cell!(asked.reply, MachinesReply),
+        CatalogRequest::Open(asked) => refused!(asked.reply, why, OpenReply { map }),
+        CatalogRequest::List(asked) => refused!(asked.reply, why, ListReply { map }),
+        CatalogRequest::ListNamespaces(asked) => refused!(asked.reply, why, ListReply { map }),
+        CatalogRequest::ListTenants(asked) => refused!(asked.reply, why, ListReply { map }),
+        CatalogRequest::Plan(asked) => refused!(asked.reply, why, PlanReply {}),
+        CatalogRequest::Report(asked) => refused!(asked.reply, why, ReportReply {}),
+        CatalogRequest::Machines(asked) => refused!(asked.reply, why, MachinesReply {}),
+        CatalogRequest::Map(_) => Some(request),
     }
 }
 
 /// As [`catalog_of`], for the requests to the controller of `cell`.
 pub(crate) fn controller_of(
     cell: CellId,
+    newest: Option<&Map>,
     request: CellControllerRequest,
 ) -> Option<CellControllerRequest> {
     let cell = Some(cell);
-    let is_for = match &request {
-        CellControllerRequest::Create(asked) => is_for(cell, &asked.request),
-        CellControllerRequest::CreateNamespace(asked) => is_for(cell, &asked.request),
-        CellControllerRequest::CreateTenant(asked) => is_for(cell, &asked.request),
-        CellControllerRequest::Register(asked) => is_for(cell, &asked.request),
-        CellControllerRequest::Health(asked) => is_for(cell, &asked.request),
+    let why = match &request {
+        CellControllerRequest::Create(IncomingRequest { request, .. }) => {
+            let path = namespace(&request.tenant, &request.namespace);
+            gate(cell, newest, request, path)
+        }
+        CellControllerRequest::CreateNamespace(IncomingRequest { request, .. }) => {
+            let path = namespace(&request.tenant, &request.name);
+            gate(cell, newest, request, path)
+        }
+        CellControllerRequest::CreateTenant(IncomingRequest { request, .. }) => {
+            gate(cell, newest, request, default_of(&request.name))
+        }
+        CellControllerRequest::Register(asked) => gate(cell, newest, &asked.request, None),
+        CellControllerRequest::Health(asked) => gate(cell, newest, &asked.request, None),
     };
-    if is_for {
+    let Some(why) = why else {
         return Some(request);
-    }
+    };
     match request {
-        CellControllerRequest::Create(asked) => other_cell!(asked.reply, CreateReply),
-        CellControllerRequest::CreateNamespace(asked) => other_cell!(asked.reply, CreateReply),
-        CellControllerRequest::CreateTenant(asked) => other_cell!(asked.reply, CreateReply),
+        CellControllerRequest::Create(asked) => refused!(asked.reply, why, CreateReply { map }),
+        CellControllerRequest::CreateNamespace(asked) => {
+            refused!(asked.reply, why, CreateReply { map })
+        }
+        CellControllerRequest::CreateTenant(asked) => {
+            refused!(asked.reply, why, CreateReply { map })
+        }
         CellControllerRequest::Register(asked) => {
             let _ = asked.reply.send(&RegisterReply {
-                status: Status::OtherCell.into(),
+                status: why.0.into(),
             });
             None
         }
-        CellControllerRequest::Health(asked) => other_cell!(asked.reply, HealthReply),
+        CellControllerRequest::Health(asked) => refused!(asked.reply, why, HealthReply {}),
     }
+}
+
+/// The answer to `map`, from the newest map of the machine.
+#[must_use]
+pub fn map(newest: Option<&Map>) -> MapReply {
+    newest.map_or_else(MapReply::default, |map| MapReply {
+        status: Status::Done.into(),
+        map: map.to_bytes(),
+    })
 }
 
 /// The answer to `report` of `machine`, with its `tasks`.
@@ -214,6 +272,11 @@ fn namespace(tenant: &str, namespace: &str) -> Option<NamespacePath> {
     })
 }
 
+/// The namespace that knows the ones of `tenant`, or `None` when that is no name.
+fn default_of(tenant: &str) -> Option<NamespacePath> {
+    TenantName::new(tenant).map(NamespacePath::default_of)
+}
+
 /// The answer to `open`.
 #[must_use]
 pub fn open(cell: Option<&Cell>, request: &OpenRequest) -> OpenReply {
@@ -235,6 +298,7 @@ pub fn open(cell: Option<&Cell>, request: &OpenRequest) -> OpenReply {
             status: Status::Done.into(),
             description: description.to_bytes(),
             of_paros: cell.tenants()[&path.tenant].owner == Owner::Paros,
+            ..OpenReply::default()
         },
     }
 }
@@ -338,8 +402,8 @@ pub(crate) fn catalog(cell: Option<&Cell>, held: Option<&Manifest>, request: Cat
             reply.send(&list_tenants(cell, &request))
         }
         CatalogRequest::Machines(IncomingRequest { reply, .. }) => reply.send(&machines(cell)),
-        // The machine answers it itself, with `report`.
-        CatalogRequest::Report(_) => return,
+        // The machine answers these itself, with `report` and `map`.
+        CatalogRequest::Report(_) | CatalogRequest::Map(_) => return,
     };
 }
 
@@ -348,7 +412,10 @@ pub(crate) fn catalog(cell: Option<&Cell>, held: Option<&Manifest>, request: Cat
 /// never goes away, but one that `cell` does not hold may be there now.
 pub(crate) fn is_enough(cell: &Cell, request: &CatalogRequest) -> bool {
     match request {
-        CatalogRequest::Plan(_) | CatalogRequest::Report(_) | CatalogRequest::Machines(_) => true,
+        CatalogRequest::Plan(_)
+        | CatalogRequest::Report(_)
+        | CatalogRequest::Machines(_)
+        | CatalogRequest::Map(_) => true,
         CatalogRequest::Open(IncomingRequest { request, .. }) => {
             let absent = [
                 Status::NotFound,
@@ -376,6 +443,7 @@ fn page(named: impl Iterator<Item = Listed>, after: &str) -> ListReply {
         status: Status::Done.into(),
         page: rest.by_ref().take(PAGE).collect(),
         more: rest.next().is_some(),
+        ..ListReply::default()
     }
 }
 
@@ -463,6 +531,7 @@ pub fn created(outcome: Result<Done, Refusal>) -> CreateReply {
         status: status.into(),
         id,
         position,
+        ..CreateReply::default()
     }
 }
 

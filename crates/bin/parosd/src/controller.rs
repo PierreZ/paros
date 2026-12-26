@@ -61,6 +61,7 @@ use prost::Message;
 
 use crate::events::Office;
 use crate::machine::{MachineError, Settings};
+use crate::place::Maps;
 use crate::watch::{CellJournal, Watch};
 use crate::{answer, journal};
 use create::{Asked, Declared};
@@ -78,6 +79,8 @@ pub struct Machinery<'a, P: RpcProviders, W> {
     /// How the controller asks the other machines. They know their cell
     /// ([`Calls::cell`]).
     pub calls: &'a Calls<P>,
+    /// The newest map of the universe that the machine has.
+    pub maps: &'a Maps,
     /// How the machine runs.
     pub settings: &'a Settings,
     /// What sees the calls of the controller.
@@ -122,7 +125,11 @@ pub async fn run_cell_controller<P: RpcProviders, W: Watch>(
     let cell = on.calls.cell().expect("a controller has a cell");
     let candidate = Candidate {
         on,
-        server: Requests { server, cell },
+        server: Requests {
+            server,
+            cell,
+            maps: on.maps.clone(),
+        },
         control: &control.0,
         formed: &formed,
     };
@@ -155,14 +162,17 @@ fn election_ended(error: &ElectionError) -> MachineError {
 struct Requests {
     server: CellControllerServer,
     cell: CellId,
+    maps: Maps,
 }
 
 impl Requests {
-    /// The next request for this cell. One for another cell gets its answer here.
+    /// The next request that this cell serves. Every other one gets its answer here.
     async fn next(&mut self) -> Option<CellControllerRequest> {
         loop {
             let request = self.server.next().await?;
-            if let Some(request) = answer::controller_of(self.cell, request) {
+            if let Some(request) =
+                answer::controller_of(self.cell, self.maps.newest().as_deref(), request)
+            {
                 return Some(request);
             }
         }

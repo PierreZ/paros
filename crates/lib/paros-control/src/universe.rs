@@ -183,6 +183,20 @@ impl Map {
         Some(next)
     }
 
+    /// The same map, with other `addresses` of `cell`. The version stays, because no
+    /// namespace changes its cell. `None` when nothing changes, when there is no
+    /// address, or when the map has no such cell.
+    #[must_use]
+    pub fn with_addresses(&self, cell: CellId, addresses: BTreeSet<SocketAddr>) -> Option<Self> {
+        let held = self.cells.get(&cell)?;
+        if addresses.is_empty() || *held == addresses {
+            return None;
+        }
+        let mut next = self.clone();
+        next.cells.insert(cell, addresses);
+        Some(next)
+    }
+
     fn next(&self) -> Self {
         Self {
             version: self.version + 1,
