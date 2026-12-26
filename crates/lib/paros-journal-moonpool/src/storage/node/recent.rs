@@ -19,7 +19,7 @@ use super::super::files::{device_failed, read_failed};
 use super::{INTERIM, LEARNED, learned_key, record_of};
 
 /// The bytes on the disk that a load reads at once, one entry at least.
-const PART_BYTES: u64 = 1024 * 1024;
+pub(super) const PART_BYTES: u64 = 1024 * 1024;
 
 /// What a load keeps of the learned log.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -36,13 +36,15 @@ pub(super) struct Recent {
 }
 
 impl Recent {
-    /// Reads the learned log of `journal` from `floor` on. The oldest records
+    /// Reads the learned log of `journal` from `floor` on, at most `part` bytes
+    /// of the disk at once ([`PART_BYTES`]). The oldest records
     /// leave the memory while all of them take more than `limit` bytes, but
     /// none at or above `end`.
     pub(super) async fn load<P: LocalStorageProvider>(
         journal: &mut Journal<P>,
         (floor, end): (Slot, Slot),
         limit: u64,
+        part: u64,
     ) -> io::Result<Self> {
         let mut recent = Self {
             window: floor,
@@ -50,11 +52,11 @@ impl Recent {
         };
         let mut next = Some(learned_key(floor));
         while let Some(from) = next {
-            let part = journal
-                .replay(from..INTERIM, PART_BYTES)
+            let read = journal
+                .replay(from..INTERIM, part)
                 .await
                 .map_err(|e| device_failed("the learned log of a node does not read", &e, &e))?;
-            for (key, read) in part.entries {
+            for (key, read) in read.entries {
                 let slot = Slot(key - LEARNED);
                 match read {
                     Ok(entry) => recent.hold(slot, record_of(&entry)?),
@@ -67,7 +69,7 @@ impl Recent {
                 }
             }
             recent.let_go(end, limit);
-            next = part.next;
+            next = read.next;
         }
         Ok(recent)
     }

@@ -10,6 +10,7 @@ use paros_consensus::journal::{
 use paros_consensus::{Ballot, Config, NodeId, Slot, Storage as CoreStorage, Value, WriteOp};
 use paros_journal::ports::{LearnedStorage, Records, Scrub, Scrubbed, Storage};
 
+use super::recent::Recent;
 use super::{NodeImage, NodeRecord, NodeStore, ballot_id, id_ballot, learned_key};
 use crate::storage::{MERGE_BUDGET, SCRUB_BUDGET, SCRUB_EVERY, StoreKind, journal_id};
 
@@ -444,6 +445,42 @@ fn a_load_leaves_old_records_on_the_disk() {
             windows.push(window.0);
         }
         assert_eq!(windows, [0, SLOTS - 100, SLOTS - 10]);
+    });
+}
+
+/// A load gives the same in parts of any size, also with a damaged record on
+/// each side of the end of a part.
+#[test]
+fn a_load_in_parts_misses_no_record() {
+    const SLOTS: u64 = 20;
+    let dir = Dir::new("node-recent-parts");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        store.load().await.expect("load");
+        let command = |slot: u64| write(slot, format!("part-record-{slot}.").as_bytes());
+        let learned = (0..SLOTS).map(|slot| learn(slot, ballot(1, 1), command(slot)));
+        let mut batch: Vec<WriteOp> = learned.collect();
+        batch.push(WriteOp::SetChosenIndex(Slot(SLOTS - 1)));
+        store.persist(&batch).await.expect("persist");
+        damage(&dir, b"part-record-9.");
+        damage(&dir, b"part-record-10.");
+        store.load().await.expect("load").expect("a mark");
+        let (journal, _) = store.open.as_mut().expect("the load opened it");
+        let size = command(0).footprint();
+        for limit in [u64::MAX, 3 * size, 0] {
+            let end = (Slot(0), Slot(SLOTS));
+            let mut whole = None;
+            // A part of one byte holds one entry.
+            for part in [u64::MAX, 1, 250, 1000] {
+                let recent = Recent::load(journal, end, limit, part)
+                    .await
+                    .expect("they read");
+                assert_eq!(recent.faulty, [Slot(9), Slot(10)]);
+                assert_eq!(recent.records.contains_key(&Slot(SLOTS - 1)), limit > 0);
+                let whole = whole.get_or_insert_with(|| recent.clone());
+                assert_eq!(recent, *whole, "limit {limit}, part {part}");
+            }
+        }
     });
 }
 

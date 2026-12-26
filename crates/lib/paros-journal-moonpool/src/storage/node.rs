@@ -22,7 +22,7 @@ use super::files::{
     refused, scrub,
 };
 use super::{SCRUB_BUDGET, SCRUB_EVERY};
-use recent::Recent;
+use recent::{PART_BYTES, Recent};
 
 mod recent;
 
@@ -833,8 +833,8 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         let floor = meta.learned_first;
         let outrun = sealed.outrun.unwrap_or(floor).0..floor.0;
         let outrun = outrun.into_iter().any(gone);
-        let learned =
-            Recent::load(&mut journal, (floor, meta.window_end()), self.recent_bytes).await?;
+        let kept = (floor, meta.window_end());
+        let learned = Recent::load(&mut journal, kept, self.recent_bytes, PART_BYTES).await?;
         for (position, read) in votes.entries {
             let slot = Slot(position);
             match read {

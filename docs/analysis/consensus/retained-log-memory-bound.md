@@ -3,7 +3,10 @@
 Status: **the measure is built**. This note is the design that #1153 (a bound on the memory
 of the retained log) asked for before code. Pierre asked for the simplest bound (2026-11-23):
 a measure in the core and a refusal in the driver. The measure is in the tree
-(`ColocatedNode::retained_bytes`, `ReplicaNode::retained_bytes`); the window below is not.
+(`ColocatedNode::retained_bytes`, `ReplicaNode::retained_bytes`). The window came later, with #2208
+(memory of a journal): `Limits::window_bytes`, and
+[truncation](../../knowledge/concepts/truncation.md) gives its rules. Without a limit, a node
+keeps every record in memory, as this note says.
 
 ## Where paros is after #1101
 
@@ -120,7 +123,9 @@ core, which the `mutants` job of a pull request runs against the walks.
 ## Later, if a deployment needs it: a window in memory
 
 If a deployment cannot ask its clients to truncate, the core can keep only a window in memory.
-This is the shape of FoundationDB's spill. It is not proposed now.
+This is the shape of FoundationDB's spill. #2208 (memory of a journal) built it in another form:
+the window holds the newest records up to a number of bytes, and the driver answers
+`ColocatedNode::recalls`. The sketch of this note was:
 
 - **A window.** The acceptor keeps in memory every record at or above
   `max(first_slot, applied - window)` and every record that is not yet chosen. A record below

@@ -85,7 +85,8 @@ step that needs an old record waits. The node names the slots (`ColocatedNode::r
 driver steps the records in (`ColocatedNode::recalled`). It never names a slot whose record it knows
 damaged, or one that it learned again and whose write is not durable yet. Three things can wait:
 
-- the walk, at a retry of a write that it compares with the record at the same position;
+- the walk, at a retry of a write that it compares with the record at the same position, or, after
+  a restart, at its own slots below the window;
 - a truncation, because the client table at the new floor comes from the slots that it drops;
 - a catch-up answer ([catch-up](catch-up.md) §5).
 
