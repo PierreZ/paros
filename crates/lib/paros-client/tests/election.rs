@@ -591,6 +591,11 @@ fn the_default_lease_outlives_the_calls_of_the_journal() {
     let config = Config::DEFAULT;
     let call = paros_journal::config::Tunables::DEFAULT.call_timeout;
     assert!(config.outlives(call));
+    // The heartbeat of the leader does not make the lease longer.
+    assert_eq!(
+        Config::lease_for(config.poll, config.heartbeat, call),
+        Config::lease_for(config.poll, Duration::ZERO, call)
+    );
     assert!(!config.outlives(call + Duration::from_millis(1)));
     let lease = config.lease.mul_f64(0.999);
     assert!(!Config { lease, ..config }.outlives(call));

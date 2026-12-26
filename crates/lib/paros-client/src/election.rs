@@ -115,13 +115,16 @@ pub struct Config {
 }
 
 impl Config {
-    /// A read each 500 ms to 1 s, a renewal of the leader each second, a lease
-    /// of 14 seconds, a timeout of 17 seconds, a checkpoint each 256 records.
-    /// The lease is [`Config::lease_for`] a call timeout of 3 seconds, the
-    /// default of the journal.
+    /// A read each 500 ms to 1 s, a renewal of the leader each 4 seconds, a
+    /// lease of 14 seconds, a timeout of 17 seconds, a checkpoint each 256
+    /// records. The lease is [`Config::lease_for`] a call timeout of 3
+    /// seconds, the default of the journal. The heartbeat is the longest that
+    /// leaves that lease as it is (it stays below the two slow calls of step
+    /// 2 of [`Config::lease_for`]): each renewal is a write on every member of
+    /// the journal, and a cell on a slow disk has no time to spare for more.
     pub const DEFAULT: Self = Self {
         poll: Duration::from_millis(500),
-        heartbeat: Duration::from_secs(1),
+        heartbeat: Duration::from_secs(4),
         lease: Duration::from_secs(14),
         timeout: Duration::from_secs(17),
         checkpoint_every: 256,
