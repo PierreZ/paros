@@ -942,25 +942,29 @@ async fn one_machine_dies(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     typed.judge(&read_all(ctx).await?).map_err(failed)
 }
 
+/// Ends before a call of a journal handle does, so a call of a [`Journal`] is
+/// one round of its handle. The rounds that open the journal again go on for
+/// longer than a cut that ends soon after that round: a machine can refuse a
+/// call at once, so one round can end before the cut does.
+const SHORT: Patience = Patience {
+    call: Duration::from_secs(1),
+    total: Duration::from_secs(2),
+    ..Patience::DEFAULT
+};
+
 /// What a write does when its answers do not come.
 async fn no_answer(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
-    // A call of the cell is short here, so that a round over its machines is.
-    let once = Patience {
-        call: Duration::from_secs(1),
-        total: Duration::ZERO,
-        ..Patience::DEFAULT
-    };
-    with_client(ctx, once, async |client| {
+    with_client(ctx, SHORT, async |client| {
         on_journal(
             &client.namespace(NamespacePath::default_of(acme())),
             &orders(),
             async |journal| {
                 journal.take_over().await.map_err(failed)?;
-                // The one round ends before the cut does. The journal opens
-                // again, and the write goes again.
+                // The one round of the write ends before the cut does. The
+                // journal opens again, and the write goes again.
                 let old = journal.handle().map_err(failed)?.clone();
                 let handle_waits = WriteLimits::DEFAULT.tunables().call_timeout;
-                cut(ctx, &run.machines, handle_waits + once.pause * 3).await?;
+                cut(ctx, &run.machines, handle_waits + SHORT.pause * 3).await?;
                 let at = journal.write(vec![value("one")]).await.map_err(failed)?;
                 assert_eq!(at, Seq(0));
                 // Nobody receives for the old handle any more.
@@ -1260,12 +1264,7 @@ async fn claimed_command(ctx: &SimContext) -> SimulationResult<()> {
 /// Appends whose answer does not come, and what [`Journal::settle`] says of
 /// each one. Then a release whose answer does not come.
 async fn unsettled_append(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
-    let once = Patience {
-        call: Duration::from_secs(1),
-        total: Duration::ZERO,
-        ..Patience::DEFAULT
-    };
-    with_client(ctx, once, async |client| {
+    with_client(ctx, SHORT, async |client| {
         on_journal(
             &client.namespace(NamespacePath::default_of(acme())),
             &orders(),
@@ -1300,7 +1299,7 @@ async fn unsettled_append(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
                 let writer = writer.expect("it is claimed");
                 let old = journal.handle().map_err(failed)?.clone();
                 let handle_waits = WriteLimits::DEFAULT.tunables().call_timeout;
-                cut(ctx, &run.machines, handle_waits + once.pause * 3).await?;
+                cut(ctx, &run.machines, handle_waits + SHORT.pause * 3).await?;
                 let released = journal.release(writer).await.map_err(failed)?;
                 assert_eq!(released.leader, None);
                 let answer = old.read(Seq(0), 1).await;
