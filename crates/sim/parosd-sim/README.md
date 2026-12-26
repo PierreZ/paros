@@ -244,7 +244,8 @@ state.
   it is the controller, and each one says how many tenants, journals and
   tasks there are, and how far it read. The machine of each leader says that it leads,
   and the machine of each journal controller says if it waits for a spare. The output must change nothing: a seed that
-  keeps the numbers and the same seed that drops them go the same way.
+  keeps the numbers and the same seed that drops them go the same way. In such a pair
+  the judge of the waits is off, because it takes time until the numbers are true.
 - **Load** (`src/load.rs`): the load that a machine reports is not the one between two
   readings of its host, one after the other, in one life. A number that the host does not
   tell is there, or once the faults stopped, `parosctl status` gives an old load, or none.

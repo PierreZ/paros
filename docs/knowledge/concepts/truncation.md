@@ -73,6 +73,24 @@ sequenceDiagram
     N->>A: CatchUpRequest(from point)
 ```
 
+### The window: old records are only on disk
+
+A node keeps the learned records from its **window** up in memory. It raises the window when they
+weigh more than `Limits::window_bytes` (no limit by default). `floor <= window <= folded`. A record below
+the window is only in the durable learned log (#2208 (memory of a journal)). The window is no
+floor: the node still holds the slot, serves it and folds it again. The core reads no disk, so a
+step that needs an old record waits. The node names the slots (`ColocatedNode::recalls`), and the
+driver steps the records in (`ColocatedNode::recalled`). Three things can wait:
+
+- the walk, at a retry of a write that it compares with the record at the same position;
+- a truncation, because the client table at the new floor comes from the slots that it drops;
+- a catch-up answer ([catch-up](catch-up.md) §5).
+
+A wait changes when a verdict comes, never the verdict: it depends on the log alone. A record leaves
+the memory only when it is folded, reported durable and, on an acceptor, below the acceptor floor.
+So a Phase 1 or a repair finds each vote that it needs in memory. Until then a record stays, so the
+memory can pass the limit.
+
 ## 5. Recovery flow
 
 - **A laggard below a peer's floor.** The peer answers `TrimmedTo { point, state, start, next }`,
@@ -138,6 +156,7 @@ and for `f + 1` learners of `C_b` that hold the slots there
 | The lazy compaction | `paros-consensus/src/node/learn.rs`: `advance_chosen_index`; `paros-consensus/src/replica.rs`: `compaction_target` |
 | The floor ops | `paros-consensus/src/replica/learned.rs`: `LearnedLog::drop_below` (the replica's floor, `WriteOp::Truncate`, `WriteOp::TrimmedTo`); `paros-consensus/src/acceptor/retention.rs`: `Acceptor::raise_floor` (the acceptor's floor, `WriteOp::AcceptorFloor`) |
 | The jump | `paros-consensus/src/node/catch_up.rs`: `serve_catchup`, `on_trimmed_to` |
+| The window | `paros-consensus/src/replica/window.rs`: `Replica::window`; `Limits::window_bytes` |
 | The client | `paros-client/src/lib.rs`: `truncate`; `paros-client/src/checkpoint.rs`: `Checkpointer`, `truncate_to` |
 | The decision | [`docs/journal/02-data-plane.md` at 1c225fd](https://github.com/PierreZ/paros/blob/1c225fd1f3b5ac57846a92bba8f8a375225fb071/docs/journal/02-data-plane.md) §J2 |
 
@@ -154,6 +173,9 @@ and for `f + 1` learners of `C_b` that hold the slots there
   point" and "cluster: a truncate raised first_seq".
 - The oracle `FLOOR_HELD` of `consensus-sim`: `f + 1` learners that did not retire reported each
   acceptor floor.
+- Every flavor walks again with no memory for old records (`Flavor::small_memory`), and the Quint
+  model of the log takes those walks (`tests/models/cluster.rs`). A disk that answers late, in part
+  or with damage serves the records, and "an old record is durable" judges each one below the window.
 - Controls: `Mutant::CompactPastFold` (refused by the trace check), `Mutant::CorruptTrimJump`
   (caught by `JOURNAL_FOLD`) and `Mutant::FloorOnCompaction` (caught by `FLOOR_HELD`).
 

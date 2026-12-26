@@ -8,7 +8,8 @@ paros-client and the crates below it, never on parosd.
   the text for a person and the JSON for a program.
 - `src/program.rs` → `program::run`: the network runtime, the client and one
   command, on any providers. `src/main.rs` → tokio, the two outputs and the
-  exit code, and nothing else.
+  exit code, and nothing else. What only it needs is
+  in the feature `program`: the library also builds for the browser.
 - `src/data.rs` → `journal write`, `claim`, `release` and `read`: the calls and their text.
 - `src/status.rs` → what `status` knows: `Facts` and `report`. It is pure: a call
   never goes in this file.

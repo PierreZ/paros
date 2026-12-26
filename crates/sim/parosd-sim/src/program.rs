@@ -1129,11 +1129,17 @@ impl Runtime {
     /// harness stops a machine, [`Self::go_on_without`] first waits for that move
     /// ([`Self::matchmakers_leave`]), and a controller that does not move them has
     /// the cause of its own judge.
+    ///
+    /// It takes time, so it is off in the two runs of a pair
+    /// ([`Campaign::parts`](crate::campaign::Campaign::parts)).
     async fn true_waits(
         &self,
         cell: &Cell,
         health: &BTreeMap<u64, Health>,
     ) -> SimulationResult<()> {
+        if !numbers::is_judged(&self.record.numbers()) {
+            return Ok(());
+        }
         let states = &states_of(health);
         let end = self.ctx.time().now() + HEALTH_FOR;
         loop {

@@ -18,6 +18,7 @@ use crate::load::DiskSizes;
 use crate::machine::Machine;
 use crate::must_reach;
 use crate::neighbour::NEIGHBOUR;
+use crate::numbers::Keeps;
 use crate::planted::Break;
 use crate::program::{FAULTS_FOR, Program, waves};
 use crate::record::Record;
@@ -93,7 +94,7 @@ pub struct Campaign {
     canary: bool,
     mode: Mode,
     planted: Option<Break>,
-    counts: bool,
+    keeps: Keeps,
 }
 
 /// What a campaign found.
@@ -130,7 +131,7 @@ impl Campaign {
             canary: false,
             mode: Mode::Long,
             planted: None,
-            counts: true,
+            keeps: Keeps::Judged,
         }
     }
 
@@ -201,11 +202,33 @@ impl Campaign {
         self
     }
 
-    /// The machines drop their numbers. The run must go the same way.
-    #[must_use]
-    pub fn without_numbers(mut self) -> Self {
-        self.counts = false;
-        self
+    /// Runs `seed` two times: the machines keep their numbers,
+    /// then they drop them. Gives where the two runs part before their quiet end, or
+    /// `None` when they go the same way.
+    ///
+    /// # Errors
+    ///
+    /// Why one of the two runs has no quiet end.
+    pub fn parts(self, seed: u64) -> Result<Option<String>, String> {
+        let run = |keeps| {
+            let report = Self { keeps, ..self }.replay(seed).run();
+            if report.is_green() && report.seals.len() == 1 {
+                Ok(report)
+            } else {
+                Err(report.text())
+            }
+        };
+        let (with, without) = (run(Keeps::Compared)?, run(Keeps::Nothing)?);
+        if with.seals == without.seals {
+            return Ok(None);
+        }
+        let mut lines = with.story.iter().zip(&without.story);
+        // No line, or one after the quiet end: only a count or the time differs.
+        let first = lines.find(|(with, without)| with != without);
+        let level = self.level;
+        Ok(Some(format!(
+            "{level:?} {seed} parts at (with, without): {first:?}"
+        )))
     }
 
     /// Runs every seed.
@@ -271,7 +294,7 @@ impl Campaign {
             level,
             planted,
             mode,
-            counts,
+            keeps,
             ..
         } = *self;
         let (waves, replaces) = (mode.is_in_waves(), mode == Mode::Replaces);
@@ -295,7 +318,7 @@ impl Campaign {
                             group,
                             level,
                             planted,
-                            counts,
+                            keeps,
                         })
                     })
                     .faults(GroupFaults::Dynamic)

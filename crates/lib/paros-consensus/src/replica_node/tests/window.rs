@@ -1,0 +1,504 @@
+//! The window of a replica ([`crate::replica::Replica::window`]): a replica
+//! that keeps no old record in memory judges, truncates, serves and reads as
+//! its twin that keeps every one.
+
+use super::{ballot, heartbeat, plain_replica, read, sent_all};
+use crate::contract::limits::Limits;
+use crate::contract::mem_storage::MemStorage;
+use crate::contract::message::{Audience, Message, Party, ReadAt};
+use crate::contract::storage::Storage;
+use crate::contract::write::WriteOp;
+use crate::journal::{
+    ClientAddress, ClientId, Command, Control, Entry, LeaderUuid, Op, Request, RequestId, Seq,
+};
+use crate::membership::ReplicaId;
+use crate::replica::{ChosenLog, Committed, LogRead};
+use crate::replica_node::ReplicaNode;
+use crate::types::{Ballot, NodeId, Slot, Value, Weigh};
+use std::collections::BTreeMap;
+
+const SMALL: Limits = Limits {
+    window_bytes: 0,
+    ..Limits::DEFAULT
+};
+
+/// A replica over its disk.
+struct OnDisk {
+    replica: ReplicaNode,
+    disk: MemStorage,
+    applied: Vec<Committed>,
+    sent: Vec<Message>,
+}
+
+impl OnDisk {
+    fn new(limits: Limits) -> Self {
+        Self {
+            replica: plain_replica(limits),
+            disk: MemStorage::new(super::config(10)),
+            applied: Vec::new(),
+            sent: Vec::new(),
+        }
+    }
+
+    /// Persist and give back every batch.
+    fn drain(&mut self) {
+        loop {
+            let ready = self.replica.ready();
+            if ready.is_empty() {
+                ready.advance();
+                return;
+            }
+            self.disk.apply(ready.writes());
+            self.applied.extend(ready.committed().iter().cloned());
+            let messages = ready.messages().iter();
+            self.sent
+                .extend(messages.map(|(_, message)| message.clone()));
+            ready.advance();
+            self.replica.advance_recovery();
+        }
+    }
+
+    fn step(&mut self, message: Message) {
+        self.replica.step(message);
+        self.drain();
+    }
+
+    fn records(&self, slots: &[Slot]) -> BTreeMap<Slot, (Ballot, Command)> {
+        let read = |slot: &Slot| {
+            (
+                *slot,
+                self.disk.learned(*slot).expect("an old slot is durable"),
+            )
+        };
+        slots.iter().map(read).collect()
+    }
+
+    /// Answer at most `page` of the slots that the replica waits for. Whether
+    /// it waited.
+    fn recall(&mut self, page: usize) -> bool {
+        let slots = self.replica.recalls();
+        let window = self.replica.replica().window();
+        assert!(
+            slots
+                .iter()
+                .all(|slot| *slot < window && *slot >= self.replica.first_slot())
+        );
+        let records = self.records(&slots[..page.min(slots.len())]);
+        if !records.is_empty() {
+            self.replica.recalled(records);
+            self.drain();
+        }
+        !slots.is_empty()
+    }
+
+    fn recall_all(&mut self, page: usize) {
+        for _ in 0..10_000 {
+            if !self.recall(page) {
+                return;
+            }
+        }
+        panic!("a replica that waits goes on with each record");
+    }
+
+    /// Every record of the journal, from its first position.
+    fn read_all(&self) -> Vec<Value> {
+        let mut from = self.replica.replica().journal_view().first_seq;
+        let mut all = Vec::new();
+        let mut recalled = BTreeMap::new();
+        loop {
+            match self.replica.read_log_with(&recalled, from, 7, 1 << 20) {
+                LogRead::Page(page) if page.records.is_empty() => return all,
+                LogRead::Page(page) => {
+                    from = Seq(from.0 + page.records.len() as u64);
+                    all.extend(page.records);
+                }
+                LogRead::OnDisk(slots) => recalled = self.records(&slots[..1]),
+                other => panic!("a read of a retained position, not {other:?}"),
+            }
+        }
+    }
+}
+
+/// The next value of a small generator, below `bound`.
+fn draw(state: &mut u64, bound: u64) -> u64 {
+    *state = state
+        .wrapping_mul(6_364_136_223_846_793_005)
+        .wrapping_add(1_442_695_040_888_963_407);
+    (*state >> 33) % bound
+}
+
+fn write_at(seq: u64, fill: u64) -> Op {
+    let records =
+        (0..=fill % 3).map(|i| Value::from(vec![u8::try_from((fill + i) % 256).expect("a byte")]));
+    Op::Write(Entry {
+        leader: LeaderUuid(1),
+        seq: Seq(seq),
+        records: records.collect(),
+    })
+}
+
+fn request(client: u64, id: u64, op: Op) -> Request {
+    if client == 0 {
+        return Request::anonymous(op);
+    }
+    Request {
+        client: ClientId(client),
+        id: RequestId(id),
+        reply_to: ClientAddress::default(),
+        op,
+    }
+}
+
+fn truncate(up_to: u64) -> Op {
+    Op::Control(Control::Truncate {
+        leader: LeaderUuid(1),
+        up_to: Seq(up_to),
+        seen: Seq(u64::MAX),
+    })
+}
+
+fn claim() -> Command {
+    crate::test_support::control_command(Control::SetLeader {
+        new: Some(LeaderUuid(1)),
+        old: None,
+    })
+}
+
+fn commit(slot: u64, command: &Command) -> Message {
+    Message::Commit {
+        from: Party::Node(NodeId(0)),
+        ballot: ballot(1),
+        slot: Slot(slot),
+        command: command.clone(),
+    }
+}
+
+/// The next command: new writes, retries of old ones, writes over a position
+/// that is taken, and truncations.
+fn next_command(rng: &mut u64, slot: u64, (first, next): (u64, u64), old: &[Command]) -> Command {
+    let mut requests = Vec::new();
+    for place in 0..=draw(rng, 2) {
+        let id = slot * 2 + place;
+        let client = draw(rng, 4);
+        let any = usize::try_from(draw(rng, old.len() as u64)).expect("an index");
+        let held = first + draw(rng, next - first + 1);
+        requests.push(match draw(rng, 21) {
+            0..=10 => request(client, id, write_at(next, id)),
+            11..=14 => old[any].requests()[0].clone(),
+            15 => request(client, id, write_at(held, id)),
+            16..=18 => {
+                let mut again = old[any].requests()[0].clone();
+                again.client = ClientId(0);
+                again
+            }
+            19 => request(client, id, truncate(held)),
+            // An append names position 0 and compares with no record.
+            _ => {
+                let mut append = write_at(0, id);
+                if let Op::Write(entry) = &mut append {
+                    entry.leader = LeaderUuid::UNSET;
+                }
+                request(client, id, append)
+            }
+        });
+    }
+    Command::Batch(requests)
+}
+
+/// Over random logs, a replica with little memory for old records, whose driver
+/// answers late and a few records at a time, ends with the same verdicts,
+/// base, client table and records as its twin, and so does its reboot.
+#[test]
+fn a_replica_with_little_memory_agrees_with_its_twin() {
+    let (mut fold_waits, mut cuts, mut same_floor) = (0, 0, 0);
+    for seed in 0..200 {
+        let mut rng = seed;
+        // No memory for old records, or a few bytes.
+        let limits = Limits {
+            window_bytes: [0, 40, 150, 400][usize::try_from(seed % 4).expect("an index")],
+            ..Limits::DEFAULT
+        };
+        let (mut whole, mut small) = (OnDisk::new(Limits::DEFAULT), OnDisk::new(limits));
+        let mut log = vec![claim()];
+        for slot in 0..80 {
+            let command = log[usize::try_from(slot).expect("an index")].clone();
+            for twin in [&mut whole, &mut small] {
+                twin.step(commit(slot, &command));
+                twin.step(heartbeat(0, 1, Some(Slot(slot)), None, None));
+            }
+            fold_waits += u64::from(small.replica.replica().fold_waits());
+            cuts += u64::from(small.replica.first_slot() < whole.replica.first_slot());
+            if draw(&mut rng, 3) == 0 {
+                small.recall(1 + usize::try_from(draw(&mut rng, 3)).expect("a page"));
+            }
+            let view = whole.replica.replica().journal_view();
+            log.push(next_command(
+                &mut rng,
+                slot + 1,
+                (view.first_seq.0, view.next_seq.0),
+                &log,
+            ));
+        }
+        small.recall_all(2);
+        small.step(heartbeat(0, 1, Some(Slot(79)), None, None));
+        assert_eq!(
+            small.applied, whole.applied,
+            "seed {seed}: one verdict for each slot"
+        );
+        assert_eq!(
+            small.replica.replica().journal(),
+            whole.replica.replica().journal(),
+            "seed {seed}"
+        );
+        // A cut that waited lands at a later fold. With no record left in the
+        // journal its floor is the fold's head then, so it can be higher.
+        let floors = (small.replica.first_slot(), whole.replica.first_slot());
+        assert!(floors.0 >= floors.1, "seed {seed}: no cut is left out");
+        if floors.0 == floors.1 {
+            same_floor += 1;
+            assert_eq!(
+                small.disk.sealed_state(),
+                whole.disk.sealed_state(),
+                "seed {seed}: one base"
+            );
+        }
+        assert_eq!(
+            small.read_all(),
+            whole.read_all(),
+            "seed {seed}: one journal"
+        );
+        let rebooted = ReplicaNode::new(ReplicaId(0), &small.disk, limits);
+        assert_eq!(
+            rebooted.replica().journal(),
+            whole.replica.replica().journal(),
+            "seed {seed}"
+        );
+        assert!(
+            small.replica.retained_bytes() <= limits.window_bytes,
+            "seed {seed}: the memory is inside its limit"
+        );
+    }
+    assert!(fold_waits > 0, "a fold waits for an old record");
+    assert!(cuts > 0, "a truncation waits for an old record");
+    assert!(same_floor > 150, "most cuts land at one floor");
+}
+
+/// A log of a claim, `appends` writes and a retry of the first write.
+fn with_a_retry(appends: u64) -> OnDisk {
+    let mut small = OnDisk::new(SMALL);
+    small.step(commit(0, &claim()));
+    for slot in 1..=appends {
+        small.step(commit(
+            slot,
+            &Command::single(Request::anonymous(write_at(slot - 1, 0))),
+        ));
+        small.step(heartbeat(0, 1, Some(Slot(slot)), None, None));
+    }
+    assert_eq!(
+        small.replica.replica().window(),
+        Slot(appends + 1),
+        "every slot is only on disk"
+    );
+    small.step(commit(
+        appends + 1,
+        &Command::single(Request::anonymous(write_at(0, 0))),
+    ));
+    small
+}
+
+/// A fold that waits is no hole: it asks no peer, reports what it holds, and
+/// goes on with the record from its own disk.
+#[test]
+fn a_fold_waits_for_a_record_on_its_own_disk() {
+    let mut small = with_a_retry(4);
+    assert_eq!(
+        small.replica.recalls(),
+        vec![Slot(1)],
+        "the retry is judged against slot 1"
+    );
+    assert_eq!(
+        small.replica.replica().chosen_index(),
+        Some(Slot(4)),
+        "the slot is not walked yet"
+    );
+    small.replica.tick();
+    let pulls = sent_all(&mut small.replica);
+    assert!(pulls.is_empty(), "no peer is asked: {pulls:?}");
+    small.recall_all(1);
+    assert_eq!(small.replica.replica().chosen_index(), Some(Slot(5)));
+    assert_eq!(small.replica.replica().journal_view().next_seq, Seq(4));
+}
+
+/// A learner that asks for a slot below the window gets its answer once the
+/// driver read the record, and no answer that leaves out the slot.
+#[test]
+fn a_learner_that_is_behind_waits_for_the_disk() {
+    let mut small = with_a_retry(4);
+    small.recall_all(1);
+    small.sent.clear();
+    small.step(Message::CatchUpRequest {
+        from: NodeId(1),
+        from_slot: Slot(1),
+        table_from: None,
+    });
+    assert!(small.sent.is_empty(), "the record is only on disk");
+    assert_eq!(small.replica.recalls()[..3], [Slot(1), Slot(2), Slot(3)]);
+    small.recall(2);
+    let [Message::CatchUpResponse { entries, .. }] = &small.sent[..] else {
+        panic!(
+            "one page of the slots that the driver read: {:?}",
+            small.sent
+        );
+    };
+    assert_eq!(
+        entries.keys().copied().collect::<Vec<_>>(),
+        vec![Slot(1), Slot(2)]
+    );
+    assert!(
+        small.replica.recalls().is_empty(),
+        "one answer for one request"
+    );
+}
+
+/// A record leaves the memory only once a durable report covers it.
+#[test]
+fn a_record_stays_in_memory_until_a_report_covers_it() {
+    let mut replica = plain_replica(SMALL);
+    replica.step(commit(0, &claim()));
+    replica.step(commit(
+        1,
+        &Command::single(Request::anonymous(write_at(0, 0))),
+    ));
+    let ready = replica.ready();
+    assert!(
+        !ready
+            .writes()
+            .iter()
+            .any(|op| matches!(op, WriteOp::Report(_)))
+    );
+    ready.advance();
+    assert_eq!(
+        replica.replica().window(),
+        Slot(0),
+        "no sync covers the record"
+    );
+    replica.step(heartbeat(0, 1, Some(Slot(1)), None, None));
+    assert_eq!(
+        replica.replica().window(),
+        Slot(0),
+        "the report is not durable"
+    );
+    let ready = replica.ready();
+    assert!(
+        ready
+            .messages()
+            .iter()
+            .all(|(to, _)| matches!(to, Audience::Node(_)))
+    );
+    ready.advance();
+    assert_eq!(replica.replica().window(), Slot(2));
+    assert_eq!(
+        replica.chosen_at(Slot(1)),
+        None,
+        "the record is only on disk"
+    );
+}
+
+/// The record that ends the wait of the fold also ends the wait of a read at the
+/// slot: it is served at once, and not at the next input.
+#[test]
+fn a_recalled_record_serves_the_read_that_waits() {
+    let mut small = OnDisk::new(SMALL);
+    let write = Command::single(Request::anonymous(write_at(0, 0)));
+    for (slot, command) in (0..).zip([claim(), write.clone()]) {
+        small.step(commit(slot, &command));
+        small.step(heartbeat(0, 1, Some(Slot(slot)), None, None));
+    }
+    small.step(commit(2, &write));
+    assert!(
+        small.replica.replica().fold_waits(),
+        "the retry reads slot 1"
+    );
+    small.step(read(&[7], ReadAt::AtLeast(Some(Slot(2)))));
+    let records = small.records(&small.replica.recalls());
+    small.replica.recalled(records);
+    let ready = small.replica.ready();
+    assert_eq!(ready.read_states().len(), 1);
+    ready.advance();
+}
+
+/// A batch with two retries waits for two records. The disk gives one of them
+/// first, and the fold asks only for the other one.
+#[test]
+fn a_fold_keeps_the_part_that_the_disk_gave() {
+    let mut small = OnDisk::new(SMALL);
+    let writes = [0, 1].map(|seq| Request::anonymous(write_at(seq, 0)));
+    let single = writes.clone().map(Command::single);
+    for (slot, command) in (0..).zip([claim()].iter().chain(&single)) {
+        small.step(commit(slot, command));
+        small.step(heartbeat(0, 1, Some(Slot(slot)), None, None));
+    }
+    small.step(commit(3, &Command::Batch(writes.to_vec())));
+    assert_eq!(small.replica.recalls(), vec![Slot(1), Slot(2)]);
+    small.recall_all(1);
+    assert_eq!(
+        small.replica.replica().chosen_index(),
+        Some(Slot(3)),
+        "two reads of one record end the wait"
+    );
+    // The same with each step seen.
+    small.step(commit(4, &Command::Batch(writes.to_vec())));
+    let first = small.records(&[Slot(1)]);
+    small.replica.recalled(first);
+    assert_eq!(small.replica.recalls(), vec![Slot(2)], "slot 1 stays");
+    let second = small.records(&[Slot(2)]);
+    small.replica.recalled(second);
+    assert_eq!(small.replica.replica().chosen_index(), Some(Slot(4)));
+    let kept = small.replica.log.record(Slot(1));
+    assert!(kept.is_none(), "a record that nothing waits for goes");
+}
+
+/// While the fold waits, the window stays, also when newer records pass the
+/// limit: the set of records that the fold waits for does not change.
+#[test]
+fn the_window_stays_while_the_fold_waits() {
+    let write = |seq| Command::single(Request::anonymous(write_at(seq, 0)));
+    let mut small = OnDisk::new(Limits {
+        window_bytes: 2 * write(0).weight(),
+        ..Limits::DEFAULT
+    });
+    small.step(commit(0, &claim()));
+    for slot in 1..=5 {
+        small.step(commit(slot, &write(slot - 1)));
+        small.step(heartbeat(0, 1, Some(Slot(slot)), None, None));
+    }
+    let window = small.replica.replica().window();
+    assert_eq!(window, Slot(4), "two writes stay in memory");
+    assert_eq!(small.replica.chosen_at(Slot(3)), None, "only on disk");
+    assert_eq!(small.replica.chosen_at(window), Some(&write(3)));
+    small.step(commit(6, &write(0)));
+    for slot in 7..=9 {
+        small.step(commit(slot, &write(slot - 2)));
+        small.step(heartbeat(0, 1, Some(Slot(slot)), None, None));
+    }
+    assert!(small.replica.replica().fold_waits());
+    assert_eq!(small.replica.replica().window(), window);
+    small.recall_all(1);
+    assert!(small.replica.replica().window() > window);
+}
+
+/// A slot below the window that comes again is counted, and nothing waits or
+/// moves for it.
+#[test]
+fn a_replica_learns_a_slot_below_the_window_again() {
+    let mut small = with_a_retry(2);
+    let before = small.replica.counters().relearned;
+    let (window, waits) = (small.replica.replica().window(), small.replica.recalls());
+    small.step(commit(
+        1,
+        &Command::single(Request::anonymous(write_at(0, 0))),
+    ));
+    assert_eq!(small.replica.counters().relearned, before + 1);
+    assert_eq!(small.replica.replica().window(), window);
+    assert_eq!(small.replica.recalls(), waits);
+}

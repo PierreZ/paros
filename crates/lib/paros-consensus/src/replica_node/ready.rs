@@ -158,9 +158,13 @@ impl ReplicaReady<'_> {
             && self.results().is_empty()
     }
 
-    /// Acknowledge the batch: clears every bucket and releases the borrow.
+    /// Acknowledge the batch, once its writes are durable: clears every bucket,
+    /// lets go of old records that the last report covers
+    /// ([`Limits::window_bytes`](crate::contract::limits::Limits::window_bytes)),
+    /// and releases the borrow.
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(replica = self.node.config.id.0)))]
     pub fn advance(self) {
         self.node.clear_pending();
+        self.node.shrink_window();
     }
 }

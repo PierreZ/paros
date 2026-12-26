@@ -6,9 +6,10 @@ use super::{
     HeldReads, Limits, MatchmakerId, NodeId, NodeRole, Proposer, ProxyId, ReadBasis, Replica, Seq,
     Slot, StoredConfig,
 };
-use crate::replica::ChosenLog;
 #[cfg(test)]
 use crate::replica::learned::LearnedLog;
+use crate::replica::{ChosenLog, WithRecalled};
+use std::collections::BTreeMap;
 
 impl ColocatedNode {
     /// The slots this leader currently holds **delegated** to a proxy, with
@@ -195,14 +196,16 @@ impl ColocatedNode {
 
     /// Every slot this node knows chosen (contiguous or not) with its
     /// command, in slot order, read from the learned log: what a
-    /// driver or an oracle observes of the chosen log.
+    /// driver or an oracle observes of the chosen log. The slots below the
+    /// window ([`Replica::window`]) are only on disk, and not here.
     ///
     /// # Panics
     ///
     /// If a chosen slot has no record: the node broke the coupling of a
     /// chosen slot and its record, a programmer error.
     pub fn chosen_commands(&self) -> impl Iterator<Item = (Slot, &Command)> + '_ {
-        self.replica.chosen().iter().map(|slot| {
+        let window = self.replica.window();
+        self.replica.chosen().range(window..).map(|slot| {
             let command = self
                 .replica
                 .chosen_at(&self.learned, *slot)
@@ -212,18 +215,24 @@ impl ColocatedNode {
     }
 
     /// The command chosen at `slot`, if this node knows it chosen and holds
-    /// it: read from the replica's learned log (`Replica::chosen_at`).
+    /// it: read from the replica's learned log (`Replica::chosen_at`). `None`
+    /// below the window ([`Replica::window`]) too, where the record is only on
+    /// disk.
     ///
     /// # Panics
     ///
     /// If a slot known chosen has no retained record: a programmer error.
     #[must_use]
     pub fn chosen_at(&self, slot: Slot) -> Option<&Command> {
+        if slot < self.replica.window() {
+            return None;
+        }
         self.replica.chosen_at(&self.learned, slot)
     }
 
-    /// The learned record at `slot`, if the replica holds one: the ballot
-    /// the slot was learned at and its command. Apart from the acceptor's
+    /// The learned record at `slot`, if this node holds it in memory (at or
+    /// above the window, [`Replica::window`]): the ballot the slot was learned
+    /// at and its command. Apart from the acceptor's
     /// vote at `slot` ([`Acceptor::record`](crate::acceptor::Acceptor::record)),
     /// which can hold another value at a lower ballot.
     #[must_use]
@@ -258,6 +267,26 @@ impl ColocatedNode {
     #[must_use]
     pub fn read_log(&self, from: Seq, limit: usize, max_bytes: usize) -> crate::replica::LogRead {
         self.replica.read(&self.learned, from, limit, max_bytes)
+    }
+
+    /// [`ColocatedNode::read_log`] with the `recalled` records that the driver
+    /// read from its learned log, after the read answered
+    /// [`LogRead::OnDisk`](crate::replica::LogRead::OnDisk).
+    ///
+    /// # Panics
+    ///
+    /// As [`ColocatedNode::read_log`].
+    #[must_use]
+    pub fn read_log_with(
+        &self,
+        recalled: &BTreeMap<Slot, (Ballot, Command)>,
+        from: Seq,
+        limit: usize,
+        max_bytes: usize,
+    ) -> crate::replica::LogRead {
+        let log = &self.learned;
+        self.replica
+            .read(&WithRecalled { log, recalled }, from, limit, max_bytes)
     }
 
     /// The node's **proposer** role: the open Phase 1, the CTRL repair

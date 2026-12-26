@@ -767,26 +767,19 @@ fn a_controller_that_writes_the_load_turns_red() {
 }
 
 /// Runs new seeds at `level` with the numbers and without them. Gives, for each
-/// seed, whether both runs went the same way up to their quiet end.
-fn goes_the_same_way(level: Level, planted: Option<Break>) -> Vec<bool> {
-    let same = |n: usize| {
-        let seed = RandomState::new().hash_one(n);
-        let campaign = || {
-            let campaign = Campaign::new(level, 1).replay(seed);
-            planted.into_iter().fold(campaign, Campaign::plant)
-        };
-        let (with, without) = (campaign().run(), campaign().without_numbers().run());
-        for report in [&with, &without] {
-            assert!(report.is_green(), "{}", report.text());
-            assert_eq!(report.seals.len(), 1, "{level:?} {seed} came to its end");
-        }
-        with.seals == without.seals
+/// seed whose two runs did not go the same way up to their quiet end, where they part.
+fn parted(level: Level, planted: Option<Break>) -> Vec<String> {
+    let part = |n: usize| {
+        let campaign = Campaign::new(level, 1);
+        let campaign = planted.into_iter().fold(campaign, Campaign::plant);
+        let parted = campaign.parts(RandomState::new().hash_one(n));
+        parted.unwrap_or_else(|why| panic!("{why}"))
     };
     thread::scope(|scope| {
-        let runs = (0..2).map(|n| scope.spawn(move || same(n)));
+        let runs = (0..2).map(|n| scope.spawn(move || part(n)));
         let runs: Vec<_> = runs.collect();
         let runs = runs.into_iter().map(ScopedJoinHandle::join);
-        runs.map(|run| run.unwrap_or_else(|panic| resume_unwind(panic)))
+        runs.filter_map(|run| run.unwrap_or_else(|panic| resume_unwind(panic)))
             .collect()
     })
 }
@@ -794,15 +787,15 @@ fn goes_the_same_way(level: Level, planted: Option<Break>) -> Vec<bool> {
 #[test]
 fn a_machine_does_the_same_with_its_numbers_and_without() {
     for level in [Level::Calm, Level::Top] {
-        let same = goes_the_same_way(level, None);
-        assert!(same.iter().all(|same| *same), "{level:?}: {same:?}");
+        let parted = parted(level, None);
+        assert!(parted.is_empty(), "{parted:?}");
     }
 }
 
 #[test]
 fn numbers_that_draw_change_the_run() {
-    let same = goes_the_same_way(Level::Calm, Some(Break::RecordingDraws));
-    assert!(same.iter().all(|same| !same), "{same:?}");
+    let parted = parted(Level::Calm, Some(Break::RecordingDraws));
+    assert_eq!(parted.len(), 2, "{parted:?}");
 }
 
 /// The judges of one journal turn red, and the ones of the other journals of the

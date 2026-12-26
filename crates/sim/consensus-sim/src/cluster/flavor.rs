@@ -1263,6 +1263,20 @@ impl Flavor {
         }
     }
 
+    /// The same flavor with no memory for old learned records
+    /// (`Limits::window_bytes`): the core asks its driver for each old record
+    /// that it needs ([`super::window`]).
+    #[must_use]
+    pub fn small_memory(self) -> Self {
+        Self {
+            limits: Limits {
+                window_bytes: 0,
+                ..self.limits
+            },
+            ..self
+        }
+    }
+
     /// Whether the walk may make `action` on this flavor.
     #[must_use]
     pub fn allows(&self, action: Action) -> bool {
