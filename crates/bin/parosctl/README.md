@@ -78,9 +78,11 @@ seconds at most, and a fact that it did not read by then prints as `unknown`. A
 `--timeout` below 16 seconds makes it shorter. Then a node that gives no answer is
 `unknown`, because it can be only slow, and it is `DOWN` only when the controller says
 so. A node that answers is `up`, also when the controller does not hear it: then an
-issue names it, because the network between the two can be cut. When no node answered in 2 seconds, the cell is unavailable. A journal does not
-answer when each of its nodes had half a second or more and said nothing. The exit code is 0 when the
-thing that it asked about is available, and 1 when it is not: a journal does not
+issue names it, because the network between the two can be cut. When no node answered
+in 2 seconds, the cell is unavailable. A journal does not answer when all its nodes
+were asked for 2 seconds or more and no leader answered, which is longer than the
+election of a new one. With less time, its state is `unknown`. The exit code is 0 when
+the thing that it asked about is available, and 1 when it is not: a journal does not
 answer, a node is down, or nobody could say.
 
 `Fault tolerance` is how many nodes can stop, whichever they are, while the

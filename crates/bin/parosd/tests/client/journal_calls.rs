@@ -1496,7 +1496,10 @@ async fn silent_status(ctx: &SimContext) -> SimulationResult<()> {
 /// journal does not answer once each node had its time.
 async fn one_node_status(ctx: &SimContext) -> SimulationResult<()> {
     for (seconds, says) in [
-        (3, "  Writer                 - unknown\n"),
+        (
+            3,
+            "Nobody could say if the journal acme/default/orders is available",
+        ),
         (14, "The journal acme/default/orders does not answer."),
     ] {
         let person = Person::default();
