@@ -502,7 +502,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         }
         if let Some(mine) = self.settings.cell.filter(|cell| *cell != plan.cell()) {
             tracing::warn!(
-                "refused the plan of the new cell {} from `parosctl init`: \
+                "refused the plan of the new cell {} from `parosctl cell init`: \
                  this machine waits for the cell {mine}",
                 plan.cell()
             );
@@ -513,7 +513,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         }
         self.disk.take(plan).await?;
         let cell = self.cell_id().expect("the plan is on the disk");
-        tracing::info!("took the plan of the new cell {cell} from `parosctl init`");
+        tracing::info!("took the plan of the new cell {cell} from `parosctl cell init`");
         Ok(Status::Done)
     }
 

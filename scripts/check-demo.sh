@@ -38,13 +38,13 @@ uncalled() {
 if [ "${1:-}" = --self-test ]; then
   page=$(mktemp) script=$(mktemp)
   trap 'rm -f "$page" "$script"' EXIT
-  printf '%s\n' '```sh' 'parosctl init   # five lines' 'parosctl list a' '  parosctl read a/b' \
+  printf '%s\n' '```sh' 'parosctl cell init   # five lines' 'parosctl journal list a' '  parosctl journal read a/b' \
     'parosctl status' '```' 'parosctl text' '```' 'parosctl output' '```' >"$page"
-  printf '%s\n' 'x=$(parosctl init) || y' '# parosctl list a' 'parosctl read a/bc' ': # parosctl status' >"$script"
+  printf '%s\n' 'x=$(parosctl cell init) || y' '# parosctl journal list a' 'parosctl journal read a/bc' ': # parosctl status' >"$script"
   found=$(missing "$page" "$script")
-  [ "$found" = $'parosctl list a\nparosctl read a/b\nparosctl status' ] ||
+  [ "$found" = $'parosctl journal list a\nparosctl journal read a/b\nparosctl status' ] ||
     { echo "self-test: the check found: $found" >&2; exit 1; }
-  printf '%s\n' 'step_a() {' '  parosctl init' '}' 'step_b() {' '}' 'step_c() {' '}' 'step_d() {' '}' >"$page"
+  printf '%s\n' 'step_a() {' '  parosctl cell init' '}' 'step_b() {' '}' 'step_c() {' '}' 'step_d() {' '}' >"$page"
   printf '%s\n' 'step_a' '# step_b' 'step_cc' '[ x ] || step_d' >"$script"
   found=$(uncalled "$page" "$script")
   [ "$found" = $'step_b\nstep_c' ] ||

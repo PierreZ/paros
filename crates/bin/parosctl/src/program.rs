@@ -17,7 +17,7 @@ use paros_client::{Client, ClientError, Patience, WriteLimits, rpc_config};
 use paros_journal_moonpool::JournalRpc;
 
 use crate::terminal::Terminal;
-use crate::{Cli, Command, CommandError};
+use crate::{Cli, Command, CommandError, JournalCommand, NoCell, print_completion};
 
 #[cfg(test)]
 mod tests;
@@ -34,7 +34,9 @@ const LOCAL: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 /// Why a command failed.
 #[derive(Debug)]
 pub enum Error {
-    /// The machines cannot call the address of `--listen`.
+    /// The person named no cell.
+    NoCell(NoCell),
+    /// The nodes cannot call the address of `--listen`.
     Listen(SocketAddr),
     /// The network of the program failed.
     Network(io::Error),
@@ -52,15 +54,16 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NoCell(error) => error.fmt(f),
             Self::Listen(socket) => {
                 write!(
                     f,
-                    "--listen {socket} is not an address that a machine can call"
+                    "--listen {socket} is not an address that a node can call"
                 )
             }
             Self::Network(error) => write!(f, "the network failed: {error}"),
             Self::TimedOut { after, changes } => {
-                write!(f, "nothing came from the cell in {} s", after.as_secs())?;
+                write!(f, "the command has no result after {} s", after.as_secs())?;
                 if *changes {
                     f.write_str(": it can still do what the command asked, or have done it")?;
                 }
@@ -75,6 +78,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Listen(_) | Self::TimedOut { .. } => None,
+            Self::NoCell(error) => Some(error),
             Self::Network(error) => Some(error),
             Self::Command(error) => Some(error),
         }
@@ -82,21 +86,44 @@ impl std::error::Error for Error {
 }
 
 impl Error {
+    /// The error for a program, for the command of `cli`.
+    #[must_use]
+    pub fn json(&self, cli: &Cli) -> serde_json::Value {
+        let code = match self {
+            Self::NoCell(_) => "no_cell",
+            Self::Listen(_) => "listen",
+            Self::Network(_) => "network",
+            Self::TimedOut { .. } => "timed_out",
+            Self::Command(error) => error.code(),
+        };
+        let mut error = serde_json::json!({
+            "code": code,
+            "message": self.to_string(),
+            "hint": self.hint(cli),
+        });
+        if let Self::Command(CommandError::NoJournal { near, .. }) = self {
+            error["did_you_mean"] = near.as_ref().map(ToString::to_string).into();
+        }
+        serde_json::json!({ "error": error })
+    }
+
     /// What the person can do now, for the command of `cli`.
     #[must_use]
     pub fn hint(&self, cli: &Cli) -> Option<String> {
         match self {
+            Self::NoCell(_) => Some(NoCell::HINT.to_owned()),
             Self::Command(CommandError::Client(ClientError::NoAnswer)) => {
-                let machines = cli.reach.machines.iter().map(ToString::to_string);
-                let machines: Vec<String> = machines.collect();
+                let nodes = cli.reach.machines.iter().map(ToString::to_string);
+                let nodes: Vec<String> = nodes.collect();
                 Some(format!(
-                    "It asked {}. `--cell' or the variable PAROS_CELL names the machines.",
-                    machines.join(", ")
+                    "These nodes were asked: {}\nName others with --cell or PAROS_CELL",
+                    nodes.join(", ")
                 ))
             }
             Self::Command(error) => error.hint(),
             Self::TimedOut { .. } => Some(
-                "`parosctl status' says what is wrong. `--timeout' gives more time.".to_owned(),
+                "See what is wrong: parosctl status cell\nWait longer: --timeout SECONDS"
+                    .to_owned(),
             ),
             Self::Listen(_) | Self::Network(_) => None,
         }
@@ -163,6 +190,10 @@ impl<T: Terminal, C: LocalTimeProvider + Sync> Terminal for Watched<'_, T, C> {
         *self.state() = (self.time.now(), idle);
     }
 
+    fn person(&self) -> bool {
+        self.inner.person()
+    }
+
     fn poll_record(&self, context: &mut Context<'_>) -> Poll<Option<io::Result<Vec<u8>>>> {
         self.inner.poll_record(context)
     }
@@ -183,6 +214,10 @@ pub async fn run<P: RpcProviders>(
     cli: &Cli,
     terminal: &impl Terminal,
 ) -> Result<(), Error> {
+    if let Command::Completion { shell } = cli.command {
+        return print_completion(shell, terminal, cli.json).map_err(Error::Command);
+    }
+    let nodes = cli.reach.nodes().map_err(Error::NoCell)?;
     let listen = cli.reach.listen.unwrap_or(LOCAL);
     if listen.ip().is_unspecified() {
         return Err(Error::Listen(listen));
@@ -194,14 +229,13 @@ pub async fn run<P: RpcProviders>(
     let me = rpc.address().unwrap_or(listen);
     let journals = JournalRpc::register(&rpc, &config)
         .map_err(|error| Error::Network(io::Error::other(error)))?;
-    let machines = cli.reach.machines.clone();
     let after = cli.timeout;
     let patience = Patience {
         total: after.mul_f64(0.75),
         ..Patience::DEFAULT
     };
     let time = providers.time().clone();
-    let client = Client::new(providers, rpc, journals, me, machines, patience);
+    let client = Client::new(providers, rpc, journals, me, nodes, patience);
     if let Some(cell) = cli.reach.cell_id {
         // It fails only for a client that knows another cell, and this one is new.
         let _ = client.calls().keep_to(cell);
@@ -213,7 +247,7 @@ pub async fn run<P: RpcProviders>(
     };
     let ended = async {
         match select(
-            pin!(cli.command.run(&client, &terminal)),
+            pin!(cli.command.run(&client, &terminal, cli.json)),
             pin!(driver.run()),
         )
         .await
@@ -227,14 +261,16 @@ pub async fn run<P: RpcProviders>(
     let limit = terminal.limit(after, speaks);
     match select(pin!(ended), pin!(limit)).await {
         Either::Left((ended, _)) => ended,
-        Either::Right(_) => Err(match cli.command {
-            Command::Write { .. } => Error::Command(CommandError::MaybeWritten),
-            Command::Claim { .. } | Command::Release { .. } => {
-                Error::Command(CommandError::MaybeDone)
+        Either::Right(_) => Err(match &cli.command {
+            Command::Journal(JournalCommand::Write { journal, .. }) => {
+                Error::Command(CommandError::MaybeWritten(journal.clone()))
             }
-            _ => Error::TimedOut {
+            Command::Journal(
+                JournalCommand::Claim { journal } | JournalCommand::Release { journal },
+            ) => Error::Command(CommandError::MaybeDone(journal.clone())),
+            command => Error::TimedOut {
                 after,
-                changes: cli.command.changes(),
+                changes: command.changes(),
             },
         }),
     }

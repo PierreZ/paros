@@ -303,14 +303,11 @@ fn a_machine_that_formats_a_replica_again_turns_red() {
     turns_red(Level::Reboot, Break::ReplicaFormatsAgain, &[rule]);
 }
 
-/// With one replica left of two, the move off the dead machine never ends.
+/// With one replica left of two, the move off the dead machine never ends:
+/// `status` says so, with the state `Healing::Moving`.
 #[test]
 fn a_journal_with_two_replicas_turns_red_when_it_loses_one() {
-    turns_red(
-        Level::Calm,
-        Break::TwoReplicas,
-        &["status:", "changes its members"],
-    );
+    turns_red(Level::Calm, Break::TwoReplicas, &["status:", "Moving,"]);
 }
 
 #[test]
@@ -491,6 +488,30 @@ fn a_status_that_forgets_the_roles_with_an_index_turns_red() {
     // no name: each of the two judges must see its own.
     let rules = ["is healthy, and the machine of its", "status: the truth is"];
     turns_red(Level::Wipe, Break::StatusForgetsRoles, &rules);
+}
+
+#[test]
+fn a_status_that_keeps_the_spares_of_a_lost_disk_turns_red() {
+    let rule = ["status: the truth is"];
+    turns_red(Level::Wipe, Break::StatusKeepsLostSpares, &rule);
+}
+
+#[test]
+fn a_status_that_keeps_an_old_number_of_records_turns_red() {
+    let rule = ["records, and a write at"];
+    turns_red(Level::Calm, Break::StatusKeepsRecords, &rule);
+}
+
+#[test]
+fn a_status_that_miscounts_the_records_turns_red() {
+    let rules = ["status said no records", "status said the positions"];
+    turns_red(Level::Calm, Break::StatusMiscountsRecords, &rules);
+}
+
+#[test]
+fn a_status_that_mistakes_the_writer_turns_red() {
+    let rules = ["status said the wrong writer"];
+    turns_red(Level::Calm, Break::StatusMistakesTheWriter, &rules);
 }
 
 #[test]

@@ -439,6 +439,16 @@ impl Record {
         self.lock().ledgers.entry(journal).or_default().clone()
     }
 
+    /// The last position of each journal whose write had its answer.
+    pub(crate) fn written(&self) -> BTreeMap<JournalId, Option<u64>> {
+        let ledgers = self.lock().ledgers.clone();
+        let last = |ledger: &Ledger| ledger.acknowledged().last_key_value().map(|last| *last.0);
+        ledgers
+            .iter()
+            .map(|(id, ledger)| (*id, last(ledger)))
+            .collect()
+    }
+
     /// The plan of the cell, once `cell init` ended.
     #[must_use]
     pub fn plan(&self) -> Option<Plan> {

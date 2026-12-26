@@ -7,14 +7,19 @@
 //! unless the cell knows the new one. No journal with a member, a replica, a proxy
 //! leader, a batcher or an unbatcher on such a machine is healthy.
 //!
+//! The records of a journal hold each write that had its answer before the calls. In
+//! the quiet tail, its positions are between those that a read gives before the
+//! calls and after them, and it says who writes: one program that claimed the
+//! journal, or everyone ([`miscounted`]).
+//!
 //! A `status` never takes longer than [`LONGEST`].
 //!
 //! **In the quiet tail**, `status` must come to the truth: each machine that
 //! runs answers, the others do not, the controller is the machine that has the
 //! turn, and every journal is there, in its true state, with its members in force. The
 //! judge compares the whole [`Report`] with the one that the harness makes
-//! ([`truth`]): also the spares, the fault tolerance, and the members and the
-//! spares of each machine.
+//! ([`truth`]): also the spares, the fault tolerance, each task of a journal with
+//! its machine, and the members and the spares of each machine.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
@@ -23,17 +28,19 @@ use std::time::Duration;
 
 use moonpool_sim::{LocalTimeProvider, RandomProvider, SimContext, SimProviders};
 use paros_client::{Client, MachineId};
+use paros_consensus::journal::JournalId;
+use paros_consensus::membership::QuorumSystem;
 use paros_control::cell::{Booking, Cell, IndexRole, Machine, Plan, Shape};
 use paros_protocol::{Health, MachineHealth};
 use parosctl::status::{
-    Asked, Controller, ControllerFact, FACTS, Facts, JournalFact, JournalLine, JournalState,
-    LONGEST, MachineLine, MachineState, Report, gather, print_details, report,
+    Asked, Controller, ControllerFact, Duty, FACTS, Facts, JournalFact, JournalLine, JournalState,
+    LONGEST, MachineLine, MachineState, Report, RoleLine, cell, gather, report,
 };
 
 use crate::planted::Break;
 use crate::record::{Presence, Record};
 
-/// A person who runs `parosctl status` again and again.
+/// A person who runs `parosctl status cell` again and again.
 pub(crate) struct Looker {
     ctx: SimContext,
     record: Record,
@@ -42,10 +49,15 @@ pub(crate) struct Looker {
     /// and forgets only which roles are down. No journal is then falsely
     /// healthy, so only the comparison with the truth can see it.
     names_only: bool,
+    /// The planted [`Break::StatusMiscountsRecords`] forgets the records. Else
+    /// it counts one too many.
+    forgets: bool,
     /// The first controller that a planted break saw.
     first: Mutex<Option<ControllerFact>>,
     /// The first answer of the journal of the election that it saw.
     election: Mutex<Option<JournalFact>>,
+    /// The first positions of each journal that it saw.
+    records: Mutex<BTreeMap<JournalId, (u64, u64)>>,
 }
 
 impl Looker {
@@ -55,14 +67,19 @@ impl Looker {
             record: Record::of(ctx),
             planted,
             names_only: planted == Some(Break::StatusForgetsRoles) && ctx.random().random_bool(0.5),
+            forgets: planted == Some(Break::StatusMiscountsRecords)
+                && ctx.random().random_bool(0.5),
             first: Mutex::default(),
             election: Mutex::default(),
+            records: Mutex::default(),
         }
     }
 
-    /// One `status`, judged as one that runs with the faults.
-    pub(crate) async fn look(&self, client: &Client<SimProviders>) -> Report {
+    /// One `status`, judged as one that runs with the faults, and the positions
+    /// that it gives.
+    pub(crate) async fn look(&self, client: &Client<SimProviders>) -> (Report, Positions) {
         let before = self.record.presence();
+        let written = self.record.written();
         let began = self.ctx.time().timer();
         let facts_for = match self.planted {
             Some(Break::StatusHasNoLimit) => Duration::from_secs(3_600),
@@ -76,6 +93,9 @@ impl Looker {
         }
         self.change(&mut facts);
         let mut said = report(&facts);
+        if self.planted == Some(Break::StatusKeepsLostSpares) {
+            keep_lost_spares(&facts, &mut said);
+        }
         if self.planted == Some(Break::StatusForgetsRoles) {
             for line in &mut said.journals {
                 line.down.clear();
@@ -87,9 +107,16 @@ impl Looker {
             said.tolerance = said.journals.iter().filter_map(|line| line.tolerance).min();
         }
         self.record.count("status");
-        let tenants = facts.tenants.iter().flat_map(BTreeMap::values).flatten();
-        let journals = tenants.flat_map(BTreeMap::values);
-        let mut journals = journals.chain([&facts.control, &facts.election]);
+        for (id, Seen { first, next, .. }) in journals(&facts).filter_map(positions) {
+            let last = written.get(&id).copied().flatten();
+            if let Some(at) = last.filter(|at| *at >= next) {
+                self.record.red(format!(
+                    "status: {id:?} has {} records, and a write at {at} had its answer",
+                    next - first
+                ));
+            }
+        }
+        let mut journals = journals(&facts);
         // The quiet tail has its own counts, so that it does not stand for a
         // look while the faults run. A look between two waves, or before the
         // machines can restart, stands for none.
@@ -140,10 +167,10 @@ impl Looker {
         let after = self.record.presence();
         let cell = self.record.reigns().cell();
         for why in lies(&said, &before, &after, cell.as_ref()) {
-            let text = print_details(&said);
+            let text = text(&said);
             self.record.red(format!("status: {why}, in:\n{text}"));
         }
-        said
+        (said, self::journals(&facts).filter_map(positions).collect())
     }
 
     /// Changes the answer to `health` as a wrong controller would give it.
@@ -201,7 +228,118 @@ impl Looker {
                     facts.election = first.get_or_insert(facts.election.clone()).clone();
                 }
             }
+            Some(Break::StatusMistakesTheWriter) => {
+                let tenants = facts.tenants.iter_mut().flat_map(BTreeMap::values_mut);
+                for fact in tenants.flatten().flat_map(BTreeMap::values_mut) {
+                    fact.claimed = fact.claimed.map(|claimed| !claimed);
+                }
+            }
+            Some(Break::StatusMiscountsRecords) => {
+                let tenants = facts.tenants.iter_mut().flat_map(BTreeMap::values_mut);
+                for fact in tenants.flatten().flat_map(BTreeMap::values_mut) {
+                    let more = fact.records.map(|(first, next)| (first, next + 1));
+                    fact.records = more.filter(|_| !self.forgets);
+                }
+            }
+            Some(Break::StatusKeepsRecords) => {
+                let mut first = self.records.lock().unwrap_or_else(PoisonError::into_inner);
+                let tenants = facts.tenants.iter_mut().flat_map(BTreeMap::values_mut);
+                for fact in tenants.flatten().flat_map(BTreeMap::values_mut) {
+                    if let Some((id, now)) = positions(fact) {
+                        let first = first.entry(id).or_insert((now.first, now.next));
+                        fact.records = Some(*first);
+                    }
+                }
+            }
             _ => {}
+        }
+    }
+}
+
+/// What a read of a journal says of it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Seen {
+    pub(crate) first: u64,
+    pub(crate) next: u64,
+    /// Whether one program claimed it.
+    pub(crate) claimed: bool,
+}
+
+/// What each journal that answered says of itself.
+pub(crate) type Positions = BTreeMap<JournalId, Seen>;
+
+/// What `said` says wrong of the positions of the journals. They were `before`
+/// when the `status` started, and `after` when it was over, and they only grow. A
+/// journal is claimed or open to everyone, the same before and after: no program
+/// of the simulation releases a journal.
+pub(crate) fn miscounted(
+    said: &Positions,
+    before: &Positions,
+    after: &Positions,
+) -> Option<String> {
+    after.iter().find_map(|(id, after)| {
+        let Some(said) = said.get(id) else {
+            return Some(format!("status said no records of {id:?}"));
+        };
+        let before = *before.get(id)?;
+        let grows = |a: Seen, b: Seen| a.first <= b.first && a.next <= b.next;
+        if before.claimed == after.claimed && said.claimed != after.claimed {
+            return Some(format!(
+                "status said the wrong writer: {said:?} of {id:?}, and it is {after:?}"
+            ));
+        }
+        let is_true = grows(before, *said) && grows(*said, *after);
+        (!is_true).then(|| {
+            format!("status said the positions {said:?} of {id:?}, from {before:?} to {after:?}")
+        })
+    })
+}
+
+/// Every journal of `facts`.
+fn journals(facts: &Facts) -> impl Iterator<Item = &JournalFact> {
+    let tenants = facts.tenants.iter().flat_map(BTreeMap::values).flatten();
+    let journals = tenants.flat_map(BTreeMap::values);
+    journals.chain([&facts.control, &facts.election])
+}
+
+/// The id of the journal of `fact`, with what it says of itself.
+fn positions(fact: &JournalFact) -> Option<(JournalId, Seen)> {
+    let (first, next) = fact.records?;
+    let claimed = fact.claimed?;
+    let seen = Seen {
+        first,
+        next,
+        claimed,
+    };
+    Some((fact.description.as_ref()?.booking().journal, seen))
+}
+
+/// The planted [`Break::StatusKeepsLostSpares`].
+fn keep_lost_spares(facts: &Facts, said: &mut Report) {
+    let machines = facts.machines.iter().flatten();
+    let gone: BTreeMap<MachineId, SocketAddr> = machines
+        .filter(|(_, machine)| !machine.in_service)
+        .map(|(id, machine)| (*id, machine.socket))
+        .collect();
+    let of_cell = [&facts.control, &facts.election];
+    for (line, fact) in said.journals.iter_mut().zip(of_cell) {
+        let (Some(roles), Some(description)) = (&mut line.roles, &fact.description) else {
+            continue;
+        };
+        for (_, on) in description.booking().nodes.all() {
+            if let Some(socket) = gone.get(&on)
+                && !roles.iter().any(|role| role.on == on)
+            {
+                roles.push(RoleLine {
+                    duty: Duty::Acceptor,
+                    spare: true,
+                    on,
+                    socket: *socket,
+                    state: MachineState::Lost,
+                    lost: false,
+                    row: None,
+                });
+            }
         }
     }
 }
@@ -300,6 +438,49 @@ pub(crate) struct InForce {
     /// The machine of each task with an index, now, and whether the task lost
     /// its store.
     pub(crate) index: Vec<(IndexRole, MachineId, bool)>,
+    /// The machine of each controller.
+    pub(crate) controllers: Vec<MachineId>,
+}
+
+impl InForce {
+    /// Each task, as `status` must show it. A spare without its store and a
+    /// spare or a controller on a machine that is gone are no tasks.
+    fn roles(&self, cell: &Cell, state: &dyn Fn(&MachineId) -> MachineState) -> Vec<RoleLine> {
+        let QuorumSystem::Grid { cols, .. } = Shape::CELL.quorum else {
+            panic!("the journals of a cell have a grid");
+        };
+        let task = |duty, spare, on: &MachineId, lost: bool| RoleLine {
+            duty,
+            spare,
+            on: *on,
+            socket: cell.machines()[on].socket,
+            state: state(on),
+            lost: lost && state(on) == MachineState::Answers,
+            row: None,
+        };
+        let there = |role: &RoleLine| !role.lost && role.state != MachineState::Lost;
+        let mut roles = Vec::new();
+        for (n, on) in self.nodes.iter().enumerate() {
+            let mut acceptor = task(Duty::Acceptor, false, on, self.lost_nodes.contains(on));
+            acceptor.row = Some(n / cols + 1);
+            roles.push(acceptor);
+        }
+        let spares = self.spare_nodes.iter();
+        let spares = spares.map(|on| task(Duty::Acceptor, true, on, self.lost_nodes.contains(on)));
+        roles.extend(spares.filter(there));
+        let lost = |on| self.lost_matchmakers.contains(on);
+        let matchmakers = self.matchmakers.iter();
+        roles.extend(matchmakers.map(|on| task(Duty::Matchmaker, false, on, lost(on))));
+        let spares = self.spare_matchmakers.iter();
+        let spares = spares.map(|on| task(Duty::Matchmaker, true, on, lost(on)));
+        roles.extend(spares.filter(there));
+        let index = self.index.iter();
+        roles.extend(index.map(|(role, on, lost)| task(Duty::Index(*role), false, on, *lost)));
+        let controllers = self.controllers.iter();
+        let controllers = controllers.map(|on| task(Duty::Controller, false, on, false));
+        roles.extend(controllers.filter(there));
+        roles
+    }
 }
 
 /// The report of the cell of `plan` that is `cell`, whose machines are in `states` and
@@ -332,6 +513,7 @@ pub(crate) fn truth(
             _ => journals,
         };
         MachineLine {
+            id: *id,
             socket: machine.socket,
             state: state(id),
             journals: Some((
@@ -391,6 +573,7 @@ pub(crate) fn truth(
             down: index_down,
             spares: Some(spares.min(ready(&one.spare_matchmakers, &one.lost_matchmakers))),
             tolerance: tolerance.map(|nodes| spare_tasks.map_or(nodes, |tasks| nodes.min(tasks))),
+            roles: Some(one.roles(cell, &state)),
         }
     };
     let lines: Vec<JournalLine> = journals.iter().map(line).collect();
@@ -416,8 +599,14 @@ pub(crate) fn truth(
 /// What `said` says wrong of a cell that is as `truth`. `None` when it is the
 /// whole truth, and the cell has a controller.
 pub(crate) fn untrue(said: &Report, truth: &Report) -> Option<String> {
-    let available = parosctl::status::print(said).contains("The cell is available.");
+    let answer = cell(said, None);
+    let available =
+        answer.text.starts_with("The cell is available") && answer.json["available"] == true;
     let is_true = said == truth && matches!(said.controller, Controller::At(_)) && available;
-    let print = print_details;
-    (!is_true).then(|| format!("the truth is\n{}\nin:\n{}", print(truth), print(said)))
+    (!is_true).then(|| format!("the truth is\n{}\nin:\n{}", text(truth), text(said)))
+}
+
+/// What a person sees of `report`, and each fact of it.
+fn text(report: &Report) -> String {
+    format!("{}\n{report:#?}", cell(report, None).text)
 }
