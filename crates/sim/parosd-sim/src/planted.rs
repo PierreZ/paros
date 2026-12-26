@@ -172,6 +172,9 @@ pub enum Break {
     NeverSeats,
     /// No record that creates a journal lands, and the controller gets no answer.
     NeverBooks,
+    /// Once the faults stopped, no record of a controller lands, and the
+    /// controller gets no answer: the cell never heals.
+    StopsAfterTheFaults,
     /// The controller books a new journal with no spares, one time in two.
     FewSpares,
     /// The controller books a new journal with a member on a machine that lost
@@ -288,6 +291,7 @@ impl Break {
             | Self::LeavesDeclared
             | Self::NeverSeats
             | Self::NeverBooks
+            | Self::StopsAfterTheFaults
             | Self::FewSpares
             | Self::BooksLost
             | Self::NeverTruncates

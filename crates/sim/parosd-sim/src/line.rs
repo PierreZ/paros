@@ -446,6 +446,12 @@ impl<J: Journal> Line<J> {
         {
             return Err(CallError::Unknown);
         }
+        if self.planted == Some(Break::StopsAfterTheFaults)
+            && self.is_control
+            && self.record.is_over()
+        {
+            return Err(CallError::Unknown);
+        }
         if self.is_control && records.iter().any(|one| creates_one(one.as_bytes())) {
             // The journal is declared to the fault engine. The next controller
             // must take that back.

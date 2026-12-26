@@ -33,7 +33,7 @@
 //!   `status-mistakes-the-writer`,
 //!   `status-has-no-limit`, `registers-unasked`, `chain-keeps-its-end`,
 //!   `chain-trusts-silence`, `never-truncates`, `truncates-at-once`,
-//!   `stops-with-no-fault`, `never-seats`, `never-books`, `few-spares`, `books-lost`,
+//!   `stops-with-no-fault`, `never-seats`, `never-books`, `stops-after-the-faults`, `few-spares`, `books-lost`,
 //!   `opens-old`,
 //!   `opens-by-name-alone`, `lists-an-old-state`, `stores-another-value`,
 //!   `forgets-a-record`, `init-changes-the-plan`, `serves-any-cell`,
@@ -84,7 +84,7 @@ fn main() -> ExitCode {
              |status-mistakes-the-writer|status-has-no-limit\
              |registers-unasked|chain-keeps-its-end|chain-trusts-silence\
              |never-truncates|truncates-at-once|stops-with-no-fault\
-             |never-seats|never-books|few-spares|books-lost|opens-old\
+             |never-seats|never-books|stops-after-the-faults|few-spares|books-lost|opens-old\
              |opens-by-name-alone|lists-an-old-state|stores-another-value|forgets-a-record\
              |init-changes-the-plan|serves-any-cell|names-no-cell\
              |serves-any-owner|writes-to-any-owner\
@@ -203,21 +203,15 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                     };
                     return Some(Campaign::new(level, seeds).beside().plant(planted));
                 }
-                "status-trusts-silence" => Break::StatusTrustsSilence,
-                "status-trusts-address" => Break::StatusTrustsAddress,
-                "status-keeps-controller" => Break::StatusKeepsController,
-                "status-keeps-members" => Break::StatusKeepsMembers,
-                "status-forgets-lost" => Break::StatusForgetsLostTasks,
-                "status-forgets-roles" => Break::StatusForgetsRoles,
-                "status-keeps-lost-spares" => Break::StatusKeepsLostSpares,
-                "status-keeps-records" => Break::StatusKeepsRecords,
-                "status-miscounts-records" => Break::StatusMiscountsRecords,
-                "status-mistakes-the-writer" => Break::StatusMistakesTheWriter,
-                "status-has-no-limit" => Break::StatusHasNoLimit,
                 "registers-unasked" => Break::RegistersUnasked,
                 "chain-keeps-its-end" => Break::ChainKeepsItsEnd,
                 "chain-trusts-silence" => Break::ChainTrustsSilence,
                 "never-books" => Break::NeverBooks,
+                "stops-after-the-faults" => {
+                    // The work of a run in waves has its limit from the last window.
+                    let campaign = Campaign::new(level, seeds).in_waves();
+                    return Some(campaign.plant(Break::StopsAfterTheFaults));
+                }
                 "never-seats" => Break::NeverSeats,
                 "few-spares" => Break::FewSpares,
                 "books-lost" => Break::BooksLost,
@@ -239,11 +233,29 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "opens-by-name-alone" => Break::OpensByNameAlone,
                 "stores-another-value" => Break::StoresAnotherValue,
                 "forgets-a-record" => Break::ForgetsARecord,
-                _ => wrong_numbers(command)?,
+                _ => wrong_status(command).or_else(|| wrong_numbers(command))?,
             };
             Some(Campaign::new(level, seeds).plant(planted))
         }
     }
+}
+
+/// The break of `parosctl status` that `command` names.
+fn wrong_status(command: &str) -> Option<Break> {
+    Some(match command {
+        "status-trusts-silence" => Break::StatusTrustsSilence,
+        "status-trusts-address" => Break::StatusTrustsAddress,
+        "status-keeps-controller" => Break::StatusKeepsController,
+        "status-keeps-members" => Break::StatusKeepsMembers,
+        "status-forgets-lost" => Break::StatusForgetsLostTasks,
+        "status-forgets-roles" => Break::StatusForgetsRoles,
+        "status-keeps-lost-spares" => Break::StatusKeepsLostSpares,
+        "status-keeps-records" => Break::StatusKeepsRecords,
+        "status-miscounts-records" => Break::StatusMiscountsRecords,
+        "status-mistakes-the-writer" => Break::StatusMistakesTheWriter,
+        "status-has-no-limit" => Break::StatusHasNoLimit,
+        _ => return None,
+    })
 }
 
 /// The break of the numbers that a machine records, that `command` names.
