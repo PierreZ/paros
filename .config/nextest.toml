@@ -2,3 +2,18 @@
 # `campaigns.yml` run (`test`, `coverage-shard`, `coverage`, `journal-sim`).
 [profile.ci]
 fail-fast = false
+
+# A shard of the campaigns lasts as long as its last test. A long test that starts
+# last leaves the other cores idle, so the long ones start first. A level of
+# parosd-sim is the longest (10 to 25 minutes on a runner), then its controls.
+[[profile.ci.overrides]]
+filter = 'package(parosd-sim) & binary(campaigns) & test(/^(a_cell|two_cells|every_fault|restarts_strike)_/)'
+priority = 100
+
+[[profile.ci.overrides]]
+filter = 'package(parosd-sim) & binary(campaigns)'
+priority = 50
+
+[[profile.ci.overrides]]
+filter = 'package(journal-sim) & test(/^a_wipe_past_the_edge/)'
+priority = 50
