@@ -7,7 +7,8 @@ paros-client, because a machine finds the controller as a client does.
   restart of the whole process, `Broken` is a bug.
 - `src/flags.rs` → `Flags`, the command line, and what it refuses. `src/main.rs`
   → the lock, the runtime, the signals, the exit codes and the lines on stderr,
-  and nothing else.
+  and nothing else. What only it needs is
+  in the feature `program`: the library also builds for the browser.
 - `src/disk.rs` → the manifest (`EntryList` of paros-journal-moonpool) and the
   stores. The order never changes for a task with a store: format the store, write
   "formatted", run the task. A task with an index and no store can run before

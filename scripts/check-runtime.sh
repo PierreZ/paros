@@ -7,14 +7,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-tree=$(cargo tree -q -p parosd -e normal,features --prefix none)
+# One line for each crate, with the features that are on. The edges of
+# `-e features` leave out what a feature of parosd itself turns on.
+tree=$(cargo tree -q -p parosd -e normal --prefix none -f '{p} [{f}]')
 grep -q '^compio-runtime v' <<<"$tree" || {
   echo "check-runtime: parosd is not built on compio" >&2
   exit 1
 }
 # grep ends with 1 when it finds nothing, and with 2 when it cannot look.
 code=0
-found=$(grep -E '^(moonpool-core feature "tokio-providers"|tokio feature "(rt|net|fs|time|signal|full)|mio v)' <<<"$tree") || code=$?
+found=$(grep -E '^(moonpool-core .*[[,]tokio-providers[],]|tokio .*[[,](rt|rt-multi-thread|net|fs|time|signal|process|full)[],]|mio v)' <<<"$tree") || code=$?
 [ "$code" -ne 1 ] || exit 0
 [ "$code" -eq 0 ] || exit "$code"
 echo "check-runtime: the build of parosd has these parts of tokio:" >&2
