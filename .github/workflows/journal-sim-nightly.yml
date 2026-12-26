@@ -5,7 +5,7 @@
 # A path that needs several rare faults in one seed shows up once in
 # thousands of seeds: the 20 to 150 seeds of each campaign in the
 # `journal-sim` jobs of campaigns.yml see it only by luck. The runner draws new
-# seeds each night. Five jobs run each level (`part`); a run spreads its seeds
+# seeds each night. Five jobs run each level, and one more runs rot (`part`); a run spreads its seeds
 # over the four cores of the runner (`Campaign::run`). A job fails on a red or
 # stalled seed: its log line names the level and the seed, to replay with
 # `Campaign::replay`. The last job fails on an entry of the must-reach list of
@@ -20,7 +20,8 @@
 # replace every first machine. It also runs 26 seeds with four machines. The part
 # `users` runs 26 seeds of the cell with six machines, the members of
 # `replicated-state-machine-sim` (100 seeds with one writer, 100 with many) and
-# the candidates of `election-sim` (100 seeds).
+# the candidates of `election-sim` (100 seeds). The part `old-base` exists at rot
+# only: 600 seeds of journal-sim with one aimed strike (`under_test/base_again.rs`).
 #
 # A run that is cut gives no verdict. The runs have 40 minutes of the 55 of a
 # job; the setup and the upload have the rest. At messages, the slowest level,
@@ -82,6 +83,9 @@ jobs:
         # the logs of the cell: change both together.
         level: [calm, reboot, messages, cuts, longdown, wipe, tornwrite, rot, top]
         part: [journal, cell-1, cell-2, cell-long, users]
+        include:
+          - level: rot
+            part: old-base
     name: level (${{ matrix.level }}, ${{ matrix.part }})
     steps:
       - uses: actions/checkout@v7
@@ -157,6 +161,11 @@ jobs:
             # The election on the same journal, at the same level.
             record -election target/campaigns/election-campaign run "$LEVEL" "$((SEEDS / 12 + 1))"
             ;;
+          old-base)
+            # The strike that makes a node boot above an old base: about one
+            # seed in sixty gets there, so half of the seeds of a level.
+            record -old-base target/campaigns/nightly old-base "$LEVEL" "$((SEEDS / 2))" "target/nightly/$LEVEL-old-base.hits"
+            ;;
           *)
             echo "no runs for the part $PART"
             status=1
@@ -206,6 +215,10 @@ jobs:
               status=1
             fi
           done
+          if [ ! -f target/nightly/rot-old-base.hits.done ]; then
+            echo "MISSING hits of the old base: the run did not finish"
+            status=1
+          fi
           target/campaigns/nightly judge target/nightly/*.hits || status=1
           # A report that is not there or that was cut fails here too.
           reports=()
