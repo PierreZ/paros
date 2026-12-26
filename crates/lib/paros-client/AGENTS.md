@@ -3,7 +3,7 @@
 The client of a cell on moonpool-rpc. Layer 7 of `scripts/layers.sh`, because
 it stands on paros-journal-moonpool (layer 6).
 
-- `src/client.rs` → `Client`, `Tenant`, `ClientError`, `rpc_config`. Only the calls of a
+- `src/client.rs` → `Client`, `Namespace`, `ClientError`, `rpc_config`. Only the calls of a
   user: a call of a machine, such as `register`, lives in parosd.
 - `src/journal.rs` → `Journal`, `Receiving`, `JournalError`: an open
   journal, its appends and its one writer. A write whose outcome is not certain

@@ -13,13 +13,14 @@ use journal_sim::level::Level;
 
 use crate::MACHINES;
 use crate::creator::TENANT_UNDER_FAULTS;
+use crate::guest;
 use crate::line::{BEFORE_IT_SERVES, IN_A_ROW, WHILE_IT_SERVES};
 use crate::neighbour;
 use crate::program::DONE_UNDER_FAULTS;
 use crate::whole::Part;
 
 /// What every level must do.
-const ALWAYS: [&str; 43] = [
+const ALWAYS: [&str; 44] = [
     "journal created after the faults",
     "chain: a client lost its place",
     "chain: a client left in a write",
@@ -57,6 +58,7 @@ const ALWAYS: [&str; 43] = [
     "read starts at a checkpoint",
     "creation while the truncate waits",
     "every machine keeps the tenants apart",
+    guest::AFTER,
     Part::Controller.line(),
     Part::Journals.line(),
     Part::Creation.line(),
@@ -117,6 +119,7 @@ const WANTED: [Wanted; 11] = [
             "chain: write with no controller",
             "journal created while the faults run",
             "tenant with no journal asked for one",
+            guest::UNDER_FAULTS,
             "truncate to the checkpoint of another controller",
         ],
     },

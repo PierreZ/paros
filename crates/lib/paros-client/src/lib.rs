@@ -1,6 +1,6 @@
 //! **paros-client**: the client of a parosd cell.
 //!
-//! - [`client`]: [`Client`], with the tenants of a cell, and [`Tenant`], with
+//! - [`client`]: [`Client`], with the tenants of a cell, and [`Namespace`], with
 //!   `create`, `list`, `describe`, `journal` and `open` for its journals.
 //! - [`journal`]: [`Journal`], one open journal: it appends beside other
 //!   programs, or claims the journal and writes alone, and reads.
@@ -23,13 +23,16 @@ pub mod known;
 pub mod variables;
 
 pub use calls::{CallError, Calls, Named, Patience, Who};
-pub use client::{Client, ClientError, JournalHandle, JournalReceiver, Tenant, rpc_config};
+pub use client::{
+    Client, ClientError, JournalHandle, JournalReceiver, ListedNamespace, ListedTenant, Namespace,
+    rpc_config,
+};
 pub use election::{Election, Leader, Lease, Lost, Term, TermNumber};
 pub use init::{Formed, InitError};
 pub use journal::{Journal, JournalError, Receiving};
 pub use paros_consensus::Value;
 pub use paros_consensus::journal::{JournalId, JournalView, LeaderUuid, Seq};
 pub use paros_control::cell::{
-    BadId, CellId, Description, JournalName, MachineId, RequestId, TenantId, TenantName,
-    UniverseId, WriteLimits,
+    BadId, CellId, Description, JournalName, MachineId, NamespaceName, NamespacePath, Owner,
+    RequestId, TenantId, TenantName, UniverseId, WriteLimits,
 };
