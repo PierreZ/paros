@@ -137,7 +137,11 @@ impl Replica {
             self.chosen.contains(&head),
             "the fold reads only a chosen slot"
         );
-        if head < self.window && log.record(head).is_none() {
+        if log.record(head).is_none() {
+            assert!(
+                head < self.window,
+                "a chosen slot from the window on has its record in memory"
+            );
             probe!(reachable, "window: a fold reads its own slots from disk");
             // The slots up to a hole: the fold stops there.
             let next = old_slots(head, self.window.min(self.held_to));
@@ -161,7 +165,11 @@ impl Replica {
     /// The fold reached the window from below, after a restart: its client
     /// table is the one after every slot below the window.
     pub(super) fn note_window_table(&mut self) {
-        if self.folded == self.window && self.window > self.floor {
+        if self.folded == self.window {
+            assert!(
+                self.window > self.floor,
+                "a slot was folded, so its end is above the floor"
+            );
             assert!(
                 self.aged.is_none(),
                 "a fold passes the window from below once"
