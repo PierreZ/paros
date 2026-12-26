@@ -41,8 +41,15 @@ paros-journal for `JournalConfig` and its types, never for a task.
   crate has no serde. A reader is total.
 - `src/universe.rs` → `Map`, `Bucket`, `Reason`: which cell has a namespace. The hash of a
   bucket never changes.
+- `src/universe/directory.rs` → `Directory`, the fold of the directory journal: the map, and
+  the tenants with their namespaces. Its first record (`Origin`) makes the universe, and before
+  it each question gets `Refusal::Unborn`. `src/universe/command.rs` → its records.
+- `src/catalog.rs` → `Catalog`, the fold of a catalog journal: the journals of one namespace
+  by name, never their machines.
+- `src/creation.rs` → `Entry`, `State`, `Next`: the rules of a name that is `Creating`, then
+  `Live`. The directory and the catalog share them. No program uses the two folds yet.
 - `examples/cell.rs` → the one example, run by the `checks` job.
 - `src/cell/tests.rs` → the rules that need more shapes than
   `Shape::CELL`.
 - `tests/` → one test for each rule: `cell.rs`, `register.rs`, `health.rs`,
-  `reign.rs`, `seats.rs`. Each fails when its rule is taken out.
+  `reign.rs`, `seats.rs`, `universe.rs`, `directory.rs`, `catalog.rs`. Each fails when its rule is taken out.

@@ -264,7 +264,9 @@ namespace).
 
 Today no machine reads a directory. Its map is the one of its plan, with its own cell in every
 row, and the addresses of the machines in service. The simulation gives machines a map of two
-cells (`crates/sim/parosd-sim/src/one_universe.rs`).
+cells (`crates/sim/parosd-sim/src/one_universe.rs`). The folds of the directory
+(`crates/lib/paros-control/src/universe/directory.rs`) and of a catalog
+(`crates/lib/paros-control/src/catalog.rs`) are built, and no program uses them yet.
 
 **"No such" is never said from an old state.** Decision 8 of `docs/design/cell.md` holds for each
 journal, with reads that began after the call. A machine says "no such tenant" from such a read of
@@ -349,6 +351,8 @@ the tenant and the namespace.
 - The form `tenant/namespace/journal`, and the namespace `default`.
 - A tenant can be in many cells, so the "tenant controller" of his words is one controller
   for each namespace.
+- The first map of a directory has the version 1, so it is newer than the map of a plan, which
+  has 0.
 - The state and the incarnation belong to the namespace, and its identity is the id of its catalog
   journal.
 - The namespaces of Paros have a catalog too, so that no reader of a name has a second way.

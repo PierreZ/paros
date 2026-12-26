@@ -7,12 +7,21 @@
 //! The map holds no list of the namespaces. A namespace falls in one of
 //! [`Bucket::COUNT`] buckets by its name, and a table gives the cell of each
 //! bucket. So the map does not grow with the tenants.
+//!
+//! The [`Directory`] is the fold of the directory journal: the map, and each tenant
+//! with its namespaces.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 
 use crate::cell::bytes::{Reader, Writer};
 use crate::cell::{CellId, NamespaceName, NamespacePath, TenantName, UniverseId};
+
+pub mod command;
+pub mod directory;
+
+pub use command::{Command, Origin, Refusal};
+pub use directory::Directory;
 
 /// CRC16-XMODEM, the hash of Redis Cluster.
 fn crc16(bytes: &[u8]) -> u16 {
@@ -150,6 +159,19 @@ impl Map {
         let addresses = addresses.into_iter().collect();
         let is_new = next.cells.insert(cell, addresses).is_none();
         (is_new && next.fits()).then_some(next)
+    }
+
+    /// The map after the namespace of the directory went to `cell`. `None` when the map
+    /// has no such cell.
+    #[must_use]
+    pub fn with_universe(&self, cell: CellId) -> Option<Self> {
+        if !self.cells.contains_key(&cell) {
+            return None;
+        }
+        let mut next = self.next();
+        let home = (cell, Reason::OfParos);
+        next.overrides.insert(NamespacePath::of_universe(), home);
+        Some(next)
     }
 
     /// The map after the buckets from `first` to `last`, both included, went to

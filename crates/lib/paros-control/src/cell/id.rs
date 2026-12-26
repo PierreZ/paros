@@ -92,6 +92,13 @@ impl NamespaceName {
     pub fn of_cell(cell: CellId) -> Self {
         Self(format!("cell-{cell}"))
     }
+
+    /// `universe`, the namespace of the tenant `paros` for the journals of the
+    /// universe.
+    #[must_use]
+    pub fn universe() -> Self {
+        Self("universe".to_owned())
+    }
 }
 
 name! {
@@ -111,6 +118,12 @@ impl JournalName {
     #[must_use]
     pub fn election() -> Self {
         Self("election".to_owned())
+    }
+
+    /// `directory`, the journal of the tenants and of the map of a universe.
+    #[must_use]
+    pub fn directory() -> Self {
+        Self("directory".to_owned())
     }
 }
 
@@ -139,6 +152,15 @@ impl NamespacePath {
         Self {
             tenant: TenantName::paros(),
             namespace: NamespaceName::of_cell(cell),
+        }
+    }
+
+    /// The namespace of the journals of the universe, `paros/universe`.
+    #[must_use]
+    pub fn of_universe() -> Self {
+        Self {
+            tenant: TenantName::paros(),
+            namespace: NamespaceName::universe(),
         }
     }
 }
