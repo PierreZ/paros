@@ -162,7 +162,7 @@ pub static DISK_ACTIVE: Gauge = Gauge::new(
 /// `paros.network.traffic`
 pub static NETWORK_TRAFFIC: Counter<1> = Counter::new(
     "paros.network.traffic",
-    "Bytes of the packets of the journals that this machine sent and that came in.",
+    "Bytes of the packets that the journals sent and got on this machine, also from one of its tasks to another.",
     Unit::Bytes,
     &["direction"],
 );
@@ -487,10 +487,7 @@ pub(crate) async fn sample<P: LocalProviders>(
     let mut warned = false;
     let mut last = Traffic::default();
     loop {
-        let now = traffic();
-        NETWORK_TRAFFIC.add(metrics, ["sent"], now.sent - last.sent);
-        NETWORK_TRAFFIC.add(metrics, ["received"], now.received - last.received);
-        last = now;
+        carried(metrics, &mut last, traffic());
         match providers.system().sample(dir) {
             Ok(now) => host.says(metrics, &now),
             Err(error) if !warned => {
@@ -503,6 +500,13 @@ pub(crate) async fn sample<P: LocalProviders>(
             pending::<()>().await;
         }
     }
+}
+
+/// Records what the journals carried between the readings `last` and `now`.
+fn carried(metrics: &impl Metrics, last: &mut Traffic, now: Traffic) {
+    NETWORK_TRAFFIC.add(metrics, ["sent"], now.sent - last.sent);
+    NETWORK_TRAFFIC.add(metrics, ["received"], now.received - last.received);
+    *last = now;
 }
 
 /// The counters of the last reading. The host gives sums, and a counter takes

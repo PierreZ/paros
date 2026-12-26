@@ -13,7 +13,7 @@ tests:
       - {series: 'paros_machine_started_seconds{instance="1"}', values: "1x60"}
       - {series: 'paros_store_slow_writes_total{instance="1", store="node"}', values: "0+0.5x60"}
       - {series: 'paros_tasks_ended_total{instance="1", role="node", reason="retired"}', values: "0+1x60"}
-      - {series: 'paros_disk_free_bytes{instance="1"}', values: "50x60"}
+      - {series: 'paros_disk_free_bytes{instance="1"}', values: "15x60"}
       - {series: 'paros_disk_size_bytes{instance="1"}', values: "100x60"}
     alert_rule_test:
       - {eval_time: 14m, alertname: ParosMachineDown}
@@ -27,11 +27,53 @@ tests:
   - name: a controller moves to another machine with no alert
     interval: 15s
     input_series:
-      - {series: 'paros_cell_controller{instance="1"}', values: "1x10 _x30"}
+      - {series: 'paros_cell_controller{instance="1"}', values: "1x10 stale _x30"}
       - {series: 'paros_cell_controller{instance="2"}', values: "0x12 1x30"}
     alert_rule_test:
       - {eval_time: 3m, alertname: ParosNoController}
       - {eval_time: 8m, alertname: ParosNoController}
+
+  - name: an old controller that does not know the new one yet is no alert
+    interval: 15s
+    input_series:
+      - {series: 'paros_cell_controller{instance="1"}', values: "1x40"}
+      - {series: 'paros_cell_controller{instance="2"}', values: "0x10 1x30"}
+    alert_rule_test:
+      - {eval_time: 8m, alertname: ParosNoController}
+
+  - name: a machine that starts again one time has no alert
+    interval: 15s
+    input_series:
+      - {series: 'up{job="paros", instance="1"}', values: "1x20 0x1 1x40"}
+      - {series: 'paros_cell_controller{instance="2"}', values: "1x62"}
+      - {series: 'paros_machine_beats_total{instance="1"}', values: "0+1x20 stale _ 0+1x40"}
+      - {series: 'paros_machine_started_seconds{instance="1"}', values: "0x20 stale _ 330x40"}
+      - {series: 'paros_tasks_ended_total{instance="1", role="node", reason="retired"}', values: "0+1x20 stale _ 1+1x40"}
+      - {series: 'paros_tasks_ended_total{instance="1", role="node", reason="lost"}', values: "1x20 stale _ 0x40"}
+    promql_expr_test:
+      - expr: count(ALERTS{alertname!="ParosStoreLost", alertstate="firing"})
+        eval_time: 5m
+        exp_samples: []
+      - expr: count(ALERTS{alertname!="ParosStoreLost", alertstate="firing"})
+        eval_time: 6m
+        exp_samples: []
+      - expr: count(ALERTS{alertstate="firing"})
+        eval_time: 14m
+        exp_samples: []
+
+  - name: one bad minute of a disk, a main loop and a disk that is full is not yet an alert
+    interval: 15s
+    input_series:
+      - {series: 'paros_cell_controller{instance="2"}', values: "1x60"}
+      - {series: 'paros_machine_beats_total{instance="1"}', values: "0+1x8 8x9 9+1x40"}
+      - {series: 'paros_store_writes_total{instance="1", store="node", outcome="ok"}', values: "0+100x60"}
+      - {series: 'paros_store_slow_writes_total{instance="1", store="node"}', values: "0x20 30x40"}
+      - {series: 'paros_disk_free_bytes{instance="1"}', values: "50x20 5x10 50x30"}
+      - {series: 'paros_disk_size_bytes{instance="1"}', values: "100x60"}
+    promql_expr_test:
+      - expr: max_over_time(count(ALERTS{alertstate="firing"})[14m:15s])
+        eval_time: 14m
+        exp_samples: []
 
   - name: a machine is down
     interval: 15s

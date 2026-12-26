@@ -1,5 +1,9 @@
 # The alerts of a cell. Each one says what a person must do. alerts.test.yml
 # runs each one: `promtool test rules monitoring/alerts.test.yml'.
+#
+# The scrape job of the machines must have the name `paros', or no alert says
+# that a machine is down. One Prometheus reads one cell: the controller of a
+# second one would hide that the first has none.
 groups:
   - name: paros
     rules:
@@ -7,16 +11,16 @@ groups:
         expr: up{job="paros"} == 0
         for: 1m
         annotations:
-          summary: "{{ $labels.instance }} gives no numbers: it is down, frozen or cut off"
-          action: "Start it again on its disk. When the disk is lost, start it on an empty one, and the cell replaces it."
+          summary: "{{ $labels.instance }} gives no numbers: it is down, frozen or cut off, or another program has its metrics port"
+          action: "Look if it runs, and at its log. If it does not, start it again on its disk. When the disk is lost, start it on an empty one, and the cell replaces it."
 
       # `absent` too: with no machine that answers, there is no sum.
       - alert: ParosNoController
         expr: sum(paros_cell_controller) == 0 or absent(paros_cell_controller)
         for: 1m
         annotations:
-          summary: "No machine is the controller of the cell"
-          action: "Nobody can create a journal or replace a machine now. `parosctl status` says which machines do not answer: the cell needs most of them."
+          summary: "No machine that answers Prometheus says that it is the controller of the cell"
+          action: "Ask `parosctl status`. If it knows no controller either, nobody can create a journal or replace a machine now: start the machines that do not answer."
 
       # A process that stands still can still answer Prometheus.
       - alert: ParosMachineStuck
@@ -45,7 +49,8 @@ groups:
           action: "Its log says why it ended. A write that the disk refused is a reason to plan a new disk."
 
       # A machine finds a lost store mostly at its start, before the first
-      # reading: no increase shows that one.
+      # reading: no increase shows that one. A machine whose whole disk is lost
+      # is not here: it comes back as a new machine.
       - alert: ParosStoreLost
         expr: |
           sum by (instance, reason) (increase(paros_tasks_ended_total{reason=~"lost|damaged"}[10m])) > 0
@@ -53,11 +58,11 @@ groups:
               and on (instance) time() - paros_machine_started_seconds < 600
         annotations:
           summary: "{{ $labels.instance }} found a store that is {{ $labels.reason }}"
-          action: "The journal heals by itself on a spare node. `parosctl status` says when it did. A second time on the same machine is a bad disk."
+          action: "The journal heals by itself when it has a spare, and `parosctl status` says when it did. If it stays, add a machine. A second time on the same machine is a bad disk."
 
       - alert: ParosDiskAlmostFull
         expr: paros_disk_free_bytes < 0.1 * paros_disk_size_bytes
         for: 5m
         annotations:
           summary: "The disk of {{ $labels.instance }} has less than 10 % free"
-          action: "Truncate the journals that you do not need, or give the machine a larger disk."
+          action: "Give the machine a larger disk, or let the programs that own the largest journals truncate them."

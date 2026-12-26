@@ -112,6 +112,16 @@ fn a_counter_of_the_host_takes_what_came_since_the_last_reading() {
 }
 
 #[test]
+fn the_traffic_takes_what_came_since_the_last_reading() {
+    let (metrics, mut last) = (MemoryMetrics::new(), Traffic::default());
+    for (sent, received) in [(5, 100), (12, 300)] {
+        carried(&metrics, &mut last, Traffic { sent, received });
+    }
+    let of = |direction| metrics.value(NETWORK_TRAFFIC.definition(), &[direction]);
+    assert_eq!((of("sent"), of("received")), (Some(12), Some(300)));
+}
+
+#[test]
 fn what_the_host_does_not_know_has_no_series() {
     let metrics = MemoryMetrics::new();
     Host::default().says(&metrics, &sample_of(0, None));

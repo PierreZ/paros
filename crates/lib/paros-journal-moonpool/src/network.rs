@@ -68,11 +68,13 @@ pub const MAILBOX_FRAMES: usize = 4;
 
 /// The bytes of the packets that a runtime carried since it started, of every
 /// journal, task and handle on it. A packet counts as its request, without
-/// what the transport puts around it. One that was sent can be lost on its way,
-/// and one that came in can be dropped here.
+/// what the transport puts around it. A packet between two tasks of this
+/// runtime counts too, as sent and as received, and it uses no network. One
+/// that was sent can be lost on its way, and one that came in can be dropped
+/// here.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Traffic {
-    /// Given to the network.
+    /// Given to the transport.
     pub sent: u64,
     /// Came in.
     pub received: u64,

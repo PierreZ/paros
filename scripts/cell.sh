@@ -30,7 +30,8 @@ fail() {
 }
 
 dir=$(real "${CELL_DIR:-$root/.cell}") || fail "no directory can hold $CELL_DIR"
-programs=${CELL_PROGRAMS:-$root/target/release}
+# Cargo puts them in CARGO_TARGET_DIR when it is set.
+programs=${CELL_PROGRAMS:-${CARGO_TARGET_DIR:-$root/target}/release}
 base=${CELL_PORT:-4500}
 MACHINES="1 2 3 4 5"
 # Seconds that a stop, or a start of the whole cell, can take.
