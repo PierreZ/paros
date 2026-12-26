@@ -13,20 +13,19 @@ use std::time::Duration;
 use async_trait::async_trait;
 use clap::Parser;
 use futures::future::{Either, select};
-use moonpool_rpc::{RpcConfig, RpcDriver, RpcHandle};
+use moonpool_rpc::RpcHandle;
 use moonpool_sim::{
     FaultContext, FaultInjector, Process, SimContext, SimProviders, SimTimeProvider,
     SimulationBuilder, SimulationError, SimulationResult, TimeProvider,
 };
 use paros_client::{
     Client, JournalError, JournalName, LeaderUuid, Namespace, Patience, Seq, Universe, Value,
-    WriteLimits, rpc_config,
+    connect::{Connected, connect},
 };
 use paros_consensus::journal::JournalView;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, RegistryStorage};
 use paros_control::cell::{Cell, Command, Description, MachineId, Step, Task, View};
 use paros_journal::ports::{LearnedStorage, Network, Storage};
-use paros_journal_moonpool::JournalRpc;
 use paros_journal_moonpool::storage::NodeImage;
 use paros_metrics::NoMetrics;
 use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written};
@@ -416,23 +415,15 @@ pub async fn with_runtime<T>(
         &RpcHandle<SimProviders>,
     ) -> SimulationResult<T>,
 ) -> SimulationResult<T> {
-    let config = rpc_config(WriteLimits::DEFAULT, RpcConfig::default());
-    let providers = ctx.providers().clone();
-    let at = format!("{}:0", ctx.my_ip());
-    let listening = RpcDriver::listen(providers.clone(), &at, config.clone());
-    let (driver, rpc) = listening.await.map_err(failed)?;
-    let me = rpc.address().expect("the runtime listens");
-    let journals = JournalRpc::register(&rpc, &config).map_err(failed)?;
-    let machines: Vec<SocketAddr> = (1..=MACHINES).map(socket).collect();
-    let universe = Universe::new(
-        providers.clone(),
-        rpc.clone(),
-        journals.clone(),
-        me,
-        machines.clone(),
-        patience,
-    );
-    let client = Client::new(providers, rpc.clone(), journals, me, machines, patience);
+    let me = format!("{}:0", ctx.my_ip()).parse().map_err(failed)?;
+    let machines = (1..=MACHINES).map(socket).collect();
+    let connected = connect(ctx.providers().clone(), me, machines, patience).await;
+    let Connected {
+        client,
+        universe,
+        rpc,
+        driver,
+    } = connected.map_err(failed)?;
     match select(pin!(work(&client, &universe, &rpc)), pin!(driver.run())).await {
         Either::Left((done, _)) => done,
         Either::Right((error, _)) => Err(failed(error)),
