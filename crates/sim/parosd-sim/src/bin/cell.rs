@@ -33,11 +33,15 @@
 //!   `status-mistakes-the-writer`,
 //!   `status-has-no-limit`, `registers-unasked`, `chain-keeps-its-end`,
 //!   `chain-trusts-silence`, `never-truncates`, `truncates-at-once`,
-//!   `stops-with-no-fault`, `never-seats`, `never-books`, `few-spares`,
+//!   `stops-with-no-fault`, `never-seats`, `never-books`, `few-spares`, `books-lost`,
 //!   `opens-old`,
 //!   `opens-by-name-alone`, `lists-an-old-state`, `stores-another-value`,
 //!   `forgets-a-record`, `init-changes-the-plan`, `serves-any-cell`,
-//!   `names-no-cell`, `forgets-a-store`, `keeps-a-call`, `keeps-a-lead`, `hides-a-wait`,
+//!   `names-no-cell`, `status-mistakes-the-cell`,
+//!   `status-forgets-another-cell`,
+//!   `takes-again-at-once`, `never-settles`, `never-resigns`, `two-records`,
+//!   `shares-names`, `places-too-early`, `leaves-declared`,
+//!   `forgets-a-store`, `keeps-a-call`, `keeps-a-lead`, `hides-a-wait`,
 //!   `hides-the-controller`.
 
 use std::process::ExitCode;
@@ -80,9 +84,13 @@ fn main() -> ExitCode {
              |status-mistakes-the-writer|status-has-no-limit\
              |registers-unasked|chain-keeps-its-end|chain-trusts-silence\
              |never-truncates|truncates-at-once|stops-with-no-fault\
-             |never-seats|never-books|few-spares|opens-old\
+             |never-seats|never-books|few-spares|books-lost|opens-old\
              |opens-by-name-alone|lists-an-old-state|stores-another-value|forgets-a-record\
-             |init-changes-the-plan|serves-any-cell|names-no-cell|forgets-a-store|keeps-a-call|keeps-a-lead|hides-a-wait|hides-the-controller \
+             |init-changes-the-plan|serves-any-cell|names-no-cell\
+             |status-mistakes-the-cell|status-forgets-another-cell\
+             |takes-again-at-once|never-settles\
+             |never-resigns|two-records|shares-names|places-too-early|leaves-declared\
+             |forgets-a-store|keeps-a-call|keeps-a-lead|hides-a-wait|hides-the-controller \
              <level> <seeds> [<machines>] \
              | cell replay|replay-beside|replay-waves|replay-aimed|replay-replaces <level> <seed> [<machines>] \
              | cell judge <report>..."
@@ -181,12 +189,16 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                     let campaign = Campaign::new(level, seeds).replaces();
                     return Some(campaign.plant(Break::HealthTrustsAddress));
                 }
-                // Only a run with two cells shows these two.
-                "serves-any-cell" | "names-no-cell" => {
-                    let planted = if command == "names-no-cell" {
-                        Break::NamesNoCell
-                    } else {
-                        Break::ServesAnyCell
+                // Only a run with two cells shows these.
+                "serves-any-cell"
+                | "names-no-cell"
+                | "status-mistakes-the-cell"
+                | "status-forgets-another-cell" => {
+                    let planted = match command {
+                        "names-no-cell" => Break::NamesNoCell,
+                        "serves-any-cell" => Break::ServesAnyCell,
+                        "status-mistakes-the-cell" => Break::StatusMistakesTheCell,
+                        _ => Break::StatusForgetsAnotherCell,
                     };
                     return Some(Campaign::new(level, seeds).beside().plant(planted));
                 }
@@ -207,23 +219,38 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "never-books" => Break::NeverBooks,
                 "never-seats" => Break::NeverSeats,
                 "few-spares" => Break::FewSpares,
+                "books-lost" => Break::BooksLost,
                 "opens-old" => Break::OpensOld,
+                "takes-again-at-once" => Break::TakesAgainAtOnce,
+                "never-settles" => Break::NeverSettles,
+                "never-resigns" => Break::NeverResigns,
+                "two-records" => Break::TwoRecords,
+                "shares-names" => Break::SharesNames,
+                "places-too-early" => Break::PlacesTooEarly,
+                "leaves-declared" => Break::LeavesDeclared,
                 "never-truncates" => Break::NeverTruncates,
                 "truncates-at-once" => Break::TruncatesAtOnce,
                 "stops-with-no-fault" => Break::StopsWithNoFault,
-                "forgets-a-store" => Break::ForgetsAStore,
-                "hides-the-controller" => Break::HidesTheController,
-                "hides-a-wait" => Break::HidesAWait,
-                "keeps-a-lead" => Break::KeepsALead,
-                "keeps-a-call" => Break::KeepsACall,
                 "init-changes-the-plan" => Break::InitChangesThePlan,
                 "lists-an-old-state" => Break::ListsAnOldState,
                 "opens-by-name-alone" => Break::OpensByNameAlone,
                 "stores-another-value" => Break::StoresAnotherValue,
                 "forgets-a-record" => Break::ForgetsARecord,
-                _ => return None,
+                _ => wrong_numbers(command)?,
             };
             Some(Campaign::new(level, seeds).plant(planted))
         }
+    }
+}
+
+/// The break of the numbers that a machine records, that `command` names.
+fn wrong_numbers(command: &str) -> Option<Break> {
+    match command {
+        "forgets-a-store" => Some(Break::ForgetsAStore),
+        "hides-the-controller" => Some(Break::HidesTheController),
+        "hides-a-wait" => Some(Break::HidesAWait),
+        "keeps-a-lead" => Some(Break::KeepsALead),
+        "keeps-a-call" => Some(Break::KeepsACall),
+        _ => None,
     }
 }

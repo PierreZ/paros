@@ -47,6 +47,7 @@ use paros_protocol::Health;
 
 pub use gather::{FACTS, LONGEST, gather};
 pub(crate) use gather::{Limits, gather_about};
+pub(crate) use views::in_other_cell;
 pub use views::{cell, view};
 
 /// What stands for the tenant of the two journals of the cell.
@@ -290,7 +291,8 @@ pub enum Controller {
 /// The state of a cell.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
-    /// The cell, or `None` when no machine said it.
+    /// The cell, or `None` when no machine said it. When nothing of the cell
+    /// answered, it is the one that the person asked for.
     pub cell: Option<CellId>,
     /// The universe of the cell.
     pub universe: Option<UniverseId>,

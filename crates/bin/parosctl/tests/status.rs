@@ -8,7 +8,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::ops::RangeInclusive;
 
-use paros_client::{Description, JournalName, MachineId, Seq, TenantId, TenantName, WriteLimits};
+use paros_client::{
+    ClientError, Description, InitError, JournalName, MachineId, Seq, TenantId, TenantName,
+    WriteLimits,
+};
 use paros_consensus::journal::JournalId;
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_consensus::{Ballot, NodeId};
@@ -1114,6 +1117,8 @@ Nodes that were asked:
     assert_eq!(text, expected);
     assert_eq!(json["cell"], "00000000000000ce");
     assert_eq!(json["asked"], json!(["10.0.0.1:4500"]));
+    let other = "The address 10.0.0.2:4500 is in another cell: 00000000000000cf.";
+    assert_eq!(json["issues"], json!([other]));
     facts.asked.remove(&socket(1));
     let expected = "\
 The cell 00000000000000ce is unavailable: none of its nodes was asked.
@@ -1121,6 +1126,98 @@ The cell 00000000000000ce is unavailable: none of its nodes was asked.
 The address 10.0.0.2:4500 is in another cell: 00000000000000cf.
 ";
     assert_eq!(answer(&facts).0, expected);
+}
+
+/// A node that is down, and whose address another cell has: a new start of it cannot
+/// bring it back, and no level asks for one.
+#[test]
+fn a_node_whose_address_another_cell_has() {
+    let mut facts = well();
+    kill(&mut facts, 4);
+    move_away(&mut facts, 4);
+    let down = "Node 10.0.0.4:4500 is DOWN: its address is in another cell: 00000000000000cf.";
+    let lines = issues(&facts);
+    assert_eq!(lines[0], down);
+    let of_it = |line: &&String| line.contains("another cell");
+    assert_eq!(lines.iter().filter(of_it).count(), 1, "{lines:?}");
+    let (node, available) = view(&Level::Node { node: socket(4) }, &facts).expect("an answer");
+    assert!(!available);
+    assert!(node.text.starts_with(&format!("{down}\n")), "{}", node.text);
+    assert_eq!(node.json["address_in_cell"], "00000000000000cf");
+    assert_eq!(node.json["issues"], json!([]));
+    let (users, _) = view(&users_level(), &facts).expect("an answer");
+    let lines = [
+        "Node 10.0.0.4:4500 is DOWN: parosctl status node 10.0.0.4:4500",
+        "The address 10.0.0.4:4500 is in another cell: 00000000000000cf.",
+    ];
+    assert_eq!(users.json["issues"], json!(lines));
+}
+
+#[test]
+fn every_level_says_that_an_address_is_in_another_cell() {
+    let mut facts = well();
+    move_away(&mut facts, 6);
+    let other = "The address 10.0.0.6:4500 is in another cell: 00000000000000cf.";
+    let tenant = Level::Tenant {
+        tenant: TenantName::new("acme").expect("a name"),
+    };
+    let node = Level::Node { node: socket(1) };
+    for level in [Level::Cell, node, tenant, users_level()] {
+        let (answer, available) = view(&level, &facts).expect("an answer");
+        assert!(available, "{level:?}");
+        assert!(answer.text.contains(other), "{level:?}: {}", answer.text);
+        assert_eq!(answer.json["issues"], json!([other]), "{level:?}");
+    }
+    // What the cell does not have can be in the other one.
+    let missing = [
+        (Level::Node { node: socket(6) }, "node_not_found"),
+        (
+            Level::Tenant {
+                tenant: TenantName::new("nobody").expect("a name"),
+            },
+            "tenant_not_found",
+        ),
+        (
+            Level::Journal {
+                journal: "acme/nothing".parse().expect("a path"),
+            },
+            "journal_not_found",
+        ),
+    ];
+    for (level, code) in missing {
+        let error = view(&level, &facts).map(|_| ()).expect_err("nothing there");
+        assert_eq!(error.code(), code);
+        let hint = error.hint().expect("a hint");
+        assert!(hint.starts_with(&format!("{other}\nSee all: ")), "{hint}");
+    }
+}
+
+/// Without the id of the cell, its address names it.
+#[test]
+fn a_cell_that_nobody_named() {
+    let mut facts = well();
+    facts.cell = None;
+    kill(&mut facts, 4);
+    let (universe, _) = view(&Level::Universe, &facts).expect("an answer");
+    let line = "The cell 10.0.0.2:4500 has issues: parosctl status cell";
+    assert_eq!(universe.json["issues"], json!([line]));
+    assert!(universe.json["cells"][0]["cell"].is_null());
+}
+
+#[test]
+fn the_hints_on_a_wrong_cell_name_the_flag_of_the_right_program() {
+    let cell = CellId(0xCF);
+    let hint = |error: ClientError| {
+        let error = CommandError::from(error);
+        (error.code(), error.hint().expect("a hint"))
+    };
+    let (code, both) = hint(ClientError::OtherCell(cell));
+    assert_eq!(code, "other_cell");
+    assert!(both.contains("--cell-id or PAROS_CELL_ID"), "{both}");
+    let (_, waits) = hint(InitError::WaitsFor(socket(1), cell).into());
+    assert!(waits.contains("start parosd on this node"), "{waits}");
+    let (_, none) = hint(InitError::NoSuchCell(cell).into());
+    assert!(none.contains("parosctl cell init"), "{none}");
 }
 
 /// A cell where no machine of `asked` answers.

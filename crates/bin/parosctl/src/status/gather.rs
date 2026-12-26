@@ -179,8 +179,13 @@ pub(crate) async fn gather_about<P: RpcProviders>(
         facts.universe = universe;
         [facts.control, facts.election] = journals;
     }
+    // The person can name the cell, and a node with no plan answers too, so the id is a
+    // fact only when a node said it. With no answer at all, it is the cell that the
+    // person asked for.
+    let is_silent = asked.values().all(|asked| asked.is_silent());
+    let is_fact = is_silent || client.calls().found_the_cell();
+    facts.cell = client.calls().cell().filter(|_| is_fact);
     facts.asked = asked;
-    facts.cell = client.calls().cell();
     facts
 }
 

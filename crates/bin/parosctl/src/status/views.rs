@@ -10,7 +10,7 @@ use std::net::SocketAddr;
 
 use paros_client::Description;
 use paros_consensus::membership::QuorumSystem;
-use paros_control::cell::{IndexRole, Shape};
+use paros_control::cell::{CellId, IndexRole, Shape};
 use serde_json::{Value as Json, json};
 
 use super::layout::Page;
@@ -30,10 +30,28 @@ pub fn view(level: &Level, facts: &Facts) -> Result<(Answer, bool), CommandError
     if !report.answers() {
         return Ok((no_answer(&report), false));
     }
+    let answer = view_of_a_cell(level, facts, &report);
+    answer.map_err(|error| {
+        if report.others.is_empty() {
+            return error;
+        }
+        // The thing can be in the other cell.
+        CommandError::AmongOthers {
+            error: Box::new(error),
+            others: report.others.clone(),
+        }
+    })
+}
+
+fn view_of_a_cell(
+    level: &Level,
+    facts: &Facts,
+    report: &Report,
+) -> Result<(Answer, bool), CommandError> {
     match level {
-        Level::Universe => Ok((universe(&report), report.is_available())),
-        Level::Cell => Ok((cell(&report, records(facts)), report.is_available())),
-        Level::Node { node } => self::node(*node, &report),
+        Level::Universe => Ok((universe(report), report.is_available())),
+        Level::Cell => Ok((cell(report, records(facts)), report.is_available())),
+        Level::Node { node } => self::node(*node, report),
         Level::Tenant { tenant } => {
             let tenants = facts.tenants.as_ref();
             let tenants = tenants.ok_or(CommandError::Unknown("which tenants the cell has"))?;
@@ -42,9 +60,9 @@ pub fn view(level: &Level, facts: &Facts) -> Result<(Answer, bool), CommandError
             if journals.is_none() {
                 return Err(CommandError::Unknown("which journals the tenant has"));
             }
-            Ok(self::tenant(&tenant.to_string(), facts, &report))
+            Ok(self::tenant(&tenant.to_string(), facts, report))
         }
-        Level::Journal { journal } => self::journal(journal, facts, &report),
+        Level::Journal { journal } => self::journal(journal, facts, report),
     }
 }
 
@@ -84,12 +102,17 @@ fn no_answer(report: &Report) -> Answer {
     }
 }
 
-/// One line for each address that the person named, and that another cell has.
+/// One line for each address that was asked, and that another cell has.
 fn in_other_cells(report: &Report) -> Vec<String> {
     let others = report.others.iter();
     others
-        .map(|(node, cell)| format!("The address {node} is in another cell: {cell}."))
+        .map(|(node, cell)| in_other_cell(*node, *cell))
         .collect()
+}
+
+/// The line of one address that another cell has.
+pub(crate) fn in_other_cell(node: SocketAddr, cell: CellId) -> String {
+    format!("The address {node} is in another cell: {cell}.")
 }
 
 /// The word for a state, in the JSON and in most of the text.
@@ -301,7 +324,9 @@ fn universe(report: &Report) -> Answer {
             .map(|(node, _)| *node)
     };
     let address = number(address);
-    let name = number(report.cell);
+    // A cell has no name, and nobody may have said its id.
+    let name = report.cell.map(|id| id.to_string());
+    let name = name.unwrap_or_else(|| address.clone());
     let up = up(report);
     let issues = if issues(report).is_empty() && state == JournalState::Healthy {
         Vec::new()
@@ -552,7 +577,7 @@ fn issues(report: &Report) -> Vec<String> {
     for line in shown(report) {
         let node = line.socket;
         issues.extend(match line.state {
-            MachineState::Silent => Some(down(node)),
+            MachineState::Silent => Some(down(report, node)),
             MachineState::New => Some(format!("Node {node} is new. The cell did not take it yet.")),
             MachineState::Unknown => Some(format!("Nobody could say if node {node} is up.")),
             MachineState::Lost => Some(format!("Node {node} lost its disk.")),
@@ -604,12 +629,23 @@ fn issues(report: &Report) -> Vec<String> {
         ));
     }
     issues.extend(no_spare_left(report));
-    issues.extend(in_other_cells(report));
+    // The line of a node that is down says it already.
+    let is_down = |at: &SocketAddr| {
+        let mut machines = machines.iter();
+        machines.any(|line| line.socket == *at && line.state == MachineState::Silent)
+    };
+    let others = report.others.iter().filter(|(at, _)| !is_down(at));
+    issues.extend(others.map(|(at, cell)| in_other_cell(*at, *cell)));
     issues
 }
 
-fn down(node: SocketAddr) -> String {
-    format!("Node {node} is DOWN. Start it again.")
+/// The line of a node that does not answer. When a node of another cell has its
+/// address, a new start there cannot bring it back.
+fn down(report: &Report, node: SocketAddr) -> String {
+    match report.others.get(&node) {
+        Some(cell) => format!("Node {node} is DOWN: its address is in another cell: {cell}."),
+        None => format!("Node {node} is DOWN. Start it again."),
+    }
 }
 
 /// One line for each state but the healthy one, the worst first, with the
@@ -707,7 +743,7 @@ fn node(node: SocketAddr, report: &Report) -> Result<(Answer, bool), CommandErro
     }
     let sentence = match line.state {
         MachineState::Answers => format!("The node {node} is up."),
-        MachineState::Silent => down(node),
+        MachineState::Silent => down(report, node),
         MachineState::New => format!("The node {node} is new: the cell did not take it yet."),
         MachineState::Lost => format!("The node {node} lost its disk."),
         MachineState::Unknown => format!("Nobody could say if the node {node} is up."),
@@ -720,6 +756,12 @@ fn node(node: SocketAddr, report: &Report) -> Result<(Answer, bool), CommandErro
     if report.count.is_none() && !new {
         issues.push("Nobody could list all the journals of the cell.".to_owned());
     }
+    let mut others = report.others.clone();
+    if line.state == MachineState::Silent {
+        // The sentence says it.
+        others.remove(&node);
+    }
+    issues.extend(others.iter().map(|(at, cell)| in_other_cell(*at, *cell)));
     let every = held(report, line).map(|held| held.len());
     let journals = match every {
         Some(every) => every.to_string(),
@@ -752,6 +794,7 @@ fn node(node: SocketAddr, report: &Report) -> Result<(Answer, bool), CommandErro
     let json = json!({
         "node": node.to_string(),
         "state": node_word(line.state),
+        "address_in_cell": report.others.get(&node).map(ToString::to_string),
         "controller": controls,
         "controller_state": controller_word(report.controller),
         "every_journal_is_known": every.is_some(),
@@ -814,7 +857,8 @@ fn tenant(tenant: &str, facts: &Facts, report: &Report) -> (Answer, bool) {
     });
     let available = lines.iter().all(|line| line.state.works());
     let records = facts.values().map(|fact| fact.len()).sum::<Option<u64>>();
-    let issues = sick(&of);
+    let mut issues = sick(&of);
+    issues.extend(in_other_cells(report));
     let sentence = verdict(&format!("tenant {tenant}"), lines, true, &issues);
     let page = Page::says(&sentence, &issues)
         .section(
@@ -924,6 +968,7 @@ fn journal(
     if issues.is_empty() && line.state != JournalState::Healthy {
         issues.push(health(Some(line)));
     }
+    issues.extend(in_other_cells(report));
     let sentence = match line.state {
         JournalState::Unavailable => format!("The journal {path} is unavailable."),
         JournalState::NoAnswer => format!("The journal {path} does not answer."),

@@ -8,7 +8,7 @@ use std::time::Duration;
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
 use clap_complete::Shell;
-use paros_client::{Formed, Seq, TenantName, Value};
+use paros_client::{CellId, Formed, Seq, TenantName, Value};
 use parosctl::data::{committed, escaped, lines, numbered, objects};
 use parosctl::program::Error;
 use parosctl::{
@@ -265,6 +265,23 @@ fn an_error_names_the_thing_and_the_next_step() {
         "message": "journal acme/ordres does not exist",
         "hint": "Did you mean acme/orders?\nSee all: parosctl journal list acme",
         "did_you_mean": "acme/orders",
+    }});
+    assert_eq!(error.json(&cli), json);
+    // The same error of a list with an address of another cell.
+    let Error::Command(error) = error else {
+        unreachable!("it is the error of a command");
+    };
+    let error = Error::Command(CommandError::AmongOthers {
+        error: Box::new(error),
+        others: [(([10, 0, 0, 6], 4500).into(), CellId(0xCF))].into(),
+    });
+    let json = json!({"error": {
+        "code": "journal_not_found",
+        "message": "journal acme/ordres does not exist",
+        "hint": "The address 10.0.0.6:4500 is in another cell: 00000000000000cf.\n\
+                 Did you mean acme/orders?\nSee all: parosctl journal list acme",
+        "did_you_mean": "acme/orders",
+        "in_other_cells": {"10.0.0.6:4500": "00000000000000cf"},
     }});
     assert_eq!(error.json(&cli), json);
 }

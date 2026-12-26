@@ -26,12 +26,13 @@ use election_sim::line::act;
 use election_sim::truth::Truth;
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalId, JournalView, LeaderUuid, Seq};
-use paros_control::cell::{Cell, Command, Description, Plan, RequestId, Step};
+use paros_control::cell::{Cell, Command, Description, MachineId, Plan, RequestId, Step};
 use paros_replicated_state_machine::StateMachine;
 use paros_replicated_state_machine::record::Record;
 
 use crate::creator::journals;
 use crate::seats;
+use crate::terms::Tries;
 
 /// A call that takes the control journal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +65,8 @@ struct Inner {
     turn: (usize, Option<Turn>),
     /// The state of the cell, once the plan is known.
     cell: Option<Cell>,
+    /// The requests whose record created something in `cell`.
+    made: BTreeSet<RequestId>,
     /// Why a journal of `cell` was born wrong.
     born_wrong: Option<String>,
     /// The position after the last record of `cell`.
@@ -73,6 +76,11 @@ struct Inner {
     described: BTreeMap<JournalId, Vec<(u64, Description)>>,
     /// The last step of each start that ran a controller.
     steps: BTreeMap<Life, Step>,
+    /// The machine ids that were lost when each start did its last two
+    /// [`Step::Serve`], the older one first.
+    lost: BTreeMap<Life, [Option<BTreeSet<MachineId>>; 2]>,
+    /// How each of these tries to serve.
+    tries: BTreeMap<Life, Tries>,
     /// The starts whose reign waits, after another step.
     waits: BTreeSet<Life>,
     /// The writer that took the journal from each writer, and where.
@@ -147,6 +155,12 @@ impl Inner {
         };
         while let Some(record) = self.control.get(&self.next) {
             if let Some(command) = command(record) {
+                let twice = request(record).filter(|request| self.made.contains(request));
+                let twice = twice.map(|request| {
+                    let at = self.next;
+                    format!("create: {request:?} has a second record, at {at}")
+                });
+                self.born_wrong = self.born_wrong.take().or(twice);
                 let born = match &command {
                     Command::Create { booking, .. } => seats::few_spares(cell, booking),
                     _ => None,
@@ -154,6 +168,9 @@ impl Inner {
                 // The machines and the program judge what else it did.
                 let did = cell.apply(Seq(self.next), command);
                 self.born_wrong = self.born_wrong.take().or(born.filter(|_| did.is_ok()));
+                if did.is_ok() {
+                    self.made.extend(request(record));
+                }
                 for created in journals(cell) {
                     let now = cell.describe(&created.entry.booking);
                     let all = self.described.entry(now.booking().journal).or_default();
@@ -264,7 +281,8 @@ impl Reigns {
     ///
     /// # Errors
     ///
-    /// It showed other ones before, or a journal is born with too few spares.
+    /// It showed other ones before, a journal is born with too few spares, or
+    /// one request has two records.
     pub fn control(&self, from: Seq, records: &[Value]) -> Result<(), String> {
         let mut inner = self.lock();
         for (at, record) in (from.0..).zip(records) {
@@ -316,6 +334,42 @@ impl Reigns {
         Err(format!(
             "reign: start {life} does {step:?}, and the turn is {turn:?}"
         ))
+    }
+
+    /// The controller of `life` is about to do `step` `now`, on its clock. It
+    /// gives its turn up after it tried for `takeover`.
+    ///
+    /// # Errors
+    ///
+    /// It breaks a rule of [`Tries`].
+    pub fn tries(
+        &self,
+        life: Life,
+        step: Step,
+        now: Duration,
+        takeover: Duration,
+    ) -> Result<(), String> {
+        let mut inner = self.lock();
+        let turn = inner.turn()?.filter(|(_, holder)| *holder == life);
+        let Some((term, _)) = turn else {
+            // It does not know yet that its term ended.
+            inner.tries.remove(&life);
+            return Ok(());
+        };
+        let sent = inner.joined.get(&life).copied().unwrap_or_default();
+        let tries = inner.tries.entry(life).or_default();
+        tries.step(step, term, now, sent, takeover)
+    }
+
+    /// The control journal refused a call of the start `life` `now`.
+    pub fn refuses(&self, life: Life, now: Duration) {
+        self.lock().tries.entry(life).or_default().refused(now);
+    }
+
+    /// A write of the control journal that the start `life` sent has no
+    /// answer `now`.
+    pub fn silent(&self, life: Life, now: Duration) {
+        self.lock().tries.entry(life).or_default().silent(now);
     }
 
     /// Does a controller serve now?
@@ -526,6 +580,46 @@ impl Reigns {
         until.checked_sub(now).filter(|left| !left.is_zero())
     }
 
+    /// The controller of `life` does a [`Step::Serve`], and the disks of the
+    /// machines `lost` are gone.
+    pub fn looks(&self, life: Life, lost: BTreeSet<MachineId>) {
+        let mut inner = self.lock();
+        let of_life = inner.lost.entry(life).or_default();
+        of_life[0] = of_life[1].replace(lost);
+    }
+
+    /// The controller of `life` sends `record`. Before it books a new journal
+    /// it does one step to read the control journal, then it asks each machine
+    /// for its id, and then it does one more step. So a member on a machine
+    /// that was lost at the first of these steps is on a machine that did not
+    /// answer.
+    ///
+    /// A write that [`Step::Settle`] sends again is no new booking.
+    ///
+    /// # Errors
+    ///
+    /// A new journal has such a member, or it comes with no such two steps.
+    pub fn books(&self, life: Life, record: &[u8]) -> Result<(), String> {
+        let inner = self.lock();
+        let Some(Command::Create { booking, .. }) = command(record) else {
+            return Ok(());
+        };
+        let step = inner.steps.get(&life);
+        if step == Some(&Step::Settle) {
+            return Ok(());
+        }
+        let id = booking.journal.0;
+        let looks = inner.lost.get(&life).filter(|_| step == Some(&Step::Serve));
+        let Some([Some(lost), _]) = looks else {
+            return Err(format!(
+                "seats: {id:x} is born before the controller looked"
+            ));
+        };
+        seats::member_on(&booking, lost).map_or(Ok(()), |member| {
+            Err(format!("seats: {id:x} is born with {member}, which lost its disk before the controller looked"))
+        })
+    }
+
     /// The last step of the start `life`.
     #[must_use]
     pub fn last_step(&self, life: Life) -> Option<Step> {
@@ -571,6 +665,12 @@ impl Reigns {
     #[must_use]
     pub fn came_late(&self, writer: Option<LeaderUuid>) -> bool {
         writer.is_some_and(|writer| self.lock().came_late.contains(&writer))
+    }
+
+    /// A request that created something.
+    #[must_use]
+    pub fn made(&self) -> Option<RequestId> {
+        self.lock().made.first().copied()
     }
 
     /// The start `life` wrote `record`. Does it answer a caller next?
@@ -718,11 +818,36 @@ pub fn without_spares(record: &[u8]) -> Option<Vec<u8>> {
     Some(encoded(&command))
 }
 
+/// `record` with its first member on `lost`, when it creates a journal.
+#[must_use]
+pub fn on_a_lost_machine(record: &[u8], lost: MachineId) -> Option<Vec<u8>> {
+    let mut command = command(record)?;
+    let Command::Create { booking, .. } = &mut command else {
+        return None;
+    };
+    *booking.nodes.members.values_mut().next()? = lost;
+    Some(encoded(&command))
+}
+
 /// The record of `other`, in the place of `record`. `None` when `record`
 /// carries no request.
 #[must_use]
 pub fn instead_of_request(record: &[u8], other: &Command) -> Option<Vec<u8>> {
     request(record).map(|_| encoded(other))
+}
+
+/// `record` with the request id of `first`, an older record. `None` when one of
+/// the two carries no request.
+#[must_use]
+pub fn same_request(record: &[u8], first: RequestId) -> Option<Vec<u8>> {
+    let mut command = command(record)?;
+    match &mut command {
+        Command::Create { request, .. } | Command::CreateTenant { request, .. } => {
+            *request = first;
+        }
+        _ => return None,
+    }
+    Some(encoded(&command))
 }
 
 /// `record` with another request id, as a controller that draws a new one for
@@ -741,6 +866,10 @@ pub fn other_request(record: &[u8]) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use std::net::SocketAddr;
+
+    use paros_control::cell::{CellId, CellIds, JournalName, TenantId, UniverseId, WriteLimits};
+
     use super::*;
 
     fn view(leader: u128, next: u64) -> JournalView {
@@ -796,5 +925,51 @@ mod tests {
         reigns.sends(taking(2, 2, None));
         assert_eq!(reigns.sees(&view(1, 0)), Ok(()));
         assert!(reigns.sees(&view(2, 0)).is_err());
+    }
+
+    /// The controller steps, asks the machines, steps again, and books.
+    #[test]
+    fn a_journal_on_a_machine_that_was_lost_before_the_look_is_red() {
+        let ids = CellIds {
+            universe: UniverseId(0x0A11),
+            cell: CellId(0xCE),
+            tenant: TenantId(1),
+            control: JournalId(2),
+            election: JournalId(3),
+        };
+        let machines = (1..=5).map(|n| {
+            let ip = [10, 0, 0, u8::try_from(n).expect("small")];
+            (MachineId(n), SocketAddr::from((ip, 4500)))
+        });
+        let plan = Plan::new(ids, machines, WriteLimits::DEFAULT).expect("a plan");
+        let booking = Cell::formed(&plan).control().clone();
+        let member = *booking.nodes.members.values().next().expect("a member");
+        let record = encoded(&Command::Create {
+            name: JournalName::new("one").expect("a name"),
+            request: RequestId(1),
+            booking,
+        });
+        let reigns = Reigns::default();
+        let looks = |step, lost: &[MachineId]| {
+            reigns.lock().steps.insert(1, step);
+            if step == Step::Serve {
+                reigns.looks(1, lost.iter().copied().collect());
+            }
+        };
+        looks(Step::Serve, &[]);
+        assert!(reigns.books(1, &record).is_err(), "one look is not enough");
+        looks(Step::Serve, &[member]);
+        assert_eq!(
+            reigns.books(1, &record),
+            Ok(()),
+            "lost after the first look"
+        );
+        looks(Step::Serve, &[member]);
+        let why = reigns.books(1, &record).expect_err("lost before it");
+        assert!(why.contains("lost its disk before"), "{why}");
+        looks(Step::Settle, &[]);
+        assert_eq!(reigns.books(1, &record), Ok(()), "an older write");
+        looks(Step::Sync, &[]);
+        assert!(reigns.books(1, &record).is_err(), "no step for a booking");
     }
 }
