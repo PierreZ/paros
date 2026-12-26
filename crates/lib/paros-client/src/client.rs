@@ -22,7 +22,7 @@ use paros_consensus::NodeId;
 use paros_consensus::journal::JournalId;
 use paros_consensus::membership::MatchmakerId;
 use paros_control::cell::{
-    Description, JournalName, RequestId, Shape, TenantId, TenantName, WriteLimits,
+    CellId, Description, JournalName, RequestId, Shape, TenantId, TenantName, WriteLimits,
 };
 use paros_journal::config::JournalConfig;
 use paros_journal::handle::{Handle, Receiver, Ticket};
@@ -32,7 +32,7 @@ use paros_protocol::{
     OpenRequest, Status,
 };
 
-use crate::calls::{CallError, Calls, NOT_READY, Patience};
+use crate::calls::{CallError, Calls, NOT_READY, OTHER_CELL, Patience};
 use crate::init::{Formed, InitError, init};
 use crate::journal::{Journal, Receiving};
 
@@ -78,6 +78,9 @@ pub enum ClientError {
     /// have no controller now. As [`ClientError::NoAnswer`], a `create` may
     /// have an effect.
     NotReady,
+    /// Every machine that the client asks is in another cell than the client. This
+    /// is the cell of one of them. The call has no effect.
+    OtherCell(CellId),
     /// Another request took this name.
     NameTaken,
     /// The cell has no tenant with this name.
@@ -99,6 +102,7 @@ impl fmt::Display for ClientError {
         match self {
             Self::NoAnswer => f.write_str("no node of the cell answered in time"),
             Self::NotReady => f.write_str(NOT_READY),
+            Self::OtherCell(cell) => write!(f, "{OTHER_CELL} {cell}"),
             Self::NameTaken => f.write_str("another request took this name"),
             Self::UnknownTenant => f.write_str("no tenant has this name"),
             Self::NotFound => f.write_str("no journal has this name"),
@@ -130,6 +134,7 @@ impl From<CallError> for ClientError {
         match error {
             CallError::NoAnswer => Self::NoAnswer,
             CallError::NotReady => Self::NotReady,
+            CallError::OtherCell(cell) | CallError::NoneOfCell(cell) => Self::OtherCell(cell),
             CallError::Refused(Status::NameTaken) => Self::NameTaken,
             CallError::Refused(Status::UnknownTenant) => Self::UnknownTenant,
             CallError::Refused(Status::NotFound) => Self::NotFound,
@@ -265,6 +270,7 @@ impl<P: RpcProviders> Client<P> {
         let request = CreateTenantRequest {
             name: name.to_string(),
             request: request.0.to_le_bytes().to_vec(),
+            ..CreateTenantRequest::default()
         };
         let reply = self.calls.controller(|at| at.create_tenant(), &request);
         Ok(TenantId(self.created(&reply.await?)))
@@ -281,7 +287,11 @@ impl<P: RpcProviders> Client<P> {
     pub async fn tenants(&self) -> Result<Vec<(TenantName, TenantId)>, ClientError> {
         let page = |after| async move {
             let position = self.position();
-            let request = ListTenantsRequest { after, position };
+            let request = ListTenantsRequest {
+                after,
+                position,
+                ..ListTenantsRequest::default()
+            };
             self.calls.catalog(|at| at.list_tenants(), &request).await
         };
         let listed = pages(page).await?.into_iter();
@@ -346,6 +356,7 @@ impl<'a, P: RpcProviders> Tenant<'a, P> {
             name: name.to_string(),
             request: request.0.to_le_bytes().to_vec(),
             position: self.client.position(),
+            ..CreateRequest::default()
         };
         let reply = self.client.calls.controller(|at| at.create(), &request);
         Ok(JournalId(self.client.created(&reply.await?)))
@@ -366,6 +377,7 @@ impl<'a, P: RpcProviders> Tenant<'a, P> {
                 after,
                 tenant,
                 position: self.client.position(),
+                ..ListRequest::default()
             };
             self.client.calls.catalog(|at| at.list(), &request).await
         };
@@ -387,6 +399,7 @@ impl<'a, P: RpcProviders> Tenant<'a, P> {
             tenant: self.name.to_string(),
             name: name.to_string(),
             position: self.client.position(),
+            ..OpenRequest::default()
         };
         let reply = self.client.calls.catalog(|at| at.open(), &request).await?;
         Description::from_bytes(&reply.description).ok_or(ClientError::Version)

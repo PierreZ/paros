@@ -99,7 +99,7 @@ pub fn stopped<'a>(
 #[cfg(test)]
 mod tests {
     use paros_consensus::journal::{JournalId, Seq};
-    use paros_control::cell::{CellIds, Plan, TenantId, WriteLimits};
+    use paros_control::cell::{CellId, CellIds, Plan, TenantId, UniverseId, WriteLimits};
     use paros_replicated_state_machine::StateMachine;
 
     use super::*;
@@ -110,6 +110,8 @@ mod tests {
 
     fn cell() -> Cell {
         let ids = CellIds {
+            universe: UniverseId(0x0A11),
+            cell: CellId(0xCE),
             tenant: TenantId(1),
             control: JournalId(2),
             election: JournalId(3),

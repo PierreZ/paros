@@ -16,7 +16,7 @@ pub mod program;
 pub mod status;
 pub mod terminal;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 use std::net::SocketAddr;
@@ -28,7 +28,8 @@ use clap_complete::Shell;
 use moonpool_core::LocalTimeProvider as _;
 use moonpool_rpc::RpcProviders;
 use paros_client::{
-    Client, ClientError, Formed, InitError, JournalError, JournalName, TenantName, WriteLimits,
+    CellId, Client, ClientError, Formed, InitError, JournalError, JournalName, TenantName,
+    WriteLimits,
 };
 use paros_control::cell::Shape;
 use serde_json::{Value as Json, json};
@@ -75,6 +76,18 @@ pub struct Reach {
         value_parser = address
     )]
     pub machines: Vec<SocketAddr>,
+    /// The id of the cell, as `parosctl status cell` prints it
+    ///
+    /// With it, the command works with no other cell, also when --cell names the wrong
+    /// nodes.
+    #[arg(
+        long,
+        global = true,
+        hide_env_values = true,
+        env = "PAROS_CELL_ID",
+        value_name = "ID"
+    )]
+    pub cell_id: Option<CellId>,
     /// The address where the nodes reach this command
     ///
     /// A journal sends its answers there. The default is the address of this host on the
@@ -347,6 +360,13 @@ pub enum CommandError {
     NoNode(SocketAddr),
     /// The state of the cell is not known well enough to answer.
     Unknown(&'static str),
+    /// `error`, from a list of nodes where other cells have some addresses.
+    AmongOthers {
+        /// What the cell answered.
+        error: Box<Self>,
+        /// These addresses, each with its cell.
+        others: BTreeMap<SocketAddr, CellId>,
+    },
     /// The write to this journal has no answer.
     MaybeWritten(JournalPath),
     /// The claim or the release of this journal has no answer.
@@ -386,12 +406,31 @@ impl CommandError {
         }
     }
 
+    /// The error itself, without the addresses of other cells.
+    #[must_use]
+    pub fn cause(&self) -> &Self {
+        match self {
+            Self::AmongOthers { error, .. } => error.cause(),
+            error => error,
+        }
+    }
+
+    fn cause_mut(&mut self) -> &mut Self {
+        match self {
+            Self::AmongOthers { error, .. } => error.cause_mut(),
+            error => error,
+        }
+    }
+
     /// The name of this error for a program.
     #[must_use]
     pub fn code(&self) -> &'static str {
         match self {
             Self::Client(ClientError::NoAnswer) => "cell_no_answer",
             Self::Client(ClientError::NotReady) => "cell_not_ready",
+            Self::Client(
+                ClientError::OtherCell(_) | ClientError::Init(InitError::OtherCell(_)),
+            ) => "other_cell",
             Self::Client(_) => "cell",
             Self::Journal(_, JournalError::NoAnswer) => "journal_no_answer",
             Self::Journal(_, JournalError::Busy) => "journal_busy",
@@ -403,6 +442,7 @@ impl CommandError {
             Self::NoJournal { .. } => "journal_not_found",
             Self::NoNode(_) => "node_not_found",
             Self::Unknown(_) => "unknown",
+            Self::AmongOthers { error, .. } => error.code(),
             Self::MaybeWritten(_) => "maybe_written",
             Self::MaybeDone(_) => "maybe_done",
             Self::Claimed(_) => "journal_claimed",
@@ -431,11 +471,33 @@ impl CommandError {
                 ))
             }
             Self::NoNode(_) => Some("See all: parosctl status cell".to_owned()),
+            Self::AmongOthers { error, others } => {
+                let others = others.iter();
+                let lines = others.map(|(at, cell)| status::in_other_cell(*at, *cell));
+                let lines: Vec<String> = lines.chain(error.hint()).collect();
+                Some(lines.join("\n"))
+            }
             Self::Unknown(_) | Self::Journal(_, JournalError::NoAnswer) => Some(STATUS.to_owned()),
             Self::Client(ClientError::NotReady) => Some(format!(
                 "{STATUS}\nForm a cell of new nodes: parosctl cell init\nA new journal needs {} nodes that are up.",
                 Shape::CELL.least_machines()
             )),
+            Self::Client(
+                ClientError::OtherCell(_) | ClientError::Init(InitError::OtherCell(_)),
+            ) => Some(
+                "--cell or PAROS_CELL names the nodes, and --cell-id or PAROS_CELL_ID names the \
+                 cell: one of the two is wrong"
+                    .to_owned(),
+            ),
+            Self::Client(ClientError::Init(InitError::WaitsFor(..))) => Some(
+                "Name the nodes of that cell\n\
+                 Or start parosd on this node again without --cell-id and PAROS_CELL_ID"
+                    .to_owned(),
+            ),
+            Self::Client(ClientError::Init(InitError::NoSuchCell(_))) => Some(
+                "Form a new cell, without --cell-id and PAROS_CELL_ID: parosctl cell init"
+                    .to_owned(),
+            ),
             Self::MaybeWritten(path) => Some(format!(
                 "{STATUS}\nLook for the records: parosctl journal read {path}"
             )),
@@ -465,6 +527,7 @@ impl fmt::Display for CommandError {
             Self::NoJournal { path, .. } => write!(f, "journal {path} does not exist"),
             Self::NoNode(node) => write!(f, "the cell has no node {node}"),
             Self::Unknown(what) => write!(f, "nobody could say {what}"),
+            Self::AmongOthers { error, .. } => error.fmt(f),
             Self::MaybeWritten(path) => write!(
                 f,
                 "journal {path} did not say that it took the records: they can be in it, now or later"
@@ -506,6 +569,7 @@ impl std::error::Error for CommandError {
             | Self::Claimed(_)
             | Self::NotAvailable => None,
             Self::Network(error) | Self::Terminal(error) => Some(error),
+            Self::AmongOthers { error, .. } => error.source(),
         }
     }
 }
@@ -594,19 +658,19 @@ impl Command {
             now: &now,
             json,
         };
-        let ended = self.answer(client, &out).await;
-        let Err(CommandError::NoJournal { path, .. }) = ended else {
-            return ended;
+        let Err(mut error) = self.answer(client, &out).await else {
+            return Ok(());
         };
-        // The nearest name is a help only: with no list, there is none.
-        let names = client.tenant(path.tenant.clone()).list().await;
-        let names = names.unwrap_or_default().into_iter().map(|(name, _)| name);
-        let near = nearest(&path.journal, names);
-        let near = near.map(|journal| JournalPath {
-            tenant: path.tenant.clone(),
-            journal,
-        });
-        Err(CommandError::NoJournal { path, near })
+        if let CommandError::NoJournal { path, near } = error.cause_mut() {
+            // The nearest name is a help only: with no list, there is none.
+            let names = client.tenant(path.tenant.clone()).list().await;
+            let names = names.unwrap_or_default().into_iter().map(|(name, _)| name);
+            *near = nearest(&path.journal, names).map(|journal| JournalPath {
+                tenant: path.tenant.clone(),
+                journal,
+            });
+        }
+        Err(error)
     }
 
     async fn answer<P: RpcProviders, T: Terminal>(

@@ -56,6 +56,23 @@ test them.
   machine. It draws one plan and gives it to each of them. The plan names the
   first machines by their random ids, and only `cell init` makes a machine
   format its part of the control journal.
+- **Every call names its cell.** The plan holds two random ids that `cell init`
+  draws: the id of the cell and the id of its universe. Each call of the catalog
+  and of the controller carries the id of the cell, and a machine that has a plan
+  refuses a call that carries another id or none (`OtherCell`). So an address of
+  another cell in a list never gives a wrong answer, and never registers a
+  machine in the wrong cell. Two calls carry no id. `WhereIs` answers with the
+  id, and a client that has none learns it there. `Formation` gives the plan to a
+  machine that has none. A client keeps the first id that it learned, so when
+  its list mixes two cells and it names no id, the first machine that answers
+  chooses the cell.
+- **A machine can name its cell.** `parosd --cell-id` starts a machine for one
+  cell. It stops when its disk holds the plan of another cell, or when every
+  machine that it asks is in one. While one of them is silent, it warns and asks
+  again. A blank machine refuses the plan of another cell
+  that `cell init` offers and goes on waiting: a wrong command must not end a
+  good machine. `cell init` asks each machine what it waits for before it gives
+  any plan. Without the flag, a blank machine takes the first plan that it gets.
 - **No order to a machine.** A machine reads the control journal again and
   again, compares the state with its own manifest and starts what the state
   books on it. A read that fails changes nothing: the machine keeps the state
@@ -253,7 +270,9 @@ covers the first three of this list, and `every_first_machine_is_replaced`,
 `create_right_after_a_takeover`, `machine_reads_an_old_state`,
 `machine_dies_before_its_manifest`, `machine_loses_its_disk`,
 `machine_joins_with_no_controller`, `first_machine_loses_its_disk` and
-`open_while_the_journal_heals`. The machines run the real controller, so it
+`open_while_the_journal_heals`. One campaign runs two
+cells beside each other, whose machines and clients know the addresses of both: no call
+and no machine crosses. The machines run the real controller, so it
 also covers `create_answer_is_lost`, `controller_dies_after_its_write`,
 `too_few_machines_answer`,
 `controller_is_slow_not_dead`, `controllers_race_for_the_takeover`,
@@ -420,6 +439,9 @@ library in its own machine, and the journal of the election is the only server.
 - A machine whose old disk comes back runs the tasks of its manifest until it
   read the control journal. Only then does it know that it was replaced. Its
   stores are whole, so these tasks break no promise.
+- The id of a cell is no secret and no right: it stops a mistake, not an attack.
+  The packets of the journals carry no cell id: they go to the id of a task, in the
+  configuration of its journal.
 - One set of write limits holds for the whole cell, from its birth.
 - A tenant is a name space, not a wall: there is no access token, so any
   client reads every tenant. There is no quota either.

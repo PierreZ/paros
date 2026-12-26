@@ -10,7 +10,8 @@ use std::time::Duration;
 use paros_consensus::journal::{JournalId, JournalView, LeaderUuid, Seq};
 use paros_control::cell::reign::{Answer, Reign, Rules, Step, Turn};
 use paros_control::cell::{
-    Cell, CellIds, Creation, MachineId, Plan, RequestId, TenantId, TenantName, WriteLimits,
+    Cell, CellId, CellIds, Creation, MachineId, Plan, RequestId, TenantId, TenantName, UniverseId,
+    WriteLimits,
 };
 use paros_replicated_state_machine::journal::mem::MemJournal;
 use paros_replicated_state_machine::journal::{CallError, Journal};
@@ -227,6 +228,8 @@ impl<J: Journal> Controller<J> {
         let socket = |n: u8| SocketAddr::from(([10, 0, 1, n], 4500));
         let machines = (1..=5).map(|n| (MachineId(u64::from(n)), socket(n)));
         let ids = CellIds {
+            universe: UniverseId(0x0A11),
+            cell: CellId(0xCE),
             tenant: TenantId(0xCE11),
             control: JournalId(0xC0),
             election: JournalId(0xE1),
