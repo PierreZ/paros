@@ -20,10 +20,9 @@ nothing to find: those files are not an input of any Rust build.
 
 **Journal only.** `consensus` is false when every changed file is a file of
 a journal crate other than its `Cargo.toml` (`JOURNAL`) or a Markdown file.
-The jobs of the consensus
-core (the walks, the coverage gate and the wasm tool of
-the site) then have nothing to find: their crates (`consensus-sim`,
-`paros-wasm` and what they build on) depend on no journal crate, and
+The jobs of the consensus core (the walks, the coverage gate and the step-through
+traces of the site) then have nothing to find: what they build (`consensus-sim`,
+the feature `paxos` of `paros-wasm`) depends on no journal crate, and
 `scripts/check-layers.sh` refuses a dependency that points up or sideways,
 so no file of a journal crate is an input of their builds. The `test` job
 then runs only the tests of the journal crates (`JOURNAL` of the workflow's
@@ -53,7 +52,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # The files that no Rust build reads. Keep in step with `paths-ignore` of
 # `.github/workflows/rust.yml`, which is a subset of this list.
-NOT_RUST = re.compile(r"^(website/|docs/|scripts/build-wasm\.sh$)|\.md$")
+NOT_RUST = re.compile(r"^(website/|docs/)|\.md$")
 
 # The files of the journal crates (Pierre, 2026-12-11: a change of the journal
 # runs no job of the consensus core). Keep in step with `JOURNAL` in the `env`

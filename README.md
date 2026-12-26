@@ -63,7 +63,7 @@ of five containers on your host, and `nix run .#cell` one of five processes
 | [`crates/sim/parosd-sim`](crates/sim/parosd-sim) | a cell of five machines under deterministic simulation: `cell init`, restarts, lost disks |
 | [`crates/sim/replicated-state-machine-sim`](crates/sim/replicated-state-machine-sim) | a replicated state machine on that journal, under the same faults, with its judges |
 | [`crates/sim/election-sim`](crates/sim/election-sim) | the election of `paros-client` on that journal, under the same faults, with its judges |
-| [`crates/support/paros-wasm`](crates/support/paros-wasm) | the engine of the step-through diagrams of the site's Paxos pages |
+| [`crates/support/paros-wasm`](crates/support/paros-wasm) | the engine of the step-through diagrams of the site's Paxos pages, and a live cell of `parosd` for the browser |
 | [`crates/support/paros-authz-biscuit`](crates/support/paros-authz-biscuit) | Biscuit tokens: root keys, offline mint and derive, the verifier of a request |
 | [`website`](website) | the site |
 | [`docs`](docs) | the design, the Paxos knowledge base, design notes and paper references |

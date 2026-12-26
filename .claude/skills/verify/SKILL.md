@@ -29,6 +29,7 @@ themselves: no step needs a secret, a screen or a network host other than the fl
 | the election of `paros-client`, or `election-sim` | one level: `cargo build --profile campaigns -p election-sim`, then `target/campaigns/election-campaign run <level> 30` (30 seconds on four cores); replay a red seed with `election-campaign replay <level> <seed>`. The planted breaks: `cargo nextest run --cargo-profile campaigns -p election-sim -E 'binary(campaigns) & test(red)'` |
 | `paros-metrics`, `paros-metrics-prometheus` | `cargo run -p paros-metrics --example record`, `cargo run -p paros-metrics-prometheus --example endpoint`, and `cargo nextest run -p paros-metrics -p paros-metrics-prometheus` (it runs the contract on outputs that break one rule, and the endpoint under scrapers that do harm) |
 | the facade `paros` | `cargo run -p paros --example consensus` |
+| the feature `cell` of `paros-wasm` | `cargo nextest run --cargo-profile campaigns -p paros-wasm -E 'binary(cell)'` (the tour of a live cell, a minute), `scripts/build-wasm.sh --wasm-only`, then `nix develop .#site --command node scripts/cell-in-chromium.mjs`, which must fail when a reply in `target/tmp/cell-tour-2.jsonl` is changed |
 | `website/` or `paros-wasm` | the `update-the-site` skill: `scripts/build-wasm.sh`, then `npm ci && npm run build` in `website/site` (`nix develop .#site`), and the 390 px and 1280 px check |
 
 ### Use the local cell

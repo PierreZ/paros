@@ -12,12 +12,9 @@ use futures::channel::mpsc::{Receiver, channel};
 use futures::{SinkExt as _, StreamExt as _};
 use moonpool_core::TokioProviders;
 use paros_client::{WriteLimits, variables};
-use parosctl::program::{self, Error};
+use parosctl::program::{self, Error, USAGE};
 use parosctl::terminal::Terminal;
 use parosctl::{Cli, Command, CommandError, JournalCommand};
-
-/// A wrong command line, or a variable that no program reads.
-const USAGE: u8 = 2;
 
 /// The most lines of the input that wait for their write.
 const WAITING: usize = 4096;
@@ -49,6 +46,11 @@ fn largest() -> usize {
     usize::try_from(WriteLimits::DEFAULT.bytes).unwrap_or(usize::MAX)
 }
 
+/// Prints `text` on stderr. A reader that left changes nothing.
+fn say(text: &str) {
+    let _ = io::stderr().write_all(text.as_bytes());
+}
+
 /// The streams of this process.
 struct Process {
     input: Mutex<Receiver<io::Result<Vec<u8>>>>,
@@ -67,7 +69,7 @@ impl Terminal for Process {
     fn note(&self, text: &str) {
         // A program that reads JSON gets nothing else.
         if !self.json {
-            let _ = io::stderr().write_all(text.as_bytes());
+            say(text);
         }
     }
 
@@ -142,34 +144,19 @@ fn main() -> ExitCode {
     let helps = matches!(&cli, Err(error) if !error.use_stderr());
     // The line can be wrong, and its reader still wants JSON.
     let json = std::env::args_os().any(|word| word == "--json");
-    let usage = |text: &str, hint: &str| {
-        let error = serde_json::json!({"code": "usage", "message": text, "hint": hint});
-        eprintln!("{}", serde_json::json!({ "error": error }));
-    };
     if !helps && let Err(error) = variables::check(std::env::vars_os().map(|(name, _)| name)) {
-        if json {
-            usage(&error.to_string(), "See the variables: --help");
+        say(&if json {
+            program::usage(&error.to_string(), "See the variables: --help")
         } else {
-            eprintln!("Error: {error}");
-        }
+            format!("Error: {error}\n")
+        });
         return ExitCode::from(USAGE);
     }
     let mut cli = match cli {
         Ok(cli) => cli,
         Err(error) => {
             if json && error.use_stderr() {
-                let text = error.to_string();
-                if error.kind() == clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
-                {
-                    usage("a command is missing", text.trim_end());
-                } else {
-                    // What is wrong, with the names and the tip of clap.
-                    let ends = ["\n\nUsage:", "\n\nFor more information"];
-                    let ends = ends.iter().filter_map(|end| text.find(end));
-                    let wrong = &text[..ends.min().unwrap_or(text.len())];
-                    let wrong = wrong.strip_prefix("error: ").unwrap_or(wrong);
-                    usage(wrong.trim_end(), "See the options: --help");
-                }
+                say(&program::wrong_line(&error));
             } else {
                 let _ = error.print();
             }
@@ -181,7 +168,7 @@ fn main() -> ExitCode {
     }
     let types = matches!(&cli.command, Command::Journal(JournalCommand::Write { records, .. }) if records.is_empty());
     if types && !cli.json && io::stdin().is_terminal() {
-        eprintln!("Each line is a record. Ctrl-D ends.");
+        say("Each line is a record. Ctrl-D ends.\n");
     }
     let waiting = Arc::<Waiting>::default();
     let input = if types {
@@ -202,8 +189,6 @@ fn main() -> ExitCode {
         .and_then(|runtime| runtime.block_on(program::run(TokioProviders::new(), &cli, &terminal)));
     match ended {
         Ok(()) => ExitCode::SUCCESS,
-        // `status` said it already.
-        Err(Error::Command(CommandError::NotAvailable)) => ExitCode::FAILURE,
         // A reader that left, as in `parosctl journal read acme/orders | head`, is
         // not a bug. A write that ends early is: records are not written.
         Err(Error::Command(CommandError::Terminal(error)))
@@ -213,17 +198,10 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
         Err(error) => {
-            if cli.json {
-                eprintln!("{}", error.json(&cli));
+            if let Some(report) = error.report(&cli) {
+                say(&report);
             }
-            terminal.note(&format!("Error: {error}\n"));
-            if let Some(hint) = error.hint(&cli) {
-                terminal.note(&format!("{hint}\n"));
-            }
-            if matches!(error, Error::NoCell(_)) {
-                return ExitCode::from(USAGE);
-            }
-            ExitCode::FAILURE
+            ExitCode::from(error.status())
         }
     }
 }
