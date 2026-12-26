@@ -4,10 +4,10 @@
 fail-fast = false
 
 # A shard of the campaigns lasts as long as its last test. A long test that starts
-# last leaves the other cores idle, so the long ones start first. A level of
-# parosd-sim is the longest (10 to 25 minutes on a runner), then its controls.
+# last leaves the other cores idle, so the long ones start first: the levels of
+# parosd-sim, then its controls and the longest controls of journal-sim.
 [[profile.ci.overrides]]
-filter = 'package(parosd-sim) & binary(campaigns) & test(/^(a_cell|two_cells|every_fault|restarts_strike)_/)'
+filter = 'package(parosd-sim) & binary(campaigns) & test(/^(a_cell|every_fault|restarts_strike)_/)'
 priority = 100
 
 [[profile.ci.overrides]]

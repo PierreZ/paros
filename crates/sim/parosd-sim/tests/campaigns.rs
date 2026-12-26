@@ -3,8 +3,8 @@
 //!
 //! The seeds are new at each run. A level draws them in rounds of
 //! [`ROUND`], until its runs did what the level is for, at most [`ROUNDS`]
-//! rounds. A red seed of any round fails the test. A control draws rounds of
-//! [`CONTROL_ROUND`], until a seed is red for its reason.
+//! rounds. A red seed of any round fails the test. A control draws rounds until a
+//! seed is red for its reason, most of them rounds of [`CONTROL_ROUND`].
 
 use std::collections::BTreeMap;
 use std::panic::resume_unwind;
@@ -26,8 +26,8 @@ const ROUND: usize = 6;
 const ROUNDS: usize = 10;
 
 /// The seeds of one round of a control. Most breaks are red on almost every
-/// seed, and a seed after the red one proves nothing more. A control has as many
-/// seeds at most as a level, so it misses a rare break as seldom.
+/// seed, and a seed after the red one proves nothing more. A control still draws
+/// [`ROUND`] times [`ROUNDS`] seeds at most, so it seldom misses a rare break.
 const CONTROL_ROUND: usize = 2;
 
 /// Runs green rounds at `level` until each count of [`must_reach::of`] was
