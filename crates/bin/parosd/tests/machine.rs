@@ -1073,20 +1073,17 @@ async fn failed_read(
         call: 3 * PATIENT_READ,
         ..Patience::DEFAULT
     };
-    let once = Patience {
-        total: Duration::ZERO,
-        ..patience
-    };
-    let calls = |patience| Calls::new(providers.clone(), rpc.clone(), vec![up], patience);
-    let (one_try, calls) = (calls(once), calls(patience));
-    let list = async |calls: &Calls<SimProviders>| {
+    // Each call asks again until its time is over, as a real client does: the
+    // simulation can cut a connection behind a request.
+    let calls = Calls::new(providers.clone(), rpc.clone(), vec![up], patience);
+    let list = async || {
         calls
             .catalog(|at| at.list_tenants(), &ListTenantsRequest::default())
             .await
     };
     // It has a state from a whole read.
     let missing = async || {
-        let said = list(&calls).await.err();
+        let said = list().await.err();
         said.map(|error| format!("{up} says: {error}"))
     };
     converges(ctx, missing).await?;
@@ -1098,7 +1095,7 @@ async fn failed_read(
         machines.start(ctx, *node, down).await?;
     }
     for _ in 0..3 {
-        let said = list(&one_try).await.err();
+        let said = list().await.err();
         assert_eq!(said, Some(CallError::NotReady));
     }
     Ok(())
