@@ -25,12 +25,14 @@ use super::{Address, JournalConfig};
 /// and every one learned since. It only grows: a task never changes its
 /// address, and the first address known for a task stays. It also knows
 /// where each replica of the tier is ([`JournalConfig::replicas`]), a list
-/// that never changes.
+/// that never changes, and where each controller is
+/// ([`JournalConfig::controllers`]), a list that never changes either.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AddressBook {
     nodes: BTreeMap<NodeId, Address>,
     matchmakers: BTreeMap<MatchmakerId, Address>,
     replicas: Vec<Address>,
+    controllers: Vec<Address>,
 }
 
 impl AddressBook {
@@ -41,6 +43,7 @@ impl AddressBook {
             nodes: config.nodes.clone(),
             matchmakers: config.matchmakers.clone(),
             replicas: config.replicas.clone(),
+            controllers: config.controllers.values().cloned().collect(),
         }
     }
 
@@ -54,6 +57,22 @@ impl AddressBook {
     #[must_use]
     pub fn matchmakers(&self) -> &BTreeMap<MatchmakerId, Address> {
         &self.matchmakers
+    }
+
+    /// The address of each controller of the journal, in id order.
+    #[must_use]
+    pub fn controllers(&self) -> &[Address] {
+        &self.controllers
+    }
+
+    /// Whom a task that hears no node asks where the members are: every
+    /// known matchmaker, then every controller. Each known matchmaker may be
+    /// lost for good, as each known node may. A controller that restarts keeps
+    /// its address, and passes on what the live matchmakers told it.
+    #[must_use]
+    pub fn guides(&self) -> Vec<Address> {
+        let matchmakers = self.matchmakers.values();
+        matchmakers.chain(&self.controllers).cloned().collect()
     }
 
     /// Learns that matchmaker `id` is at `address`. Returns whether the
