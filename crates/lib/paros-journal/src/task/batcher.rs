@@ -288,8 +288,7 @@ impl<'a> Lane<'a> {
         for address in self.book.nodes().values() {
             let _ = network.send(address, packet.clone()).await;
         }
-        let matchmakers = self.book.matchmakers().values().cloned().collect();
-        ask_matchmakers(network, matchmakers, &self.me).await;
+        ask_matchmakers(network, self.book.guides(), &self.me).await;
     }
 
     /// Node `from` gave a batch back. The batcher holds the requests that
@@ -788,6 +787,27 @@ mod tests {
         let mut expected = every_node();
         expected.push(("node-9".to_owned(), 1));
         assert_eq!(network.take(), expected);
+    }
+
+    /// Each matchmaker that the batcher knows may be lost for good, as each
+    /// node: it asks the controllers too.
+    #[test]
+    fn a_batcher_with_no_live_matchmaker_asks_the_controllers() {
+        let config = config().with_controllers([(NodeId(100), Address::from("controller"))]);
+        let resend = config.tunables.resend;
+        let network = Sent::default();
+        let mut lane = Lane::new(&config, Address::from("batcher-0"));
+        now(lane.take(&network, submit(1, 1), Duration::ZERO));
+        now(lane.beat(&network, BEAT));
+        now(lane.take(&network, submit(1, 2), resend));
+        let asked = network.0.lock().unwrap().iter().any(|(to, packet)| {
+            to.0 == "controller"
+                && matches!(packet, Packet::AskFeedback { reply_to, .. } if *reply_to == lane.me)
+        });
+        assert!(
+            asked,
+            "the batcher asks the controller where the members are"
+        );
     }
 
     #[test]

@@ -178,36 +178,29 @@ pub(crate) async fn send_reply<N: Network>(network: &N, reply: Reply) {
     }
 }
 
-/// Asks each matchmaker at `matchmakers` (those of the address book of the
-/// task) for its feedback, for the task at `me` that got no answer in time:
-/// every node it knows may be lost for good. The feedback names the newest
+/// Asks each matchmaker and each controller at `guides`
+/// ([`AddressBook::guides`]) for the feedback of the matchmakers, for the
+/// task at `me` that got no answer in time: every node it knows may be lost
+/// for good. The feedback names the newest
 /// configurations that the matchmaker keeps, with the address of each
 /// member, and the set that it serves, with the address of each matchmaker
 /// ([`learn_members`]).
-pub(crate) async fn ask_matchmakers<N: Network>(
-    network: &N,
-    matchmakers: Vec<Address>,
-    me: &Address,
-) {
+pub(crate) async fn ask_matchmakers<N: Network>(network: &N, guides: Vec<Address>, me: &Address) {
     probe!(
         reachable,
         "paros-journal: a task that hears no node asks the matchmakers"
     );
-    ask_for_members(network, matchmakers, me).await;
+    ask_for_members(network, guides, me).await;
 }
 
-/// Asks each matchmaker at `matchmakers` for its feedback, for the task at
-/// `me`.
-pub(crate) async fn ask_for_members<N: Network>(
-    network: &N,
-    matchmakers: Vec<Address>,
-    me: &Address,
-) {
+/// Asks each matchmaker and each controller at `guides` for the feedback of
+/// the matchmakers, for the task at `me`.
+pub(crate) async fn ask_for_members<N: Network>(network: &N, guides: Vec<Address>, me: &Address) {
     let ask = Packet::AskFeedback {
         reply_to: me.clone(),
         ask: 0,
     };
-    for address in matchmakers {
+    for address in guides {
         let _ = network.send(&address, ask.clone()).await;
     }
 }

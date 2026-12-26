@@ -110,7 +110,8 @@ pub enum Packet {
     },
     /// A journal controller asks a node, a matchmaker or a proxy leader for
     /// its feedback. A handle, a batcher or a node that looks for the members
-    /// asks a matchmaker.
+    /// asks a matchmaker, and a controller, which passes on the last feedback
+    /// of each matchmaker.
     AskFeedback {
         /// Where the feedback goes.
         reply_to: Address,

@@ -165,7 +165,8 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   copy of one later request of that handle goes to every node, and a batcher sees it as copy 2;
   a batcher also asks every node with a copy above 1 whose request it did not see before. Else a
   caller that gives up before a resend would leave a batcher with a leader that is gone. After
-  silence both also ask the matchmakers for their feedback, and learn the addresses it names,
+  silence both also ask the matchmakers and the controllers for the feedback of the matchmakers
+  (M16), and learn the addresses it names,
   because every node they know may be gone for good: frankenpaxos has a fixed list of leaders
   and does not meet this case. Why: a hint costs no round trip, a down leader gives no hint, and
   one copy to every node reaches the leader whatever number of nodes are down. A batch can then
@@ -666,6 +667,21 @@ configuration"). A node also takes a configuration from a matchmaker's `Released
   `JournalConfig` is lost, a new node knows no live node, and a refusal below the floor names no
   configuration, so the leader and the new node never meet. Check:
   `a_node_that_knows_only_lost_nodes_finds_the_members_through_the_matchmakers` and the journal simulation, whose settle judge turned red without it.
+
+  The matchmakers that such a task knows may all be lost too: each handover replaces one, and the
+  task saw none of the handovers. So a node, a handle and a batcher ask the controllers of the
+  journal at the same time (`AddressBook::guides`), and a controller passes on the last feedback of
+  each matchmaker that it heard (`paros-journal/src/task/controller.rs`, `guide`). The controller is
+  the external service of MMP §4: each new node and each new matchmaker announces itself to it. The
+  answer is the same feedback, and serves only to know whom to contact. The limit: the list of
+  controllers of a `JournalConfig` is fixed. A task that knows only lost nodes, lost matchmakers
+  and controllers that are down gets no answer: a call of a handle ends as unknown, the next one
+  asks again, and the task goes on once one controller runs again at its address. When every
+  controller moved to another address, the task needs a new `JournalConfig`: a client of a cell
+  gets it from the cell. Check: `a_read_finds_the_members_through_a_controller`,
+  `a_batcher_with_no_live_matchmaker_asks_the_controllers`,
+  `a_node_that_knows_only_lost_matchmakers_asks_the_controllers` and
+  `a_controller_tells_a_task_what_the_matchmakers_said`.
 - **M17. A stop answer comes in pages.** MMP §5: each matchmaker of the old set stops and replies
   `StopB⟨L_i, w_i⟩` in one message, and the proposer folds `f + 1` of them. paros: a `Stop` names a
   cursor (`ReconfigurePurpose::Stop { from_ballot }`), and the matchmaker answers one page of its

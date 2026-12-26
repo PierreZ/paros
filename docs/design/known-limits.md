@@ -156,7 +156,7 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
     again as a new node under a new id: each configuration carries the address of each member,
     and a new node announces itself to the controllers and, while it knows no leader or is a
     spare, to the nodes it knows, which admit it to their pool and pass it on to the leader; with
-    no leader it also asks the matchmakers where the members are
+    no leader it also asks the matchmakers and the controllers where the members are
     (#1869 (pool refills)). The pool that an
     announcement grows lives in memory: a node that restarts forgets a new node that no
     configuration it stores names, until the new node, which then hears no leader, announces

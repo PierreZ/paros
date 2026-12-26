@@ -1306,24 +1306,27 @@ where
     /// the same pace ([`Node::learn_from_matchmaker`]): each node it knows
     /// may be lost, and then its announcements reach no live node. A refusal
     /// of its campaign is not enough: one below the floor names no
-    /// configuration.
+    /// configuration. Each matchmaker it knows may be lost too, so it asks
+    /// the controllers with them ([`AddressBook::guides`]).
     async fn announce(&mut self) {
         let now = self.core.ticks();
         if self.core.leader().is_none() {
             let every = self.config.tunables.announce_ticks();
-            let matchmakers =
-                announce_to(self.book.matchmakers().values(), &self.asked, now, every);
+            let mut guides = announce_to(self.book.matchmakers().values(), &self.asked, now, every);
             if let Some(me) = self.book.get(self.id).cloned()
-                && !matchmakers.is_empty()
+                && !guides.is_empty()
             {
-                for address in &matchmakers {
+                for address in &guides {
                     self.asked.insert(address.clone(), now);
                 }
                 probe!(
                     reachable,
                     "paros-journal: a node that knows no leader asks the matchmakers"
                 );
-                ask_for_members(&self.network, matchmakers, &me).await;
+                // The ask of a controller is not noted: `asked` holds when
+                // that controller last asked this node.
+                guides.extend_from_slice(self.book.controllers());
+                ask_for_members(&self.network, guides, &me).await;
             }
         }
         let controllers = announce_to(
@@ -3690,8 +3693,10 @@ mod tests {
         inbox: Mutex<VecDeque<Packet>>,
         /// Who got an announcement of the node.
         told: Mutex<Vec<Address>>,
-        /// Which matchmakers the node asked for their feedback.
+        /// Whom the node asked for the feedback of the matchmakers.
         asked: Mutex<Vec<Address>>,
+        /// The matchmakers are lost too, and only the controller answers.
+        no_matchmaker: bool,
     }
 
     impl Network for &OnlyMatchmakers {
@@ -3728,6 +3733,10 @@ mod tests {
                 }
                 _ => None,
             };
+            let answer = answer.filter(|_| {
+                let controller = to.0 == "controller";
+                controller == self.no_matchmaker
+            });
             self.inbox.lock().unwrap().extend(answer);
             std::future::ready(Ok(()))
         }
@@ -3808,6 +3817,22 @@ mod tests {
         assert!(
             asked.contains(&Address::from("mm-5")),
             "node 1 asked {asked:?}"
+        );
+    }
+
+    /// Every node and every matchmaker that a new node knows is lost: it
+    /// learns from the controller where the members are.
+    #[test]
+    fn a_node_that_knows_only_lost_matchmakers_asks_the_controllers() {
+        let network = OnlyMatchmakers {
+            no_matchmaker: true,
+            ..OnlyMatchmakers::default()
+        };
+        run_spare(&network, false);
+        let told = network.told.lock().unwrap();
+        assert!(
+            told.contains(&Address::from("node-9")),
+            "node 1 announced itself to {told:?}"
         );
     }
 

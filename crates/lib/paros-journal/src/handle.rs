@@ -54,7 +54,10 @@
 //! lives on new ones. So a handle that gets no answer within a re-send
 //! period asks the matchmakers, whose feedback names the newest
 //! configurations they keep with the address of each member, and
-//! goes on at the nodes it learned.
+//! goes on at the nodes it learned. The matchmakers that it knows may be
+//! lost too, so it also asks the controllers of the journal, which pass on
+//! what the live matchmakers told them. When no controller answers either,
+//! the call ends as unknown, and the next call asks them all again.
 //!
 //! A handle has its own address. Its answers come through a [`Receiver`],
 //! which the program runs beside its calls.
@@ -457,7 +460,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
                             reachable,
                             "paros-journal: a client reads again at the next node"
                         );
-                        ask_matchmakers(&inner.network, inner.matchmakers(), &inner.me).await;
+                        ask_matchmakers(&inner.network, inner.guides(), &inner.me).await;
                     }
                     target = inner.next_reader(target, &mut asked);
                 }
@@ -1048,7 +1051,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
                     for address in inner.addresses() {
                         let _ = inner.network.send(&address, packet.clone()).await;
                     }
-                    ask_matchmakers(&inner.network, inner.matchmakers(), &inner.me).await;
+                    ask_matchmakers(&inner.network, inner.guides(), &inner.me).await;
                 }
                 To::One(node) => {
                     if let Some(address) = inner.address(node) {
@@ -1131,7 +1134,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
                 match first(mailbox.take(), inner.clock.sleep(wait)).await {
                     First::Left(answer) => break Some(answer),
                     First::Right(()) if learns => {
-                        ask_matchmakers(&inner.network, inner.matchmakers(), &inner.me).await;
+                        ask_matchmakers(&inner.network, inner.guides(), &inner.me).await;
                     }
                     First::Right(()) => {}
                 }
@@ -1909,9 +1912,10 @@ impl<N, C> Inner<N, C> {
         self.book.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The address of each matchmaker that the handle knows, in id order.
-    fn matchmakers(&self) -> Vec<Address> {
-        self.book().matchmakers().values().cloned().collect()
+    /// Whom the handle asks where the members are
+    /// ([`AddressBook::guides`]).
+    fn guides(&self) -> Vec<Address> {
+        self.book().guides()
     }
 
     /// Every node that the handle knows, in id order.
@@ -2224,8 +2228,8 @@ mod tests {
 
     /// Whether `to` is a matchmaker: a handle that hears no node asks them
     /// where the members are.
-    fn is_matchmaker(to: &Address) -> bool {
-        to.0.starts_with("matchmaker-")
+    fn is_guide(to: &Address) -> bool {
+        to.0.starts_with("matchmaker-") || to.0 == "controller"
     }
 
     /// Where each packet to a node went.
@@ -2237,7 +2241,7 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .filter(|to| !is_matchmaker(to))
+            .filter(|to| !is_guide(to))
             .map(|a| a.0.clone())
             .collect()
     }
@@ -2370,7 +2374,7 @@ mod tests {
         let (handle, _receiver) = self::handle(true);
         let to_matchmakers = |handle: &Handle<Silent, Still>| {
             let sent = handle.inner.network.0.lock().unwrap();
-            sent.iter().filter(|to| is_matchmaker(to)).count()
+            sent.iter().filter(|to| is_guide(to)).count()
         };
         let answer = poll_once(handle.members());
         assert_eq!(answer, Poll::Ready(Err(CallError::Unknown)));
@@ -2412,7 +2416,7 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .filter(|to| !is_matchmaker(to))
+            .filter(|to| !is_guide(to))
             .map(|a| a.0.clone())
             .collect();
         // Node 1 refuses, node 2 is silent: the next call asks node 3.
@@ -2499,8 +2503,9 @@ mod tests {
         let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
         let matchmakers = [(MatchmakerId(0), Address::from("matchmaker-0"))];
         let batchers = (0..batchers).map(|b| Address(format!("batcher-{b}")));
-        let config =
-            JournalConfig::new(JournalId(7), nodes, matchmakers).with_batchers(batchers, []);
+        let config = JournalConfig::new(JournalId(7), nodes, matchmakers)
+            .with_controllers([(NodeId(100), Address::from("controller"))])
+            .with_batchers(batchers, []);
         let network = Path {
             sent: Mutex::new(Vec::new()),
             respond,
@@ -2523,7 +2528,7 @@ mod tests {
     fn trail(handle: &Handle<Path, Ticking>) -> Vec<(String, Vec<(ClientId, RequestId)>)> {
         let sent = handle.inner.network.sent.lock().unwrap();
         sent.iter()
-            .filter(|(to, _)| !is_matchmaker(to))
+            .filter(|(to, _)| !is_guide(to))
             .map(|(to, packet)| {
                 let requests = match packet {
                     Packet::Propose { requests, .. } => requests.clone(),
@@ -2966,8 +2971,9 @@ mod tests {
             let second = copies(&handle);
             if batchers == 0 {
                 assert_eq!(first, sent(&[("node-1", 0)]));
-                // Every node may be lost, so the matchmaker is asked too.
-                let every = ["node-1", "node-2", "node-3", "matchmaker-0"];
+                // Every node may be lost, so the matchmaker is asked too, and
+                // the controller, because the matchmaker may be lost as well.
+                let every = ["node-1", "node-2", "node-3", "matchmaker-0", "controller"];
                 assert_eq!(second, sent(&every.map(|to| (to, 0))));
             } else {
                 assert_eq!(first, sent(&[("batcher-0", 1)]));
@@ -3030,17 +3036,21 @@ mod tests {
         let answer = poll_once(handle.members());
         assert_eq!(answer, Poll::Ready(Err(CallError::Unknown)));
         let sent = std::mem::take(&mut *handle.inner.network.sent.lock().unwrap());
-        let (asks, calls): (Vec<_>, Vec<_>) = sent.iter().partition(|(to, _)| is_matchmaker(to));
+        let (asks, calls): (Vec<_>, Vec<_>) = sent.iter().partition(|(to, _)| is_guide(to));
         assert_eq!(calls.len(), 1, "the call itself goes once");
         let crate::config::Tunables {
             call_timeout,
             resend,
             ..
         } = crate::config::Tunables::DEFAULT;
-        assert_eq!(
-            asks.len() as u128,
-            call_timeout.as_millis() / resend.as_millis()
-        );
+        for guide in ["matchmaker-0", "controller"] {
+            let asks = asks.iter().filter(|(to, _)| to.0 == guide).count();
+            assert_eq!(
+                asks as u128,
+                call_timeout.as_millis() / resend.as_millis(),
+                "the asks of {guide}"
+            );
+        }
         close(&handle);
     }
 
@@ -3306,7 +3316,7 @@ mod tests {
     fn visited(handle: &Handle<Path, Ticking>) -> Vec<String> {
         let mut nodes: Vec<String> = Vec::new();
         for (to, _) in handle.inner.network.sent.lock().unwrap().iter() {
-            if nodes.last() != Some(&to.0) && !is_matchmaker(to) {
+            if nodes.last() != Some(&to.0) && !is_guide(to) {
                 nodes.push(to.0.clone());
             }
         }
@@ -3846,13 +3856,13 @@ mod tests {
     }
 
     /// A journal whose nodes 1, 2 and 3 are lost and that lives on node 9,
-    /// which only the matchmaker names.
-    fn moved() -> Handle<Path, Ticking> {
+    /// which only the task at `guide` names.
+    fn moved(guide: &'static str) -> Handle<Path, Ticking> {
         path(
             0,
-            Box::new(|to, packet| {
+            Box::new(move |to, packet| {
                 let read = match (to.0.as_str(), packet) {
-                    ("matchmaker-0", Packet::AskFeedback { .. }) => {
+                    (to, Packet::AskFeedback { .. }) if to == guide => {
                         return Some(feedback_naming_node_9());
                     }
                     ("node-9", Packet::Propose { requests, .. }) => {
@@ -3907,12 +3917,22 @@ mod tests {
         )
     }
 
+    /// Every node and every matchmaker that the handle knows is lost: the
+    /// controller, which stays at its address, names a live member.
+    #[test]
+    fn a_read_finds_the_members_through_a_controller() {
+        let handle = moved("controller");
+        let answer = poll_once(handle.read(Seq(0), 1));
+        assert!(matches!(answer, Poll::Ready(Ok(_))), "{answer:?}");
+        close(&handle);
+    }
+
     /// Every node that the handle knows is lost: once the first one is
     /// silent, the matchmaker names a live member, and the same read goes
     /// to it before the other lost nodes.
     #[test]
     fn a_read_reaches_a_member_that_a_matchmaker_named() {
-        let handle = moved();
+        let handle = moved("matchmaker-0");
         let answer = poll_once(handle.read(Seq(0), 1));
         assert!(matches!(answer, Poll::Ready(Ok(_))), "{answer:?}");
         // The try at node 1 stays open, and the reader still sends for it:
@@ -3926,7 +3946,7 @@ mod tests {
     /// member that the matchmaker named.
     #[test]
     fn a_request_reaches_a_member_that_a_matchmaker_named() {
-        let handle = moved();
+        let handle = moved("matchmaker-0");
         let answer = poll_once(handle.write(LeaderUuid(1), Seq(0), one_write()));
         assert!(matches!(answer, Poll::Ready(Ok(_))), "{answer:?}");
         assert_eq!(
@@ -3941,7 +3961,7 @@ mod tests {
     /// the next call.
     #[test]
     fn a_call_with_no_answer_learns_the_members_from_a_matchmaker() {
-        let handle = moved();
+        let handle = moved("matchmaker-0");
         assert!(!handle.inner.knows(NodeId(9)));
         let answer = poll_once(handle.members());
         assert!(matches!(answer, Poll::Ready(Err(CallError::Unknown))));

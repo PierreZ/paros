@@ -430,24 +430,7 @@ impl<'a, N: Network> Controller<'a, N> {
                         whole,
                     },
             } if self.addresses.knows(feedback.id) => {
-                let node = feedback.id;
-                if !self.in_order(Sender::Node(node), ask) {
-                    return;
-                }
-                self.addresses.learn(&feedback.acceptors);
-                for prior in feedback.leading.iter().flat_map(|leading| &leading.prior) {
-                    self.addresses.learn(prior);
-                }
-                // The report of a member says nothing of the damage that
-                // struck since its last pass. A node that left reports as a
-                // member until it hears so, and it owes a new pass then.
-                if whole && !feedback.acceptors.contains(node) {
-                    self.whole.insert(node);
-                } else {
-                    self.whole.remove(&node);
-                }
-                self.view.observe_node(*feedback);
-                self.send_proven().await;
+                self.take_node_feedback(ask, *feedback, whole).await;
             }
             Packet::Feedback {
                 feedback: Feedback::Announce { node, at, .. },
@@ -491,9 +474,57 @@ impl<'a, N: Network> Controller<'a, N> {
             } if self.addresses.matchmaker(feedback.id).is_some() => {
                 self.take_matchmaker_feedback(ask, *feedback);
             }
+            Packet::AskFeedback { reply_to, ask } => self.guide(&reply_to, ask).await,
             // A feedback of a task that the journal does not have, or a
             // packet that is not a feedback.
             _ => {}
+        }
+    }
+
+    /// Keeps the feedback of a node to the ask `ask`, unless it is older than
+    /// the last one that the view took from it. `whole`: the node says that
+    /// its store is whole.
+    async fn take_node_feedback(
+        &mut self,
+        ask: u64,
+        feedback: paros_consensus::contract::feedback::NodeFeedback,
+        whole: bool,
+    ) {
+        let node = feedback.id;
+        if !self.in_order(Sender::Node(node), ask) {
+            return;
+        }
+        self.addresses.learn(&feedback.acceptors);
+        for prior in feedback.leading.iter().flat_map(|leading| &leading.prior) {
+            self.addresses.learn(prior);
+        }
+        // The report of a member says nothing of the damage that
+        // struck since its last pass. A node that left reports as a
+        // member until it hears so, and it owes a new pass then.
+        if whole && !feedback.acceptors.contains(node) {
+            self.whole.insert(node);
+        } else {
+            self.whole.remove(&node);
+        }
+        self.view.observe_node(feedback);
+        self.send_proven().await;
+    }
+
+    /// Passes the last feedback of each matchmaker on to the task at `to`: a
+    /// handle, a batcher or a node that hears no node, and that may know only
+    /// lost matchmakers ([`AddressBook::guides`]). A feedback may be old. It
+    /// tells the task whom to contact, and decides nothing.
+    async fn guide(&self, to: &Address, ask: u64) {
+        for heard in self.view.matchmakers().values() {
+            probe!(
+                reachable,
+                "paros-journal: a controller tells a task whom to contact"
+            );
+            let packet = Packet::Feedback {
+                ask,
+                feedback: Feedback::Matchmaker(Box::new(heard.feedback.clone())),
+            };
+            let _ = self.network.send(to, packet).await;
         }
     }
 
@@ -1669,6 +1700,35 @@ mod tests {
         // A node that reports as a node again is no longer lost.
         take(&mut controller, node_packet(feedback(&config, 4)));
         assert_eq!(controller.spare_nodes(), [NodeId(4), NodeId(5)]);
+    }
+
+    /// A task that knows only lost matchmakers asks the controller, which
+    /// passes on what each matchmaker told it last.
+    #[test]
+    fn a_controller_tells_a_task_what_the_matchmakers_said() {
+        let config = journal();
+        let mut controller = controller(&config);
+        let ask = || Packet::AskFeedback {
+            reply_to: Address::from("client"),
+            ask: 0,
+        };
+        let answers = |controller: &mut Controller<'_, Recording>| {
+            controller.network.0.borrow_mut().clear();
+            take(controller, ask());
+            let sent = controller.network.0.borrow();
+            let to_client = |(to, packet): &(Address, Packet)| match packet {
+                Packet::Feedback {
+                    ask: 0,
+                    feedback: Feedback::Matchmaker(feedback),
+                } if *to == Address::from("client") => feedback.id,
+                other => panic!("only the feedback of matchmakers: {other:?}"),
+            };
+            sent.iter().map(to_client).collect::<Vec<_>>()
+        };
+        assert!(answers(&mut controller).is_empty(), "it heard none yet");
+        take(&mut controller, matchmaker_packet(0, &[]));
+        take(&mut controller, matchmaker_packet(2, &[]));
+        assert_eq!(answers(&mut controller), [MatchmakerId(0), MatchmakerId(2)]);
     }
 
     /// A matchmaker that joined the journal under a new id announces
