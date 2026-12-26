@@ -194,15 +194,17 @@ impl CatchUp {
     /// retry.
     pub(crate) fn heard_beat(&mut self, commit: Option<Slot>) -> bool {
         self.heard = self.heard.max(commit);
-        let coming = std::mem::take(&mut self.coming);
-        let pulls = !coming && !self.asked_in_batch;
-        if !coming && self.asked_in_batch {
+        if std::mem::take(&mut self.coming) {
+            return false;
+        }
+        if self.asked_in_batch {
             probe!(
                 reachable,
                 "catch-up: a beat of the batch that asked pulls nothing"
             );
+            return false;
         }
-        pulls
+        true
     }
 
     /// The batch of the learner ended: its next beat may pull again.
