@@ -347,8 +347,8 @@ fn the_base_at_each_floor_holds_the_table_of_the_slots_below_it() {
     let whole = replica(&commands);
     let outcomes = |slot: u64| whole.outcomes_at(Slot(slot)).expect("a folded slot");
     assert!(matches!(outcomes(2)[1], Outcome::Refused(_)));
-    assert!(matches!(outcomes(3), [Outcome::Repeat(_)]));
-    assert!(matches!(outcomes(5), [Outcome::Stale]));
+    assert!(matches!(outcomes(3)[..], [Outcome::Repeat(_)]));
+    assert!(matches!(outcomes(5)[..], [Outcome::Stale]));
     assert_eq!(whole.journal().clients.len(), 3);
     for floor in 1..=commands.len() {
         let mut r = replica(&commands);
@@ -381,7 +381,7 @@ fn the_client_table_crosses_a_truncation_a_reboot_and_a_trim_jump() {
     };
     let repeat = [Outcome::Repeat(Box::new(first.clone()))];
     let mut r = replica(&commands);
-    assert_eq!(r.outcomes_at(Slot(1)), Some(&[first][..]));
+    assert_eq!(r.outcomes_at(Slot(1)), Some(vec![first]));
     assert_eq!(r.compaction_target(), Some(Slot(1)));
     let base = r.truncate(Slot(2));
     assert_eq!(base.clients.len(), 1, "the sealed base holds the table");
@@ -414,7 +414,7 @@ fn the_client_table_crosses_a_truncation_a_reboot_and_a_trim_jump() {
     ] {
         party.learn(Slot(4), &ran);
         party.advance(&mut Vec::new());
-        assert_eq!(party.outcomes_at(Slot(4)), Some(&repeat[..]), "{name}");
+        assert_eq!(party.outcomes_at(Slot(4)), Some(repeat.to_vec()), "{name}");
         assert_eq!(
             party.journal().next_seq,
             Seq(2),
@@ -766,4 +766,71 @@ fn a_chosen_slot_with_no_record_fails_its_read() {
     let r = replica(&[claim(), write(0, &[b"a"])]);
     let log = records(&[claim()]);
     let _ = r.replica.chosen_at(&log, Slot(1));
+}
+
+/// #2208 (memory grows with each write): the replica stores no state and no
+/// outcome for a slot that only accepted writes, and one small row for each
+/// write. The reads give both again, at every slot.
+#[test]
+fn a_slot_of_accepted_writes_keeps_one_row_for_each_write() {
+    let request = |seq, records: &[&[u8]]| write(seq, records).requests()[0].clone();
+    let commands = [
+        claim(),
+        Command::Batch(vec![request(0, &[b"a", b"b"]), request(2, &[b"c"])]),
+        Command::Noop,
+        write(3, &[b"d"]),
+        // A batch with a refused write keeps its outcomes.
+        Command::Batch(vec![request(4, &[b"e"]), request(9, &[b"x"])]),
+        write(5, &[b"f", b"g"]),
+    ];
+    let r = replica(&commands);
+    assert_eq!(
+        r.history.keys().collect::<Vec<_>>(),
+        [&Slot(0)],
+        "only the claim moved the leader"
+    );
+    assert_eq!(
+        r.outcomes.keys().collect::<Vec<_>>(),
+        [&Slot(0), &Slot(4)],
+        "only the claim and the refused write did more than accept"
+    );
+    assert_eq!(r.accepted.len(), 5);
+    assert!(
+        std::mem::size_of::<super::Accepted>() <= 24,
+        "a row stays small"
+    );
+    // A model that stores every state and every outcome.
+    let mut model = JournalState::default();
+    for (slot, command) in (0..).map(Slot).zip(&commands) {
+        assert_eq!(r.state_at(slot), model.scalars(), "before {slot}");
+        let outcomes: Vec<Outcome> = command
+            .requests()
+            .iter()
+            .map(|request| model.apply(request, |_| None))
+            .collect();
+        let stored = r.outcomes_at(slot);
+        assert_eq!(stored.is_none(), outcomes.is_empty(), "{slot}");
+        assert_eq!(stored.unwrap_or_default(), outcomes, "{slot}");
+    }
+    assert_eq!(r.state_at(Slot(6)), model.scalars());
+}
+
+/// #2208: a truncation gives back the memory of the rows it drops.
+#[test]
+fn a_truncation_frees_the_rows_of_the_index() {
+    let writes = (0..1_000).map(|seq| write(seq, &[b"a"]));
+    let truncate = crate::test_support::control_command(Control::Truncate {
+        leader: LeaderUuid(1),
+        up_to: Seq(990),
+        seen: Seq(1_000),
+    });
+    let commands: Vec<Command> = std::iter::once(claim())
+        .chain(writes)
+        .chain([truncate])
+        .collect();
+    let mut r = replica(&commands);
+    assert!(r.accepted.capacity() >= 1_000);
+    r.truncate(Slot(991));
+    assert_eq!(r.accepted.len(), 10);
+    assert!(r.accepted.capacity() < 100, "the dropped rows are freed");
 }

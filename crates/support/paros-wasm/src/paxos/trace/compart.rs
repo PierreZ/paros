@@ -1064,8 +1064,7 @@ impl Run {
         let outcomes = self.nodes[0]
             .replica()
             .outcomes_at(slot)
-            .expect("the leader applied the batch")
-            .to_vec();
+            .expect("the leader applied the batch");
         let committed = Committed {
             slot,
             ballot: self.nodes[0].ballot(),
