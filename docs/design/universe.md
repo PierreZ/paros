@@ -4,7 +4,7 @@ A **universe** is made of cells. A tenant has namespaces, and each **namespace**
 paros runs one universe with one cell, and this page says how it is prepared for many: a second
 cell must be an addition, not a change of a record, of a name or of a call.
 
-The page is a design. Of what it describes, the code has the level of the cell only
+The page is a design. Of what it describes, the programs run the level of the cell only
 (`docs/design/cell.md`). The steps that build the rest are in
 [#1409](https://github.com/PierreZ/paros/issues/1409) (the order of the work).
 
@@ -112,7 +112,8 @@ settles that for a move.
 - The universe id.
 - Each cell: its id, and the addresses of some of its machines. A
   client or another cell makes its first call there. The addresses are hints, not the place of a
-  journal.
+  journal. A record that changes them names the ones that it replaces, so a late one changes
+  nothing.
 - The **map**: a version, a table that gives the cell of each of 16384 buckets, and a table of
   overrides. A row of either is `Assigned` to a cell. A move will add `Moving`. A row changes its
   cell with no move only when no namespace is in it.

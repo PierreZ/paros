@@ -122,6 +122,37 @@ fn an_id_names_one_journal() {
 }
 
 #[test]
+fn a_changed_id_is_new_too() {
+    let mut log = Log::new();
+    log.go(ONE, 7);
+    let bills = Command::Create {
+        name: name("bills"),
+        request: TWO,
+        journal: JournalId(8),
+    };
+    log.write(&bills).expect("a new name");
+    assert_eq!(log.write(&change(7, 8)), Err(Refusal::UsedId));
+    assert_eq!(log.write(&change(7, 0)), Err(Refusal::UsedId));
+}
+
+#[test]
+fn a_command_ends_where_its_bytes_end() {
+    let create = Command::Create {
+        name: name("orders"),
+        request: ONE,
+        journal: JournalId(7),
+    };
+    for command in [create, change(7, 8), finish(7)] {
+        let mut bytes = Catalog::encode(&command);
+        for end in 0..bytes.len() {
+            assert_eq!(Catalog::decode(&bytes[..end]), None);
+        }
+        bytes.push(0);
+        assert_eq!(Catalog::decode(&bytes), None, "{command:?}");
+    }
+}
+
+#[test]
 fn a_name_takes_another_id_only_while_it_waits_with_the_old_one() {
     let mut log = Log::new();
     assert_eq!(log.write(&change(7, 8)), Err(Refusal::Stale));

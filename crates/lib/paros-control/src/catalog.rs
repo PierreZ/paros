@@ -251,3 +251,6 @@ impl StateMachine for Catalog {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

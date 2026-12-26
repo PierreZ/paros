@@ -80,6 +80,27 @@ impl fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
+/// Adds the request of a client, or that there is none, to `out`.
+pub(crate) fn write_request(out: &mut Writer, request: Option<RequestId>) {
+    out.u8(u8::from(request.is_some()));
+    if let Some(request) = request {
+        out.u128(request.0);
+    }
+}
+
+/// What [`write_request`] added.
+#[expect(
+    clippy::option_option,
+    reason = "as in every reader, the outer option says whether the bytes hold a value"
+)]
+pub(crate) fn read_request(input: &mut Reader<'_>) -> Option<Option<RequestId>> {
+    if input.flag()? {
+        Some(Some(RequestId(input.u128()?)))
+    } else {
+        Some(None)
+    }
+}
+
 impl Entry {
     /// The name that `request` takes, for the journal `id`.
     pub(crate) fn creating(request: RequestId, id: JournalId) -> Self {
@@ -173,10 +194,7 @@ impl Entry {
 
     pub(crate) fn write(&self, out: &mut Writer) {
         out.u64(self.id.0);
-        out.u8(u8::from(self.request.is_some()));
-        if let Some(request) = self.request {
-            out.u128(request.0);
-        }
+        write_request(out, self.request);
         match self.state {
             State::Creating => out.u8(0),
             State::Live { at } => {
@@ -189,11 +207,7 @@ impl Entry {
     pub(crate) fn read(input: &mut Reader<'_>) -> Option<Self> {
         Some(Self {
             id: JournalId(input.u64()?),
-            request: if input.flag()? {
-                Some(RequestId(input.u128()?))
-            } else {
-                None
-            },
+            request: read_request(input)?,
             state: if input.flag()? {
                 State::Live {
                     at: input.optional(Seq)?,

@@ -18,7 +18,7 @@ use crate::cell::bytes::{Reader, Writer};
 use crate::cell::{
     CellId, NamespaceName, NamespacePath, Owner, RequestId, TenantId, TenantName, UniverseId,
 };
-use crate::creation::{self, Entry, Next, State};
+use crate::creation::{self, Entry, Next, State, read_request, write_request};
 
 /// A tenant of the universe.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,6 +27,8 @@ pub struct Tenant {
     pub id: TenantId,
     /// Whom it belongs to.
     pub owner: Owner,
+    /// The request that created it. `None` for the tenant `paros`.
+    pub request: Option<RequestId>,
     /// Its namespaces by name. The tenant of a person is born with `default`.
     pub namespaces: BTreeMap<NamespaceName, Namespace>,
 }
@@ -92,6 +94,7 @@ impl Universe {
         let paros = Tenant {
             id: *paros,
             owner: Owner::Paros,
+            request: None,
             namespaces: BTreeMap::from([
                 (NamespaceName::of_cell(*cell), live(*of_cell, true)),
                 (NamespaceName::universe(), live(*of_universe, false)),
@@ -112,7 +115,8 @@ impl Universe {
             } else {
                 NamespaceName::default()
             };
-            let owner_fits = (tenant.owner == Owner::Paros) == of_paros;
+            let owner_fits =
+                (tenant.owner == Owner::Paros) == of_paros && tenant.request.is_none() == of_paros;
             let new = names.insert(tenant.id, name.clone()).is_none();
             let is_whole =
                 name.is_reserved() == of_paros && tenant.namespaces.contains_key(&needed);
@@ -191,7 +195,7 @@ impl Universe {
             return Err(Refusal::ReservedName);
         }
         if let Some(known) = self.tenants.get(&name) {
-            return Ok(known.born()?.is_of(request)?);
+            return Ok(known.is_of(request)?);
         }
         self.new_tenant(id)?;
         self.new_catalog(catalog)?;
@@ -201,6 +205,7 @@ impl Universe {
         let tenant = Tenant {
             id,
             owner: Owner::Person,
+            request: Some(request),
             namespaces: BTreeMap::from([(NamespaceName::default(), default)]),
         };
         self.tenants.insert(name, tenant);
@@ -261,8 +266,11 @@ impl Universe {
                 namespace,
                 catalog,
             } => Ok(self.catalog(tenant, &namespace)?.finish(catalog, at)?),
-            Command::Move { cell, addresses } => {
-                let map = self.map.with_addresses(cell, addresses);
+            Command::SetAddresses { cell, from, to } => {
+                if self.map.cells().get(&cell) != Some(&from) {
+                    return Err(creation::Refusal::Stale.into());
+                }
+                let map = self.map.with_addresses(cell, to);
                 self.map = map.ok_or(Refusal::SamePlace)?;
                 Ok(())
             }
@@ -271,16 +279,25 @@ impl Universe {
 }
 
 impl Tenant {
-    /// The entry of the request that created the tenant: the one of its namespace
-    /// `default`.
-    fn born(&self) -> Result<&Entry, Refusal> {
+    /// Whether `request` created the tenant.
+    fn is_of(&self, request: RequestId) -> Result<(), creation::Refusal> {
+        if self.request == Some(request) {
+            Ok(())
+        } else {
+            Err(creation::Refusal::NameTaken)
+        }
+    }
+
+    /// The entry of the namespace `default`, which the same request created.
+    fn default_entry(&self) -> Result<&Entry, Refusal> {
         let default = self.namespaces.get(&NamespaceName::default());
-        Ok(&default.ok_or(Refusal::OfParos)?.catalog)
+        Ok(&default.ok_or(creation::Refusal::Stale)?.catalog)
     }
 
     fn write(&self, out: &mut Writer) {
         out.u64(self.id.0);
         out.u8(u8::from(self.owner == Owner::Paros));
+        write_request(out, self.request);
         out.count(self.namespaces.len());
         for (name, one) in &self.namespaces {
             out.text(name.as_str());
@@ -298,6 +315,7 @@ impl Tenant {
             } else {
                 Owner::Person
             },
+            request: read_request(input)?,
             namespaces: input.map(|input| {
                 let name = NamespaceName::new(input.text()?)?;
                 let one = Namespace {
@@ -381,7 +399,8 @@ impl Directory {
             return Err(Refusal::ReservedName);
         }
         if let Some(known) = universe.tenants.get(name) {
-            return Ok(known.born()?.repeated(request)?);
+            known.is_of(request)?;
+            return Ok(known.default_entry()?.repeated(request)?);
         }
         universe.new_tenant(tenant)?;
         universe.new_catalog(catalog)?;
@@ -483,3 +502,6 @@ impl StateMachine for Directory {
         Some(Self { last, universe })
     }
 }
+
+#[cfg(test)]
+mod tests;

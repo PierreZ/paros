@@ -78,12 +78,15 @@ pub enum Command {
         /// The id of the catalog that the cell booked.
         catalog: JournalId,
     },
-    /// The cell is at other addresses.
-    Move {
+    /// The map gives other addresses for a cell. No namespace changes its cell.
+    SetAddresses {
         /// The cell.
         cell: CellId,
+        /// The addresses that the map has. The fold refuses the record when it has
+        /// other ones, so a late record never brings old addresses back.
+        from: BTreeSet<SocketAddr>,
         /// The addresses of some of its machines.
-        addresses: BTreeSet<SocketAddr>,
+        to: BTreeSet<SocketAddr>,
     },
 }
 
@@ -102,8 +105,7 @@ pub enum Refusal {
     OfParos,
     /// The universe has no such tenant.
     UnknownTenant,
-    /// The cell is there already, at these addresses, or the universe has no such
-    /// cell, or there is no address.
+    /// The record gives a cell the addresses that it has, or none.
     SamePlace,
     /// The rules of a creation refuse it.
     Creation(creation::Refusal),
@@ -137,7 +139,7 @@ const CREATE_TENANT: u8 = 2;
 const CREATE_NAMESPACE: u8 = 3;
 const CHANGE: u8 = 4;
 const FINISH: u8 = 5;
-const MOVE: u8 = 6;
+const SET_ADDRESSES: u8 = 6;
 
 fn write_addresses(out: &mut Writer, addresses: &BTreeSet<SocketAddr>) {
     out.count(addresses.len());
@@ -212,10 +214,11 @@ impl Command {
                 out.text(namespace.as_str());
                 out.u64(catalog.0);
             }
-            Self::Move { cell, addresses } => {
-                out.u8(MOVE);
+            Self::SetAddresses { cell, from, to } => {
+                out.u8(SET_ADDRESSES);
                 out.u64(cell.0);
-                write_addresses(&mut out, addresses);
+                write_addresses(&mut out, from);
+                write_addresses(&mut out, to);
             }
         }
         out.finish()
@@ -257,9 +260,10 @@ impl Command {
                 namespace: NamespaceName::new(input.text()?)?,
                 catalog: JournalId(input.u64()?),
             },
-            MOVE => Self::Move {
+            SET_ADDRESSES => Self::SetAddresses {
                 cell: CellId(input.u64()?),
-                addresses: read_addresses(&mut input)?,
+                from: read_addresses(&mut input)?,
+                to: read_addresses(&mut input)?,
             },
             _ => return None,
         };

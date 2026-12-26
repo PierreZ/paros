@@ -334,16 +334,43 @@ fn a_late_record_of_an_old_controller_changes_no_namespace() {
 #[test]
 fn a_cell_moves_to_new_addresses_with_the_same_map() {
     let mut log = Log::born();
-    let to = |cell, addresses| Command::Move { cell, addresses };
-    log.write(&to(CELL, at(2))).expect("new addresses");
+    let to = |cell, from, to| Command::SetAddresses { cell, from, to };
+    log.write(&to(CELL, at(1), at(2))).expect("new addresses");
     let map = log.directory.map().expect("a universe");
     assert_eq!((map.version(), &map.cells()[&CELL]), (1, &at(2)));
-    for same in [
-        to(CELL, at(2)),
-        to(CELL, BTreeSet::new()),
-        to(CellId(8), at(3)),
-    ] {
-        assert_eq!(log.write(&same), Err(Refusal::SamePlace));
+    let refused = [
+        // A record of a task that stopped for a while: it brings nothing back.
+        (to(CELL, at(1), at(3)), STALE),
+        (to(CellId(8), at(2), at(3)), STALE),
+        (to(CELL, at(2), at(2)), Refusal::SamePlace),
+        (to(CELL, at(2), BTreeSet::new()), Refusal::SamePlace),
+    ];
+    for (command, refusal) in refused {
+        assert_eq!(log.write(&command), Err(refusal), "{command:?}");
+    }
+}
+
+#[test]
+fn a_command_ends_where_its_bytes_end() {
+    let commands = [
+        Command::Begin(origin()),
+        create("acme", ONE, 40, 200),
+        create_namespace(ACME, "eu", TWO, 300),
+        change(200, 201),
+        finish(ACME, "default", 200),
+        Command::SetAddresses {
+            cell: CELL,
+            from: at(1),
+            to: at(2),
+        },
+    ];
+    for command in commands {
+        let mut bytes = Directory::encode(&command);
+        for end in 0..bytes.len() {
+            assert_eq!(Directory::decode(&bytes[..end]), None);
+        }
+        bytes.push(0);
+        assert_eq!(Directory::decode(&bytes), None, "{command:?}");
     }
 }
 
@@ -354,14 +381,7 @@ fn bytes_that_no_record_builds_are_no_directory() {
     for end in 0..bytes.len() {
         assert_eq!(Directory::restore(&bytes[..end]), None);
     }
-    // The namespace of the cell is not pinned.
-    let own = format!("cell-{CELL}");
-    let own = own.as_bytes();
-    let start = bytes.windows(own.len()).rposition(|part| part == own);
-    // Then the id, no request, live, at a position: the next byte is the flag.
-    let flag = start.expect("the namespace of the cell") + own.len() + 8 + 1 + 1 + 9;
-    let mut other = bytes.clone();
-    assert_eq!(other[flag], 1);
-    other[flag] = 0;
-    assert_eq!(Directory::restore(&other), None);
+    let mut longer = bytes;
+    longer.push(0);
+    assert_eq!(Directory::restore(&longer), None);
 }
