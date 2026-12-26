@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 use journal_sim::level::Level;
 
 use crate::MACHINES;
+use crate::birth::{BORN, BY_ANOTHER, STOPPED, STOPPED_LAST};
 use crate::creator::TENANT_UNDER_FAULTS;
 use crate::guest;
 use crate::line::{BEFORE_IT_SERVES, IN_A_ROW, WHILE_IT_SERVES};
@@ -21,7 +22,9 @@ use crate::program::DONE_UNDER_FAULTS;
 use crate::whole::Part;
 
 /// What every level must do.
-const ALWAYS: [&str; 48] = [
+const ALWAYS: [&str; 50] = [
+    BORN,
+    "task of the directory",
     "journal created after the faults",
     "chain: a client lost its place",
     "chain: a client left in a write",
@@ -292,8 +295,12 @@ pub fn of(level: Level, machines: usize) -> Vec<&'static str> {
 
 /// What a night must do at some level. One seed in eight has every attack of
 /// `src/line.rs`, and a truncate while faults run needs a checkpoint. The three
-/// counts of `src/line.rs` say that its attacks strike at each moment.
-const NIGHT: [&str; 5] = [
+/// counts of `src/line.rs` say that its attacks strike at each moment. A controller must
+/// die after each step of the birth of the universe, and another one must finish.
+const NIGHT: [&str; 8] = [
+    BY_ANOTHER,
+    STOPPED,
+    STOPPED_LAST,
     BEFORE_IT_SERVES,
     WHILE_IT_SERVES,
     IN_A_ROW,

@@ -2,7 +2,7 @@
 //! holds them by name, and a record names them by id. A new controller folds
 //! the control journal, so a record must not look at every journal.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use paros_consensus::journal::JournalId;
 
@@ -15,6 +15,7 @@ use super::tenant::Tenant;
 pub(super) struct Index {
     tenants: BTreeMap<TenantId, TenantName>,
     journals: BTreeMap<JournalId, (NamespacePath, JournalName)>,
+    catalogs: BTreeSet<JournalId>,
 }
 
 impl Index {
@@ -23,6 +24,9 @@ impl Index {
         let mut index = Self::default();
         for (name, tenant) in tenants {
             index.add_tenant(tenant.id, name.clone());
+            index
+                .catalogs
+                .extend(tenant.namespaces.values().map(|one| one.catalog));
             for (namespace, journal, entry) in tenant.journals() {
                 let path = NamespacePath {
                     tenant: name.clone(),
@@ -40,6 +44,15 @@ impl Index {
 
     pub(super) fn add_journal(&mut self, id: JournalId, path: NamespacePath, name: JournalName) {
         self.journals.insert(id, (path, name));
+    }
+
+    pub(super) fn add_catalog(&mut self, id: JournalId) {
+        self.catalogs.insert(id);
+    }
+
+    /// Whether a journal or a catalog has the id `id`.
+    pub(super) fn uses(&self, id: JournalId) -> bool {
+        self.journals.contains_key(&id) || self.catalogs.contains(&id)
     }
 
     /// The name of the tenant `id`.

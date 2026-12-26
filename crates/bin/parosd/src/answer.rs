@@ -518,6 +518,7 @@ fn status(refusal: Refusal) -> Status {
         | Refusal::UnknownJournal
         | Refusal::Seated
         | Refusal::UsedId
+        | Refusal::NoUniverse
         | Refusal::TooFewMachines => Status::NotReady,
     }
 }

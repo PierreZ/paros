@@ -18,8 +18,8 @@ use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::RpcProviders;
 use paros_client::known::known;
 use paros_client::{
-    Client, ClientError, Description, JournalHandle, MachineId, Named, Owner, Patience, Seq,
-    TenantName, UniverseId, Who,
+    Client, ClientError, Description, JournalHandle, MachineId, Named, NamespacePath, Patience,
+    Seq, TenantName, UniverseId, Who,
 };
 use paros_journal::handle::{CallError, Page};
 use paros_protocol::{Health, HealthReply, MachinesRequest};
@@ -183,13 +183,13 @@ pub(crate) async fn gather_about<P: RpcProviders>(
             controller(&near, limits.answer, !slow.is_empty()),
             async {
                 match about {
-                    Some(path) if !path.is_own() => Default::default(),
+                    Some(path) if !is_of_a_cell(path) => Default::default(),
                     _ => of_the_cell(&near).await,
                 }
             },
             async {
                 match about {
-                    Some(path) if path.is_own() => None,
+                    Some(path) if is_of_a_cell(path) => None,
                     Some(path) => of_one(&near, path).await,
                     None => tenants(&near).await,
                 }
@@ -382,6 +382,12 @@ async fn of_the_cell<P: RpcProviders>(near: &Until<P>) -> (Option<UniverseId>, [
 
 type Tenants = BTreeMap<TenantName, Option<BTreeMap<JournalPath, JournalFact>>>;
 
+/// Whether `path` is in a namespace of paros that is not the one of the universe: the plan
+/// names the two journals there, and no list is necessary.
+fn is_of_a_cell(path: &JournalPath) -> bool {
+    path.is_own() && path.of != NamespacePath::of_universe()
+}
+
 /// The tenant of `path` with this journal only, or without it when the cell has no
 /// such journal.
 async fn of_one<P: RpcProviders>(near: &Until<P>, path: &JournalPath) -> Option<Tenants> {
@@ -404,13 +410,18 @@ async fn tenants<P: RpcProviders>(near: &Until<P>) -> Option<Tenants> {
         .await?
         .ok()?
         .into_iter()
-        .filter(|one| one.owner == Owner::Person)
         .map(|one| one.name);
+    // `of_the_cell` reads the two journals there.
+    let own = near.client.calls().cell().map(NamespacePath::of_cell);
     let lists = every(
         LISTS,
-        tenants.map(|name| async move {
+        tenants.map(|name| async {
             let journals = near.get(journals_of(&near.client, &name)).await;
-            (name, journals.and_then(Result::ok))
+            let mut journals = journals.and_then(Result::ok);
+            if let Some(journals) = &mut journals {
+                journals.retain(|path| Some(&path.of) != own.as_ref());
+            }
+            (name, journals)
         }),
     );
     let lists = lists.await;

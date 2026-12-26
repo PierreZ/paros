@@ -563,11 +563,26 @@ async fn nothing_in_paros(ctx: &SimContext, client: &Client<SimProviders>) -> Si
     let known = client.tenants().await.map_err(failed)?;
     let of_paros = known.iter().filter(|one| one.owner == Owner::Paros);
     assert!(of_paros.map(|one| &one.name).eq([&paros]), "{known:?}");
+    // The controller makes the universe when it comes to it.
+    let universe = client.namespace(NamespacePath {
+        tenant: paros.clone(),
+        namespace: NamespaceName::universe(),
+    });
+    let made = settled(ctx, async || match universe.list().await {
+        Err(ClientError::UnknownNamespace) => Err(ClientError::NotReady),
+        Ok(journals) if journals.is_empty() => Err(ClientError::NotReady),
+        said => said,
+    });
+    let made = made.await?.map_err(failed)?;
+    let made = made.iter().map(|(name, _)| name);
+    assert!(made.eq([&JournalName::directory()]));
     let namespaces = client.namespaces(&paros).await.map_err(failed)?;
-    let [own] = namespaces.as_slice() else {
-        return Err(failed(format!("one namespace of paros: {namespaces:?}")));
+    let (own, others): (Vec<_>, Vec<_>) = namespaces.iter().partition(|one| one.pinned);
+    let [own] = own.as_slice() else {
+        return Err(failed(format!("one namespace of the cell: {namespaces:?}")));
     };
-    assert!(own.pinned, "{own:?}");
+    let others = others.iter().map(|one| &one.name);
+    assert!(others.eq([&NamespaceName::universe()]), "{namespaces:?}");
     let path = NamespacePath {
         tenant: paros.clone(),
         namespace: NamespaceName::new("mine").expect("a name"),
@@ -598,7 +613,9 @@ async fn person_in_paros(ctx: &SimContext, own: &str) -> SimulationResult<()> {
     let of = format!("paros/{own}");
     let (control, election) = (format!("{of}/control"), format!("{of}/election"));
     let listed = parosctl(ctx, &["journal", "list", "paros"]).await?;
-    assert_eq!(listed, Ok(format!("JOURNAL\n{control}\n{election}\n")));
+    let directory = "paros/universe/directory";
+    let all = format!("JOURNAL\n{control}\n{election}\n{directory}\n");
+    assert_eq!(listed, Ok(all));
     let read = parosctl(ctx, &["journal", "read", &control, "--limit", "1"]).await?;
     assert!(read.as_ref().is_ok_and(|text| !text.is_empty()), "{read:?}");
     for words in [

@@ -115,6 +115,7 @@ mod tests {
             tenant: TenantId(1),
             control: JournalId(2),
             election: JournalId(3),
+            catalog: JournalId(0xCA),
         };
         let machines = (1..=5).map(|n| (MachineId(n), socket(n)));
         Cell::formed(&Plan::new(ids, machines, WriteLimits::DEFAULT).expect("a plan"))

@@ -692,6 +692,24 @@ fn a_controller_that_ignores_the_owner_turns_red() {
 }
 
 #[test]
+fn a_birth_that_no_controller_ends_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::NeverEndsTheBirth,
+        &["liveness: the directory does not say what the cell says"],
+    );
+}
+
+#[test]
+fn a_controller_that_begins_the_universe_again_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::BeginsAgain,
+        &["birth: the directory has 2 births"],
+    );
+}
+
+#[test]
 fn a_client_that_ignores_the_owner_turns_red() {
     turns_red(
         Level::Calm,

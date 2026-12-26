@@ -33,7 +33,8 @@
 //!   `status-mistakes-the-writer`,
 //!   `status-has-no-limit`, `registers-unasked`, `chain-keeps-its-end`,
 //!   `chain-trusts-silence`, `never-truncates`, `truncates-at-once`,
-//!   `stops-with-no-fault`, `never-seats`, `never-books`, `few-spares`, `books-lost`,
+//!   `stops-with-no-fault`, `never-seats`, `never-books`,
+//!   `never-ends-the-birth`, `begins-again`, `few-spares`, `books-lost`,
 //!   `opens-old`,
 //!   `opens-by-name-alone`, `lists-an-old-state`, `stores-another-value`,
 //!   `forgets-a-record`, `init-changes-the-plan`, `serves-any-cell`,
@@ -85,7 +86,7 @@ fn main() -> ExitCode {
              |status-mistakes-the-writer|status-has-no-limit\
              |registers-unasked|chain-keeps-its-end|chain-trusts-silence\
              |never-truncates|truncates-at-once|stops-with-no-fault\
-             |never-seats|never-books|few-spares|books-lost|opens-old\
+             |never-seats|never-books|never-ends-the-birth|begins-again|few-spares|books-lost|opens-old\
              |opens-by-name-alone|lists-an-old-state|stores-another-value|forgets-a-record\
              |init-changes-the-plan|serves-any-cell|names-no-cell\
              |forgets-the-namespace|serves-any-owner|writes-to-any-owner\
@@ -224,6 +225,8 @@ fn planted(name: &str) -> Option<Break> {
         "chain-keeps-its-end" => Break::ChainKeepsItsEnd,
         "chain-trusts-silence" => Break::ChainTrustsSilence,
         "never-books" => Break::NeverBooks,
+        "never-ends-the-birth" => Break::NeverEndsTheBirth,
+        "begins-again" => Break::BeginsAgain,
         "never-seats" => Break::NeverSeats,
         "few-spares" => Break::FewSpares,
         "books-lost" => Break::BooksLost,

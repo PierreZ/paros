@@ -7,7 +7,9 @@ use std::net::SocketAddr;
 use paros_consensus::journal::JournalId;
 
 use crate::cell::bytes::{Reader, Writer};
-use crate::cell::{CellId, NamespaceName, RequestId, TenantId, TenantName, UniverseId};
+use crate::cell::{
+    Cell, CellId, NamespaceName, NamespacePath, RequestId, TenantId, TenantName, UniverseId,
+};
 use crate::creation;
 
 /// What the first record of a directory says: the universe with one cell, and the
@@ -26,6 +28,25 @@ pub struct Origin {
     pub of_cell: JournalId,
     /// The catalog of `paros/universe`.
     pub of_universe: JournalId,
+}
+
+impl Origin {
+    /// What the first record of the directory says when `cell` made the universe, or
+    /// `None` when the cell does not hold `paros/universe`.
+    #[must_use]
+    pub fn of(cell: &Cell) -> Option<Self> {
+        let catalog = |path| Some(cell.namespace(&path).ok()?.catalog);
+        let machines = cell.machines().values();
+        let in_service = machines.filter(|one| one.in_service);
+        Some(Self {
+            universe: cell.universe(),
+            cell: cell.id(),
+            addresses: in_service.map(|one| one.socket).collect(),
+            paros: cell.control().tenant,
+            of_cell: catalog(NamespacePath::of_cell(cell.id()))?,
+            of_universe: catalog(NamespacePath::of_universe())?,
+        })
+    }
 }
 
 /// A record of the directory journal. Only the controller of the universe writes

@@ -17,6 +17,7 @@ use super::command::{Command, Created, Done, Refusal};
 use super::description::Description;
 use super::id::{
     CellId, JournalName, MachineId, NamespaceName, NamespacePath, RequestId, TenantId, TenantName,
+    UniverseId,
 };
 use super::index::Index;
 use super::placement::{self, Booking, Fault, LAST_ID, Wanted, free_after};
@@ -80,7 +81,10 @@ impl Missing {
 /// The state of a cell.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cell {
+    universe: UniverseId,
     id: CellId,
+    /// The plan says that the cell makes its universe, and no record began it.
+    owes_universe: bool,
     limits: WriteLimits,
     next_id: u64,
     machines: BTreeMap<MachineId, Machine>,
@@ -112,6 +116,7 @@ impl Cell {
         let own = Namespace {
             born: None,
             pinned: true,
+            catalog: plan.catalog(),
             journals: BTreeMap::from([
                 journal(JournalName::control(), plan.control()),
                 journal(JournalName::election(), plan.election()),
@@ -125,7 +130,9 @@ impl Cell {
         };
         let tenants = BTreeMap::from([(TenantName::paros(), paros)]);
         Self {
+            universe: plan.universe(),
             id: plan.cell(),
+            owes_universe: plan.makes_universe(),
             limits: plan.limits(),
             next_id: plan.free_id(),
             machines: machines.collect(),
@@ -133,6 +140,12 @@ impl Cell {
             index: Index::of(&tenants),
             tenants,
         }
+    }
+
+    /// The id of its universe.
+    #[must_use]
+    pub const fn universe(&self) -> UniverseId {
+        self.universe
     }
 
     /// The id of the cell.
@@ -270,7 +283,8 @@ impl Cell {
     }
 
     /// What `create_tenant(name)` under `request` asks the controller to do.
-    /// `drawn` is a random id for a new tenant.
+    /// `drawn` are random ids for a new tenant and for the catalog of its namespace
+    /// `default`.
     ///
     /// # Errors
     ///
@@ -281,7 +295,7 @@ impl Cell {
         &self,
         name: &TenantName,
         request: RequestId,
-        drawn: TenantId,
+        drawn: (TenantId, JournalId),
     ) -> Result<Creation<TenantId>, Refusal> {
         if name.is_reserved() {
             return Err(Refusal::ReservedName);
@@ -289,11 +303,14 @@ impl Cell {
         if let Some(known) = self.tenants.get(name) {
             return repeated(known.born, request, known.id).map(Creation::Done);
         }
-        self.new_tenant_id(drawn)?;
+        let (tenant, catalog) = drawn;
+        self.new_tenant_id(tenant)?;
+        self.new_journal_id(catalog)?;
         Ok(Creation::Write(Command::CreateTenant {
             name: name.clone(),
             request,
-            tenant: drawn,
+            tenant,
+            catalog,
         }))
     }
 
@@ -307,26 +324,92 @@ impl Cell {
     }
 
     /// What `create_namespace(path)` under `request` asks the controller to do.
+    /// `drawn` is a random id for the catalog of a new namespace.
     ///
     /// # Errors
     ///
     /// - [`Refusal::UnknownTenant`]: the cell has no such tenant.
     /// - [`Refusal::OfParos`]: the tenant belongs to Paros.
     /// - [`Refusal::NameTaken`]: another request created the namespace.
+    /// - [`Refusal::UsedId`]: draw another id and ask again.
     pub fn create_namespace(
         &self,
         path: &NamespacePath,
         request: RequestId,
+        drawn: JournalId,
     ) -> Result<Creation<()>, Refusal> {
         let tenant = self.of_a_person(&path.tenant)?;
         if let Some(known) = tenant.namespaces.get(&path.namespace) {
             return repeated(known.born, request, ()).map(Creation::Done);
         }
+        self.new_journal_id(drawn)?;
         Ok(Creation::Write(Command::CreateNamespace {
             name: path.namespace.clone(),
             request,
             tenant: tenant.id,
+            catalog: drawn,
         }))
+    }
+
+    /// The record that begins to make the universe, or `None` when the cell has none
+    /// to make. `drawn` is a random id for the catalog of `paros/universe`.
+    ///
+    /// The controller makes the universe in three steps, and each one looks at what
+    /// the last ones left: this record, then [`Cell::create_directory`], then the
+    /// first record of the directory
+    /// ([`Origin::of`](crate::universe::Origin::of)).
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::UsedId`]: draw another id and ask again.
+    pub fn begin_universe(
+        &self,
+        request: RequestId,
+        drawn: JournalId,
+    ) -> Result<Option<Command>, Refusal> {
+        if !self.owes_universe {
+            return Ok(None);
+        }
+        self.new_journal_id(drawn)?;
+        Ok(Some(Command::BeginUniverse {
+            request,
+            catalog: drawn,
+        }))
+    }
+
+    /// The record that creates the directory journal, or `None` when the cell does not
+    /// hold `paros/universe` or has the journal. `drawn` and `answers` are as in
+    /// [`Cell::create`].
+    ///
+    /// # Errors
+    ///
+    /// - [`Refusal::UsedId`]: draw another id and ask again.
+    /// - [`Refusal::TooFewMachines`]: ask again later.
+    pub fn create_directory(
+        &self,
+        request: RequestId,
+        drawn: JournalId,
+        answers: impl Fn(MachineId) -> bool,
+    ) -> Result<Option<Command>, Refusal> {
+        let path = NamespacePath::of_universe();
+        let Ok(namespace) = self.namespace(&path) else {
+            return Ok(None);
+        };
+        let name = JournalName::directory();
+        if namespace.journals.contains_key(&name) {
+            return Ok(None);
+        }
+        let paros = self.control().tenant;
+        self.birth(paros, path.namespace, name, request, drawn, answers)
+            .map(Some)
+    }
+
+    /// The booking of the directory journal, when the cell holds it.
+    #[must_use]
+    pub fn directory(&self) -> Option<&Booking> {
+        let namespace = self.namespace(&NamespacePath::of_universe()).ok()?;
+        let entry = namespace.journals.get(&JournalName::directory())?;
+        Some(&entry.booking)
     }
 
     /// What `create(name)` in the namespace `path` under `request` asks the controller
@@ -357,23 +440,38 @@ impl Cell {
             let journal = known.booking.journal;
             return repeated(known.born, request, journal).map(Creation::Done);
         }
+        let (tenant, namespace) = (tenant.id, path.namespace.clone());
+        self.birth(tenant, namespace, name.clone(), request, drawn, answers)
+            .map(Creation::Write)
+    }
+
+    /// The record of a new journal, which it places.
+    fn birth(
+        &self,
+        tenant: TenantId,
+        namespace: NamespaceName,
+        name: JournalName,
+        request: RequestId,
+        drawn: JournalId,
+        answers: impl Fn(MachineId) -> bool,
+    ) -> Result<Command, Refusal> {
         self.new_journal_id(drawn)?;
         let in_service = self.machines.iter().filter(|(_, one)| one.in_service);
         let machines = in_service.map(|(id, _)| (*id, answers(*id)));
         let wanted = Wanted {
-            tenant: tenant.id,
+            tenant,
             journal: drawn,
             shape: Shape::CELL,
         };
         let now = self.now();
         let booking = placement::place(wanted, machines, self.bookings(), &now, self.next_id)
             .ok_or(Refusal::TooFewMachines)?;
-        Ok(Creation::Write(Command::Create {
-            namespace: path.namespace.clone(),
-            name: name.clone(),
+        Ok(Command::Create {
+            namespace,
+            name,
             request,
             booking,
-        }))
+        })
     }
 
     /// The machine in service at the address of each lost one.
@@ -535,10 +633,10 @@ impl Cell {
         }
     }
 
-    /// Whether `id` can name a new journal. The id is unique in the cell, not
-    /// only in the tenant.
+    /// Whether `id` can name a new journal or a new catalog. The id is unique in the
+    /// cell, not only in the tenant.
     fn new_journal_id(&self, id: JournalId) -> Result<(), Refusal> {
-        if self.index.journal(id).is_some() || id == JournalId(0) {
+        if self.index.uses(id) || id == JournalId(0) {
             Err(Refusal::UsedId)
         } else {
             Ok(())
@@ -550,7 +648,7 @@ impl Cell {
         at: Seq,
         name: TenantName,
         request: RequestId,
-        id: TenantId,
+        (id, catalog): (TenantId, JournalId),
     ) -> Result<Done, Refusal> {
         if name.is_reserved() {
             return Err(Refusal::ReservedName);
@@ -559,13 +657,15 @@ impl Cell {
             return repeated(known.born, request, known.id).map(Done::CreatedTenant);
         }
         self.new_tenant_id(id)?;
+        self.new_journal_id(catalog)?;
         let born = Birth { request, at };
         let tenant = Tenant {
             id,
             owner: Owner::Person,
             born: Some(born),
-            namespaces: BTreeMap::from([(NamespaceName::default(), Namespace::new(born))]),
+            namespaces: BTreeMap::from([(NamespaceName::default(), Namespace::new(born, catalog))]),
         };
+        self.index.add_catalog(catalog);
         self.index.add_tenant(id, name.clone());
         self.tenants.insert(name, tenant);
         Ok(Done::CreatedTenant(Created { id, at }))
@@ -576,16 +676,44 @@ impl Cell {
         at: Seq,
         name: NamespaceName,
         request: RequestId,
-        tenant: TenantId,
+        (tenant, catalog): (TenantId, JournalId),
     ) -> Result<Done, Refusal> {
-        let tenant = self.index.tenant(tenant);
-        let tenant = tenant.and_then(|name| self.tenants.get_mut(name));
-        let namespaces = &mut tenant.ok_or(Refusal::UnknownTenant)?.namespaces;
-        if let Some(known) = namespaces.get(&name) {
+        let tenant = self.index.tenant(tenant).ok_or(Refusal::UnknownTenant)?;
+        let tenant = tenant.clone();
+        if let Some(known) = self.of_a_person(&tenant)?.namespaces.get(&name) {
             return repeated(known.born, request, ()).map(Done::CreatedNamespace);
         }
-        namespaces.insert(name, Namespace::new(Birth { request, at }));
-        Ok(Done::CreatedNamespace(Created { id: (), at }))
+        self.deploy(&tenant, name, Birth { request, at }, catalog)
+    }
+
+    fn begin(&mut self, at: Seq, request: RequestId, catalog: JournalId) -> Result<Done, Refusal> {
+        if !self.owes_universe {
+            return Err(Refusal::NoUniverse);
+        }
+        let NamespacePath { tenant, namespace } = NamespacePath::of_universe();
+        let done = self.deploy(&tenant, namespace, Birth { request, at }, catalog)?;
+        self.owes_universe = false;
+        Ok(done)
+    }
+
+    /// The new namespace `name` of `tenant` is in this cell.
+    fn deploy(
+        &mut self,
+        tenant: &TenantName,
+        name: NamespaceName,
+        born: Birth,
+        catalog: JournalId,
+    ) -> Result<Done, Refusal> {
+        self.new_journal_id(catalog)?;
+        let tenant = self.tenants.get_mut(tenant);
+        let namespaces = &mut tenant.ok_or(Refusal::UnknownTenant)?.namespaces;
+        namespaces.insert(name, Namespace::new(born, catalog));
+        self.index.add_catalog(catalog);
+        let created = Created {
+            id: (),
+            at: born.at,
+        };
+        Ok(Done::CreatedNamespace(created))
     }
 
     fn book(
@@ -703,9 +831,11 @@ impl Cell {
 
     /// Whether the plan made the tenant `paros`, the namespace of the cell and its
     /// two journals, and a record that this copy read made each other entry.
-    /// Only the namespace of the cell is pinned.
+    /// Only the namespace of the cell is pinned. The tenant `paros` has no other one
+    /// than `universe`, and has that one only when the cell began its universe.
     fn births_fit(&self) -> bool {
         let own = NamespacePath::of_cell(self.id);
+        let of_universe = NamespacePath::of_universe();
         let names = [JournalName::control(), JournalName::election()];
         // `None` is for an entry of the plan.
         let fits = |born: Option<Birth>, of_plan: bool| match born {
@@ -724,8 +854,10 @@ impl Cell {
                 && fits(tenant.born, of_paros)
                 && tenant.namespaces.iter().all(|(name, one)| {
                     let is_own = of_paros && *name == own.namespace;
+                    let is_universe = !self.owes_universe && *name == of_universe.namespace;
                     let mut journals = one.journals.iter();
                     one.pinned == is_own
+                        && (is_own || is_universe || !of_paros)
                         && fits(one.born, is_own)
                         && journals
                             .all(|(name, entry)| fits(entry.born, is_own && names.contains(name)))
@@ -759,6 +891,16 @@ impl Cell {
             }
         }
         let mut journals = BTreeSet::from([JournalId(0)]);
+        let namespaces = self
+            .tenants
+            .values()
+            .flat_map(|one| one.namespaces.values());
+        if !namespaces
+            .map(|one| one.catalog)
+            .all(|id| journals.insert(id))
+        {
+            return Err(Fault::UsedId);
+        }
         let mut tasks = BTreeSet::new();
         for booking in self.bookings() {
             booking.check(|machine| self.machines.contains_key(&machine))?;
@@ -805,12 +947,15 @@ impl StateMachine for Cell {
                 name,
                 request,
                 tenant,
-            } => self.found(at, name, request, tenant),
+                catalog,
+            } => self.found(at, name, request, (tenant, catalog)),
             Command::CreateNamespace {
                 name,
                 request,
                 tenant,
-            } => self.found_namespace(at, name, request, tenant),
+                catalog,
+            } => self.found_namespace(at, name, request, (tenant, catalog)),
+            Command::BeginUniverse { request, catalog } => self.begin(at, request, catalog),
             Command::Create {
                 namespace,
                 name,
@@ -833,7 +978,9 @@ impl StateMachine for Cell {
 
     fn checkpoint(&self) -> Vec<u8> {
         let mut out = Writer::new();
+        out.u64(self.universe.0);
         out.u64(self.id.0);
+        out.u8(u8::from(self.owes_universe));
         out.limits(self.limits);
         out.u64(self.next_id);
         out.u8(u8::from(self.last.is_some()));
@@ -855,7 +1002,9 @@ impl StateMachine for Cell {
     fn restore(bytes: &[u8]) -> Option<Self> {
         let mut input = Reader::new(bytes)?;
         let mut cell = Self {
+            universe: UniverseId(input.u64()?),
             id: CellId(input.u64()?),
+            owes_universe: input.flag()?,
             limits: input.limits()?,
             next_id: input.u64()?,
             last: {

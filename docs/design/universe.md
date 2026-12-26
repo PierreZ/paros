@@ -4,8 +4,9 @@ A **universe** is made of cells. A tenant has namespaces, and each **namespace**
 paros runs one universe with one cell, and this page says how it is prepared for many: a second
 cell must be an addition, not a change of a record, of a name or of a call.
 
-The page is a design. Of what it describes, the programs run the level of the cell only
-(`docs/design/cell.md`). The steps that build the rest are in
+The page is a design. Of what it describes, the programs run the level of the cell
+(`docs/design/cell.md`), and the first cell makes its universe with a directory that only names
+the cell. The steps that build the rest are in
 [#1409](https://github.com/PierreZ/paros/issues/1409) (the order of the work).
 
 It follows [Notes about cell-based
@@ -213,17 +214,21 @@ here need the control journal and the catalog only. So the loss of the directory
 namespace. A journal that is open needs none of the three for a write or a read.
 
 **The birth.** `parosctl cell init` forms the cell, and the tenant `paros` exists from then on. Its plan
-books two journals today, `control` and `election`, and will book three: the catalog of their
-namespace too. The first cell of a universe also makes the universe, and **the plan says so**: a
+books two journals, `control` and `election`, and names the id of the catalog of their namespace.
+The first cell of a universe also makes the universe, and **the plan says so**: a
 cell that joins has a plan with the same two ids, so nothing else tells the two apart. In a cell
 whose plan says it, the controller does this, in this order:
 
 1. In the control journal, one record: the birth of the universe began, and `paros/universe` is
-   deployed here, with the booking of its catalog. The controller draws the id of the catalog.
-2. It creates the journal `directory` in `paros/universe`, as "A creation" says.
+   deployed here. The controller draws the id of its catalog.
+2. It creates the journal `directory` in `paros/universe`.
 3. In the directory journal, **one record**: the universe id and the cell of the plan (#2125), the
    tenant `paros` with its two namespaces as `Live`, one row that gives all the buckets to this
    cell, and one override for each of the two namespaces.
+
+Until [#2138](https://github.com/PierreZ/paros/issues/2138) (the namespace controller), a catalog
+is an id and no journal: the names of all journals of the cell are in the control journal. So a
+cell has one journal more than its first two, and not one for each namespace.
 
 The next winner of the election of the cell finishes what a dead one began: it looks for each of
 the three in its journal, and does only what is not there. The record of step 1 stays when
@@ -263,11 +268,13 @@ both. That is a rule for whoever writes the map: [#2137](https://github.com/Pier
 (universe controller) and [#1433](https://github.com/PierreZ/paros/issues/1433) (the move of a
 namespace).
 
-Today no machine reads a directory. Its map is the one of its plan, with its own cell in every
+Today the controller of the cell makes the universe, and writes the addresses of the machines in
+service in the directory each time they change (`crates/bin/parosd/src/controller/universe.rs`).
+No machine reads the directory to answer a call: its map is the one of its plan, with its own cell in every
 row, and the addresses of the machines in service. The simulation gives machines a map of two
-cells (`crates/sim/parosd-sim/src/one_universe.rs`). The folds of the directory
-(`crates/lib/paros-control/src/universe/directory.rs`) and of a catalog
-(`crates/lib/paros-control/src/catalog.rs`) are built, and no program uses them yet.
+cells (`crates/sim/parosd-sim/src/one_universe.rs`). The fold of a catalog
+(`crates/lib/paros-control/src/catalog.rs`) is built, and no program uses it yet. The tenants of
+the persons are in the control journal.
 
 **"No such" is never said from an old state.** Decision 8 of `docs/design/cell.md` holds for each
 journal, with reads that began after the call. A machine says "no such tenant" from such a read of
@@ -356,6 +363,7 @@ the tenant and the namespace.
   has 0.
 - The state and the incarnation belong to the namespace, and its identity is the id of its catalog
   journal.
+- Until the namespace controller, a catalog is an id only.
 - The namespaces of Paros have a catalog too, so that no reader of a name has a second way.
 - The election of the universe comes before those of the namespaces.
 - The client library is the router, CRC16-XMODEM is the variant of the hash, a client

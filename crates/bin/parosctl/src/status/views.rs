@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
-use paros_client::{Description, TenantName};
+use paros_client::{Description, NamespacePath, TenantName};
 use paros_consensus::membership::QuorumSystem;
 use paros_control::cell::{CellId, IndexRole, Shape};
 use serde_json::{Value as Json, json};
@@ -306,7 +306,7 @@ impl JournalFact {
 
 /// How many records the journals of the tenants have.
 fn records(facts: &Facts) -> Option<u64> {
-    let journals = facts.tenants.as_ref()?.values();
+    facts.tenants.as_ref()?;
     let of_tenant = |journals: &Option<BTreeMap<_, JournalFact>>| {
         journals
             .as_ref()?
@@ -314,7 +314,7 @@ fn records(facts: &Facts) -> Option<u64> {
             .map(JournalFact::len)
             .sum::<Option<u64>>()
     };
-    journals.map(of_tenant).sum()
+    facts.of_persons().map(of_tenant).sum()
 }
 
 /// The machines in service, and how many of them answer.
@@ -837,6 +837,8 @@ fn node(node: SocketAddr, report: &Report) -> Result<(Answer, bool), CommandErro
 
 fn tenant(tenant: &TenantName, facts: &Facts, report: &Report) -> (Answer, bool) {
     let start = format!("{tenant}/");
+    let list = facts.tenants.as_ref().map(|all| all.get(tenant));
+    let is_whole = !matches!(list, None | Some(Some(None)));
     let facts = facts.named().into_iter();
     let facts: BTreeMap<String, &JournalFact> =
         facts.filter(|(name, _)| name.starts_with(&start)).collect();
@@ -883,14 +885,18 @@ fn tenant(tenant: &TenantName, facts: &Facts, report: &Report) -> (Answer, bool)
     });
     let available = lines.iter().all(|line| line.state.works());
     let records = facts.values().map(|fact| fact.len()).sum::<Option<u64>>();
+    let records = records.filter(|_| is_whole);
     let mut issues = sick(&of);
+    if !is_whole {
+        issues.push(format!("Nobody could list all the journals of {tenant}."));
+    }
     issues.extend(in_other_cells(report));
-    let sentence = verdict(&format!("tenant {tenant}"), lines, true, &issues);
+    let sentence = verdict(&format!("tenant {tenant}"), lines, is_whole, &issues);
     let is_own = *tenant == TenantName::paros();
     let note = is_own.then(|| ("Note", "used by paros".to_owned()));
     let values = [
         ("Journal health", health_of_all),
-        ("Journals", lines.len().to_string()),
+        ("Journals", number(is_whole.then_some(lines.len()))),
         ("Records", number(records)),
         ("Fault tolerance", tolerance),
     ];
@@ -900,7 +906,7 @@ fn tenant(tenant: &TenantName, facts: &Facts, report: &Report) -> (Answer, bool)
     let json = json!({
         "tenant": tenant.to_string(),
         "used_by_paros": is_own,
-        "available": works(lines, true),
+        "available": works(lines, is_whole),
         "state": worst.map(|_| word_of_all(state)),
         "reason": worst.and_then(reason),
         "can_lose_nodes": least.flatten(),
@@ -957,7 +963,11 @@ fn find<'a>(path: &JournalPath, facts: &'a Facts) -> Result<&'a JournalFact, Com
         facts.cell.ok_or(WHERE)?;
         let name = path.to_string();
         let mut own = facts.own().into_iter();
-        own.find_map(|(one, fact)| (one == name).then_some(fact))
+        let own = own.find_map(|(one, fact)| (one == name).then_some(fact));
+        if path.of == NamespacePath::of_universe() {
+            facts.tenants.as_ref().ok_or(WHERE)?;
+        }
+        own.or_else(|| facts.of_paros()?.get(path))
     } else {
         let journals = facts.tenants.as_ref().ok_or(WHERE)?.get(tenant);
         let journals = journals.ok_or_else(|| CommandError::NoTenant(tenant.clone()))?;

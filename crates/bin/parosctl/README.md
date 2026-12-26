@@ -61,7 +61,7 @@ Cell:
 Data:
   Journal health         - SHORT: a role that has no spare is down
   Tenants                - 1, and paros
-  Journals               - 1, and 2 of paros
+  Journals               - 1, and 3 of paros
   Records                - 3
   Fewest spares left     - 0
 

@@ -42,6 +42,8 @@ pub enum Command {
         request: RequestId,
         /// The id. The fold refuses one that the cell used before.
         tenant: TenantId,
+        /// The id for the catalog of its namespace `default`, which is new too.
+        catalog: JournalId,
     },
     /// The namespace `name` is born in `tenant`. Safe to repeat under the same
     /// `request`.
@@ -52,6 +54,17 @@ pub enum Command {
         request: RequestId,
         /// The tenant.
         tenant: TenantId,
+        /// The id for its catalog. The fold refuses one that the cell used before.
+        catalog: JournalId,
+    },
+    /// The cell begins to make its universe: the namespace `paros/universe` is here.
+    /// The fold takes this record one time, and only in a cell whose plan says it.
+    BeginUniverse {
+        /// The request of the controller.
+        request: RequestId,
+        /// The id for the catalog of the namespace. The fold refuses one that the
+        /// cell used before.
+        catalog: JournalId,
     },
     /// The journal `name` is born in `namespace` of the tenant of `booking`, on
     /// its machines. Safe to repeat under the same `request`.
@@ -139,6 +152,8 @@ pub enum Refusal {
     /// The id of the new tenant or journal is not new, or is zero: draw
     /// another one.
     UsedId,
+    /// The cell makes no universe, or it began to make it before.
+    NoUniverse,
     /// Fewer machines answer than a journal has members.
     TooFewMachines,
     /// The booking does not fit the cell.
@@ -169,6 +184,7 @@ impl fmt::Display for Refusal {
             Self::UnknownJournal => f.write_str("the namespace has no such journal"),
             Self::UnknownNamespace => f.write_str("the tenant has no such namespace"),
             Self::UsedId => f.write_str("the id is not new"),
+            Self::NoUniverse => f.write_str("the cell has no universe to make"),
             Self::TooFewMachines => f.write_str("too few machines answer to carry a journal"),
             Self::BadBooking(fault) => write!(f, "the booking does not fit the cell: {fault}"),
             Self::UnknownMachine(machine) => write!(f, "the cell does not know {machine}"),
@@ -187,6 +203,7 @@ const CREATE: u8 = 2;
 const CREATE_TENANT: u8 = 3;
 const SEAT: u8 = 4;
 const CREATE_NAMESPACE: u8 = 5;
+const BEGIN_UNIVERSE: u8 = 6;
 
 impl Command {
     /// The bytes of the command in a record.
@@ -208,21 +225,30 @@ impl Command {
                 name,
                 request,
                 tenant,
+                catalog,
             } => {
                 out.u8(CREATE_TENANT);
                 out.text(name.as_str());
                 out.u128(request.0);
                 out.u64(tenant.0);
+                out.u64(catalog.0);
             }
             Self::CreateNamespace {
                 name,
                 request,
                 tenant,
+                catalog,
             } => {
                 out.u8(CREATE_NAMESPACE);
                 out.text(name.as_str());
                 out.u128(request.0);
                 out.u64(tenant.0);
+                out.u64(catalog.0);
+            }
+            Self::BeginUniverse { request, catalog } => {
+                out.u8(BEGIN_UNIVERSE);
+                out.u128(request.0);
+                out.u64(catalog.0);
             }
             Self::Create {
                 namespace,
@@ -272,11 +298,17 @@ impl Command {
                 name: TenantName::new(input.text()?)?,
                 request: RequestId(input.u128()?),
                 tenant: TenantId(input.u64()?),
+                catalog: JournalId(input.u64()?),
             },
             CREATE_NAMESPACE => Self::CreateNamespace {
                 name: NamespaceName::new(input.text()?)?,
                 request: RequestId(input.u128()?),
                 tenant: TenantId(input.u64()?),
+                catalog: JournalId(input.u64()?),
+            },
+            BEGIN_UNIVERSE => Self::BeginUniverse {
+                request: RequestId(input.u128()?),
+                catalog: JournalId(input.u64()?),
             },
             CREATE => Self::Create {
                 namespace: NamespaceName::new(input.text()?)?,

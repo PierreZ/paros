@@ -34,6 +34,7 @@ fn plan(machines: u8) -> Plan {
         tenant: CELL,
         control: CONTROL,
         election: ELECTION,
+        catalog: JournalId(0xCA),
     };
     Plan::new(ids, machines, WriteLimits::DEFAULT).expect("a plan")
 }
@@ -49,7 +50,7 @@ fn namespace() -> NamespacePath {
 /// A cell with the tenant `acme` and `journals` journals in it, 1 and up.
 fn cell(machines: u8, journals: u64) -> Cell {
     let mut cell = Cell::formed(&plan(machines));
-    match cell.create_tenant(&acme(), RequestId(1), ACME) {
+    match cell.create_tenant(&acme(), RequestId(1), (ACME, JournalId(0xACA))) {
         Ok(Creation::Write(command)) => done(&mut cell, command),
         other => panic!("a new tenant: {other:?}"),
     }

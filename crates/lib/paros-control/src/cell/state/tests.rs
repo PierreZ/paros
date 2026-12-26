@@ -14,6 +14,7 @@ fn cell() -> Cell {
         tenant: TenantId(0xCE11),
         control: JournalId(0xC0),
         election: JournalId(0xE1),
+        catalog: JournalId(0xCA),
     };
     let machines = (1..=5).map(|n| {
         (
@@ -23,7 +24,7 @@ fn cell() -> Cell {
     });
     let plan = Plan::new(ids, machines, WriteLimits::DEFAULT).expect("a plan");
     let mut cell = Cell::formed(&plan);
-    let created = cell.create_tenant(&acme(), RequestId(1), ACME);
+    let created = cell.create_tenant(&acme(), RequestId(1), (ACME, JournalId(0xACA)));
     let Ok(Creation::Write(tenant)) = created else {
         panic!("a new tenant");
     };
@@ -72,7 +73,7 @@ fn a_state_that_mixes_the_owners_is_refused() {
         request: RequestId(9),
         at: Seq(0),
     };
-    let changes: [(&str, Change); 14] = [
+    let changes: [(&str, Change); 17] = [
         ("a person owns `paros`", |cell| {
             tenant(cell, &TenantName::paros()).owner = Owner::Person;
         }),
@@ -119,6 +120,19 @@ fn a_state_that_mixes_the_owners_is_refused() {
             orders.booking.tenant = TenantId(0xCE11);
             let name = JournalName::new("third").expect("a name");
             own(cell).journals.insert(name, orders);
+        }),
+        ("one more namespace of `paros`", |cell| {
+            let eu = Namespace::new(BORN, JournalId(0x0C));
+            let namespaces = &mut tenant(cell, &TenantName::paros()).namespaces;
+            namespaces.insert(NamespaceName::new("eu").expect("a name"), eu);
+        }),
+        ("a universe that no record began", |cell| {
+            let universe = Namespace::new(BORN, JournalId(0x0C));
+            let namespaces = &mut tenant(cell, &TenantName::paros()).namespaces;
+            namespaces.insert(NamespaceName::universe(), universe);
+        }),
+        ("two catalogs with one id", |cell| {
+            default(cell).catalog = JournalId(0xCA);
         }),
         ("no record made the journal of a person", |cell| {
             let journal = default(cell).journals.get_mut(&orders());

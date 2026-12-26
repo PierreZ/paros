@@ -622,7 +622,7 @@ impl InForce {
 /// The report of the cell of `plan` that is `cell`, whose machines are in `states` and
 /// whose `journals` are healthy, short of a node that no spare can replace, or
 /// short of a task with an index:
-/// the two of the cell, then the ones of the tenants. `controller` has the turn.
+/// the ones of paros, then the ones of the tenants. `controller` has the turn.
 pub(crate) fn truth(
     plan: Option<&Plan>,
     cell: &Cell,
@@ -724,8 +724,8 @@ pub(crate) fn truth(
         machines: Some(machines),
         controller: controller.map_or(Controller::None, Controller::At),
         tenants: Some(cell.tenants_of(Owner::Person).count()),
-        // The two journals of the cell are in no count.
-        count: Some(lines.len() - 2),
+        // The journals of paros are in no count.
+        count: Some(crate::creator::journals(cell).count()),
         tolerance: lines.iter().filter_map(|line| line.tolerance).min(),
         spares: lines.iter().filter_map(|line| line.spares).min(),
         journals: lines,

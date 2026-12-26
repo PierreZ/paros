@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use paros_consensus::journal::Seq;
+use paros_consensus::journal::{JournalId, Seq};
 
 use super::bytes::{Reader, Writer};
 use super::id::{JournalName, NamespaceName, RequestId, TenantId};
@@ -123,16 +123,20 @@ pub struct Namespace {
     pub born: Option<Birth>,
     /// Whether it stays in its cell for ever.
     pub pinned: bool,
+    /// The id of its catalog journal, which is its identity: another namespace never
+    /// has the same one. Nothing books this journal yet.
+    pub catalog: JournalId,
     /// Its journals by name.
     pub journals: BTreeMap<JournalName, JournalEntry>,
 }
 
 impl Namespace {
     /// The namespace that the record of `born` created. It has no journal yet.
-    pub(super) fn new(born: Birth) -> Self {
+    pub(super) fn new(born: Birth, catalog: JournalId) -> Self {
         Self {
             born: Some(born),
             pinned: false,
+            catalog,
             journals: BTreeMap::new(),
         }
     }
@@ -140,6 +144,7 @@ impl Namespace {
     fn write(&self, out: &mut Writer) {
         write_birth(out, self.born);
         out.u8(u8::from(self.pinned));
+        out.u64(self.catalog.0);
         out.count(self.journals.len());
         for (name, entry) in &self.journals {
             out.text(name.as_str());
@@ -152,6 +157,7 @@ impl Namespace {
         Some(Self {
             born: read_birth(input)?,
             pinned: input.flag()?,
+            catalog: JournalId(input.u64()?),
             journals: input.map(|input| {
                 let name = JournalName::new(input.text()?)?;
                 let entry = JournalEntry {

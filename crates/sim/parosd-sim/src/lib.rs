@@ -34,6 +34,7 @@
 //! - [`rot`]: ruins one store, where the fault engine allows it.
 //! - [`campaign`]: many seeds at one level.
 
+mod birth;
 pub mod campaign;
 mod chain;
 mod creator;

@@ -424,6 +424,7 @@ mod tests {
             tenant: TenantId(first + 2),
             control: JournalId(first + 3),
             election: JournalId(first + 4),
+            catalog: JournalId(first + 5),
         };
         let machines = (1..=5).map(|host| {
             let at = SocketAddr::from(([10, 0, net, host], 4500));

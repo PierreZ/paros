@@ -340,6 +340,7 @@ fn draw<P: RpcProviders>(
         tenant: TenantId(random.random()),
         control: JournalId(random.random()),
         election: JournalId(random.random()),
+        catalog: JournalId(random.random()),
     };
     Plan::new(ids, machines, limits).map_err(InitError::Plan)
 }

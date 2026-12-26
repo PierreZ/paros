@@ -380,6 +380,24 @@ impl Directory {
         Seq(self.last.map_or(0, |last| last.0 + 1))
     }
 
+    /// The record that the directory misses about the cell that holds it, or `None`.
+    /// `cell` is what the cell says now ([`Origin::of`]).
+    ///
+    /// The first record of all is the last step of the birth of the universe. Later
+    /// ones keep the addresses of the cell in the map.
+    #[must_use]
+    pub fn follow(&self, cell: &Origin) -> Option<Command> {
+        let Some(universe) = &self.universe else {
+            return Some(Command::Begin(cell.clone()));
+        };
+        let from = universe.map.cells().get(&cell.cell)?;
+        (*from != cell.addresses).then(|| Command::SetAddresses {
+            cell: cell.cell,
+            from: from.clone(),
+            to: cell.addresses.clone(),
+        })
+    }
+
     /// What the controller does next to create the tenant `name` for `request`. `tenant`
     /// and `catalog` are random ids for a new tenant.
     ///

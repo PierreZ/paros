@@ -172,6 +172,12 @@ pub enum Break {
     NeverSeats,
     /// No record that creates a journal lands, and the controller gets no answer.
     NeverBooks,
+    /// The first record of the directory never lands, and the controller gets no answer, so
+    /// the birth stops before its last step.
+    NeverEndsTheBirth,
+    /// The controller writes the first record of the directory two times, as one that does
+    /// not look whether the universe is born.
+    BeginsAgain,
     /// The controller books a new journal with no spares, one time in two.
     FewSpares,
     /// The controller books a new journal with a member on a machine that lost
@@ -301,6 +307,8 @@ impl Break {
             | Self::LeavesDeclared
             | Self::NeverSeats
             | Self::NeverBooks
+            | Self::NeverEndsTheBirth
+            | Self::BeginsAgain
             | Self::FewSpares
             | Self::BooksLost
             | Self::NeverTruncates

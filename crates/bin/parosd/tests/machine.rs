@@ -22,12 +22,16 @@ use moonpool_sim::{
     StorageProvider, TimeProvider, Workload,
 };
 use paros_client::{
-    CallError, Calls, Client, Formed, InitError, JournalHandle, Patience, Who, rpc_config,
+    CallError, Calls, Client, ClientError, Formed, InitError, JournalHandle, Patience, Who,
+    rpc_config,
 };
 use paros_consensus::NodeId;
 use paros_consensus::journal::JournalId;
 use paros_control::cell::health::TaskHealth;
-use paros_control::cell::{Booking, CellId, CellIds, MachineId, Plan, Task, TenantId, WriteLimits};
+use paros_control::cell::{
+    Booking, CellId, CellIds, Description, JournalName, MachineId, NamespaceName, NamespacePath,
+    Plan, Task, TenantId, TenantName, WriteLimits,
+};
 use paros_journal::config::Role;
 use paros_journal::shard;
 use paros_journal::wire::Members;
@@ -132,8 +136,8 @@ struct Started {
     /// The id of the machine at its last start, and what it found on the
     /// disk.
     found: Option<(MachineId, Found)>,
-    /// How many stores held files just before the last start.
-    stores: usize,
+    /// The stores that held files just before the last start.
+    stores: BTreeSet<String>,
     /// What all its starts recorded.
     metrics: Arc<MemoryMetrics>,
 }
@@ -147,7 +151,7 @@ impl Machines {
             runs: 0,
             ended: None,
             found: None,
-            stores: 0,
+            stores: BTreeSet::new(),
             metrics: Arc::default(),
         }))
     }
@@ -235,18 +239,20 @@ async fn cut(ctx: &SimContext, dir: &str) -> SimulationResult<()> {
     Ok(())
 }
 
-/// How many stores in `dir` hold files.
-async fn stores(ctx: &SimContext, dir: &str) -> SimulationResult<usize> {
+/// The stores in `dir` that hold files.
+async fn stores(ctx: &SimContext, dir: &str) -> SimulationResult<BTreeSet<String>> {
     let (storage, tasks) = (ctx.storage(), format!("{dir}/tasks"));
     if !storage.exists(&tasks).await.map_err(failed)? {
-        return Ok(0);
+        return Ok(BTreeSet::new());
     }
-    let mut count = 0;
+    let mut held = BTreeSet::new();
     for store in storage.list_dir(&tasks).await.map_err(failed)? {
         let files = storage.list_dir(&format!("{tasks}/{store}")).await;
-        count += usize::from(!files.map_err(failed)?.is_empty());
+        if !files.map_err(failed)?.is_empty() {
+            held.insert(store);
+        }
     }
-    Ok(count)
+    Ok(held)
 }
 
 /// One machine: [`parosd::run`], started as the operator says.
@@ -395,24 +401,25 @@ impl Workload for Operator {
         let machines: Vec<SocketAddr> = (1..=MACHINES).map(socket).collect();
         let patience = Patience::DEFAULT;
         let journals = JournalRpc::register(&rpc, &config).map_err(failed)?;
-        let client = Client::new(
-            providers.clone(),
-            rpc.clone(),
-            journals,
-            me,
-            machines.clone(),
-            patience,
-        );
+        let client = || {
+            let (providers, rpc, journals) = (providers.clone(), rpc.clone(), journals.clone());
+            Client::new(providers, rpc, journals, me, machines.clone(), patience)
+        };
+        // The client of the next cell on these machines.
+        let (client, next) = (client(), client());
         let calls = Calls::new(providers.clone(), rpc.clone(), machines.clone(), patience);
         // For a call that gets no answer to use.
         let hasty = Patience {
             total: Duration::from_secs(1),
             ..patience
         };
-        let hasty = Calls::new(providers.clone(), rpc.clone(), machines, hasty);
+        let hasty = Calls::new(providers.clone(), rpc.clone(), machines.clone(), hasty);
         let case = async {
             self.init(ctx).await?;
             let plan = join::plan(&calls).await.map_err(failed)?;
+            // The controller still makes the universe of the new cell. A case begins
+            // with a cell that has all its journals.
+            converges(ctx, || directory_misses(ctx, &client)).await?;
             match self.1 {
                 Case::LostDisks => lost_disks(ctx, &self.0, &client, &calls, &plan).await,
                 Case::HealedCell => healed_cell(ctx, &self.0, &client, &calls, &plan).await,
@@ -420,7 +427,7 @@ impl Workload for Operator {
                 Case::HalfHealedCell(halves) => {
                     half_healed_cell(ctx, &self.0, &client, &plan, halves).await
                 }
-                Case::OldDisk => old_disk(ctx, &self.0, &calls, &hasty, &plan).await,
+                Case::OldDisk => old_disk(ctx, &self.0, &client, &hasty, &plan).await,
                 Case::NeverHeals => never_heals(ctx, &self.0, &calls, &plan).await,
                 Case::OtherLimits => other_limits(ctx, &self.0).await,
                 Case::DamagedManifest => damaged_manifest(ctx, &self.0, &calls, &plan).await,
@@ -428,7 +435,9 @@ impl Workload for Operator {
                 Case::OtherCell => {
                     other_cell(ctx, &self.0, &calls, &plan).await?;
                     wrong_calls(ctx, &rpc, &calls).await?;
-                    waits_for(ctx, &self.0, &rpc, &calls, &plan).await
+                    waits_for(ctx, &self.0, &rpc, &calls, &plan).await?;
+                    // The controller of the last cell makes its universe too.
+                    converges(ctx, || directory_misses(ctx, &next)).await
                 }
                 Case::FailedRead => failed_read(ctx, &self.0, &providers, &rpc, &plan).await,
                 Case::NoMajority => no_majority(ctx, &self.0, &providers, &rpc, &plan).await,
@@ -486,15 +495,14 @@ impl Operator {
     }
 }
 
-/// The names of the tasks that `plan` books on `machine`, with a role that
+/// The names of the tasks that `journals` book on `machine`, with a role that
 /// `wanted` takes.
 fn tasks(
-    plan: &Plan,
+    journals: &[Booking],
     machine: MachineId,
     wanted: fn(Role) -> bool,
 ) -> impl Iterator<Item = String> {
-    let journals = [plan.control(), plan.election()].into_iter();
-    journals.flat_map(move |booking| {
+    journals.iter().flat_map(move |booking| {
         let here = booking.tasks();
         let here = here.filter(move |(role, on)| *on == machine && wanted(*role));
         here.map(|(role, _)| {
@@ -558,7 +566,10 @@ async fn lost_disks(
     let one = next();
     let old = plan.machines().iter().find(|(_, at)| **at == one);
     let old = *old.expect("a machine of the plan").0;
-    let runs = tasks(plan, old, |_| true);
+    let directory = directory(client).await.map_err(failed)?;
+    let directory = directory.expect("the cell has its directory");
+    let journals = [plan.control(), plan.election(), directory.booking()].map(Clone::clone);
+    let runs = tasks(&journals, old, |_| true);
     let runs = runs.map(|task| (task, TaskHealth::Runs)).collect();
     reports(ctx, calls, one, old, runs).await?;
 
@@ -572,9 +583,9 @@ async fn lost_disks(
     let (new, _) = machines.found(ctx, one).await?;
     // Before its seats: the nodes are lost, and it runs what keeps nothing on
     // disk and has an index.
-    let lost = tasks(plan, old, |role| matches!(role, Role::Node(_)));
+    let lost = tasks(&journals, old, |role| matches!(role, Role::Node(_)));
     let lost = lost.map(|task| (task, TaskHealth::Lost));
-    let index = tasks(plan, old, |role| {
+    let index = tasks(&journals, old, |role| {
         matches!(
             role,
             Role::ProxyLeader(_) | Role::Batcher(_) | Role::Unbatcher(_)
@@ -832,6 +843,50 @@ async fn converges<F: Future<Output = Option<String>>>(
     Ok(())
 }
 
+/// The directory of the universe, once the cell books it. It asks for a name only when
+/// the cell has it, so no machine counts a refused call.
+async fn directory(client: &Client<SimProviders>) -> Result<Option<Description>, ClientError> {
+    let universe = NamespacePath {
+        tenant: TenantName::paros(),
+        namespace: NamespaceName::universe(),
+    };
+    let namespaces = client.namespaces(&universe.tenant).await?;
+    if !namespaces.iter().any(|one| one.name == universe.namespace) {
+        return Ok(None);
+    }
+    let (namespace, name) = (client.namespace(universe), JournalName::directory());
+    if !namespace.list().await?.iter().any(|(one, _)| *one == name) {
+        return Ok(None);
+    }
+    namespace.describe(&name).await.map(Some)
+}
+
+/// What the directory of the universe still misses: the cell books it, and the
+/// simulation counts whole copies of it.
+async fn directory_misses(ctx: &SimContext, client: &Client<SimProviders>) -> Option<String> {
+    let journal = match directory(client).await {
+        Ok(Some(description)) => description.booking().journal,
+        said => return Some(format!("no directory: {said:?}")),
+    };
+    let pools = [shard::node_pool(journal), shard::matchmaker_pool(journal)];
+    let mut undeclared = pools.iter().filter(|pool| ctx.shards().get(pool).is_none());
+    let its_own = format!("journal {} ", journal.0);
+    undeclared
+        .next()
+        .map(|pool| format!("no {pool}"))
+        .or_else(|| copies_missed(ctx, &its_own))
+}
+
+/// The first shard, of those whose name begins with `of`, with so few whole copies that
+/// it can lose none.
+fn copies_missed(ctx: &SimContext, of: &str) -> Option<String> {
+    let shards = ctx.shards();
+    let names = shards.names().into_iter();
+    let mut weak = names.filter(|name| name.starts_with(of) && shards.slack(name) == Some(0));
+    weak.next()
+        .map(|name| format!("{name} has too few whole copies"))
+}
+
 /// What the cell still misses after another machine than `old` started at the
 /// address `at`: the new one is registered in its place, and the simulation
 /// counts its new nodes and matchmakers, once the controller gave it the seats
@@ -865,10 +920,11 @@ async fn replacement_misses(
 async fn old_disk(
     ctx: &SimContext,
     machines: &Machines,
-    calls: &Calls<SimProviders>,
+    client: &Client<SimProviders>,
     hasty: &Calls<SimProviders>,
     plan: &Plan,
 ) -> SimulationResult<()> {
+    let calls = client.calls();
     let one = socket(1);
     let old = plan.machines().iter().find(|(_, at)| **at == one);
     let old = *old.expect("a machine of the plan").0;
@@ -901,7 +957,8 @@ async fn old_disk(
     };
     machines.start(ctx, one, down).await?;
     let known = join::known(calls).await.map_err(failed)?;
-    for journal in &known.journals {
+    let directory = directory(client).await.map_err(failed)?;
+    for journal in known.journals.iter().chain(&directory) {
         for (role, on) in journal.booking().tasks() {
             if let Role::Replica(index) = role
                 && on == old
@@ -987,7 +1044,7 @@ async fn damaged_manifest(
     let kept = (first, Found::Manifest);
     assert_eq!(machines.found(ctx, machine).await?, kept);
 
-    let held = || machines.with(&machine.ip().to_string(), |started| started.stores);
+    let held = || machines.with(&machine.ip().to_string(), |started| started.stores.len());
     let damaged = Life {
         fault: Some(Fault::Damaged),
         ..FIRST
@@ -1020,7 +1077,7 @@ async fn damaged_manifest(
 async fn cut_deletion(ctx: &SimContext, machines: &Machines, plan: &Plan) -> SimulationResult<()> {
     let member = plan.control().matchmakers.members.values().next();
     let machine = plan.machines()[member.expect("a first matchmaker")];
-    let held = || machines.with(&machine.ip().to_string(), |started| started.stores);
+    let held = || machines.with(&machine.ip().to_string(), |started| started.stores.clone());
     machines.start(ctx, machine, FIRST).await?;
     let whole = held();
     let left = Life {
@@ -1037,7 +1094,9 @@ async fn cut_deletion(ctx: &SimContext, machines: &Machines, plan: &Plan) -> Sim
     assert_eq!(machines.end(ctx, machine).await?, None, "the machine runs");
     // It deleted the rest of each lost store, and starts again without it.
     machines.start(ctx, machine, FIRST).await?;
-    assert!(held() < whole, "the lost stores are gone");
+    let mut kept = held().into_iter().filter(|store| whole.contains(store));
+    let lost = kept.find(|store| store.contains("-matchmaker-"));
+    assert_eq!(lost, None, "the lost stores are gone");
     assert_eq!(machines.end(ctx, machine).await?, None, "the machine runs");
     Ok(())
 }
@@ -1151,7 +1210,8 @@ async fn no_majority(
         let metrics = machines.with(&up.ip().to_string(), |one| Arc::clone(&one.metrics));
         metrics.value(CALLS.definition(), &[call, outcome])
     };
-    assert!(ended("Catalog.list_tenants", "again") >= Some(10));
+    let again = ended("Catalog.list_tenants", "again");
+    assert!(again >= Some(10), "{again:?}");
     assert!(ended("Catalog.list_tenants", "ok") >= Some(1));
     assert_eq!(ended("Catalog.list_tenants", "refused"), Some(0));
     // This answer needs no read.
@@ -1175,7 +1235,7 @@ async fn no_majority(
     assert!(list(&calls).await.is_ok(), "the machine reads again");
     let took = ctx.time().now().saturating_sub(asked);
     assert!(took < READS_AGAIN, "the machine reads again after {took:?}");
-    Ok(())
+    converges(ctx, async || copies_missed(ctx, "")).await
 }
 
 /// The ids of the machines that the cell of `calls` knows.
@@ -1398,6 +1458,7 @@ async fn form(
         tenant: TenantId(1),
         control: JournalId(1),
         election: JournalId(2),
+        catalog: JournalId(0xCA),
     };
     let other = Plan::new(ids, plan.machines().clone(), plan.limits()).expect("a plan");
     let request = FormRequest {

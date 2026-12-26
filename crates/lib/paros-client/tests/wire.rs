@@ -28,12 +28,15 @@ fn journals(limits: WriteLimits, lost: u8) -> [Description; 3] {
         tenant: TenantId(u64::MAX),
         control: JournalId(2),
         election: JournalId(3),
+        catalog: JournalId(0xCA),
     };
     let plan = Plan::new(ids, machines, limits).expect("a plan");
     let mut cell = Cell::formed(&plan);
     let (acme, orders) = (TenantName::new("acme"), JournalName::new("orders"));
     let (acme, orders) = (acme.expect("a name"), orders.expect("a name"));
-    let Ok(Creation::Write(tenant)) = cell.create_tenant(&acme, RequestId(1), TenantId(7)) else {
+    let Ok(Creation::Write(tenant)) =
+        cell.create_tenant(&acme, RequestId(1), (TenantId(7), JournalId(0xACA)))
+    else {
         panic!("a new name");
     };
     assert!(cell.apply(Seq(0), tenant).is_ok());

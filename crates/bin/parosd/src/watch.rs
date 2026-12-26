@@ -8,13 +8,16 @@ use paros_journal_moonpool::storage::NodeImage;
 use paros_metrics::Metrics;
 use paros_replicated_state_machine::journal::Journal;
 
-/// One of the two journals that a cell keeps for itself.
+/// One of the journals that a machine itself calls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CellJournal {
     /// The one that holds the state of the cell. The controller leads it.
     Control,
     /// The one that elects the controller. Nobody leads it.
     Election,
+    /// The one that holds the state of the universe. The controller of the cell that
+    /// has it leads it.
+    Directory,
 }
 
 /// What a machine found on its disk when it started.
@@ -62,7 +65,7 @@ pub trait Watch {
     /// The network of a task.
     type Network<N: Network>: Network;
 
-    /// A journal of the cell that the machine itself calls.
+    /// A journal that the machine itself calls.
     type Journal<J: Journal>: Journal;
 
     /// Where the numbers of the machine go.
@@ -97,8 +100,8 @@ pub trait Watch {
     fn network<N: Network>(&self, task: Task, network: N) -> Self::Network<N>;
 
     /// The machine calls `journal`, which `description` describes, through
-    /// `handle`: its reader of the control journal, its candidate or its
-    /// controller.
+    /// `handle`: its reader of the control journal, its candidate, its controller or
+    /// the part of it that keeps the directory.
     fn journal<J: Journal>(
         &self,
         journal: CellJournal,

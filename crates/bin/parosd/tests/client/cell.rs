@@ -386,12 +386,13 @@ impl<J: Journal> Journal for Watching<'_, J> {
     }
 }
 
-/// What `record` of a control journal creates.
+/// What `record` of a control journal creates for a person.
 fn creates(record: &Value) -> Option<Creates> {
     let Some(Record::Command(command)) = Record::decode(record.as_bytes()) else {
         return None;
     };
     match Cell::decode(&command)? {
+        Command::Create { name, .. } if name == JournalName::directory() => None,
         Command::Create { .. } => Some(Creates::Journal),
         Command::CreateNamespace { .. } => Some(Creates::Namespace),
         _ => None,

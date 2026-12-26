@@ -77,6 +77,7 @@ returns only on an error.
   controller while the machine has the turn. `src/controller/create.rs`: how
   it creates a tenant or a journal. `src/controller/seats.rs`: how it gives the
   seats of a lost machine to the one that replaced it.
+  `src/controller/universe.rs`: how it makes the universe and keeps its directory.
 - `src/journal.rs`: opens the two journals of the cell.
 - `src/tasks.rs`: runs the tasks of paros-journal, each on its own store.
 - `src/metrics.rs`: every number of a machine, with its meaning. The machine

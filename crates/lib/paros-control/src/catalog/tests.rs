@@ -18,6 +18,7 @@ fn catalog() -> Catalog {
         tenant: TenantId(4),
         control: JournalId(5),
         election: JournalId(6),
+        catalog: JournalId(0xCA),
     };
     let machines = (1..=5).map(|n| {
         let socket = SocketAddr::from(([10, 0, 0, n], 4500));

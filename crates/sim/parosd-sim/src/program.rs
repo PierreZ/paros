@@ -59,7 +59,7 @@ use paros_client::{
     JournalReceiver, ListedTenant, Patience, Universe, forming, rpc_config,
 };
 use paros_consensus::NodeId;
-use paros_consensus::journal::{JournalId, JournalView, Seq};
+use paros_consensus::journal::{JournalId, JournalView, LeaderUuid, Seq};
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
 use paros_control::cell::{
     Booking, Cell, CellIds, Description, IndexRole, MachineId, NamespaceName, NamespacePath, Plan,
@@ -73,6 +73,7 @@ use paros_replicated_state_machine::journal::Page;
 use parosctl::status::{MachineState, Report};
 use parosd::join::{self, JoinError};
 
+use crate::birth;
 use crate::campaign::Tally;
 use crate::chain::{self, Chain, Writer};
 use crate::creator::{Created, Creator, JOURNALS, TENANT, asked_journals, journal_name, journals};
@@ -253,6 +254,10 @@ enum Pen<'a, 'c> {
     Controller(&'a Creator),
     /// The candidates of the election: they renew their sessions.
     Candidates,
+    /// Nobody writes: the controller keeps the directory, and has nothing to say of a cell
+    /// that stays the same. So the program takes the place of the writer, which is a call
+    /// that the journal orders too. The controller takes it back at its next record.
+    Nobody,
     /// A client of a created journal.
     Client(&'a Mutex<Writer<'c>>),
 }
@@ -611,6 +616,7 @@ fn with_other_ids(plan: &Plan) -> Plan {
         tenant: plan.control().tenant,
         control: plan.election().journal,
         election: plan.control().journal,
+        catalog: plan.catalog(),
     };
     let machines = plan.machines().iter().map(|(id, at)| (*id, *at));
     Plan::new(ids, machines, LIMITS).expect("a plan with the same parts")
@@ -1401,11 +1407,15 @@ impl Runtime {
         Ok(true)
     }
 
-    /// Is `id` one of the two journals of the cell itself?
+    /// Is `id` one of the journals of the cell itself, or the directory?
     fn is_of_the_cell(&self, id: JournalId) -> bool {
-        self.record.plan().is_some_and(|plan| {
-            let own = [plan.control(), plan.election()];
-            own.iter().any(|booking| booking.journal == id)
+        self.record.reigns().cell().is_some_and(|cell| {
+            let own = [
+                Some(cell.control()),
+                Some(cell.election()),
+                cell.directory(),
+            ];
+            own.into_iter().flatten().any(|one| one.journal == id)
         })
     }
 
@@ -1560,8 +1570,13 @@ impl Runtime {
         }
         // Only now: a machine that starts again loses what a judge above looks for.
         let cell = Box::pin(self.starts_again(&creator)).await?;
-        // For `true_health`: the two journals of the cell settled before.
-        for booking in [cell.control(), cell.election()] {
+        // For `true_health`: the journals of the cell settled before.
+        let own = [
+            Some(cell.control()),
+            Some(cell.election()),
+            cell.directory(),
+        ];
+        for booking in own.into_iter().flatten() {
             let journal = cell.describe(booking);
             let old = self.lose_old_ids(&journal, self.far());
             self.step(Part::Journals, "a journal of the cell loses old ids", old)
@@ -1685,9 +1700,88 @@ impl Runtime {
         let shorter = self.gets_shorter(control, creator, end);
         let shorter = self.step(Journals, "the control journal gets shorter", shorter);
         let created = self.created_work(end);
-        future::try_join3(Box::pin(stays), Box::pin(shorter), Box::pin(created)).await?;
+        let universe = self.universe_works(end);
+        future::try_join4(
+            Box::pin(stays),
+            Box::pin(shorter),
+            Box::pin(created),
+            Box::pin(universe),
+        )
+        .await?;
         self.step(Journals, "the state is read", self.reads_cell(control, end))
             .await
+    }
+
+    /// The cell has made its universe. The directory settles, and says of the cell what the
+    /// cell says ([`crate::birth`]).
+    async fn universe_works(&self, end: Duration) -> SimulationResult<()> {
+        use Part::{Controller, Journals};
+        let made = async {
+            loop {
+                let cell = self.cell();
+                if let Some(booking) = cell.directory() {
+                    return Ok(cell.describe(booking));
+                }
+                if self.over(end) {
+                    return Err(failed("liveness: the cell does not make its universe"));
+                }
+                self.sleep_up_to(POLL).await?;
+            }
+        };
+        let directory = self
+            .step(Controller, "the cell makes its universe", made)
+            .await?;
+        let old = self.lose_old_ids(&directory, end);
+        self.step(Journals, "the directory loses old ids", old)
+            .await?;
+        let config = directory.config();
+        let followed = self.directory_follows(&config, end);
+        self.step(Controller, "the directory follows the cell", followed)
+            .await?;
+        let settled = self.settles_alone(&config, Pen::Nobody, end, &[]);
+        self.step(Journals, "the directory settles", settled)
+            .await?;
+        let followed = self.directory_follows(&config, end);
+        self.step(Controller, "the directory still follows the cell", followed)
+            .await?;
+        self.record.count(birth::BORN);
+        Ok(())
+    }
+
+    /// Waits until the directory of `config` says what the cell says.
+    async fn directory_follows(
+        &self,
+        config: &JournalConfig,
+        end: Duration,
+    ) -> SimulationResult<()> {
+        let (journal, receiver) = self.open(config)?;
+        let follows = async {
+            loop {
+                // The controller never makes this journal shorter.
+                let mut records = Vec::new();
+                let whole = loop {
+                    match journal.read(Seq(records.len() as u64), 64).await {
+                        Ok(page) => {
+                            records.extend(page.records);
+                            if records.len() as u64 >= page.view.next_seq.0 {
+                                break true;
+                            }
+                        }
+                        Err(CallError::Unknown) => break false,
+                        Err(error) => return Err(refused(&error)),
+                    }
+                };
+                if whole && birth::judge(&self.cell(), &records).map_err(failed)? {
+                    return Ok(());
+                }
+                if self.over(end) {
+                    let why = "liveness: the directory does not say what the cell says";
+                    return Err(failed(why));
+                }
+                self.sleep_up_to(POLL).await?;
+            }
+        };
+        receiving(follows, receiver).await
     }
 
     /// Each created journal loses the ids of machines that left, settles and is
@@ -3038,6 +3132,11 @@ impl Runtime {
                     Pen::Controller(creator)
                 } else if booking.journal == plan.election().journal {
                     Pen::Candidates
+                } else if cell
+                    .directory()
+                    .is_some_and(|one| one.journal == booking.journal)
+                {
+                    Pen::Nobody
                 } else {
                     let created = journals(cell)
                         .find(|one| one.entry.booking.journal == booking.journal)
@@ -3272,7 +3371,30 @@ impl Runtime {
         match pen {
             Pen::Controller(creator) => creator.create_tenant(end).await,
             Pen::Candidates => self.grows(journal, end).await,
+            Pen::Nobody => self.takes(journal, end).await,
             Pen::Client(writer) => writer.lock().await.write_one(end).await,
+        }
+    }
+
+    /// Takes the place of the writer of `journal`. `false` when that did not happen before
+    /// `end`.
+    async fn takes(&self, journal: &SimHandle, end: Duration) -> SimulationResult<bool> {
+        let new = LeaderUuid(self.ctx.random().random());
+        loop {
+            if let Some(view) = view(journal).await? {
+                if view.leader == Some(new) {
+                    return Ok(true);
+                }
+                match journal.set_leader(Some(new), view.leader).await {
+                    Ok(_) => return Ok(true),
+                    Err(CallError::LeaderRefused(_) | CallError::Unknown) => {}
+                    Err(error) => return Err(refused(&error)),
+                }
+            }
+            if self.over(end) {
+                return Ok(false);
+            }
+            self.sleep_up_to(POLL).await?;
         }
     }
 
@@ -3354,6 +3476,7 @@ mod tests {
             tenant: TenantId(1),
             control: JournalId(2),
             election: JournalId(3),
+            catalog: JournalId(0xCA),
         };
         let machines = (1..=5).map(|n| {
             let ip = [10, 0, 0, u8::try_from(n).expect("small")];

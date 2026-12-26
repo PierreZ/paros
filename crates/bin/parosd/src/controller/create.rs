@@ -201,10 +201,18 @@ pub(super) enum Next {
     Write(Box<Command>),
 }
 
+/// How a write of the controller ended.
+pub(super) enum Wrote {
+    /// Another writer has the journal, or the controller did not write.
+    Nothing,
+    /// The write has no answer: the rules of the reign settle it.
+    Unknown,
+    /// The state took the record.
+    Record(Outcome),
+}
+
 /// Creates with random ids until one is free.
-fn draw<I>(
-    mut create: impl FnMut() -> Result<Creation<I>, Refusal>,
-) -> Result<Creation<I>, Refusal> {
+pub(super) fn draw<T>(mut create: impl FnMut() -> Result<T, Refusal>) -> Result<T, Refusal> {
     let mut created = create();
     for _ in 1..DRAWS {
         if !matches!(created, Err(Refusal::UsedId)) {
@@ -255,37 +263,47 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
             }
             Next::Write(command) => *command,
         };
-        // Time passed since the last step.
-        if self.step() != Step::Serve {
-            self.declared = None;
-            asked.not_ready();
-            return Ok(());
-        }
-        if let Some(declared) = &mut self.declared {
-            declared.sent = true;
-        }
-        let written = self.member.propose(&command).await;
-        hint!(
-            "parosd: the cell controller wrote a record and did not answer",
-            0.5
-        )
-        .await;
-        match self.ended(&written).await? {
-            Answer::Refused => asked.not_ready(),
-            Answer::Unknown => self.asked = Some(asked),
-            Answer::Done => {
-                let outcome = written.map(|applied| applied.outcome);
-                let outcome = outcome.expect("the write is done");
-                if let Some(mut declared) = self.declared.take() {
-                    declared.sent = outcome.is_ok();
-                }
-                // The answer can be lost on its way.
+        match self.write(&command).await? {
+            Wrote::Nothing => asked.not_ready(),
+            Wrote::Unknown => self.asked = Some(asked),
+            // The answer can be lost on its way.
+            Wrote::Record(outcome) => {
                 if !buggify_named!("parosd: the answer of the cell controller is lost", 0.4) {
                     asked.answer(outcome);
                 }
             }
         }
         Ok(())
+    }
+
+    /// Writes `command`, which [`Reigning::book`] declared when it books a journal.
+    pub(super) async fn write(&mut self, command: &Command) -> Result<Wrote, MachineError> {
+        // Time passed since the last step.
+        if self.step() != Step::Serve {
+            self.declared = None;
+            return Ok(Wrote::Nothing);
+        }
+        if let Some(declared) = &mut self.declared {
+            declared.sent = true;
+        }
+        let written = self.member.propose(command).await;
+        hint!(
+            "parosd: the cell controller wrote a record and did not answer",
+            0.5
+        )
+        .await;
+        Ok(match self.ended(&written).await? {
+            Answer::Refused => Wrote::Nothing,
+            Answer::Unknown => Wrote::Unknown,
+            Answer::Done => {
+                let outcome = written.map(|applied| applied.outcome);
+                let outcome = outcome.expect("the write is done");
+                if let Some(mut declared) = self.declared.take() {
+                    declared.sent = outcome.is_ok();
+                }
+                Wrote::Record(outcome)
+            }
+        })
     }
 
     /// The state of the cell, which the controller read to its end.
@@ -301,8 +319,10 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
                 let Some(cell) = self.cell() else {
                     return Ok(Next::NotReady);
                 };
-                let created =
-                    draw(|| cell.create_tenant(name, *request, TenantId(random.random())));
+                let created = draw(|| {
+                    let ids = (TenantId(random.random()), JournalId(random.random()));
+                    cell.create_tenant(name, *request, ids)
+                });
                 Ok(match created {
                     Ok(Creation::Done(known)) => Next::Answer(Ok(Done::CreatedTenant(known))),
                     Ok(Creation::Write(command)) => Next::Write(Box::new(command)),
@@ -317,7 +337,9 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
                 let Some(cell) = answer::current(self.cell(), *position) else {
                     return Ok(Next::NotReady);
                 };
-                Ok(match cell.create_namespace(path, *request) {
+                let created =
+                    draw(|| cell.create_namespace(path, *request, JournalId(random.random())));
+                Ok(match created {
                     Ok(Creation::Done(known)) => Next::Answer(Ok(Done::CreatedNamespace(known))),
                     Ok(Creation::Write(command)) => Next::Write(Box::new(command)),
                     Err(refusal) => Next::Answer(Err(refusal)),
@@ -363,7 +385,11 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
 
     /// Declares the new journal of `command`, then looks whether each machine
     /// of its booking that answered still has its id.
-    async fn book(&mut self, command: Command, view: &View) -> Result<Next, MachineError> {
+    pub(super) async fn book(
+        &mut self,
+        command: Command,
+        view: &View,
+    ) -> Result<Next, MachineError> {
         let (Some(cell), Command::Create { booking, .. }) = (self.cell(), &command) else {
             return Err(MachineError::Broken(format!("no booking: {command:?}")));
         };

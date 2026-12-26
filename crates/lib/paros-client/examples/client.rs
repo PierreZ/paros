@@ -372,6 +372,7 @@ impl Process for MachineProcess {
             tenant: TenantId(1),
             control: JournalId(2),
             election: JournalId(3),
+            catalog: JournalId(0xCA),
         };
         let plan = Plan::new(ids, machines, WriteLimits::DEFAULT).map_err(failed)?;
         let machine = Machine {

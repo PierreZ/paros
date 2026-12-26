@@ -14,7 +14,7 @@ use super::placement::{Booking, Seats};
 use super::plan::WriteLimits;
 use super::shape::{IndexRole, IndexSeat, Shape};
 
-const VERSION: u8 = 3;
+const VERSION: u8 = 4;
 
 pub(crate) struct Writer(Vec<u8>);
 

@@ -3,8 +3,8 @@
 //!
 //! A guest asks the cell for what belongs to Paros, with the client that every
 //! person has: a tenant with a reserved name, a namespace and a journal in the
-//! tenant `paros`, and a write to the control journal or to the journal of the
-//! election. It does so while the faults run on half of the seeds, and on each
+//! tenant `paros`, and a write to the control journal, to the journal of the
+//! election or to the directory of the universe. It does so while the faults run on half of the seeds, and on each
 //! seed after them. Each time the cell or the client must refuse, and name the
 //! reason. The guest reads the journals, as a person can.
 //!
@@ -24,6 +24,7 @@ use paros_client::{
 
 use crate::creator::journal_name;
 use crate::failed;
+use crate::one_universe;
 use crate::planted::Break;
 use crate::program::seen;
 use crate::record::Record;
@@ -129,7 +130,16 @@ impl<'a> Guest<'a> {
             return Ok(false);
         }
 
-        let name = &names[self.ctx.random().random_range(0..2)];
+        // Of two cells in one universe, only one has the directory that the map names.
+        let has_directory = cell.directory().is_some() && !one_universe::is_one(&self.ctx);
+        let (own, name) = match self.ctx.random().random_range(0..3) {
+            2 if has_directory => {
+                let universe = self.client.namespace(NamespacePath::of_universe());
+                (universe, &JournalName::directory())
+            }
+            0 => (own, &names[0]),
+            _ => (own, &names[1]),
+        };
         let Some(description) = seen(own.describe(name).await)? else {
             return Ok(false);
         };
@@ -213,7 +223,8 @@ impl<'a> Guest<'a> {
     }
 
     /// The faults stopped: the cell refuses each thing before `end`, and the tenant
-    /// `paros` holds the two journals of the cell and nothing else.
+    /// `paros` holds the two journals of the cell, the directory of the universe, and
+    /// nothing else.
     pub(crate) async fn after(&self, end: Duration) -> SimulationResult<()> {
         while !self.visit().await? {
             if self.ctx.time().now() >= end {
@@ -226,7 +237,7 @@ impl<'a> Guest<'a> {
         let journals = of_paros.clone().flat_map(|(_, one)| one.journals());
         let journals: Vec<_> = journals.map(|(_, name, _)| name.as_str()).collect();
         let namespaces = of_paros.next().map(|(_, one)| one.namespaces.len());
-        if journals != ["control", "election"] || namespaces != Some(1) {
+        if journals != ["control", "election", "directory"] || namespaces != Some(2) {
             let why = format!("paros: its tenant holds {journals:?} in {namespaces:?} namespaces");
             return Err(failed(why));
         }

@@ -73,8 +73,8 @@ pub struct Facts {
     pub control: JournalFact,
     /// The journal of the election.
     pub election: JournalFact,
-    /// The tenants of the persons, each with its journals. `None` is a list that no
-    /// machine gave.
+    /// The tenants, each with its journals. `None` is a list that no machine gave. The
+    /// tenant of paros has only the journals that are not above.
     pub tenants: Option<BTreeMap<TenantName, Option<BTreeMap<JournalPath, JournalFact>>>>,
 }
 
@@ -354,8 +354,10 @@ impl JournalState {
 pub fn report(facts: &Facts) -> Report {
     let named = facts.named();
     let mut count = facts.tenants.as_ref().map(|_| 0);
-    for journals in facts.tenants.iter().flat_map(BTreeMap::values) {
-        count = count.zip(journals.as_ref()).map(|(n, of)| n + of.len());
+    for (tenant, journals) in facts.tenants.iter().flatten() {
+        let is_own = *tenant == TenantName::paros();
+        let more = |of: &BTreeMap<_, _>| if is_own { 0 } else { of.len() };
+        count = count.zip(journals.as_ref()).map(|(n, of)| n + more(of));
     }
     let seats: Vec<Option<Seats>> = named.iter().map(|(_, fact)| facts.seats(fact)).collect();
     let journals: Vec<JournalLine> = named
@@ -385,7 +387,7 @@ pub fn report(facts: &Facts) -> Report {
         late: facts.asked.values().any(|asked| *asked == Asked::Late),
         machines: facts.machine_lines(known.as_deref()),
         controller,
-        tenants: facts.tenants.as_ref().map(BTreeMap::len),
+        tenants: facts.tenants.as_ref().map(|_| facts.of_persons().count()),
         count,
         tolerance: smallest(|line| line.tolerance),
         spares: smallest(|line| line.spares),
@@ -561,15 +563,26 @@ fn worst(config: &AcceptorConfig<u64>, up: &BTreeSet<u64>) -> Option<usize> {
 }
 
 impl Facts {
-    /// Each journal with its name, those of the cell first.
+    /// Each journal with its name, those of paros first.
     fn named(&self) -> Vec<(String, &JournalFact)> {
         let mut named = self.own().to_vec();
-        for journals in self.tenants.iter().flat_map(BTreeMap::values) {
-            for (path, fact) in journals.iter().flatten() {
-                named.push((path.to_string(), fact));
-            }
+        let of_paros = self.of_paros().into_iter();
+        for (path, fact) in of_paros.chain(self.of_persons().flatten()).flatten() {
+            named.push((path.to_string(), fact));
         }
         named
+    }
+
+    /// The journals of each tenant of a person.
+    fn of_persons(&self) -> impl Iterator<Item = &Option<BTreeMap<JournalPath, JournalFact>>> {
+        let tenants = self.tenants.iter().flatten();
+        let tenants = tenants.filter(|(tenant, _)| **tenant != TenantName::paros());
+        tenants.map(|(_, journals)| journals)
+    }
+
+    /// The journals of paros that a record of the control journal made.
+    fn of_paros(&self) -> Option<&BTreeMap<JournalPath, JournalFact>> {
+        self.tenants.as_ref()?.get(&TenantName::paros())?.as_ref()
     }
 
     /// The two journals of the cell itself, in a namespace of the tenant of paros. No

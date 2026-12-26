@@ -245,7 +245,7 @@ impl Watch for Watched {
             record: self.record.clone(),
             ledger: self.record.ledger(description.booking().journal),
             life: self.life,
-            is_control: journal == CellJournal::Control,
+            journal,
             has_reboots: self.level >= Level::Reboot,
             planted: self.planted,
         }

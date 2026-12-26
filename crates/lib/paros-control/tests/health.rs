@@ -23,6 +23,7 @@ fn cell() -> Cell {
         tenant: TenantId(0xCE11),
         control: JournalId(0xC0),
         election: JournalId(0xE1),
+        catalog: JournalId(0xCA),
     };
     Cell::formed(&Plan::new(ids, machines, WriteLimits::DEFAULT).expect("a plan"))
 }

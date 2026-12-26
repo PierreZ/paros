@@ -233,6 +233,7 @@ impl<J: Journal> Controller<J> {
             tenant: TenantId(0xCE11),
             control: JournalId(0xC0),
             election: JournalId(0xE1),
+            catalog: JournalId(0xCA),
         };
         let plan = Plan::new(ids, machines, WriteLimits::DEFAULT).expect("a plan");
         let cell = Cell::formed(&plan);
@@ -258,7 +259,7 @@ impl<J: Journal> Controller<J> {
                 let cell = self.member.state().expect("the state is known");
                 let name = TenantName::new(name).expect("a name");
                 let id = TenantId(u64::try_from(self.drawn.0).expect("a small draw"));
-                match cell.create_tenant(&name, RequestId(self.drawn.0), id) {
+                match cell.create_tenant(&name, RequestId(self.drawn.0), (id, JournalId(id.0))) {
                     Ok(Creation::Write(command)) => {
                         Answer::of(&self.member.propose(&command).await)
                     }

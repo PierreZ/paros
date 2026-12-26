@@ -7,7 +7,7 @@ use std::fmt;
 use std::net::SocketAddr;
 
 use paros_consensus::journal::Seq;
-use paros_control::cell::{Booking, Cell, Manifest, Task};
+use paros_control::cell::{Booking, Cell, Manifest, Task, UniverseId};
 
 /// Why a task ended while its machine goes on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,8 +52,8 @@ fn journal(manifest: &Manifest, cell: Option<&Cell>, task: Task) -> Option<Strin
         }
     }
     cell?.tenants().iter().find_map(|(tenant, held)| {
-        let (_, name, _) = held.journals().find(|(_, _, entry)| is(&entry.booking))?;
-        Some(format!("{tenant}/{name}"))
+        let (namespace, name, _) = held.journals().find(|(_, _, entry)| is(&entry.booking))?;
+        Some(format!("{tenant}/{namespace}/{name}"))
     })
 }
 
@@ -139,6 +139,11 @@ pub(crate) fn truncated(first: Seq) {
         "the control journal starts at its checkpoint now: record {}",
         first.0
     );
+}
+
+/// This controller wrote the first record of the directory: the universe is made.
+pub(crate) fn made_universe(universe: UniverseId) {
+    tracing::info!("the universe {universe} has its directory now");
 }
 
 /// Says that this machine is the controller of the cell, and when it stops

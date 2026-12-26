@@ -46,6 +46,8 @@ recorders and the judges of journal-sim, and the truth of election-sim.
   the other.
 - `src/one_universe.rs` → the two cells in one universe, and the judge "place": a machine
   says "not here", and a client finds the cell of a namespace.
+- `src/birth.rs` → the judge "birth": one universe is made, by any number of controllers, and
+  its directory says what the cell says.
 - `src/numbers.rs` → `Numbers`, the metrics output of one life of a machine and what
   the harness counted by itself, and the judge "numbers".
 - `src/ledger.rs` → what the program wrote, and its judge.

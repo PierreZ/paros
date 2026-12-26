@@ -1,4 +1,4 @@
-//! The handles that a machine opens on the two journals of its cell.
+//! The handles that a machine opens on the journals of its cell and of the universe.
 
 use std::io;
 

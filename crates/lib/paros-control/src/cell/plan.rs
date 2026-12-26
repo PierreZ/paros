@@ -83,6 +83,9 @@ pub struct CellIds {
     pub control: JournalId,
     /// The journal of the election.
     pub election: JournalId,
+    /// The catalog of the namespace of the cell. Nothing books this journal yet: it
+    /// is the identity of the namespace.
+    pub catalog: JournalId,
 }
 
 /// The plan of a cell: its id and the one of its universe, its first machines, its
@@ -103,6 +106,10 @@ pub struct CellIds {
 /// The two journals are `control` and `election` of the namespace
 /// `cell-<cell id>` of the tenant `paros`.
 ///
+/// The plan also says whether the cell **makes its universe**
+/// ([`Cell::begin_universe`](super::Cell::begin_universe)). A cell that joins one
+/// has a plan with the same id of the universe, so nothing else tells the two apart.
+///
 /// The plan names each first machine by its **id**, not only by its
 /// address. A first machine that loses its disk comes back with a new id:
 /// the plan does not name it, so it can never format an empty copy of the
@@ -115,6 +122,8 @@ pub struct Plan {
     limits: WriteLimits,
     control: Booking,
     election: Booking,
+    catalog: JournalId,
+    makes_universe: bool,
 }
 
 /// Why a list of machines is no plan.
@@ -127,7 +136,7 @@ pub enum PlanError {
     /// A write limit is below [`WriteLimits::LEAST`] or above
     /// [`WriteLimits::MOST`].
     WriteLimits,
-    /// An id is zero, or the two journals have the same one.
+    /// An id is zero, or two journals have the same one.
     BadIds,
     /// A journal of the cell does not fit its machines.
     BadBooking,
@@ -154,7 +163,8 @@ impl Plan {
     /// The plan of a cell that starts with `machines`. `ids` are random
     /// values.
     ///
-    /// `cell init` calls it once and gives the same plan to each machine.
+    /// `cell init` calls it once and gives the same plan to each machine. The cell
+    /// makes the universe of `ids`: see [`Plan::joining`] for one that does not.
     ///
     /// # Errors
     ///
@@ -198,8 +208,19 @@ impl Plan {
             limits,
             control,
             election,
+            catalog: ids.catalog,
+            makes_universe: true,
         };
         plan.check().map(|()| plan)
+    }
+
+    /// The same plan, for a cell that joins a universe that is there already.
+    #[must_use]
+    pub fn joining(self) -> Self {
+        Self {
+            makes_universe: false,
+            ..self
+        }
     }
 
     /// Whether the parts of the plan fit together.
@@ -216,8 +237,10 @@ impl Plan {
             || self.cell == CellId(0)
             || control.tenant == TenantId(0)
             || control.journal == JournalId(0)
-            || election.journal == JournalId(0);
-        if zero || control.journal == election.journal || control.tenant != election.tenant {
+            || election.journal == JournalId(0)
+            || self.catalog == JournalId(0);
+        let journals = BTreeSet::from([control.journal, election.journal, self.catalog]);
+        if zero || journals.len() < 3 || control.tenant != election.tenant {
             return Err(PlanError::BadIds);
         }
         self.next_id().map(|_| ())
@@ -276,6 +299,18 @@ impl Plan {
         &self.election
     }
 
+    /// The id of the catalog of the namespace of the cell.
+    #[must_use]
+    pub fn catalog(&self) -> JournalId {
+        self.catalog
+    }
+
+    /// Whether the cell makes its universe.
+    #[must_use]
+    pub fn makes_universe(&self) -> bool {
+        self.makes_universe
+    }
+
     /// The plan in bytes, as every machine of the cell serves it.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -286,6 +321,8 @@ impl Plan {
         out.sockets(&self.machines);
         out.booking(&self.control);
         out.booking(&self.election);
+        out.u64(self.catalog.0);
+        out.u8(u8::from(self.makes_universe));
         out.finish()
     }
 
@@ -300,6 +337,8 @@ impl Plan {
             machines: input.sockets()?,
             control: input.booking()?,
             election: input.booking()?,
+            catalog: JournalId(input.u64()?),
+            makes_universe: input.flag()?,
         };
         input.end()?;
         plan.check().ok()?;

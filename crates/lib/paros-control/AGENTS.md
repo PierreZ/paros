@@ -37,7 +37,7 @@ paros-journal for `JournalConfig` and its types, never for a task.
   builds a `JournalConfig`.
 - `src/cell/plan.rs` → `Plan`, `CellIds`, `WriteLimits`. The plan holds the
   bookings of the control journal and of the journal of the election. `src/cell/id.rs` → the names
-  and the ids. `src/cell/bytes.rs` → the bytes, version 3, by hand: a pure
+  and the ids. `src/cell/bytes.rs` → the bytes, version 4, by hand: a pure
   crate has no serde. A reader is total.
 - `src/universe.rs` → `Map`, `Bucket`, `Reason`: which cell has a namespace. The hash of a
   bucket never changes.
@@ -47,7 +47,7 @@ paros-journal for `JournalConfig` and its types, never for a task.
 - `src/catalog.rs` → `Catalog`, the fold of a catalog journal: the journals of one namespace
   by name, never their machines.
 - `src/creation.rs` → `Entry`, `State`, `Next`: the rules of a name that is `Creating`, then
-  `Live`. The directory and the catalog share them. No program uses the two folds yet.
+  `Live`. The directory and the catalog share them. No program uses the catalog yet.
 - `examples/cell.rs` → the one example, run by the `checks` job.
 - `src/cell/tests.rs` → the rules that need more shapes than
   `Shape::CELL`.

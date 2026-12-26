@@ -30,6 +30,7 @@ fn plan(limits: WriteLimits) -> Plan {
         tenant: TenantId(1),
         control: JournalId(2),
         election: JournalId(3),
+        catalog: JournalId(1 << 41),
     };
     Plan::new(ids, machines, limits).expect("a plan")
 }
@@ -44,7 +45,11 @@ fn tenant(text: &str) -> TenantName {
 
 /// Creates the tenant `text`, with this id.
 fn found(cell: &mut Cell, text: &str, id: u64) {
-    let written = cell.create_tenant(&tenant(text), RequestId(1), TenantId(id));
+    let written = cell.create_tenant(
+        &tenant(text),
+        RequestId(1),
+        (TenantId(id), JournalId(id | 1 << 40)),
+    );
     let Ok(Creation::Write(create)) = written else {
         panic!("a new name");
     };

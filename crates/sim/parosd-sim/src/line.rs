@@ -45,14 +45,16 @@ use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
 use paros_control::cell::{MachineId, Step};
 use paros_journal::config::Tunables;
 use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written};
+use parosd::CellJournal;
 
+use crate::birth;
 use crate::ledger::Ledger;
 use crate::machine::restart_delay;
 use crate::planted::Break;
 use crate::record::Record;
 use crate::reigns::{
-    Taking, creates_one, instead_of_request, on_a_lost_machine, other_request, registers,
-    same_request, seats_one, without_spares,
+    Taking, creates_one, instead_of_request, is_step_of_the_birth, on_a_lost_machine,
+    other_request, registers, same_request, seats_one, without_spares,
 };
 use crate::{neighbour, socket};
 
@@ -177,14 +179,18 @@ pub struct Line<J> {
     pub(crate) ledger: Ledger,
     /// The start of the machine.
     pub(crate) life: Life,
-    /// The control journal, or else the one of the election.
-    pub(crate) is_control: bool,
+    /// Which journal this is.
+    pub(crate) journal: CellJournal,
     /// Whether the faults of the run stop machines.
     pub(crate) has_reboots: bool,
     pub(crate) planted: Option<Break>,
 }
 
 impl<J: Journal> Line<J> {
+    fn is_control(&self) -> bool {
+        self.journal == CellJournal::Control
+    }
+
     fn judge(&self, judged: Result<(), String>) {
         if let Err(why) = judged {
             self.record.red(why);
@@ -198,11 +204,16 @@ impl<J: Journal> Line<J> {
 
     /// A call that changes the journal leaves now.
     fn changes(&self) {
-        if self.is_control {
-            let lease = self.longest_lease();
-            let now = self.ctx.time().now();
-            self.judge(self.record.reigns().changes(self.life, now, lease));
-        }
+        let journal = match self.journal {
+            CellJournal::Control => "control journal",
+            CellJournal::Directory => "directory",
+            // Each candidate writes it.
+            CellJournal::Election => return,
+        };
+        let lease = self.longest_lease();
+        let now = self.ctx.time().now();
+        let judged = (self.record.reigns()).changes(self.life, journal, now, lease);
+        self.judge(judged);
     }
 
     /// The journal refused a call of the writer `me`, which the start `life` sent.
@@ -296,7 +307,7 @@ impl<J: Journal> Line<J> {
     async fn is_cut(&self) -> bool {
         let reigns = self.record.reigns();
         let now = self.ctx.time().now();
-        if self.is_control || self.record.lets_reign() || !reigns.is_cut(self.life, now) {
+        if self.is_control() || self.record.lets_reign() || !reigns.is_cut(self.life, now) {
             return false;
         }
         self.record
@@ -307,7 +318,7 @@ impl<J: Journal> Line<J> {
 
     /// On some tries, a controller hears nothing until its lease ran out. Answers whether this read gets no answer.
     async fn stalls(&self) -> bool {
-        if !self.is_control || self.record.lets_reign() {
+        if !self.is_control() || self.record.lets_reign() {
             return false;
         }
         let (reigns, random) = (self.record.reigns(), self.ctx.random());
@@ -412,6 +423,46 @@ impl<J: Journal> Line<J> {
         }
     }
 
+    /// Sends a write to the directory, which the controller that has the turn keeps.
+    async fn keeps(
+        &self,
+        leader: LeaderUuid,
+        seq: Seq,
+        records: Vec<Value>,
+    ) -> Result<Written, CallError> {
+        if self.planted == Some(Break::NeverEndsTheBirth)
+            && records.iter().any(|one| birth::is_birth(one.as_bytes()))
+        {
+            self.record.count("planted break");
+            return Err(CallError::Unknown);
+        }
+        for record in &records {
+            self.ledger.sends(record.as_bytes());
+        }
+        self.changes();
+        let written = self.inner.write(leader, seq, records.clone()).await?;
+        for (at, record) in (written.seq.0..).zip(&records) {
+            self.judge(self.ledger.acknowledge(at, record.as_bytes()));
+            if birth::is_birth(record.as_bytes()) {
+                self.does_a_step();
+                if self.planted == Some(Break::BeginsAgain) {
+                    self.record.count("planted break");
+                    let next = Seq(written.seq.0 + written.count);
+                    let _ = self.inner.write(leader, next, records.clone()).await;
+                }
+            }
+        }
+        self.halts(HALT_ODDS, birth::STOPPED_LAST).await;
+        Ok(written)
+    }
+
+    /// This machine did a step of the birth of the universe.
+    fn does_a_step(&self) {
+        if self.record.birth().did(self.life) {
+            self.record.count(birth::BY_ANOTHER);
+        }
+    }
+
     async fn no_answer(&self) {
         // The sleep fails only when the process stops, which drops this
         // future.
@@ -441,12 +492,12 @@ impl<J: Journal> Line<J> {
         }
         let reigns = self.record.reigns();
         if let Some(never) = self.never_written()
-            && self.is_control
+            && self.is_control()
             && records.iter().any(|one| never(one.as_bytes()))
         {
             return Err(CallError::Unknown);
         }
-        if self.is_control && records.iter().any(|one| creates_one(one.as_bytes())) {
+        if self.is_control() && records.iter().any(|one| creates_one(one.as_bytes())) {
             // The journal is declared to the fault engine. The next controller
             // must take that back.
             self.halts(
@@ -456,12 +507,12 @@ impl<J: Journal> Line<J> {
             .await;
         }
         for record in &mut records {
-            if self.is_control
+            if self.is_control()
                 && let Some(other) = self.planted_record(record.as_bytes())
             {
                 *record = Value::from(other);
             }
-            if self.is_control {
+            if self.is_control() {
                 self.judge(reigns.books(self.life, record.as_bytes()));
                 self.ledger.sends(record.as_bytes());
             } else {
@@ -477,11 +528,11 @@ impl<J: Journal> Line<J> {
                 let mut owes = false;
                 for (at, record) in (written.seq.0..).zip(&records) {
                     self.judge(self.ledger.acknowledge(at, record.as_bytes()));
-                    if self.is_control {
+                    if self.is_control() {
                         owes |= reigns.owes(self.life, record.as_bytes());
                     }
                 }
-                if self.is_control {
+                if self.is_control() {
                     self.record.count("control write");
                     self.judge(self.record.control(written.seq, &records));
                     for _ in records.iter().filter(|one| registers(one.as_bytes())) {
@@ -489,6 +540,11 @@ impl<J: Journal> Line<J> {
                     }
                     self.judge(reigns.wrote(leader, written.seq));
                     let is_checkpoint = reigns.checkpoints(leader, &records);
+                    let is_step = |one: &Value| is_step_of_the_birth(one.as_bytes());
+                    if records.iter().any(is_step) {
+                        self.does_a_step();
+                        self.halts(HALT_ODDS, birth::STOPPED).await;
+                    }
                     if owes && reigns.is_mute(leader) {
                         self.record.count("creation while the truncate waits");
                         reigns.hold_truncates(false);
@@ -521,7 +577,7 @@ impl<J: Journal> Line<J> {
                     self.record.count("election write");
                 }
             }
-            Err(CallError::Refused(view)) if self.is_control => {
+            Err(CallError::Refused(view)) if self.is_control() => {
                 self.refused(view, leader, self.life);
             }
             Err(_) => {}
@@ -537,8 +593,11 @@ impl<J: Journal> Journal for Line<J> {
         seq: Seq,
         records: Vec<Value>,
     ) -> Result<Written, CallError> {
+        if self.journal == CellJournal::Directory {
+            return self.keeps(leader, seq, records).await;
+        }
         let answer = self.sends(leader, seq, records).await;
-        if self.is_control && matches!(answer, Err(CallError::Unknown)) {
+        if self.is_control() && matches!(answer, Err(CallError::Unknown)) {
             let now = self.ctx.time().now();
             self.record.reigns().silent(self.life, now);
         }
@@ -546,13 +605,14 @@ impl<J: Journal> Journal for Line<J> {
     }
 
     async fn read(&self, from: Seq, max: usize) -> Result<Page, CallError> {
-        if self.is_cut().await || self.stalls().await {
+        let is_directory = self.journal == CellJournal::Directory;
+        if !is_directory && (self.is_cut().await || self.stalls().await) {
             return Err(CallError::Unknown);
         }
         // A client asks this machine for a journal, and its state is too old
         // to know it. The read is the one of the state, not of a controller.
         let me = self.ctx.my_ip().parse().expect("the address of a machine");
-        if self.is_control
+        if self.is_control()
             && !self.record.is_quiet()
             && !self.record.reigns().has_turn(self.life)
             && self.record.an_open_waits(me, from)
@@ -564,7 +624,7 @@ impl<J: Journal> Journal for Line<J> {
             return Err(CallError::Unknown);
         }
         let page = self.inner.read(from, max).await;
-        if self.is_control && from == Seq(0) && matches!(page, Err(CallError::Truncated(_))) {
+        if self.is_control() && from == Seq(0) && matches!(page, Err(CallError::Truncated(_))) {
             self.record.count("read starts at a checkpoint");
             if !self.record.gone(self.ctx.my_ip()).is_empty() {
                 self.record
@@ -573,9 +633,13 @@ impl<J: Journal> Journal for Line<J> {
         }
         let page = page?;
         let reigns = self.record.reigns();
-        if !self.is_control {
-            self.judge(reigns.election(page.from, &page.records));
-            return Ok(page);
+        match self.journal {
+            CellJournal::Control => {}
+            CellJournal::Election => {
+                self.judge(reigns.election(page.from, &page.records));
+                return Ok(page);
+            }
+            CellJournal::Directory => return Ok(page),
         }
         self.judge(self.record.control(page.from, &page.records));
         self.judge(reigns.sees(&page.view));
@@ -614,6 +678,10 @@ impl<J: Journal> Journal for Line<J> {
                 .red("a machine released a journal of the cell".to_owned());
             return self.inner.set_leader(None, old).await;
         };
+        if self.journal == CellJournal::Directory {
+            self.changes();
+            return self.inner.set_leader(Some(new), old).await;
+        }
         let life = self.life;
         let taking = Taking { life, new, old };
         let reigns = self.record.reigns();
@@ -640,13 +708,13 @@ impl<J: Journal> Journal for Line<J> {
         self.changes();
         let reigns = self.record.reigns();
         let is_held = reigns.holds_truncates();
-        let is_mute = self.is_control
+        let is_mute = self.is_control()
             && (is_held
                 || !self.record.is_quiet()
                     && (is_mute() || self.ctx.random().random_bool(MUTE_ODDS)));
         // On some tries it lands, and only the answer is lost.
         let is_lost = is_mute && (is_held || self.ctx.random().random_bool(0.8));
-        if self.is_control {
+        if self.is_control() {
             reigns.mutes(is_lost.then_some(leader));
         }
         if is_mute {
@@ -663,11 +731,11 @@ impl<J: Journal> Journal for Line<J> {
         }
         self.ledger.truncates(up_to.0);
         let view = self.inner.truncate(leader, up_to, seen).await?;
-        if self.is_control && reigns.is_checkpoint_of_another(leader, up_to) {
+        if self.is_control() && reigns.is_checkpoint_of_another(leader, up_to) {
             self.record
                 .count("truncate to the checkpoint of another controller");
         }
-        self.record.count(if self.is_control {
+        self.record.count(if self.is_control() {
             "control journal truncated"
         } else {
             "truncate"

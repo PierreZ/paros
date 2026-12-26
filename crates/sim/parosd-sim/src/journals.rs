@@ -1,5 +1,5 @@
 //! The judges of journal-sim on each journal of the cell: the control journal,
-//! the journal of the election and each created one, each judged alone.
+//! the journal of the election, the directory and each created one, each judged alone.
 //!
 //! - **votes**: a node forgets a vote or a promise;
 //! - **stores**: a store does not read back what it wrote;
@@ -41,6 +41,11 @@ fn name(record: &Record, journal: JournalId) -> String {
     match record.plan() {
         Some(plan) if plan.control().journal == journal => format!("control journal {id:x}"),
         Some(plan) if plan.election().journal == journal => format!("election journal {id:x}"),
+        _ if (record.reigns().cell())
+            .is_some_and(|cell| cell.directory().is_some_and(|one| one.journal == journal)) =>
+        {
+            format!("directory journal {id:x}")
+        }
         _ => format!("journal {id:x}"),
     }
 }

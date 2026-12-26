@@ -85,8 +85,8 @@ random order. A lost caller sends each call of a cell, with the id of its own ce
 machines of the other one. A client gets the addresses of both cells and one id.
 
 In half of these runs the two cells are in one universe (`src/one_universe.rs`): each cell has
-half of the buckets, and its program takes names of that half. No directory exists yet, so the
-harness gives the map of the two cells to each machine, at a moment of its own after both
+half of the buckets, and its program takes names of that half. No machine reads the directory
+of its cell yet, so the harness gives the map of the two cells to each machine, at a moment of its own after both
 cells are formed. In the other half the two cells are two universes that use the same names.
 
 moonpool's fault engine chooses the faults. It takes down and wipes as many
@@ -117,6 +117,11 @@ state.
   keeps its turn. Only a refused write or takeover counts as a refusal here: not a
   refused truncate, and not another writer that the controller finds in a read. The
   renewal is the last one that it sent, also when it did not land.
+- **Birth** (`src/birth.rs`): the directory of the universe has no first record, or two, or a
+  record that its fold refuses. Or it names another universe or another cell than the plan, or a
+  controller with no turn wrote to it. After the faults stop, it must say of the cell what the
+  cell says of itself. A controller stops after each step of the birth, and the next one must
+  finish.
 - **Create**: one request gets two answers, a request that was served finds its
   name taken, or the control journal does not hold the creation where the
   answer says. Or one request has two records, or a second client gets the name of
@@ -320,6 +325,8 @@ journal of the first one), `PlacesTooEarly` (a new journal while too few machine
 answer), `BooksLost` (a new journal has a member on a machine that lost its
 disk) and `LeavesDeclared` (a journal that nobody created is declared).
 `NeverSilent` is a controller that never says that a machine is silent.
+`NeverEndsTheBirth` loses the first record of the directory each time. `BeginsAgain` writes it
+two times.
 `HealthHidesTask` is one that says nothing of one task of each machine.
 `HealthTrustsAddress` is one that takes the answer of a new machine for the one of
 the machine that had its address before, and the new machine is never registered, so

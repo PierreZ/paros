@@ -345,6 +345,7 @@ fn plan() -> Plan {
         tenant: CELL,
         control: JournalId(0xC0),
         election: JournalId(0xE1),
+        catalog: JournalId(0xCA),
     };
     let machines = (1..=5).map(|n| (MachineId(n), socket(n)));
     Plan::new(ids, machines, WriteLimits::DEFAULT).expect("a plan")
@@ -357,6 +358,7 @@ fn cell_of(shape: Shape) -> Cell {
         name: TenantName::new("acme").expect("a name"),
         request: RequestId(1),
         tenant: ACME,
+        catalog: JournalId(0xACA),
     };
     assert!(cell.apply(Seq(0), tenant).is_ok());
     let mut booking = placed_from(100, shape, 5, &[], &[]).expect("five machines");

@@ -47,6 +47,7 @@ use paros_control::cell::{
 use paros_journal::config::Role;
 use parosd::Found;
 
+use crate::birth::Steps;
 use crate::creator::{Asks, journals};
 use crate::ledger::Ledger;
 use crate::machine::Pace;
@@ -113,6 +114,7 @@ struct Inner {
     up: BTreeSet<String>,
     plan: Option<Plan>,
     reigns: Reigns,
+    birth: Steps,
     asks: Asks,
     pace: Option<Pace>,
     phase: Phase,
@@ -506,6 +508,11 @@ impl Record {
     #[must_use]
     pub fn reigns(&self) -> Reigns {
         self.lock().reigns.clone()
+    }
+
+    /// Which machines did the steps of the birth of the universe.
+    pub(crate) fn birth(&self) -> Steps {
+        self.lock().birth.clone()
     }
 
     /// What the program asked the controller.
@@ -1062,7 +1069,17 @@ impl Record {
     pub fn runs(&self, task: Task, ctx: &SimContext) -> Run {
         self.note(ctx, format_args!("runs {}", task.name()));
         let me = ctx.my_ip();
-        let created = self.created(task.journal);
+        let cell = self.reigns().cell();
+        let directory = cell.as_ref().and_then(|cell| {
+            let booking = cell.directory()?;
+            (booking.journal == task.journal).then(|| cell.describe(booking))
+        });
+        let what = if directory.is_some() {
+            "task of the directory"
+        } else {
+            "task of a created journal"
+        };
+        let created = directory.or_else(|| self.created(task.journal));
         let run = self.begin(task, me);
         let mut inner = self.lock();
         if let Some(journal) = created {
@@ -1070,7 +1087,7 @@ impl Record {
             let on = tasks.find_map(|(role, on)| (role == task.role).then_some(on));
             let booked = on.is_some_and(|on| journal.machines()[&on] == socket(me));
             if booked && journal.booking().tenant == task.tenant {
-                *inner.counts.entry("task of a created journal").or_default() += 1;
+                *inner.counts.entry(what).or_default() += 1;
             } else {
                 let why = format!("booked: {me} runs {}, which is not its task", task.name());
                 inner.reds.push(why);
@@ -1472,6 +1489,7 @@ mod tests {
             tenant: TenantId(7),
             control: JournalId(1),
             election: JournalId(2),
+            catalog: JournalId(0xCA),
         };
         let plan = Plan::new(ids, machines, WriteLimits::DEFAULT).expect("a plan");
         let cell = Cell::formed(&plan);

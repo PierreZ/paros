@@ -26,7 +26,9 @@ use election_sim::line::act;
 use election_sim::truth::Truth;
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalId, JournalView, LeaderUuid, Seq};
-use paros_control::cell::{Cell, Command, Description, MachineId, Plan, RequestId, Step};
+use paros_control::cell::{
+    Cell, Command, Description, JournalName, MachineId, NamespaceName, Plan, RequestId, Step,
+};
 use paros_replicated_state_machine::StateMachine;
 use paros_replicated_state_machine::record::Record;
 
@@ -124,7 +126,8 @@ fn request(record: &[u8]) -> Option<RequestId> {
     match command(record)? {
         Command::Create { request, .. }
         | Command::CreateNamespace { request, .. }
-        | Command::CreateTenant { request, .. } => Some(request),
+        | Command::CreateTenant { request, .. }
+        | Command::BeginUniverse { request, .. } => Some(request),
         _ => None,
     }
 }
@@ -425,18 +428,24 @@ impl Reigns {
         self.lock().joined.insert(life, now);
     }
 
-    /// The controller of `life` sends `now` a call that changes the control
-    /// journal, and no lease is longer than `lease`.
+    /// The controller of `life` sends `now` a call that changes `journal`, the
+    /// control journal or the directory, and no lease is longer than `lease`.
     ///
     /// # Errors
     ///
     /// Another machine has the turn, or nobody, or the lease ran out.
-    pub fn changes(&self, life: Life, now: Duration, lease: Duration) -> Result<(), String> {
+    pub fn changes(
+        &self,
+        life: Life,
+        journal: &str,
+        now: Duration,
+        lease: Duration,
+    ) -> Result<(), String> {
         let mut inner = self.lock();
         let sent = inner.joined.get(&life).copied().unwrap_or_default();
         if now > sent + lease {
             return Err(format!(
-                "reign: start {life} changes the control journal at {now:?}, and its lease of \
+                "reign: start {life} changes the {journal} at {now:?}, and its lease of \
                  {sent:?} ran out"
             ));
         }
@@ -445,7 +454,7 @@ impl Reigns {
         }
         let turn = inner.turn()?;
         Err(format!(
-            "reign: start {life} changes the control journal, and the turn is {turn:?}"
+            "reign: start {life} changes the {journal}, and the turn is {turn:?}"
         ))
     }
 
@@ -678,7 +687,7 @@ impl Reigns {
     /// The start `life` wrote `record`. Does it answer a caller next?
     #[must_use]
     pub fn owes(&self, life: Life, record: &[u8]) -> bool {
-        let asked = request(record);
+        let asked = request(record).filter(|_| !is_step_of_the_birth(record));
         if let Some(request) = asked {
             self.lock().open.insert(request, life);
         }
@@ -796,6 +805,20 @@ pub fn creates_one(record: &[u8]) -> bool {
     matches!(command(record), Some(Command::Create { .. }))
 }
 
+/// Whether `record` books the directory of the universe. A person can give the name to a
+/// journal of its own, but not to a namespace of Paros.
+fn books_the_directory(record: &[u8]) -> bool {
+    matches!(command(record), Some(Command::Create { namespace, name, .. })
+        if namespace == NamespaceName::universe() && name == JournalName::directory())
+}
+
+/// Whether `record` is one of the two steps of the birth of the universe that the control
+/// journal holds. No caller asked for them.
+#[must_use]
+pub fn is_step_of_the_birth(record: &[u8]) -> bool {
+    matches!(command(record), Some(Command::BeginUniverse { .. })) || books_the_directory(record)
+}
+
 /// Whether `record` registers a machine.
 #[must_use]
 pub fn registers(record: &[u8]) -> bool {
@@ -844,7 +867,9 @@ pub fn instead_of_request(record: &[u8], other: &Command) -> Option<Vec<u8>> {
 pub fn same_request(record: &[u8], first: RequestId) -> Option<Vec<u8>> {
     let mut command = command(record)?;
     match &mut command {
-        Command::Create { request, .. } | Command::CreateTenant { request, .. } => {
+        Command::Create { request, .. }
+        | Command::CreateNamespace { request, .. }
+        | Command::CreateTenant { request, .. } => {
             *request = first;
         }
         _ => return None,
@@ -942,6 +967,7 @@ mod tests {
             tenant: TenantId(1),
             control: JournalId(2),
             election: JournalId(3),
+            catalog: JournalId(0xCA),
         };
         let machines = (1..=5).map(|n| {
             let ip = [10, 0, 0, u8::try_from(n).expect("small")];

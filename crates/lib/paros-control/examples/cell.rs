@@ -79,6 +79,7 @@ async fn run<J: Journal + Copy>(journal: J) {
         tenant: TenantId(0xCE11),
         control: JournalId(0xC0),
         election: JournalId(0xE1),
+        catalog: JournalId(0xCA),
     };
     let plan = Plan::new(own, first.clone(), WriteLimits::DEFAULT).expect("five machines");
     let mut manifests: Vec<Manifest> = first
@@ -105,7 +106,9 @@ async fn run<J: Journal + Copy>(journal: J) {
     let acme = TenantName::new("acme").expect("a name");
     let cell = controller.state().expect("the state is known");
     let drawn = TenantId(0xACE);
-    let Ok(Creation::Write(tenant)) = cell.create_tenant(&acme, RequestId(76), drawn) else {
+    let Ok(Creation::Write(tenant)) =
+        cell.create_tenant(&acme, RequestId(76), (drawn, JournalId(0xACA)))
+    else {
         panic!("a new tenant");
     };
     let founded = controller.propose(&tenant).await.expect("a write");

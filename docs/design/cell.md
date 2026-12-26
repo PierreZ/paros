@@ -55,6 +55,10 @@ test them.
   the namespace `paros/cell-<cell id>` ("The tenant of Paros" in
   [`universe.md`](universe.md)). They are entries of the state as any other. The plan
   makes them, and not a record.
+- **The first cell makes its universe.** The controller creates the journal
+  `paros/universe/directory` with two records of the control journal, and writes its
+  first record. It works beside the reign, so a directory that does not answer stops
+  nothing else ("The birth" in [`universe.md`](universe.md)).
 - **The tenant `paros` belongs to Paros.** The state says it: a tenant has an owner,
   and a namespace says if it is pinned to its cell. A person gets no tenant with the
   name `paros` or with a name that starts with `paros-`, and the controller refuses to

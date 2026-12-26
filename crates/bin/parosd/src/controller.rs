@@ -22,7 +22,8 @@
 //! - It takes one request at a time (`carry_out`), and the next ones wait for
 //!   it. While it does not serve (it waits, takes the journal, reads it or
 //!   settles a write), each request gets `NotReady`, and the caller asks again.
-//! - The rounds of the health check run beside the reign (`health`).
+//! - The rounds of the health check run beside the reign (`health`), and so does the
+//!   part that keeps the directory of the universe (`universe`).
 //!
 //! It sends no order to a machine or to a journal. Its only output is a record
 //! of the control journal, and the machines read it.
@@ -35,6 +36,7 @@ mod health;
 mod held;
 mod register;
 mod seats;
+mod universe;
 
 use std::collections::BTreeSet;
 use std::io;
@@ -68,6 +70,7 @@ use crate::{answer, journal};
 use create::{Asked, Declared};
 use health::Checks;
 use held::{Held, Holding};
+use universe::Keeper;
 
 /// What the controller runs on: the parts of its machine.
 pub struct Machinery<'a, P: RpcProviders, W> {
@@ -271,10 +274,14 @@ impl<P: RpcProviders, W: Watch, J: Journal> Candidate<'_, P, W, J> {
         let number = term.number();
         let holding = Holding::new(term.lease());
         {
-            let (checks, on) = (Checks::default(), self.on);
-            let reigning = Reigning::new(self, &holding, &checks);
+            let (checks, keeper, on) = (Checks::default(), Keeper::default(), self.on);
+            let reigning = Reigning::new(self, &holding, (&checks, &keeper));
             let reign = async {
-                match future::select(pin!(reigning.run()), pin!(checks.run(on))).await {
+                let beside = async {
+                    let (rounds, keeps) = (pin!(checks.run(on)), pin!(keeper.run(on, &holding)));
+                    future::select(rounds, keeps).await.factor_first().0
+                };
+                match future::select(pin!(reigning.run()), pin!(beside)).await {
                     Either::Left((resigned, _)) => resigned,
                     Either::Right((error, _)) => Err(error),
                 }
@@ -316,6 +323,10 @@ struct Reigning<'a, P: RpcProviders, W: Watch, J> {
     rules: Reign,
     /// Which machines answer, new for each reign.
     checks: &'a Checks,
+    /// What keeps the directory, new for each reign.
+    keeper: &'a Keeper,
+    /// The next try to make the universe, when the last one could not.
+    universe_at: Option<Duration>,
     /// The controller's own copy of the cell, new for each reign.
     member: Member<Held<'a, J, P::Time>, Cell>,
     /// The request that this controller took, while its write has no answer.
@@ -343,7 +354,7 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
     fn new(
         candidate: &'a mut Candidate<'_, P, W, J>,
         holding: &'a Holding<P::Time>,
-        checks: &'a Checks,
+        (checks, keeper): (&'a Checks, &'a Keeper),
     ) -> Self {
         let on = candidate.on;
         let formed = candidate.formed.clone();
@@ -352,6 +363,8 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
             server: &mut candidate.server,
             holding,
             checks,
+            keeper,
+            universe_at: None,
             rules: Reign::new(on.settings.reign, on.providers.time().timer()),
             member: Member::new(
                 Held {
@@ -478,10 +491,11 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
     }
 
     /// The next request. `None` when none comes before the next try of a
-    /// truncate, or when none waits while a journal misses a seat.
+    /// truncate or of a step of the universe, or when none waits while a journal misses a seat.
     async fn request(&mut self) -> Result<Option<Request<'a, P, W>>, MachineError> {
         let now = self.now();
-        let at = self.missing().map(|_| now).or(self.compact_at);
+        let tries = [self.compact_at, self.universe_at].into_iter().flatten();
+        let at = self.missing().map(|_| now).or(tries.min());
         let next = self.server.next(self.on);
         let Some(at) = at else {
             return next.await.map(Some).ok_or_else(gone);
@@ -494,12 +508,13 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
     }
 
     /// Does one thing for the cell: the request that waits, a seat that a
-    /// journal misses, a call that makes the control journal shorter, or the
-    /// next request. After a seat, a request goes first: a machine that comes
+    /// journal misses, a call that makes the control journal shorter, a step of the
+    /// universe that the cell makes, or the next request. After a seat, a request goes first: a machine that comes
     /// back in a large cell does not stop the creations.
     async fn serve(&mut self) -> Result<(), MachineError> {
         if let Some(cell) = self.member.state() {
             self.checks.follow(cell, self.on.settings.silent_after);
+            self.keeper.follow(cell);
         }
         if let Some(asked) = self.asked.take() {
             return self.carry_out(asked).await;
@@ -508,7 +523,7 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
             self.gave_a_seat = true;
             return Ok(());
         }
-        if self.compact().await? {
+        if self.compact().await? || self.make_universe().await? {
             return Ok(());
         }
         // The next request has its turn now.

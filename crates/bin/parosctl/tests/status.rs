@@ -64,6 +64,7 @@ fn first_cell() -> Cell {
         tenant: TenantId(1),
         control: JournalId(2),
         election: JournalId(3),
+        catalog: JournalId(0xCA),
     };
     let machines = (1..=5).map(|n| (id(n), socket(n)));
     let plan = Plan::new(ids, machines, WriteLimits::DEFAULT).expect("a plan");
@@ -1202,8 +1203,36 @@ Journal details:
     assert_eq!(answer.text, expected);
     assert_eq!(answer.json["used_by_paros"], true);
 
-    // They need no list of the tenants, which comes from the control journal.
+    // The directory of the universe is a journal of the state of the cell.
+    let directory = path("paros/universe/directory");
+    let of_universe = Level::Journal {
+        journal: directory.clone(),
+    };
+    let missing = view(&of_universe, &facts).err().expect("no directory yet");
+    assert_eq!(missing.code(), "journal_not_found");
+    let mut born = well();
+    let tenants = born.tenants.as_mut().expect("the tenants");
+    let own = BTreeMap::from([(directory, journal([2, 3, 4, 5], 1))]);
+    tenants.insert(TenantName::paros(), Some(own));
+    assert_eq!(value(&born, "Tenants"), "2, and paros");
+    assert_eq!(value(&born, "Journals"), "3, and 3 of paros");
+    assert_eq!(value(&born, "Records"), "9");
+    let (one, available) = view(&of_universe, &born).expect("an answer");
+    assert!(available, "{}", one.text);
+    assert_eq!(one.json["writer"], "paros");
+    let (all, _) = view(&paros, &born).expect("an answer");
+    let last =
+        "  paros/universe/directory             (healthy; 3 records; fault tolerance 1 node)\n";
+    assert!(all.text.ends_with(last), "{}", all.text);
+
+    // With no list of the tenants, nobody can say if paros has more journals. The two of
+    // the cell need none: the list comes from the control journal.
     facts.tenants = None;
+    let (all, _) = view(&paros, &facts).expect("an answer");
+    let unknown = "Nobody could list all the journals of paros.";
+    assert!(all.text.contains(unknown), "{}", all.text);
+    let error = view(&of_universe, &facts).err().expect("nobody could say");
+    assert_eq!(error.code(), "unknown");
     let of = |name: &str| Level::Journal {
         journal: path(name),
     };
