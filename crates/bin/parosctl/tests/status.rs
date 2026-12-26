@@ -1261,6 +1261,93 @@ Nodes that were asked:
     assert!(!report(&facts).is_available());
 }
 
+/// The levels that have an answer for the facts of [`well`].
+fn levels() -> [Level; 5] {
+    [
+        Level::Universe,
+        Level::Cell,
+        Level::Node { node: socket(4) },
+        Level::Tenant {
+            tenant: tenant("acme"),
+        },
+        Level::Journal {
+            journal: "acme/users".parse().expect("a path"),
+        },
+    ]
+}
+
+/// `parosctl` asks for more time when an answer has an unknown fact, and only then.
+#[test]
+fn an_answer_knows_its_unknown_facts() {
+    let unknown = |facts: &Facts| {
+        levels().map(|level| {
+            let (answer, _) = view(&level, facts).expect("an answer");
+            (answer.has_unknown(), answer.text)
+        })
+    };
+    // As the command gathers for one journal: it asks for no other one.
+    let mut facts = well();
+    let [.., (journal, text)] = unknown(&Facts {
+        control: JournalFact::default(),
+        election: JournalFact::default(),
+        ..well()
+    });
+    assert!(!journal, "{text}");
+    for (some, text) in unknown(&facts) {
+        assert!(!some, "{text}");
+    }
+    // One number is enough.
+    users(&mut facts).records = None;
+    let [_, (cell, text), _, (tenant, _), (journal, _)] = unknown(&facts);
+    assert!(cell && tenant && journal, "{text}");
+    // So is the state of one node.
+    let mut facts = well();
+    facts.asked.insert(socket(4), Asked::Late);
+    for (some, text) in unknown(&facts) {
+        assert!(some, "{text}");
+    }
+    let (universe, _) = view(&Level::Universe, &facts).expect("an answer");
+    assert_eq!(universe.json["cells"][0]["nodes_unknown"], 1);
+    // And the controller, which is no issue of one tenant, node or journal.
+    let mut facts = well();
+    (facts.controller, facts.named) = (None, Controller::Unknown);
+    for (some, text) in &unknown(&facts)[..2] {
+        assert!(some, "{text}");
+    }
+    // And a cell in which no node answered in time.
+    facts.asked = (1..=5).map(|n| (socket(n), Asked::Late)).collect();
+    for (some, text) in unknown(&facts) {
+        assert!(some, "{text}");
+    }
+}
+
+#[test]
+fn a_node_that_had_little_time_is_not_down() {
+    // The controller sees the death of a node a little later, so its word alone
+    // does not make the node up.
+    let mut facts = well();
+    facts.asked.insert(socket(4), Asked::Late);
+    let level = Level::Node { node: socket(4) };
+    let (node, up) = view(&level, &facts).expect("an answer");
+    assert_eq!((&node.json["state"], up), (&json!("unknown"), false));
+
+    facts.controller = None;
+    let (cell, _) = view(&Level::Cell, &facts).expect("an answer");
+    let says = "Nobody could say if node 10.0.0.4:4500 is up.";
+    assert!(cell.text.contains(says), "{}", cell.text);
+    assert!(!cell.text.contains("DOWN"), "{}", cell.text);
+
+    // No node answered at all: that is no outage.
+    for n in 1..=5 {
+        facts.asked.insert(socket(n), Asked::Late);
+    }
+    let (cell, available) = view(&Level::Cell, &facts).expect("an answer");
+    let says = " is available: no node answered in the short time.";
+    assert!(cell.text.starts_with("Nobody could say if the cell"));
+    assert!(cell.text.contains(says), "{}", cell.text);
+    assert_eq!((&cell.json["available"], available), (&Json::Null, false));
+}
+
 /// Machine 4 lost its disk, and the cell healed: machine 6 took its address, its
 /// seats with an index, and new spares, and the spares of `users` took the
 /// place of its members.

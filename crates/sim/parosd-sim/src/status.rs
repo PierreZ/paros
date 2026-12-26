@@ -684,6 +684,7 @@ pub(crate) fn truth(
         asked: (states.iter())
             .map(|(id, state)| (cell.machines()[id].socket, *state != MachineState::Silent))
             .collect(),
+        late: false,
         machines: Some(machines),
         controller: controller.map_or(Controller::None, Controller::At),
         tenants: Some(cell.tenants().len()),
