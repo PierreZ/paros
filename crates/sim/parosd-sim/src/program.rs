@@ -19,7 +19,8 @@
 //! **The quiet tail.** The program waits until each journal settles (the judge of the quiet tail of
 //! journal-sim). Every machine is then in service. It writes to each journal and
 //! reads it whole. A client that has only the name of a created journal reads it
-//! too. It creates the second journal on the seeds where `run` asks for one. One
+//! too. The program creates the second journal on the seeds where `run` asks for
+//! one, and then a second client asks for the name of a journal. One
 //! controller must then stay, and the control journal must get shorter. Each
 //! machine must then give the same plan and the same journals. After these judges,
 //! one machine stops and starts again, so it reads a control journal that starts at
@@ -55,7 +56,7 @@ use moonpool_sim::{
 };
 use paros_client::{
     CallError as CallsError, Calls, Client, ClientError, Formed, InitError, JournalHandle,
-    JournalReceiver, ListedTenant, Patience, rpc_config,
+    JournalReceiver, ListedTenant, Patience, forming, rpc_config,
 };
 use paros_consensus::NodeId;
 use paros_consensus::journal::{JournalId, JournalView, Seq};
@@ -82,7 +83,7 @@ use crate::neighbour::{self, LostCaller, NEIGHBOUR_PROGRAM, PROGRAM};
 use crate::planted::Break;
 use crate::record::{LATE_REGISTER, Record};
 use crate::shape::{self, diskless};
-use crate::status::{self, InForce, Looker};
+use crate::status::{self, InForce, Looker, Positions, Seen};
 use crate::wall::Stranger;
 use crate::whole::Part;
 use crate::{LIMITS, failed, socket};
@@ -308,6 +309,23 @@ fn kept_off(
         _ => None,
     });
     events.collect()
+}
+
+/// The declared journals that wait for a machine that did not leave for good,
+/// with the hosts of these machines.
+fn still_declared(
+    record: &Record,
+    neighbours: &[SocketAddr],
+) -> BTreeMap<JournalId, BTreeSet<String>> {
+    let mut waiting = forming::waiting();
+    for hosts in waiting.values_mut() {
+        hosts.retain(|host| {
+            let at: SocketAddr = host.parse().expect("the host of a machine is a socket");
+            !neighbours.contains(&at) && !record.has_left(&at.ip().to_string())
+        });
+    }
+    waiting.retain(|_, hosts| !hosts.is_empty());
+    waiting
 }
 
 #[async_trait]
@@ -886,6 +904,23 @@ impl Runtime {
         Ok(())
     }
 
+    /// One `parosctl status`. With two cells in the run, the person names the machines
+    /// of both, and the id of their own cell.
+    async fn look(&self) -> (Report, status::Positions) {
+        let near = neighbour::others(&self.ctx);
+        let Some(plan) = self.record.plan().filter(|_| !near.is_empty()) else {
+            return self.looker.look(&self.client).await;
+        };
+        let machines = [near, neighbour::own(&self.ctx)].concat();
+        let calls = self.client.calls();
+        let client = self.client.reaching(machines, calls.patience());
+        if let Err(cell) = client.calls().keep_to(plan.cell()) {
+            let why = format!("cell: a client of {} is in the cell {cell}", plan.cell());
+            self.record.red(why);
+        }
+        self.looker.look(&client).await
+    }
+
     /// Runs `parosctl status` at random moments until `end`, and at the start
     /// of a long move.
     async fn look_often(&self, end: Duration) -> SimulationResult<()> {
@@ -895,7 +930,7 @@ impl Runtime {
             while !self.over(next) && !self.record.sees_long_move() {
                 self.sleep_up_to(POLL).await?;
             }
-            self.looker.look(&self.client).await;
+            self.look().await;
         }
         Ok(())
     }
@@ -965,6 +1000,7 @@ impl Runtime {
                 spare_matchmakers,
                 lost_nodes,
                 lost_matchmakers,
+                controllers: booking.controllers.values().copied().collect(),
             }
         };
         let mut all = vec![
@@ -997,6 +1033,29 @@ impl Runtime {
         })
     }
 
+    /// The positions of each journal of `cell` that answers a read now.
+    async fn positions(&self, cell: &Cell) -> SimulationResult<Positions> {
+        let mut all = Positions::new();
+        for booking in cell.bookings() {
+            let config = cell.describe(booking).config();
+            let (journal, receiver) = self.client.handle(config).map_err(failed)?;
+            let read = async { Ok(journal.read(Seq(0), 1).await) };
+            let view = match receiving(read, receiver).await? {
+                Ok(page) => page.view,
+                Err(CallError::Truncated(view)) => view,
+                Err(CallError::Unknown) => continue,
+                Err(error) => return Err(refused(&error)),
+            };
+            let seen = Seen {
+                first: view.first_seq.0,
+                next: view.next_seq.0,
+                claimed: view.leader.is_some(),
+            };
+            all.insert(booking.journal, seen);
+        }
+        Ok(all)
+    }
+
     /// `status` comes to the truth: `health` says of each machine of `cell` in
     /// service whether it answers. One that does not is held down, or gone for good.
     async fn true_status(
@@ -1015,11 +1074,28 @@ impl Runtime {
         let states: BTreeMap<MachineId, MachineState> = states.collect();
         let end = self.ctx.time().now() + HEALTH_FOR;
         loop {
-            let said = self.looker.look(&self.client).await;
-            let Some(why) = status::untrue(&said, &self.truth(cell, &states)) else {
+            let before = self.positions(cell).await?;
+            let (said, counted) = self.look().await;
+            let after = self.positions(cell).await?;
+            let truth = self.truth(cell, &states);
+            let why = status::untrue(&said, &truth)
+                .or_else(|| status::miscounted(&counted, &before, &after))
+                .or_else(|| {
+                    let count = cell.bookings().count();
+                    let every = before.len() == count && after.len() == count;
+                    (!every).then(|| "a journal gives no positions".to_owned())
+                });
+            let Some(why) = why else {
                 if self.knows_a_lost_store(cell, &states) {
                     self.record
                         .count("status with a lost store on a machine that answers");
+                }
+                for seen in counted.values() {
+                    self.record.count(if seen.claimed {
+                        "status of a claimed journal"
+                    } else {
+                        "status of a journal that everyone writes"
+                    });
                 }
                 let down = states.values().any(|one| *one == MachineState::Silent);
                 self.record.count(match (down, is_whole(cell)) {
@@ -1394,7 +1470,7 @@ impl Runtime {
         let ids: Vec<_> = journals(&self.cell())
             .map(|one| one.entry.booking.journal)
             .collect();
-        let wanted = asked_journals();
+        let wanted = asked_journals(&self.record);
         if ids.len() < wanted {
             left.push(format!("{} of {wanted} journals", ids.len()));
         }
@@ -1442,7 +1518,7 @@ impl Runtime {
         self.step(Part::Health, "the health check says the truth", health)
             .await?;
         self.record.count(Part::Health.line());
-        Ok(())
+        self.all_declared()
     }
 
     /// The faults stopped: the cell does all that a healthy cell does, before `end`.
@@ -1559,6 +1635,26 @@ impl Runtime {
         Ok(())
     }
 
+    /// No new journal waits for its machines any more: each one that a controller
+    /// declared to the fault engine is in the cell, and its machines have its
+    /// stores, or the controller took the declaration back. A machine that is gone
+    /// for good can have left before it had them.
+    fn all_declared(&self) -> SimulationResult<()> {
+        if self.planted == Some(Break::LeavesDeclared) {
+            let cell = self.cell();
+            let mut config = cell.describe(cell.control()).config();
+            config.journal = JournalId(u64::MAX);
+            forming::book(&cell, &config, |_| true);
+        }
+        let waiting = still_declared(&self.record, &neighbour::others(&self.ctx));
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        Err(failed(format!(
+            "declared: these journals still wait for their machines: {waiting:x?}"
+        )))
+    }
+
     /// A client that has only the name of `created` reads the whole journal.
     async fn reads_by_name(&self, created: Created, end: Duration) -> SimulationResult<()> {
         let of = self.client.namespace(created.path);
@@ -1585,10 +1681,12 @@ impl Runtime {
         cell.expect("the cell is formed")
     }
 
-    /// The cell has the most journals that a run creates. On half of the seeds the
-    /// last one is new: a cell that healed still creates a journal.
+    /// The cell has the most journals that a run creates, and refuses the name of
+    /// one to a second client. On half of the seeds the last one is new: a cell that
+    /// healed still creates a journal.
     async fn has_journal(&self, creator: &Creator, end: Duration) -> SimulationResult<()> {
-        while journals(&self.cell()).count() < JOURNALS {
+        // An older request can still wait for its answer: that one ends too.
+        while journals(&self.cell()).count() < JOURNALS || creator.waits_for_a_journal() {
             if self.over(end) || !creator.create_tenant(end).await? {
                 return Err(failed("liveness: the cell takes no command"));
             }
@@ -1600,6 +1698,55 @@ impl Runtime {
                 self.record.count("journal created after the faults");
             }
         }
+        let cell = self.cell();
+        let created = journals(&cell).last().expect("a created journal");
+        let same = self.planted == Some(Break::SharesNames);
+        creator.name_is_taken(&created, same, end).await
+    }
+
+    /// While too few machines answer for a new journal, the controller says "not
+    /// ready". It creates the journal when they are back ([`Runtime::places_again`]).
+    /// One controller serves before and after, so the machines are the cause.
+    async fn cannot_place(&self) -> SimulationResult<()> {
+        let creator = self.creator();
+        let reigns = self.record.reigns();
+        let end = self.far();
+        let tries_for = if self.planted == Some(Break::PlacesTooEarly) {
+            STEP_FOR
+        } else {
+            Duration::from_secs(5)
+        };
+        while creator.create_tenant(end).await? {
+            let wins = reigns.wins();
+            let some = self.ctx.time().now() + tries_for;
+            if let Some(created) = creator.create_journal(some).await? {
+                let why = format!("create: a journal on too few machines: {created:?}");
+                return Err(failed(why));
+            }
+            if creator.create_tenant(end).await? && reigns.wins() == wins {
+                self.record.count("too few machines for a new journal");
+                return Ok(());
+            }
+            if self.over(end) {
+                return Err(failed("liveness: no controller stays"));
+            }
+        }
+        Err(failed("liveness: the cell creates no tenant"))
+    }
+
+    /// Enough machines answer again: the cell creates the journal that
+    /// [`Runtime::cannot_place`] asked for, and it takes a write.
+    async fn places_again(&self) -> SimulationResult<()> {
+        let end = self.far();
+        let Some(created) = self.creator().create_journal(end).await? else {
+            return Err(failed(
+                "liveness: enough machines answer again, and the cell creates no journal",
+            ));
+        };
+        let config = self.cell().describe(&created.entry.booking).config();
+        let chain = self.chain(config.journal, created.path);
+        self.settles_with(&chain, &config, end, false, &[]).await?;
+        self.record.count("journal created when machines came back");
         Ok(())
     }
 
@@ -2206,7 +2353,7 @@ impl Runtime {
     /// Its journals often heal at that moment.
     async fn look_until_silent(&self, at: SocketAddr, end: Duration) -> SimulationResult<()> {
         loop {
-            let said = self.looker.look(&self.client).await;
+            let (said, _) = self.look().await;
             if said.asked.get(&at) == Some(&false) {
                 return Ok(());
             }
@@ -2697,6 +2844,21 @@ impl Runtime {
             }
         }
         if !short.is_empty() {
+            let enough = |truth: &BTreeMap<u64, Health>| {
+                let answer = truth.values().filter(|one| **one == Health::Answers);
+                answer.count() >= Shape::CELL.members()
+            };
+            let cannot = !enough(&truth);
+            if cannot {
+                if self.planted == Some(Break::PlacesTooEarly) {
+                    self.record.count("planted break");
+                    for on in &back {
+                        let at = cell.machines()[on].socket;
+                        self.record.give_back(&at.ip().to_string());
+                    }
+                }
+                self.cannot_place().await?;
+            }
             for on in &back {
                 let at = cell.machines()[on].socket;
                 self.record.give_back(&at.ip().to_string());
@@ -2711,6 +2873,10 @@ impl Runtime {
             Part::Journals.piece(self.whole_again(&cell, end)).await?;
             self.true_status(&cell, &truth).await?;
             self.record.count("cell settled with its machine back");
+            // A machine that is gone for good does not come back.
+            if cannot && enough(&truth) {
+                self.places_again().await?;
+            }
         }
         Ok(())
     }
@@ -3044,12 +3210,43 @@ fn refused(error: &CallError) -> SimulationError {
 
 #[cfg(test)]
 mod tests {
+    use moonpool_sim::{buggify_init, buggify_reset};
     use paros_control::cell::{CellId, TenantId, UniverseId, WriteLimits};
 
     use super::*;
 
     #[test]
-    fn a_matchmaker_is_down_while_its_machine_is_kept_off() {
+    fn a_journal_waits_for_no_machine_that_left_before_its_format() {
+        buggify_init(0.0);
+        let cell = five_machines();
+        let config = cell.describe(cell.control()).config();
+        let journal = config.journal;
+        let record = Record::default();
+        forming::book(&cell, &config, |_| true);
+        let mut hosts = still_declared(&record, &[])[&journal].clone();
+        assert!(hosts.len() > 1);
+        record.leaves("10.0.0.1");
+        assert!(hosts.remove("10.0.0.1:4500"));
+        assert_eq!(still_declared(&record, &[])[&journal], hosts);
+
+        // The program of the other cell judges the machines of that cell.
+        let near = "10.0.0.2:4500";
+        let mut others = hosts.clone();
+        assert!(others.remove(near));
+        let near = [near.parse().expect("a socket")];
+        assert_eq!(still_declared(&record, &near)[&journal], others);
+
+        // Only the machine that left did not format its stores.
+        for host in hosts {
+            forming::formatted(journal, host.parse().expect("a socket"));
+        }
+        assert_eq!(forming::waiting().len(), 1);
+        assert_eq!(still_declared(&record, &[]), BTreeMap::new());
+        buggify_reset();
+    }
+
+    /// A cell of five machines, at 10.0.0.1 to 10.0.0.5.
+    fn five_machines() -> Cell {
         let ids = CellIds {
             universe: UniverseId(0x0A11),
             cell: CellId(0xCE),
@@ -3062,7 +3259,12 @@ mod tests {
             (MachineId(n), SocketAddr::from((ip, 4500)))
         });
         let plan = Plan::new(ids, machines, WriteLimits::DEFAULT).expect("a plan");
-        let cell = Cell::formed(&plan);
+        Cell::formed(&plan)
+    }
+
+    #[test]
+    fn a_matchmaker_is_down_while_its_machine_is_kept_off() {
+        let cell = five_machines();
         let booking = cell.control();
         let none = |_| false;
         assert_eq!(kept_off(booking, none, none), Vec::new());

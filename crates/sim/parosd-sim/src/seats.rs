@@ -4,6 +4,8 @@
 //! - A journal is born with every spare that the machines in service can give.
 //!   A controller that just took over knows little of the machines, and must
 //!   book them all the same.
+//! - A journal is born with no member on a machine that lost its disk before the
+//!   controller looked at the machines ([`crate::reigns::Reigns::books`]).
 //! - A machine that lost its disk runs the proxy leaders, the batchers and the
 //!   unbatchers that the machine before it had, with no controller of the cell. It asks for its place in
 //!   the cell after it started them, so each of them ran before the control
@@ -53,6 +55,17 @@ pub fn few_spares(cell: &Cell, booking: &Booking) -> Option<String> {
             format!("seats: {id:x} is born with {spares} spare {name}, and {wanted} can be")
         })
     })
+}
+
+/// A member of `booking` on one of the machines `lost`. A spare can be on a
+/// machine that is silent, when no other one is left.
+#[must_use]
+pub fn member_on(booking: &Booking, lost: &BTreeSet<MachineId>) -> Option<String> {
+    let nodes = booking.nodes.members.values().map(|on| ("node", *on));
+    let matchmakers = booking.matchmakers.members.values();
+    let mut members = nodes.chain(matchmakers.map(|on| ("matchmaker", *on)));
+    let (kind, on) = members.find(|(_, on)| lost.contains(on))?;
+    Some(format!("a {kind} on {:x}", on.0))
 }
 
 /// Each role of a journal of `cell` that an address carried, and that no machine

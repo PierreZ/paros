@@ -181,7 +181,7 @@ pub struct BadId;
 
 impl fmt::Display for BadId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("an id is 16 hexadecimal digits, as `parosctl status' prints it")
+        f.write_str("an id is 16 hexadecimal digits, as `parosctl status cell' prints it")
     }
 }
 

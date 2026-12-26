@@ -439,6 +439,16 @@ impl Record {
         self.lock().ledgers.entry(journal).or_default().clone()
     }
 
+    /// The last position of each journal whose write had its answer.
+    pub(crate) fn written(&self) -> BTreeMap<JournalId, Option<u64>> {
+        let ledgers = self.lock().ledgers.clone();
+        let last = |ledger: &Ledger| ledger.acknowledged().last_key_value().map(|last| *last.0);
+        ledgers
+            .iter()
+            .map(|(id, ledger)| (*id, last(ledger)))
+            .collect()
+    }
+
     /// The plan of the cell, once `cell init` ended.
     #[must_use]
     pub fn plan(&self) -> Option<Plan> {
@@ -905,6 +915,24 @@ impl Record {
         let is_in = |id| cell.machines().get(&id).is_some_and(|one| one.in_service);
         let mut machines = inner.machines.values();
         machines.all(|one| one.id.is_some_and(is_in))
+    }
+
+    /// The ids that the machines had on the disks that they lost, also the one
+    /// of a machine that did not start again since.
+    ///
+    /// # Panics
+    ///
+    /// When a machine has no ip: moonpool gives each one.
+    #[must_use]
+    pub fn all_gone(&self, ctx: &SimContext) -> BTreeSet<MachineId> {
+        let faults = ctx.faults();
+        let inner = self.lock();
+        let gone = inner.machines.iter().flat_map(|(ip, one)| {
+            let ip = ip.parse().expect("moonpool gives each process an ip");
+            let now = one.id.filter(|_| faults.wipes(ip) > one.wipes);
+            one.gone.iter().copied().chain(now)
+        });
+        gone.collect()
     }
 
     /// The ids that the machine at `ip` had on the disks that it lost.

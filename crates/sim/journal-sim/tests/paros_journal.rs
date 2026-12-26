@@ -856,6 +856,48 @@ fn a_move_waits_for_members_that_lag() {
     }
 }
 
+/// The planted break of a controller that takes the whole store that a node
+/// reports as a member for the one of a spare (departure M12). The strike
+/// makes the journal need a spare while a node that left does not know it yet
+/// (`slow_leaver`). The judge of the moves (`offers`) turns red: 1 seed of 4
+/// when measured. Its twin without the break is
+/// [`a_controller_passes_over_a_node_that_does_not_know_that_it_left`].
+#[test]
+fn a_member_taken_for_a_spare_turns_red() {
+    let cause = "moves the journal only onto a node that said";
+    let red = red_until(
+        ParosJournal::planted(Break::MemberIsSpare).of_five(Aim::SlowLeaver),
+        Level::Wipe,
+        (LEARNER_SEEDS, LEARNER_BATCH),
+        cause,
+    );
+    assert!(!red.is_empty(), "no seed turned red");
+    for red in &red {
+        assert!(
+            red.cause.contains(cause),
+            "red for another reason, seed {}: {}",
+            red.seed,
+            red.cause
+        );
+    }
+}
+
+/// The journal under the strike of its control
+/// [`a_member_taken_for_a_spare_turns_red`], without the break: the
+/// controller waits for the node that left, or takes another spare.
+#[test]
+fn a_controller_passes_over_a_node_that_does_not_know_that_it_left() {
+    let report = Campaign::new(
+        ParosJournal::default().of_five(Aim::SlowLeaver),
+        Level::Wipe,
+    )
+    .seeds(LEARNER_SEEDS)
+    .run();
+    assert!(report.red.is_empty(), "{:?}", report.red);
+    let mark = "journal-sim: a node unaware that it left is not taken back";
+    assert!(report.reached(mark), "no seed reached {mark:?}");
+}
+
 /// The seeds of each planted break of a writer rule. Every seed has many
 /// writers.
 const WRITER_SEEDS: usize = 40;

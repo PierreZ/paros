@@ -20,7 +20,7 @@ use crate::program::DONE_UNDER_FAULTS;
 use crate::whole::Part;
 
 /// What every level must do.
-const ALWAYS: [&str; 42] = [
+const ALWAYS: [&str; 44] = [
     "journal created after the faults",
     "chain: a client lost its place",
     "chain: a client left in a write",
@@ -51,6 +51,8 @@ const ALWAYS: [&str; 42] = [
     "status showed a whole cell",
     "status with no controller",
     "status of a journal short of a role after the faults",
+    "status of a claimed journal",
+    "status of a journal that everyone writes",
     "late register of a lost machine",
     "control journal truncated",
     "read starts at a checkpoint",
@@ -101,6 +103,7 @@ const WANTED: [Wanted; 11] = [
             "read that outlives the lease",
             "late register refused while faults ran",
             "machine fails to read a new journal that a client opens",
+            "creation landed with no answer",
         ],
     },
     Wanted {
@@ -194,6 +197,8 @@ const WANTED: [Wanted; 11] = [
             "journal went on short of a node",
             "machine with a matchmaker in force held down",
             "cell settled with its machine back",
+            "too few machines for a new journal",
+            "journal created when machines came back",
         ],
     },
     Wanted {
@@ -244,7 +249,7 @@ pub fn waves(level: Level) -> Vec<&'static str> {
 }
 
 /// What the runs that replace every first machine must do.
-pub const REPLACES: [&str; 13] = [
+pub const REPLACES: [&str; 14] = [
     "journal got the seats of a lost machine",
     "first member of the control journal lost its disk",
     "control journal lost more machines than its first spares",
@@ -254,6 +259,7 @@ pub const REPLACES: [&str; 13] = [
     "register of a replaced machine",
     "journal opened at its newest description",
     "whole cell restarted with no first machine",
+    "journal asked for just after a machine lost its disk",
     "init found a cell that healed",
     "init said ready after a lost disk",
     "two machines lost at one address",

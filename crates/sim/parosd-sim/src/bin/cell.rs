@@ -28,14 +28,19 @@
 //!   `never-silent`, `health-hides-task`, `health-trusts-address`,
 //!   `status-trusts-silence`, `status-trusts-address`,
 //!   `status-keeps-controller`, `status-keeps-members`, `status-forgets-lost`,
-//!   `status-forgets-roles`,
+//!   `status-forgets-roles`, `status-keeps-lost-spares`, `status-keeps-records`,
+//!   `status-miscounts-records`,
+//!   `status-mistakes-the-writer`,
 //!   `status-has-no-limit`, `registers-unasked`, `chain-keeps-its-end`,
 //!   `chain-trusts-silence`, `never-truncates`, `truncates-at-once`,
-//!   `stops-with-no-fault`, `never-seats`, `never-books`, `few-spares`,
+//!   `stops-with-no-fault`, `never-seats`, `never-books`, `few-spares`, `books-lost`,
 //!   `opens-old`,
 //!   `opens-by-name-alone`, `lists-an-old-state`, `stores-another-value`,
 //!   `forgets-a-record`, `init-changes-the-plan`, `serves-any-cell`,
-//!   `names-no-cell`.
+//!   `names-no-cell`, `status-mistakes-the-cell`,
+//!   `status-forgets-another-cell`,
+//!   `takes-again-at-once`, `never-settles`, `never-resigns`, `two-records`,
+//!   `shares-names`, `places-too-early`, `leaves-declared`.
 
 use std::process::ExitCode;
 
@@ -72,13 +77,18 @@ fn main() -> ExitCode {
              |health-hides-task|health-trusts-address\
              |status-trusts-silence|status-trusts-address|status-keeps-controller\
              |status-keeps-members|status-forgets-lost|status-forgets-roles\
-             |status-has-no-limit\
+             |status-keeps-lost-spares|status-keeps-records\
+             |status-miscounts-records\
+             |status-mistakes-the-writer|status-has-no-limit\
              |registers-unasked|chain-keeps-its-end|chain-trusts-silence\
              |never-truncates|truncates-at-once|stops-with-no-fault\
-             |never-seats|never-books|few-spares|opens-old\
+             |never-seats|never-books|few-spares|books-lost|opens-old\
              |opens-by-name-alone|lists-an-old-state|stores-another-value|forgets-a-record\
              |init-changes-the-plan|serves-any-cell|names-no-cell\
-             |serves-any-owner|writes-to-any-owner \
+             |serves-any-owner|writes-to-any-owner\
+             |status-mistakes-the-cell|status-forgets-another-cell\
+             |takes-again-at-once|never-settles\
+             |never-resigns|two-records|shares-names|places-too-early|leaves-declared \
              <level> <seeds> [<machines>] \
              | cell replay|replay-beside|replay-waves|replay-aimed|replay-replaces <level> <seed> [<machines>] \
              | cell judge <report>..."
@@ -177,12 +187,16 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                     let campaign = Campaign::new(level, seeds).replaces();
                     return Some(campaign.plant(Break::HealthTrustsAddress));
                 }
-                // Only a run with two cells shows these two.
-                "serves-any-cell" | "names-no-cell" => {
-                    let planted = if command == "names-no-cell" {
-                        Break::NamesNoCell
-                    } else {
-                        Break::ServesAnyCell
+                // Only a run with two cells shows these.
+                "serves-any-cell"
+                | "names-no-cell"
+                | "status-mistakes-the-cell"
+                | "status-forgets-another-cell" => {
+                    let planted = match command {
+                        "names-no-cell" => Break::NamesNoCell,
+                        "serves-any-cell" => Break::ServesAnyCell,
+                        "status-mistakes-the-cell" => Break::StatusMistakesTheCell,
+                        _ => Break::StatusForgetsAnotherCell,
                     };
                     return Some(Campaign::new(level, seeds).beside().plant(planted));
                 }
@@ -192,6 +206,10 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "status-keeps-members" => Break::StatusKeepsMembers,
                 "status-forgets-lost" => Break::StatusForgetsLostTasks,
                 "status-forgets-roles" => Break::StatusForgetsRoles,
+                "status-keeps-lost-spares" => Break::StatusKeepsLostSpares,
+                "status-keeps-records" => Break::StatusKeepsRecords,
+                "status-miscounts-records" => Break::StatusMiscountsRecords,
+                "status-mistakes-the-writer" => Break::StatusMistakesTheWriter,
                 "status-has-no-limit" => Break::StatusHasNoLimit,
                 "registers-unasked" => Break::RegistersUnasked,
                 "chain-keeps-its-end" => Break::ChainKeepsItsEnd,
@@ -199,7 +217,15 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "never-books" => Break::NeverBooks,
                 "never-seats" => Break::NeverSeats,
                 "few-spares" => Break::FewSpares,
+                "books-lost" => Break::BooksLost,
                 "opens-old" => Break::OpensOld,
+                "takes-again-at-once" => Break::TakesAgainAtOnce,
+                "never-settles" => Break::NeverSettles,
+                "never-resigns" => Break::NeverResigns,
+                "two-records" => Break::TwoRecords,
+                "shares-names" => Break::SharesNames,
+                "places-too-early" => Break::PlacesTooEarly,
+                "leaves-declared" => Break::LeavesDeclared,
                 "never-truncates" => Break::NeverTruncates,
                 "truncates-at-once" => Break::TruncatesAtOnce,
                 "stops-with-no-fault" => Break::StopsWithNoFault,

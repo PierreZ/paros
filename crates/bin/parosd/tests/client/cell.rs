@@ -530,7 +530,7 @@ pub async fn types(
     let line = line.iter().chain(words);
     let cli = Cli::try_parse_from(line).map_err(failed)?;
     let ended = program::run(ctx.providers().clone(), &cli, person).await;
-    if let Err(program::Error::Command(CommandError::Journal(JournalError::Unexpected(error)))) =
+    if let Err(program::Error::Command(CommandError::Journal(_, JournalError::Unexpected(error)))) =
         &ended
     {
         return Err(failed(format!("parosctl {words:?}: {error:?}")));
@@ -546,6 +546,22 @@ pub async fn parosctl(
     let person = Person::default();
     let ended = types(ctx, &person, words).await?;
     Ok(ended.map(|()| person.printed()))
+}
+
+/// `text` with no ` (N ms)`: how long a command took.
+pub fn untimed(text: &str) -> String {
+    let mut parts = text.split(" (");
+    let mut untimed = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let time = part.split_once(" ms)");
+        if let Some((_, rest)) = time.filter(|(time, _)| time.parse::<u64>().is_ok()) {
+            untimed.push_str(rest);
+        } else {
+            untimed.push_str(" (");
+            untimed.push_str(part);
+        }
+    }
+    untimed
 }
 
 /// Runs one new seed of `machines` with the workloads that `clients` adds.

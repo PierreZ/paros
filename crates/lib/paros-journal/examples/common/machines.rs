@@ -14,12 +14,15 @@ use paros_consensus::matchmaker::MemRegistry;
 use paros_consensus::membership::MatchmakerId;
 use paros_journal::config::{Address, JournalConfig, Role};
 use paros_journal::handle::Handle;
-use paros_journal::ports::{Clock, Network};
+use paros_journal::measured::{MeasuredNetwork, MeasuredStorage};
+use paros_journal::ports::{Clock, Network, Storage};
 use paros_journal::task::{
     Policy, TaskError, run_batcher, run_controller, run_matchmaker, run_node, run_proxy_leader,
     run_replica, run_unbatcher,
 };
 use paros_journal::wire::Packet;
+
+use paros_metrics::MemoryMetrics;
 
 use super::clock::{Draws, VirtualClock};
 use super::disks::{MatchmakerDisk, NodeDisk};
@@ -34,6 +37,9 @@ const CONTROLLER_GATE: &str = "start-controller";
 /// CI.
 const WAIT_LIMIT: Duration = Duration::from_secs(60);
 
+/// A write of a disk that takes longer is a slow one.
+const SLOW_WRITE: Duration = Duration::from_millis(100);
+
 /// The machines of one process: a network, a clock and a disk for each
 /// node.
 pub struct Machines {
@@ -43,6 +49,8 @@ pub struct Machines {
     disks: RefCell<BTreeMap<NodeId, NodeDisk>>,
     /// The nodes whose task ended because they retired.
     retired: Rc<RefCell<BTreeSet<NodeId>>>,
+    /// What the tasks count of their disks and of their network.
+    pub metrics: Rc<MemoryMetrics>,
     /// The network of the program itself: it opens the gates of the tasks
     /// that start later.
     program: Wire,
@@ -61,6 +69,7 @@ impl Machines {
             mailboxes,
             disks: RefCell::default(),
             retired: Rc::default(),
+            metrics: Rc::default(),
             program,
         }
     }
@@ -71,6 +80,21 @@ impl Machines {
             me: me.clone(),
             mailboxes: Rc::clone(&self.mailboxes),
         }
+    }
+
+    /// The network of the task `role` at `me`, counted.
+    fn counted_wire(&self, role: Role, me: &Address) -> MeasuredNetwork<Wire, Rc<MemoryMetrics>> {
+        MeasuredNetwork::new(self.wire(me), Rc::clone(&self.metrics), role)
+    }
+
+    /// The disk of the task `role`, counted.
+    fn counted_disk<S: Storage>(
+        &self,
+        role: Role,
+        disk: S,
+    ) -> MeasuredStorage<S, VirtualClock, Rc<MemoryMetrics>> {
+        let (clock, metrics) = (self.clock.clone(), Rc::clone(&self.metrics));
+        MeasuredStorage::new(disk, clock, metrics, role, SLOW_WRITE)
     }
 
     /// Runs each task of the journal on `executor`, and a journal
@@ -95,7 +119,7 @@ impl Machines {
     /// Runs batcher `index`: it keeps nothing on disk.
     fn spawn_batcher(&self, executor: &mut Executor, index: usize) {
         let (config, clock) = (self.config.clone(), self.clock.clone());
-        let network = self.wire(&config.batchers[index]);
+        let network = self.counted_wire(Role::Batcher(index), &config.batchers[index]);
         executor.spawn(async move {
             let stopped = run_batcher(&config, index, network, clock).await;
             panic!("the batcher stopped: {stopped:?}");
@@ -105,7 +129,7 @@ impl Machines {
     /// Runs unbatcher `index`: it keeps nothing on disk.
     fn spawn_unbatcher(&self, executor: &mut Executor, index: usize) {
         let config = self.config.clone();
-        let network = self.wire(&config.unbatchers[index]);
+        let network = self.counted_wire(Role::Unbatcher(index), &config.unbatchers[index]);
         executor.spawn(async move {
             let stopped = run_unbatcher(&config, index, network).await;
             panic!("the unbatcher stopped: {stopped:?}");
@@ -115,7 +139,7 @@ impl Machines {
     /// Runs proxy leader `index`: it keeps nothing on disk.
     fn spawn_proxy_leader(&self, executor: &mut Executor, index: usize) {
         let config = self.config.clone();
-        let network = self.wire(&config.proxy_leaders[index]);
+        let network = self.counted_wire(Role::ProxyLeader(index), &config.proxy_leaders[index]);
         executor.spawn(async move {
             let stopped = run_proxy_leader(&config, index, network).await;
             panic!("the proxy leader stopped: {stopped:?}");
@@ -126,7 +150,8 @@ impl Machines {
     fn spawn_replica(&self, executor: &mut Executor, index: usize) {
         let config = self.config.clone();
         let disk = NodeDisk::formatted(config.replica_config(index));
-        let network = self.wire(&config.replicas[index]);
+        let disk = self.counted_disk(Role::Replica(index), disk);
+        let network = self.counted_wire(Role::Replica(index), &config.replicas[index]);
         let clock = self.clock.clone();
         executor.spawn(async move {
             let stopped = run_replica(&config, index, disk, network, clock).await;
@@ -138,7 +163,7 @@ impl Machines {
     /// [`Machines::start_controller`] opens its gate.
     fn spawn_controller(&self, executor: &mut Executor, id: NodeId, policy: Policy) {
         let (config, clock) = (self.config.clone(), self.clock.clone());
-        let network = self.wire(&config.controllers[&id]);
+        let network = self.counted_wire(Role::Controller(id), &config.controllers[&id]);
         let start = self.gate(CONTROLLER_GATE);
         executor.spawn(async move {
             start.await;
@@ -224,8 +249,10 @@ impl Machines {
             NodeDisk::formatted(self.config.node_config(id))
         };
         self.disks.borrow_mut().insert(id, disk.clone());
+        let lost = Rc::clone(&disk.lost);
+        let disk = self.counted_disk(Role::Node(id), disk);
         let config = self.config.clone();
-        let network = self.wire(&config.nodes[&id]);
+        let network = self.counted_wire(Role::Node(id), &config.nodes[&id]);
         let (clock, random) = (
             self.clock.clone(),
             Draws(Cell::new(0x9e37_79b9_7f4a_7c15 ^ id.0)),
@@ -238,7 +265,6 @@ impl Machines {
             }
             // A node runs until it retires, until its storage or its network
             // fails, which never happens here, or until its machine stops.
-            let lost = Rc::clone(&disk.lost);
             let retired = Rc::clone(&retired);
             let mut node = Box::pin(run_node(&config, id, disk, network, clock, random));
             let stopped = std::future::poll_fn(|cx| {
@@ -265,8 +291,9 @@ impl Machines {
     fn spawn_matchmaker(&self, executor: &mut Executor, id: MatchmakerId) {
         let store = MemRegistry::formatted();
         let disk = MatchmakerDisk(Rc::new(RefCell::new(store)));
+        let disk = self.counted_disk(Role::Matchmaker(id), disk);
         let (config, clock) = (self.config.clone(), self.clock.clone());
-        let network = self.wire(&config.matchmakers[&id]);
+        let network = self.counted_wire(Role::Matchmaker(id), &config.matchmakers[&id]);
         executor.spawn(async move {
             let stopped = run_matchmaker(&config, id, disk, network, clock).await;
             panic!("matchmaker {} stopped: {stopped:?}", id.0);

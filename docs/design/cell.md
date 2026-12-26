@@ -285,6 +285,7 @@ covers the first three of this list, and `every_first_machine_is_replaced`,
 cells beside each other, whose machines and clients know the addresses of both: no call
 and no machine crosses. The machines run the real controller, so it
 also covers `create_answer_is_lost`, `controller_dies_after_its_write`,
+`too_few_machines_answer`,
 `controller_is_slow_not_dead`, `controllers_race_for_the_takeover`,
 `reference_of_a_dead_process` and `late_register_of_a_lost_machine`. A test of
 `parosd` covers `old_disk_comes_back`. `crates/bin/parosd/tests/client/scenarios.rs`
@@ -292,7 +293,7 @@ has one test for each scenario of a client: `two_tenants_use_one_name`,
 `create_answer_is_lost`, `two_clients_create_one_name`,
 `reference_of_a_dead_process`, `machine_reads_an_old_state`,
 `open_while_the_journal_heals`, `client_knows_one_dead_machine` and
-`journal_goes_on_with_no_controller`. No judge covers `too_few_machines_answer` yet.
+`journal_goes_on_with_no_controller`.
 
 | Scenario | What must hold |
 |---|---|
@@ -389,13 +390,13 @@ library in its own machine, and the journal of the election is the only server.
   their disks before the new ones took the seats, it can stop for good. That
   takes one election at most, then one record for each journal, then the time
   that a journal needs to move.
-- `parosctl status` and `parosctl init` take the descriptions of the two journals
-  of the cell from the first machine that answers. It can be one that did not
+- `parosctl status` and `parosctl cell init` take the descriptions of the two
+  journals of the cell from the first machine that answers. It can be one that did not
   read the last seats yet. Then `status` shows an older cell, and `init` can
   refuse a cell that healed.
 - While the machine of one replica is down, a client waits for its own re-send,
   0.5 s or more, on about every second write. No write is lost
-  (#2090 (a silent replica slows writes)). `parosctl status` says that some
+  (#2090 (a silent replica slows writes)). `parosctl status cell` says that some
   writes are slow.
 - A new machine runs the proxy leaders, the batchers and the unbatchers of the
   one that it replaces before it has their seats. `parosctl status` counts them as

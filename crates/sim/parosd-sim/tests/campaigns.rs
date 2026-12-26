@@ -239,6 +239,25 @@ fn an_empty_machine_with_no_cell_id_that_enters_the_other_cell_turns_red() {
 }
 
 #[test]
+fn a_status_that_mistakes_a_cell_turns_red() {
+    // The id of its own cell, and the one of a machine of the other cell.
+    turn_red(
+        || Campaign::new(Level::Calm, 2).beside(),
+        Break::StatusMistakesTheCell,
+        &["it says the cell", "is in the cell"],
+    );
+}
+
+#[test]
+fn a_status_that_forgets_another_cell_turns_red() {
+    turn_red(
+        || Campaign::new(Level::Calm, 2).beside(),
+        Break::StatusForgetsAnotherCell,
+        &["status: the truth is"],
+    );
+}
+
+#[test]
 fn a_seed_in_waves_replays() {
     let report = Campaign::new(Level::Top, 2)
         .in_waves()
@@ -303,14 +322,11 @@ fn a_machine_that_formats_a_replica_again_turns_red() {
     turns_red(Level::Reboot, Break::ReplicaFormatsAgain, &[rule]);
 }
 
-/// With one replica left of two, the move off the dead machine never ends.
+/// With one replica left of two, the move off the dead machine never ends:
+/// `status` says so, with the state `Healing::Moving`.
 #[test]
 fn a_journal_with_two_replicas_turns_red_when_it_loses_one() {
-    turns_red(
-        Level::Calm,
-        Break::TwoReplicas,
-        &["status:", "changes its members"],
-    );
+    turns_red(Level::Calm, Break::TwoReplicas, &["status:", "Moving,"]);
 }
 
 #[test]
@@ -413,8 +429,65 @@ fn a_controller_that_books_no_journal_turns_red() {
 }
 
 #[test]
+fn a_controller_that_takes_the_journal_again_at_once_turns_red() {
+    turns_red(Level::Calm, Break::TakesAgainAtOnce, &["on a renewal of"]);
+}
+
+#[test]
+fn a_controller_that_serves_before_it_settles_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::NeverSettles,
+        &["serves before it settles"],
+    );
+}
+
+#[test]
+fn a_controller_that_never_resigns_turns_red() {
+    turns_red(Level::Cuts, Break::NeverResigns, &["and keeps its turn"]);
+}
+
+#[test]
+fn a_request_with_two_records_turns_red() {
+    turns_red(Level::Calm, Break::TwoRecords, &["has a second record"]);
+}
+
+#[test]
+fn a_name_with_two_journals_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::SharesNames,
+        &["two requests for one name"],
+    );
+}
+
+#[test]
+fn a_journal_on_too_few_machines_turns_red() {
+    turns_red_with(
+        4,
+        Level::Top,
+        Break::PlacesTooEarly,
+        &["a journal on too few machines"],
+    );
+}
+
+#[test]
+fn a_journal_that_stays_declared_turns_red() {
+    turns_red(Level::Calm, Break::LeavesDeclared, &["still wait for"]);
+}
+
+#[test]
 fn a_controller_that_books_no_spares_turns_red() {
     turns_red(Level::Calm, Break::FewSpares, &["spare nodes, and"]);
+}
+
+#[test]
+fn a_controller_that_books_a_lost_machine_turns_red() {
+    turns_red(
+        Level::Wipe,
+        Break::BooksLost,
+        &["lost its disk before the controller looked"],
+    );
 }
 
 #[test]
@@ -491,6 +564,30 @@ fn a_status_that_forgets_the_roles_with_an_index_turns_red() {
     // no name: each of the two judges must see its own.
     let rules = ["is healthy, and the machine of its", "status: the truth is"];
     turns_red(Level::Wipe, Break::StatusForgetsRoles, &rules);
+}
+
+#[test]
+fn a_status_that_keeps_the_spares_of_a_lost_disk_turns_red() {
+    let rule = ["status: the truth is"];
+    turns_red(Level::Wipe, Break::StatusKeepsLostSpares, &rule);
+}
+
+#[test]
+fn a_status_that_keeps_an_old_number_of_records_turns_red() {
+    let rule = ["records, and a write at"];
+    turns_red(Level::Calm, Break::StatusKeepsRecords, &rule);
+}
+
+#[test]
+fn a_status_that_miscounts_the_records_turns_red() {
+    let rules = ["status said no records", "status said the positions"];
+    turns_red(Level::Calm, Break::StatusMiscountsRecords, &rules);
+}
+
+#[test]
+fn a_status_that_mistakes_the_writer_turns_red() {
+    let rules = ["status said the wrong writer"];
+    turns_red(Level::Calm, Break::StatusMistakesTheWriter, &rules);
 }
 
 #[test]

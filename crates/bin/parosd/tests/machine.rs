@@ -22,7 +22,7 @@ use moonpool_sim::{
     StorageProvider, TimeProvider, Workload,
 };
 use paros_client::{
-    CallError, Calls, Client, Formed, InitError, JournalHandle, Patience, rpc_config,
+    CallError, Calls, Client, Formed, InitError, JournalHandle, Patience, Who, rpc_config,
 };
 use paros_consensus::NodeId;
 use paros_consensus::journal::JournalId;
@@ -449,7 +449,7 @@ impl Terminal for Person {
     }
 }
 
-/// Runs `parosctl init`, as a person does.
+/// Runs `parosctl cell init`, as a person does.
 async fn parosctl_init(
     ctx: &SimContext,
     person: &Person,
@@ -458,7 +458,8 @@ async fn parosctl_init(
     let machines: Vec<String> = (1..=MACHINES).map(|n| socket(n).to_string()).collect();
     let (machines, listen) = (machines.join(","), format!("{}:6001", ctx.my_ip()));
     let id = cell.map(|cell| cell.to_string());
-    let mut line = vec!["parosctl", "--cell", &machines, "--listen", &listen, "init"];
+    let mut line = vec!["parosctl", "--cell", &machines, "--listen", &listen];
+    line.extend(["cell", "init"]);
     line.extend(id.iter().flat_map(|id| ["--cell-id", id]));
     let cli = Cli::try_parse_from(line).expect("a good command line");
     parosctl::program::run(ctx.providers().clone(), &cli, person).await
@@ -471,7 +472,7 @@ impl Operator {
         parosctl_init(ctx, &person, None).await.map_err(failed)?;
         let printed = person.0.into_inner().expect("no panic");
         let ready = (1..=MACHINES).map(|n| (socket(n), Formed::Ready));
-        assert_eq!(printed, parosctl::formed(&ready.collect::<Vec<_>>()));
+        assert_eq!(printed, parosctl::formed(&ready.collect::<Vec<_>>()).text);
         Ok(())
     }
 }
@@ -1445,6 +1446,13 @@ async fn waits_for(
         let said = where_is(ctx, rpc, socket(n), |_| true).await?;
         assert_eq!(said.cell, None, "machine {n}");
     }
+    // Its answer makes no fact of an id that only the caller said.
+    let (providers, patience) = (calls.providers().clone(), calls.patience());
+    let named = Calls::new(providers, rpc.clone(), vec![socket(1)], patience);
+    named.keep_to(plan.cell()).expect("new calls have no cell");
+    let who = named.who(socket(1), Duration::from_secs(5)).await;
+    assert!(matches!(who, Who::Machine(_)), "{who:?}");
+    assert!(calls.found_the_cell() && !named.found_the_cell());
     machines.start(ctx, socket(3), new).await?;
     parosctl_init(ctx, &person, None).await.map_err(failed)?;
     // The new cell is another one, and no id is wrong only a little.
@@ -1452,7 +1460,7 @@ async fn waits_for(
     let said = formed
         .expect_err("the machines have another cell")
         .to_string();
-    assert!(said.starts_with("the machines are in the cell"), "{said}");
+    assert!(said.starts_with("the nodes are in the cell"), "{said}");
     assert!(!said.contains(&plan.cell().to_string()), "{said}");
     let said = calls
         .catalog(|at| at.machines(), &MachinesRequest::default())

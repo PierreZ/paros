@@ -102,12 +102,12 @@ impl fmt::Display for InitError {
             Self::NoAnswer(machine) => write!(f, "{machine} did not answer in time"),
             Self::TwoCells(a, b) => write!(f, "{a} and {b} belong to two cells"),
             Self::OtherMachines(machine) => {
-                write!(f, "{machine} belongs to a cell of other machines")
+                write!(f, "{machine} belongs to a cell of other nodes")
             }
-            Self::OtherCell(cell) => write!(f, "the machines are in the cell {cell} already"),
+            Self::OtherCell(cell) => write!(f, "the nodes are in the cell {cell} already"),
             Self::NoSuchCell(cell) => write!(
                 f,
-                "the machines are not in the cell {cell}: they are in no cell, and a new cell \
+                "the nodes are not in the cell {cell}: they are in no cell, and a new cell \
                  draws its own id"
             ),
             Self::WaitsFor(machine, cell) => write!(
@@ -117,10 +117,10 @@ impl fmt::Display for InitError {
             Self::Plan(error) => error.fmt(f),
             Self::Refused(machine) => write!(f, "{machine} runs with other write limits"),
             Self::NotHealed => f.write_str(
-                "machines lost their disks, and the cell did not show in time that it healed: try \
-                 again, and only if it stays so, empty the machines and start again",
+                "nodes lost their disks, and the cell did not show in time that it healed: try \
+                 again, and only if it stays so, empty the nodes and start again",
             ),
-            Self::Busy => f.write_str("the machines changed meanwhile, try again"),
+            Self::Busy => f.write_str("the nodes changed meanwhile, try again"),
             Self::Version => f.write_str("this program and the cell have different versions"),
         }
     }
