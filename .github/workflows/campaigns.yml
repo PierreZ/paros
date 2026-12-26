@@ -47,7 +47,8 @@ jobs:
 
   # A campaign runs its seeds on every core, and nextest runs as many
   # campaigns at once as the runner has cores, so a runner holds up to
-  # cores x cores simulations at once (about 260 MB for one campaign). The
+  # cores x cores simulations at once (about 260 MB for one campaign), and twice
+  # that for the tests of parosd-sim, whose campaigns run side by side. The
   # campaigns fill the four cores of one runner for about 200 minutes. The
   # ten shards take every tenth test each (`--partition slice`): about 14 to
   # 25 minutes for a shard on a normal runner, and up to twice as long on a
