@@ -7,18 +7,23 @@
 //!
 //! - **A share is true.** The part times the window gives it, to one thousandth.
 //! - **An unknown number is unknown.** The simulator models no memory and, at most
-//!   levels, no CPU. These numbers must be absent: a zero would be a lie.
+//!   levels, no CPU. A disk has a size on half of the seeds ([`DiskSizes`]). These numbers must be absent: a zero would be a lie.
 //! - **The load is new.** Once the faults stopped, it is the one of the last
 //!   readings. While they run, a controller can stop for a long time in a round.
 //!
 //! `parosctl status` must give one of these loads too, and once the cell is whole, one
-//! for each machine that answers.
+//! for each machine that answers. The load is in the memory of the controller only: a whole
+//! cell that nobody uses writes nothing in the control journal ([`IDLE`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::time::Duration;
 
-use moonpool_sim::{SimContext, SystemSample};
+use async_trait::async_trait;
+use moonpool_sim::{
+    DiskCapacity, FaultContext, FaultInjector, RandomProvider, SimContext, SimulationResult,
+    SystemSample,
+};
 use paros_control::cell::{Load, MachineId, View};
 use parosctl::status::{MachineLine, MachineState};
 
@@ -31,8 +36,43 @@ pub(crate) const OF_A_WINDOW: &str = "load: the truth of the last window";
 /// A machine told how busy its CPU was.
 pub(crate) const OF_THE_CPU: &str = "load: the truth of a CPU";
 
+/// A machine told how much space its disk has.
+pub(crate) const OF_THE_SPACE: &str = "load: the truth of the space of a disk";
+
+/// The whole cell did nothing for [`IDLE_FOR`], and the control journal did not grow.
+pub(crate) const IDLE: &str = "load: an idle cell wrote nothing";
+
+/// Many rounds of the health check.
+pub(crate) const IDLE_FOR: Duration = Duration::from_secs(10);
+
 /// A machine started a short time before, and has no window.
 pub(crate) const NO_WINDOW: &str = "load: no share before two readings";
+
+/// Gives a size to each disk, far above what a run writes: with no size, the
+/// simulator tells no space.
+pub(crate) struct DiskSizes;
+
+#[async_trait]
+impl FaultInjector for DiskSizes {
+    fn name(&self) -> &'static str {
+        "disk sizes"
+    }
+
+    async fn inject(&mut self, ctx: &FaultContext) -> SimulationResult<()> {
+        // Swarm: on the other seeds the space is unknown.
+        if !ctx.random().random_bool(0.5) {
+            return Ok(());
+        }
+        for ip in ctx.process_ips() {
+            // In waves, each window comes here.
+            if ctx.disk_space(&ip)?.is_none() {
+                let size = ctx.random().random_range(1..100) * 1_000_000_000;
+                ctx.set_disk_capacity(&ip, Some(DiskCapacity::new(size)))?;
+            }
+        }
+        Ok(())
+    }
+}
 
 /// How many of the last loads of a machine are new. A machine that starts again
 /// in a round has two of them before its first window.
@@ -191,18 +231,22 @@ pub(crate) fn judge(ctx: &SimContext, record: &Record, view: &View, wrong: Optio
         if load.process_cpu.is_some() {
             record.count(OF_THE_CPU);
         }
+        if load.disk.is_some() {
+            record.count(OF_THE_SPACE);
+        }
     }
 }
 
 /// Judges the loads that a `status` gives of the machines that answer.
-pub(crate) fn judge_status(ctx: &SimContext, record: &Record, said: &[MachineLine]) {
+/// `is_new` when the last fault ended before the `status`: then they are new too.
+pub(crate) fn judge_status(ctx: &SimContext, record: &Record, said: &[MachineLine], is_new: bool) {
     for line in said {
         let load = line.load.as_ref();
         // The numbers of another one are old, and the world can have forgotten them.
         let Some(load) = load.filter(|_| line.state == MachineState::Answers) else {
             continue;
         };
-        if let Some(why) = lie(ctx, record, line.id, load, false) {
+        if let Some(why) = lie(ctx, record, line.id, load, is_new) {
             record.red(format!("status: {why}"));
         }
     }

@@ -14,7 +14,8 @@ fn reading(at: u64, cpu: u64, machine: u64, disk: u64) -> SystemSample {
         cores: 2,
         machine_busy: seconds(machine),
         machine_total: seconds(2 * at),
-        run_loop_busy: Some(seconds(cpu)),
+        // Half of the CPU time of the process.
+        run_loop_busy: Some(seconds(cpu) / 2),
         process_resident_bytes: Some(11),
         machine_memory: Some(MachineMemory {
             total_bytes: 40,
@@ -52,13 +53,13 @@ fn a_share_is_the_one_of_the_last_window() {
         })
     );
 
-    window.read(Some(&reading(108, 52, 64, 71)));
+    window.read(Some(&reading(108, 52, 68, 73)));
     let load = Load {
         process_cpu: Some(250),
-        run_loop: Some(250),
-        // Four seconds of the sixteen of two cores.
-        machine_cpu: Some(250),
-        disk_busy: Some(125),
+        run_loop: Some(125),
+        // Eight seconds of the sixteen of two cores.
+        machine_cpu: Some(500),
+        disk_busy: Some(375),
         disk_active: Some(3),
         disk: Some(Room {
             free: 100,
@@ -119,4 +120,21 @@ fn a_share_of_one_thing_stops_at_its_whole() {
     assert_eq!(load.disk_busy, Some(1000));
     // The process can use more than one core.
     assert_eq!(load.process_cpu, Some(2800));
+}
+
+#[test]
+fn a_small_share_is_not_zero() {
+    let mut now = reading(5, 1, 1, 1);
+    now.process_cpu += Duration::from_micros(1);
+    assert_eq!(
+        between(Some(&reading(0, 1, 1, 1)), &now).process_cpu,
+        Some(1)
+    );
+}
+
+#[test]
+fn another_disk_has_another_counter() {
+    let mut now = reading(5, 1, 1, 3);
+    now.disk.as_mut().expect("a disk").device = "another".to_owned();
+    assert_eq!(between(Some(&reading(0, 1, 1, 1)), &now).disk_busy, None);
 }

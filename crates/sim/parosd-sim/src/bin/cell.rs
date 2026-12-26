@@ -44,7 +44,7 @@
 //!   `shares-names`, `places-too-early`, `leaves-declared`,
 //!   `forgets-a-store`, `keeps-a-call`, `keeps-a-lead`, `hides-a-wait`,
 //!   `hides-the-controller`, `load-of-two-windows`, `load-says-zero`,
-//!   `status-hides-the-load`.
+//!   `status-hides-the-load`, `status-keeps-the-load`, `writes-the-load`.
 
 use std::process::ExitCode;
 
@@ -94,7 +94,7 @@ fn main() -> ExitCode {
              |takes-again-at-once|never-settles\
              |never-resigns|two-records|shares-names|places-too-early|leaves-declared\
              |forgets-a-store|keeps-a-call|keeps-a-lead|hides-a-wait|hides-the-controller\
-             |load-of-two-windows|load-says-zero|status-hides-the-load \
+             |load-of-two-windows|load-says-zero|status-hides-the-load|status-keeps-the-load|writes-the-load \
              <level> <seeds> [<machines>] \
              | cell replay|replay-beside|replay-waves|replay-aimed|replay-replaces <level> <seed> [<machines>] \
              | cell judge <report>..."
@@ -258,6 +258,8 @@ fn wrong_numbers(name: &str) -> Option<Break> {
         "keeps-a-lead" => Some(Break::KeepsALead),
         "load-of-two-windows" => Some(Break::LoadOfTwoWindows),
         "status-hides-the-load" => Some(Break::StatusHidesTheLoad),
+        "status-keeps-the-load" => Some(Break::StatusKeepsTheLoad),
+        "writes-the-load" => Some(Break::WritesTheLoad),
         "load-says-zero" => Some(Break::LoadSaysZero),
         "keeps-a-call" => Some(Break::KeepsACall),
         _ => None,

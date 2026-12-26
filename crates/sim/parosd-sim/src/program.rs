@@ -1554,6 +1554,9 @@ impl Runtime {
             self.step(Part::Journals, "a journal of the cell loses old ids", old)
                 .await?;
         }
+        let idle = self.stays_idle(&cell, &creator, self.far());
+        self.step(Part::Controller, "an idle cell writes nothing", idle)
+            .await?;
         let health = self.true_health(&cell);
         self.step(Part::Health, "the health check says the truth", health)
             .await?;
@@ -1565,6 +1568,35 @@ impl Runtime {
             .await?;
         self.record.count(OF_A_CELL);
         Ok(())
+    }
+
+    /// Nobody asks for anything, and the control journal stays as it is for
+    /// [`load::IDLE_FOR`], before `end`. A record of an older request can still come,
+    /// but a controller that writes in each round never stops.
+    async fn stays_idle(
+        &self,
+        cell: &Cell,
+        creator: &Creator,
+        end: Duration,
+    ) -> SimulationResult<()> {
+        let control = cell.control().journal;
+        let written = || self.record.written().get(&control).copied().flatten();
+        loop {
+            let (before, until) = (written(), self.ctx.time().now() + load::IDLE_FOR);
+            while !self.over(until) {
+                if self.planted == Some(Break::WritesTheLoad) {
+                    creator.create_tenant(until).await?;
+                }
+                self.ctx.time().sleep(POLL).await.map_err(failed)?;
+            }
+            if written() == before {
+                self.record.count(load::IDLE);
+                return Ok(());
+            }
+            if self.over(end) {
+                return Err(failed("load: the control journal grows in an idle cell"));
+            }
+        }
     }
 
     /// The numbers of the machines say what is there in the whole cell. A call

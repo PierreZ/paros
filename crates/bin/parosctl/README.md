@@ -106,7 +106,8 @@ worst journal:
 
 The load of a node is the one of its last 5 seconds: `cpu` is the CPU time of its
 `parosd`, where 100% is one core, and `disk` is the part of the time in which its disk
-was busy. `status node` gives more. The controller keeps the last load of a node that no longer
+was busy. `status node` gives more: `Run loop of parosd` is the part of the time in which `parosd` works, and
+at 100% it can do no more. The controller keeps the last load of a node that no longer
 answers, and `status node` prints it as `Load, when the node last answered`. A number
 that a node did not measure is absent, or `not measured`. No decision of paros uses these numbers.
 `parosd --metrics` gives them over time to Prometheus.
@@ -117,7 +118,8 @@ that a node did not measure is absent, or `not measured`. No decision of paros u
 prints one object on each line: none when it has no record to print. A record that is
 no UTF-8 has `record_hex` in place of `record`. In `status`, `available` is `true`,
 `false`, or `null` when nobody could say. `tenant list` gives for each tenant its name
-(`tenant`) and `used_by_paros`, which is `true` for the tenant of paros itself. `writer` of `status journal` is `everyone`,
+(`tenant`) and `used_by_paros`, which is `true` for the tenant of paros itself. The `load` of a node has
+`null` for a number that the node did not measure, and `is_old` is `true` when the node no longer answers. `writer` of `status journal` is `everyone`,
 `claimed`, or `paros` for a journal that only paros writes. An error is one object on stderr, with `code`, `message` and `hint`:
 
 ```

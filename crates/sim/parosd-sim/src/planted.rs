@@ -238,6 +238,12 @@ pub enum Break {
     KeepsALead,
     /// `status` gives no load.
     StatusHidesTheLoad,
+    /// `status` gives for ever the first load that it saw of a machine.
+    StatusKeepsTheLoad,
+    /// The controller writes the load of the cell in the control journal. The harness
+    /// creates tenants in the place of these records: it shows that the judge sees
+    /// them.
+    WritesTheLoad,
     /// A machine gives its load over the time of two windows.
     LoadOfTwoWindows,
     /// A machine gives a zero for a CPU that it does not know.
@@ -321,6 +327,8 @@ impl Break {
             | Self::HidesAWait
             | Self::KeepsALead
             | Self::StatusHidesTheLoad
+            | Self::StatusKeepsTheLoad
+            | Self::WritesTheLoad
             | Self::LoadOfTwoWindows
             | Self::LoadSaysZero
             | Self::RecordingDraws => false,

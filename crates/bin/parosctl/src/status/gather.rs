@@ -329,7 +329,8 @@ async fn controller<P: RpcProviders>(
     let lost = tasks.filter(|task| task.lost);
     let lost = lost.map(|task| task.name.clone()).collect();
     let load = reply.machines.iter().filter_map(|one| {
-        let load = load::from_wire(Some(one.load.as_ref()?));
+        let wire = one.load.as_ref()?;
+        let load = load::from_wire(Some(wire));
         Some((MachineId(one.machine), load))
     });
     let load = load.collect();

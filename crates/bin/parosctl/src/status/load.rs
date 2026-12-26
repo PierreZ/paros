@@ -30,7 +30,7 @@ pub(super) fn facts(line: &MachineLine) -> Vec<String> {
 }
 
 /// The section of the load of one node: its title, and a value for each name.
-pub(super) fn section(line: &MachineLine) -> Option<(&'static str, [(&'static str, String); 6])> {
+pub(super) fn section(line: &MachineLine) -> Option<(&'static str, [(&'static str, String); 8])> {
     let load = line.load.as_ref()?;
     let title = if is_old(line) {
         "Load, when the node last answered"
@@ -49,8 +49,14 @@ pub(super) fn section(line: &MachineLine) -> Option<(&'static str, [(&'static st
             "CPU of parosd",
             load.process_cpu.map_or_else(not_measured, of_one_core),
         ),
+        ("Run loop of parosd", share(load.run_loop)),
         ("CPU of the machine", share(load.machine_cpu)),
         ("Disk busy", share(load.disk_busy)),
+        (
+            "Disk operations",
+            load.disk_active
+                .map_or_else(not_measured, |count| format!("{count} at this time")),
+        ),
         ("Disk space", room(load.disk)),
         (
             "Memory of parosd",

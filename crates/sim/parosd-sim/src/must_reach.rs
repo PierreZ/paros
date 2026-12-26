@@ -15,14 +15,14 @@ use crate::MACHINES;
 use crate::creator::TENANT_UNDER_FAULTS;
 use crate::guest;
 use crate::line::{BEFORE_IT_SERVES, IN_A_ROW, WHILE_IT_SERVES};
-use crate::load::{NO_WINDOW, OF_A_WINDOW};
+use crate::load::{IDLE, NO_WINDOW, OF_A_WINDOW, OF_THE_CPU, OF_THE_SPACE};
 use crate::neighbour;
 use crate::numbers::{OF_A_CELL, OF_A_LIFE, OF_A_WAIT, OF_THE_JOURNALS};
 use crate::program::DONE_UNDER_FAULTS;
 use crate::whole::Part;
 
 /// What every level must do.
-const ALWAYS: [&str; 50] = [
+const ALWAYS: [&str; 52] = [
     "journal created after the faults",
     "chain: a client lost its place",
     "chain: a client left in a write",
@@ -73,6 +73,8 @@ const ALWAYS: [&str; 50] = [
     OF_THE_JOURNALS,
     OF_A_WINDOW,
     NO_WINDOW,
+    OF_THE_SPACE,
+    IDLE,
 ];
 
 /// What `status` must say of a journal with a member that is down, in a cell of
@@ -234,7 +236,11 @@ const WANTED: [Wanted; 11] = [
     Wanted {
         level: Level::Top,
         machines: MACHINES,
-        counts: &["machine asked for a restart", "status with no answer"],
+        counts: &[
+            "machine asked for a restart",
+            "status with no answer",
+            OF_THE_CPU,
+        ],
     },
 ];
 

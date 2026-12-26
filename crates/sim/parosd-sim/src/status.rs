@@ -34,7 +34,7 @@ use moonpool_sim::{LocalTimeProvider, RandomProvider, SimContext, SimProviders};
 use paros_client::{CellId, Client, MachineId};
 use paros_consensus::journal::JournalId;
 use paros_consensus::membership::QuorumSystem;
-use paros_control::cell::{Booking, Cell, IndexRole, Machine, Owner, Plan, Shape};
+use paros_control::cell::{Booking, Cell, IndexRole, Load, Machine, Owner, Plan, Shape};
 use paros_protocol::{Health, MachineHealth};
 use parosctl::status::{
     Asked, Controller, ControllerFact, Duty, FACTS, Facts, JournalFact, JournalLine, JournalState,
@@ -64,6 +64,8 @@ pub(crate) struct Looker {
     mistakes_its_own: bool,
     /// The first controller that a planted break saw.
     first: Mutex<Option<ControllerFact>>,
+    /// The first load of each machine that it saw.
+    loads: Mutex<BTreeMap<MachineId, Load>>,
     /// The first answer of the journal of the election that it saw.
     election: Mutex<Option<JournalFact>>,
     /// The first positions of each journal that it saw.
@@ -82,6 +84,7 @@ impl Looker {
             mistakes_its_own: planted == Some(Break::StatusMistakesTheCell)
                 && ctx.random().random_bool(0.5),
             first: Mutex::default(),
+            loads: Mutex::default(),
             election: Mutex::default(),
             records: Mutex::default(),
         }
@@ -93,6 +96,7 @@ impl Looker {
         let before = self.record.presence();
         let theirs = self.theirs();
         let written = self.record.written();
+        let was_over = self.record.is_over();
         let began = self.ctx.time().timer();
         let facts_for = match self.planted {
             Some(Break::StatusHasNoLimit) => Duration::from_secs(3_600),
@@ -179,7 +183,7 @@ impl Looker {
             self.record.count("status with no answer");
         }
         let machines = said.machines.as_deref().unwrap_or_default();
-        load::judge_status(&self.ctx, &self.record, machines);
+        load::judge_status(&self.ctx, &self.record, machines, was_over);
         let after = self.record.presence();
         let cell = self.record.reigns().cell();
         for why in lies(&said, &before, &after, cell.as_ref()) {
@@ -310,6 +314,14 @@ impl Looker {
             Some(Break::StatusHidesTheLoad) => {
                 if let Some(controller) = &mut facts.controller {
                     controller.load.clear();
+                }
+            }
+            Some(Break::StatusKeepsTheLoad) => {
+                let mut first = self.loads.lock().unwrap_or_else(PoisonError::into_inner);
+                for (id, load) in facts.controller.iter_mut().flat_map(|one| &mut one.load) {
+                    if load.disk_busy.is_some() {
+                        load.clone_from(first.entry(*id).or_insert(load.clone()));
+                    }
                 }
             }
             Some(Break::StatusKeepsMembers) => {

@@ -389,8 +389,10 @@ Node:
 
 Load, when the node last answered:
   CPU of parosd          - 4% of one core
+  Run loop of parosd     - 3%
   CPU of the machine     - 10%
   Disk busy              - <1%
+  Disk operations        - 1 at this time
   Disk space             - 28.9 GB free of 270 GB
   Memory of parosd       - 81.0 MB
   Memory of the machine  - 15.1 GB free of 16.8 GB
@@ -1778,7 +1780,7 @@ fn a_node_says_only_the_load_that_it_measured() {
     let three = node(&facts, 3);
     assert!(three.text.contains("\nLoad:\n"), "{}", three.text);
     let absent = three.text.matches("- not measured\n").count();
-    assert_eq!(absent, 6, "{}", three.text);
+    assert_eq!(absent, 8, "{}", three.text);
     assert!(!three.has_unknown());
     // No controller gave its load.
     facts

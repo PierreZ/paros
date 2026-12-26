@@ -752,6 +752,20 @@ fn a_status_with_no_load_turns_red() {
     );
 }
 
+#[test]
+fn a_status_with_an_old_load_turns_red() {
+    let campaign = || Campaign::new(Level::Calm, 2);
+    let rules = &["status: load:", "its readings do not"];
+    turn_red(campaign, Break::StatusKeepsTheLoad, rules);
+}
+
+#[test]
+fn a_controller_that_writes_the_load_turns_red() {
+    let campaign = || Campaign::new(Level::Calm, 2);
+    let rules = &["the control journal grows in an idle cell"];
+    turn_red(campaign, Break::WritesTheLoad, rules);
+}
+
 /// Runs new seeds at `level` with the numbers and without them. Gives, for each
 /// seed, whether both runs went the same way up to their quiet end.
 fn goes_the_same_way(level: Level, planted: Option<Break>) -> Vec<bool> {

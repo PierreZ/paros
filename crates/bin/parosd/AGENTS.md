@@ -37,6 +37,8 @@ paros-client, because a machine finds the controller as a client does.
   drop. Measure time with `Exact`: another clock of a simulation moves when it is
   read. `numbers.rs` of parosd-sim judges the counts of the stores and the packets, and
   the gauges of a whole cell.
+- `src/load.rs` → `Window`: the load between two readings of the host. An unknown number
+  is absent, never zero. `load.rs` of parosd-sim judges it.
 - `src/answer.rs` → the answers, pure functions of `Option<&Cell>`. `None`, or a
   copy below the position of the request, is `NotReady`, never `NotFound`.
   `is_enough` names the only answers that an old state may give.
