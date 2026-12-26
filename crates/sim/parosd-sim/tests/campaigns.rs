@@ -545,7 +545,7 @@ fn a_client_that_ignores_the_owner_turns_red() {
     turns_red(
         Level::Calm,
         Break::WritesToAnyOwner,
-        &["paros: a person writes, and it is sent"],
+        &["paros: a person writes to"],
     );
 }
 

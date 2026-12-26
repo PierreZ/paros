@@ -21,7 +21,6 @@ use paros_client::{
     Client, ClientError, Description, Journal, JournalError, JournalName, NamespaceName,
     NamespacePath, Owner, RequestId, TenantName, Value,
 };
-use paros_journal::handle::CallError;
 
 use crate::creator::journal_name;
 use crate::failed;
@@ -131,16 +130,13 @@ impl<'a> Guest<'a> {
         }
 
         let name = &names[self.ctx.random().random_range(0..2)];
-        if self.planted == Some(Break::WritesToAnyOwner) {
-            return match seen(own.describe(name).await)? {
-                Some(description) => self.writes_anyway(&description).await,
-                None => Ok(false),
-            };
-        }
+        let Some(description) = seen(own.describe(name).await)? else {
+            return Ok(false);
+        };
         let Some((mut journal, receiving)) = seen(own.journal(name).await)? else {
             return Ok(false);
         };
-        let used = pin!(self.writes(&mut journal, name));
+        let used = pin!(self.writes(&mut journal, name, &description));
         match future::select(used, pin!(receiving.run())).await {
             Either::Left((used, _)) => used,
             Either::Right((error, _)) => Err(failed(error)),
@@ -152,14 +148,22 @@ impl<'a> Guest<'a> {
         &self,
         journal: &mut Journal<'_, SimProviders>,
         name: &JournalName,
+        description: &Description,
     ) -> SimulationResult<bool> {
         let view = match journal.view().await {
             Ok(view) => view,
-            Err(JournalError::NoAnswer | JournalError::Open(_)) => return Ok(false),
+            Err(
+                JournalError::NoAnswer
+                | JournalError::Open(ClientError::NoAnswer | ClientError::NotReady),
+            ) => return Ok(false),
             Err(error) => return Err(failed(format!("paros: a person reads {name}: {error}"))),
         };
         let record = vec![Value::from(b"foreign")];
-        let ended = match self.ctx.random().random_range(0..4) {
+        let call = self.ctx.random().random_range(0..4);
+        let ended = match call {
+            _ if self.planted == Some(Break::WritesToAnyOwner) => {
+                self.writes_anyway(description).await?
+            }
             0 => journal.append(record).await.map(|_| ()),
             1 => journal.write(record).await.map(|_| ()),
             2 => journal.take_over().await.map(|_| ()),
@@ -178,15 +182,15 @@ impl<'a> Guest<'a> {
 
     /// The planted break: a client that does not look at the owner. It opens the
     /// journal of `description` as if a person had it, and appends to it.
-    async fn writes_anyway(&self, description: &Description) -> SimulationResult<bool> {
+    async fn writes_anyway(
+        &self,
+        description: &Description,
+    ) -> SimulationResult<Result<(), JournalError>> {
         let opened = self.client.handle(description.config());
         let (journal, receiver) = opened.map_err(failed)?;
         let append = pin!(journal.append(vec![Value::from(b"foreign")]));
         match future::select(append, pin!(receiver.run())).await {
-            Either::Left((Err(CallError::Unknown), _)) => Ok(false),
-            Either::Left((ended, _)) => Err(failed(format!(
-                "paros: a person writes, and it is sent: {ended:?}"
-            ))),
+            Either::Left((ended, _)) => Ok(ended.map(|_| ()).map_err(|_| JournalError::NoAnswer)),
             Either::Right((error, _)) => Err(failed(error)),
         }
     }

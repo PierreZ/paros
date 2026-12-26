@@ -277,6 +277,10 @@ impl CommandError {
         match error {
             ClientError::NameTaken => Self::TenantExists(tenant.clone()),
             ClientError::UnknownTenant => Self::NoTenant(tenant.clone()),
+            // No command names a namespace: a person asked for the tenant.
+            ClientError::UnknownNamespace if *tenant == TenantName::paros() => {
+                Self::Client(ClientError::OfParos)
+            }
             error => Self::Client(error),
         }
     }

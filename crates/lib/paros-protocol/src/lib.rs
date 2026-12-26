@@ -2,9 +2,11 @@
 //!
 //! ```text
 //! WhereIs         fixed endpoint, on every machine   -> three references
-//! Catalog         on every machine                   open, list, list_tenants, plan, report
+//! Catalog         on every machine                   open, list, list_namespaces, list_tenants,
+//!                                                    plan, report, machines
 //! Formation       on every machine                   identify, form
-//! CellController  on the machine of the controller   create, create_tenant, register, health
+//! CellController  on the machine of the controller   create, create_namespace, create_tenant,
+//!                                                    register, health
 //! ```
 //!
 //! [`WhereIs`] is the one well-known endpoint. The others are dynamic:
@@ -26,7 +28,7 @@
 //! Each call to a machine of a cell carries the id of that cell ([`ToCell`]).
 //! [`WhereIs`] and [`Formation`] do not: a new machine is in no cell.
 //!
-//! A caller sends the names of a tenant and of a journal. An id in an answer
+//! A caller sends the names of a tenant, a namespace and a journal. An id in an answer
 //! is an address, never a right.
 //!
 //! The crate depends on no other crate of paros. The client is in

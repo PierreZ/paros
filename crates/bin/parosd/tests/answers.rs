@@ -238,6 +238,26 @@ fn a_bad_request_is_refused() {
     );
     assert_eq!(answer::creation(&create("orders", 15)), None);
     assert_eq!(answer::creation(&create("", 16)), None);
+    // A call with no namespace never means `default`.
+    let nowhere = CreateRequest {
+        namespace: String::new(),
+        ..create("orders", 16)
+    };
+    assert_eq!(answer::creation(&nowhere), None);
+    let cell = cell(WriteLimits::DEFAULT, ["orders".to_owned()]);
+    let open = OpenRequest {
+        tenant: "acme".to_owned(),
+        name: "orders".to_owned(),
+        ..OpenRequest::default()
+    };
+    let opened = answer::open(Some(&cell), &open);
+    assert_eq!(opened.status(), Status::BadRequest);
+    let list = ListRequest {
+        namespace: String::new(),
+        ..page_after("")
+    };
+    let listed = answer::list(Some(&cell), &list);
+    assert_eq!(listed.status(), Status::BadRequest);
     let register = |socket: &str| RegisterRequest {
         machine: 9,
         socket: socket.to_owned(),
@@ -315,6 +335,13 @@ fn a_machine_behind_the_client_is_not_ready() {
             ..ListTenantsRequest::default()
         };
         assert_eq!(answer::list_tenants(Some(&cell), &tenants).status(), status);
+        let namespaces = ListNamespacesRequest {
+            tenant: "acme".to_owned(),
+            position,
+            ..ListNamespacesRequest::default()
+        };
+        let listed = answer::list_namespaces(Some(&cell), &namespaces);
+        assert_eq!(listed.status(), status);
     }
 }
 

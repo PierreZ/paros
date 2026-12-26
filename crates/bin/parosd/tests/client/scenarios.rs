@@ -20,8 +20,8 @@ use paros_control::cell::{Description, MachineId, Task};
 use paros_protocol::{CatalogPlan, CatalogRef, PlanRequest, WHERE_IS, WhereIs, WhereRequest};
 
 use crate::cell::{
-    self, HEALS, MACHINES, Machines, POLL, failed, on_journal, parosctl, socket, with_client,
-    with_runtime,
+    self, Creates, HEALS, MACHINES, Machines, POLL, failed, on_journal, parosctl, socket,
+    with_client, with_runtime,
 };
 
 /// Longer than a scenario.
@@ -74,6 +74,11 @@ enum Case {
         /// The client draws a new request id for each try.
         new_request: bool,
     },
+    /// `two_namespaces_use_one_name`
+    TwoNamespaces {
+        /// The client draws a new request id for each try.
+        new_request: bool,
+    },
     /// `two_clients_create_one_name`
     TwoClients,
     /// `client_knows_one_dead_machine`
@@ -111,6 +116,9 @@ impl Workload for Program {
                 Case::TwoTenants { by_name_alone } => two_tenants(ctx, client, by_name_alone).await,
                 Case::LostAnswer { new_request } => {
                     lost_answer(ctx, machines, client, rpc, new_request).await
+                }
+                Case::TwoNamespaces { new_request } => {
+                    two_namespaces(ctx, machines, client, new_request).await
                 }
                 Case::TwoClients => two_clients(ctx, client).await,
                 Case::DeadMachine { asks_the_first } => {
@@ -360,7 +368,7 @@ async fn lost_answer(
     }
     let client = client.reaching(sockets().collect(), ONCE);
     let of = client.namespace(NamespacePath::default_of(acme()));
-    machines.lock().dies_after_a_create = true;
+    machines.lock().dies_after = Some(Creates::Journal);
     let first = request(ctx);
     let name = orders();
     let ask = || {
@@ -382,6 +390,54 @@ async fn lost_answer(
         return Err(failed(format!("repeat: {id:?}, {again:?}, {listed:?}")));
     }
     is_gone(ctx, rpc, &first_lives[&died]).await
+}
+
+/// The controller dies after it wrote a namespace and before it answers, and the
+/// client asks again. Then the two namespaces of the tenant use one name for two
+/// journals.
+async fn two_namespaces(
+    ctx: &SimContext,
+    machines: &Machines,
+    client: &Client<SimProviders>,
+    new_request: bool,
+) -> SimulationResult<()> {
+    machines.lock().dies_after = Some(Creates::Namespace);
+    let once = client.reaching(sockets().collect(), ONCE);
+    let first = request(ctx);
+    let born = NamespacePath::default_of(acme());
+    let path = NamespacePath {
+        tenant: acme(),
+        namespace: NamespaceName::new("eu").expect("a name"),
+    };
+    let ask = || {
+        let id = if new_request { request(ctx) } else { first };
+        once.create_namespace_as(&path, id)
+    };
+    let created = settled(ctx, ask).await?;
+    created.map_err(|error| failed(format!("repeat: {error}")))?;
+    let died = machines.lock().died.clone();
+    let died = died.ok_or_else(|| failed("no controller died"))?;
+    assert!(machines.lock().down.remove(&died), "{died} is down");
+
+    let again = settled(ctx, || client.create_namespace_as(&path, first)).await?;
+    assert!(again.is_ok(), "the same request: {again:?}");
+    let other = request(ctx);
+    let taken = settled(ctx, || client.create_namespace_as(&path, other)).await?;
+    assert!(matches!(taken, Err(ClientError::NameTaken)), "{taken:?}");
+    let known = settled(ctx, || client.namespaces(&path.tenant)).await?;
+    let known = known.map_err(failed)?;
+    let names: Vec<_> = known.iter().map(|one| one.name.as_str()).collect();
+    assert_eq!(names, ["default", "eu"]);
+    assert!(known.iter().all(|one| !one.pinned), "{known:?}");
+
+    for (path, record) in [(&born, "born"), (&path, "eu")] {
+        let of = client.namespace(path.clone());
+        let id = create(ctx, &of, &orders()).await?;
+        assert_eq!(write(&of, &orders(), record).await?, [value(record)]);
+        let listed = settled(ctx, || of.list()).await?.map_err(failed)?;
+        assert_eq!(listed, [(orders(), id)], "{path}");
+    }
+    Ok(())
 }
 
 /// The catalog of `machine`, a reference to the process that runs now.
@@ -555,10 +611,8 @@ async fn old_state(
     let alone = client.reaching(vec![cut], ONCE);
     let listed = settled(ctx, || alone.tenants()).await?;
     let listed = listed.map_err(failed)?;
-    assert!(
-        listed.iter().any(|one| one.owner == Owner::Person),
-        "{listed:?}"
-    );
+    let people = listed.iter().filter(|one| one.owner == Owner::Person);
+    assert!(people.map(|one| &one.name).eq([&acme()]), "{listed:?}");
 
     let pairs = |others: &[SocketAddr]| -> Vec<_> {
         others.iter().map(|other| (ip(cut), ip(*other))).collect()
@@ -758,6 +812,17 @@ fn create_answer_is_lost() {
 fn a_repeat_under_a_new_request_id_turns_red() {
     let taken = format!("repeat: {}", ClientError::NameTaken);
     turns_red(Case::LostAnswer { new_request: true }, &taken);
+}
+
+#[test]
+fn two_namespaces_use_one_name() {
+    holds(Case::TwoNamespaces { new_request: false });
+}
+
+#[test]
+fn a_namespace_under_a_new_request_id_turns_red() {
+    let taken = format!("repeat: {}", ClientError::NameTaken);
+    turns_red(Case::TwoNamespaces { new_request: true }, &taken);
 }
 
 #[test]
