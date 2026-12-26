@@ -172,10 +172,14 @@ parosctl status cell                     # The cell is available.
 - `docker compose --profile metrics up -d`: a Prometheus server that reads all five, at
   <http://127.0.0.1:9090>. Its page *Alerts* has the alerts of `monitoring/alerts.yml`,
   and each one says what to do. Stop a node: `ParosMachineDown` fires after a
-  minute. Once `status cell` says that the journals healed, stop another one: they
-  have no spare left, and `ParosJournalCannotHeal` fires after five minutes.
+  minute. When `Journal health` in `status cell` goes from `HEALING` to `SHORT` or
+  `Healthy`, stop another one: no spare is left, and `ParosJournalCannotHeal` fires
+  after five minutes.
 - `docker compose stop`: the cell stops, and the records stay.
 - `docker compose down -v`: the cell and its records are deleted.
+
+With Prometheus, put `--profile metrics` in these two commands also, as in
+`docker compose --profile metrics down -v`. Without it, Prometheus runs on.
 
 ## With no Docker
 
