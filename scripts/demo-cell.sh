@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # A cell of five parosd processes on this host: real sockets, a real disk.
 #
-#   scripts/demo-cell.sh [DIR_OF_THE_PROGRAMS]     (default: target/release)
+#   scripts/demo-cell.sh [DIR_OF_THE_PROGRAMS]
 #
+# The default is where Cargo puts a release build.
 # It forms the cell with `parosctl cell init`, kills the five processes with -9,
 # starts them again at once, and waits until the cell is back, three times.
 # "Back" means that each of the two journals of the cell has a leader and
@@ -23,7 +24,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-programs=$(realpath "${1:-target/release}")
+programs=$(realpath "${1:-${CARGO_TARGET_DIR:-target}/release}")
 parosd=$programs/parosd
 parosctl=$programs/parosctl
 journals=$programs/examples/cell_journals
@@ -315,7 +316,7 @@ holder=$!
 wait_until "cat holder-numbers.out" held "$LIMIT"
 start 5
 wait_until "cat 5.log" "no metrics at" "$LIMIT"
-wait_until "parosctl init" "The cell is ready" "$LIMIT"
+wait_until "parosctl cell init" "^Cell formed with 5 nodes$" "$LIMIT"
 kill "$holder"
 wait_until "cat 5.log" "INFO metrics at" "$LIMIT"
 journals_work
