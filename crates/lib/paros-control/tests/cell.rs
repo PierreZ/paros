@@ -337,7 +337,12 @@ fn the_least_limits_carry_the_largest_command() {
     let machines = (1..=5).map(|n| (MachineId(u64::from(n)), socket(n)));
     let plan = Plan::new(IDS, machines, WriteLimits::LEAST).expect("a plan");
     let cell = formed(&plan);
-    let create = creation(&cell, &"x".repeat(64), u128::MAX).to_bytes();
+    let mut create = creation(&cell, &"x".repeat(64), u128::MAX);
+    let Command::Create { namespace, .. } = &mut create else {
+        panic!("a creation");
+    };
+    *namespace = NamespaceName::new(&"x".repeat(64)).expect("a name");
+    let create = create.to_bytes();
     let least = usize::try_from(WriteLimits::LEAST.bytes).expect("a small limit");
     let chunk = paros_replicated_state_machine::Tunables::DEFAULT.chunk_bytes;
     // Each is one record of the state machine, with its header.
@@ -383,7 +388,7 @@ fn two_tenants_use_one_name() {
     let zeta = TenantId(0x2E7A);
     assert!(found(&mut cell, "zeta", zeta).is_ok());
     let mine = create(&mut cell, "orders");
-    // The same request id too: a request names a journal of its tenant.
+    // The same request id too: a request names a journal of its namespace.
     let (zeta_name, orders) = (default_of("zeta"), name("orders"));
     let draw = |id| cell.create(&zeta_name, &orders, RequestId(1), id, |_| true);
     // An id of a journal is new in the cell, not only in the tenant.
@@ -933,6 +938,60 @@ fn a_state_with_a_tenant_without_default_is_refused() {
     other[at..at + default.len()].copy_from_slice(b"another");
     assert!(Cell::restore(&bytes).is_some());
     assert_eq!(Cell::restore(&other), None);
+}
+
+/// Each entry of the state is of a record that this copy read, and `default` is
+/// of the record of its tenant.
+#[test]
+fn a_state_with_an_entry_of_no_record_is_refused() {
+    // No other bytes of the state look like these positions.
+    let at = [0xA1, 0xB1, 0xC1, 0xD1].map(|n: u64| Seq(n * 0x0101_0101_0101));
+    let mut cell = Cell::formed(&plan(5));
+    let mut write = |at, asked: &dyn Fn(&Cell) -> Command| {
+        let command = asked(&cell);
+        assert!(cell.apply(at, command).is_ok());
+    };
+    write(at[0], &|cell| {
+        let created = cell.create_tenant(&tenant("acme"), RequestId(1), ACME);
+        let Ok(Creation::Write(command)) = created else {
+            panic!("a new tenant");
+        };
+        command
+    });
+    write(at[1], &|cell| {
+        let created = cell.create_namespace(&namespace("acme", "eu"), RequestId(2));
+        let Ok(Creation::Write(command)) = created else {
+            panic!("a new namespace");
+        };
+        command
+    });
+    write(at[2], &|cell| creation(cell, "orders", 3));
+    write(at[3], &|cell| creation(cell, "bills", 4));
+    let bytes = cell.checkpoint();
+    assert!(Cell::restore(&bytes).is_some());
+    // The tenant and its `default` have one position.
+    for (at, count) in [(at[0], 2), (at[1], 1), (at[2], 1)] {
+        let old = at.0.to_le_bytes();
+        let places: Vec<usize> = (0..=bytes.len() - 8)
+            .filter(|from| bytes[*from..].starts_with(&old))
+            .collect();
+        assert_eq!(places.len(), count);
+        let later = |places: &[usize]| {
+            let mut other = bytes.clone();
+            for from in places {
+                other[*from..from + 8].copy_from_slice(&(u64::MAX - 1).to_le_bytes());
+            }
+            Cell::restore(&other)
+        };
+        assert_eq!(later(&places), None);
+    }
+    // `default` at the position of another record that the copy read.
+    let (tenant, other) = (at[0].0.to_le_bytes(), at[1].0.to_le_bytes());
+    let from = bytes.windows(8).rposition(|eight| eight == tenant);
+    let from = from.expect("the position of `default`");
+    let mut moved = bytes.clone();
+    moved[from..from + 8].copy_from_slice(&other);
+    assert_eq!(Cell::restore(&moved), None);
 }
 
 /// The cell finds a tenant and a journal by id, so each id is there once.

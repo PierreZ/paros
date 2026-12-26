@@ -45,8 +45,9 @@ impl Tenant {
         }
     }
 
-    /// The tenant that [`Tenant::write`] added. `None` when it has no
-    /// namespace `default`: no record builds that.
+    /// The tenant that [`Tenant::write`] added. `None` when its namespace
+    /// `default` is not there, or is not of the record of the tenant: no record
+    /// builds that.
     pub(super) fn read(input: &mut Reader<'_>) -> Option<Self> {
         let tenant = Self {
             id: TenantId(input.u64()?),
@@ -57,8 +58,9 @@ impl Tenant {
                 Some((name, Namespace::read(input)?))
             })?,
         };
-        let default = NamespaceName::default();
-        tenant.namespaces.contains_key(&default).then_some(tenant)
+        let default = tenant.namespaces.get(&NamespaceName::default())?;
+        let born = default.request == tenant.request && default.at == tenant.at;
+        born.then_some(tenant)
     }
 }
 
