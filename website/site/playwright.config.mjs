@@ -11,6 +11,10 @@ export default defineConfig({
   testDir: "tests",
   // A test that fails is a finding: no retry (AGENTS.md).
   retries: 0,
+  // Each test opens its own page and shares nothing with another test, so
+  // the tests of the file run side by side, one worker for each core.
+  fullyParallel: true,
+  workers: "100%",
   forbidOnly: true,
   reporter: process.env.CI ? [["list"], ["github"]] : "list",
   timeout: 120_000,
