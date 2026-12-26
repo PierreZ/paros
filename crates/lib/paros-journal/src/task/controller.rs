@@ -1123,7 +1123,7 @@ impl<'a, N: Network> Controller<'a, N> {
             if added.any(|id| !self.whole.contains(&id)) {
                 probe!(
                     reachable,
-                    "paros-journal: controller: an added node takes its whole store back"
+                    "paros-journal: controller: a chosen spare takes its report back"
                 );
                 return;
             }

@@ -298,7 +298,7 @@ async fn strike(ctx: &FaultContext, journal: JournalRef) -> SimulationResult<boo
     let unaware = slow.says_member(ctx).await?;
     assert_sometimes!(
         unaware && passed_over,
-        "journal-sim: a journal heals without a node unaware that it left"
+        "journal-sim: a node unaware that it left is not taken back"
     );
     Ok(true)
 }

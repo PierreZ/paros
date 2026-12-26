@@ -894,7 +894,7 @@ fn a_controller_passes_over_a_node_that_does_not_know_that_it_left() {
     .seeds(LEARNER_SEEDS)
     .run();
     assert!(report.red.is_empty(), "{:?}", report.red);
-    let mark = "journal-sim: a journal heals without a node unaware that it left";
+    let mark = "journal-sim: a node unaware that it left is not taken back";
     assert!(report.reached(mark), "no seed reached {mark:?}");
 }
 

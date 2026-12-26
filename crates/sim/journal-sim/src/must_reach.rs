@@ -630,7 +630,7 @@ pub const MUST_REACH: &[Must] = &[
         "a controller calls a move only once all but the failures that its target tolerates answered",
     ),
     mark(
-        "paros-journal: controller: an added node takes its whole store back",
+        "paros-journal: controller: a chosen spare takes its report back",
         "an answer that proves a move takes back the report that chose its spare, and the move waits (departure M12)",
     ),
     mark(
@@ -768,7 +768,7 @@ pub const MUST_REACH: &[Must] = &[
         "after a move onto nodes that lagged, the nodes that did not lag lose their disks, and the journal keeps every slot",
     ),
     mark(
-        "journal-sim: a journal heals without a node unaware that it left",
+        "journal-sim: a node unaware that it left is not taken back",
         "a member loses its disk, and the journal moves off it onto another node than one that left and still says that it is a member (departure M12)",
     ),
     mark(
