@@ -29,6 +29,7 @@ use paros_control::cell::{Cell, Command, Description, MachineId, Step, Task, Vie
 use paros_journal::ports::{Network, Storage};
 use paros_journal_moonpool::JournalRpc;
 use paros_journal_moonpool::storage::NodeImage;
+use paros_metrics::NoMetrics;
 use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written};
 use paros_replicated_state_machine::{StateMachine, record::Record};
 use parosctl::terminal::Terminal;
@@ -242,6 +243,12 @@ impl<'a> Watch for Watched<'a> {
     type Network<N: Network> = N;
 
     type Journal<J: Journal> = Watching<'a, J>;
+
+    type Metrics = NoMetrics;
+
+    fn metrics(&self) -> &NoMetrics {
+        &NoMetrics
+    }
 
     fn opened(&self, _: MachineId, _: Found) {}
 

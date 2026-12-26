@@ -130,6 +130,7 @@ use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, QuorumSyst
 use paros_consensus::{NodeId, Value};
 use paros_journal::config::{Address, JournalConfig};
 use paros_journal::handle::{CallError, Handle, Ticket};
+use paros_journal::numbers::NoMetrics;
 use paros_journal::task::{
     Policy, TaskError, run_batcher, run_controller, run_lost_node, run_matchmaker, run_node,
     run_proxy_leader, run_replica, run_unbatcher,
@@ -1196,6 +1197,7 @@ async fn controller<N: paros_journal::ports::Network>(
             clock.clone(),
             MoonpoolRandom(ctx.random().clone()),
             policy,
+            NoMetrics,
         );
         if !restarts || registry.quiet() {
             return run.await;
@@ -1570,7 +1572,8 @@ const GRIDS: [(usize, usize); 3] = [(2, 2), (2, 3), (3, 2)];
 pub enum Aim {
     /// The only learners of a slot lose their disks ([`aimed_loss`]).
     Learners,
-    /// The journal moves onto nodes that lag ([`late_move`]).
+    /// The journal moves onto nodes that lag ([`late_move`]). It has no replica
+    /// tier.
     LateMove,
     /// The nodes of one column of the grid lose their disks at one instant
     /// ([`column_wipe`]). It strikes on a grid only.
@@ -1578,6 +1581,10 @@ pub enum Aim {
     /// The journal needs a spare while a node that left does not know it yet
     /// ([`slow_leaver`]).
     SlowLeaver,
+    /// A base that a scrub wrote again reads damaged for one boot, and then
+    /// right again above slots that the node cleared ([`base_again`]), from the
+    /// rot level on.
+    OldBase,
 }
 
 /// The first configuration of the seeds of a campaign.
@@ -1774,9 +1781,11 @@ impl Tasks for ParosJournal {
         let proxy_leaders = counts[ctx.random().random_range(0..counts.len())];
         // A tier of one replica on each process of the group, when it has
         // more replicas than the failures that the first configuration
-        // tolerates ([`REPLICA_PROCESSES`]).
+        // tolerates ([`REPLICA_PROCESSES`]). With a tier, a move waits for no
+        // node that lags, so a run that aims at that wait has none.
         let replica_processes = Topology::processes_in(ctx, "replicas");
-        let replicas = if replica_processes > failures {
+        let tier = self.members != Members::Five(Aim::LateMove);
+        let replicas = if tier && replica_processes > failures {
             replica_processes
         } else {
             0
@@ -1999,18 +2008,16 @@ impl ParosJournal {
             let node = async {
                 let ran = if self.early == Some(Early::StaleAccept) {
                     let storage = SharedStorage::new(storage);
-                    let network = StaleAccepts {
-                        inner: network,
-                        storage: storage.clone(),
-                        me: id,
-                        config: config.clone(),
-                        kept: Mutex::new(Vec::new()),
-                        held_back: Mutex::default(),
-                        accepts: AtomicU64::new(0),
-                    };
-                    Box::pin(run_node(&config, id, storage, network, clock, random)).await
+                    let network = StaleAccepts::new(network, storage.clone(), id, &config);
+                    Box::pin(run_node(
+                        &config, id, storage, network, clock, random, NoMetrics,
+                    ))
+                    .await
                 } else {
-                    Box::pin(run_node(&config, id, storage, network, clock, random)).await
+                    Box::pin(run_node(
+                        &config, id, storage, network, clock, random, NoMetrics,
+                    ))
+                    .await
                 };
                 if blank {
                     return ran;
@@ -2315,7 +2322,8 @@ fn refused_blank(ran: Result<(), TaskError>, id: NodeId, task: &Task) -> Result<
 /// node in an order of crashes that reaches the rare heals of a faulty
 /// record (`aimed_rot`), or that makes a node take an older sealed state from
 /// a peer (`older_state`), or that makes the scrub of a node write its base
-/// again (`base_again`), in each of `journals`.
+/// again (`base_again`), in each of `journals`. A run that aims at the last one
+/// has none of the other strikes: they need the same copy to spare.
 fn nemeses(
     mut builder: SimulationBuilder,
     level: Level,
@@ -2326,7 +2334,7 @@ fn nemeses(
         for &journal in journals {
             // Each strike needs the spares, so a run that aims has no other
             // one, but for the aimed loss beside a column wipe.
-            if !matches!(aim, Some(Aim::LateMove | Aim::SlowLeaver)) {
+            if !matches!(aim, Some(Aim::LateMove | Aim::SlowLeaver | Aim::OldBase)) {
                 let always = aim == Some(Aim::Learners);
                 builder = builder
                     .fault_factory(move || Box::new(aimed_loss::AimedLoss { journal, always }));
@@ -2352,14 +2360,19 @@ fn nemeses(
     }
     if level >= Level::Rot {
         for &journal in journals {
-            builder = builder
-                .fault_factory(move || Box::new(record_rot::RecordRot { journal }))
-                .fault_factory(move || Box::new(aimed_rot::AimedRot { journal }))
-                .fault_factory(move || Box::new(older_state::OlderState { journal }));
+            // The strikes at the state of a node wait for a copy to spare, and
+            // two strikes that starve a journal take turns.
+            if aim != Some(Aim::OldBase) {
+                builder = builder
+                    .fault_factory(move || Box::new(record_rot::RecordRot { journal }))
+                    .fault_factory(move || Box::new(aimed_rot::AimedRot { journal }))
+                    .fault_factory(move || Box::new(older_state::OlderState { journal }));
+            }
             // A run that aims keeps its time for its own strike.
-            if aim.is_none() {
-                builder =
-                    builder.fault_factory(move || Box::new(base_again::BaseAgain { journal }));
+            if aim.is_none_or(|aim| aim == Aim::OldBase) {
+                let always = aim.is_some();
+                builder = builder
+                    .fault_factory(move || Box::new(base_again::BaseAgain { journal, always }));
             }
         }
     }

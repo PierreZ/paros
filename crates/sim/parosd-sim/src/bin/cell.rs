@@ -41,7 +41,9 @@
 //!   `names-no-cell`, `status-mistakes-the-cell`,
 //!   `status-forgets-another-cell`,
 //!   `takes-again-at-once`, `never-settles`, `never-resigns`, `two-records`,
-//!   `shares-names`, `places-too-early`, `leaves-declared`.
+//!   `shares-names`, `places-too-early`, `leaves-declared`,
+//!   `forgets-a-store`, `keeps-a-call`, `keeps-a-lead`, `hides-a-wait`,
+//!   `hides-the-controller`.
 
 use std::process::ExitCode;
 
@@ -89,7 +91,8 @@ fn main() -> ExitCode {
              |forgets-the-namespace|serves-any-owner|writes-to-any-owner\
              |status-mistakes-the-cell|status-forgets-another-cell\
              |takes-again-at-once|never-settles\
-             |never-resigns|two-records|shares-names|places-too-early|leaves-declared \
+             |never-resigns|two-records|shares-names|places-too-early|leaves-declared\
+             |forgets-a-store|keeps-a-call|keeps-a-lead|hides-a-wait|hides-the-controller \
              <level> <seeds> [<machines>] \
              | cell replay|replay-beside|replay-waves|replay-aimed|replay-replaces <level> <seed> [<machines>] \
              | cell judge <report>..."
@@ -244,6 +247,18 @@ fn planted(name: &str) -> Option<Break> {
         "opens-by-name-alone" => Break::OpensByNameAlone,
         "stores-another-value" => Break::StoresAnotherValue,
         "forgets-a-record" => Break::ForgetsARecord,
-        _ => return None,
+        _ => return wrong_numbers(name),
     })
+}
+
+/// The break of the numbers that a machine records, that `name` names.
+fn wrong_numbers(name: &str) -> Option<Break> {
+    match name {
+        "forgets-a-store" => Some(Break::ForgetsAStore),
+        "hides-the-controller" => Some(Break::HidesTheController),
+        "hides-a-wait" => Some(Break::HidesAWait),
+        "keeps-a-lead" => Some(Break::KeepsALead),
+        "keeps-a-call" => Some(Break::KeepsACall),
+        _ => None,
+    }
 }

@@ -49,7 +49,7 @@ impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
         let floor = self.member.view().map(|view| view.first_seq);
         let taken = self.member.checkpoint_taken();
         if taken > floor {
-            let truncated = busy(self.server, self.member.truncate()).await?;
+            let truncated = busy(self.on, self.server, self.member.truncate()).await?;
             let is_done = self.ended(&truncated).await? == Answer::Done;
             self.compact_at = self.pause_unless(is_done);
             if is_done && let Ok(view) = &truncated {
@@ -71,7 +71,7 @@ impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
         if !is_due(since, run, every) {
             return Ok(false);
         }
-        let written = busy(self.server, self.member.checkpoint()).await?;
+        let written = busy(self.on, self.server, self.member.checkpoint()).await?;
         let is_done = self.ended(&written).await? == Answer::Done;
         self.compact_at = self.pause_unless(is_done);
         if is_done {

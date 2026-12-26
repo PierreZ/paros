@@ -19,6 +19,7 @@ use futures::stream::StreamExt;
 use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::RpcProviders;
 use paros_control::cell::{Cell, Description};
+use paros_metrics::Metrics;
 use paros_protocol::CatalogRequest;
 use paros_replicated_state_machine::{Member, Tunables, WriterMode};
 
@@ -26,7 +27,11 @@ use crate::answer;
 use crate::controller::Machinery;
 use crate::journal;
 use crate::machine::MachineError;
+use crate::metrics::Caller;
 use crate::watch::{CellJournal, Watch};
+
+/// A request that waits for a read, and who asked.
+pub(crate) type Asked<'a, T, M> = (Caller<'a, T, M>, CatalogRequest);
 
 /// Follows the control journal of `cell`, a cell that read nothing yet, from
 /// `control`, the newest description that this machine has. It ends only when
@@ -35,12 +40,12 @@ use crate::watch::{CellJournal, Watch};
 /// A read that fails gives no state. The next one goes on from the records
 /// that the earlier ones took. A request of `asked` that waits for a slow or
 /// failed read is answered "not ready". The slow read itself goes on.
-pub(crate) async fn follow<P: RpcProviders, W: Watch>(
-    on: &Machinery<'_, P, W>,
+pub(crate) async fn follow<'a, P: RpcProviders, W: Watch>(
+    on: &Machinery<'a, P, W>,
     cell: Cell,
     control: Description,
     cells: UnboundedSender<Cell>,
-    mut asked: UnboundedReceiver<CatalogRequest>,
+    mut asked: UnboundedReceiver<Asked<'a, P::Time, W::Metrics>>,
 ) -> MachineError {
     let (providers, settings) = (on.providers, on.settings);
     let opened = journal::open(on, CellJournal::Control, &control, "reader");
@@ -88,12 +93,13 @@ pub(crate) async fn follow<P: RpcProviders, W: Watch>(
                 // The machine reads the states as long as it runs.
                 let _ = cells.unbounded_send(cell.clone());
             }
-            for request in waiting.drain(..) {
+            for (caller, request) in waiting.drain(..) {
                 // The machine can have a newer map since the request came.
                 let newest = on.maps.newest();
-                let request = answer::catalog_of(Some(id), newest.as_deref(), request);
-                let Some(request) = request else { continue };
-                answer::catalog(cell, None, request);
+                let served = answer::catalog_of(Some(id), newest.as_deref(), request, caller);
+                if let Some((caller, request)) = served {
+                    answer::catalog(cell, None, request, caller);
+                }
             }
             if !read {
                 refuse(&mut later);
@@ -117,8 +123,8 @@ pub(crate) async fn follow<P: RpcProviders, W: Watch>(
 }
 
 /// Answers "not ready" to each of `requests`.
-fn refuse(requests: &mut Vec<CatalogRequest>) {
-    for request in requests.drain(..) {
-        answer::catalog(None, None, request);
+fn refuse<T: LocalTimeProvider, M: Metrics>(requests: &mut Vec<Asked<'_, T, M>>) {
+    for (caller, request) in requests.drain(..) {
+        answer::catalog(None, None, request, caller);
     }
 }

@@ -30,7 +30,7 @@ pub mod time;
 
 pub use address::address;
 pub use frame::{frame_bytes, rpc_config};
-pub use network::{JournalRpc, PacketTooLarge, RpcNetwork};
+pub use network::{JournalRpc, PacketTooLarge, RpcNetwork, Traffic};
 pub use storage::bounded::Bounded;
 pub use storage::{MatchmakerStore, NodeStore};
 pub use time::{MoonpoolClock, MoonpoolRandom};

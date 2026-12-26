@@ -73,12 +73,14 @@ Node details:
   127.0.0.1:4505         (up; 3 journals)
 ```
 
-`status` needs one node that answers, and no controller. A fact that it could
-not read prints as `unknown`. The command ends in 12 seconds at most: what it did
-not read by then prints as `unknown`. A `--timeout` below 16 seconds makes it
-shorter: each node gets less time to answer, so a slow one can show as `DOWN`. The exit code is
-0 when the thing that it asked about is available, and 1 when it is not: a journal
-does not answer, a node is down, or nobody could say.
+`status` needs one node that answers, and no controller. The command ends in 12
+seconds at most, and a fact that it did not read by then prints as `unknown`. A
+`--timeout` below 16 seconds makes it shorter. Then a node that gives no answer is
+`unknown`, because it can be only slow, and it is `DOWN` only when the controller says
+so. When no node answered in 2 seconds, the cell is unavailable. A journal does not
+answer when each of its nodes had half a second or more and said nothing. The exit code is 0 when the
+thing that it asked about is available, and 1 when it is not: a journal does not
+answer, a node is down, or nobody could say.
 
 `Fault tolerance` is how many nodes can stop, whichever they are, while the
 weakest journal keeps a quorum of its acceptors, two replicas, and one task of each

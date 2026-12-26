@@ -1,6 +1,7 @@
 //! The process of one machine: [`parosd::run`], and the supervisor that
 //! starts it again when it asks for a restart.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -19,6 +20,7 @@ use paros_journal_moonpool::storage::{JournalConfig, clear};
 use parosd::{MachineError, Settings};
 
 use crate::neighbour;
+use crate::numbers::Numbers;
 use crate::one_universe;
 use crate::planted::Break;
 use crate::record::{Record, disk_explains_restart, disk_faults};
@@ -51,6 +53,8 @@ pub struct Machine {
     pub(crate) group: &'static str,
     pub(crate) level: Level,
     pub(crate) planted: Option<Break>,
+    /// It keeps its numbers.
+    pub(crate) counts: bool,
 }
 
 /// The times of the machines and of the program, which each run draws one time.
@@ -217,7 +221,8 @@ impl Process for Machine {
                 }
                 record.lose_disk(ctx);
             }
-            let watch = Watched::new(ctx, &record, self.level, self.planted);
+            let numbers = Arc::new(Numbers::new(ctx, self.counts, self.planted));
+            let watch = Watched::new(ctx, &record, self.level, self.planted, numbers);
             let settings = settings(ctx, &record, self.planted);
             let run = parosd::run(ctx.providers().clone(), &settings, &watch);
             let learns = one_universe::learns(ctx, &settings.maps, self.planted);

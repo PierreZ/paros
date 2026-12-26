@@ -3,9 +3,11 @@
 //!
 //! The seeds are new at each run. A level draws them in rounds of
 //! [`ROUND`], until its runs did what the level is for, at most [`ROUNDS`]
-//! rounds. A red seed of any round fails the test.
+//! rounds. A red seed of any round fails the test. A control draws rounds until a
+//! seed is red for its reason, most of them rounds of [`CONTROL_ROUND`].
 
 use std::collections::BTreeMap;
+use std::hash::{BuildHasher, RandomState};
 use std::panic::resume_unwind;
 use std::thread::{self, ScopedJoinHandle};
 
@@ -24,6 +26,11 @@ const ROUND: usize = 6;
 /// cell formed) happens in about one seed in eight: 60 seeds miss it about
 /// one run in three thousand.
 const ROUNDS: usize = 10;
+
+/// The seeds of one round of a control. Most breaks are red on almost every
+/// seed, and a seed after the red one proves nothing more. A control still draws
+/// [`ROUND`] times [`ROUNDS`] seeds at most, so it seldom misses a rare break.
+const CONTROL_ROUND: usize = 2;
 
 /// Runs green rounds at `level` until each count of [`must_reach::of`] was
 /// reached. Where machines restart, a controller seldom serves under faults that
@@ -104,14 +111,25 @@ fn turns_red(level: Level, planted: Break, rules: &[&str]) {
 
 /// [`turns_red`], in a cell of `machines` machines.
 fn turns_red_with(machines: usize, level: Level, planted: Break, rules: &[&str]) {
-    let campaign = || Campaign::new(level, ROUND).machines(machines);
-    turn_red(campaign, planted, rules);
+    let campaign = || Campaign::new(level, CONTROL_ROUND).machines(machines);
+    let rounds = ROUND * ROUNDS / CONTROL_ROUND;
+    turn_red_in(rounds, campaign, planted, rules);
 }
 
 /// [`turns_red`] with rounds of `campaign`. Answers each red cause.
 fn turn_red(campaign: impl Fn() -> Campaign, planted: Break, rules: &[&str]) -> Vec<String> {
+    turn_red_in(ROUNDS, campaign, planted, rules)
+}
+
+/// [`turn_red`], with `rounds` rounds at most.
+fn turn_red_in(
+    rounds: usize,
+    campaign: impl Fn() -> Campaign,
+    planted: Break,
+    rules: &[&str],
+) -> Vec<String> {
     let mut red = Vec::new();
-    for _ in 0..ROUNDS {
+    for _ in 0..rounds {
         let report = campaign().plant(planted).run();
         println!("{}", report.text());
         red.extend(report.red);
@@ -687,10 +705,87 @@ fn a_journal_that_forgets_a_record_turns_red() {
     );
 }
 
+#[test]
+fn a_machine_that_does_not_count_a_store_turns_red() {
+    // Every seed shows it.
+    let campaign = || Campaign::new(Level::Calm, 2);
+    let rules = &["paros.store.writes", "and the harness saw"];
+    turn_red(campaign, Break::ForgetsAStore, rules);
+}
+
+#[test]
+fn a_call_that_stays_in_the_numbers_turns_red() {
+    // Every seed shows it.
+    let campaign = || Campaign::new(Level::Calm, 2);
+    let rules = &["paros.cell.calls.active", "after the end of the machine"];
+    turn_red(campaign, Break::KeepsACall, rules);
+}
+
+#[test]
+fn numbers_with_no_controller_turn_red() {
+    let campaign = || Campaign::new(Level::Calm, 2);
+    let rules = &["numbers: 0 machines say that they are the controller"];
+    turn_red(campaign, Break::HidesTheController, rules);
+}
+
+#[test]
+fn a_node_that_leads_for_ever_in_the_numbers_turns_red() {
+    let campaign = || Campaign::new(Level::Calm, 2);
+    turn_red(campaign, Break::KeepsALead, &["numbers:", "nodes lead"]);
+}
+
+#[test]
+fn a_wait_that_the_numbers_hide_turns_red() {
+    // Four machines: no journal has a spare, and one machine stops.
+    let campaign = || Campaign::new(Level::Calm, 2).machines(4);
+    let rules = &["numbers:", "0 controllers wait"];
+    turn_red(campaign, Break::HidesAWait, rules);
+}
+
+/// Runs new seeds at `level` with the numbers and without them. Gives, for each
+/// seed, whether both runs went the same way up to their quiet end.
+fn goes_the_same_way(level: Level, planted: Option<Break>) -> Vec<bool> {
+    let same = |n: usize| {
+        let seed = RandomState::new().hash_one(n);
+        let campaign = || {
+            let campaign = Campaign::new(level, 1).replay(seed);
+            planted.into_iter().fold(campaign, Campaign::plant)
+        };
+        let (with, without) = (campaign().run(), campaign().without_numbers().run());
+        for report in [&with, &without] {
+            assert!(report.is_green(), "{}", report.text());
+            assert_eq!(report.seals.len(), 1, "{level:?} {seed} came to its end");
+        }
+        with.seals == without.seals
+    };
+    thread::scope(|scope| {
+        let runs = (0..2).map(|n| scope.spawn(move || same(n)));
+        let runs: Vec<_> = runs.collect();
+        let runs = runs.into_iter().map(ScopedJoinHandle::join);
+        runs.map(|run| run.unwrap_or_else(|panic| resume_unwind(panic)))
+            .collect()
+    })
+}
+
+#[test]
+fn a_machine_does_the_same_with_its_numbers_and_without() {
+    for level in [Level::Calm, Level::Top] {
+        let same = goes_the_same_way(level, None);
+        assert!(same.iter().all(|same| *same), "{level:?}: {same:?}");
+    }
+}
+
+#[test]
+fn numbers_that_draw_change_the_run() {
+    let same = goes_the_same_way(Level::Calm, Some(Break::RecordingDraws));
+    assert!(same.iter().all(|same| !same), "{same:?}");
+}
+
 /// The judges of one journal turn red, and the ones of the other journals of the
 /// cell, on the same machines, stay green.
 #[test]
 fn a_store_that_holds_another_value_turns_its_own_journal_red() {
+    // A whole round: each seed must keep the other journals green.
     let campaign = || Campaign::new(Level::Calm, ROUND);
     let broken = "agreement: control journal";
     let red = turn_red(campaign, Break::StoresAnotherValue, &[broken]);

@@ -52,7 +52,9 @@ bounds of L21, L25 and L27.
    the network, the clock and the random values. The library does no I/O
    and starts no runtime.
    `src/measured.rs` wraps a storage or a network and counts what the task
-   does with it, for any output of `paros-metrics`.
+   does with it, for any output of `paros-metrics`. `src/numbers.rs` has what a
+   node and a controller know of themselves: the writes, the campaigns, and why a
+   controller waits.
 3. `src/handle.rs`: the four calls, their answers and their refusals, and
    the four calls of an operator: members, reconfigure, retire, hand over
    the matchmakers.

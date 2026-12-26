@@ -7,12 +7,13 @@ use std::ffi::OsString;
 use std::fmt;
 
 /// Every variable that a program of the cell reads.
-pub const VARIABLES: [&str; 5] = [
+pub const VARIABLES: [&str; 6] = [
     "PAROS_CELL",
     "PAROS_CELL_ID",
     "PAROS_UNIVERSE",
     "PAROS_TIMEOUT",
     "PAROSD_LOG",
+    "PAROSD_METRICS",
 ];
 
 /// A variable with a name of paros that no program reads.

@@ -19,6 +19,7 @@ use paros_consensus::NodeId;
 use paros_consensus::journal::JournalId;
 use paros_consensus::membership::MatchmakerId;
 use paros_journal::config::JournalConfig;
+use paros_journal::numbers::NoMetrics;
 use paros_journal::ports::Network;
 use paros_journal::task::run_node;
 use paros_journal::wire::{Feedback, Packet};
@@ -101,7 +102,7 @@ impl Process for Machine {
             let network = rpc.network(&new, &new.nodes[&NodeId(n)])?;
             let clock = MoonpoolClock(ctx.time().clone());
             let random = MoonpoolRandom(ctx.random().clone());
-            let node = run_node(&new, NodeId(n), kept, network, clock, random);
+            let node = run_node(&new, NodeId(n), kept, network, clock, random, NoMetrics);
             Box::pin(node).await.map_err(io::Error::other)
         };
         moonpool_sim::select! {

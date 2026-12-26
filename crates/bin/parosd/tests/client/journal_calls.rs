@@ -520,7 +520,10 @@ impl First {
             Case::ClaimedCommand => claimed_command(ctx).await,
             Case::UnsettledAppend => unsettled_append(ctx, run).await,
             Case::SilentMachine => silent_machine(ctx, run).await,
-            Case::TimeLimit => time_limit(ctx, run).await,
+            Case::TimeLimit => {
+                short_status(ctx, run).await?;
+                time_limit(ctx, run).await
+            }
             Case::NoJournal => unreachable!("it ended before the journal"),
             Case::ReleasedClaim => released_claim(ctx, run).await,
         }
@@ -1355,6 +1358,122 @@ async fn silent_machine(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     heal(ctx, &run.machines).await
 }
 
+/// Runs `words` with little time, while the network is cut at first, until the
+/// text is `whole`. An answer can be late again, so one run can show less.
+async fn late_answers(
+    ctx: &SimContext,
+    run: &Run,
+    words: &[&str],
+    whole: impl Fn(&str) -> bool,
+) -> SimulationResult<()> {
+    let words = [&["--timeout", "3"], words].concat();
+    let end = ctx.time().now() + HEALS;
+    loop {
+        cut(ctx, &run.machines, Duration::from_millis(800)).await?;
+        let person = Person::default();
+        let _ = types(ctx, &person, &words).await?;
+        let shown = person.printed();
+        if whole(&shown) {
+            return Ok(());
+        }
+        assert!(ctx.time().now() < end, "{words:?}: {shown}");
+    }
+}
+
+/// One second can be too short for the network. A `status` then says that it had
+/// little time, and names no outage of a cell that works.
+async fn short_status(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
+    let end = ctx.time().now() + HEALS;
+    let healthy = loop {
+        match parosctl(ctx, &["status", "cell"]).await? {
+            Ok(shown) if shown.starts_with("The cell is available.\n") => break shown,
+            shown => assert!(
+                ctx.time().now() < end,
+                "the cell is never healthy: {shown:?}"
+            ),
+        }
+        ctx.time().sleep(POLL).await.map_err(failed)?;
+    };
+    let person = Person::default();
+    let ended = types(ctx, &person, &["--timeout", "1", "status", "cell"]).await?;
+    let shown = person.printed();
+    assert!(!shown.contains("no node answered.\n"), "{shown}");
+    let little = person.notes().contains("This status had little time.");
+    assert!(little || ended.is_ok(), "{shown}");
+    let unknown = shown.contains("unknown") || shown.contains("Nobody could");
+    assert_eq!(little, unknown, "{shown}");
+
+    // No node answers at first. The command has more time, so it waits for one, and
+    // asks the others again.
+    let whole = |shown: &str| shown.contains("Configuration:") && !shown.contains("if node");
+    late_answers(ctx, run, &["status", "cell"], whole).await?;
+    // It also waits for the nodes of another cell.
+    let words = ["status", "cell", "--cell-id", "0000000000000001"];
+    late_answers(ctx, run, &words, |shown| shown.contains("another cell")).await?;
+
+    // Only the controller gives no answer: it can be slow, so it is not gone.
+    let at = (healthy.lines())
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("Controller")?
+                .split(['-', ':'])
+                .nth(1)
+        })
+        .ok_or_else(|| failed(format!("no controller: {healthy}")))?;
+    let pair = (ctx.my_ip().to_owned(), at.trim().to_owned());
+    let long = Duration::from_hours(1);
+    run.machines.cut(ctx, [pair], long).await?;
+    let person = Person::default();
+    let _ = types(ctx, &person, &["--timeout", "3", "status", "cell"]).await?;
+    let shown = person.printed();
+    for gone in ["The controller is down.", "has no controller now."] {
+        assert!(!shown.contains(gone), "{shown}");
+    }
+    let little = person.notes().contains("This status had little time.");
+    assert!(little, "{shown}");
+    heal(ctx, &run.machines).await
+}
+
+/// No node answers. One second is too short to call that an outage, and the whole
+/// time is not.
+async fn silent_status(ctx: &SimContext) -> SimulationResult<()> {
+    for (seconds, says) in [
+        (
+            "1",
+            "Nobody could say if the cell is available: no node answered",
+        ),
+        ("20", "The cell is unavailable: no node answered."),
+    ] {
+        let person = Person::default();
+        let words = ["--timeout", seconds, "status", "cell"];
+        assert!(types(ctx, &person, &words).await?.is_err());
+        let shown = person.printed();
+        assert!(shown.starts_with(says), "{seconds} s: {shown}");
+    }
+    Ok(())
+}
+
+/// Four of the five nodes are down. `status` prints what the last one knows, and the
+/// journal does not answer once each node had its time.
+async fn one_node_status(ctx: &SimContext) -> SimulationResult<()> {
+    for (seconds, says) in [
+        (3, "  Writer                 - unknown\n"),
+        (14, "The journal acme/default/orders does not answer."),
+    ] {
+        let person = Person::default();
+        let limit = seconds.to_string();
+        let words = ["--timeout", &limit, "status", "journal", ORDERS];
+        let began = ctx.time().now();
+        let ended = types(ctx, &person, &words).await?;
+        let took = ctx.time().now().saturating_sub(began);
+        assert!(took <= Duration::from_secs(seconds) + POLL, "{took:?}");
+        let shown = person.printed();
+        assert!(ended.is_err(), "{shown}");
+        assert!(shown.contains(says), "{seconds} s, {ended:?}: {shown}");
+    }
+    Ok(())
+}
+
 /// A command ends in the time of `--timeout`, and says what it knows.
 async fn time_limit(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     const LIMIT: Duration = Duration::from_secs(20);
@@ -1411,6 +1530,7 @@ async fn time_limit(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     for command in ["claim", "release"] {
         assert_eq!(timed(short, &["journal", command, ORDERS]).await?, maybe);
     }
+    silent_status(ctx).await?;
     heal(ctx, &run.machines).await?;
 
     // Four machines with a node of the journal are down, and the other one
@@ -1428,19 +1548,7 @@ async fn time_limit(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     ctx.time().sleep(LIMIT).await.map_err(failed)?;
     let read = timed(LIMIT, &["journal", "read", ORDERS]).await?;
     assert!(read.is_err(), "{read:?}");
-    // Also in a short time, `status` prints what the machine knows.
-    let person = Person::default();
-    let words = ["--timeout", "3", "status", "journal", ORDERS];
-    let began = ctx.time().now();
-    let ended = types(ctx, &person, &words).await?;
-    let took = ctx.time().now().saturating_sub(began);
-    assert!(took <= Duration::from_secs(3) + POLL, "{took:?}");
-    let shown = person.printed();
-    assert!(ended.is_err(), "{shown}");
-    assert!(
-        shown.contains("  Writer                 - unknown\n"),
-        "{ended:?}: {shown}"
-    );
+    one_node_status(ctx).await?;
     // A machine answers, and no controller can lead without the others.
     let create = timed(LIMIT, &["tenant", "create", "beta"]).await?;
     assert_eq!(create, Err(ClientError::NotReady.to_string()));

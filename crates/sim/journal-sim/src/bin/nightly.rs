@@ -19,6 +19,9 @@
 //! - `nightly replay-learners <level> <seed>`: replays a seed of a journal
 //!   of five members whose only two learners of a slot lose their disks
 //!   ([`Aim::Learners`]).
+//! - `nightly old-base <level> <seeds> <hits>`: as `run`, for the strike that
+//!   needs some hundred seeds of its own ([`Aim::OldBase`]).
+//!   `nightly replay-old-base <level> <seed>` replays one.
 //! - `nightly judge <hits>...`: reads the hits of every run of the night,
 //!   and fails when an entry of the must-reach list held on no seed of any
 //!   run ([`must_reach::unreached`]).
@@ -40,7 +43,8 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
-        ["run", level, seeds, hits] => run(level, seeds, hits),
+        ["run", level, seeds, hits] => run(level, seeds, hits, ParosJournal::default),
+        ["old-base", level, seeds, hits] => run(level, seeds, hits, old_base),
         ["canary", level, seeds] => canary(level, seeds),
         ["judge", files @ ..] if !files.is_empty() => judge(files),
         ["two", level, seeds] => two(level, seeds),
@@ -50,6 +54,9 @@ fn main() -> ExitCode {
         ["replay-learners", level, seed] => replay(level, seed, |level| {
             Campaign::new(ParosJournal::default().of_five(Aim::Learners), level)
         }),
+        ["replay-old-base", level, seed] => {
+            replay(level, seed, |level| Campaign::new(old_base(), level))
+        }
         ["replay-two", level, seed] => {
             replay(level, seed, |level| ParosJournals::two().campaign(level))
         }
@@ -58,11 +65,19 @@ fn main() -> ExitCode {
                 "usage: nightly run <level> <seeds> <hits> | nightly judge <hits>... \
                  | nightly replay <level> <seed> | nightly canary <level> <seeds> \
                  | nightly two <level> <seeds> | nightly replay-two <level> <seed> \
-                 | nightly replay-learners <level> <seed>"
+                 | nightly replay-learners <level> <seed> \
+                 | nightly old-base <level> <seeds> <hits> \
+                 | nightly replay-old-base <level> <seed>"
             );
             ExitCode::FAILURE
         }
     }
+}
+
+/// A journal of five members where a node boots with an old base above cleared
+/// slots, in a few of a hundred seeds.
+fn old_base() -> ParosJournal {
+    ParosJournal::default().of_five(Aim::OldBase)
 }
 
 fn level_named(name: &str) -> Option<Level> {
@@ -164,7 +179,7 @@ const PART: usize = 150;
 /// prints its red and stalled seeds and adds what it reached to the file
 /// `hits` when it ends, so a level that the workflow stops keeps every part
 /// before.
-fn run(level: &str, seeds: &str, hits: &str) -> ExitCode {
+fn run(level: &str, seeds: &str, hits: &str, system: fn() -> ParosJournal) -> ExitCode {
     let Some(level) = level_named(level) else {
         eprintln!("no level {level:?}: one of {:?}", Level::ALL);
         return ExitCode::FAILURE;
@@ -184,7 +199,7 @@ fn run(level: &str, seeds: &str, hits: &str) -> ExitCode {
     let mut green = true;
     let (mut ran, mut red, mut stalled, mut priced_lost) = (0, 0, 0, 0);
     while ran < seeds {
-        let report = Campaign::new(ParosJournal::default(), level)
+        let report = Campaign::new(system(), level)
             .seeds(PART.min(seeds - ran))
             .run();
         reached.extend(must_reach::hits(&report));
