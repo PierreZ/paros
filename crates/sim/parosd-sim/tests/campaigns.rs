@@ -3,7 +3,8 @@
 //!
 //! The seeds are new at each run. A level draws them in rounds of
 //! [`ROUND`], until its runs did what the level is for, at most [`ROUNDS`]
-//! rounds. A red seed of any round fails the test.
+//! rounds. A red seed of any round fails the test. A control draws rounds of
+//! [`CONTROL_ROUND`], until a seed is red for its reason.
 
 use std::collections::BTreeMap;
 use std::panic::resume_unwind;
@@ -23,6 +24,11 @@ const ROUND: usize = 6;
 /// cell formed) happens in about one seed in eight: 60 seeds miss it about
 /// one run in three thousand.
 const ROUNDS: usize = 10;
+
+/// The seeds of one round of a control. Most breaks are red on almost every
+/// seed, and a seed after the red one proves nothing more. A control has as many
+/// seeds at most as a level, so it misses a rare break as seldom.
+const CONTROL_ROUND: usize = 2;
 
 /// Runs green rounds at `level` until each count of [`must_reach::of`] was
 /// reached. Where machines restart, a controller seldom serves under faults that
@@ -103,14 +109,25 @@ fn turns_red(level: Level, planted: Break, rules: &[&str]) {
 
 /// [`turns_red`], in a cell of `machines` machines.
 fn turns_red_with(machines: usize, level: Level, planted: Break, rules: &[&str]) {
-    let campaign = || Campaign::new(level, ROUND).machines(machines);
-    turn_red(campaign, planted, rules);
+    let campaign = || Campaign::new(level, CONTROL_ROUND).machines(machines);
+    let rounds = ROUND * ROUNDS / CONTROL_ROUND;
+    turn_red_in(rounds, campaign, planted, rules);
 }
 
 /// [`turns_red`] with rounds of `campaign`. Answers each red cause.
 fn turn_red(campaign: impl Fn() -> Campaign, planted: Break, rules: &[&str]) -> Vec<String> {
+    turn_red_in(ROUNDS, campaign, planted, rules)
+}
+
+/// [`turn_red`], with `rounds` rounds at most.
+fn turn_red_in(
+    rounds: usize,
+    campaign: impl Fn() -> Campaign,
+    planted: Break,
+    rules: &[&str],
+) -> Vec<String> {
     let mut red = Vec::new();
-    for _ in 0..ROUNDS {
+    for _ in 0..rounds {
         let report = campaign().plant(planted).run();
         println!("{}", report.text());
         red.extend(report.red);
@@ -593,6 +610,7 @@ fn a_journal_that_forgets_a_record_turns_red() {
 /// cell, on the same machines, stay green.
 #[test]
 fn a_store_that_holds_another_value_turns_its_own_journal_red() {
+    // A whole round: each seed must keep the other journals green.
     let campaign = || Campaign::new(Level::Calm, ROUND);
     let broken = "agreement: control journal";
     let red = turn_red(campaign, Break::StoresAnotherValue, &[broken]);
