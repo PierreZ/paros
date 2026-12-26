@@ -76,7 +76,10 @@ impl Pace {
     pub(crate) fn draw(ctx: &SimContext) -> Self {
         let random = ctx.random();
         let millis = |range| Duration::from_millis(random.random_range(range));
-        let (poll, heartbeat) = (millis(100..400), millis(300..1_000));
+        // Up to the heartbeat of `Config::DEFAULT` and a little past it: a
+        // leader with three tries in one lease loses its turn on two lost
+        // renewals.
+        let (poll, heartbeat) = (millis(100..400), millis(300..4_500));
         // The rule of `Config::DEFAULT`, which the machine asserts: a term
         // outlives slow calls and the lost answer of one renewal.
         let call = Tunables::DEFAULT.call_timeout;

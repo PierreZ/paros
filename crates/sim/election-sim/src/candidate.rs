@@ -114,7 +114,9 @@ impl Pace {
         };
         let call =
             call_timeout(ctx).unwrap_or(paros_journal::config::Tunables::DEFAULT.call_timeout);
-        let heartbeat = millis(200..800);
+        // Up to the heartbeat of `Config::DEFAULT` (4 s), where a leader has
+        // few tries in one lease.
+        let heartbeat = millis(200..4_500);
         let read_max = if random.random_bool(0.5) {
             Tunables::DEFAULT.read_max
         } else {
