@@ -8,9 +8,9 @@
 # `scripts/cell.sh help` lists the commands. docs/demo.md is a tour.
 #
 # CELL_DIR is the directory of the cell (default: .cell in the checkout), and
-# CELL_PORT the port before the one of machine 1 (default: 4500). With both, two
-# cells run side by side. CELL_PROGRAMS is a directory with a parosd and a
-# parosctl to use, with no build.
+# CELL_PORT the port before the one of machine 1 (default: 4500). The numbers of
+# a machine are 1000 ports above. With both, two cells run side by side.
+# CELL_PROGRAMS is a directory with a parosd and a parosctl to use, with no build.
 set -euo pipefail
 script=$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")
 root=$(dirname "$(dirname "$script")")
@@ -30,7 +30,8 @@ fail() {
 }
 
 dir=$(real "${CELL_DIR:-$root/.cell}") || fail "no directory can hold $CELL_DIR"
-programs=${CELL_PROGRAMS:-$root/target/release}
+# Cargo puts them in CARGO_TARGET_DIR when it is set.
+programs=${CELL_PROGRAMS:-${CARGO_TARGET_DIR:-$root/target}/release}
 base=${CELL_PORT:-4500}
 MACHINES="1 2 3 4 5"
 # Seconds that a stop, or a start of the whole cell, can take.
@@ -48,6 +49,7 @@ A cell of five parosd on this host.
 
   ps               each machine: its process, memory, CPU and disk
   logs [M]         follow the log of one machine, or of all
+  metrics M        the numbers of one machine, as Prometheus reads them
   kill M           end a machine at once, as a crash does (kill -9)
   stop M           ask a machine to end (SIGTERM)
   start M          start a machine that ended
@@ -62,6 +64,8 @@ TEXT
 }
 
 socket_of() { echo "127.0.0.1:$((base + $1))"; }
+# Where Prometheus reads the numbers of machine N.
+metrics_of() { echo "127.0.0.1:$((base + 1000 + $1))"; }
 PAROS_CELL=$(for n in $MACHINES; do socket_of "$n"; done | paste -sd, -)
 export PAROS_CELL
 
@@ -129,7 +133,9 @@ is_paused() { case $(ps -p "$1" -o stat=) in T*) ;; *) return 1 ;; esac; }
 machine_loop() {
   local n=$1 code=75
   while [ "$code" -eq 75 ] && [ ! -e "$dir/$n.ends" ]; do
-    "$programs/parosd" --listen "$(socket_of "$n")" --data "$dir/$n" 2>&1 &
+    # `running` looks for the directory at the end of the line.
+    "$programs/parosd" --listen "$(socket_of "$n")" --metrics "$(metrics_of "$n")" \
+      --data "$dir/$n" 2>&1 &
     echo $! >"$dir/$n.pid"
     code=0
     wait $! || code=$?
@@ -337,6 +343,33 @@ list() {
   done
 }
 
+numbers() {
+  local n at line silent size='' text='' is_text='' LC_ALL=C
+  needs_a_cell
+  n=$(named "$1")
+  [ "$1" != all ] || fail "\`metrics' takes one machine"
+  at=$(metrics_of "$n")
+  # Bash itself makes the call, so that no other program is needed.
+  silent="machine $n does not answer at http://$at/metrics: \`ps' says whether it runs"
+  { exec 3<>"/dev/tcp/${at%:*}/${at#*:}"; } 2>/dev/null || fail "$silent"
+  printf 'GET /metrics HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n' "$at" >&3
+  # A frozen machine takes the call and never answers.
+  while IFS= read -r -t 5 line <&3; do
+    # The text comes after the first empty line.
+    if [ -n "$is_text" ]; then
+      text+=$line$'\n'
+      continue
+    fi
+    case "$line" in
+      "Content-Length: "*) size=${line//[!0-9]/} ;;
+      $'\r') is_text=yes ;;
+    esac
+  done
+  [ -n "$is_text" ] || fail "$silent"
+  [ "${#text}" = "$size" ] || fail "machine $n gave only a part of its numbers: run the command again"
+  printf %s "$text"
+}
+
 logs() {
   local n machines files=()
   needs_a_cell
@@ -355,9 +388,9 @@ in_a_shell() {
 
 This shell has `parosctl' and `cell'. Try:
   parosctl tenant create acme
-  parosctl journal create acme/orders
-  parosctl journal write acme/orders hello
-  parosctl journal read acme/orders
+  parosctl journal create acme/default/orders
+  parosctl journal write acme/default/orders hello
+  parosctl journal read acme/default/orders
   cell kill controller
   parosctl status cell
 The cell runs on after you leave. `cell down' stops it, `cell help' says more.
@@ -368,7 +401,7 @@ TEXT
 
 command=${1:-}
 case "$command" in
-  kill | stop | start | restart | pause | resume | wipe)
+  kill | stop | start | restart | pause | resume | wipe | metrics)
     [ $# -eq 2 ] || [ "$1 $# ${3:-}" = "wipe 3 --force" ] || fail "\`$command' takes one machine: 1 to 5, an address, \`controller' or \`all'"
     ;;
 esac
@@ -380,6 +413,7 @@ case "$command" in
   up)
     up
     echo
+    echo "Prometheus reads the numbers of machine 1 at http://$(metrics_of 1)/metrics, and so on."
     echo "The cell runs. The same command with no \`up' gives a shell on it, or type:"
     echo "  export PATH=\"$(real "$programs"):\$PATH\" PAROS_CELL=$PAROS_CELL"
     ;;
@@ -387,6 +421,7 @@ case "$command" in
   down) each stop TERM stopped all ;;
   clean) clean ;;
   ps) list ;;
+  metrics) numbers "$2" ;;
   logs) logs "${2:-all}" ;;
   kill) each stop KILL "is dead" "$2" ;;
   stop) each stop TERM stopped "$2" ;;

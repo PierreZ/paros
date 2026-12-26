@@ -6,13 +6,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
+use std::ops::RangeInclusive;
 
-use paros_client::{Description, JournalName, MachineId, Seq, TenantId, TenantName, WriteLimits};
+use paros_client::{
+    ClientError, Description, InitError, MachineId, Seq, TenantId, TenantName, WriteLimits,
+};
 use paros_consensus::journal::JournalId;
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_consensus::{Ballot, NodeId};
 use paros_control::cell::{
-    Booking, Cell, CellIds, Command, IndexRole, IndexSeat, Plan, Seats, Shape, Task,
+    Booking, Cell, CellId, CellIds, Command, IndexRole, IndexSeat, Plan, Seats, Shape, Task,
+    UniverseId,
 };
 use paros_journal::config::Role;
 use paros_journal::wire::Members;
@@ -22,7 +26,7 @@ use parosctl::status::{
     Asked, Controller, ControllerFact, Facts, Healing, JournalFact, JournalLine, JournalState,
     MachineFact, MachineState, Report, cell, report, view,
 };
-use parosctl::{CommandError, Level};
+use parosctl::{CommandError, JournalPath, Level};
 use serde_json::{Value as Json, json};
 
 fn socket(n: u8) -> SocketAddr {
@@ -43,6 +47,8 @@ fn places(members: [u8; 4]) -> BTreeMap<IndexSeat, Vec<MachineId>> {
 /// The five machines.
 fn first_cell() -> Cell {
     let ids = CellIds {
+        universe: UniverseId(0x0A11),
+        cell: CellId(0xCE),
         tenant: TenantId(1),
         control: JournalId(2),
         election: JournalId(3),
@@ -101,17 +107,17 @@ fn tenant(name: &str) -> TenantName {
     TenantName::new(name).expect("a name")
 }
 
-fn name(name: &str) -> JournalName {
-    JournalName::new(name).expect("a name")
+fn path(name: &str) -> JournalPath {
+    name.parse().expect("a name")
 }
 
 /// Everything answers.
 fn well() -> Facts {
     let acme = BTreeMap::from([
-        (name("orders"), journal([1, 2, 3, 5], 4)),
-        (name("users"), journal([1, 4, 5, 2], 3)),
+        (path("acme/default/orders"), journal([1, 2, 3, 5], 4)),
+        (path("acme/default/users"), journal([1, 4, 5, 2], 3)),
     ]);
-    let bank = BTreeMap::from([(name("ledger"), journal([2, 3, 5, 1], 4))]);
+    let bank = BTreeMap::from([(path("bank/default/ledger"), journal([2, 3, 5, 1], 4))]);
     let machine = |n| {
         let fact = MachineFact {
             socket: socket(n),
@@ -120,6 +126,8 @@ fn well() -> Facts {
         (id(n), fact)
     };
     Facts {
+        cell: Some(CellId(0xCE)),
+        universe: Some(UniverseId(0x0A11)),
         asked: (1..=5).map(|n| (socket(n), Asked::Is(id(n)))).collect(),
         machines: Some((1..=5).map(machine).collect()),
         controller: Some(ControllerFact {
@@ -152,7 +160,9 @@ fn users(facts: &mut Facts) -> &mut JournalFact {
     let tenants = facts.tenants.as_mut().expect("the tenants");
     let acme = tenants.get_mut(&tenant("acme")).expect("acme");
     let journals = acme.as_mut().expect("its journals");
-    journals.get_mut(&name("users")).expect("users")
+    journals
+        .get_mut(&path("acme/default/users"))
+        .expect("users")
 }
 
 fn users_now(facts: &mut Facts) -> &mut Members {
@@ -255,7 +265,7 @@ fn a_cell_with_one_dead_node() {
 The cell is available, but has issues.
 
 Node 10.0.0.4:4500 is DOWN. Start it again.
-1 journal is healing: acme/users.
+1 journal is healing: acme/default/users.
 Some writes are slow: a replica or an unbatcher of 1 journal is down.
 
 Configuration:
@@ -264,14 +274,16 @@ Configuration:
   Spares per journal     - up to 2
 
 Cell:
+  Id                     - 00000000000000ce
+  Universe               - 0000000000000a11
   Nodes                  - 5 (1 DOWN)
   Controller             - 10.0.0.2:4500
   Fault tolerance        - 0 nodes
 
 Data:
   Journal health         - HEALING: a spare takes the place of a member that is down or lost its disk
-  Tenants                - 2
-  Journals               - 3, and 2 of the cell
+  Tenants                - 2, and paros
+  Journals               - 3, and 2 of paros
   Records                - 9
   Fewest spares left     - 0
 
@@ -284,12 +296,14 @@ Node details:
 ";
     assert_eq!(text, expected);
     assert_eq!(json["state"], "healing");
+    assert_eq!(json["cell"], "00000000000000ce");
+    assert_eq!(json["universe"], "0000000000000a11");
     assert_eq!(json["can_lose_nodes"], 0);
     assert_eq!(json["controller"], "10.0.0.2:4500");
     let four = json!({"node": "10.0.0.4:4500", "state": "down", "journals": 5});
     assert_eq!(json["nodes"][3], four);
     let users = json!({
-        "journal": "acme/users", "state": "healing", "can_lose_nodes": 0, "spares": 1,
+        "journal": "acme/default/users", "state": "healing", "can_lose_nodes": 0, "spares": 1,
         "reason": "a spare takes the place of a member that is down or lost its disk",
     });
     assert_eq!(json["journals"][3], users);
@@ -306,17 +320,18 @@ fn the_other_levels_of_a_cell_with_one_dead_node() {
     let expected = "\
 The universe is available, but has issues.
 
-The cell at 10.0.0.2:4500 has issues: parosctl status cell
+The cell 00000000000000ce has issues: parosctl status cell
 
 Universe:
+  Id                     - 0000000000000a11
   Cells                  - 1
   Nodes                  - 5
-  Tenants                - 2
+  Tenants                - 2, and paros
   Journals               - 3
   Fault tolerance        - 0 nodes
 
 Cell details:
-  at 10.0.0.2:4500       (healing; 4 of 5 nodes up; fault tolerance 0 nodes)
+  00000000000000ce       (healing; 4 of 5 nodes up; fault tolerance 0 nodes; at 10.0.0.2:4500)
 ";
     assert_eq!(universe.text, expected);
     assert_eq!(universe.json["cells"][0]["nodes_up"], 4);
@@ -334,11 +349,11 @@ Node:
   Journals               - 5
 
 Role details:
-  (cell)/control         (spare acceptor; spare matchmaker)
-  (cell)/election        (spare acceptor; spare matchmaker)
-  acme/orders            (spare acceptor; spare matchmaker)
-  acme/users             (acceptor; matchmaker; replica; proxy leader; batcher; unbatcher; controller)
-  bank/ledger            (spare acceptor; spare matchmaker)
+  paros/cell-00000000000000ce/control  (spare acceptor; spare matchmaker)
+  paros/cell-00000000000000ce/election (spare acceptor; spare matchmaker)
+  acme/default/orders                  (spare acceptor; spare matchmaker)
+  acme/default/users                   (acceptor; matchmaker; replica; proxy leader; batcher; unbatcher; controller)
+  bank/default/ledger                  (spare acceptor; spare matchmaker)
 ";
     assert_eq!(node.text, expected);
     assert_eq!(node.json["state"], "down");
@@ -351,7 +366,7 @@ Role details:
     let expected = "\
 The tenant acme is available, but has issues.
 
-1 journal is healing: acme/users.
+1 journal is healing: acme/default/users.
 
 Tenant:
   Journal health         - HEALING: a spare takes the place of a member that is down or lost its disk
@@ -360,15 +375,15 @@ Tenant:
   Fault tolerance        - 0 nodes
 
 Journal details:
-  acme/orders            (healthy; 3 records; fault tolerance 1 node)
-  acme/users             (healing; 3 records; fault tolerance 0 nodes)
+  acme/default/orders    (healthy; 3 records; fault tolerance 1 node)
+  acme/default/users     (healing; 3 records; fault tolerance 0 nodes)
 ";
     assert_eq!(acme.text, expected);
     assert_eq!(acme.json["journals"][1]["records"], 3);
 }
 
 fn users_level() -> Level {
-    let journal = "acme/users".parse().expect("a path");
+    let journal = "acme/default/users".parse().expect("a path");
     Level::Journal { journal }
 }
 
@@ -379,7 +394,7 @@ fn the_status_of_a_journal_gives_the_nodes_of_each_role() {
     let (users, available) = view(&users_level(), &facts).expect("an answer");
     assert!(available);
     let expected = "\
-The journal acme/users is available, but has issues.
+The journal acme/default/users is available, but has issues.
 
 Node 10.0.0.4:4500 is DOWN: parosctl status node 10.0.0.4:4500
 
@@ -443,9 +458,9 @@ fn a_thing_that_is_not_there_is_an_error() {
     };
     let nobody = failed(&of, &facts);
     assert_eq!(nobody.to_string(), "tenant nobody does not exist");
-    let journal = "acme/user".parse().expect("a path");
+    let journal = "acme/default/user".parse().expect("a path");
     let user = failed(&Level::Journal { journal }, &facts);
-    assert_eq!(user.to_string(), "journal acme/user does not exist");
+    assert_eq!(user.to_string(), "journal acme/default/user does not exist");
 
     // Control: with no list, nobody says that a thing does not exist.
     let mut facts = well();
@@ -494,7 +509,7 @@ fn a_machine_that_did_not_answer_the_tool_never_answers() {
     facts.asked.insert(socket(4), Asked::Silent);
     assert_eq!(machine(&report(&facts), 4), MachineState::Unknown);
     assert_eq!(
-        state(&facts, "acme/users"),
+        state(&facts, "acme/default/users"),
         JournalState::Healing(Healing::Unknown)
     );
 }
@@ -518,7 +533,10 @@ fn with_no_controller_the_call_of_the_tool_decides() {
     // The address answers, and nobody says which machine the cell has there.
     facts.asked.insert(socket(1), Asked::Is(id(1)));
     facts.machines = None;
-    assert_eq!(state(&facts, "(cell)/control"), JournalState::Unknown);
+    assert_eq!(
+        state(&facts, "paros/cell-00000000000000ce/control"),
+        JournalState::Unknown
+    );
 }
 
 #[test]
@@ -531,7 +549,7 @@ fn a_new_machine_at_an_address_is_not_the_old_one() {
         assert_eq!(machine(&now, 4), MachineState::New);
         // The members of the old one are gone.
         let healing = JournalState::Healing(Healing::Silent);
-        assert_eq!(state(&facts, "acme/users"), healing);
+        assert_eq!(state(&facts, "acme/default/users"), healing);
         let row = row(&facts, "10.0.0.4:4500");
         assert!(row.contains(" (new; "), "{row}");
         assert_eq!(value(&facts, "Nodes"), "5 (1 new)");
@@ -580,10 +598,10 @@ fn a_machine_that_lost_its_disk_counts_in_no_number() {
     // The address answers: it is the replacement, and the old members are
     // gone.
     assert_eq!(
-        state(&facts, "acme/users"),
+        state(&facts, "acme/default/users"),
         JournalState::Healing(Healing::Silent)
     );
-    assert_eq!(line(&report(&facts), "acme/orders").spares, Some(0));
+    assert_eq!(line(&report(&facts), "acme/default/orders").spares, Some(0));
     let lines = report(&facts).machines.expect("the machines");
     let lost = lines.iter().find(|line| line.state == MachineState::Lost);
     assert_eq!(lost.expect("machine 4").journals, Some((0, 0)));
@@ -613,7 +631,7 @@ fn a_machine_that_lost_its_disk_counts_in_no_number() {
     machines.insert(id(7), replacement);
     facts.asked.insert(socket(5), Asked::Is(id(7)));
     set_health(&mut facts, 7, Health::Answers);
-    assert_eq!(line(&report(&facts), "acme/orders").spares, Some(0));
+    assert_eq!(line(&report(&facts), "acme/default/orders").spares, Some(0));
     assert!(warned(&facts));
     // A dead machine that holds no spare changes nothing of that.
     facts.asked.insert(socket(5), Asked::Silent);
@@ -644,7 +662,7 @@ fn with_no_list_of_machines_the_silent_addresses_still_show() {
     assert!(text.ends_with("\nNode details:\n  unknown\n"), "{text}");
     let silent = "Node 10.0.0.4:4500 did not answer.";
     let list = "Nobody could list the nodes of the cell.";
-    let healing = "1 journal is healing: acme/users.";
+    let healing = "1 journal is healing: acme/default/users.";
     assert_eq!(issues(&facts), [list, silent, healing, SLOW]);
     assert_eq!(answer(&facts).1["nodes"], Json::Null);
 }
@@ -658,11 +676,11 @@ fn a_journal_that_gave_no_answer_is_never_healthy() {
         silent: true,
         ..users(&mut facts).clone()
     };
-    assert_eq!(state(&facts, "acme/users"), JournalState::NoAnswer);
+    assert_eq!(state(&facts, "acme/default/users"), JournalState::NoAnswer);
     assert_eq!(summary(&facts), is(false, "degraded", "unknown"));
     assert_eq!(report(&facts).spares, None);
     let users = json!({
-        "journal": "acme/users", "state": "no_answer", "can_lose_nodes": null, "spares": null,
+        "journal": "acme/default/users", "state": "no_answer", "can_lose_nodes": null, "spares": null,
         "reason": "no leader of it answered",
     });
     assert_eq!(answer(&facts).1["journals"][3], users);
@@ -671,7 +689,7 @@ fn a_journal_that_gave_no_answer_is_never_healthy() {
     kill(&mut facts, 4);
     let (users, available) = view(&users_level(), &facts).expect("an answer");
     assert!(!available);
-    let start = "The journal acme/users does not answer.\n\n\
+    let start = "The journal acme/default/users does not answer.\n\n\
                  Node 10.0.0.4:4500 is DOWN: parosctl status node 10.0.0.4:4500\n\
                  Nobody could say which nodes have its roles.\n";
     assert!(users.text.starts_with(start), "{}", users.text);
@@ -681,16 +699,16 @@ fn a_journal_that_gave_no_answer_is_never_healthy() {
 fn a_member_that_the_description_does_not_hold_is_unknown() {
     let mut facts = well();
     users_now(&mut facts).members[0] = NodeId(77);
-    assert_eq!(state(&facts, "acme/users"), JournalState::Unknown);
+    assert_eq!(state(&facts, "acme/default/users"), JournalState::Unknown);
 
     let mut facts = well();
     users_now(&mut facts).pool.push(NodeId(77));
-    assert_eq!(state(&facts, "acme/users"), JournalState::Unknown);
+    assert_eq!(state(&facts, "acme/default/users"), JournalState::Unknown);
 
     let mut facts = well();
     let set = vec![MatchmakerId(11), MatchmakerId(77), MatchmakerId(15)];
     users_now(&mut facts).matchmakers = MatchmakerSet::new(MatchmakerGeneration::default(), set);
-    assert_eq!(state(&facts, "acme/users"), JournalState::Unknown);
+    assert_eq!(state(&facts, "acme/default/users"), JournalState::Unknown);
     assert_eq!(summary(&facts), is(false, "unknown", "unknown"));
 }
 
@@ -699,7 +717,7 @@ fn a_journal_in_a_move_heals() {
     let mut facts = well();
     users_now(&mut facts).moving = true;
     assert_eq!(
-        state(&facts, "acme/users"),
+        state(&facts, "acme/default/users"),
         JournalState::Healing(Healing::Moving)
     );
     let (users, _) = view(&users_level(), &facts).expect("an answer");
@@ -716,7 +734,7 @@ fn a_move_makes_the_fault_tolerance_unknown() {
     *users(&mut facts) = journal([1, 3, 5, 2], 4);
     users_now(&mut facts).moving = true;
     let report = report(&facts);
-    assert_eq!(line(&report, "acme/users").tolerance, None);
+    assert_eq!(line(&report, "acme/default/users").tolerance, None);
     assert_eq!(summary(&facts), is(true, "healing", "unknown"));
 }
 
@@ -727,7 +745,7 @@ fn a_journal_with_a_dead_matchmaker_heals() {
     users_now(&mut facts).members = vec![NodeId(1), NodeId(3), NodeId(5), NodeId(2)];
     kill(&mut facts, 4);
     let report = report(&facts);
-    let users = line(&report, "acme/users");
+    let users = line(&report, "acme/default/users");
     assert_eq!(users.state, JournalState::Healing(Healing::Silent));
     assert_eq!(
         users.tolerance,
@@ -747,7 +765,10 @@ fn a_journal_with_no_spare_for_a_dead_member_cannot_heal() {
     let mut facts = well();
     kill(&mut facts, 4);
     kill(&mut facts, 3);
-    assert_eq!(state(&facts, "acme/users"), JournalState::CannotHeal);
+    assert_eq!(
+        state(&facts, "acme/default/users"),
+        JournalState::CannotHeal
+    );
     assert_eq!(summary(&facts), is(true, "stuck", "0 nodes"));
     let stuck = "STUCK: no spare is left for a member that is down or lost its disk";
     assert_eq!(value(&facts, "Journal health"), stuck);
@@ -755,7 +776,7 @@ fn a_journal_with_no_spare_for_a_dead_member_cannot_heal() {
     // A move is under way: the target can hold the last spare already.
     users_now(&mut facts).moving = true;
     let healing = JournalState::Healing(Healing::Silent);
-    assert_eq!(state(&facts, "acme/users"), healing);
+    assert_eq!(state(&facts, "acme/default/users"), healing);
 }
 
 /// The task `role` of the test journals lost its store, and its machine
@@ -776,7 +797,7 @@ fn a_spare_that_lost_its_store_is_no_spare() {
     let mut facts = well();
     lose(&mut facts, Role::Node(NodeId(3)));
     let report_now = report(&facts);
-    let users = line(&report_now, "acme/users");
+    let users = line(&report_now, "acme/default/users");
     assert_eq!(
         (users.state, users.spares),
         (JournalState::Healthy, Some(0))
@@ -784,7 +805,10 @@ fn a_spare_that_lost_its_store_is_no_spare() {
     assert_eq!(users.tolerance, Some(1));
 
     kill(&mut facts, 4);
-    assert_eq!(state(&facts, "acme/users"), JournalState::CannotHeal);
+    assert_eq!(
+        state(&facts, "acme/default/users"),
+        JournalState::CannotHeal
+    );
 }
 
 #[test]
@@ -835,15 +859,15 @@ fn only_index_tasks_on_four(facts: &mut Facts) {
 fn a_journal_with_a_dead_index_task_is_short() {
     let mut facts = well();
     only_index_tasks_on_four(&mut facts);
-    assert_eq!(state(&facts, "acme/users"), JournalState::Healthy);
+    assert_eq!(state(&facts, "acme/default/users"), JournalState::Healthy);
 
     set_health(&mut facts, 4, Health::Unknown);
     let healing = JournalState::Healing(Healing::Unknown);
-    assert_eq!(state(&facts, "acme/users"), healing);
+    assert_eq!(state(&facts, "acme/default/users"), healing);
 
     kill(&mut facts, 4);
     let now = report(&facts);
-    let users_now = line(&now, "acme/users");
+    let users_now = line(&now, "acme/default/users");
     assert_eq!(users_now.state, JournalState::Short);
     assert_eq!(users_now.down, IndexRole::ALL.into());
     // Two of three replicas are left: one more, and no move ends.
@@ -851,18 +875,18 @@ fn a_journal_with_a_dead_index_task_is_short() {
     assert_eq!(summary(&facts), is(true, "short", "0 nodes"));
     let short = "SHORT: a role that has no spare is down";
     assert_eq!(value(&facts, "Journal health"), short);
-    assert_eq!(issues(&facts)[1], "1 journal is short: acme/users.");
+    assert_eq!(issues(&facts)[1], "1 journal is short: acme/default/users.");
 
     // The state of the machine of a second replica is unknown.
     set_health(&mut facts, 2, Health::Unknown);
     let unknown = JournalState::Healing(Healing::Unknown);
-    assert_eq!(state(&facts, "acme/users"), unknown);
+    assert_eq!(state(&facts, "acme/default/users"), unknown);
     set_health(&mut facts, 2, Health::Answers);
 
     // A move goes on with two replicas.
     users(&mut facts).members.as_mut().expect("members").moving = true;
     let healing = JournalState::Healing(Healing::Moving);
-    assert_eq!(state(&facts, "acme/users"), healing);
+    assert_eq!(state(&facts, "acme/default/users"), healing);
 }
 
 #[test]
@@ -871,13 +895,19 @@ fn a_journal_with_one_replica_left_cannot_heal() {
     only_index_tasks_on_four(&mut facts);
     kill(&mut facts, 4);
     lose(&mut facts, Role::Replica(1));
-    assert_eq!(state(&facts, "acme/users"), JournalState::CannotHeal);
+    assert_eq!(
+        state(&facts, "acme/default/users"),
+        JournalState::CannotHeal
+    );
     // Its spares are there: they are not the reason.
     let stuck = "STUCK: too few replicas are up to move it";
     assert_eq!(value(&facts, "Journal health"), stuck);
     // A move does not end either.
     users(&mut facts).members.as_mut().expect("members").moving = true;
-    assert_eq!(state(&facts, "acme/users"), JournalState::CannotHeal);
+    assert_eq!(
+        state(&facts, "acme/default/users"),
+        JournalState::CannotHeal
+    );
 }
 
 #[test]
@@ -890,11 +920,14 @@ fn a_journal_with_no_task_of_a_role_is_unavailable() {
     ] {
         let mut facts = well();
         for index in 0..3 {
-            assert_ne!(state(&facts, "acme/users"), JournalState::Unavailable);
+            assert_ne!(
+                state(&facts, "acme/default/users"),
+                JournalState::Unavailable
+            );
             lose(&mut facts, role(index));
         }
         let now = report(&facts);
-        let users = line(&now, "acme/users");
+        let users = line(&now, "acme/default/users");
         assert_eq!(users.state, JournalState::Unavailable, "{role:?}");
         assert_eq!(users.tolerance, Some(0));
     }
@@ -905,7 +938,7 @@ fn a_member_that_lost_its_store_does_not_answer() {
     let mut facts = well();
     lose(&mut facts, Role::Node(NodeId(4)));
     let report_now = report(&facts);
-    let users = line(&report_now, "acme/users");
+    let users = line(&report_now, "acme/default/users");
     assert_eq!(users.state, JournalState::Healing(Healing::Silent));
     assert_eq!(users.tolerance, Some(0));
 }
@@ -917,9 +950,12 @@ fn a_journal_with_no_spare_matchmaker_cannot_heal() {
     let mut facts = well();
     lose(&mut facts, Role::Matchmaker(MatchmakerId(12)));
     lose(&mut facts, Role::Matchmaker(MatchmakerId(13)));
-    assert_eq!(state(&facts, "acme/users"), JournalState::Healthy);
+    assert_eq!(state(&facts, "acme/default/users"), JournalState::Healthy);
     lose(&mut facts, Role::Matchmaker(MatchmakerId(14)));
-    assert_eq!(state(&facts, "acme/users"), JournalState::CannotHeal);
+    assert_eq!(
+        state(&facts, "acme/default/users"),
+        JournalState::CannotHeal
+    );
 }
 
 #[test]
@@ -928,7 +964,10 @@ fn a_journal_with_no_quorum_is_unavailable() {
     kill(&mut facts, 4);
     kill(&mut facts, 5);
     let report = report(&facts);
-    assert_eq!(line(&report, "acme/users").state, JournalState::Unavailable);
+    assert_eq!(
+        line(&report, "acme/default/users").state,
+        JournalState::Unavailable
+    );
     assert_eq!(report.tolerance, Some(0));
     assert_eq!(summary(&facts), is(false, "degraded", "0 nodes"));
     assert_eq!(
@@ -936,8 +975,8 @@ fn a_journal_with_no_quorum_is_unavailable() {
         [
             "Node 10.0.0.4:4500 is DOWN. Start it again.",
             "Node 10.0.0.5:4500 is DOWN. Start it again.",
-            "1 journal is unavailable: acme/users.",
-            "4 journals are stuck: (cell)/control, (cell)/election, acme/orders and 1 more.",
+            "1 journal is unavailable: acme/default/users.",
+            "4 journals are stuck: paros/cell-00000000000000ce/control, paros/cell-00000000000000ce/election, acme/default/orders and 1 more.",
             "A create waits: 3 nodes are up, and a new journal needs 4.",
             SLOW,
         ]
@@ -964,10 +1003,13 @@ fn an_unavailable_journal_is_worse_than_a_silent_one() {
     };
     assert_eq!(summary(&facts), is(false, "degraded", "unknown"));
     let issues = issues(&facts);
-    let unavailable = "1 journal is unavailable: acme/users.";
+    let unavailable = "1 journal is unavailable: acme/default/users.";
     assert_eq!(
         issues[2..4],
-        [unavailable, "1 journal does not answer: (cell)/election."]
+        [
+            unavailable,
+            "1 journal does not answer: paros/cell-00000000000000ce/election."
+        ]
     );
 }
 
@@ -992,7 +1034,10 @@ fn the_fault_tolerance_is_the_one_of_the_weakest_journal() {
     let mut facts = well();
     kill(&mut facts, 4);
     let report = report(&facts);
-    assert_eq!(line(&report, "(cell)/control").tolerance, Some(1));
+    assert_eq!(
+        line(&report, "paros/cell-00000000000000ce/control").tolerance,
+        Some(1)
+    );
     assert_eq!(report.tolerance, Some(0));
 }
 
@@ -1001,10 +1046,10 @@ fn a_journal_of_the_cell_counts_as_every_other_one() {
     let mut facts = well();
     (facts.election.members, facts.election.silent) = (None, true);
     assert_eq!(summary(&facts), is(false, "degraded", "unknown"));
-    assert_eq!(value(&facts, "Journals"), "3, and 2 of the cell");
+    assert_eq!(value(&facts, "Journals"), "3, and 2 of paros");
     assert_eq!(
         issues(&facts),
-        ["1 journal does not answer: (cell)/election."]
+        ["1 journal does not answer: paros/cell-00000000000000ce/election."]
     );
 }
 
@@ -1051,7 +1096,7 @@ fn a_cell_with_no_controller_says_what_still_works() {
     assert_eq!(summary(&facts), is(false, "degraded", "unknown"));
     assert_eq!(
         issues(&facts),
-        ["1 journal does not answer: acme/users.", none]
+        ["1 journal does not answer: acme/default/users.", none]
     );
 }
 
@@ -1059,21 +1104,228 @@ fn a_cell_with_no_controller_says_what_still_works() {
 fn a_journal_that_nobody_asked_is_unknown() {
     let mut facts = well();
     *users(&mut facts) = JournalFact::default();
-    assert_eq!(state(&facts, "acme/users"), JournalState::Unknown);
+    assert_eq!(state(&facts, "acme/default/users"), JournalState::Unknown);
     assert_eq!(summary(&facts), is(false, "unknown", "unknown"));
 }
 
+/// The address `n`, which another cell has.
+fn move_away(facts: &mut Facts, n: u8) {
+    let other = Asked::OtherCell(CellId(0xCF));
+    facts.asked.insert(socket(n), other);
+}
+
 #[test]
-fn a_dead_cell_has_no_good_value() {
-    let facts = Facts {
-        asked: (1..=2).map(|n| (socket(n), Asked::Silent)).collect(),
+fn an_address_of_another_cell_is_no_dead_node() {
+    let mut facts = well();
+    move_away(&mut facts, 6);
+    let other = "The address 10.0.0.6:4500 is in another cell: 00000000000000cf.";
+    assert_eq!(issues(&facts), [other]);
+    assert!(summary(&facts).0);
+    // With no list of the nodes, it is still no silent node.
+    facts.machines = None;
+    let issues = issues(&facts);
+    assert!(issues.contains(&other.to_owned()), "{issues:?}");
+    let silent = |line: &String| line.contains("did not answer");
+    assert!(!issues.iter().any(silent), "{issues:?}");
+}
+
+#[test]
+fn a_dead_cell_beside_another_cell() {
+    let mut facts = Facts {
+        cell: Some(CellId(0xCE)),
+        ..dead(1..=2)
+    };
+    move_away(&mut facts, 2);
+    let (text, json) = answer(&facts);
+    let expected = "\
+The cell 00000000000000ce is unavailable: no node answered.
+
+The address 10.0.0.2:4500 is in another cell: 00000000000000cf.
+
+Nodes that were asked:
+  10.0.0.1:4500          (no answer)
+";
+    assert_eq!(text, expected);
+    assert_eq!(json["cell"], "00000000000000ce");
+    assert_eq!(json["asked"], json!(["10.0.0.1:4500"]));
+    let other = "The address 10.0.0.2:4500 is in another cell: 00000000000000cf.";
+    assert_eq!(json["issues"], json!([other]));
+    facts.asked.remove(&socket(1));
+    let expected = "\
+The cell 00000000000000ce is unavailable: none of its nodes was asked.
+
+The address 10.0.0.2:4500 is in another cell: 00000000000000cf.
+";
+    assert_eq!(answer(&facts).0, expected);
+}
+
+/// The journals of the cell itself are in a namespace of the tenant `paros`. They are there
+/// under their whole names, as every other journal, and no count of the tenants has them.
+#[test]
+fn the_tenant_of_paros() {
+    let mut facts = well();
+    facts.election.members = None;
+    facts.election.silent = true;
+    let paros = Level::Tenant {
+        tenant: TenantName::paros(),
+    };
+    let (answer, available) = view(&paros, &facts).expect("an answer");
+    assert!(!available);
+    let expected = "\
+The tenant paros is degraded: 1 journal does not answer.
+
+1 journal does not answer: paros/cell-00000000000000ce/election.
+
+Tenant:
+  Note                   - used by paros
+  Journal health         - unknown: no leader of it answered
+  Journals               - 2
+  Records                - 6
+  Fault tolerance        - unknown
+
+Journal details:
+  paros/cell-00000000000000ce/control  (healthy; 3 records; fault tolerance 1 node)
+  paros/cell-00000000000000ce/election (no answer; 3 records; fault tolerance unknown)
+";
+    assert_eq!(answer.text, expected);
+    assert_eq!(answer.json["used_by_paros"], true);
+
+    // They need no list of the tenants, which comes from the control journal.
+    facts.tenants = None;
+    let of = |name: &str| Level::Journal {
+        journal: path(name),
+    };
+    let control = of("paros/cell-00000000000000ce/control");
+    let (control, available) = view(&control, &facts).expect("an answer");
+    assert!(available, "{}", control.text);
+    let writer = "  Writer                 - only paros itself\n";
+    assert!(control.text.contains(writer), "{}", control.text);
+    assert_eq!(control.json["writer"], "paros");
+    for missing in [
+        "paros/cell-00000000000000ce/orders",
+        "paros/cell-00000000000000cf/control",
+        "paros/default/control",
+    ] {
+        let error = view(&of(missing), &facts).err().expect("no such journal");
+        assert_eq!(error.code(), "journal_not_found", "{missing}");
+    }
+    // Nobody said which cell this is.
+    facts.cell = None;
+    let control = of("paros/cell-00000000000000ce/control");
+    let error = view(&control, &facts).err().expect("nobody could say");
+    assert_eq!(error.code(), "unknown");
+}
+
+/// A node that is down, and whose address another cell has: a new start of it cannot
+/// bring it back, and no level asks for one.
+#[test]
+fn a_node_whose_address_another_cell_has() {
+    let mut facts = well();
+    kill(&mut facts, 4);
+    move_away(&mut facts, 4);
+    let down = "Node 10.0.0.4:4500 is DOWN: its address is in another cell: 00000000000000cf.";
+    let lines = issues(&facts);
+    assert_eq!(lines[0], down);
+    let of_it = |line: &&String| line.contains("another cell");
+    assert_eq!(lines.iter().filter(of_it).count(), 1, "{lines:?}");
+    let (node, available) = view(&Level::Node { node: socket(4) }, &facts).expect("an answer");
+    assert!(!available);
+    assert!(node.text.starts_with(&format!("{down}\n")), "{}", node.text);
+    assert_eq!(node.json["address_in_cell"], "00000000000000cf");
+    assert_eq!(node.json["issues"], json!([]));
+    let (users, _) = view(&users_level(), &facts).expect("an answer");
+    let lines = [
+        "Node 10.0.0.4:4500 is DOWN: parosctl status node 10.0.0.4:4500",
+        "The address 10.0.0.4:4500 is in another cell: 00000000000000cf.",
+    ];
+    assert_eq!(users.json["issues"], json!(lines));
+}
+
+#[test]
+fn every_level_says_that_an_address_is_in_another_cell() {
+    let mut facts = well();
+    move_away(&mut facts, 6);
+    let other = "The address 10.0.0.6:4500 is in another cell: 00000000000000cf.";
+    let tenant = Level::Tenant {
+        tenant: TenantName::new("acme").expect("a name"),
+    };
+    let node = Level::Node { node: socket(1) };
+    for level in [Level::Cell, node, tenant, users_level()] {
+        let (answer, available) = view(&level, &facts).expect("an answer");
+        assert!(available, "{level:?}");
+        assert!(answer.text.contains(other), "{level:?}: {}", answer.text);
+        assert_eq!(answer.json["issues"], json!([other]), "{level:?}");
+    }
+    // What the cell does not have can be in the other one.
+    let missing = [
+        (Level::Node { node: socket(6) }, "node_not_found"),
+        (
+            Level::Tenant {
+                tenant: TenantName::new("nobody").expect("a name"),
+            },
+            "tenant_not_found",
+        ),
+        (
+            Level::Journal {
+                journal: "acme/default/nothing".parse().expect("a path"),
+            },
+            "journal_not_found",
+        ),
+    ];
+    for (level, code) in missing {
+        let error = view(&level, &facts).map(|_| ()).expect_err("nothing there");
+        assert_eq!(error.code(), code);
+        let hint = error.hint().expect("a hint");
+        assert!(hint.starts_with(&format!("{other}\nSee all: ")), "{hint}");
+    }
+}
+
+/// Without the id of the cell, its address names it.
+#[test]
+fn a_cell_that_nobody_named() {
+    let mut facts = well();
+    facts.cell = None;
+    kill(&mut facts, 4);
+    let (universe, _) = view(&Level::Universe, &facts).expect("an answer");
+    let line = "The cell 10.0.0.2:4500 has issues: parosctl status cell";
+    assert_eq!(universe.json["issues"], json!([line]));
+    assert!(universe.json["cells"][0]["cell"].is_null());
+}
+
+#[test]
+fn the_hints_on_a_wrong_cell_name_the_flag_of_the_right_program() {
+    let cell = CellId(0xCF);
+    let hint = |error: ClientError| {
+        let error = CommandError::from(error);
+        (error.code(), error.hint().expect("a hint"))
+    };
+    let (code, both) = hint(ClientError::OtherCell(cell));
+    assert_eq!(code, "other_cell");
+    assert!(both.contains("--cell-id or PAROS_CELL_ID"), "{both}");
+    let (_, waits) = hint(InitError::WaitsFor(socket(1), cell).into());
+    assert!(waits.contains("start parosd on this node"), "{waits}");
+    let (_, none) = hint(InitError::NoSuchCell(cell).into());
+    assert!(none.contains("parosctl cell init"), "{none}");
+}
+
+/// A cell where no machine of `asked` answers.
+fn dead(asked: RangeInclusive<u8>) -> Facts {
+    Facts {
+        cell: None,
+        universe: None,
+        asked: asked.map(|n| (socket(n), Asked::Silent)).collect(),
         machines: None,
         controller: None,
         named: Controller::Unknown,
         control: JournalFact::default(),
         election: JournalFact::default(),
         tenants: None,
-    };
+    }
+}
+
+#[test]
+fn a_dead_cell_has_no_good_value() {
+    let facts = dead(1..=2);
     // Nothing of the tool itself prints as if the cell had said it, at every
     // level.
     let text = "\
@@ -1095,6 +1347,91 @@ Nodes that were asked:
         assert_eq!(answer.json["state"], "no_answer");
     }
     assert!(!report(&facts).is_available());
+}
+
+/// The levels that have an answer for the facts of [`well`].
+fn levels() -> [Level; 5] {
+    [
+        Level::Universe,
+        Level::Cell,
+        Level::Node { node: socket(4) },
+        Level::Tenant {
+            tenant: tenant("acme"),
+        },
+        users_level(),
+    ]
+}
+
+/// `parosctl` asks for more time when an answer has an unknown fact, and only then.
+#[test]
+fn an_answer_knows_its_unknown_facts() {
+    let unknown = |facts: &Facts| {
+        levels().map(|level| {
+            let (answer, _) = view(&level, facts).expect("an answer");
+            (answer.has_unknown(), answer.text)
+        })
+    };
+    // As the command gathers for one journal: it asks for no other one.
+    let mut facts = well();
+    let [.., (journal, text)] = unknown(&Facts {
+        control: JournalFact::default(),
+        election: JournalFact::default(),
+        ..well()
+    });
+    assert!(!journal, "{text}");
+    for (some, text) in unknown(&facts) {
+        assert!(!some, "{text}");
+    }
+    // One number is enough.
+    users(&mut facts).records = None;
+    let [_, (cell, text), _, (tenant, _), (journal, _)] = unknown(&facts);
+    assert!(cell && tenant && journal, "{text}");
+    // So is the state of one node.
+    let mut facts = well();
+    facts.asked.insert(socket(4), Asked::Late);
+    for (some, text) in unknown(&facts) {
+        assert!(some, "{text}");
+    }
+    let (universe, _) = view(&Level::Universe, &facts).expect("an answer");
+    assert_eq!(universe.json["cells"][0]["nodes_unknown"], 1);
+    // And the controller, which is no issue of one tenant, node or journal.
+    let mut facts = well();
+    (facts.controller, facts.named) = (None, Controller::Unknown);
+    for (some, text) in &unknown(&facts)[..2] {
+        assert!(some, "{text}");
+    }
+    // And a cell in which no node answered in time.
+    facts.asked = (1..=5).map(|n| (socket(n), Asked::Late)).collect();
+    for (some, text) in unknown(&facts) {
+        assert!(some, "{text}");
+    }
+}
+
+#[test]
+fn a_node_that_had_little_time_is_not_down() {
+    // The controller sees the death of a node a little later, so its word alone
+    // does not make the node up.
+    let mut facts = well();
+    facts.asked.insert(socket(4), Asked::Late);
+    let level = Level::Node { node: socket(4) };
+    let (node, up) = view(&level, &facts).expect("an answer");
+    assert_eq!((&node.json["state"], up), (&json!("unknown"), false));
+
+    facts.controller = None;
+    let (cell, _) = view(&Level::Cell, &facts).expect("an answer");
+    let says = "Nobody could say if node 10.0.0.4:4500 is up.";
+    assert!(cell.text.contains(says), "{}", cell.text);
+    assert!(!cell.text.contains("DOWN"), "{}", cell.text);
+
+    // No node answered at all: that is no outage.
+    for n in 1..=5 {
+        facts.asked.insert(socket(n), Asked::Late);
+    }
+    let (cell, available) = view(&Level::Cell, &facts).expect("an answer");
+    let says = " is available: no node answered in the short time.";
+    assert!(cell.text.starts_with("Nobody could say if the cell"));
+    assert!(cell.text.contains(says), "{}", cell.text);
+    assert_eq!((&cell.json["available"], available), (&Json::Null, false));
 }
 
 /// Machine 4 lost its disk, and the cell healed: machine 6 took its address, its
@@ -1146,7 +1483,7 @@ fn a_healed_journal_forgets_the_machine_that_lost_its_disk() {
     let facts = replaced();
     let (users, _) = view(&users_level(), &facts).expect("an answer");
     let expected = "\
-The journal acme/users is available.
+The journal acme/default/users is available.
 
 Journal:
   Health                 - Healthy
@@ -1173,11 +1510,37 @@ Roles:
     // The new machine has its own roles, and none of the old one.
     let (node, up) = view(&Level::Node { node: socket(4) }, &facts).expect("an answer");
     assert!(up);
-    let of_users = "acme/users             \
-                    (spare acceptor; spare matchmaker; replica; proxy leader; batcher; unbatcher)";
-    assert!(node.text.contains(of_users), "{}", node.text);
-    assert!(!node.text.contains("acme/orders"), "{}", node.text);
+    let of_users = format!(
+        "{:<22} (spare acceptor; spare matchmaker; replica; proxy leader; batcher; unbatcher)",
+        "acme/default/users"
+    );
+    assert!(node.text.contains(&of_users), "{}", node.text);
+    assert!(!node.text.contains("acme/default/orders"), "{}", node.text);
     assert!(node.text.contains("  Journals               - 1\n"));
+}
+
+/// The new machine went down before the journal heard of its node.
+#[test]
+fn a_spare_that_the_journal_does_not_know_yet_is_a_spare() {
+    let mut facts = replaced();
+    users_now(&mut facts).pool = (1..=5).map(NodeId).collect();
+    facts.asked.insert(socket(4), Asked::Silent);
+    set_health(&mut facts, 6, Health::Silent);
+    let (users, _) = view(&users_level(), &facts).expect("an answer");
+    let acceptors = "  Spare acceptors        - 10.0.0.4:4500 (DOWN)\n";
+    assert!(users.text.contains(acceptors), "{}", users.text);
+    let matchmakers = "  Spare matchmakers      - 10.0.0.3:4500, 10.0.0.4:4500 (DOWN)\n";
+    assert!(users.text.contains(matchmakers), "{}", users.text);
+    assert!(users.text.contains("  Spares left            - 0\n"));
+
+    // Once the machine is up, its node can take the place of a lost member.
+    facts.asked.insert(socket(4), Asked::Is(id(6)));
+    set_health(&mut facts, 6, Health::Answers);
+    let (users, _) = view(&users_level(), &facts).expect("an answer");
+    assert!(users.text.contains("  Spares left            - 1\n"));
+    kill(&mut facts, 2);
+    let is = state(&facts, "acme/default/users");
+    assert!(matches!(is, JournalState::Healing(_)), "{is:?}");
 }
 
 #[test]
@@ -1257,19 +1620,22 @@ fn the_first_sentence_never_calls_an_unknown_state_an_outage() {
     let silent = "is degraded: 1 journal does not answer.";
     assert_eq!(first(&Level::Cell, &facts), format!("The cell {silent}"));
     assert_eq!(first(&acme, &facts), format!("The tenant acme {silent}"));
-    let of = "The journal acme/users does not answer.";
+    let of = "The journal acme/default/users does not answer.";
     assert_eq!(first(&users_level(), &facts), of);
 
     users(&mut facts).silent = false;
     let nobody = |thing| format!("Nobody could say if the {thing} is available.");
     assert_eq!(first(&Level::Cell, &facts), nobody("cell"));
     assert_eq!(first(&acme, &facts), nobody("tenant acme"));
-    assert_eq!(first(&users_level(), &facts), nobody("journal acme/users"));
+    assert_eq!(
+        first(&users_level(), &facts),
+        nobody("journal acme/default/users")
+    );
 
     let mut facts = well();
     kill(&mut facts, 4);
     kill(&mut facts, 5);
-    let of = "The journal acme/users is unavailable.";
+    let of = "The journal acme/default/users is unavailable.";
     assert_eq!(first(&users_level(), &facts), of);
 }
 
@@ -1309,7 +1675,7 @@ fn an_outage_with_every_node_up_names_no_dead_node() {
         lose(&mut facts, Role::Matchmaker(MatchmakerId(10 + n)));
     }
     lose(&mut facts, Role::Matchmaker(MatchmakerId(14)));
-    let of = line(&report(&facts), "acme/users").state;
+    let of = line(&report(&facts), "acme/default/users").state;
     assert_eq!(of, JournalState::Unavailable);
     let (users, _) = view(&users_level(), &facts).expect("an answer");
     let health = "UNAVAILABLE: too many tasks of one role are down or lost their store\n";

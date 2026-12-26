@@ -38,8 +38,10 @@ use paros_consensus::{Ballot, NodeId};
 use paros_controller::{
     Decision, HoldReason, Learner, Order, Policy, Spares, View, evaluate, matchmakers_in_force,
 };
+use paros_metrics::Metrics;
 
 use crate::config::{Address, AddressBook, JournalConfig, Role};
+use crate::numbers::Holding;
 use crate::ports::{Clock, Network, Random};
 use crate::race::{First, first};
 use crate::shard;
@@ -81,6 +83,9 @@ use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Packet};
 /// it is lost ([`super::run_lost_node`]), the controller never offers it,
 /// and the rules replace it before any member that may only restart.
 ///
+/// What its rules wait for is in `metrics`
+/// ([`numbers::HOLDING`](crate::numbers::HOLDING)).
+///
 /// # Errors
 ///
 /// The network of the controller stopped ([`TaskError::Network`]), or the
@@ -91,18 +96,20 @@ use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Packet};
 /// When a tunable is below its floor
 /// ([`Tunables::assert_valid`](crate::config::Tunables::assert_valid)), or
 /// when `policy.silent_windows` is zero.
-pub async fn run_controller<N, C, R>(
+pub async fn run_controller<N, C, R, M>(
     config: &JournalConfig,
     id: NodeId,
     network: N,
     clock: C,
     random: R,
     policy: Policy,
+    metrics: M,
 ) -> Result<(), TaskError>
 where
     N: Network,
     C: Clock,
     R: Random,
+    M: Metrics + Clone,
 {
     let Some(me) = config.controllers.get(&id).cloned() else {
         return Err(TaskError::NotInJournal(Role::Controller(id)));
@@ -114,13 +121,14 @@ where
     );
     let beat = config.tunables.controller_tick;
     let mut controller = Controller::new(config, id, me, network, &random, policy);
+    let mut holding = Holding::new(metrics);
     let mut next_beat = clock.now();
     loop {
         let wait = next_beat.saturating_sub(clock.now());
         // A due beat goes first: `first` polls the network before the clock,
         // so steady feedback would otherwise starve the beats.
         if wait.is_zero() {
-            controller.beat(&random).await;
+            holding.set(controller.beat(&random).await.as_ref());
             next_beat = next_beat_after(next_beat, beat, clock.now());
             continue;
         }
@@ -129,7 +137,7 @@ where
                 controller.take(packet.map_err(TaskError::Network)?).await;
             }
             First::Right(()) => {
-                controller.beat(&random).await;
+                holding.set(controller.beat(&random).await.as_ref());
                 next_beat = next_beat_after(next_beat, beat, clock.now());
             }
         }
@@ -538,8 +546,8 @@ impl<'a, N: Network> Controller<'a, N> {
     }
 
     /// One beat: age the view, ask every task again, and carry the order
-    /// of the rules, if any.
-    async fn beat(&mut self, random: &impl Random) {
+    /// of the rules, if any. Returns why the rules wait, if they do.
+    async fn beat(&mut self, random: &impl Random) -> Option<HoldReason> {
         self.view.tick();
         self.end_passed_bookings();
         self.beat_handover(random).await;
@@ -567,14 +575,24 @@ impl<'a, N: Network> Controller<'a, N> {
         }
         let decision = evaluate(&self.view, &spares, &self.policy);
         mark_decision(&decision);
-        if replaces_with_no_leader(&self.view, &self.policy, &decision) {
-            probe!(
+        match replaces_for_campaigns(&self.view, &self.policy, &decision) {
+            Some(Campaigns::NoLeader) => probe!(
                 reachable,
                 "paros-journal: controller: heal the matchmakers with no leader"
-            );
+            ),
+            Some(Campaigns::AboveTheLeader) => probe!(
+                reachable,
+                "paros-journal: controller: heal the matchmakers for a campaign"
+            ),
+            None => {}
         }
         self.pass_leader_fence();
+        let hold = match &decision {
+            Decision::Hold(reason) => Some(reason.clone()),
+            _ => None,
+        };
         self.follow(decision).await;
+        hold
     }
 
     /// Carries what the rules decided at this beat. The move of an earlier
@@ -1229,22 +1247,46 @@ enum Sender {
     Matchmaker(MatchmakerId),
 }
 
-/// Whether `decision` is an order of item M2 of the rules with no leader:
-/// the handover of the set in force while no node reports that it leads. The
-/// handover that finishes a stopped set (item M1) is another order: it can
-/// name the set in force too, while a majority still serves it.
-fn replaces_with_no_leader(view: &View, policy: &Policy, decision: &Decision) -> bool {
+/// Where item M2 of the rules gives an order that a campaign may wait for
+/// ([`replaces_for_campaigns`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Campaigns {
+    /// No node reports that it leads (rule 1).
+    NoLeader,
+    /// A node reports a ballot of another leadership above the leader (rule 2);
+    /// a later step of the round of the leader is its own move.
+    AboveTheLeader,
+}
+
+/// Whether `decision` is an order of item M2 that a campaign may wait for:
+/// the handover of the set in force while no node reports that it leads, or
+/// while a node is above the leader. The handover that finishes a stopped set
+/// (item M1) is another order: it can name the set in force too, while a
+/// majority still serves it.
+fn replaces_for_campaigns(view: &View, policy: &Policy, decision: &Decision) -> Option<Campaigns> {
     let Decision::Order(Order::RunHandover { set, .. }) = decision else {
-        return false;
+        return None;
     };
-    let leads = view
-        .nodes()
+    let fresh = |age: u64| age <= policy.max_age;
+    let stopped = view
+        .matchmakers()
         .values()
-        .any(|aged| aged.age <= policy.max_age && aged.feedback.leading.is_some());
-    let stopped = view.matchmakers().values().any(|aged| {
-        aged.age <= policy.max_age && aged.feedback.stopped && aged.feedback.set == *set
-    });
-    !leads && !stopped && matchmakers_in_force(view, policy).as_ref() == Some(set)
+        .any(|aged| fresh(aged.age) && aged.feedback.stopped && aged.feedback.set == *set);
+    if stopped || matchmakers_in_force(view, policy).as_ref() != Some(set) {
+        return None;
+    }
+    let nodes = || {
+        let fresh = view.nodes().values().filter(|aged| fresh(aged.age));
+        fresh.map(|aged| &aged.feedback)
+    };
+    let leader = nodes().filter(|node| node.leading.is_some());
+    let Some(leads) = leader.map(|node| node.ballot).max() else {
+        return Some(Campaigns::NoLeader);
+    };
+    let above = |node: &paros_consensus::contract::feedback::NodeFeedback| {
+        (node.ballot.round, node.ballot.node) > (leads.round, leads.node)
+    };
+    nodes().any(above).then_some(Campaigns::AboveTheLeader)
 }
 
 /// Marks each decision of the rules of the controller (`paros-controller`):
@@ -1350,6 +1392,7 @@ fn mark_decision(decision: &Decision) {
 
 #[cfg(test)]
 mod tests {
+    use paros_metrics::NoMetrics;
     use std::cell::{Cell, RefCell};
     use std::future::Future;
     use std::io;
@@ -1568,6 +1611,7 @@ mod tests {
             clock.clone(),
             Counter::default(),
             POLICY,
+            NoMetrics,
         ));
         let mut poll = || {
             assert!(
@@ -2232,13 +2276,20 @@ mod tests {
         let mut view = View::new();
         view.observe_matchmaker(serves(0, true));
         view.observe_matchmaker(serves(1, true));
-        assert!(replaces_with_no_leader(&view, &POLICY, &order), "item M2");
+        let replaces =
+            |view: &View, decision: &Decision| replaces_for_campaigns(view, &POLICY, decision);
+        assert_eq!(replaces(&view, &order), Some(Campaigns::NoLeader));
         let mut led = view.clone();
         led.observe_node(leader(&journal(), 1, [1, 2, 3]));
-        assert!(!replaces_with_no_leader(&led, &POLICY, &order), "a leader");
-        assert!(!replaces_with_no_leader(&view, &POLICY, &Decision::Steady));
+        assert_eq!(replaces(&led, &order), None, "a leader");
+        let mut campaign = leader(&journal(), 2, [1, 2, 3]);
+        campaign.leading = None;
+        campaign.ballot.round += 1;
+        led.observe_node(campaign);
+        assert_eq!(replaces(&led, &order), Some(Campaigns::AboveTheLeader));
+        assert_eq!(replaces(&view, &Decision::Steady), None);
         view.observe_matchmaker(serves(2, false));
-        assert!(!replaces_with_no_leader(&view, &POLICY, &order), "item M1");
+        assert_eq!(replaces(&view, &order), None, "item M1");
     }
 
     /// The decision that orders the move onto `members`, as [`order`] does.

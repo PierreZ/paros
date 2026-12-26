@@ -232,7 +232,8 @@ fn an_older_sealed_state_does_not_end_the_damage() {
             assert_eq!(image.sealed_state(), state(3, healed));
             assert_eq!(image.learned_first(), Slot(healed));
             let (journal, _) = store.open.as_mut().expect("an open store");
-            let entries = journal.replay(INTERIM..).await.expect("replay");
+            let entries = journal.replay(INTERIM.., u64::MAX).await;
+            let entries = entries.expect("replay").entries;
             assert_eq!(entries.len(), 1, "the interim state is cleared");
         });
     }
@@ -284,7 +285,8 @@ fn an_older_state_and_the_slots_up_to_the_lost_floor_end_the_damage() {
                 assert_eq!(image.sealed_state(), state(3, base));
             }
             let (journal, _) = store.open.as_mut().expect("an open store");
-            let entries = journal.replay(INTERIM..).await.expect("replay");
+            let entries = journal.replay(INTERIM.., u64::MAX).await;
+            let entries = entries.expect("replay").entries;
             assert_eq!(entries.len(), 1, "one state is left");
         });
     }
@@ -378,6 +380,7 @@ fn a_rebase_that_lost_its_metainfo_boots() {
         assert_eq!(image.initial_state().0.chosen_index, Some(Slot(12)));
         assert!((4..=12).all(|slot| image.learned(Slot(slot)).is_some()));
         assert!(image.sealed_rebased() && !image.sealed_ahead());
+        assert!(!image.sealed_outrun());
         assert_eq!(scrubbed(&mut store).await, Scrubbed::Pass);
         votes(&mut store).await;
         assert_eq!(on_disk(&dir).await.1, Slot(4), "restated");
@@ -394,6 +397,12 @@ fn sealed_at(floor: u64) -> Vec<u8> {
 /// the base read damaged. The node went on from a state at 6 and cleared the
 /// slots below it.
 async fn went_on_from_six(dir: &Dir) {
+    let mut store = takes_six(dir).await;
+    votes(&mut store).await;
+}
+
+/// The same, before the batch that clears the slots.
+async fn takes_six(dir: &Dir) -> Store {
     drop(older_at_four(dir).await);
     let mut batch = Batch::new();
     batch.put(SEALED, 1, ballot_id(ballot(1, 1)), sealed_at(4));
@@ -406,7 +415,7 @@ async fn went_on_from_six(dir: &Dir) {
     assert!(image.sealed_damaged());
     assert_eq!(image.lost_floor(), Some(Slot(9)));
     store.persist(&[jump(6)]).await.expect("persist");
-    votes(&mut store).await;
+    store
 }
 
 /// A batch with one vote: it clears the slots below the floor.
@@ -438,12 +447,30 @@ fn an_old_base_that_reads_well_again_does_not_come_back() {
             assert_eq!(image.learned_first(), Slot(6));
             assert_eq!(image.lost_floor(), Some(Slot(9)));
             assert!((6..=12).all(|slot| image.learned(Slot(slot)).is_some()));
+            assert!(image.sealed_outrun());
             votes(&mut store).await;
         }
         assert_eq!(scrubbed(&mut store).await, Scrubbed::Pass);
         let image = loaded(&mut store).await;
         assert_eq!(image.sealed_state(), state(3, 6));
         assert_eq!(image.lost_floor(), None);
+        assert!(!image.sealed_outrun());
+    });
+}
+
+/// A crash comes before the batch that clears the slots from 4 to 6: the old
+/// base misses no slot.
+#[test]
+fn an_old_base_with_every_slot_above_it_is_not_outrun() {
+    let dir = Dir::new("node-sealed-old-base-whole");
+    run(async {
+        drop(takes_six(&dir).await);
+        base_heals(&dir);
+        let mut store = reopened(&dir);
+        let image = loaded(&mut store).await;
+        assert_eq!(image.sealed_state(), state(3, 6));
+        assert!((4..6).all(|slot| image.learned(Slot(slot)).is_none()));
+        assert!(!image.sealed_outrun());
     });
 }
 
@@ -685,7 +712,8 @@ fn a_left_interim_state_is_cleared() {
                 store.persist(&[vote]).await.expect("persist");
             }
             let (journal, _) = store.open.as_mut().expect("an open store");
-            let entries = journal.replay(INTERIM..).await.expect("replay");
+            let entries = journal.replay(INTERIM.., u64::MAX).await;
+            let entries = entries.expect("replay").entries;
             assert_eq!(entries.len(), 1, "the interim state is cleared");
             assert_eq!(loaded(&mut store).await.sealed_state(), state(3, 9));
         });
@@ -765,7 +793,8 @@ fn a_sealed_state_keeps_the_promise_of_the_votes_it_drops() {
             jump.push(WriteOp::AcceptorFloor(Slot(2)));
             store.persist(&jump).await.expect("persist");
             let (journal, _) = store.open.as_mut().expect("an open store");
-            let entry = journal.replay(SEALED..).await.expect("replay").remove(0).1;
+            let replay = journal.replay(SEALED.., u64::MAX).await;
+            let entry = replay.expect("replay").entries.remove(0).1;
             let entry = entry.expect("a readable entry");
             let mut batch = Batch::new();
             batch.put(SEALED, 5, entry.id, entry.payload.clone());

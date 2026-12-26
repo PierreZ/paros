@@ -25,16 +25,18 @@ use paros_consensus::collector::GcStep;
 use paros_consensus::matchmaker::{FromMatchmaker, MatchOutcome, MatchRefusal, MatchReply};
 use paros_consensus::membership::MatchmakerSet;
 use paros_consensus::node::MatchmakerStep;
+use paros_metrics::Metrics;
 
 use super::Node;
 use crate::ports::{Clock, Network, Storage};
 use crate::wire::ClientAnswer;
 
-impl<S, N, C> Node<'_, S, N, C>
+impl<S, N, C, M> Node<'_, S, N, C, M>
 where
     S: Storage<Write = WriteOp>,
     N: Network,
     C: Clock,
+    M: Metrics + Clone,
 {
     /// Steps one answer of a matchmaker into the core.
     pub(super) fn take_matchmaker_answer(&mut self, reply: FromMatchmaker) {

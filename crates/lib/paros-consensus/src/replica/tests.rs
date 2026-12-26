@@ -45,7 +45,9 @@ fn replica(commands: &[Command]) -> Held {
 fn page(read: LogRead) -> super::LogPage {
     match read {
         LogRead::Page(page) => page,
-        LogRead::Truncated(_) | LogRead::NotHeld => panic!("expected a page"),
+        LogRead::Truncated(_) | LogRead::NotHeld | LogRead::OnDisk(_) => {
+            panic!("expected a page")
+        }
     }
 }
 
@@ -169,6 +171,40 @@ fn a_truncation_below_the_target_keeps_the_record_a_retry_above_it_reads() {
         Some(Outcome::Duplicate { .. })
     ));
     assert_eq!(rebooted.journal(), r.journal());
+}
+
+/// The fold notes the lowest position that the retries of a slot read, and
+/// nothing for a write that no slot below can hold: one that is accepted,
+/// ahead of the journal, or truncated before its slot.
+#[test]
+fn the_fold_notes_the_lowest_retry_of_a_slot() {
+    let batch = |writes: &[(u64, &[u8])]| {
+        let requests = writes
+            .iter()
+            .flat_map(|(seq, bytes)| write(*seq, &[*bytes]).requests().to_vec());
+        Command::Batch(requests.collect())
+    };
+    let r = replica(&[
+        claim(),
+        write(0, &[b"a"]),
+        write(1, &[b"b"]),
+        write(9, &[b"z"]),              // ahead of the journal
+        batch(&[(1, b"b"), (0, b"a")]), // two retries
+        batch(&[(2, b"c"), (2, b"c")]), // accepted, then again in its own slot
+        truncate_to(1, 1),
+        write(0, &[b"a"]), // truncated before its slot
+        write(1, &[b"b"]),
+    ]);
+    let noted: Vec<_> = r.retries.iter().map(|(slot, seq)| (*slot, *seq)).collect();
+    assert_eq!(noted, [(Slot(4), Seq(0)), (Slot(8), Seq(1))]);
+}
+
+#[test]
+#[should_panic(expected = "the fold noted every retry that a truncation keeps")]
+fn a_truncation_with_a_forgotten_retry_panics() {
+    let mut r = replica(&retry_below_the_first_record());
+    r.retries.clear();
+    let _ = r.truncate(Slot(2));
 }
 
 #[test]
@@ -833,4 +869,36 @@ fn a_truncation_frees_the_rows_of_the_index() {
     r.truncate(Slot(991));
     assert_eq!(r.accepted.len(), 10);
     assert!(r.accepted.capacity() < 100, "the dropped rows are freed");
+}
+
+/// A window past the fold names records that no fold judged.
+#[test]
+#[should_panic(expected = "the window lies between the floor and the fold")]
+fn a_window_past_the_fold_fails_the_check() {
+    let mut r = replica(&[Command::Noop]);
+    r.replica.window = Slot(99);
+    r.replica.assert_window_invariants();
+}
+
+/// Only a retry of a held position reads an old record. An append carries
+/// position 0 and compares with nothing, and so does a write that the journal
+/// answers as truncated, while its record is not dropped yet.
+#[test]
+fn only_a_retry_of_a_held_position_reads_an_old_record() {
+    let commands = [
+        claim(),
+        write(0, &[b"a"]),
+        write(1, &[b"b"]),
+        write(2, &[b"c"]),
+    ];
+    let mut r = replica(&commands);
+    r.replica.window = Slot(4);
+    let reads = |r: &Held, command: &Command| -> Vec<Slot> {
+        r.replica.reads_of(command).into_iter().collect()
+    };
+    assert_eq!(reads(&r, &commands[1]), [Slot(1)]);
+    assert_eq!(reads(&r, &append(&[b"a"])), []);
+    r.replica.state.first_seq = Seq(1);
+    assert_eq!(reads(&r, &commands[1]), []);
+    assert_eq!(reads(&r, &commands[2]), [Slot(2)]);
 }

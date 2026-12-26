@@ -12,6 +12,10 @@
 //! calls and after them, and it says who writes: one program that claimed the
 //! journal, or everyone ([`miscounted`]).
 //!
+//! It never says another id than the one of the cell, and of its universe. In a run
+//! with two cells the person names the machines of both, and `status` says of a machine
+//! of the other one that it is there, with the id of that cell ([`Looker::apart`]).
+//!
 //! A `status` never takes longer than [`LONGEST`].
 //!
 //! **In the quiet tail**, `status` must come to the truth: each machine that
@@ -27,16 +31,18 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use moonpool_sim::{LocalTimeProvider, RandomProvider, SimContext, SimProviders};
-use paros_client::{Client, MachineId};
+use paros_client::{CellId, Client, MachineId};
 use paros_consensus::journal::JournalId;
 use paros_consensus::membership::QuorumSystem;
-use paros_control::cell::{Booking, Cell, IndexRole, Machine, Shape};
+use paros_control::cell::{Booking, Cell, IndexRole, Machine, Owner, Plan, Shape};
 use paros_protocol::{Health, MachineHealth};
 use parosctl::status::{
     Asked, Controller, ControllerFact, Duty, FACTS, Facts, JournalFact, JournalLine, JournalState,
     LONGEST, MachineLine, MachineState, Report, RoleLine, cell, gather, report,
 };
 
+use crate::neighbour;
+use crate::numbers::{NO_SPARE, NO_SPARE_MATCHMAKER};
 use crate::planted::Break;
 use crate::record::{Presence, Record};
 
@@ -52,6 +58,9 @@ pub(crate) struct Looker {
     /// The planted [`Break::StatusMiscountsRecords`] forgets the records. Else
     /// it counts one too many.
     forgets: bool,
+    /// The planted [`Break::StatusMistakesTheCell`] says a wrong id of the cell. Else
+    /// it says the id of the cell for a machine of the other one.
+    mistakes_its_own: bool,
     /// The first controller that a planted break saw.
     first: Mutex<Option<ControllerFact>>,
     /// The first answer of the journal of the election that it saw.
@@ -69,6 +78,8 @@ impl Looker {
             names_only: planted == Some(Break::StatusForgetsRoles) && ctx.random().random_bool(0.5),
             forgets: planted == Some(Break::StatusMiscountsRecords)
                 && ctx.random().random_bool(0.5),
+            mistakes_its_own: planted == Some(Break::StatusMistakesTheCell)
+                && ctx.random().random_bool(0.5),
             first: Mutex::default(),
             election: Mutex::default(),
             records: Mutex::default(),
@@ -79,6 +90,7 @@ impl Looker {
     /// that it gives.
     pub(crate) async fn look(&self, client: &Client<SimProviders>) -> (Report, Positions) {
         let before = self.record.presence();
+        let theirs = self.theirs();
         let written = self.record.written();
         let began = self.ctx.time().timer();
         let facts_for = match self.planted {
@@ -106,6 +118,7 @@ impl Looker {
             }
             said.tolerance = said.journals.iter().filter_map(|line| line.tolerance).min();
         }
+        self.apart(&mut said, &theirs);
         self.record.count("status");
         for (id, Seen { first, next, .. }) in journals(&facts).filter_map(positions) {
             let last = written.get(&id).copied().flatten();
@@ -173,6 +186,75 @@ impl Looker {
         (said, self::journals(&facts).filter_map(positions).collect())
     }
 
+    /// The machines of the other cell that are in it now, each with its presence.
+    fn theirs(&self) -> BTreeMap<SocketAddr, Presence> {
+        let Some(record) = neighbour::other_record(&self.ctx) else {
+            return BTreeMap::new();
+        };
+        let cell = record.reigns().cell();
+        let is_in = |presence: &Presence| {
+            let known = cell.as_ref().zip(presence.id);
+            presence.up && known.is_some_and(|(cell, id)| cell.machines().contains_key(&id))
+        };
+        let presence = record.presence();
+        let theirs = neighbour::others(&self.ctx).into_iter();
+        let theirs = theirs.filter_map(|at| Some((at, *presence.get(&at.ip().to_string())?)));
+        theirs.filter(|(_, one)| is_in(one)).collect()
+    }
+
+    /// Judges the ids that `said` gives, and takes the machines of the other cell out of
+    /// it: what is left must be true of the own cell. A machine that was in the other
+    /// cell from `before` the `status` until now, and that `said` does not name, stays
+    /// in [`Report::asked`]. The faults can excuse that, and in the quiet tail it is not
+    /// the truth.
+    fn apart(&self, said: &mut Report, before: &BTreeMap<SocketAddr, Presence>) {
+        let red = |why: String| self.record.red(format!("status: {why}"));
+        let plan = self.record.plan();
+        if let Some(plan) = &plan {
+            let cell = said.cell.filter(|cell| *cell != plan.cell());
+            if let Some(cell) = cell {
+                red(format!(
+                    "it says the cell {cell}, and it is {}",
+                    plan.cell()
+                ));
+            }
+            let universe = said.universe.filter(|one| *one != plan.universe());
+            if let Some(universe) = universe {
+                let is = plan.universe();
+                red(format!("it says the universe {universe}, and it is {is}"));
+            }
+        }
+        let theirs = neighbour::others(&self.ctx);
+        let known = neighbour::other_record(&self.ctx).and_then(|record| record.plan());
+        let known = known.map(|plan| plan.cell());
+        let own = plan.map(|plan| plan.cell());
+        let others = std::mem::take(&mut said.others);
+        for (at, cell) in &others {
+            // The other program can still wait for the end of its `cell init`.
+            let is_wrong = Some(*cell) == own || known.is_some_and(|known| known != *cell);
+            if !theirs.contains(at) || is_wrong {
+                let known = known.map_or_else(|| "no other one".to_owned(), |id| id.to_string());
+                red(format!(
+                    "it says that {at} is in the cell {cell}, not in {known}"
+                ));
+            }
+            self.record.count(neighbour::STATUS_AMONG_BOTH);
+        }
+        let now = self.theirs();
+        for at in theirs {
+            // A machine that lost its disk is in no cell until it has a plan again.
+            let was_in = before
+                .get(&at)
+                .is_some_and(|then| now.get(&at) == Some(then));
+            if was_in && said.asked.get(&at) == Some(&true) {
+                red(format!("it says that {at} of the other cell is its own"));
+            }
+            if !was_in || others.contains_key(&at) {
+                said.asked.remove(&at);
+            }
+        }
+    }
+
     /// Changes the answer to `health` as a wrong controller would give it.
     pub(crate) fn change_health(&self, machines: &mut [MachineHealth]) {
         if self.planted == Some(Break::HealthHidesTask) {
@@ -226,6 +308,24 @@ impl Looker {
                 let mut first = self.election.lock().unwrap_or_else(PoisonError::into_inner);
                 if facts.election.members.is_some() {
                     facts.election = first.get_or_insert(facts.election.clone()).clone();
+                }
+            }
+            Some(Break::StatusForgetsAnotherCell) => {
+                let mut asked = facts.asked.values_mut();
+                if let Some(other) = asked.find(|asked| matches!(asked, Asked::OtherCell(_))) {
+                    *other = Asked::Silent;
+                }
+            }
+            Some(Break::StatusMistakesTheCell) => {
+                if self.mistakes_its_own {
+                    facts.cell = facts.cell.map(|cell| CellId(!cell.0));
+                } else {
+                    let own = self.record.plan().map(|plan| plan.cell());
+                    for asked in facts.asked.values_mut() {
+                        if let (Asked::OtherCell(cell), Some(own)) = (asked, own) {
+                            *cell = own;
+                        }
+                    }
                 }
             }
             Some(Break::StatusMistakesTheWriter) => {
@@ -403,25 +503,27 @@ fn lies(
     lies
 }
 
+/// The journals of `cell`, each with its whole name: the ones of paros first, as
+/// `status` gives them.
+pub(crate) fn named(cell: &Cell) -> impl Iterator<Item = (String, &Booking)> {
+    let tenants = [Owner::Paros, Owner::Person].into_iter();
+    let tenants = tenants.flat_map(|owner| cell.tenants_of(owner));
+    tenants.flat_map(|(tenant, one)| {
+        one.journals().map(move |(namespace, journal, entry)| {
+            (format!("{tenant}/{namespace}/{journal}"), &entry.booking)
+        })
+    })
+}
+
 /// The booking of the journal that `status` calls `name`.
 fn booked<'a>(cell: &'a Cell, name: &str) -> Option<&'a Booking> {
-    match name {
-        "(cell)/control" => Some(cell.control()),
-        "(cell)/election" => Some(cell.election()),
-        _ => {
-            let mut of = cell.tenants().iter().flat_map(|(tenant, one)| {
-                let journals = one.journals.iter();
-                journals.map(move |(journal, entry)| (format!("{tenant}/{journal}"), entry))
-            });
-            of.find_map(|(one, entry)| (one == name).then_some(&entry.booking))
-        }
-    }
+    named(cell).find_map(|(one, booking)| (one == name).then_some(booking))
 }
 
 /// The members of one journal in force, and its spares, as the harness sees
 /// them. A machine is there one time for each task.
 pub(crate) struct InForce {
-    /// The name of the journal, with the one of its tenant.
+    /// The whole name of the journal.
     pub(crate) name: String,
     /// The machines of its nodes in force.
     pub(crate) nodes: Vec<MachineId>,
@@ -440,9 +542,43 @@ pub(crate) struct InForce {
     pub(crate) index: Vec<(IndexRole, MachineId, bool)>,
     /// The machine of each controller.
     pub(crate) controllers: Vec<MachineId>,
+    /// The machine of the node that leads, when one leads.
+    pub(crate) leader: Option<MachineId>,
 }
 
 impl InForce {
+    /// How many members in force are down for good: no spare answers from its store.
+    fn short(
+        members: &[MachineId],
+        spares: &[MachineId],
+        lost: &BTreeSet<MachineId>,
+        states: &BTreeMap<MachineId, MachineState>,
+    ) -> usize {
+        let runs =
+            |id: &&MachineId| states.get(id) == Some(&MachineState::Answers) && !lost.contains(id);
+        if spares.iter().any(|id| runs(&id)) {
+            return 0;
+        }
+        members.len() - members.iter().filter(runs).count()
+    }
+
+    /// How many nodes in force no spare can replace.
+    fn short_nodes(&self, states: &BTreeMap<MachineId, MachineState>) -> usize {
+        Self::short(&self.nodes, &self.spare_nodes, &self.lost_nodes, states)
+    }
+
+    /// What a controller of the journal waits for, as the numbers call it.
+    pub(crate) fn wait(&self, states: &BTreeMap<MachineId, MachineState>) -> Option<&'static str> {
+        let (now, spares) = (&self.matchmakers, &self.spare_matchmakers);
+        if self.short_nodes(states) > 0 {
+            Some(NO_SPARE)
+        } else if Self::short(now, spares, &self.lost_matchmakers, states) > 0 {
+            Some(NO_SPARE_MATCHMAKER)
+        } else {
+            None
+        }
+    }
+
     /// Each task, as `status` must show it. A spare without its store and a
     /// spare or a controller on a machine that is gone are no tasks.
     fn roles(&self, cell: &Cell, state: &dyn Fn(&MachineId) -> MachineState) -> Vec<RoleLine> {
@@ -483,11 +619,12 @@ impl InForce {
     }
 }
 
-/// The report of a cell that is `cell`, whose machines are in `states` and
+/// The report of the cell of `plan` that is `cell`, whose machines are in `states` and
 /// whose `journals` are healthy, short of a node that no spare can replace, or
 /// short of a task with an index:
 /// the two of the cell, then the ones of the tenants. `controller` has the turn.
 pub(crate) fn truth(
+    plan: Option<&Plan>,
     cell: &Cell,
     states: &BTreeMap<MachineId, MachineState>,
     journals: &[InForce],
@@ -537,9 +674,8 @@ pub(crate) fn truth(
         let at = one.nodes.iter().map(|id| cell.machines()[id].socket);
         let mut members: Vec<SocketAddr> = at.collect();
         members.sort_unstable();
-        let down = (one.nodes.iter()).filter(|id| !runs(id, &one.lost_nodes));
         let spares = ready(&one.spare_nodes, &one.lost_nodes);
-        let short = if spares == 0 { down.count() } else { 0 };
+        let short = one.short_nodes(states);
         let (mut index_down, mut left) = (BTreeSet::new(), BTreeMap::new());
         for (role, on, lost) in &one.index {
             let up = !lost && state(on) == MachineState::Answers;
@@ -577,13 +713,17 @@ pub(crate) fn truth(
     };
     let lines: Vec<JournalLine> = journals.iter().map(line).collect();
     Report {
+        cell: plan.map(Plan::cell),
+        universe: plan.map(Plan::universe),
+        others: BTreeMap::new(),
         // A new machine answers too, at the address of the one that it replaces.
         asked: (states.iter())
             .map(|(id, state)| (cell.machines()[id].socket, *state != MachineState::Silent))
             .collect(),
+        late: false,
         machines: Some(machines),
         controller: controller.map_or(Controller::None, Controller::At),
-        tenants: Some(cell.tenants().len()),
+        tenants: Some(cell.tenants_of(Owner::Person).count()),
         // The two journals of the cell are in no count.
         count: Some(lines.len() - 2),
         tolerance: lines.iter().filter_map(|line| line.tolerance).min(),

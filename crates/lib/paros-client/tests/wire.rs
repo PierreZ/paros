@@ -8,7 +8,7 @@ use paros_client::{
     Description, JournalName, MachineId, RequestId, TenantId, TenantName, WriteLimits, rpc_config,
 };
 use paros_consensus::journal::{JournalId, Seq};
-use paros_control::cell::{Cell, CellIds, Creation, Plan, Task};
+use paros_control::cell::{Cell, CellId, CellIds, Creation, NamespacePath, Plan, Task, UniverseId};
 use paros_journal_moonpool::methods::Kind;
 use paros_journal_moonpool::{address, frame_bytes};
 use paros_protocol::{CatalogInterface, CellControllerInterface, WHERE_IS};
@@ -23,6 +23,8 @@ fn socket(n: u8) -> SocketAddr {
 fn journals(limits: WriteLimits, lost: u8) -> [Description; 3] {
     let machines = (1..=5).map(|n| (MachineId(u64::from(n)), socket(n)));
     let ids = CellIds {
+        universe: UniverseId(0x0A11),
+        cell: CellId(0xCE),
         tenant: TenantId(u64::MAX),
         control: JournalId(2),
         election: JournalId(3),
@@ -36,6 +38,7 @@ fn journals(limits: WriteLimits, lost: u8) -> [Description; 3] {
     };
     assert!(cell.apply(Seq(0), tenant).is_ok());
     let drawn = JournalId(u64::MAX);
+    let acme = NamespacePath::default_of(acme);
     let written = cell.create(&acme, &orders, RequestId(1), drawn, |_| true);
     let Ok(Creation::Write(journal)) = written else {
         panic!("a new name");

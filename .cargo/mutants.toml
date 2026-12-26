@@ -23,22 +23,35 @@
 exclude_re = []
 
 # The judge: cargo-mutants builds the mutated package, then runs the tests of
-# both packages except the coverage gate of consensus-sim
-# (`tests/coverage.rs`): it judges that the walks reach every probe, not what
-# the core does once there, and it is a 20-minute run. A mutant takes about 10 s of tests when it survives.
+# both packages without two sets, because a run above the time limit
+# counts as caught and would hide a survivor:
+# - The coverage gate of consensus-sim (`tests/coverage.rs`): it judges that the
+#   walks reach every probe, not what the core does once there, and it is a
+#   20-minute run.
+# - The model tests of the cell (`cluster`, `log` and `handover` of
+#   `tests/models/`), and the tests that take a rule out of a model, which run
+#   no line of the core. `tests/flavors.rs` walks the same cell here. The
+#   `models` job of CI runs all of them on the pull request.
+#
+# The single decree and the batcher have their walks in `tests/models/` only, so
+# those run here.
 test_package = ["paros-consensus", "consensus-sim"]
 test_tool = "nextest"
 # The workspace builds paros-consensus with `serde` on (paros-wasm asks for
 # it), so the serde code is mutated too: its tests must run.
 features = ["paros-consensus/serde"]
-additional_cargo_test_args = ["-E", "not binary(coverage)"]
+# `--profile mutants` (`.config/nextest.toml`) runs the unit tests first.
+additional_cargo_test_args = ["--profile", "mutants", "-E", "not binary(coverage) & not (binary(models) & (test(/^(cluster|log|handover)::/) | test(each_rule_of_the_model_has_a_script)))"]
 
 # The `mutants` profile of the workspace `Cargo.toml`: release code with an
 # incremental build, so a mutant builds in seconds and the walks run fast.
 profile = "mutants"
 
-# The baseline builds and tests paros-consensus alone, not consensus-sim, so
-# the timeout that cargo-mutants derives from it (a few seconds) is too short
-# for the walks. A test run above this bound is a timeout, and a timeout counts
-# as caught: the mutant made a test loop for ever.
-minimum_test_timeout = 120
+# The time limit of a mutant is not here: the baseline of cargo-mutants tests
+# paros-consensus alone, so the limit that it derives is too short for the
+# walks, and a fixed number gets too short when the tests grow. A run above the
+# limit counts as caught, so a short limit hides every survivor.
+# `scripts/mutants.sh` measures these tests on the code as it is and gives
+# `--timeout` three times that.
+# So run the mutants only with `scripts/mutants.sh`: a bare `cargo mutants`
+# takes the short limit.

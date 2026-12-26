@@ -9,15 +9,15 @@ $ export PAROS_CELL=127.0.0.1:4501,127.0.0.1:4502,127.0.0.1:4503,127.0.0.1:4504,
 $ parosctl tenant create acme
 Tenant acme created (51 ms)
 
-$ parosctl journal create acme/orders
-Journal acme/orders created on 5 nodes, survives the loss of 1 (48 ms)
+$ parosctl journal create acme/default/orders
+Journal acme/default/orders created on 5 nodes, survives the loss of 1 (48 ms)
 
-$ parosctl journal write acme/orders hello
-Journal acme/orders: 1 record written, position 0 (22 ms)
+$ parosctl journal write acme/default/orders hello
+Journal acme/default/orders: 1 record written, position 0 (22 ms)
 
-$ parosctl journal read acme/ordres
-Error: journal acme/ordres does not exist
-Did you mean acme/orders?
+$ parosctl journal read acme/default/ordres
+Error: journal acme/default/ordres does not exist
+Did you mean acme/default/orders?
 See all: parosctl journal list acme
 ```
 
@@ -43,7 +43,7 @@ $ parosctl status cell
 The cell is available, but has issues.
 
 Node 127.0.0.1:4502 is DOWN. Start it again.
-3 journals are short: (cell)/control, (cell)/election, acme/orders.
+3 journals are short: paros/cell-00000000000000ce/control, paros/cell-00000000000000ce/election, acme/default/orders.
 Some writes are slow: a replica or an unbatcher of 3 journals is down.
 
 Configuration:
@@ -52,14 +52,16 @@ Configuration:
   Spares per journal     - up to 2
 
 Cell:
+  Id                     - 00000000000000ce
+  Universe               - 0000000000000a11
   Nodes                  - 5 (1 DOWN)
   Controller             - 127.0.0.1:4504
   Fault tolerance        - 0 nodes
 
 Data:
   Journal health         - SHORT: a role that has no spare is down
-  Tenants                - 1
-  Journals               - 1, and 2 of the cell
+  Tenants                - 1, and paros
+  Journals               - 1, and 2 of paros
   Records                - 3
   Fewest spares left     - 0
 
@@ -71,12 +73,14 @@ Node details:
   127.0.0.1:4505         (up; 3 journals)
 ```
 
-`status` needs one node that answers, and no controller. A fact that it could
-not read prints as `unknown`. The command ends in 12 seconds at most: what it did
-not read by then prints as `unknown`. A `--timeout` below 16 seconds makes it
-shorter: each node gets less time to answer, so a slow one can show as `DOWN`. The exit code is
-0 when the thing that it asked about is available, and 1 when it is not: a journal
-does not answer, a node is down, or nobody could say.
+`status` needs one node that answers, and no controller. The command ends in 12
+seconds at most, and a fact that it did not read by then prints as `unknown`. A
+`--timeout` below 16 seconds makes it shorter. Then a node that gives no answer is
+`unknown`, because it can be only slow, and it is `DOWN` only when the controller says
+so. When no node answered in 2 seconds, the cell is unavailable. A journal does not
+answer when each of its nodes had half a second or more and said nothing. The exit code is 0 when the
+thing that it asked about is available, and 1 when it is not: a journal does not
+answer, a node is down, or nobody could say.
 
 `Fault tolerance` is how many nodes can stop, whichever they are, while the
 weakest journal keeps a quorum of its acceptors, two replicas, and one task of each
@@ -107,17 +111,21 @@ worst journal:
 `--json` works on every command. A command prints one object, and `journal read`
 prints one object on each line: none when it has no record to print. A record that is
 no UTF-8 has `record_hex` in place of `record`. In `status`, `available` is `true`,
-`false`, or `null` when nobody could say. An error is one object on stderr, with `code`, `message` and `hint`:
+`false`, or `null` when nobody could say. `tenant list` gives for each tenant its name
+(`tenant`) and `used_by_paros`, which is `true` for the tenant of paros itself. `writer` of `status journal` is `everyone`,
+`claimed`, or `paros` for a journal that only paros writes. An error is one object on stderr, with `code`, `message` and `hint`:
 
 ```
-$ parosctl journal read acme/orders --json
+$ parosctl journal read acme/default/orders --json
 {"position":0,"record":"hello"}
 ```
 
 ## The cell and the time
 
 `--cell` takes several nodes with commas between them. The variable
-`PAROS_CELL` stands for it, and `PAROS_TIMEOUT` for `--timeout`. A variable
+`PAROS_CELL` stands for it, and `PAROS_TIMEOUT` for `--timeout`. `--cell-id`, or
+`PAROS_CELL_ID`, is the id of the cell that `status` prints. It is not needed: with
+it, a command never works with another cell. A variable
 `PAROS_*`, `PAROSD_*` or `PAROSCTL_*` that no program of paros reads is an error.
 
 A command gives up after 30 seconds, or after `--timeout SECONDS`. The error
@@ -133,7 +141,11 @@ gave.
 
 ## Write and read
 
-A journal is always `tenant/journal`.
+A journal is always `tenant/namespace/journal`. Each tenant that a person creates has the namespace `default`.
+
+The tenant `paros` holds the two journals that the cell keeps for itself: `control` and
+`election`, in the namespace `cell-<id of the cell>`. Everyone can read them, and only paros
+writes them.
 
 `journal write` writes the records of its command line in one write: all of them, or none.
 It prints the position of each one, and the first record of a journal is at
@@ -141,11 +153,11 @@ position 0. Two `journal write` at the same time both land. With no record on th
 command line, each line of the input is a record:
 
 ```
-$ parosctl journal write acme/orders < orders.txt
-Journal acme/orders: 1024 records written, positions 2 to 1025 (31 ms)
-Journal acme/orders: 282 records written, positions 1026 to 1307 (12 ms)
+$ parosctl journal write acme/default/orders < orders.txt
+Journal acme/default/orders: 1024 records written, positions 2 to 1025 (31 ms)
+Journal acme/default/orders: 282 records written, positions 1026 to 1307 (12 ms)
 
-$ tail -f app.log | parosctl journal write acme/orders
+$ tail -f app.log | parosctl journal write acme/default/orders
 ```
 
 The lines that are there at the same time go in one write, and each write prints
@@ -164,16 +176,16 @@ who writes. When `claim` or `release` gets no
 answer, look there first: a second run stops whoever claimed the journal since.
 
 ```
-$ parosctl journal claim acme/orders
-Journal acme/orders claimed (24 ms)
-Writes are refused until: parosctl journal release acme/orders
+$ parosctl journal claim acme/default/orders
+Journal acme/default/orders claimed (24 ms)
+Writes are refused until: parosctl journal release acme/default/orders
 
-$ parosctl journal write acme/orders no
-Error: journal acme/orders is claimed: these records are not in it
-Open it to everyone, and stop whoever claimed it: parosctl journal release acme/orders
+$ parosctl journal write acme/default/orders no
+Error: journal acme/default/orders is claimed: these records are not in it
+Open it to everyone, and stop whoever claimed it: parosctl journal release acme/default/orders
 
-$ parosctl journal release acme/orders
-Journal acme/orders released, everyone can write it (25 ms)
+$ parosctl journal release acme/default/orders
+Journal acme/default/orders released, everyone can write it (25 ms)
 ```
 
 When no answer comes, `write` says that the records can be there, now or later.

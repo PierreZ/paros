@@ -10,9 +10,9 @@ use paros_consensus::membership::MatchmakerId;
 use paros_control::cell::placement::Fault;
 use paros_control::cell::state::Missing;
 use paros_control::cell::{
-    Booking, Cell, CellIds, Command, Creation, Description, Done, Entry, IndexSeat, JournalName,
-    MachineId, Manifest, Plan, Refusal, RequestId, Shape, Start, Task, TenantId, TenantName,
-    WriteLimits, lost, work,
+    Booking, Cell, CellId, CellIds, Command, Creation, Description, Done, Entry, IndexSeat,
+    JournalName, MachineId, Manifest, NamespacePath, Plan, Refusal, RequestId, Shape, Start, Task,
+    TenantId, TenantName, UniverseId, WriteLimits, lost, work,
 };
 use paros_journal::config::Role;
 use paros_replicated_state_machine::StateMachine;
@@ -29,6 +29,8 @@ fn socket(n: u8) -> SocketAddr {
 fn plan(machines: u8) -> Plan {
     let machines = (1..=machines).map(|n| (MachineId(u64::from(n)), socket(n)));
     let ids = CellIds {
+        universe: UniverseId(0x0A11),
+        cell: CellId(0xCE),
         tenant: CELL,
         control: CONTROL,
         election: ELECTION,
@@ -38,6 +40,10 @@ fn plan(machines: u8) -> Plan {
 
 fn acme() -> TenantName {
     TenantName::new("acme").expect("a name")
+}
+
+fn namespace() -> NamespacePath {
+    NamespacePath::default_of(acme())
 }
 
 /// A cell with the tenant `acme` and `journals` journals in it, 1 and up.
@@ -54,7 +60,7 @@ fn cell(machines: u8, journals: u64) -> Cell {
 fn create(cell: &mut Cell, journals: impl Iterator<Item = u64>) {
     for id in journals {
         let name = JournalName::new(&format!("journal-{id}")).expect("a name");
-        match cell.create(&acme(), &name, RequestId(1), JournalId(id), |_| true) {
+        match cell.create(&namespace(), &name, RequestId(1), JournalId(id), |_| true) {
             Ok(Creation::Write(command)) => done(cell, command),
             other => panic!("a new journal: {other:?}"),
         }
@@ -348,7 +354,7 @@ fn a_new_journal_has_the_counts_of_a_birth() {
     // A booking grows only by a `Seat`.
     let cell = cell(7, 0);
     let name = JournalName::new("orders").expect("a name");
-    let asked = cell.create(&acme(), &name, RequestId(1), JournalId(1), |_| true);
+    let asked = cell.create(&namespace(), &name, RequestId(1), JournalId(1), |_| true);
     let Ok(Creation::Write(command)) = asked else {
         panic!("a new journal: {asked:?}");
     };

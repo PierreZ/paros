@@ -22,6 +22,7 @@ use crate::replica::UnbatcherTurn;
 use crate::replica::catch_up::CatchUp;
 use crate::replica::learned::{LearnedBoot, LearnedLog};
 use crate::replica::report::Reports;
+use crate::replica::window::OldPulls;
 use crate::types::NodeId;
 
 impl ColocatedNode {
@@ -169,6 +170,7 @@ impl ColocatedNode {
             recover: RecoverClock::default(),
             catch_up: CatchUp::default(),
             reported: Slot(0),
+            old_pulls: OldPulls::default(),
             reports: Reports::default(),
             beats: 0,
             election_timeout: 0,

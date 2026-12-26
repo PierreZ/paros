@@ -132,7 +132,7 @@ use moonpool_sim::{
 
 use crate::edges::{Edge, Edges};
 use crate::event::{
-    AcceptorId, CallId, ClientId, Event, JournalRef, Registry, Stamped, journal_key,
+    AcceptorId, Ask, CallId, ClientId, Event, JournalRef, Registry, Stamped, journal_key,
 };
 use crate::inputs;
 use crate::judge;
@@ -719,6 +719,22 @@ impl Client<'_> {
         CallId(self.calls.fetch_add(1, Ordering::Relaxed))
     }
 
+    /// The truncate that a strike asks a client for, while the faults run
+    /// ([`Registry::ask_truncate`]).
+    fn asked(&self) -> Option<Operation> {
+        let leader = self.leads_or_open()?;
+        let (first, next) = (self.view.first_seq, self.view.next_seq);
+        let up_to = match self.registry.asked_truncate(first, next)? {
+            Ask::Any => Seq(first.0 + (next.0 - first.0).div_ceil(2)),
+            Ask::UpTo(up_to) => up_to,
+        };
+        Some(Operation::Truncate {
+            leader,
+            up_to,
+            seen: next,
+        })
+    }
+
     /// The next call of this client: of a kind the seed turned on, by the
     /// weights of the seed, and sometimes on an edge that the seed turned
     /// on.
@@ -772,6 +788,15 @@ impl Client<'_> {
                 seen: Seq(next),
             },
         })
+    }
+
+    /// The uuid under which the journal takes a truncate of this client now, as
+    /// far as it knows: its own, or the unset one of many writers while nobody
+    /// leads.
+    fn leads_or_open(&self) -> Option<LeaderUuid> {
+        let open = self.many && self.view.leader.is_none();
+        let mine = self.mine.filter(|_| self.view.leader == self.mine);
+        mine.or(open.then_some(LeaderUuid(0)))
     }
 
     /// A `SetLeader` from the leader that this client last saw to a fresh
@@ -1186,7 +1211,8 @@ impl Client<'_> {
                         self.journal.forget(call);
                     }
                     let op = self
-                        .draw(edges)
+                        .asked()
+                        .or_else(|| self.draw(edges))
                         .or_else(|| self.fallback())
                         .unwrap_or_else(|| self.take_over());
                     (self.new_call(), op)

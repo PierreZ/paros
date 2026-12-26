@@ -17,6 +17,7 @@ use moonpool_sim::{FaultContext, FaultInjector, RandomProvider, SimulationResult
 
 use crate::GROUP;
 use crate::machine::DIR;
+use crate::neighbour::NEIGHBOUR;
 
 /// The time between two strikes, in milliseconds.
 const WAIT_MS: std::ops::Range<u64> = 2_000..15_000;
@@ -50,7 +51,8 @@ impl FaultInjector for StoreRot {
 fn strike(ctx: &FaultContext) -> SimulationResult<()> {
     let stores = format!("{DIR}/tasks/");
     let mut records = Vec::new();
-    for ip in ctx.ips_in_group(GROUP) {
+    let near = ctx.ips_in_group(NEIGHBOUR);
+    for ip in ctx.ips_in_group(GROUP).into_iter().chain(near) {
         if ctx.is_dead(&ip) {
             continue;
         }

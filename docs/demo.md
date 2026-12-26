@@ -23,12 +23,12 @@ commands in a second terminal, in the clone.
 ## Write and read a journal
 
 ```sh
-parosctl tenant create acme              # Tenant acme created
-parosctl journal create acme/orders      # Journal acme/orders created on 5 nodes
-parosctl journal write acme/orders hello # Journal acme/orders: 1 record written, position 0
-parosctl journal read acme/orders        # hello
-parosctl status journal acme/orders      # its health, and the nodes of each role
-parosctl status cell                     # The cell is available.
+parosctl tenant create acme                      # Tenant acme created
+parosctl journal create acme/default/orders      # Journal acme/default/orders created on 5 nodes
+parosctl journal write acme/default/orders hello # Journal acme/default/orders: 1 record written, position 0
+parosctl journal read acme/default/orders        # hello
+parosctl status journal acme/default/orders      # its health, and the nodes of each role
+parosctl status cell                             # The cell is available.
 ```
 
 A command is a thing and what to do with it: `parosctl journal create`. `status`
@@ -43,24 +43,24 @@ controller of the cell. Node 2 is the container `parosd2`, at the address
 `journal write` also takes each line of its input as a record. For a file of your host:
 
 ```sh
-docker compose exec -T shell parosctl journal write acme/orders < README.md
+docker compose exec -T shell parosctl journal write acme/default/orders < README.md
 ```
 
 `journal read --follow` prints each new record. Open one more shell and leave this one
 running while you do the next steps:
 
 ```sh
-parosctl journal read acme/orders --follow   # every record, until Ctrl-C
+parosctl journal read acme/default/orders --follow # every record, until Ctrl-C
 ```
 
 Everyone writes a new journal: two `journal write` from two terminals both land. A
-program can claim the journal to be its only writer. `journal claim` does the same by
-hand:
+program can claim the journal to be its only writer. `journal claim` stops the writes by
+hand: `journal write` is refused until a release.
 
 ```sh
-parosctl journal claim acme/orders       # Journal acme/orders claimed
-parosctl journal write acme/orders no    # Error: journal acme/orders is claimed
-parosctl journal release acme/orders     # Journal acme/orders released, everyone can write it
+parosctl journal claim acme/default/orders    # Journal acme/default/orders claimed
+parosctl journal write acme/default/orders no # Error: journal acme/default/orders is claimed
+parosctl journal release acme/default/orders  # Journal acme/default/orders released, everyone can write it
 ```
 
 ## Kill one node
@@ -70,10 +70,10 @@ docker compose kill parosd2
 ```
 
 ```sh
-parosctl status cell                     # 10.213.45.12:4500 is DOWN
-parosctl status journal acme/orders      # the roles that are on it
-parosctl journal write acme/orders "one node is dead"
-parosctl journal read acme/orders
+parosctl status cell                        # 10.213.45.12:4500 is DOWN
+parosctl status journal acme/default/orders # the roles that are on it
+parosctl journal write acme/default/orders "one node is dead"
+parosctl journal read acme/default/orders
 ```
 
 The write and the read work: the four acceptors of the journal are a grid of two
@@ -105,9 +105,9 @@ journal can stop until one is back, and it loses no record.
 `parosctl status cell` names it. Kill its container, then:
 
 ```sh
-parosctl journal create acme/bills       # Journal acme/bills created
-parosctl status cell                     # another controller
-parosctl journal write acme/orders "the controller is dead"
+parosctl journal create acme/default/bills # Journal acme/default/bills created
+parosctl status cell                       # another controller
+parosctl journal write acme/default/orders "the controller is dead"
 ```
 
 Another node takes its place in about twenty seconds. `journal create` waits for it, and
@@ -124,10 +124,10 @@ nix run .#compose -- wipe 4
 ```
 
 ```sh
-parosctl status cell                     # HEALING or SHORT, then Healthy
-parosctl journal create acme/refunds     # Journal acme/refunds created
-parosctl journal write acme/refunds "on a new disk"
-parosctl journal read acme/orders        # every record
+parosctl status cell                         # HEALING or SHORT, then Healthy
+parosctl journal create acme/default/refunds # Journal acme/default/refunds created
+parosctl journal write acme/default/refunds "on a new disk"
+parosctl journal read acme/default/orders    # every record
 ```
 
 Just after the wipe, `status cell` can also say for some seconds that the state of a
@@ -149,8 +149,8 @@ spare acceptor, and `status journal` shows it.
 `nix run .#compose` starts them again on the same disks, in about twenty-five seconds:
 
 ```sh
-parosctl journal read acme/orders        # every record
-parosctl status cell                     # The cell is available.
+parosctl journal read acme/default/orders # every record
+parosctl status cell                      # The cell is available.
 ```
 
 ## Look, stop, delete
@@ -162,13 +162,28 @@ parosctl status cell                     # The cell is available.
   The memory grows with each write, and a restart does not free it: a write of one short
   record costs a node about 1 kB. Many records in one command cost far less for each
   record, because they share their writes.
+- `http://10.213.45.11:5500/metrics`, to `10.213.45.15`: the numbers of each machine
+  for a Prometheus server on this host (on Linux: Docker on macOS does not give the
+  host these addresses). `paros_cell_controller` is 1 on one machine,
+  `paros_cell_machines` says there how many answer, and the rate of
+  `paros_store_write_time_seconds_total` over the one of `paros_store_writes_total` is
+  the time of a disk write.
+- `docker compose --profile metrics up -d`: a Prometheus server that reads all five, at
+  <http://127.0.0.1:9090>. Its page *Alerts* has the alerts of `monitoring/alerts.yml`,
+  and each one says what to do. Stop a node: `ParosMachineDown` fires after a
+  minute. When `Journal health` in `status cell` goes from `HEALING` to `SHORT` or
+  `Healthy`, stop another one: no spare is left, and `ParosJournalCannotHeal` fires
+  after five minutes.
 - `docker compose stop`: the cell stops, and the records stay.
 - `docker compose down -v`: the cell and its records are deleted.
+
+With Prometheus, put `--profile metrics` in these two commands also, as in
+`docker compose --profile metrics down -v`. Without it, Prometheus runs on.
 
 ## With no Docker
 
 `nix run .#cell` runs the five nodes as processes of your host, at 127.0.0.1,
-with ports 4501 to 4505. It builds with cargo, so a small change of the code runs
+with ports 4501 to 4505, and their numbers at 5501 to 5505. It builds with cargo, so a small change of the code runs
 sooner, and it is the one for work on paros itself. Its shell has `parosctl` and
 `cell`:
 
@@ -177,6 +192,7 @@ cell kill 2                              # start, stop, restart, pause, resume, 
 cell kill controller
 cell ps                                  # process, CPU, memory and disk
 cell logs 1
+cell metrics controller                  # its numbers, as Prometheus reads them
 cell down                                # the records stay
 cell clean                               # the records are deleted
 ```

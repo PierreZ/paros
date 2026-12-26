@@ -9,12 +9,17 @@
 //! outside. [`Break::StoresAnotherValue`] changes what a store writes,
 //! [`Break::ForgetsARecord`] what a node answers (`journals.rs`), and
 //! [`Break::OpensByNameAlone`] what a client asks (`wall.rs`).
+//! [`Break::ServesAnyCell`], [`Break::NamesNoCell`], [`Break::StatusMistakesTheCell`] and
+//! [`Break::StatusForgetsAnotherCell`] need a second cell (`neighbour.rs`).
 //! [`Break::PastTheEdge`] stops more machines than a journal can lose, and
 //! [`Break::InitTrustsMachines`] takes their disks (`program.rs`). [`Break::MatchmakersStay`] loses what the controllers of a
 //! journal send, and [`Break::RetiresNodes`] adds a call to it (`watch.rs`).
 //! The breaks of `status` change what
 //! `parosctl` read, and [`Break::HealthHidesTask`] what the judge of the health
 //! read (`status.rs`). The breaks of the chain are in its clients (`chain.rs`).
+//! [`Break::ForgetsAStore`], [`Break::KeepsACall`], [`Break::HidesTheController`],
+//! [`Break::HidesAWait`], [`Break::KeepsALead`] and [`Break::RecordingDraws`] are in
+//! `numbers.rs`.
 //! The other ones change the calls of the control journal ([`crate::line`]). The
 //! machine itself runs
 //! unchanged.
@@ -124,6 +129,11 @@ pub enum Break {
     /// `parosctl status` says that a journal which one program claimed is open
     /// to everyone, and the other way round.
     StatusMistakesTheWriter,
+    /// `parosctl status` says a wrong id: of its cell, or of the cell of a machine that
+    /// is in another one.
+    StatusMistakesTheCell,
+    /// `parosctl status` says of one machine of another cell that it is silent.
+    StatusForgetsAnotherCell,
     /// `parosctl status` has no time limit for its facts.
     StatusHasNoLimit,
     /// A client of a created journal that takes the place again links to the
@@ -178,10 +188,30 @@ pub enum Break {
     TruncatesAtOnce,
     /// A machine stops as if its disk had failed, at a random moment.
     StopsWithNoFault,
-    /// A machine opens a journal by its name alone, whatever the tenant. The
+    /// A machine opens a journal by its name alone, whatever the namespace. The
     /// harness changes the question: it shows that the judge sees such an
     /// answer.
     OpensByNameAlone,
+    /// A machine serves a call that names another cell. The harness changes the id of
+    /// the call: it shows that the judge sees such an answer. The check itself has the
+    /// test `a_machine_and_a_call_for_another_cell_are_refused` of parosd.
+    ServesAnyCell,
+    /// The state of a machine does not look at the namespace of a journal, and gives the
+    /// one that the namespace `default` has. The harness changes the question: the judge
+    /// "wall" sees it on the seeds where the stranger asks during the faults, and "one
+    /// state" on the other ones.
+    ForgetsTheNamespace,
+    /// The controller does not look at the owner of a tenant, so a person creates in
+    /// the tenant `paros`. The harness changes the tenant of the question: it shows
+    /// that the judge sees such an answer. The check itself has its tests in
+    /// paros-control.
+    ServesAnyOwner,
+    /// The client of a person does not look at the owner of a journal, and writes
+    /// to one of Paros.
+    WritesToAnyOwner,
+    /// The operator gives a machine the machines of two cells and not the id of its
+    /// own one. An empty machine can then enter the other cell.
+    NamesNoCell,
     /// A machine lists the tenants without the last one. The harness changes the
     /// answer: it shows that the judge sees such an answer.
     ListsAnOldState,
@@ -194,6 +224,19 @@ pub enum Break {
     /// `cell init` on a formed cell gives the two journals of the cell the id of
     /// each other. The harness changes the plan that it reads.
     InitChangesThePlan,
+    /// A machine does not count the writes of its matchmakers. The harness loses the
+    /// count, as a store with no wrapper would.
+    ForgetsAStore,
+    /// One call in a hundred is still there in the numbers after its end.
+    KeepsACall,
+    /// No machine says that it is the controller.
+    HidesTheController,
+    /// The numbers never say that a controller waits.
+    HidesAWait,
+    /// A node that led still leads in the numbers.
+    KeepsALead,
+    /// To record a number draws a random value, so the run is another one.
+    RecordingDraws,
 }
 
 impl Break {
@@ -235,6 +278,8 @@ impl Break {
             | Self::StatusKeepsRecords
             | Self::StatusMiscountsRecords
             | Self::StatusMistakesTheWriter
+            | Self::StatusMistakesTheCell
+            | Self::StatusForgetsAnotherCell
             | Self::StatusHasNoLimit
             | Self::ChainKeepsItsEnd
             | Self::ChainTrustsSilence
@@ -255,9 +300,20 @@ impl Break {
             | Self::StopsWithNoFault
             | Self::OpensByNameAlone
             | Self::ListsAnOldState
+            | Self::ServesAnyCell
+            | Self::ForgetsTheNamespace
+            | Self::ServesAnyOwner
+            | Self::WritesToAnyOwner
+            | Self::NamesNoCell
             | Self::StoresAnotherValue
             | Self::ForgetsARecord
-            | Self::InitChangesThePlan => false,
+            | Self::InitChangesThePlan
+            | Self::ForgetsAStore
+            | Self::KeepsACall
+            | Self::HidesTheController
+            | Self::HidesAWait
+            | Self::KeepsALead
+            | Self::RecordingDraws => false,
         }
     }
 

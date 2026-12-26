@@ -1,4 +1,33 @@
 # The `ci` profile is what the test jobs of `.github/workflows/rust.yml` and
-# `campaigns.yml` run (`test`, `coverage-shard`, `coverage`, `journal-sim`).
+# `campaigns.yml` run (`test`, `models`, `coverage-shard`, `coverage`, the campaigns).
 [profile.ci]
 fail-fast = false
+
+# A shard of the campaigns lasts as long as its last test. A long test that starts
+# last leaves the other cores idle, so the long ones start first: the levels of
+# parosd-sim, then its controls and the longest controls of journal-sim.
+[[profile.ci.overrides]]
+filter = 'package(parosd-sim) & binary(campaigns) & test(/^(a_cell|two_cells|every_fault|restarts_strike)_/)'
+priority = 100
+
+[[profile.ci.overrides]]
+filter = 'package(parosd-sim) & binary(campaigns)'
+priority = 50
+
+[[profile.ci.overrides]]
+filter = 'package(journal-sim) & test(/^a_wipe_past_the_edge/)'
+priority = 50
+
+# The tests of a mutant (`.cargo/mutants.toml`). nextest stops a run at the
+# first test that fails, and a unit test of the core catches most mutants in
+# under a second. So the unit tests run first, then the walks of consensus-sim,
+# and the long model runs last: a mutant that a unit test catches does not wait
+# for the walks. The order changes no verdict: a mutant that no test catches
+# still runs every test.
+[[profile.mutants.overrides]]
+filter = 'package(paros-consensus)'
+priority = 100
+
+[[profile.mutants.overrides]]
+filter = 'package(consensus-sim) & (binary(models) | binary(differential))'
+priority = -100

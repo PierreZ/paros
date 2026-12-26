@@ -18,8 +18,8 @@ pub(crate) enum Ended {
     Lost,
     /// Its store is damaged, and the machine deleted what was left.
     Damaged,
-    /// Its store is lost, and it runs again with an empty one.
-    StartsEmpty,
+    /// Its store is lost, or `damaged`, and it runs again with an empty one.
+    StartsEmpty { damaged: bool },
 }
 
 impl fmt::Display for Ended {
@@ -28,7 +28,12 @@ impl fmt::Display for Ended {
             Self::Retired => "the journal replaced it",
             Self::Lost => "its store is lost",
             Self::Damaged => "its store is damaged",
-            Self::StartsEmpty => "it lost its store, and starts again with an empty one",
+            Self::StartsEmpty { damaged: false } => {
+                "it lost its store, and starts again with an empty one"
+            }
+            Self::StartsEmpty { damaged: true } => {
+                "its store is damaged, and it starts again with an empty one"
+            }
         })
     }
 }
@@ -47,8 +52,7 @@ fn journal(manifest: &Manifest, cell: Option<&Cell>, task: Task) -> Option<Strin
         }
     }
     cell?.tenants().iter().find_map(|(tenant, held)| {
-        let mut journals = held.journals.iter();
-        let (name, _) = journals.find(|(_, entry)| is(&entry.booking))?;
+        let (_, name, _) = held.journals().find(|(_, _, entry)| is(&entry.booking))?;
         Some(format!("{tenant}/{name}"))
     })
 }
@@ -95,7 +99,7 @@ pub(crate) fn ended(manifest: &Manifest, cell: Option<&Cell>, task: Task, why: E
     let role = task.role.name();
     match why {
         Ended::Retired => tracing::info!("the {role} of {name} ended: {why}"),
-        Ended::Lost | Ended::Damaged | Ended::StartsEmpty => {
+        Ended::Lost | Ended::Damaged | Ended::StartsEmpty { .. } => {
             tracing::warn!("the {role} of {name} ended: {why}");
         }
     }
@@ -138,17 +142,19 @@ pub(crate) fn truncated(first: Seq) {
 }
 
 /// Says that this machine is the controller of the cell, and when it stops
-/// being it: the value goes away with the reign.
-pub(crate) struct Office(());
+/// being it: the value goes away with the reign, and gives back what it `counts`.
+pub(crate) struct Office<H> {
+    _counts: H,
+}
 
-impl Office {
-    pub(crate) fn take() -> Self {
+impl<H> Office<H> {
+    pub(crate) fn take(counts: H) -> Self {
         tracing::info!("this machine is now the controller of the cell");
-        Self(())
+        Self { _counts: counts }
     }
 }
 
-impl Drop for Office {
+impl<H> Drop for Office<H> {
     fn drop(&mut self) {
         tracing::info!("this machine is no longer the controller of the cell");
     }

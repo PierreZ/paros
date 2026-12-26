@@ -33,8 +33,8 @@ use paros_consensus::quorum_read::{ReadOpen, ReadState};
 use paros_consensus::reader::Reader;
 use paros_consensus::replica::LogRead;
 use paros_consensus::{
-    ColocatedNode, Config, Limits, Matchmaker, Message, NodeId, ProxyLeader, ReplicaNode, Slot,
-    Value,
+    Ballot, ColocatedNode, Config, Limits, Matchmaker, Message, NodeId, ProxyLeader, ReplicaNode,
+    Slot, Storage, Value,
 };
 
 /// How many batches one process may drain in one pump, and how many packets
@@ -107,6 +107,8 @@ pub struct Cluster {
     delivered: Delivered,
     /// How many peer messages of each kind each node received.
     received: BTreeMap<(NodeId, &'static str), usize>,
+    /// How many old records the nodes got back from their disks.
+    pub recalled: usize,
     /// Print each delivery?
     pub trace: bool,
 }
@@ -134,6 +136,7 @@ impl Cluster {
             readers: BTreeMap::new(),
             delivered: Delivered::new(),
             received: BTreeMap::new(),
+            recalled: 0,
             trace: false,
         };
         for config in configs {
@@ -219,7 +222,9 @@ impl Cluster {
     /// 3. learn `committed()`: the slots that the chosen prefix moved over;
     /// 4. answer `read_states()`;
     /// 5. `advance()`, then `advance_recovery()` for the next page of a
-    ///    recovery.
+    ///    recovery;
+    /// 6. give back the old records that the node waits for (`recalls()`): it
+    ///    has them only on disk when its memory has a limit.
     ///
     /// A real driver does the same with a disk that it fsyncs in step 1 and
     /// a socket in step 2.
@@ -233,7 +238,14 @@ impl Cluster {
             let ready = node.ready();
             if ready.is_empty() {
                 ready.advance();
-                return;
+                // 6. Old records come back from the disk.
+                let records = read(disk, &node.recalls());
+                if records.is_empty() {
+                    return;
+                }
+                self.recalled += records.len();
+                node.recalled(records);
+                continue;
             }
             // 1. Persist. From here the batch survives a crash.
             disk.apply(ready.writes());
@@ -584,7 +596,12 @@ impl Cluster {
     /// accepted records and the chosen index, and the node starts as a
     /// follower.
     pub fn restart(&mut self, id: NodeId) {
-        let node = ColocatedNode::new(&self.disks[&id], Limits::DEFAULT);
+        self.restart_with(id, Limits::DEFAULT);
+    }
+
+    /// [`Cluster::restart`], with the `limits` of a deployment.
+    pub fn restart_with(&mut self, id: NodeId, limits: Limits) {
+        let node = ColocatedNode::new(&self.disks[&id], limits);
         assert!(self.nodes.insert(id, node).is_none(), "the node was down");
     }
 
@@ -685,7 +702,16 @@ impl Cluster {
     /// the first position that the journal still holds, as text.
     pub fn journal(&mut self, id: NodeId) -> Vec<String> {
         let first = self.node(id).replica().journal().view().first_seq;
-        texts(id, self.node(id).read_log(first, usize::MAX, usize::MAX))
+        let page = self.node(id).read_log(first, usize::MAX, usize::MAX);
+        let LogRead::OnDisk(slots) = page else {
+            return texts(id, page);
+        };
+        let old = read(self.disk(id), &slots);
+        texts(
+            id,
+            self.node(id)
+                .read_log_with(&old, first, usize::MAX, usize::MAX),
+        )
     }
 
     /// The journal as replica `id` serves it to a reader.
@@ -742,6 +768,12 @@ fn name(party: Party) -> String {
         Party::Proxy(id) => format!("proxy {}", id.0),
         Party::Reader(id) => format!("reader {}", id.0),
     }
+}
+
+/// The learned records of `slots` on `disk`.
+fn read(disk: &MemStorage, slots: &[Slot]) -> BTreeMap<Slot, (Ballot, Command)> {
+    let record = |slot: &Slot| (*slot, disk.learned(*slot).expect("a healthy disk"));
+    slots.iter().map(record).collect()
 }
 
 /// The records of a page, as text.

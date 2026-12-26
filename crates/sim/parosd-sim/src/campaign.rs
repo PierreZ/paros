@@ -16,6 +16,8 @@ use moonpool_sim::{GroupFaults, SimulationBuilder};
 use crate::departure::Departure;
 use crate::machine::Machine;
 use crate::must_reach;
+use crate::neighbour::NEIGHBOUR;
+use crate::numbers::Keeps;
 use crate::planted::Break;
 use crate::program::{FAULTS_FOR, Program, waves};
 use crate::record::Record;
@@ -29,21 +31,32 @@ type Counts = BTreeMap<&'static str, u64>;
 /// How often each thing happened, over all the seeds, and the story of the
 /// last one.
 #[derive(Clone, Default)]
-pub(crate) struct Tally(Arc<Mutex<(Counts, Longest, Vec<String>)>>);
+pub(crate) struct Tally(Arc<Mutex<All>>);
+
+/// What all the seeds did.
+#[derive(Clone, Default)]
+struct All {
+    counts: Counts,
+    longest: Longest,
+    /// The one of the last seed.
+    story: Vec<String>,
+    seals: Vec<u64>,
+}
 
 impl Tally {
     pub(crate) fn add(&self, record: &Record) {
         let mut all = self.lock();
         for (what, count) in record.counts() {
-            *all.0.entry(what).or_default() += count;
+            *all.counts.entry(what).or_default() += count;
         }
         for (what, time) in record.longest() {
-            keep_longest(&mut all.1, what, time);
+            keep_longest(&mut all.longest, what, time);
         }
-        all.2 = record.story();
+        all.story = record.story();
+        all.seals.extend(record.sealed());
     }
 
-    fn lock(&self) -> MutexGuard<'_, (Counts, Longest, Vec<String>)> {
+    fn lock(&self) -> MutexGuard<'_, All> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -60,6 +73,8 @@ pub enum Mode {
     /// In one long window, and every first machine loses its disk
     /// ([`Campaign::replaces`]).
     Replaces,
+    /// In one long window, with a second cell in the run ([`Campaign::beside`]).
+    Beside,
 }
 
 impl Mode {
@@ -78,6 +93,7 @@ pub struct Campaign {
     canary: bool,
     mode: Mode,
     planted: Option<Break>,
+    keeps: Keeps,
 }
 
 /// What a campaign found.
@@ -97,6 +113,9 @@ pub struct Report {
     pub longest: BTreeMap<&'static str, Duration>,
     /// What happened in the replayed seed, in order.
     pub story: Vec<String>,
+    /// One number for each seed that came to its end. Two runs of one seed with one
+    /// number went the same way.
+    pub seals: Vec<u64>,
 }
 
 impl Campaign {
@@ -111,6 +130,7 @@ impl Campaign {
             canary: false,
             mode: Mode::Long,
             planted: None,
+            keeps: Keeps::Judged,
         }
     }
 
@@ -159,6 +179,14 @@ impl Campaign {
         self
     }
 
+    /// Puts a second cell in the run, and brings the two together
+    /// ([`crate::neighbour`]). Such a seed costs the CPU of two.
+    #[must_use]
+    pub fn beside(mut self) -> Self {
+        self.mode = Mode::Beside;
+        self
+    }
+
     /// Runs each seed two times. A seed that draws differently is red.
     #[must_use]
     pub fn check_determinism(mut self) -> Self {
@@ -171,6 +199,35 @@ impl Campaign {
     pub fn plant(mut self, planted: Break) -> Self {
         self.planted = Some(planted);
         self
+    }
+
+    /// Runs `seed` two times: the machines keep their numbers,
+    /// then they drop them. Gives where the two runs part before their quiet end, or
+    /// `None` when they go the same way.
+    ///
+    /// # Errors
+    ///
+    /// Why one of the two runs has no quiet end.
+    pub fn parts(self, seed: u64) -> Result<Option<String>, String> {
+        let run = |keeps| {
+            let report = Self { keeps, ..self }.replay(seed).run();
+            if report.is_green() && report.seals.len() == 1 {
+                Ok(report)
+            } else {
+                Err(report.text())
+            }
+        };
+        let (with, without) = (run(Keeps::Compared)?, run(Keeps::Nothing)?);
+        if with.seals == without.seals {
+            return Ok(None);
+        }
+        let mut lines = with.story.iter().zip(&without.story);
+        // No line, or one after the quiet end: only a count or the time differs.
+        let first = lines.find(|(with, without)| with != without);
+        let level = self.level;
+        Ok(Some(format!(
+            "{level:?} {seed} parts at (with, without): {first:?}"
+        )))
     }
 
     /// Runs every seed.
@@ -189,18 +246,45 @@ impl Campaign {
             counts: Counts::new(),
             longest: Longest::new(),
             story: Vec::new(),
+            seals: Vec::new(),
         };
         for (seeds, red) in parts {
             report.seeds += seeds;
             report.red.extend(red);
         }
-        let (counts, longest, story) = tally.lock().clone();
-        report.longest = longest;
-        report.counts = counts;
+        let all = tally.lock().clone();
+        report.longest = all.longest;
+        report.counts = all.counts;
+        report.seals = all.seals;
         if self.replay.is_some() {
-            report.story = story;
+            report.story = all.story;
         }
         report
+    }
+
+    /// Does one machine stop for good? A run that replaces every first machine needs
+    /// each of them back. An aimed run has only the stops that hit the controller.
+    fn departs(&self) -> bool {
+        let stops = matches!(self.mode, Mode::Long | Mode::Waves | Mode::Beside);
+        self.level >= Level::LongDown && stops
+    }
+
+    /// What the fault engine may do to a machine.
+    fn kinds(&self) -> Vec<Kind> {
+        // At every level a machine loses its disk in this mode.
+        let level = if self.mode == Mode::Replaces {
+            self.level.max(Level::Wipe)
+        } else {
+            self.level
+        };
+        let mut kinds = level.kinds();
+        if self.departs() {
+            kinds.push(Kind::Stop);
+        }
+        if self.mode == Mode::Aimed {
+            kinds.retain(|kind| !matches!(kind, Kind::Reboot | Kind::Wipe));
+        }
+        kinds
     }
 
     /// Runs `seeds` seeds drawn from `base` in this thread.
@@ -209,42 +293,46 @@ impl Campaign {
             level,
             planted,
             mode,
+            keeps,
             ..
         } = *self;
         let (waves, replaces) = (mode.is_in_waves(), mode == Mode::Replaces);
-        // At every level a machine loses its disk in this mode.
-        let mut kinds = if replaces {
-            level.max(Level::Wipe)
-        } else {
-            level
-        }
-        .kinds();
-        // A run that replaces every first machine needs each of them back. An
-        // aimed run has only the stops that hit the controller.
-        let departs = level >= Level::LongDown && matches!(mode, Mode::Long | Mode::Waves);
-        if departs {
-            kinds.push(Kind::Stop);
-        }
-        if mode == Mode::Aimed {
-            kinds.retain(|kind| !matches!(kind, Kind::Reboot | Kind::Wipe));
-        }
+        let (kinds, departs) = (self.kinds(), self.departs());
         let faults_for = if replaces {
             replacements::FAULTS_FOR
         } else {
             FAULTS_FOR
         };
-        let builder = SimulationBuilder::new()
-            .processes(self.machines, move || Box::new(Machine { level, planted }))
-            .faults(GroupFaults::Dynamic)
-            .only(&kinds)
+        let groups: &[&'static str] = if mode == Mode::Beside {
+            &[GROUP, NEIGHBOUR]
+        } else {
+            &[GROUP]
+        };
+        let builder = groups
+            .iter()
+            .fold(SimulationBuilder::new(), |builder, group| {
+                builder
+                    .processes(self.machines, move || {
+                        Box::new(Machine {
+                            group,
+                            level,
+                            planted,
+                            keeps,
+                        })
+                    })
+                    .faults(GroupFaults::Dynamic)
+                    .only(&kinds)
+            });
+        let builder = builder
             // Each seed has some of the moves of `line.rs`: two attacks can hide
             // each other.
             .swarm_operations();
-        let tally = tally.clone();
-        let builder = level
-            .apply_to(true, &[GROUP], None, builder)
-            .workload_factory(move || {
+        let builder = level.apply_to(true, groups, None, builder);
+        let builder = groups.iter().fold(builder, |builder, group| {
+            let tally = tally.clone();
+            builder.workload_factory(move || {
                 Box::new(Program {
+                    neighbour: *group == NEIGHBOUR,
                     tally: tally.clone(),
                     waves,
                     level,
@@ -252,8 +340,10 @@ impl Campaign {
                     planted,
                     early: None,
                     last_attack: None,
+                    waited: Duration::ZERO,
                 })
-            });
+            })
+        });
         let builder = if waves {
             builder
                 .chaos_duration(waves::EACH)
@@ -267,7 +357,9 @@ impl Campaign {
             builder
         };
         let builder = if departs {
-            builder.fault_factory(|| Box::new(Departure))
+            groups.iter().fold(builder, |builder, group| {
+                builder.fault_factory(|| Box::new(Departure { group }))
+            })
         } else {
             builder
         };
@@ -326,6 +418,7 @@ impl Report {
                 Mode::Waves => "waves ",
                 Mode::Aimed => "aimed ",
                 Mode::Replaces => "replaces ",
+                Mode::Beside => "beside ",
             },
         );
         let mut text = String::new();

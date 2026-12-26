@@ -13,12 +13,15 @@ use journal_sim::level::Level;
 
 use crate::MACHINES;
 use crate::creator::TENANT_UNDER_FAULTS;
+use crate::guest;
 use crate::line::{BEFORE_IT_SERVES, IN_A_ROW, WHILE_IT_SERVES};
+use crate::neighbour;
+use crate::numbers::{OF_A_CELL, OF_A_LIFE, OF_A_WAIT, OF_THE_JOURNALS};
 use crate::program::DONE_UNDER_FAULTS;
 use crate::whole::Part;
 
 /// What every level must do.
-const ALWAYS: [&str; 43] = [
+const ALWAYS: [&str; 48] = [
     "journal created after the faults",
     "chain: a client lost its place",
     "chain: a client left in a write",
@@ -31,6 +34,7 @@ const ALWAYS: [&str; 43] = [
     "task of a created journal",
     "created journal opened by name",
     "two tenants use one name",
+    "two namespaces of one tenant use one name",
     "control write",
     "election write",
     "whole read",
@@ -55,13 +59,17 @@ const ALWAYS: [&str; 43] = [
     "control journal truncated",
     "read starts at a checkpoint",
     "creation while the truncate waits",
-    "every machine keeps the tenants apart",
+    "every machine keeps the namespaces apart",
+    "every machine keeps two namespaces of one tenant apart",
+    guest::AFTER,
     Part::Controller.line(),
     Part::Journals.line(),
     Part::Creation.line(),
     Part::Records.line(),
     Part::State.line(),
     Part::Health.line(),
+    OF_A_CELL,
+    OF_THE_JOURNALS,
 ];
 
 /// What `status` must say of a journal with a member that is down, in a cell of
@@ -115,7 +123,8 @@ const WANTED: [Wanted; 11] = [
             "controller stopped after a checkpoint",
             "chain: write with no controller",
             "journal created while the faults run",
-            "tenant with no journal asked for one",
+            "namespace with no journal asked for one",
+            guest::UNDER_FAULTS,
             "truncate to the checkpoint of another controller",
         ],
     },
@@ -191,6 +200,7 @@ const WANTED: [Wanted; 11] = [
             "machine asked for a restart",
             "status with no answer",
             "journal went on short of a node",
+            OF_A_WAIT,
             "machine with a matchmaker in force held down",
             "cell settled with its machine back",
             "too few machines for a new journal",
@@ -271,6 +281,7 @@ pub fn of(level: Level, machines: usize) -> Vec<&'static str> {
     if level != Level::Calm {
         must.extend([under_faults, "chain: write while the faults run"]);
         must.push(TENANT_UNDER_FAULTS);
+        must.push(OF_A_LIFE);
     }
     let own = WANTED
         .iter()
@@ -311,6 +322,7 @@ pub fn unreached(reports: &[(String, String)]) -> Result<Vec<&'static str>, Stri
     let seen: BTreeSet<&str> = lines.filter_map(count).collect();
     let levels = WANTED.iter().flat_map(|one| of(one.level, one.machines));
     let runs = levels.chain(waves(Level::Top)).chain(REPLACES);
+    let runs = runs.chain(neighbour::MUST);
     let night: BTreeSet<_> = runs.chain(NIGHT).collect();
     Ok(night
         .into_iter()
@@ -341,7 +353,8 @@ mod tests {
     #[test]
     fn a_night_that_misses_one_count_names_it() {
         let levels = WANTED.iter().flat_map(|one| of(one.level, one.machines));
-        let all: Vec<_> = levels.chain(WAVES).chain(NIGHT).collect();
+        let all = levels.chain(WAVES).chain(NIGHT);
+        let all: Vec<_> = all.chain(neighbour::MUST).collect();
         let missed = "whole cell restarted with no first machine";
         let rest = REPLACES.into_iter().filter(|one| *one != missed);
         let mut night = vec![report(all.into_iter()), report(rest)];

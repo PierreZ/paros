@@ -13,15 +13,15 @@ use moonpool_sim::{
     RandomProvider, SimContext, SimProviders, SimulationResult, TimeProvider, Workload,
 };
 use paros_client::{
-    Client, ClientError, JournalId, JournalName, Patience, RequestId, Seq, Tenant, TenantName,
-    Value, WriteLimits,
+    Client, ClientError, Journal, JournalError, JournalId, JournalName, Namespace, NamespaceName,
+    NamespacePath, Owner, Patience, RequestId, Seq, TenantName, Value, WriteLimits,
 };
 use paros_control::cell::{Description, MachineId, Task};
 use paros_protocol::{CatalogPlan, CatalogRef, PlanRequest, WHERE_IS, WhereIs, WhereRequest};
 use parosctl::status::{JournalFact, gather};
 
 use crate::cell::{
-    self, HEALS, MACHINES, Machines, POLL, failed, on_journal, parosctl, socket, untimed,
+    self, Creates, HEALS, MACHINES, Machines, POLL, failed, on_journal, parosctl, socket, untimed,
     with_client, with_runtime,
 };
 
@@ -75,6 +75,11 @@ enum Case {
         /// The client draws a new request id for each try.
         new_request: bool,
     },
+    /// `two_namespaces_use_one_name`
+    TwoNamespaces {
+        /// The client draws a new request id for each try.
+        new_request: bool,
+    },
     /// `two_clients_create_one_name`
     TwoClients,
     /// `client_knows_one_dead_machine`
@@ -114,6 +119,9 @@ impl Workload for Program {
                 Case::TwoTenants { by_name_alone } => two_tenants(ctx, client, by_name_alone).await,
                 Case::LostAnswer { new_request } => {
                     lost_answer(ctx, machines, client, rpc, new_request).await
+                }
+                Case::TwoNamespaces { new_request } => {
+                    two_namespaces(ctx, machines, client, new_request).await
                 }
                 Case::TwoClients => two_clients(ctx, client).await,
                 Case::DeadMachine { asks_the_first } => {
@@ -165,7 +173,7 @@ async fn create_tenant(
 /// Creates `name` in `of`, under one request id.
 async fn create(
     ctx: &SimContext,
-    of: &Tenant<'_, SimProviders>,
+    of: &Namespace<'_, SimProviders>,
     name: &JournalName,
 ) -> SimulationResult<JournalId> {
     let id = request(ctx);
@@ -216,12 +224,18 @@ async fn quiet(
 ) -> SimulationResult<()> {
     let mut journals = Vec::new();
     let tenants = settled(ctx, || client.tenants()).await?.map_err(failed)?;
-    for (tenant, _) in tenants {
-        let of = client.tenant(tenant);
-        let named = settled(ctx, || of.list()).await?.map_err(failed)?;
-        for (name, _) in named {
-            let described = settled(ctx, || of.describe(&name)).await?;
-            journals.push(described.map_err(failed)?);
+    for tenant in tenants.into_iter().map(|one| one.name) {
+        let namespaces = settled(ctx, || client.namespaces(&tenant)).await?;
+        for namespace in namespaces.map_err(failed)? {
+            let of = client.namespace(NamespacePath {
+                tenant: tenant.clone(),
+                namespace: namespace.name,
+            });
+            let named = settled(ctx, || of.list()).await?.map_err(failed)?;
+            for (name, _) in named {
+                let described = settled(ctx, || of.describe(&name)).await?;
+                journals.push(described.map_err(failed)?);
+            }
         }
     }
     started(ctx, machines, client, &journals).await
@@ -229,7 +243,7 @@ async fn quiet(
 
 /// Writes `record` to `name` as its one writer, and gives the whole journal.
 async fn write(
-    of: &Tenant<'_, SimProviders>,
+    of: &Namespace<'_, SimProviders>,
     name: &JournalName,
     record: &str,
 ) -> SimulationResult<Vec<Value>> {
@@ -248,14 +262,15 @@ async fn find<'a>(
     of: &TenantName,
     name: &JournalName,
     by_name_alone: bool,
-) -> SimulationResult<(Tenant<'a, SimProviders>, Description)> {
+) -> SimulationResult<(Namespace<'a, SimProviders>, Description)> {
     let mut tenants = vec![of.clone()];
     if by_name_alone {
         let all = client.tenants().await.map_err(failed)?;
-        tenants = all.into_iter().map(|(tenant, _)| tenant).collect();
+        let of_people = all.into_iter().filter(|one| one.owner == Owner::Person);
+        tenants = of_people.map(|one| one.name).collect();
     }
     for tenant in tenants {
-        let tenant = client.tenant(tenant);
+        let tenant = client.namespace(NamespacePath::default_of(tenant));
         match tenant.describe(name).await {
             Ok(found) => return Ok((tenant, found)),
             Err(ClientError::NotFound) => {}
@@ -275,9 +290,21 @@ async fn two_tenants(
     create_tenant(ctx, client, &tenants[1]).await?;
     let mut created = Vec::new();
     for of in &tenants {
-        created.push(create(ctx, &client.tenant(of.clone()), &orders()).await?);
+        created.push(
+            create(
+                ctx,
+                &client.namespace(NamespacePath::default_of(of.clone())),
+                &orders(),
+            )
+            .await?,
+        );
     }
-    create(ctx, &client.tenant(acme()), &journal("bills")).await?;
+    create(
+        ctx,
+        &client.namespace(NamespacePath::default_of(acme())),
+        &journal("bills"),
+    )
+    .await?;
     for (of, id) in tenants.iter().zip(&created) {
         let (found, opened) = find(client, of, &orders(), by_name_alone).await?;
         if opened.booking().journal != *id {
@@ -290,15 +317,27 @@ async fn two_tenants(
     }
     // What a person sees.
     for (words, text) in [
-        (&["tenant", "list"][..], "TENANT\nacme\nbeta\n"),
+        (
+            &["tenant", "list"][..],
+            "TENANT  NOTE\nacme\nbeta\nparos   used by paros\n",
+        ),
+        (
+            &["tenant", "list", "--json"],
+            "{\"tenants\":[{\"tenant\":\"acme\",\"used_by_paros\":false},\
+             {\"tenant\":\"beta\",\"used_by_paros\":false},\
+             {\"tenant\":\"paros\",\"used_by_paros\":true}]}\n",
+        ),
         (
             &["journal", "list", "acme"],
-            "JOURNAL\nacme/bills\nacme/orders\n",
+            "JOURNAL\nacme/default/bills\nacme/default/orders\n",
         ),
-        (&["journal", "list", "beta"], "JOURNAL\nbeta/orders\n"),
-        (&["journal", "read", "beta/orders"], "beta\n"),
         (
-            &["journal", "read", "beta/orders", "--json"],
+            &["journal", "list", "beta"],
+            "JOURNAL\nbeta/default/orders\n",
+        ),
+        (&["journal", "read", "beta/default/orders"], "beta\n"),
+        (
+            &["journal", "read", "beta/default/orders", "--json"],
             "{\"position\":0,\"record\":\"beta\"}\n",
         ),
     ] {
@@ -307,17 +346,17 @@ async fn two_tenants(
     // Another program asks for a name under a request id of its own.
     for (words, error) in [
         (
-            &["journal", "create", "acme/orders"][..],
-            "journal acme/orders exists already",
+            &["journal", "create", "acme/default/orders"][..],
+            "journal acme/default/orders exists already",
         ),
         (&["tenant", "create", "acme"], "tenant acme exists already"),
         (
-            &["status", "journal", "beta/bills"],
-            "journal beta/bills does not exist",
+            &["status", "journal", "beta/default/bills"],
+            "journal beta/default/bills does not exist",
         ),
         (
-            &["journal", "read", "beta/bills"],
-            "journal beta/bills does not exist",
+            &["journal", "read", "beta/default/bills"],
+            "journal beta/default/bills does not exist",
         ),
         (
             &["journal", "list", "nobody"],
@@ -329,8 +368,8 @@ async fn two_tenants(
     for (words, text) in [
         (&["tenant", "create", "zeta"][..], "Tenant zeta created\n"),
         (
-            &["journal", "create", "zeta/orders"],
-            "Journal zeta/orders created on 5 nodes, survives the loss of 1\n",
+            &["journal", "create", "zeta/default/orders"],
+            "Journal zeta/default/orders created on 5 nodes, survives the loss of 1\n",
         ),
     ] {
         let printed = parosctl(ctx, words).await?.map(|text| untimed(&text));
@@ -353,8 +392,8 @@ async fn lost_answer(
         first_lives.insert(ip(machine), catalog(ctx, rpc, machine).await?);
     }
     let client = client.reaching(sockets().collect(), ONCE);
-    let of = client.tenant(acme());
-    machines.lock().dies_after_a_create = true;
+    let of = client.namespace(NamespacePath::default_of(acme()));
+    machines.lock().dies_after = Some(Creates::Journal);
     let first = request(ctx);
     let name = orders();
     let ask = || {
@@ -376,6 +415,64 @@ async fn lost_answer(
         return Err(failed(format!("repeat: {id:?}, {again:?}, {listed:?}")));
     }
     is_gone(ctx, rpc, &first_lives[&died]).await
+}
+
+/// The controller dies after it wrote a namespace and before it answers, and the
+/// client asks again. Then the two namespaces of the tenant use one name for two
+/// journals.
+async fn two_namespaces(
+    ctx: &SimContext,
+    machines: &Machines,
+    client: &Client<SimProviders>,
+    new_request: bool,
+) -> SimulationResult<()> {
+    machines.lock().dies_after = Some(Creates::Namespace);
+    let once = client.reaching(sockets().collect(), ONCE);
+    let first = request(ctx);
+    let born = NamespacePath::default_of(acme());
+    let path = NamespacePath {
+        tenant: acme(),
+        namespace: NamespaceName::new("eu").expect("a name"),
+    };
+    let ask = || {
+        let id = if new_request { request(ctx) } else { first };
+        once.create_namespace_as(&path, id)
+    };
+    let created = settled(ctx, ask).await?;
+    created.map_err(|error| failed(format!("repeat: {error}")))?;
+    let died = machines.lock().died.clone();
+    let died = died.ok_or_else(|| failed("no controller died"))?;
+    assert!(machines.lock().down.remove(&died), "{died} is down");
+
+    let again = settled(ctx, || client.create_namespace_as(&path, first)).await?;
+    assert!(again.is_ok(), "the same request: {again:?}");
+    let other = request(ctx);
+    let taken = settled(ctx, || client.create_namespace_as(&path, other)).await?;
+    assert!(matches!(taken, Err(ClientError::NameTaken)), "{taken:?}");
+    let known = settled(ctx, || client.namespaces(&path.tenant)).await?;
+    let known = known.map_err(failed)?;
+    let names: Vec<_> = known.iter().map(|one| one.name.as_str()).collect();
+    assert_eq!(names, ["default", "eu"]);
+    assert!(known.iter().all(|one| !one.pinned), "{known:?}");
+
+    for (path, record) in [(&born, "born"), (&path, "eu")] {
+        let of = client.namespace(path.clone());
+        let id = create(ctx, &of, &orders()).await?;
+        assert_eq!(write(&of, &orders(), record).await?, [value(record)]);
+        let listed = settled(ctx, || of.list()).await?.map_err(failed)?;
+        assert_eq!(listed, [(orders(), id)], "{path}");
+    }
+    for (words, text) in [
+        (
+            ["journal", "list", "acme"],
+            "JOURNAL\nacme/default/orders\nacme/eu/orders\n",
+        ),
+        (["journal", "read", "acme/default/orders"], "born\n"),
+        (["journal", "read", "acme/eu/orders"], "eu\n"),
+    ] {
+        assert_eq!(parosctl(ctx, &words).await?, Ok(text.to_owned()));
+    }
+    Ok(())
 }
 
 /// The catalog of `machine`, a reference to the process that runs now.
@@ -411,7 +508,10 @@ async fn is_gone(
     let end = ctx.time().now() + HEALS;
     while ctx.time().now() < end {
         let call = Patience::DEFAULT.call;
-        match old.try_get_reply_within(&PlanRequest {}, call).await {
+        match old
+            .try_get_reply_within(&PlanRequest::default(), call)
+            .await
+        {
             Ok(_) => return Err(failed("a dead process answers")),
             Err(error) if error.reason() == &ErrorReason::StaleIncarnation => return Ok(()),
             // The process starts, or the call was refused for another reason.
@@ -425,7 +525,11 @@ async fn is_gone(
 /// Two clients create one name at the same time. One of them gets it.
 async fn two_clients(ctx: &SimContext, client: &Client<SimProviders>) -> SimulationResult<()> {
     let ask = async |client: &Client<SimProviders>| {
-        let (of, name, id) = (client.tenant(acme()), orders(), request(ctx));
+        let (of, name, id) = (
+            client.namespace(NamespacePath::default_of(acme())),
+            orders(),
+            request(ctx),
+        );
         settled(ctx, || of.create_as(&name, id)).await
     };
     let other = with_client(ctx, Patience::DEFAULT, ask);
@@ -434,8 +538,121 @@ async fn two_clients(ctx: &SimContext, client: &Client<SimProviders>) -> Simulat
         (Ok(id), Err(ClientError::NameTaken)) | (Err(ClientError::NameTaken), Ok(id)) => id,
         both => return Err(failed(format!("one name: {both:?}"))),
     };
-    let listed = client.tenant(acme()).list().await.map_err(failed)?;
+    let listed = client
+        .namespace(NamespacePath::default_of(acme()))
+        .list()
+        .await
+        .map_err(failed)?;
     assert_eq!(listed, [(orders(), id)]);
+    nothing_in_paros(ctx, client).await
+}
+
+/// A client gets no name of Paros, and nothing in the tenant `paros`.
+async fn nothing_in_paros(ctx: &SimContext, client: &Client<SimProviders>) -> SimulationResult<()> {
+    let paros = TenantName::paros();
+    let id = request(ctx);
+    let tenant = settled(ctx, || client.create_tenant_as(&paros, id)).await?;
+    assert!(
+        matches!(tenant, Err(ClientError::ReservedName)),
+        "{tenant:?}"
+    );
+    let known = client.tenants().await.map_err(failed)?;
+    let of_paros = known.iter().filter(|one| one.owner == Owner::Paros);
+    assert!(of_paros.map(|one| &one.name).eq([&paros]), "{known:?}");
+    let namespaces = client.namespaces(&paros).await.map_err(failed)?;
+    let [own] = namespaces.as_slice() else {
+        return Err(failed(format!("one namespace of paros: {namespaces:?}")));
+    };
+    assert!(own.pinned, "{own:?}");
+    let path = NamespacePath {
+        tenant: paros.clone(),
+        namespace: NamespaceName::new("mine").expect("a name"),
+    };
+    let namespace = settled(ctx, || client.create_namespace_as(&path, id)).await?;
+    assert!(
+        matches!(namespace, Err(ClientError::OfParos)),
+        "{namespace:?}"
+    );
+    let path = NamespacePath {
+        tenant: paros,
+        namespace: own.name.clone(),
+    };
+    let (of, name) = (client.namespace(path), JournalName::control());
+    let journal = settled(ctx, || of.create_as(&name, id)).await?;
+    assert!(matches!(journal, Err(ClientError::OfParos)), "{journal:?}");
+    let listed = of.list().await.map_err(failed)?;
+    let listed = listed.iter().map(|(name, _)| name);
+    assert!(listed.eq([&name, &JournalName::election()]));
+    let opened = of.open(&name).await.map(|_| ());
+    assert!(matches!(opened, Err(ClientError::OfParos)), "{opened:?}");
+    on_journal(&of, &name, async |journal| only_read(journal).await).await?;
+    person_in_paros(ctx, own.name.as_str()).await
+}
+
+/// What a person sees of the namespace `own` of Paros with `parosctl`.
+async fn person_in_paros(ctx: &SimContext, own: &str) -> SimulationResult<()> {
+    let of = format!("paros/{own}");
+    let (control, election) = (format!("{of}/control"), format!("{of}/election"));
+    let listed = parosctl(ctx, &["journal", "list", "paros"]).await?;
+    assert_eq!(listed, Ok(format!("JOURNAL\n{control}\n{election}\n")));
+    let read = parosctl(ctx, &["journal", "read", &control, "--limit", "1"]).await?;
+    assert!(read.as_ref().is_ok_and(|text| !text.is_empty()), "{read:?}");
+    for words in [
+        ["status", "journal", &control],
+        ["status", "tenant", "paros"],
+    ] {
+        let status = parosctl(ctx, &words).await?;
+        assert!(status.is_ok(), "{words:?}: {status:?}");
+    }
+    let mine = format!("{of}/mine");
+    let nowhere = "acme/nowhere/orders";
+    let unknown = "namespace acme/nowhere does not exist";
+    for (words, error) in [
+        (
+            &["journal", "create", &mine][..],
+            "this tenant belongs to paros itself",
+        ),
+        (
+            &["journal", "write", &control, "foreign"],
+            "this journal belongs to paros itself: you only read it",
+        ),
+        (
+            &["journal", "claim", &election],
+            "this journal belongs to paros itself: you only read it",
+        ),
+        (
+            &["journal", "release", &election],
+            "this journal belongs to paros itself: you only read it",
+        ),
+        (&["journal", "create", nowhere], unknown),
+        (&["journal", "read", nowhere], unknown),
+    ] {
+        let refused = parosctl(ctx, words).await?;
+        assert!(
+            refused.as_ref().is_err_and(|text| text.contains(error)),
+            "{words:?}: {refused:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A person reads a journal of Paros, and each call that changes it is refused
+/// before it sends something.
+async fn only_read(journal: &mut Journal<'_, SimProviders>) -> SimulationResult<()> {
+    let view = journal.view().await.map_err(failed)?;
+    let read = journal.read(view.first_seq, view.next_seq).await;
+    assert!(!read.map_err(failed)?.is_empty(), "the state of the cell");
+    let writer = view.leader.expect("the controller leads");
+    let record = || vec![Value::from(b"foreign")];
+    let refused = [
+        journal.append(record()).await.map(|_| ()),
+        journal.take_over().await.map(|_| ()),
+        journal.release(writer).await.map(|_| ()),
+        journal.write(record()).await.map(|_| ()),
+        journal.handle().map(|_| ()),
+    ];
+    let is_refused = |one: &Result<(), JournalError>| matches!(one, Err(JournalError::OfParos));
+    assert!(refused.iter().all(is_refused), "{refused:?}");
     Ok(())
 }
 
@@ -454,7 +671,7 @@ async fn dead_machine(
         known.extend(sockets().filter(|other| *other != socket(dead)));
     }
     let client = client.reaching(known, Patience::DEFAULT);
-    let of = client.tenant(acme());
+    let of = client.namespace(NamespacePath::default_of(acme()));
     let created = create(ctx, &of, &orders()).await;
     created.map_err(|error| failed(format!("dead machine: {error}")))?;
     let read = write(&of, &orders(), "one").await?;
@@ -476,14 +693,21 @@ async fn old_state(
     // The machine knows the tenant.
     let alone = client.reaching(vec![cut], ONCE);
     let listed = settled(ctx, || alone.tenants()).await?;
-    assert_eq!(listed.map_err(failed)?.len(), 1);
+    let listed = listed.map_err(failed)?;
+    let people = listed.iter().filter(|one| one.owner == Owner::Person);
+    assert!(people.map(|one| &one.name).eq([&acme()]), "{listed:?}");
 
     let pairs = |others: &[SocketAddr]| -> Vec<_> {
         others.iter().map(|other| (ip(cut), ip(*other))).collect()
     };
     machines.cut(ctx, pairs(&others), LONG).await?;
     let creator = client.reaching(others.clone(), Patience::DEFAULT);
-    let id = create(ctx, &creator.tenant(acme()), &orders()).await?;
+    let id = create(
+        ctx,
+        &creator.namespace(NamespacePath::default_of(acme())),
+        &orders(),
+    )
+    .await?;
 
     // The client that created the journal names the position of the creation
     // in its calls. That alone protects it from a machine that trusts
@@ -494,7 +718,11 @@ async fn old_state(
         // to a client that asks one time, so it asks again.
         let (end, mut said) = (ctx.time().now() + HEALS, 0);
         while said < 3 {
-            match asks.tenant(acme()).describe(&orders()).await {
+            match asks
+                .namespace(NamespacePath::default_of(acme()))
+                .describe(&orders())
+                .await
+            {
                 Err(ClientError::NotReady) => said += 1,
                 Err(ClientError::NoAnswer) if ctx.time().now() < end => {}
                 other => return Err(failed(format!("old state: {who} gets {other:?}"))),
@@ -505,11 +733,14 @@ async fn old_state(
     let mut all = vec![cut];
     all.extend(&others);
     let all = client.reaching(all, Patience::DEFAULT);
-    let found = all.tenant(acme()).describe(&orders()).await;
+    let found = all
+        .namespace(NamespacePath::default_of(acme()))
+        .describe(&orders())
+        .await;
     assert_eq!(found.map_err(failed)?.booking().journal, id);
 
     machines.cut(ctx, pairs(&others), Duration::ZERO).await?;
-    let (of, name) = (alone.tenant(acme()), orders());
+    let (of, name) = (alone.namespace(NamespacePath::default_of(acme())), orders());
     let found = settled(ctx, || of.describe(&name));
     assert_eq!(found.await?.map_err(failed)?.booking().journal, id);
     Ok(())
@@ -522,7 +753,7 @@ async fn heals(
     machines: &Machines,
     client: &Client<SimProviders>,
 ) -> SimulationResult<()> {
-    let of = client.tenant(acme());
+    let of = client.namespace(NamespacePath::default_of(acme()));
     create(ctx, &of, &orders()).await?;
     let described = of.describe(&orders()).await.map_err(failed)?;
     let members = &described.booking().nodes.members;
@@ -531,7 +762,7 @@ async fn heals(
     on_journal(&of, &orders(), async |journal| {
         journal.take_over().await.map_err(failed)?;
         journal.write(vec![value("one")]).await.map_err(failed)?;
-        let opened = journal.handle().clone();
+        let opened = journal.handle().map_err(failed)?.clone();
         let machine = ip(described.machines()[machine]);
         machines.lock().down.insert(machine);
         let end = ctx.time().now() + HEALS;
@@ -571,7 +802,7 @@ async fn no_controller(
     let plan = parosd::join::plan(client.calls()).await.map_err(failed)?;
     let control = plan.control().nodes.members.values();
     let control: Vec<String> = control.map(|id| ip(plan.machines()[id])).collect();
-    let of = client.tenant(acme());
+    let of = client.namespace(NamespacePath::default_of(acme()));
     let two = |one: usize| (0..one).map(move |other| [one, other]);
     let pairs = (0..control.len()).flat_map(two);
     let pairs: Vec<_> = pairs.map(|pair| pair.map(|at| &control[at])).collect();
@@ -629,7 +860,7 @@ async fn no_controller(
 /// The time of a `status` ends between the answer with the members of a journal
 /// and the one with its records. The members stay known.
 async fn status_time(ctx: &SimContext, client: &Client<SimProviders>) -> SimulationResult<()> {
-    let of = client.tenant(acme());
+    let of = client.namespace(NamespacePath::default_of(acme()));
     create(ctx, &of, &orders()).await?;
     let read = write(&of, &orders(), "one").await;
     read.map_err(|error| failed(format!("status time: {error}")))?;
@@ -693,6 +924,17 @@ fn create_answer_is_lost() {
 fn a_repeat_under_a_new_request_id_turns_red() {
     let taken = format!("repeat: {}", ClientError::NameTaken);
     turns_red(Case::LostAnswer { new_request: true }, &taken);
+}
+
+#[test]
+fn two_namespaces_use_one_name() {
+    holds(Case::TwoNamespaces { new_request: false });
+}
+
+#[test]
+fn a_namespace_under_a_new_request_id_turns_red() {
+    let taken = format!("repeat: {}", ClientError::NameTaken);
+    turns_red(Case::TwoNamespaces { new_request: true }, &taken);
 }
 
 #[test]

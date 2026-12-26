@@ -21,7 +21,12 @@
 //!    for them;
 //! 4. it ends the hunger, unless the move ended before. When the move ends,
 //!    it wipes the other fed members, at most `f` of the configuration in
-//!    force.
+//!    force. A later move can come first.
+//!
+//! A move onto a journal with a replica tier waits for the learners of the
+//! tier and for no node, so there a strike never makes the case. A run that
+//! aims at it ([`super::Aim::LateMove`]) draws no tier; the other runs strike
+//! with and without one.
 //!
 //! The strike stays inside what the journal survives: the starved nodes learn
 //! the log after the hunger, and moonpool's fault engine judges each wipe. A
@@ -47,8 +52,9 @@ const STARTS: usize = 80;
 /// How many looks must see a move that is open while its members lag
 /// ([`Nodes::lag_holds`]).
 const HELD: usize = 10;
-/// How many looks a strike takes for the end of that move.
-const ENDS: usize = 60;
+/// How many looks a strike takes for the end of that move, and for room for
+/// the last wipe.
+const ENDS: usize = 150;
 
 /// The nemesis ([module docs](self)).
 pub struct LateMove {
@@ -138,12 +144,12 @@ async fn strike(ctx: &FaultContext, journal: JournalRef) -> SimulationResult<boo
         return Ok(false);
     }
     let mut fed = BTreeSet::from([before.leader]);
-    let lost = others.swap_remove(ctx.random().random_range(0..others.len()));
-    fed.insert(lost);
+    let wiped_first = others.swap_remove(ctx.random().random_range(0..others.len()));
+    fed.insert(wiped_first);
     while fed.len() <= outlives {
         fed.insert(others.swap_remove(ctx.random().random_range(0..others.len())));
     }
-    let Some(lost) = nodes.ip(lost).filter(|ip| has_room(ctx, &[*ip])) else {
+    let Some(lost) = nodes.ip(wiped_first).filter(|ip| has_room(ctx, &[*ip])) else {
         return Ok(false);
     };
     let Some(hunger) = Hunger::start(ctx, journal, &fed) else {
@@ -163,7 +169,7 @@ async fn strike(ctx: &FaultContext, journal: JournalRef) -> SimulationResult<boo
         return Ok(true);
     };
     ctx.reboot(lost, RebootKind::CrashAndWipe)?;
-    let Some(target) = moved_off(ctx, journal, &before.members, &fed).await? else {
+    let Some(target) = moved_off(ctx, journal, wiped_first, &fed).await? else {
         return Ok(true);
     };
     hunger.quiet(false);
@@ -180,18 +186,23 @@ async fn strike(ctx: &FaultContext, journal: JournalRef) -> SimulationResult<boo
     assert_sometimes!(waited, "journal-sim: a move waits for members that lag");
     // A move that ended keeps its members hungry until the last wipe.
     let hunger = ended().then_some(hunger);
-    let rest: BTreeSet<&str> = fed
-        .iter()
-        .filter_map(|task| nodes.ip(*task))
-        .filter(|ip| *ip != lost)
-        .collect();
+    fed.remove(&wiped_first);
+    let rest: BTreeSet<&str> = fed.iter().filter_map(|task| nodes.ip(*task)).collect();
     let rest: Vec<&str> = rest.into_iter().collect();
+    // The journal can move again before the wipe. The move that waited is over
+    // then too, and the configuration in force must outlive the wipe.
+    let over = || {
+        Leading::last(ctx, journal).is_some_and(|now| {
+            let lost = now.members.intersection(&fed).count();
+            now.at_rest() && lost <= self::outlives(ctx, journal, now.members.len())
+        })
+    };
     looks = ENDS;
-    while looks > 0 && !(ended() && has_room(ctx, &rest)) && !ctx.chaos_shutdown().is_cancelled() {
+    while looks > 0 && !(over() && has_room(ctx, &rest)) && !ctx.chaos_shutdown().is_cancelled() {
         pause(ctx, TRY_MS).await?;
         looks -= 1;
     }
-    if !ended() || !has_room(ctx, &rest) {
+    if !over() || !has_room(ctx, &rest) {
         return Ok(true);
     }
     let mut wiped = 0;
@@ -254,12 +265,13 @@ impl Nodes<'_> {
     }
 }
 
-/// Waits until a leader runs a configuration other than `before` that keeps
-/// too few `fed` members to hold the prefix alone: its members.
+/// Waits until a leader runs a configuration without the node `lost`: its
+/// members, when it keeps too few `fed` ones to hold the prefix alone. A move
+/// that keeps `lost` (another node was replaced) does not end the wait.
 async fn moved_off(
     ctx: &FaultContext,
     journal: JournalRef,
-    before: &BTreeSet<TaskId>,
+    lost: TaskId,
     fed: &BTreeSet<TaskId>,
 ) -> SimulationResult<Option<BTreeSet<TaskId>>> {
     for _ in 0..STARTS {
@@ -268,7 +280,7 @@ async fn moved_off(
             break;
         }
         let now = Leading::last(ctx, journal);
-        if let Some(now) = now.filter(|now| now.members != *before) {
+        if let Some(now) = now.filter(|now| !now.members.contains(&lost)) {
             let stay = now.members.intersection(fed).count();
             let few = stay <= outlives(ctx, journal, now.members.len());
             return Ok(few.then_some(now.members));

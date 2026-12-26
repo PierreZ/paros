@@ -10,6 +10,7 @@ use std::process::Command;
 
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
+use paros_client::CellId;
 use paros_client::variables::VARIABLES;
 use parosd::flags::{BadFlags, Flags};
 
@@ -42,6 +43,18 @@ fn the_flags_name_a_machine() {
 }
 
 #[test]
+fn a_machine_is_for_one_cell_or_for_any() {
+    let line = "parosd --listen 127.0.0.1:1 --data d";
+    let cell = |line: &str| parse(line).map(|flags| flags.settings().expect("a machine").cell);
+    assert_eq!(cell(line), Ok(None));
+    let id = |text: &str| cell(&format!("{line} --cell-id {text}"));
+    assert_eq!(id("00000000000000ce"), Ok(Some(CellId(0xCE))));
+    for wrong in ["0000000000000000", "ce", "cell-1"] {
+        assert_eq!(id(wrong), Err(ErrorKind::ValueValidation), "{wrong}");
+    }
+}
+
+#[test]
 fn the_log_has_a_level() {
     let level = |level: &str| {
         let line = format!("parosd --listen 127.0.0.1:1 --data d --log {level}");
@@ -58,6 +71,24 @@ fn an_address_that_nobody_can_call_is_refused() {
         let refused = flags.settings().map(|settings| settings.socket);
         assert_eq!(refused, Err(BadFlags::Listen(socket(listen))), "{listen}");
     }
+}
+
+#[test]
+fn the_metrics_have_a_port_of_their_own() {
+    let metrics = |at: &str| {
+        let line = format!("parosd --listen 127.0.0.1:4501 --data d --metrics {at}");
+        let flags = parse(&line).expect("flags");
+        flags.settings().map(|_| flags.metrics)
+    };
+    // To answer on every address of the host is fine here.
+    for at in ["127.0.0.1:5501", "0.0.0.0:5501"] {
+        assert_eq!(metrics(at), Ok(Some(socket(at))));
+    }
+    for at in ["127.0.0.1:0", "127.0.0.1:4501", "0.0.0.0:4501"] {
+        assert_eq!(metrics(at), Err(BadFlags::Metrics(socket(at))), "{at}");
+    }
+    let none = parse("parosd --listen 127.0.0.1:4501 --data d").expect("flags");
+    assert_eq!(none.metrics, None);
 }
 
 #[test]
@@ -141,9 +172,11 @@ fn a_known_variable_with_a_wrong_value_gets_the_error_of_the_value() {
     for (name, value, error) in [
         ("PAROS_CELL", "machine-2", "invalid value 'machine-2'"),
         ("PAROSD_LOG", "loud", "invalid value 'loud'"),
+        ("PAROS_CELL_ID", "ce", "invalid value 'ce'"),
         // The next ones are right: the address is what parosd refuses.
         ("PAROSD_LOG", "info", "is not an address"),
         ("PAROS_CELL", "127.0.0.1:4502", "is not an address"),
+        ("PAROS_CELL_ID", "00000000000000ce", "is not an address"),
         ("PAROS_TIMEOUT", "3", "is not an address"),
         ("PAROSITE", "3", "is not an address"),
     ] {

@@ -8,7 +8,7 @@ use std::time::Duration;
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
 use clap_complete::Shell;
-use paros_client::{Formed, Seq, TenantName, Value};
+use paros_client::{CellId, Formed, Seq, TenantName, Value};
 use parosctl::data::{committed, escaped, lines, numbered, objects};
 use parosctl::program::Error;
 use parosctl::{
@@ -37,7 +37,7 @@ fn the_definition_is_sound() {
 #[test]
 fn a_person_types_a_command() {
     let acme = || TenantName::new("acme").expect("a name");
-    let journal = || path("acme/orders");
+    let journal = || path("acme/default/orders");
     let read = |range| {
         Command::Journal(JournalCommand::Read {
             journal: journal(),
@@ -58,15 +58,15 @@ fn a_person_types_a_command() {
         ),
         ("tenant list", Command::Tenant(TenantCommand::List)),
         (
-            "journal claim acme/orders",
+            "journal claim acme/default/orders",
             Command::Journal(JournalCommand::Claim { journal: journal() }),
         ),
         (
-            "journal release acme/orders",
+            "journal release acme/default/orders",
             Command::Journal(JournalCommand::Release { journal: journal() }),
         ),
         (
-            "journal create acme/orders",
+            "journal create acme/default/orders",
             Command::Journal(JournalCommand::Create { journal: journal() }),
         ),
         (
@@ -74,20 +74,20 @@ fn a_person_types_a_command() {
             Command::Journal(JournalCommand::List { tenant: acme() }),
         ),
         (
-            "journal write acme/orders one -- -two",
+            "journal write acme/default/orders one -- -two",
             write(&["one", "-two"]),
         ),
-        ("journal write acme/orders", write(&[])),
-        ("journal read acme/orders", read(Range::default())),
+        ("journal write acme/default/orders", write(&[])),
+        ("journal read acme/default/orders", read(Range::default())),
         (
-            "journal read acme/orders --from 4",
+            "journal read acme/default/orders --from 4",
             read(Range {
                 from: Some(4),
                 ..Range::default()
             }),
         ),
         (
-            "journal read acme/orders --limit 2 --follow",
+            "journal read acme/default/orders --limit 2 --follow",
             read(Range {
                 from: None,
                 limit: Some(2),
@@ -105,14 +105,18 @@ fn a_person_types_a_command() {
             Command::Status(Level::Tenant { tenant: acme() }),
         ),
         (
-            "status journal acme/orders",
+            "status journal acme/default/orders",
             Command::Status(Level::Journal { journal: journal() }),
         ),
     ] {
         let line = format!("parosctl --cell 10.0.1.1:4500,10.0.1.2:4500 {line}");
         let machines = vec![socket(1), socket(2)];
         let listen = None;
-        let reach = Reach { machines, listen };
+        let reach = Reach {
+            machines,
+            cell_id: None,
+            listen,
+        };
         let cli = Cli {
             reach,
             timeout: Duration::from_secs(30),
@@ -165,11 +169,15 @@ fn a_bad_line_is_refused() {
             ErrorKind::ValueValidation,
         ),
         (
-            "--cell 10.0.1.1:4500 journal create a/b/c",
+            "--cell 10.0.1.1:4500 journal create acme/orders",
             ErrorKind::ValueValidation,
         ),
         (
-            "--cell 10.0.1.1:4500 journal read acme/orders --limit 0",
+            "--cell 10.0.1.1:4500 journal create a/b/c/d",
+            ErrorKind::ValueValidation,
+        ),
+        (
+            "--cell 10.0.1.1:4500 journal read acme/default/orders --limit 0",
             ErrorKind::ValueValidation,
         ),
         (
@@ -183,7 +191,7 @@ fn a_bad_line_is_refused() {
         ("--version", ErrorKind::DisplayVersion),
         ("help journal write", ErrorKind::DisplayHelp),
         (
-            "--cell 10.0.1.1:4500 journal read acme/orders --from -1",
+            "--cell 10.0.1.1:4500 journal read acme/default/orders --from -1",
             ErrorKind::UnknownArgument,
         ),
         (
@@ -237,14 +245,14 @@ NODE           STATE
 
 #[test]
 fn write_prints_where_the_records_are() {
-    let one = committed(&path("acme/orders"), Seq(0), 1, 12);
-    let text = "Journal acme/orders: 1 record written, position 0 (12 ms)\n";
+    let one = committed(&path("acme/default/orders"), Seq(0), 1, 12);
+    let text = "Journal acme/default/orders: 1 record written, position 0 (12 ms)\n";
     assert_eq!(one.text, text);
-    let three = committed(&path("acme/orders"), Seq(4), 3, 12);
-    let text = "Journal acme/orders: 3 records written, positions 4 to 6 (12 ms)\n";
+    let three = committed(&path("acme/default/orders"), Seq(4), 3, 12);
+    let text = "Journal acme/default/orders: 3 records written, positions 4 to 6 (12 ms)\n";
     assert_eq!(three.text, text);
     let json = json!({
-        "journal": "acme/orders", "records": 3, "first_position": 4, "last_position": 6, "millis": 12,
+        "journal": "acme/default/orders", "records": 3, "first_position": 4, "last_position": 6, "millis": 12,
     });
     assert_eq!(three.json, json);
 }
@@ -253,14 +261,31 @@ fn write_prints_where_the_records_are() {
 fn an_error_names_the_thing_and_the_next_step() {
     let cli = parse("parosctl tenant list").expect("a right line");
     let error = Error::Command(CommandError::NoJournal {
-        path: path("acme/ordres"),
-        near: Some(path("acme/orders")),
+        path: path("acme/default/ordres"),
+        near: Some(Box::new(path("acme/default/orders"))),
     });
     let json = json!({"error": {
         "code": "journal_not_found",
-        "message": "journal acme/ordres does not exist",
-        "hint": "Did you mean acme/orders?\nSee all: parosctl journal list acme",
-        "did_you_mean": "acme/orders",
+        "message": "journal acme/default/ordres does not exist",
+        "hint": "Did you mean acme/default/orders?\nSee all: parosctl journal list acme",
+        "did_you_mean": "acme/default/orders",
+    }});
+    assert_eq!(error.json(&cli), json);
+    // The same error of a list with an address of another cell.
+    let Error::Command(error) = error else {
+        unreachable!("it is the error of a command");
+    };
+    let error = Error::Command(CommandError::AmongOthers {
+        error: Box::new(error),
+        others: [(([10, 0, 0, 6], 4500).into(), CellId(0xCF))].into(),
+    });
+    let json = json!({"error": {
+        "code": "journal_not_found",
+        "message": "journal acme/default/ordres does not exist",
+        "hint": "The address 10.0.0.6:4500 is in another cell: 00000000000000cf.\n\
+                 Did you mean acme/default/orders?\nSee all: parosctl journal list acme",
+        "did_you_mean": "acme/default/orders",
+        "in_other_cells": {"10.0.0.6:4500": "00000000000000cf"},
     }});
     assert_eq!(error.json(&cli), json);
 }
@@ -287,4 +312,19 @@ fn read_prints_one_line_for_each_record() {
     assert_eq!(lines(&records.map(Value::from)), expected);
     assert_eq!(escaped("é\u{9f}€".as_bytes()), "é\\xc2\\x9f€");
     assert_eq!(escaped(b"\xe2\x82a"), "\\xe2\\x82a");
+}
+
+#[test]
+fn a_name_with_no_namespace_says_the_whole_name() {
+    let error = |text: &str| {
+        let parsed: Result<JournalPath, _> = text.parse();
+        parsed.expect_err("no name").to_string()
+    };
+    let three = "a journal is named tenant/namespace/journal";
+    let whole = format!("{three}. Did you mean beta/default/bills?");
+    assert_eq!(error("beta/bills"), whole);
+    // The tenant of paros has no namespace `default`.
+    for text in ["bills", "beta/", "beta/default/bills/a", "paros/control"] {
+        assert_eq!(error(text), format!("{three}, as in acme/default/orders"));
+    }
 }

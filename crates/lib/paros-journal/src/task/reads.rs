@@ -48,6 +48,11 @@ pub(crate) struct Reads {
 }
 
 impl Reads {
+    /// How many reads wait.
+    pub(crate) fn held(&self) -> usize {
+        self.reading.len()
+    }
+
     /// Takes the `PreRead` or `Read` `message` of the handle at `reply_to`
     /// at tick `now`, with the pages that its reads ask for.
     ///
@@ -130,7 +135,8 @@ pub(crate) fn page(
             view: page.state,
         },
         LogRead::Truncated(view) => ClientAnswer::Truncated(view),
-        LogRead::NotHeld => ClientAnswer::NotServed,
+        // The journal keeps every record in memory (`Limits::window_bytes`).
+        LogRead::OnDisk(_) | LogRead::NotHeld => ClientAnswer::NotServed,
     }
 }
 

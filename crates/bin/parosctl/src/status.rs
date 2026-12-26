@@ -38,23 +38,29 @@ mod views;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 
-use paros_client::{Description, JournalName, MachineId, TenantName};
+use paros_client::{
+    CellId, Description, JournalName, MachineId, NamespacePath, TenantName, UniverseId,
+};
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
 use paros_control::cell::{IndexRole, Task};
 use paros_journal::config::Role;
 use paros_journal::wire::Members;
 use paros_protocol::Health;
 
+use crate::JournalPath;
+
 pub use gather::{FACTS, LONGEST, gather};
 pub(crate) use gather::{Limits, gather_about};
+pub(crate) use views::in_other_cell;
 pub use views::{cell, view};
-
-/// What stands for the tenant of the two journals of the cell.
-const OF_CELL: &str = "(cell)";
 
 /// What the calls answered.
 #[derive(Clone, Debug)]
 pub struct Facts {
+    /// The cell that answered.
+    pub cell: Option<CellId>,
+    /// The universe of the cell.
+    pub universe: Option<UniverseId>,
     /// Each address that the tool asked, and what answered there.
     pub asked: BTreeMap<SocketAddr, Asked>,
     /// Every machine of the cell, or `None` when no machine gave them.
@@ -67,9 +73,9 @@ pub struct Facts {
     pub control: JournalFact,
     /// The journal of the election.
     pub election: JournalFact,
-    /// The tenants, each with its journals. `None` is a list that no machine
-    /// gave.
-    pub tenants: Option<BTreeMap<TenantName, Option<BTreeMap<JournalName, JournalFact>>>>,
+    /// The tenants of the persons, each with its journals. `None` is a list that no
+    /// machine gave.
+    pub tenants: Option<BTreeMap<TenantName, Option<BTreeMap<JournalPath, JournalFact>>>>,
 }
 
 /// What answered the tool at an address.
@@ -77,10 +83,21 @@ pub struct Facts {
 pub enum Asked {
     /// Nothing.
     Silent,
+    /// Nothing, in a time too short to say that no machine is there.
+    Late,
     /// A machine that did not say its id.
     Answers,
     /// This machine.
     Is(MachineId),
+    /// A machine of another cell.
+    OtherCell(CellId),
+}
+
+impl Asked {
+    /// Whether no machine of this cell answered.
+    fn is_silent(self) -> bool {
+        matches!(self, Self::Silent | Self::Late | Self::OtherCell(_))
+    }
 }
 
 /// One machine, as the cell holds it.
@@ -110,9 +127,9 @@ pub struct JournalFact {
     pub description: Option<Description>,
     /// Its members in force, or `None` when no node said them.
     pub members: Option<Members>,
-    /// It got one call for each of its nodes, and no leader answered. While
-    /// this is `false` and a fact is absent, nobody knows whether the journal
-    /// answers: no call said its machines, or the time of the command was over.
+    /// Each of its nodes was asked, with the time to answer, and no leader answered.
+    /// While this is `false` and a fact is absent, nobody knows whether the journal
+    /// answers: no call said its machines, or the command had too little time.
     pub silent: bool,
     /// Its first position and its next one, or `None` when no node said them.
     pub records: Option<(u64, u64)>,
@@ -197,8 +214,7 @@ pub struct MachineLine {
 /// One journal of a [`Report`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JournalLine {
-    /// Its name with the one of its tenant. The tenant of the two journals
-    /// of the cell is `(cell)`.
+    /// Its whole name, `tenant/namespace/journal`.
     pub name: String,
     /// Its state.
     pub state: JournalState,
@@ -277,8 +293,18 @@ pub enum Controller {
 /// The state of a cell.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
-    /// Each address that the tool asked, and whether it answered.
+    /// The cell, or `None` when no machine said it. When nothing of the cell
+    /// answered, it is the one that the person asked for.
+    pub cell: Option<CellId>,
+    /// The universe of the cell.
+    pub universe: Option<UniverseId>,
+    /// Each address that the tool asked, and whether a machine of the cell
+    /// answered.
     pub asked: BTreeMap<SocketAddr, bool>,
+    /// The addresses where a machine of another cell answered.
+    pub others: BTreeMap<SocketAddr, CellId>,
+    /// Whether an address had a time too short to say that no machine is there.
+    pub late: bool,
     /// Every machine, in the order of the addresses. A machine that lost its
     /// disk comes after the one that took its address.
     pub machines: Option<Vec<MachineLine>>,
@@ -345,10 +371,18 @@ pub fn report(facts: &Facts) -> Report {
     };
     let at = facts.controller.as_ref().map(|one| one.socket);
     let controller = at.map_or(facts.named, Controller::At);
+    let other = |(socket, asked): (&SocketAddr, &Asked)| match asked {
+        Asked::OtherCell(cell) => Some((*socket, *cell)),
+        Asked::Silent | Asked::Late | Asked::Answers | Asked::Is(_) => None,
+    };
     Report {
+        cell: facts.cell,
+        universe: facts.universe,
         asked: (facts.asked.iter())
-            .map(|(socket, asked)| (*socket, *asked != Asked::Silent))
+            .map(|(socket, asked)| (*socket, !asked.is_silent()))
             .collect(),
+        others: facts.asked.iter().filter_map(other).collect(),
+        late: facts.asked.values().any(|asked| *asked == Asked::Late),
         machines: facts.machine_lines(known.as_deref()),
         controller,
         tenants: facts.tenants.as_ref().map(BTreeMap::len),
@@ -374,9 +408,9 @@ struct Seats {
     nodes: BTreeMap<u64, Seat>,
     /// The matchmakers in force.
     matchmakers: BTreeMap<u64, Seat>,
-    /// The nodes that can replace one.
+    /// The other nodes that the cell booked.
     spare_nodes: Vec<MachineId>,
-    /// The matchmakers that can replace one.
+    /// The other matchmakers that the cell booked.
     spare_matchmakers: Vec<MachineId>,
     /// The tasks of each role with an index.
     index: BTreeMap<IndexRole, Vec<Seat>>,
@@ -408,15 +442,15 @@ impl Seats {
             of_role.push(placed(seat.task(), on));
         }
         let set = now.matchmakers.members();
-        let pool: BTreeSet<_> = now.pool.iter().collect();
-        let spare_nodes = pool.into_iter().filter(|id| !now.members.contains(id));
+        if !now.pool.iter().all(|id| nodes.contains_key(id)) {
+            return None;
+        }
+        // The pool can miss a node that the cell booked, until the leader learns of
+        // it. The node is a spare already, and its machine can be down.
+        let spare_nodes = nodes.iter().filter(|(id, _)| !now.members.contains(id));
         let spare_matchmakers = matchmakers.iter().filter(|(id, _)| !set.contains(id));
         Some(Self {
-            spare_nodes: with_store(
-                spare_nodes
-                    .map(|id| nodes.get(id).copied())
-                    .collect::<Option<Vec<_>>>()?,
-            ),
+            spare_nodes: with_store(spare_nodes.map(|(_, seat)| *seat).collect()),
             spare_matchmakers: with_store(spare_matchmakers.map(|(_, seat)| *seat).collect()),
             nodes: (now.members.iter())
                 .map(|id| Some((id.0, *nodes.get(id)?)))
@@ -529,16 +563,27 @@ fn worst(config: &AcceptorConfig<u64>, up: &BTreeSet<u64>) -> Option<usize> {
 impl Facts {
     /// Each journal with its name, those of the cell first.
     fn named(&self) -> Vec<(String, &JournalFact)> {
-        let mut named = vec![
-            (format!("{OF_CELL}/control"), &self.control),
-            (format!("{OF_CELL}/election"), &self.election),
-        ];
-        for (tenant, journals) in self.tenants.iter().flatten() {
-            for (name, fact) in journals.iter().flatten() {
-                named.push((format!("{tenant}/{name}"), fact));
+        let mut named = self.own().to_vec();
+        for journals in self.tenants.iter().flat_map(BTreeMap::values) {
+            for (path, fact) in journals.iter().flatten() {
+                named.push((path.to_string(), fact));
             }
         }
         named
+    }
+
+    /// The two journals of the cell itself, in a namespace of the tenant of paros. No
+    /// call of a tenant gives them, because they answer also with no control journal.
+    fn own(&self) -> [(String, &JournalFact); 2] {
+        let of = self.cell.map_or_else(
+            || format!("{}/cell-unknown", TenantName::paros()),
+            |cell| NamespacePath::of_cell(cell).to_string(),
+        );
+        let own = [
+            (JournalName::control(), &self.control),
+            (JournalName::election(), &self.election),
+        ];
+        own.map(|(name, fact)| (format!("{of}/{name}"), fact))
     }
 
     /// The state of the machine `id` at `socket`.
@@ -548,6 +593,10 @@ impl Facts {
             return MachineState::Lost;
         }
         let health = (self.controller.as_ref()).map(|controller| controller.health.get(&id));
+        let is_silent = self
+            .asked
+            .get(&socket)
+            .is_some_and(|asked| asked.is_silent());
         match (health, self.asked.get(&socket)) {
             // The controller knows the other one, so the list of the machines
             // is an old one.
@@ -555,12 +604,12 @@ impl Facts {
                 MachineState::Unknown
             }
             (_, Some(Asked::Is(other))) if *other != id => MachineState::New,
-            (Some(Some(Health::Silent)), _) | (None, Some(Asked::Silent)) => MachineState::Silent,
+            (Some(Some(Health::Silent)), _) => MachineState::Silent,
+            (None, Some(Asked::Late)) => MachineState::Unknown,
+            (None, _) if is_silent => MachineState::Silent,
             (None, Some(Asked::Is(_))) if known.is_some() => MachineState::Answers,
             // The controller sees the death of a machine a little later.
-            (Some(Some(Health::Answers)), asked) if asked != Some(&Asked::Silent) => {
-                MachineState::Answers
-            }
+            (Some(Some(Health::Answers)), _) if !is_silent => MachineState::Answers,
             _ => MachineState::Unknown,
         }
     }

@@ -161,10 +161,10 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
         let mut positions = BTreeMap::new();
         let mut next = 0;
         let replayed = journal
-            .replay(..)
+            .replay(.., u64::MAX)
             .await
             .map_err(|e| device_failed("the store of a matchmaker does not read", &e, &e))?;
-        for (position, read) in replayed {
+        for (position, read) in replayed.entries {
             // A damaged record of a matchmaker loses its state: the store
             // refuses, and never repairs the record in place.
             let entry =

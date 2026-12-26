@@ -36,6 +36,7 @@ mod silent;
 mod sites;
 mod steady;
 pub mod trace;
+mod window;
 mod writers;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -44,8 +45,10 @@ use std::fmt::Write as _;
 use paros_consensus::types::fnv1a;
 
 use moonpool_walk::{Cx, Model, Phase, sometimes};
+use paros_consensus::Storage as _;
 use paros_consensus::batcher::Unbatcher;
 use paros_consensus::contract::ResultBatch;
+use paros_consensus::contract::mem_storage::MemStorage;
 use paros_consensus::contract::message::Audience;
 use paros_consensus::contract::write::{AcceptorWrite, MustSync};
 use paros_consensus::journal::{
@@ -78,7 +81,7 @@ pub use readers::READ_ANSWERED;
 pub use removed::REMOVED_LEADER_ENDS;
 pub use silent::{READ_PAST_SILENCE, ROW_SERVES};
 pub use steady::{PROXY_SERVES, STEADY_LEADER, WRITES_ADVANCE};
-pub use trace::{ClusterEvent, Cmd, Rule, Spec, TAUGHT};
+pub use trace::{ClusterEvent, Cmd, Rule, Spec, TAUGHT, handover_labels, log_labels};
 pub use writers::WRITER_ANSWERED;
 
 /// The coverage sites of the cluster. A walk names the ones its flavor must
@@ -287,6 +290,12 @@ pub mod reach {
     /// A deposed leader beat on while the later configuration, whose GC
     /// floor was effective, chose slots ([`super::Steer::OldLeader`]).
     pub const OLD_SIDE: &str = "cluster: an old leader beats on after a later GC floor";
+    /// A driver read an old learned record back for a party that waited.
+    pub const RECALLED: &str = "cluster: a party gets an old record from its disk";
+    /// A driver was late with the old records that a party waited for.
+    pub const RECALL_LATE: &str = "cluster: a party waits for its slow disk";
+    /// The old record that a node waited for was damaged.
+    pub const RECALL_DAMAGED: &str = "cluster: an old record is damaged";
     /// A leader misses more than one slot that its replicas hold, once the
     /// faults stopped ([`super::Steer::BehindReplicas`]).
     pub const BEHIND_REPLICAS: &str = "cluster: a leader is behind its replicas in the calm";
@@ -859,7 +868,9 @@ impl Model for Cluster {
                         if let Message::Nack { from, floor, .. } = &msg {
                             self.tracer.taught(id, *from, *floor);
                         }
-                        let node = self.node_mut(id).live.as_mut().expect("a live node");
+                        let node = self.nodes[Self::index(id.0)].live.as_mut();
+                        let node = node.expect("a live node");
+                        self.tracer.counts(node, &msg);
                         node.step(msg);
                     }
                     Wire::MatchReply(reply) => {
@@ -1121,6 +1132,11 @@ impl Model for Cluster {
     fn check(&mut self) {
         for site in &self.nodes {
             let Some(node) = &site.live else { continue };
+            window::judge_durable(node.replica(), &site.disk, |s| site.durable_learned(s));
+            for (slot, command) in window::old_records(node.replica(), &site.disk) {
+                self.ledger
+                    .learned(&format!("node {}", site.id.0), slot, &command);
+            }
             for (slot, command) in node.chosen_commands() {
                 self.ledger
                     .learned(&format!("node {}", site.id.0), slot, command);
@@ -1138,6 +1154,11 @@ impl Model for Cluster {
         }
         for site in &self.replicas {
             let Some(replica) = &site.live else { continue };
+            window::judge_durable(replica.replica(), &site.disk, |s| site.durable_learned(s));
+            for (slot, command) in window::old_records(replica.replica(), &site.disk) {
+                self.ledger
+                    .learned(&format!("replica {}", site.id.0), slot, &command);
+            }
             for (slot, command) in replica.chosen_commands() {
                 self.ledger
                     .learned(&format!("replica {}", site.id.0), slot, command);
@@ -1731,6 +1752,7 @@ impl Cluster {
             let crash_before = chaos && cx.rng().chance(1, self.crash_odds);
             let crash_between = chaos && cx.rng().chance(1, CRASH_ODDS);
             let mutant = self.flavor.mutant;
+            self.recall_node(id, cx);
             let site = self.node_mut(id);
             let Some(node) = site.live.as_mut() else {
                 return;
@@ -1738,7 +1760,7 @@ impl Cluster {
             // A node sends to the pool it knows, which a late node may not
             // be in yet.
             let pool = node.pool().to_vec();
-            let seen = Seen::of(node);
+            let seen = Seen::of(node, &site.disk);
             let known = Known::of(node);
             let ready = node.ready();
             let digest = node_digest(id, &ready);
@@ -1975,8 +1997,13 @@ impl Cluster {
                         .iter()
                         .find(|c| c.slot.0 == s)
                         .map(|c| &c.command)
-                })?;
-                Some((Slot(s), Cmd::of(command)))
+                });
+                // An old record is only on disk.
+                let cmd = command.map(Cmd::of).or_else(|| {
+                    let (_, command) = site.disk.learned(Slot(s))?;
+                    Some(Cmd::of(&command))
+                });
+                Some((Slot(s), cmd?))
             })
             .collect();
         // The basis of a plain node is its static configuration, bound to
@@ -2471,10 +2498,28 @@ impl Cluster {
         }
     }
 
+    /// Oracle 5 on the whole table that the replica gathered from the pages of a
+    /// trim point, and the watermarks that it reports.
+    fn judge_replica_writes(&mut self, id: NodeId, who: &str, writes: &[WriteOp]) {
+        for op in writes {
+            match op {
+                WriteOp::TrimmedTo { point, state } => {
+                    self.ledger.jumped(who, *point, state);
+                }
+                WriteOp::Report(watermark) => {
+                    self.ledger.reported(who, *watermark);
+                    self.seats.reported(id, *watermark);
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn drain_replica(&mut self, id: NodeId, cx: &mut Cx<'_, Self>) {
         let pool = self.pool.clone();
         let who = format!("replica {}", id.0);
         for _ in 0..DRAIN_LIMIT {
+            self.recall_replica(id, cx);
             let site = self.replica_mut(id);
             let Some(replica) = site.live.as_mut() else {
                 return;
@@ -2492,13 +2537,13 @@ impl Cluster {
             let committed = ready.committed().to_vec();
             let mut results = ready.results().to_vec();
             let read_states = ready.read_states().to_vec();
-            ready.advance();
             if writes.is_empty()
                 && out.is_empty()
                 && committed.is_empty()
                 && results.is_empty()
                 && read_states.is_empty()
             {
+                replica.ready().advance();
                 self.fold_digest(digest);
                 return;
             }
@@ -2513,25 +2558,16 @@ impl Cluster {
             if synced {
                 site.sync();
             }
+            // The core kept the batch: it lets go of old records only here, when
+            // the report that covers them is durable.
+            let replica = site.live.as_mut().expect("it runs still");
+            replica.ready().advance();
             for event in trace::replica_writes(id, &writes, true) {
                 cx.record(event);
             }
             let index = site.disk.hard_state().chosen_index;
             self.fold_digest(digest);
-            // Oracle 5 on the whole table that the replica gathered from
-            // the pages of a trim point.
-            for op in &writes {
-                match op {
-                    WriteOp::TrimmedTo { point, state } => {
-                        self.ledger.jumped(&who, *point, state);
-                    }
-                    WriteOp::Report(watermark) => {
-                        self.ledger.reported(&who, *watermark);
-                        self.seats.reported(id, *watermark);
-                    }
-                    _ => {}
-                }
-            }
+            self.judge_replica_writes(id, &who, &writes);
             self.ledger.disk_chosen(&who, index);
             if synced {
                 self.ledger.synced(&who, index);
@@ -3494,7 +3530,7 @@ struct Seen {
     /// skips them.
     known: Vec<(Slot, Cmd)>,
     /// The configurations of an open campaign (`H_b`), that a `Prepare`
-    /// of the batch opens Phase 1 over.
+    /// of the batch opens Phase 1 over, or the ones of a leader but its own.
     prior: Vec<Vec<NodeId>>,
     /// Whether a leader's move holds an open fence Phase 1.
     fenced: bool,
@@ -3502,20 +3538,25 @@ struct Seen {
 }
 
 impl Seen {
-    fn of(node: &ColocatedNode) -> Self {
+    fn of(node: &ColocatedNode, disk: &MemStorage) -> Self {
         let leading = node.is_leader().then(|| {
             let frontier = node.proposer().authority().fence().map_or(0, |s| s.0 + 1);
             (node.ballot(), Slot(frontier))
         });
         let known = leading.map_or_else(Vec::new, |(_, frontier)| {
-            node.chosen_commands()
+            let old = window::old_records(node.replica(), disk);
+            let old = old.iter().map(|(slot, command)| (*slot, command));
+            old.chain(node.chosen_commands())
                 .take_while(|(s, _)| *s < frontier)
                 .map(|(s, command)| (s, Cmd::of(command)))
                 .collect()
         });
-        let prior = node.proposer().election().map_or_else(Vec::new, |e| {
-            e.prior().iter().map(|c| c.members().to_vec()).collect()
-        });
+        let members = |config: &AcceptorConfig| config.members().to_vec();
+        let prior = match (node.proposer().election(), node.configs_in_force()) {
+            (Some(election), _) => election.prior().iter().map(members).collect(),
+            (None, Some((prior, _))) => prior.into_iter().map(members).collect(),
+            (None, None) => Vec::new(),
+        };
         Self {
             leading,
             known,

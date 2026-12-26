@@ -39,7 +39,13 @@ recorders and the judges of journal-sim, and the truth of election-sim.
 - `src/rot.rs` → the fault that ruins the store of one node, at the levels
   with rot.
 - `src/journals.rs` → the judges of journal-sim on each journal of the cell.
-- `src/wall.rs` → the judge "wall": what a tenant sees of the other ones.
+- `src/wall.rs` → the judge "wall": what a namespace sees of the other ones.
+- `src/guest.rs` → the judge "paros": a person changes nothing in the tenant `paros`.
+- `src/neighbour.rs` → a second whole cell in one run, with its own program and
+  its own `Record`, and the judge "cell": no machine and no call crosses from one to
+  the other.
+- `src/numbers.rs` → `Numbers`, the metrics output of one life of a machine and what
+  the harness counted by itself, and the judge "numbers".
 - `src/ledger.rs` → what the program wrote, and its judge.
 - `src/must_reach.rs` → what the runs must reach, for each test and for a night.
 - `src/planted.rs` → the breaks that a judge must turn red.

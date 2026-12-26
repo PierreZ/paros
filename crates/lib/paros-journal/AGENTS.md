@@ -13,7 +13,8 @@ Each module's doc (`//!`) says what it does and why; read it before you change t
 |---|---|
 | the configuration of a journal, its limits and tunables, the address of each node | `src/config.rs`, `src/config/address_book.rs` |
 | the storage, network, clock and random values that a program gives | `src/ports.rs` |
-| the numbers of a disk and of a network | `src/measured.rs` |
+| the numbers of a disk and of a network, and the answers to clients | `src/measured.rs` |
+| the numbers of a node and of a controller | `src/numbers.rs` |
 | the packets between tasks and handles | `src/wire.rs` |
 | what the journal declares to a simulation (`shard!`), and when a declaration ends | `src/shard.rs` |
 | one loop for each role: node, matchmaker, controller, batcher, unbatcher | `src/task.rs`, `src/task/` |

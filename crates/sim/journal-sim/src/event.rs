@@ -41,7 +41,7 @@ use std::time::Duration;
 
 use moonpool_sim::StateHandle;
 
-use crate::operation::{Answer, Change, ChangeAnswer, Digest, Operation};
+use crate::operation::{Answer, Change, ChangeAnswer, Digest, Operation, Seq};
 use store::{MatchmakerImage, MatchmakerWrite, NodeImage, NodeWrite};
 
 /// Which journal of the run: the number of its id. A run with one journal
@@ -634,6 +634,15 @@ type Registries = Arc<Mutex<BTreeMap<JournalRef, Registry>>>;
 /// A matchmaker set: its generation and its members.
 type MatchmakerSet = (u64, Vec<MatchmakerRef>);
 
+/// The truncate that a strike asks a client for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ask {
+    /// Up to the middle of the records that the client sees.
+    Any,
+    /// Up to this position.
+    UpTo(Seq),
+}
+
 /// The registry of one journal of a run: its event stream, in memory,
 /// outside the simulated processes. A clone shares the same stream.
 #[derive(Clone, Debug, Default)]
@@ -652,9 +661,43 @@ pub struct Registry {
     promised: Arc<Mutex<Option<Ballot>>>,
     /// The matchmaker set in force ([`Registry::matchmakers_in_force`]).
     matchmakers: Arc<Mutex<Option<MatchmakerSet>>>,
+    /// The truncate that a strike asks a client for
+    /// ([`Registry::ask_truncate`]).
+    asked: Arc<Mutex<Option<Ask>>>,
 }
 
 impl Registry {
+    /// Asks the clients of the journal for a truncate, or takes an ask back.
+    /// The next client that draws a call makes it, if this client can.
+    ///
+    /// # Panics
+    ///
+    /// A task panicked while it held the ask.
+    pub fn ask_truncate(&self, ask: Option<Ask>) {
+        *self
+            .asked
+            .lock()
+            .expect("the ask lock: a prior task panicked") = ask;
+    }
+
+    /// Takes the truncate that a strike asks for, if it leaves records of a
+    /// journal that holds `first` to `next`, as the truncates of a client do.
+    ///
+    /// # Panics
+    ///
+    /// A task panicked while it held the ask.
+    #[must_use]
+    pub fn asked_truncate(&self, first: Seq, next: Seq) -> Option<Ask> {
+        let mut asked = self
+            .asked
+            .lock()
+            .expect("the ask lock: a prior task panicked");
+        asked.take_if(|ask| match ask {
+            Ask::Any => next.0 > first.0 + 1,
+            Ask::UpTo(up_to) => first < *up_to && *up_to < next,
+        })
+    }
+
     /// The registry of `journal` in this iteration, created on the first
     /// call. Every process and the workload get the same one, and it
     /// survives reboots.

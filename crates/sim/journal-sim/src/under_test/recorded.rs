@@ -229,6 +229,10 @@ where
             "journal-sim: a node boots from a base that lost its metainfo"
         );
         assert_sometimes!(
+            image.sealed_outrun(),
+            "journal-sim: an old base reads well again above cleared slots"
+        );
+        assert_sometimes!(
             image.vote_ahead(),
             "journal-sim: a node boots with a vote above its stored promise"
         );
