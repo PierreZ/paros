@@ -1041,6 +1041,7 @@ dependencies = [
  "paros-consensus",
  "paros-controller",
  "paros-journal-port",
+ "paros-metrics",
  "serde",
 ]
 

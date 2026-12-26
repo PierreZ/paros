@@ -29,6 +29,7 @@ use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId};
 use paros_consensus::{NodeId, Value};
 use paros_journal::config::{Address, JournalConfig, Replication};
 use paros_journal::handle::{CallError, Handle};
+use paros_journal::measured::STORE_WRITES;
 use paros_journal::ports::Clock;
 use paros_journal::task::{Policy, TaskError};
 use paros_journal::wire::{ChangeRefusal, RetireWait};
@@ -92,6 +93,25 @@ fn main() {
         machines.clock.now().as_millis(),
         machines.sent()
     );
+    numbers(&machines);
+}
+
+/// What the tasks counted. A real program gives the same numbers to an output
+/// that an operator reads, for example `paros-metrics-prometheus`.
+fn numbers(machines: &Machines) {
+    println!("== the numbers of the tasks");
+    let writes = |role, outcome| {
+        let value = machines
+            .metrics
+            .value(STORE_WRITES.definition(), &[role, outcome]);
+        value.expect("a task of this role ran")
+    };
+    for role in ["node", "matchmaker"] {
+        let durable = writes(role, "ok");
+        println!("   writes of a {role}: {durable} durable");
+        assert!(durable > 0, "a {role} wrote to its disk");
+        assert_eq!(writes(role, "failed"), 0, "no disk of a {role} failed");
+    }
 }
 
 /// The four calls of the handle, each with what it shows.
