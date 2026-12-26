@@ -1,5 +1,5 @@
 # The `ci` profile is what the test jobs of `.github/workflows/rust.yml` and
-# `campaigns.yml` run (`test`, `models`, `coverage-shard`, `coverage`, the campaigns).
+# `campaigns.yml` run (`test`, `flavors`, `models`, `coverage-shard`, `coverage`, the campaigns).
 [profile.ci]
 fail-fast = false
 
