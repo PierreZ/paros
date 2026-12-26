@@ -1,0 +1,23 @@
+[package]
+name = "paros-metrics"
+description = "The numbers of a program behind a small interface: counters, levels and gauges with fixed labels, a store in memory, and the contract that each output keeps"
+version.workspace = true
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords.workspace = true
+categories.workspace = true
+# Agent notes stay in the repository, out of a packaged crate.
+exclude = ["AGENTS.md", "CLAUDE.md"]
+
+# A pure crate (layer 0 of `scripts/layers.sh`): no runtime, no I/O, no clock,
+# no random value and no dependency, so that every other layer can record.
+[dependencies]
+
+[lints]
+workspace = true

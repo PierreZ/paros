@@ -27,6 +27,8 @@ paros-controller.workspace = true
 # The trait of the four calls, which the handle implements for the
 # libraries above a journal (paros-replicated-state-machine).
 paros-journal-port = { path = "../paros-journal-port" }
+# The numbers of a task, for any output (`src/measured.rs`).
+paros-metrics = { path = "../paros-metrics" }
 moonpool-buggify = "0.9.0"
 serde = { version = "1", features = ["derive"], optional = true }
 # Pure std, no dependency, wasm-safe. At the version of every other moonpool
