@@ -26,6 +26,7 @@
 //!   [`work`] and [`lost`].
 //! - [`description`]: how to reach a journal, and its configuration.
 //! - [`health`]: which machines answer, [`View`].
+//! - [`load`]: how busy a machine is, [`Load`].
 //! - [`reign`]: when the controller may write, [`Reign`].
 //! - [`plan`]: what a cell is formed from, [`Plan`].
 //! - [`id`]: the names and the ids.
@@ -39,6 +40,7 @@ pub mod description;
 pub mod health;
 pub mod id;
 mod index;
+pub mod load;
 pub mod machine;
 pub mod placement;
 pub mod plan;
@@ -57,6 +59,7 @@ pub use id::{
     BadId, CellId, JournalName, MachineId, NamespaceName, NamespacePath, RequestId, TenantId,
     TenantName, UniverseId,
 };
+pub use load::{Load, Room};
 pub use machine::{Entry, Manifest, Start, Task, Work, lost, work};
 pub use placement::{Booking, Seats};
 pub use plan::{CellIds, Plan, WriteLimits};

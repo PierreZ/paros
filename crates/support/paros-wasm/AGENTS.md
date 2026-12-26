@@ -1,11 +1,38 @@
 # paros-wasm
 
-The engine of the site's `/paxos/` pages and live widgets: it runs `paros-consensus`, compiled to
-wasm, one step at a time. `publish = false`; `cdylib` for the wasm bundle, `rlib` for the native
-tests. Its one tool is the feature `paxos`, on by default, so clippy and nextest cover it.
-`scripts/build-wasm.sh` stages the bundle `paros_paxos` into `website/site/public/paxos/wasm/`.
+What the site runs as wasm. `publish = false`; `cdylib` for the bundles, `rlib` for the native
+tests. Each feature is one tool and one bundle, and both are on by default, so clippy and nextest
+cover them:
 
-## The rule
+- `paxos`: the engine of the `/paxos/` pages and live widgets. It runs `paros-consensus` one step
+  at a time. `scripts/build-wasm.sh` stages its bundle `paros_paxos` into
+  `website/site/public/paxos/wasm/`.
+- `cell`: a live cell, bundle `paros_cell`, staged into `website/site/public/playground/wasm/`. See
+  "The live cell".
+
+## The live cell
+
+`src/cell.rs` runs the library of `parosd` on five simulated nodes, and the library of `parosctl`
+for each command. One text crosses to the page: `Live::ask` takes a `Request` and gives a `Reply`,
+both JSON.
+
+- **The same code as the programs.** Nothing here is a model of `parosd`. A command goes through
+  the parser of `parosctl`. A limit of moonpool is fixed in moonpool.
+- **No fault without a visitor.** `buggify_activation(0.0)` and no chaos: each fault is an `Act`.
+  The group is `GroupFaults::Unprotected`, because the visitor may stop every node.
+- **One `Live` for each thread.** moonpool refuses a second one: free the old one, or end its worker.
+- **The seed gives the run.** The same seed and the same requests give the same replies, in the
+  browser too: `scripts/cell-in-chromium.mjs` holds Chromium to the replies of the native test.
+- No crate of `crates/sim` is in the bundle: it is a demo, not a judge.
+
+| Concern | File |
+|---|---|
+| the JSON contract, the bounds, the builder | `src/cell.rs` |
+| a node, and when it starts again | `src/cell/node.rs` |
+| the commands, side by side | `src/cell/operator.rs` |
+| the faults of the visitor | `src/cell/visitor.rs` |
+
+## The rule of the step-through engine
 
 **The core is never modified or forked.** The engine is a driver: it calls the public API of
 `paros-consensus` and holds no protocol rule of its own. A script only delivers, drops, copies,
@@ -63,19 +90,23 @@ plays. The tests of a guided exercise hold its dead ends to the list `DEAD_ENDS`
 
 ## Tests & gates
 
-Prefix each with `nix develop --command`. CI's `wasm` job runs the traces diff and the wasm
-build; clippy and nextest cover the crate through the workspace.
+Prefix each with `nix develop --command`. CI's `wasm` job runs the traces diff, the wasm
+build and the tour of the live cell in Chromium; clippy and nextest cover the crate through the workspace.
 
 - `cargo nextest run -p paros-wasm`
 - `cargo test -p paros-wasm --test paxos_traces` then `git diff --exit-code -- website/site/src/traces`
 - `cargo check --target wasm32-unknown-unknown -p paros-wasm --no-default-features --features paxos`
-- `scripts/build-wasm.sh --wasm-only` (wasm-bindgen output into `target/wasm-tools/paxos/`, not
-  committed)
+- `cargo nextest run --cargo-profile campaigns -p paros-wasm -E 'binary(cell)'` (the live cell, a
+  minute; CI runs it with the campaigns)
+- `scripts/build-wasm.sh --wasm-only` (wasm-bindgen output into `target/wasm-tools/`, not
+  committed), then `nix develop .#site --command node scripts/cell-in-chromium.mjs`
 - Full deploy build: `scripts/build-wasm.sh`, then `npm run build` in `website/site/` (the Pages
   workflow).
 
 ## Deps & pins (`Cargo.toml`)
 
 `paxos`: `serde`, and `paros-consensus` (`default-features = false`, `serde`); on wasm32 also `serde_json`, the JSON of the exports. The native tests take `serde_json` as a dev-dependency.
+`cell`: the libraries of `parosd` and `parosctl` without their feature `program`, and
+`moonpool-sim` without its default features.
 wasm-only `wasm-bindgen`, an exact pin that must equal the flake's `wasm-bindgen-cli` (bump both
 together), and `console_error_panic_hook`.

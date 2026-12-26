@@ -7,7 +7,7 @@ description: Keep the paros website (Astro under website/site/, one style for ev
 
 The site (`website/site/`) does three jobs in short pages: it teaches the Paxos flavors
 paros builds, it shows how paros is built on the real `paros-consensus` in the browser, and it
-teases the journal service being rewritten (the version before is at the tag `v0.2.0-alpha.1`). Read
+lets a visitor use the journal service, a cell of parosd, in the browser. Read
 `website/site/AGENTS.md` first: it has the page map and the style rules.
 
 | Changed | Page (`website/site/src/pages/`) |
@@ -31,6 +31,7 @@ teases the journal service being rewritten (the version before is at the tag `v0
 | cargo-mutants, the assertions | `engineering/mutants.md` (the score of a run, with its date) |
 | the grid quorum system, the column of a slot | `engineering/grid-quorums.md` |
 | `crates/support/paros-wasm` (the `paxos` feature) or a `paros-consensus` type its views read | the step-through traces: run `cargo test -p paros-wasm --test paxos_traces` and commit `website/site/src/traces` |
+| `crates/support/paros-wasm` (the `cell` feature), the JSON of `parosctl status`, or a command of `docs/demo.md` | `website/site/public/playground/` (`website/site/AGENTS.md`, "The playground") |
 
 Every symbol, path and command a page names must exist: `grep -rn "<symbol>" crates/`
 before you write it. When a page moves, add a redirect in `astro.config.mjs`.

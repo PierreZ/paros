@@ -18,8 +18,11 @@ it stands on paros-journal-moonpool (layer 6).
 - `src/forming.rs` → what a cell that forms, or a new journal, declares to a simulation
   (`shard!`): the ids that a plan or a booking names are data before a store exists. It
   does nothing in production.
+- `src/connect.rs` → `connect`, the runtime and the clients of a program, on any
+  providers. parosctl and paros-bench use it.
 - `src/calls.rs` → `Calls`, `Patience`, `CallError`. It keeps no reference
   between two calls.
+- `src/load.rs` → the load of a machine, to the messages and back.
 - `src/election.rs` → `Election`, `Term`, `Lease`, `Config`: the election of one
   leader on a journal with many writers. It is the only module that does not
   go through a cell. `election/state.rs` (the fold and its rules),

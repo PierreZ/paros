@@ -1,0 +1,109 @@
+// The playground's reading of the answers of the cell (public/playground/cell.js).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { repoFile } from "./source.mjs";
+import { FAULTS, TOUR, free, lookAt, heard, numberOf, record, rolesOn, shown, time, word } from "../../public/playground/cell.js";
+
+test("a word is quoted when parosctl would cut it", () => {
+  assert.equal(word("acme/default/orders"), "acme/default/orders");
+  assert.equal(word("one node"), "'one node'");
+  assert.equal(word("it's $5"), `'it'\\''s $5'`);
+  assert.equal(word(""), "''");
+  assert.equal(shown(" tenant list"), "parosctl tenant list");
+  assert.equal(shown("parosctl tenant list"), "parosctl tenant list");
+  assert.equal(shown("parosctls"), "parosctl parosctls");
+});
+
+test("a record that starts with - is no option of parosctl", () => {
+  assert.equal(record("-1"), "-- -1");
+  assert.equal(record("two words"), "'two words'");
+});
+
+test("the picture keeps the last cell while nobody knows it", () => {
+  const one = (journal, state = "healthy") => ({ journal, state });
+  const cell = { cell: "f4", every_journal_is_known: true, journals: [one("a"), one("b")] };
+  const nobody = { cell: null, every_journal_is_known: false, journals: [one("cell-unknown", "unknown")] };
+  const error = { error: { code: "cell_no_answer", message: "No node answers" } };
+  // Before `cell init`.
+  assert.deepEqual(heard(null, nobody), { cell: null, silent: null });
+  assert.deepEqual(heard(null, error), { cell: null, silent: null });
+  assert.deepEqual(heard(null, cell), { cell, silent: null });
+  assert.equal(heard(cell, error).cell, cell);
+  assert.equal(heard(cell, error).silent, "No node answers");
+  assert.equal(heard(cell, nobody).cell, cell);
+  const bare = { cell: "f4", state: "unknown", available: null, issues: [] };
+  assert.equal(heard(cell, bare).cell, cell);
+  assert.ok(heard(cell, bare).silent);
+  assert.ok(heard(cell, nobody).silent);
+  const part = heard(cell, { ...cell, every_journal_is_known: false, journals: [one("a", "short")] });
+  assert.deepEqual(part.cell.journals, [one("a", "short"), one("b", "unknown")]);
+});
+
+test("the picture stays on its journal, and leaves one of paros for the first one of a visitor", () => {
+  const journals = ["paros/cell-1/control", "acme/default/orders", "acme/default/bills"].map((journal) => ({ journal }));
+  assert.equal(lookAt("acme/default/bills", journals), "acme/default/bills");
+  assert.equal(lookAt("gone", journals), "acme/default/orders");
+  assert.equal(lookAt("paros/cell-1/control", journals), "acme/default/orders");
+  assert.equal(lookAt(null, journals.slice(0, 1)), "paros/cell-1/control");
+  assert.equal(lookAt("paros/cell-1/control", journals, true), "paros/cell-1/control");
+  const election = { journal: "paros/cell-1/election" };
+  assert.equal(lookAt(election.journal, [journals[0], election]), election.journal);
+  assert.equal(lookAt(null, []), null);
+});
+
+test("the roles of a node name the grid row and the spares", () => {
+  const roles = [
+    { node: "a", role: "acceptor", spare: false, state: "up", grid_row: 2 },
+    { node: "b", role: "acceptor", spare: true, state: "up", grid_row: null },
+    { node: "a", role: "proxy leader", spare: false, state: "down", grid_row: null },
+  ];
+  const a = { address: "a", state: "up" };
+  assert.deepEqual(rolesOn(a, { roles }).map((one) => `${one.text} ${one.state}`), ["acceptor, row 2 up", "proxy leader down"]);
+  assert.deepEqual(rolesOn({ address: "b", state: "down" }, { roles }).map((one) => `${one.text} ${one.state}`), ["spare acceptor down"]);
+  for (const node of [{ address: "b", state: "starting" }, { address: "b", state: "up", cut: true }]) {
+    assert.equal(rolesOn(node, { roles })[0].state, "unknown");
+  }
+  assert.deepEqual(rolesOn(a, null), []);
+  // No node could say the roles.
+  assert.deepEqual(rolesOn(a, { roles: null }), []);
+  assert.equal(numberOf("x", [{ address: "x", node: 3 }]), 3);
+  assert.equal(numberOf("y", []), null);
+});
+
+test("a new name is one that nothing has, and a time is short", () => {
+  assert.equal(free(["orders", "bills"], ["orders"]), "bills");
+  assert.equal(free(["orders", "bills"], ["orders", "bills", "bills2"]), "bills3");
+  assert.equal(time(1234), "1.2 s");
+  assert.equal(time(61_000), "1 min 01 s");
+});
+
+test("the tour runs the commands of docs/demo.md, and its faults are those of the engine", () => {
+  const demo = repoFile("docs/demo.md");
+  const commands = TOUR.filter((step) => step.run);
+  assert.ok(commands.length > 5);
+  for (const { run } of commands) {
+    // The record that a write takes is free.
+    const command = shown(run).split(" ").slice(0, 4).join(" ");
+    assert.ok(demo.includes(command), command);
+  }
+  const engine = repoFile("crates/support/paros-wasm/src/cell.rs");
+  const faults = /pub enum Fault \{([\s\S]*?)\n\}/.exec(engine)[1].match(/^ {4}[A-Z]\w*(?=,)/gm).map((one) => one.trim().toLowerCase());
+  assert.deepEqual(Object.keys(FAULTS).sort(), faults.sort());
+});
+
+test("a fault of the tour waits for a healthy cell and for the engine", () => {
+  const kill = TOUR.find((step) => step.act);
+  const act = { fault: "kill", node: 2 };
+  const view = { cell: { state: "healthy" }, acts: [act], nodes: [], controllerNode: null };
+  assert.equal(kill.why(view), null);
+  assert.deepEqual(kill.act(view), act);
+  assert.match(kill.why({ ...view, cell: { state: "healing" } }), /healthy/);
+  assert.match(kill.why({ ...view, cell: null }), /healthy/);
+  assert.match(kill.why({ ...view, old: true }), /healthy/);
+  assert.match(kill.why({ ...view, silent: "no answer" }), /healthy/);
+  assert.match(kill.why({ ...view, acts: [] }), /node/);
+  // A visitor who skipped the crash finds the node up.
+  const start = TOUR.find((step) => step.act?.(view).fault === "start");
+  assert.match(start.why({ ...view, nodes: [{ node: 2, state: "up" }] }), /Skip/);
+  assert.equal(start.why({ ...view, acts: [{ fault: "start", node: 2 }], nodes: [{ node: 2, state: "down" }] }), null);
+});

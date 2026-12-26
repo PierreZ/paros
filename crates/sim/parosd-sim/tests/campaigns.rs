@@ -473,6 +473,14 @@ fn a_controller_that_books_no_journal_turns_red() {
     turns_red(Level::Calm, Break::NeverBooks, &["whole: a new journal: "]);
 }
 
+/// A cell whose controller gets no record after the last window of faults is red.
+#[test]
+fn a_cell_that_never_heals_after_the_faults_turns_red() {
+    let campaign = || Campaign::new(Level::Calm, CONTROL_ROUND).in_waves();
+    let rules = ["whole: one controller: liveness: a settled journal did not take a write"];
+    turn_red(campaign, Break::StopsAfterTheFaults, &rules);
+}
+
 #[test]
 fn a_controller_that_takes_the_journal_again_at_once_turns_red() {
     turns_red(Level::Calm, Break::TakesAgainAtOnce, &["on a renewal of"]);
@@ -749,6 +757,48 @@ fn a_wait_that_the_numbers_hide_turns_red() {
     let campaign = || Campaign::new(Level::Calm, 2).machines(4);
     let rules = &["numbers:", "0 controllers wait"];
     turn_red(campaign, Break::HidesAWait, rules);
+}
+
+#[test]
+fn a_load_over_the_wrong_time_turns_red() {
+    // Every seed shows it: a formed cell writes on each disk.
+    let campaign = || Campaign::new(Level::Calm, 2);
+    turn_red(
+        campaign,
+        Break::LoadOfTwoWindows,
+        &["load:", "its readings do not"],
+    );
+}
+
+#[test]
+fn a_zero_for_a_load_that_nobody_knows_turns_red() {
+    let campaign = || Campaign::new(Level::Calm, 2);
+    let rules = &["load:", "process_cpu: Some(0)"];
+    turn_red(campaign, Break::LoadSaysZero, rules);
+}
+
+#[test]
+fn a_status_with_no_load_turns_red() {
+    let campaign = || Campaign::new(Level::Calm, 2);
+    turn_red(
+        campaign,
+        Break::StatusHidesTheLoad,
+        &["status gives no load of"],
+    );
+}
+
+#[test]
+fn a_status_with_an_old_load_turns_red() {
+    let campaign = || Campaign::new(Level::Calm, 2);
+    let rules = &["status: load:", "its readings do not"];
+    turn_red(campaign, Break::StatusKeepsTheLoad, rules);
+}
+
+#[test]
+fn a_controller_that_writes_the_load_turns_red() {
+    let campaign = || Campaign::new(Level::Calm, 2);
+    let rules = &["the control journal grows in an idle cell"];
+    turn_red(campaign, Break::WritesTheLoad, rules);
 }
 
 /// Runs new seeds at `level` with the numbers and without them. Gives, for each

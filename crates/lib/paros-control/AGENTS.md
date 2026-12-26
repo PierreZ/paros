@@ -33,6 +33,7 @@ paros-journal for `JournalConfig` and its types, never for a task.
   of the controller. The loop of `parosd` does each `Step` and decides nothing.
   Time comes in as a value.
 - `src/cell/health.rs` → `View`, `Report`, `Health`: which machines answer.
+- `src/cell/load.rs` → `Load`: how busy a machine is. No rule reads it.
 - `src/cell/description.rs` → `Description`: `config` is the one place that
   builds a `JournalConfig`.
 - `src/cell/plan.rs` → `Plan`, `CellIds`, `WriteLimits`. The plan holds the

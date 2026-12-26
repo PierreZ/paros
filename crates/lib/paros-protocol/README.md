@@ -19,7 +19,7 @@ its life, under the ticket of its last `identify` answer.
 
 `plan` gives a new machine the plan of the cell, and the newest
 descriptions of the two journals of the cell. `report` says what the machine
-does, and `machines` names the machines of the cell, from the copy that the
+does and how busy it is, and `machines` names the machines of the cell, from the copy that the
 machine has. None of them needs a controller.
 
 The answer of `create_tenant`, `create_namespace` and `create` carries the position

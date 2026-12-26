@@ -45,7 +45,8 @@
 //!   `takes-again-at-once`, `never-settles`, `never-resigns`, `two-records`,
 //!   `shares-names`, `places-too-early`, `leaves-declared`,
 //!   `forgets-a-store`, `keeps-a-call`, `keeps-a-lead`, `hides-a-wait`,
-//!   `hides-the-controller`.
+//!   `hides-the-controller`, `load-of-two-windows`, `load-says-zero`,
+//!   `status-hides-the-load`, `status-keeps-the-load`, `writes-the-load`.
 
 use std::process::ExitCode;
 
@@ -93,14 +94,15 @@ fn main() -> ExitCode {
              |status-mistakes-the-writer|status-has-no-limit\
              |registers-unasked|chain-keeps-its-end|chain-trusts-silence\
              |never-truncates|truncates-at-once|stops-with-no-fault\
-             |never-seats|never-books|few-spares|books-lost|opens-old\
+             |never-seats|never-books|stops-after-the-faults|few-spares|books-lost|opens-old\
              |opens-by-name-alone|lists-an-old-state|stores-another-value|forgets-a-record\
              |init-changes-the-plan|serves-any-cell|names-no-cell\
              |forgets-the-namespace|serves-any-owner|writes-to-any-owner\
              |status-mistakes-the-cell|status-forgets-another-cell\
              |takes-again-at-once|never-settles\
              |never-resigns|two-records|shares-names|places-too-early|leaves-declared\
-             |forgets-a-store|keeps-a-call|keeps-a-lead|hides-a-wait|hides-the-controller \
+             |forgets-a-store|keeps-a-call|keeps-a-lead|hides-a-wait|hides-the-controller\
+             |load-of-two-windows|load-says-zero|status-hides-the-load|status-keeps-the-load|writes-the-load \
              <level> <seeds> [<machines>] \
              | cell replay|replay-beside|replay-waves|replay-aimed|replay-replaces <level> <seed> [<machines>] \
              | cell pair <level> <seed> \
@@ -199,6 +201,8 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 | Break::KeepsItsMap
                 | Break::StatusMistakesTheCell
                 | Break::StatusForgetsAnotherCell => campaign.beside(),
+                // The work of a run in waves has its limit from the last window.
+                Break::StopsAfterTheFaults => campaign.in_waves(),
                 _ => campaign,
             };
             Some(campaign.plant(planted))
@@ -250,6 +254,7 @@ fn planted(name: &str) -> Option<Break> {
         "chain-keeps-its-end" => Break::ChainKeepsItsEnd,
         "chain-trusts-silence" => Break::ChainTrustsSilence,
         "never-books" => Break::NeverBooks,
+        "stops-after-the-faults" => Break::StopsAfterTheFaults,
         "never-seats" => Break::NeverSeats,
         "few-spares" => Break::FewSpares,
         "books-lost" => Break::BooksLost,
@@ -286,6 +291,11 @@ fn wrong_numbers(name: &str) -> Option<Break> {
         "hides-the-controller" => Some(Break::HidesTheController),
         "hides-a-wait" => Some(Break::HidesAWait),
         "keeps-a-lead" => Some(Break::KeepsALead),
+        "load-of-two-windows" => Some(Break::LoadOfTwoWindows),
+        "status-hides-the-load" => Some(Break::StatusHidesTheLoad),
+        "status-keeps-the-load" => Some(Break::StatusKeepsTheLoad),
+        "writes-the-load" => Some(Break::WritesTheLoad),
+        "load-says-zero" => Some(Break::LoadSaysZero),
         "keeps-a-call" => Some(Break::KeepsACall),
         _ => None,
     }
