@@ -16,7 +16,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use moonpool_sim::{FaultContext, FaultInjector, RandomProvider, RebootKind, SimulationResult};
 
-use crate::record::{KEY, Record};
+use crate::record::Record;
 use crate::{GROUP, socket};
 
 /// When the faults stop, if they did not do all of this before.
@@ -88,7 +88,7 @@ fn can_lose_one(ctx: &FaultContext) -> bool {
 /// cell is formed, and while a new machine has no seat yet: a controller serves
 /// only after some time with no fault.
 fn first_machines(ctx: &FaultContext) -> Option<(Record, Vec<String>)> {
-    let record = ctx.state().get::<Record>(KEY)?;
+    let record = Record::known(ctx.state(), GROUP)?;
     let (cell, plan) = (record.reigns().cell()?, record.plan()?);
     if !record.all_registered(&cell) || !cell.missing().is_empty() {
         return None;

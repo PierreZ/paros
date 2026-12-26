@@ -3,10 +3,11 @@
 //! A name is for a person, an id is for a machine and a protocol. An id is
 //! an address, never an authority: who knows an id gains no right.
 //!
-//! The ids of a tenant, a journal, a machine and a request are random. The
+//! The ids of a universe, a cell, a tenant, a journal, a machine and a request are random. The
 //! ids of the tasks come from one counter of the cell.
 
 use std::fmt;
+use std::str::FromStr;
 
 use paros_consensus::NodeId;
 use paros_consensus::membership::MatchmakerId;
@@ -59,6 +60,57 @@ name! {
     /// The name of a journal, unique in its tenant: 1 to [`NAME_BYTES`]
     /// ASCII letters, digits, `-`, `_` and `.`.
     JournalName
+}
+
+macro_rules! hex_id {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        ///
+        /// Its text is 16 hexadecimal digits.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(pub u64);
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{:016x}", self.0)
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = BadId;
+
+            fn from_str(text: &str) -> Result<Self, BadId> {
+                let digits = text.len() == 16 && text.bytes().all(|b| b.is_ascii_hexdigit());
+                let raw = u64::from_str_radix(text, 16).ok();
+                raw.filter(|raw| digits && *raw != 0).map(Self).ok_or(BadId)
+            }
+        }
+    };
+}
+
+/// A text that is no id of a cell or of a universe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BadId;
+
+impl fmt::Display for BadId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an id is 16 hexadecimal digits, as `parosctl status cell' prints it")
+    }
+}
+
+impl std::error::Error for BadId {}
+
+hex_id! {
+    /// The id of a universe, the cells that work together: a random value that
+    /// `cell init` draws. Zero is no universe.
+    UniverseId
+}
+
+hex_id! {
+    /// The id of a cell: a random value that `cell init` draws, and that the
+    /// cell keeps for ever. Each call to the catalog and to the controller of a
+    /// cell carries it. Zero is no cell.
+    CellId
 }
 
 /// The id of a tenant: a random value that the controller draws, so it stays

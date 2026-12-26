@@ -24,7 +24,7 @@ use paros_client::{
     Client, ClientError, Journal, JournalError, JournalId, JournalName, Patience, RequestId, Seq,
     TenantName, Value, WriteLimits, rpc_config,
 };
-use paros_control::cell::{Cell, CellIds, MachineId, Plan, TenantId};
+use paros_control::cell::{Cell, CellId, CellIds, MachineId, Plan, TenantId, UniverseId};
 use paros_journal::config::{Address, JournalConfig};
 use paros_journal::task::{
     TaskError, run_batcher, run_matchmaker, run_node, run_proxy_leader, run_replica, run_unbatcher,
@@ -348,6 +348,8 @@ impl Process for MachineProcess {
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let machines = (1..=4).map(|n| (MachineId(u64::from(n)), socket(n)));
         let ids = CellIds {
+            universe: UniverseId(0x0A11),
+            cell: CellId(0xCE),
             tenant: TenantId(1),
             control: JournalId(2),
             election: JournalId(3),
@@ -374,6 +376,7 @@ impl Process for MachineProcess {
             catalog: Some(catalog.interface_ref()),
             controller: Some(controller.interface_ref()),
             formation: None,
+            cell: Some(plan.cell().0),
         };
         let known = rpc.register_well_known::<WhereIs>(WHERE_IS, public);
         let (_, mut asked) = known.map_err(failed)?;

@@ -18,10 +18,11 @@ use paros_journal::config::Tunables;
 use paros_journal_moonpool::storage::{JournalConfig, clear};
 use parosd::{MachineError, Settings};
 
+use crate::neighbour;
 use crate::planted::Break;
 use crate::record::{Record, disk_explains_restart, disk_faults};
 use crate::watch::Watched;
-use crate::{GROUP, LIMITS, socket};
+use crate::{LIMITS, socket};
 
 /// The directory of the disk of a machine.
 pub(crate) const DIR: &str = "parosd";
@@ -45,6 +46,8 @@ pub(crate) fn restart_delay(ctx: &SimContext) -> Duration {
 
 /// One machine of the cell. moonpool creates a fresh one at each start.
 pub struct Machine {
+    /// The group of the machines of its cell.
+    pub(crate) group: &'static str,
     pub(crate) level: Level,
     pub(crate) planted: Option<Break>,
 }
@@ -130,10 +133,23 @@ fn settings(ctx: &SimContext, record: &Record, planted: Option<Break>) -> Settin
         };
     }
     let me = ctx.my_ip();
-    let machines = ctx.topology().ips_in_group(GROUP);
+    let machines = neighbour::machines(ctx);
     let others = machines.iter().filter(|ip| ip.as_str() != me);
-    let others = others.map(|ip| socket(ip)).collect();
+    let mut others: Vec<_> = others.map(|ip| socket(ip)).collect();
+    let near = neighbour::others(ctx);
+    // The operator knows the id once `cell init` ended. A list with the machines of
+    // two cells needs it: with no id, an empty machine enters the first cell that
+    // gives it a plan.
+    let names_cell = !near.is_empty() || ctx.random().random_bool(0.5);
+    let cell = record.plan().filter(|_| names_cell).map(|plan| plan.cell());
+    if cell.is_some() {
+        // In any order: the first machines that answer can be of the other cell.
+        for one in near {
+            others.insert(ctx.random().random_range(0..others.len() + 1), one);
+        }
+    }
     Settings {
+        cell: cell.filter(|_| planted != Some(Break::NamesNoCell)),
         limits: LIMITS,
         store: store(),
         scrub: Duration::from_secs(2),
@@ -169,7 +185,7 @@ async fn until_held(ctx: &SimContext, record: &Record, held: bool) {
 #[async_trait]
 impl Process for Machine {
     fn name(&self) -> &'static str {
-        GROUP
+        self.group
     }
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {

@@ -23,6 +23,9 @@
 //! delivers a call at most once and never repeats it. Each call here is
 //! safe to repeat, so the caller repeats it.
 //!
+//! Each call to a machine of a cell carries the id of that cell ([`ToCell`]).
+//! [`WhereIs`] and [`Formation`] do not: a new machine is in no cell.
+//!
 //! A caller sends the names of a tenant and of a journal. An id in an answer
 //! is an address, never a right.
 //!
@@ -61,7 +64,8 @@ pub enum Status {
     Replaced = 6,
     /// The cell has no tenant with this name.
     UnknownTenant = 7,
-    /// The machine belongs to another cell.
+    /// The machine belongs to another cell than the one of the request, or it
+    /// waits for another one.
     OtherCell = 8,
 }
 
@@ -82,6 +86,10 @@ pub struct WhereReply {
     /// The calls of `cell init` of the machine that answers.
     #[prost(message, optional, tag = "3")]
     pub formation: Option<FormationRef>,
+    /// The id of the cell of the machine that answers, or `None` when it has no
+    /// plan. A caller learns the id here, and puts it in each call.
+    #[prost(uint64, optional, tag = "4")]
+    pub cell: Option<u64>,
 }
 
 /// The one call at a fixed endpoint.
@@ -98,6 +106,9 @@ impl RpcMethod for WhereIs {
 /// Asks to open a journal.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct OpenRequest {
+    /// The id of the cell that the call is for ([`ToCell`]).
+    #[prost(uint64, tag = "15")]
+    pub cell: u64,
     /// The name of the journal in its tenant.
     #[prost(string, tag = "1")]
     pub name: String,
@@ -110,6 +121,50 @@ pub struct OpenRequest {
     #[prost(uint64, optional, tag = "3")]
     pub position: Option<u64>,
 }
+
+/// A request that only the machines of one cell serve.
+///
+/// A machine that holds a plan answers [`Status::OtherCell`] to a request for
+/// another cell, and does nothing else. A machine with no plan is in no cell: it
+/// does not check the id, and it has no answer but [`Status::NotReady`] and its
+/// own report. [`WhereIs`] and [`Formation`] carry no id, because a new machine
+/// serves them.
+pub trait ToCell {
+    /// The id of the cell that the request is for. Zero is no cell.
+    fn cell(&self) -> u64;
+
+    /// The same request, for `cell`.
+    #[must_use]
+    fn to_cell(self, cell: u64) -> Self;
+}
+
+macro_rules! to_cell {
+    ($($request:ty),* $(,)?) => {
+        $(impl ToCell for $request {
+            fn cell(&self) -> u64 {
+                self.cell
+            }
+
+            fn to_cell(mut self, cell: u64) -> Self {
+                self.cell = cell;
+                self
+            }
+        })*
+    };
+}
+
+to_cell!(
+    OpenRequest,
+    ListRequest,
+    ListTenantsRequest,
+    CreateTenantRequest,
+    CreateRequest,
+    RegisterRequest,
+    PlanRequest,
+    HealthRequest,
+    ReportRequest,
+    MachinesRequest,
+);
 
 /// The answer to [`OpenRequest`].
 #[derive(Clone, PartialEq, prost::Message)]
@@ -125,6 +180,9 @@ pub struct OpenReply {
 /// Asks for a page of the journals of a tenant, in the order of their names.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct ListRequest {
+    /// The id of the cell that the call is for ([`ToCell`]).
+    #[prost(uint64, tag = "15")]
+    pub cell: u64,
     /// The page starts after this name. The first page starts after the
     /// empty text.
     #[prost(string, tag = "1")]
@@ -142,6 +200,9 @@ pub struct ListRequest {
 /// Asks for a page of the tenants, in the order of their names.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct ListTenantsRequest {
+    /// The id of the cell that the call is for ([`ToCell`]).
+    #[prost(uint64, tag = "15")]
+    pub cell: u64,
     /// The page starts after this name. The first page starts after the
     /// empty text.
     #[prost(string, tag = "1")]
@@ -181,6 +242,9 @@ pub struct ListReply {
 /// Asks to create a tenant.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct CreateTenantRequest {
+    /// The id of the cell that the call is for ([`ToCell`]).
+    #[prost(uint64, tag = "15")]
+    pub cell: u64,
     /// The name of the tenant.
     #[prost(string, tag = "1")]
     pub name: String,
@@ -192,6 +256,9 @@ pub struct CreateTenantRequest {
 /// Asks to create a journal.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct CreateRequest {
+    /// The id of the cell that the call is for ([`ToCell`]).
+    #[prost(uint64, tag = "15")]
+    pub cell: u64,
     /// The name of the journal in its tenant.
     #[prost(string, tag = "1")]
     pub name: String,
@@ -224,6 +291,9 @@ pub struct CreateReply {
 /// Asks to bring a machine in the cell.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct RegisterRequest {
+    /// The id of the cell that the call is for ([`ToCell`]).
+    #[prost(uint64, tag = "15")]
+    pub cell: u64,
     /// The id that the machine drew.
     #[prost(uint64, tag = "1")]
     pub machine: u64,
@@ -242,7 +312,11 @@ pub struct RegisterReply {
 
 /// Asks for the plan of the cell.
 #[derive(Clone, PartialEq, prost::Message)]
-pub struct PlanRequest {}
+pub struct PlanRequest {
+    /// The id of the cell that the call is for ([`ToCell`]).
+    #[prost(uint64, tag = "15")]
+    pub cell: u64,
+}
 
 /// The answer to [`PlanRequest`].
 #[derive(Clone, PartialEq, prost::Message)]
@@ -283,6 +357,10 @@ pub struct IdentifyReply {
     /// if it belongs to a cell.
     #[prost(bytes = "vec", optional, tag = "3")]
     pub plan: Option<Vec<u8>>,
+    /// The id of the one cell that the machine enters, if it was started with
+    /// one. It takes no other plan.
+    #[prost(uint64, optional, tag = "4")]
+    pub waits_for: Option<u64>,
 }
 
 /// Gives a machine the plan of its cell.
@@ -324,7 +402,11 @@ pub enum Health {
 
 /// Asks for the health of the cell.
 #[derive(Clone, PartialEq, prost::Message)]
-pub struct HealthRequest {}
+pub struct HealthRequest {
+    /// The id of the cell that the call is for ([`ToCell`]).
+    #[prost(uint64, tag = "15")]
+    pub cell: u64,
+}
 
 /// One machine of a [`HealthReply`].
 #[derive(Clone, PartialEq, prost::Message)]
@@ -360,7 +442,11 @@ pub struct HealthReply {
 
 /// Asks a machine what it does now.
 #[derive(Clone, PartialEq, prost::Message)]
-pub struct ReportRequest {}
+pub struct ReportRequest {
+    /// The id of the cell that the call is for ([`ToCell`]).
+    #[prost(uint64, tag = "15")]
+    pub cell: u64,
+}
 
 /// One task of a [`ReportReply`].
 #[derive(Clone, PartialEq, prost::Message)]
@@ -387,11 +473,18 @@ pub struct ReportReply {
     /// The tasks of the machine, in the order of their names.
     #[prost(message, repeated, tag = "3")]
     pub tasks: Vec<TaskReport>,
+    /// `Done` or `OtherCell`.
+    #[prost(enumeration = "Status", tag = "4")]
+    pub status: i32,
 }
 
 /// Asks for the machines of the cell.
 #[derive(Clone, PartialEq, prost::Message)]
-pub struct MachinesRequest {}
+pub struct MachinesRequest {
+    /// The id of the cell that the call is for ([`ToCell`]).
+    #[prost(uint64, tag = "15")]
+    pub cell: u64,
+}
 
 /// One machine of a [`MachinesReply`].
 #[derive(Clone, PartialEq, prost::Message)]

@@ -10,6 +10,7 @@ use std::process::Command;
 
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
+use paros_client::CellId;
 use paros_client::variables::VARIABLES;
 use parosd::flags::{BadFlags, Flags};
 
@@ -39,6 +40,18 @@ fn the_flags_name_a_machine() {
     );
     let here = std::env::current_dir().expect("a directory");
     assert_eq!(PathBuf::from(settings.dir), here.join("cell/2"));
+}
+
+#[test]
+fn a_machine_is_for_one_cell_or_for_any() {
+    let line = "parosd --listen 127.0.0.1:1 --data d";
+    let cell = |line: &str| parse(line).map(|flags| flags.settings().expect("a machine").cell);
+    assert_eq!(cell(line), Ok(None));
+    let id = |text: &str| cell(&format!("{line} --cell-id {text}"));
+    assert_eq!(id("00000000000000ce"), Ok(Some(CellId(0xCE))));
+    for wrong in ["0000000000000000", "ce", "cell-1"] {
+        assert_eq!(id(wrong), Err(ErrorKind::ValueValidation), "{wrong}");
+    }
 }
 
 #[test]
@@ -141,9 +154,11 @@ fn a_known_variable_with_a_wrong_value_gets_the_error_of_the_value() {
     for (name, value, error) in [
         ("PAROS_CELL", "machine-2", "invalid value 'machine-2'"),
         ("PAROSD_LOG", "loud", "invalid value 'loud'"),
+        ("PAROS_CELL_ID", "ce", "invalid value 'ce'"),
         // The next ones are right: the address is what parosd refuses.
         ("PAROSD_LOG", "info", "is not an address"),
         ("PAROS_CELL", "127.0.0.1:4502", "is not an address"),
+        ("PAROS_CELL_ID", "00000000000000ce", "is not an address"),
         ("PAROS_TIMEOUT", "3", "is not an address"),
         ("PAROSITE", "3", "is not an address"),
     ] {
