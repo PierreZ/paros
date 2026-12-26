@@ -312,7 +312,6 @@ enum Case {
     TheOldestLeaves,
     ASilentOneLeaves,
     HalfARequest,
-    NoEnd,
     AnAddressThatIsTaken,
 }
 
@@ -391,17 +390,6 @@ impl Workload for Asker {
                 let took = ctx.time().now().saturating_sub(before).as_secs();
                 assert!((10..12).contains(&took), "after {took} s");
             }
-            Case::NoEnd => {
-                let mut stream = ctx.network().connect(&address).await?;
-                let before = ctx.time().now();
-                let mut sent = 0;
-                while stream.write_all(&[b'x'; 1024]).await.is_ok() {
-                    sent += 1024;
-                    assert!(sent < 1_000_000, "the machine reads without end");
-                }
-                let took = ctx.time().now().saturating_sub(before);
-                assert!(took < Limits::default().connection, "after {took:?}");
-            }
             Case::HalfARequest => {
                 let mut stream = ctx.network().connect(&address).await?;
                 stream.write_all(b"GET /metrics HTTP/1.1\r\n").await?;
@@ -478,11 +466,6 @@ fn one(case: Case, limits: Limits) {
 #[test]
 fn each_request_has_its_answer() {
     one(Case::Answers, Limits::default());
-}
-
-#[test]
-fn a_request_with_no_end_is_cut() {
-    one(Case::NoEnd, Limits::default());
 }
 
 #[test]

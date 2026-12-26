@@ -212,3 +212,64 @@ fn judge(request: &[u8]) -> Asked {
         _ => Asked::Nonsense,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::task::Poll;
+
+    use futures::FutureExt as _;
+
+    use super::*;
+
+    /// A scraper that sends without end: a read of it is always ready.
+    struct Endless {
+        head: &'static [u8],
+        read: usize,
+    }
+
+    impl AsyncRead for Endless {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buffer: &mut [u8],
+        ) -> Poll<io::Result<usize>> {
+            buffer.fill(b'x');
+            let head = self.head.len().min(buffer.len());
+            buffer[..head].copy_from_slice(&self.head[..head]);
+            self.head = &self.head[head..];
+            self.read += buffer.len();
+            assert!(self.read < 1_000_000, "the endpoint reads without end");
+            Poll::Ready(Ok(buffer.len()))
+        }
+    }
+
+    impl AsyncWrite for Endless {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Ready(Ok(bytes.len()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[test]
+    fn a_request_with_no_end_is_cut() {
+        let limits = Limits::default();
+        for head in [b"".as_slice(), b"GET /metrics HTTP/1.1\r\n\r\n"] {
+            let mut stream = Endless { head, read: 0 };
+            let done = answer(&MemoryMetrics::new(), &mut stream, limits).now_or_never();
+            assert!(matches!(done, Some(Ok(()))), "{done:?}");
+            // One read may pass the limit of the head.
+            assert!(stream.read <= limits.request + limits.rest + 1024);
+        }
+    }
+}
