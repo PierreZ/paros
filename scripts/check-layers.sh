@@ -24,8 +24,9 @@
 # reads the same table, so a new crate of those layers is checked there too.
 #
 # With `--wasm`, the script runs `cargo check --target wasm32-unknown-unknown`
-# on each crate of layers 0 to 5 (the `checks` job of
-# `.github/workflows/rust.yml`, in `nix develop`).
+# on each crate of layers 0 to 5, and on the library of each crate of `BROWSER`
+# with no default feature (the `checks` job of `.github/workflows/rust.yml`, in
+# `nix develop`).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -37,6 +38,12 @@ if [ "${1:-}" = --wasm ]; then
     echo "check-layers: cargo check --target wasm32-unknown-unknown -p $crate" >&2
     cargo check --target wasm32-unknown-unknown -p "$crate"
   done < <(crates_in_layers 0 "$PURE_TOP")
+  # One crate at a time: a feature that one turns on must not hide what another
+  # one misses.
+  for crate in $BROWSER; do
+    echo "check-layers: cargo check --target wasm32-unknown-unknown --lib --no-default-features -p $crate" >&2
+    cargo check --target wasm32-unknown-unknown --lib --no-default-features -p "$crate"
+  done
   exit 0
 fi
 

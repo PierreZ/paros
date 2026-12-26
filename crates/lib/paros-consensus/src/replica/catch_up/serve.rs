@@ -11,6 +11,7 @@ use crate::contract::limits::{
 use crate::journal::state::JournalState;
 use crate::journal::{ClientId, Command};
 use crate::replica::learned::LearnedLog;
+use crate::replica::window::old_slots;
 use crate::replica::{ChosenLog, Replica};
 use crate::types::{Ballot, Slot, Weigh};
 
@@ -98,7 +99,15 @@ pub(crate) fn serve(
     if from_slot > ci {
         return None;
     }
-    let pages = pages_of_slots(replica, log, from_slot, ci, page_bytes);
+    // Below the window the answer ends with the records that the driver read.
+    let missing = old_slots(from_slot, replica.window())
+        .into_iter()
+        .find(|slot| log.record(*slot).is_none());
+    let end = missing.map_or(Some(ci), |slot| slot.0.checked_sub(1).map(Slot))?;
+    if from_slot > end {
+        return None;
+    }
+    let pages = pages_of_slots(replica, log, from_slot, end, page_bytes);
     (!pages.is_empty()).then_some(Served::Slots(pages))
 }
 

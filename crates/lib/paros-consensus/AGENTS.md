@@ -95,6 +95,7 @@ before you change the module. The table gives only the entry points.
 | promise, votes, acceptor floor, faulty entries (CTRL) | `acceptor.rs`, `acceptor/` |
 | Phase 1 and the P2c merge, the repair probe, recovery, the Phase-2 rounds, the leadership fence | `proposer.rs`, `proposer/` |
 | chosen prefix, learned log, journal fold, catch-up, floor reports | `replica.rs`, `replica/` |
+| the records that are only on disk, and the steps that wait for them | `replica/window.rs` |
 | the configuration a deployment believes in force | `belief.rs` |
 | leaderless reads: the replica's half and the client's half | `quorum_read.rs`, `reader.rs` |
 | batches of requests and their results | `batcher.rs` |

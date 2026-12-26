@@ -232,7 +232,8 @@ fn an_older_sealed_state_does_not_end_the_damage() {
             assert_eq!(image.sealed_state(), state(3, healed));
             assert_eq!(image.learned_first(), Slot(healed));
             let (journal, _) = store.open.as_mut().expect("an open store");
-            let entries = journal.replay(INTERIM..).await.expect("replay");
+            let entries = journal.replay(INTERIM.., u64::MAX).await;
+            let entries = entries.expect("replay").entries;
             assert_eq!(entries.len(), 1, "the interim state is cleared");
         });
     }
@@ -284,7 +285,8 @@ fn an_older_state_and_the_slots_up_to_the_lost_floor_end_the_damage() {
                 assert_eq!(image.sealed_state(), state(3, base));
             }
             let (journal, _) = store.open.as_mut().expect("an open store");
-            let entries = journal.replay(INTERIM..).await.expect("replay");
+            let entries = journal.replay(INTERIM.., u64::MAX).await;
+            let entries = entries.expect("replay").entries;
             assert_eq!(entries.len(), 1, "one state is left");
         });
     }
@@ -710,7 +712,8 @@ fn a_left_interim_state_is_cleared() {
                 store.persist(&[vote]).await.expect("persist");
             }
             let (journal, _) = store.open.as_mut().expect("an open store");
-            let entries = journal.replay(INTERIM..).await.expect("replay");
+            let entries = journal.replay(INTERIM.., u64::MAX).await;
+            let entries = entries.expect("replay").entries;
             assert_eq!(entries.len(), 1, "the interim state is cleared");
             assert_eq!(loaded(&mut store).await.sealed_state(), state(3, 9));
         });
@@ -790,7 +793,8 @@ fn a_sealed_state_keeps_the_promise_of_the_votes_it_drops() {
             jump.push(WriteOp::AcceptorFloor(Slot(2)));
             store.persist(&jump).await.expect("persist");
             let (journal, _) = store.open.as_mut().expect("an open store");
-            let entry = journal.replay(SEALED..).await.expect("replay").remove(0).1;
+            let replay = journal.replay(SEALED.., u64::MAX).await;
+            let entry = replay.expect("replay").entries.remove(0).1;
             let entry = entry.expect("a readable entry");
             let mut batch = Batch::new();
             batch.put(SEALED, 5, entry.id, entry.payload.clone());

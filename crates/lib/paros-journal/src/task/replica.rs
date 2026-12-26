@@ -355,7 +355,6 @@ where
             .iter()
             .map(|read| (read.reader, read.ctx))
             .collect();
-        ready.advance();
         // 1. Persist. From here the batch survives a crash.
         //    Learned slots alone wait for the next sync ([`Relaxed`]).
         if !writes.is_empty() {
@@ -367,6 +366,9 @@ where
                 hint!("paros-journal: the learned slots of a replica wait for a sync").await;
             }
         }
+        // The core kept the batch. It lets go of old records here, which its
+        // report on disk must cover.
+        self.core.ready().advance();
         // 2. Send.
         for (audience, message) in messages {
             self.send(&audience, message).await;
