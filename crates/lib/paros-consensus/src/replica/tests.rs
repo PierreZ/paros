@@ -45,7 +45,9 @@ fn replica(commands: &[Command]) -> Held {
 fn page(read: LogRead) -> super::LogPage {
     match read {
         LogRead::Page(page) => page,
-        LogRead::Truncated(_) | LogRead::NotHeld => panic!("expected a page"),
+        LogRead::Truncated(_) | LogRead::NotHeld | LogRead::OnDisk(_) => {
+            panic!("expected a page")
+        }
     }
 }
 

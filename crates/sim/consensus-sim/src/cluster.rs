@@ -36,6 +36,7 @@ mod silent;
 mod sites;
 mod steady;
 pub mod trace;
+mod window;
 mod writers;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -44,8 +45,10 @@ use std::fmt::Write as _;
 use paros_consensus::types::fnv1a;
 
 use moonpool_walk::{Cx, Model, Phase, sometimes};
+use paros_consensus::Storage as _;
 use paros_consensus::batcher::Unbatcher;
 use paros_consensus::contract::ResultBatch;
+use paros_consensus::contract::mem_storage::MemStorage;
 use paros_consensus::contract::message::Audience;
 use paros_consensus::contract::write::{AcceptorWrite, MustSync};
 use paros_consensus::journal::{
@@ -287,6 +290,12 @@ pub mod reach {
     /// A deposed leader beat on while the later configuration, whose GC
     /// floor was effective, chose slots ([`super::Steer::OldLeader`]).
     pub const OLD_SIDE: &str = "cluster: an old leader beats on after a later GC floor";
+    /// A driver read an old learned record back for a party that waited.
+    pub const RECALLED: &str = "cluster: a party gets an old record from its disk";
+    /// A driver was late with the old records that a party waited for.
+    pub const RECALL_LATE: &str = "cluster: a party waits for its slow disk";
+    /// The old record that a node waited for was damaged.
+    pub const RECALL_DAMAGED: &str = "cluster: an old record is damaged";
     /// A leader misses more than one slot that its replicas hold, once the
     /// faults stopped ([`super::Steer::BehindReplicas`]).
     pub const BEHIND_REPLICAS: &str = "cluster: a leader is behind its replicas in the calm";
@@ -1121,6 +1130,10 @@ impl Model for Cluster {
     fn check(&mut self) {
         for site in &self.nodes {
             let Some(node) = &site.live else { continue };
+            for (slot, command) in window::old_records(node.replica(), &site.disk) {
+                self.ledger
+                    .learned(&format!("node {}", site.id.0), slot, &command);
+            }
             for (slot, command) in node.chosen_commands() {
                 self.ledger
                     .learned(&format!("node {}", site.id.0), slot, command);
@@ -1138,6 +1151,10 @@ impl Model for Cluster {
         }
         for site in &self.replicas {
             let Some(replica) = &site.live else { continue };
+            for (slot, command) in window::old_records(replica.replica(), &site.disk) {
+                self.ledger
+                    .learned(&format!("replica {}", site.id.0), slot, &command);
+            }
             for (slot, command) in replica.chosen_commands() {
                 self.ledger
                     .learned(&format!("replica {}", site.id.0), slot, command);
@@ -1731,6 +1748,7 @@ impl Cluster {
             let crash_before = chaos && cx.rng().chance(1, self.crash_odds);
             let crash_between = chaos && cx.rng().chance(1, CRASH_ODDS);
             let mutant = self.flavor.mutant;
+            self.recall_node(id, cx);
             let site = self.node_mut(id);
             let Some(node) = site.live.as_mut() else {
                 return;
@@ -1738,7 +1756,7 @@ impl Cluster {
             // A node sends to the pool it knows, which a late node may not
             // be in yet.
             let pool = node.pool().to_vec();
-            let seen = Seen::of(node);
+            let seen = Seen::of(node, &site.disk);
             let known = Known::of(node);
             let ready = node.ready();
             let digest = node_digest(id, &ready);
@@ -1975,8 +1993,13 @@ impl Cluster {
                         .iter()
                         .find(|c| c.slot.0 == s)
                         .map(|c| &c.command)
-                })?;
-                Some((Slot(s), Cmd::of(command)))
+                });
+                // An old record is only on disk.
+                let cmd = command.map(Cmd::of).or_else(|| {
+                    let (_, command) = site.disk.learned(Slot(s))?;
+                    Some(Cmd::of(&command))
+                });
+                Some((Slot(s), cmd?))
             })
             .collect();
         // The basis of a plain node is its static configuration, bound to
@@ -2475,6 +2498,7 @@ impl Cluster {
         let pool = self.pool.clone();
         let who = format!("replica {}", id.0);
         for _ in 0..DRAIN_LIMIT {
+            self.recall_replica(id, cx);
             let site = self.replica_mut(id);
             let Some(replica) = site.live.as_mut() else {
                 return;
@@ -3502,13 +3526,15 @@ struct Seen {
 }
 
 impl Seen {
-    fn of(node: &ColocatedNode) -> Self {
+    fn of(node: &ColocatedNode, disk: &MemStorage) -> Self {
         let leading = node.is_leader().then(|| {
             let frontier = node.proposer().authority().fence().map_or(0, |s| s.0 + 1);
             (node.ballot(), Slot(frontier))
         });
         let known = leading.map_or_else(Vec::new, |(_, frontier)| {
-            node.chosen_commands()
+            let old = window::old_records(node.replica(), disk);
+            let old = old.iter().map(|(slot, command)| (*slot, command));
+            old.chain(node.chosen_commands())
                 .take_while(|(s, _)| *s < frontier)
                 .map(|(s, command)| (s, Cmd::of(command)))
                 .collect()

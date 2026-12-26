@@ -107,3 +107,28 @@ fn batcher() {
         ],
     );
 }
+
+/// Every flavor again with no memory for old learned records
+/// ([`Flavor::small_memory`]): a truncation, a retry, a catch-up and a reboot
+/// that need old records, in every kind of cell.
+macro_rules! small_memory {
+    ($($flavor:ident),* $(,)?) => {
+        mod small_memory {
+            use super::*;
+            $(
+                #[test]
+                fn $flavor() {
+                    let flavor = Flavor::$flavor().small_memory();
+                    let walk = Walk::<Cluster>::new()
+                        .seeds(flavor.seeds)
+                        .chaos_steps(flavor.chaos_steps)
+                        .deliveries_per_step(flavor.deliveries, 8)
+                        .model(move |cx| Cluster::build(flavor.clone(), cx));
+                    campaign(&walk, &[reach::RECALLED, reach::RECALL_LATE]);
+                }
+            )*
+        }
+    };
+}
+
+consensus_sim::for_each_flavor!(small_memory);

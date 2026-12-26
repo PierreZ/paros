@@ -303,8 +303,12 @@ impl ColocatedNode {
     /// reads the lowest and the highest chosen slot, so it stays O(log n) at
     /// every entry point.
     fn assert_chosen_records(&self) {
-        let floor = self.learned.floor();
+        let floor = self.replica.window();
         let chosen = self.replica.chosen();
+        assert!(
+            floor <= self.acceptor.first_slot().max(self.learned.floor()),
+            "no slot with a vote of this node is below the window"
+        );
         let ends = [
             chosen.range(floor..).next(),
             chosen.range(floor..).next_back(),
@@ -319,6 +323,7 @@ impl ColocatedNode {
         assert!(
             self.replica
                 .chosen_index()
+                .filter(|slot| *slot >= floor)
                 .and_then(|slot| self.replica.chosen_at(&self.learned, slot))
                 .is_none_or(|command| command.weight() <= self.learned.retained_bytes()),
             "the retained bytes bound the last chosen record's weight"

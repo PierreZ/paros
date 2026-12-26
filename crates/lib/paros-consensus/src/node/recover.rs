@@ -66,10 +66,12 @@ impl RecoverClock {
 
 impl ColocatedNode {
     /// Whether this node's log stalls: a hole under a chosen slot, or, on
-    /// the leader, a round still open.
+    /// the leader, a round still open. A fold that waits for a record on this
+    /// node's own disk is no stall: no round and no peer brings it.
     fn log_stalls(&self) -> bool {
-        self.replica.chosen_gap().is_some()
-            || (self.role == NodeRole::Leader && !self.proposer.rounds().by_slot().is_empty())
+        !self.replica.fold_waits()
+            && (self.replica.chosen_gap().is_some()
+                || (self.role == NodeRole::Leader && !self.proposer.rounds().by_slot().is_empty()))
     }
 
     /// This node won `ballot`, or heard a beat of its leader. The

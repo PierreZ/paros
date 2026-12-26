@@ -1,0 +1,138 @@
+//! The learned records that a party holds only on disk
+//! (`Limits::window_bytes`): the driver reads them when the core asks for
+//! them, and the oracles read them there.
+
+use std::collections::BTreeMap;
+
+use moonpool_walk::{Cx, Phase, sometimes};
+use paros_consensus::contract::mem_storage::MemStorage;
+use paros_consensus::journal::Command;
+use paros_consensus::replica::Replica;
+use paros_consensus::{Ballot, NodeId, Slot, Storage};
+
+use super::{Cluster, Party, reach};
+
+/// The records of `slots` that a driver reads before the first damaged one.
+fn read(disk: &MemStorage, slots: &[Slot]) -> BTreeMap<Slot, (Ballot, Command)> {
+    let records = slots.iter().map(|slot| Some((*slot, disk.learned(*slot)?)));
+    records.map_while(|record| record).collect()
+}
+
+/// The records from the floor of `replica` up to its window, on its `disk`.
+///
+/// # Panics
+///
+/// If the disk lost one of them with no damage: a record left the memory
+/// before it was durable.
+pub(super) fn old_records(replica: &Replica, disk: &MemStorage) -> Vec<(Slot, Command)> {
+    let old = replica.chosen().range(..replica.window());
+    old.filter_map(|slot| {
+        let record = disk.learned(*slot);
+        assert!(
+            record.is_some() || disk.learned_faulty().contains(slot),
+            "an old record is on disk: slot {} is not",
+            slot.0
+        );
+        record.map(|(_, command)| (*slot, command))
+    })
+    .collect()
+}
+
+/// A record leaves the memory only once an fsync covers it: a relaxed write can
+/// still be in a buffer of the store, where no read finds it.
+///
+/// # Panics
+///
+/// If one of `records` is not durable.
+fn judge_durable(records: &BTreeMap<Slot, (Ballot, Command)>, durable: impl Fn(Slot) -> bool) {
+    for slot in records.keys() {
+        assert!(
+            durable(*slot),
+            "an old record is durable: slot {} is not",
+            slot.0
+        );
+    }
+}
+
+/// How the driver answers a party that waits for old records.
+enum Recall {
+    /// Nothing waits, or the disk is slow.
+    Later,
+    /// The first of the records that it named.
+    Records(BTreeMap<Slot, (Ballot, Command)>),
+    /// The first record is damaged: the party stops, and its next boot
+    /// reports the slot faulty.
+    Damaged,
+}
+
+/// The driver's answer to a party that waits for `slots`. Until the walk
+/// settles, the disk is late half the time, and a read ends after any slot: a
+/// slow disk is no fault.
+fn recall(disk: &MemStorage, slots: &[Slot], cx: &mut Cx<'_, Cluster>) -> Recall {
+    if slots.is_empty() {
+        return Recall::Later;
+    }
+    let slow = cx.phase() != Phase::Settle;
+    if slow && cx.rng().chance(1, 2) {
+        sometimes!(true, reach::RECALL_LATE);
+        return Recall::Later;
+    }
+    let count = if slow {
+        1 + cx.rng().below(slots.len() as u64)
+    } else {
+        slots.len() as u64
+    };
+    let count = usize::try_from(count).expect("a small page");
+    let records = read(disk, &slots[..count]);
+    if records.is_empty() {
+        sometimes!(true, reach::RECALL_DAMAGED);
+        return Recall::Damaged;
+    }
+    sometimes!(true, reach::RECALLED);
+    Recall::Records(records)
+}
+
+impl Cluster {
+    /// Hand node `id` the old records that it waits for.
+    pub(super) fn recall_node(&mut self, id: NodeId, cx: &mut Cx<'_, Self>) {
+        let site = self.node_mut(id);
+        let Some(node) = &site.live else {
+            return;
+        };
+        match recall(&site.disk, &node.recalls(), cx) {
+            Recall::Later => {}
+            Recall::Records(records) => {
+                judge_durable(&records, |slot| site.durable_learned(slot));
+                let node = site.live.as_mut();
+                node.expect("it runs still").recalled(records);
+            }
+            Recall::Damaged => {
+                self.crash_node(id, cx);
+                if cx.phase() == Phase::Chaos {
+                    cx.crashed(&Party::Node(id));
+                } else {
+                    // The walk restarts no node after the faults: the
+                    // process starts again by itself.
+                    self.boot_node(id, true, cx);
+                }
+            }
+        }
+    }
+
+    /// Hand replica `id` the old records that it waits for.
+    pub(super) fn recall_replica(&mut self, id: NodeId, cx: &mut Cx<'_, Self>) {
+        let site = self.replica_mut(id);
+        let Some(replica) = &site.live else {
+            return;
+        };
+        match recall(&site.disk, &replica.recalls(), cx) {
+            Recall::Later => {}
+            Recall::Records(records) => {
+                judge_durable(&records, |slot| site.durable_learned(slot));
+                let replica = site.live.as_mut();
+                replica.expect("it runs still").recalled(records);
+            }
+            Recall::Damaged => unreachable!("no fault damages a record of a replica"),
+        }
+    }
+}

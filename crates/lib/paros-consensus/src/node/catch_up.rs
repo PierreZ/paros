@@ -74,6 +74,9 @@ impl ColocatedNode {
         from_slot: Slot,
         table_from: Option<ClientId>,
     ) {
+        if (self.old_pulls).defer(&self.replica, &self.learned, (to, from_slot, table_from)) {
+            return;
+        }
         let me = self.config.id;
         match serve(
             &self.replica,
@@ -111,6 +114,52 @@ impl ColocatedNode {
             }
             None => {}
         }
+    }
+
+    /// The slots whose records this node waits for: it holds them only on
+    /// disk ([`Replica::window`](crate::replica::Replica::window)). The driver
+    /// reads their learned records after each batch that it gave back, and
+    /// steps them in with [`ColocatedNode::recalled`]. A bounded part of the
+    /// need, in the order to read them; empty when nothing waits.
+    #[must_use]
+    pub fn recalls(&self) -> Vec<Slot> {
+        self.old_pulls.recalls(&self.replica, &self.learned)
+    }
+
+    /// Take the learned `records` that the driver read for
+    /// [`ColocatedNode::recalls`]: the first of the named slots, one at least,
+    /// each as its [`WriteOp::Learned`] wrote it. The fold, the truncation or
+    /// the catch-up answer that waited goes on, and its writes and messages
+    /// join the next [`ColocatedNode::ready`] batch. A record that no step
+    /// needs any more is ignored.
+    ///
+    /// # Panics
+    ///
+    /// If a batch is in flight, or an internal invariant is broken.
+    #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(node = self.config.id.0, records = records.len())))]
+    pub fn recalled(&mut self, records: BTreeMap<Slot, (Ballot, Command)>) {
+        self.assert_landed();
+        let marks = self.durable_marks();
+        self.learned.recall(self.replica.window(), records);
+        self.advance_chosen_index();
+        for (to, from_slot, table_from) in (self.old_pulls).take_ready(&self.replica, &self.learned)
+        {
+            self.serve_catchup(to, from_slot, table_from);
+        }
+        self.learned.forget_recalled(self.replica.fold_reads());
+        self.assert_marks_monotone(marks);
+        self.assert_invariants();
+    }
+
+    /// Let go of the oldest learned records past the memory limit
+    /// ([`Limits::window_bytes`](crate::contract::limits::Limits::window_bytes)).
+    /// Called when a batch is durable: the last report covers every slot below
+    /// it. A slot at or above the acceptor floor stays, because the vote
+    /// paths compare a vote with its learned record.
+    pub(crate) fn shrink_window(&mut self) {
+        let durable = self.reported.min(self.acceptor.first_slot());
+        self.replica
+            .shrink(&mut self.learned, self.limits.window_bytes, durable);
     }
 
     /// Learn every decided entry a peer replayed to us. Each is chosen (durable,

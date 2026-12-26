@@ -162,5 +162,6 @@ impl ReplicaReady<'_> {
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(replica = self.node.config.id.0)))]
     pub fn advance(self) {
         self.node.clear_pending();
+        self.node.shrink_window();
     }
 }
