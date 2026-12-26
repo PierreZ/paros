@@ -428,6 +428,9 @@ impl ProxyAnswers {
     }
 }
 
+/// The most beats that wait for a slow learner ([`Cluster::queues_a_beat`]).
+const QUEUED_BEATS: usize = 8;
+
 /// A party drains at most this many batches in a row.
 const DRAIN_LIMIT: usize = 64;
 /// The ticks for which a node that joined learns nothing
@@ -683,6 +686,10 @@ pub struct Cluster {
     /// ([`Steer::SlowLearners`]): each spare, with no end while no
     /// reconfiguration names it, and then with the ticks that are left.
     slow_learners: BTreeMap<NodeId, Option<u64>>,
+    /// The beats that wait for a slow learner while its disk is slow
+    /// ([`Cluster::queues_a_beat`]): its next message steps them first, in
+    /// the same batch.
+    queued_beats: BTreeMap<NodeId, Vec<Message>>,
     /// The deposed leader and the members that hear no later ballot
     /// ([`Steer::OldLeader`]).
     old_side: Option<old_leader::OldSide>,
@@ -831,6 +838,9 @@ impl Model for Cluster {
             sometimes!(true, reach::SLOW_LEARNER);
             return;
         }
+        if self.queues_a_beat(&envelope, cx) {
+            return;
+        }
         match (envelope.to, envelope.msg) {
             (Party::Owner(index), Wire::ReconfigureReply(reply)) => {
                 self.owner_reply(index, reply, cx);
@@ -868,8 +878,13 @@ impl Model for Cluster {
                         if let Message::Nack { from, floor, .. } = &msg {
                             self.tracer.taught(id, *from, *floor);
                         }
+                        let queued = self.queued_beats.remove(&id).unwrap_or_default();
                         let node = self.nodes[Self::index(id.0)].live.as_mut();
                         let node = node.expect("a live node");
+                        for beat in queued {
+                            self.tracer.counts(node, &beat);
+                            node.step(beat);
+                        }
                         self.tracer.counts(node, &msg);
                         node.step(msg);
                     }
@@ -897,17 +912,7 @@ impl Model for Cluster {
                 self.drain_node(id, cx);
             }
             (Party::Proxy(id), Wire::Paxos(msg)) => self.deliver_to_proxy(id, msg, cx),
-            (Party::Replica(id), Wire::Paxos(mut msg)) => {
-                if tamper(self.flavor.mutant, &mut msg, true) {
-                    cx.record(ClusterEvent::Planted);
-                }
-                self.judge_jump_at(&format!("replica {}", id.0), &msg);
-                let Some(replica) = self.replica_mut(id).live.as_mut() else {
-                    return;
-                };
-                replica.step(msg);
-                self.drain_replica(id, cx);
-            }
+            (Party::Replica(id), Wire::Paxos(msg)) => self.deliver_to_replica(id, msg, cx),
             (Party::Matchmaker(id), Wire::Match(request)) => self.match_request(id, request, cx),
             (Party::Matchmaker(id), Wire::Gc(request)) => self.gc_request(id, &request, cx),
             (Party::Matchmaker(id), Wire::Reconfigure(request)) => {
@@ -1358,6 +1363,7 @@ impl Cluster {
             checking: None,
             held_back: None,
             slow_learners,
+            queued_beats: BTreeMap::new(),
             old_side: None,
             settled_clocks: false,
             held_for_check: None,
@@ -3084,6 +3090,24 @@ impl Cluster {
 
     /// A message to proxy leader `id`, unless the walk loses it or brings it
     /// later.
+    /// Step `msg` into replica `id`, after the beats that queued for it
+    /// ([`Cluster::queues_a_beat`]), in one batch.
+    fn deliver_to_replica(&mut self, id: NodeId, mut msg: Message, cx: &mut Cx<'_, Self>) {
+        if tamper(self.flavor.mutant, &mut msg, true) {
+            cx.record(ClusterEvent::Planted);
+        }
+        self.judge_jump_at(&format!("replica {}", id.0), &msg);
+        let queued = self.queued_beats.remove(&id).unwrap_or_default();
+        let Some(replica) = self.replica_mut(id).live.as_mut() else {
+            return;
+        };
+        for beat in queued {
+            replica.step(beat);
+        }
+        replica.step(msg);
+        self.drain_replica(id, cx);
+    }
+
     fn deliver_to_proxy(&mut self, id: ProxyId, msg: Message, cx: &mut Cx<'_, Self>) {
         if self.lost_to_a_proxy(&msg) {
             return;
@@ -3165,6 +3189,31 @@ impl Cluster {
     /// Whether the network loses `envelope`, which would teach a chosen
     /// slot to a slow learner ([`Steer::SlowLearners`],
     /// [`Steer::BehindReplicas`], [`Steer::SeatedAgain`]).
+    /// [`Steer::SlowLearners`]: a slow learner has a slow disk too. Before
+    /// the calm, a beat to it waits, at one in two, for its next message, up
+    /// to [`QUEUED_BEATS`] beats; that message steps them first, in one batch,
+    /// as a driver steps the beats that queued behind its disk.
+    fn queues_a_beat(&mut self, envelope: &Envelope, cx: &mut Cx<'_, Self>) -> bool {
+        let (Party::Node(id) | Party::Replica(id)) = envelope.to else {
+            return false;
+        };
+        let Wire::Paxos(beat @ Message::Heartbeat { .. }) = &envelope.msg else {
+            return false;
+        };
+        if self.flavor.steer != Steer::SlowLearners
+            || self.calmed
+            || !self.slow_learners.contains_key(&id)
+        {
+            return false;
+        }
+        let queued = self.queued_beats.entry(id).or_default();
+        if queued.len() >= QUEUED_BEATS || !cx.rng().chance(1, 2) {
+            return false;
+        }
+        queued.push(beat.clone());
+        true
+    }
+
     fn learns_slowly(&self, envelope: &Envelope) -> bool {
         matches!(envelope.to, Party::Node(id) | Party::Replica(id) if self.slow_learners.contains_key(&id))
             && matches!(
