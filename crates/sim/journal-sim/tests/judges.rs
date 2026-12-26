@@ -2486,6 +2486,99 @@ impl History {
     }
 }
 
+/// A run in waves: `journal` settles in a quiet gap, where the gap's
+/// writer writes block 4; the next window starts. Then, after the faults
+/// stop, `tail` adds the events of the last tail.
+fn waves(tail: impl FnOnce(&mut History, &Journal, Block)) -> History {
+    let journal = Journal::new();
+    let (mut h, [_, _, b3]) = start();
+    journal.report(&mut h);
+    h.push(Event::Pace { window_ms: 1 });
+    h.push(Event::Gap);
+    journal.report(&mut h);
+    polls(&mut h);
+    let b4 = fourth(b3);
+    h.call(
+        READER,
+        Operation::Write {
+            leader: L1,
+            seq: Seq(3),
+            blocks: vec![b4],
+        },
+        Answer::Written {
+            seq: Seq(3),
+            count: 1,
+        },
+    );
+    h.push(Event::Resume);
+    h.push(Event::Pace { window_ms: 1 });
+    h.push(Event::Quiet);
+    tail(&mut h, &journal, b4);
+    h
+}
+
+/// The last tail of [`waves`]: the reports, the polls, a write of block 5
+/// when `write`, and the last reads.
+fn last_tail(h: &mut History, journal: Option<&Journal>, b4: Block, write: bool) {
+    if let Some(journal) = journal {
+        journal.report(h);
+    }
+    polls(h);
+    let [b1, b2, b3] = chain();
+    let mut blocks = vec![b1, b2, b3, b4];
+    if write {
+        let b5 = Block {
+            n: 5,
+            prev: b4.digest(),
+            nonce: 5,
+            pad: 0,
+        };
+        h.call(
+            READER,
+            Operation::Write {
+                leader: L1,
+                seq: Seq(4),
+                blocks: vec![b5],
+            },
+            Answer::Written {
+                seq: Seq(4),
+                count: 1,
+            },
+        );
+        blocks.push(b5);
+    }
+    let next = blocks.len() as u64;
+    h.call(
+        READER,
+        Operation::Read {
+            from: Seq(0),
+            max: 64,
+        },
+        Answer::Records {
+            from: Seq(0),
+            blocks,
+            view: view(L1, next, 0),
+        },
+    );
+}
+
+#[test]
+fn a_journal_that_settles_in_a_gap_and_after_the_faults_is_green() {
+    waves(|h, journal, b4| last_tail(h, Some(journal), b4, true)).assert_green();
+}
+
+#[test]
+fn a_write_of_a_gap_does_not_count_after_the_faults_stop() {
+    waves(|h, journal, b4| last_tail(h, Some(journal), b4, false))
+        .assert_unsettled("no write sent after the faults stopped was acknowledged");
+}
+
+#[test]
+fn a_report_of_a_gap_does_not_count_after_the_faults_stop() {
+    waves(|h, _, b4| last_tail(h, None, b4, true))
+        .assert_unsettled("reported nothing since the faults stopped");
+}
+
 #[test]
 fn a_journal_that_settled_is_green() {
     settled_with(&Journal::new()).assert_green();

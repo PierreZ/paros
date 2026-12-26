@@ -328,11 +328,12 @@ pub struct RecordedNetwork<N> {
     /// Called before the node sends that it retired: from then on it never
     /// runs again, even when its process crashes before the task ends.
     pub retiring: Arc<dyn Fn() + Send + Sync>,
-    /// The last report that this boot recorded, and whether the faults had
-    /// stopped then: a report is recorded when it changes, and once more
-    /// after the faults stop, so that the last report of a task that runs
-    /// is its state now.
-    pub last: std::sync::Mutex<Option<(Report, bool)>>,
+    /// The last report that this boot recorded, and the phase of the faults
+    /// then ([`Registry::phase`](crate::event::Registry::phase)): a report
+    /// is recorded when it changes, and once more each time the faults stop
+    /// or start again, so that the last report of a task that runs is its
+    /// state now.
+    pub last: std::sync::Mutex<Option<(Report, u64)>>,
     /// The judge of the reports of a whole store, for a node whose storage
     /// is recorded too.
     pub whole: Option<WholeReports>,
@@ -373,17 +374,17 @@ impl<N> RecordedNetwork<N> {
     }
 
     /// Records `report` if it differs from the last one of this boot, or
-    /// if the faults stopped since then.
+    /// if the faults stopped or started again since then.
     fn report(&self, report: Report) {
-        let quiet = self.recorder.quiet();
+        let phase = self.recorder.phase();
         let mut last = self
             .last
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if last.as_ref() == Some(&(report.clone(), quiet)) {
+        if last.as_ref() == Some(&(report.clone(), phase)) {
             return;
         }
-        *last = Some((report.clone(), quiet));
+        *last = Some((report.clone(), phase));
         drop(last);
         match report {
             Report::Node(report) => self.recorder.reports_node(report),

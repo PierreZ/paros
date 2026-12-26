@@ -227,16 +227,17 @@ impl Nodes<'_> {
     /// Does node `task` lead, as far as it reported? Its machine is up, and
     /// its last report says so.
     fn leads(&self, task: TaskId) -> bool {
-        let events = Registry::of(self.ctx.state(), self.journal).since(0);
-        let last = events
-            .iter()
-            .rev()
-            .find_map(|stamped| match &stamped.event {
-                Event::NodeReport { acceptor, report } if acceptor.0 == u64::from(task.0) => {
-                    Some(report.leading.is_some())
-                }
-                _ => None,
-            });
+        let last = Registry::of(self.ctx.state(), self.journal).read(0, |events| {
+            events
+                .iter()
+                .rev()
+                .find_map(|stamped| match &stamped.event {
+                    Event::NodeReport { acceptor, report } if acceptor.0 == u64::from(task.0) => {
+                        Some(report.leading.is_some())
+                    }
+                    _ => None,
+                })
+        });
         let up = self.ip(task).is_some_and(|ip| !self.ctx.is_dead(ip));
         up && last == Some(true)
     }

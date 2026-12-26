@@ -25,7 +25,7 @@ use moonpool_sim::{SimulationBuilder, Workload};
 
 use crate::level::Level;
 use crate::system::System;
-use crate::workload::{JournalWorkload, RUN_FOR, Tally};
+use crate::workload::{JournalWorkload, RUN_FOR, Tally, waves};
 
 /// The run of many seeds of one system at one level.
 pub struct Campaign {
@@ -36,6 +36,10 @@ pub struct Campaign {
     canary: bool,
     faults_for: Duration,
     workload: Factory,
+    /// The run comes in waves ([`Campaign::waves`]).
+    in_waves: bool,
+    /// The workload is one of [`Campaign::workload`].
+    custom: bool,
 }
 
 /// What makes the workload of a seed: the system, the level, and the tally
@@ -57,18 +61,47 @@ impl Campaign {
             workload: Arc::new(|system, level, tally| {
                 Box::new(JournalWorkload::new(system, level, tally))
             }),
+            in_waves: false,
+            custom: false,
         }
+    }
+
+    /// Runs each seed in waves ([`waves`]): [`waves::COUNT`] windows of the
+    /// faults of the level, of [`RUN_FOR`] each, with a quiet gap between
+    /// two, where the journal must settle before the next window
+    /// (moonpool's `SimulationBuilder::chaos_rounds`). Each window runs
+    /// every fault of the level for [`RUN_FOR`]; a campaign without waves
+    /// runs its one window until its clients end, at most 10 s longer. Only the
+    /// [`JournalWorkload`] runs in waves.
+    ///
+    /// # Panics
+    ///
+    /// When the campaign runs a workload of [`Campaign::workload`].
+    #[must_use]
+    pub fn waves(mut self) -> Self {
+        assert!(!self.custom, "only the journal workload runs in waves");
+        self.in_waves = true;
+        self.workload = Arc::new(|system, level, tally| {
+            Box::new(JournalWorkload::new(system, level, tally).in_waves())
+        });
+        self
     }
 
     /// Runs the workload that `workload` makes, in place of the
     /// [`JournalWorkload`]: the simulation of a library above the journal
     /// keeps the levels, the faults and the report of this crate.
+    ///
+    /// # Panics
+    ///
+    /// When the campaign runs in waves ([`Campaign::waves`]).
     #[must_use]
     pub fn workload(
         mut self,
         workload: impl Fn(Arc<dyn System>, Level, Tally) -> Box<dyn Workload> + Send + Sync + 'static,
     ) -> Self {
+        assert!(!self.in_waves, "only the journal workload runs in waves");
         self.workload = Arc::new(workload);
+        self.custom = true;
         self
     }
 
@@ -153,9 +186,16 @@ impl Campaign {
         let builder = level
             .apply(self.system.as_ref(), builder)
             .workload_factory(move || workload(Arc::clone(&system), level, tally.clone()))
-            .swarm_operations()
-            .chaos_duration(self.faults_for)
-            .chaos_until_run_ends();
+            .swarm_operations();
+        let builder = if self.in_waves {
+            builder
+                .chaos_duration(RUN_FOR)
+                .chaos_rounds(waves::COUNT..=waves::COUNT, waves::GAP[0]..=waves::GAP[1])
+        } else {
+            builder
+                .chaos_duration(self.faults_for)
+                .chaos_until_run_ends()
+        };
         let builder = if self.canary {
             builder.check_determinism()
         } else {
