@@ -486,7 +486,7 @@ impl Replica {
         );
         if self.advance_pending {
             assert!(
-                self.walk_continues(),
+                !self.fold_waits() && self.chosen.contains(&self.first_unchosen()),
                 "a deferred prefix continuation names a chosen first-unchosen slot"
             );
         }
