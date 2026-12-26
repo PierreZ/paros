@@ -23,6 +23,9 @@ pub(crate) struct LearnedLog {
     /// disk, for the work that waits for them. They leave after that step,
     /// except those of a fold that waits for more.
     recalled: BTreeMap<Slot, (Ballot, Command)>,
+    /// The old slots learned again whose record no fsync covers yet: their
+    /// records stay in `recalled`.
+    healed: BTreeSet<Slot>,
     /// The sum of the weights of `records` ([`Weigh`], #1153 (retained log
     /// memory)).
     retained_bytes: u64,
@@ -113,6 +116,7 @@ impl LearnedLog {
             log: Self {
                 records: below,
                 recalled: BTreeMap::new(),
+                healed: BTreeSet::new(),
                 retained_bytes,
                 faulty,
                 floor,
@@ -133,6 +137,19 @@ impl LearnedLog {
         self.floor
     }
 
+    /// The log of `records` from `floor` on.
+    #[cfg(test)]
+    pub(crate) fn of(records: &BTreeMap<Slot, (Ballot, Command)>, floor: Slot) -> Self {
+        let mut log = Self {
+            floor,
+            ..Self::default()
+        };
+        for (slot, record) in records {
+            log.hold(*slot, record.clone());
+        }
+        log
+    }
+
     /// Move the floor by hand, to test the checks that catch a wrong one.
     #[cfg(test)]
     pub(crate) fn set_floor(&mut self, floor: Slot) {
@@ -151,7 +168,8 @@ impl LearnedLog {
 
     /// Hold the record of `slot`, learned chosen at `ballot`, and emit its
     /// durable [`WriteOp::Learned`]. The slot is no longer faulty. A record
-    /// that heals a slot below `window` stays only until its batch is durable.
+    /// that heals a slot below `window` stays until an fsync covers it
+    /// ([`LearnedLog::note_synced`]).
     ///
     /// # Panics
     ///
@@ -181,6 +199,7 @@ impl LearnedLog {
             );
             probe!(reachable, "window: a learn heals an old record");
             self.recalled.insert(slot, (ballot, command.clone()));
+            self.healed.insert(slot);
         } else {
             self.hold(slot, (ballot, command.clone()));
         }
@@ -240,9 +259,23 @@ impl LearnedLog {
         self.recalled.extend(useful);
     }
 
-    /// Forget each recalled record that the fold does not wait for.
+    /// The batch that goes out now is synced, and with it every write before
+    /// it: the old records learned again can leave the memory with it.
+    pub(crate) fn note_synced(&mut self) {
+        self.healed.clear();
+    }
+
+    /// The old slots learned again whose record no fsync covers yet.
+    pub(crate) fn healed(&self) -> &BTreeSet<Slot> {
+        &self.healed
+    }
+
+    /// Forget each recalled record that the fold does not wait for and that is
+    /// durable.
     pub(crate) fn forget_recalled(&mut self, fold: &BTreeSet<Slot>) {
-        self.recalled.retain(|slot, _| fold.contains(slot));
+        let healed = &self.healed;
+        self.recalled
+            .retain(|slot, _| fold.contains(slot) || healed.contains(slot));
     }
 
     /// Drop every record and faulty slot below `first`, and raise the floor
@@ -269,6 +302,7 @@ impl LearnedLog {
         self.retained_bytes -= dropped;
         self.records = kept;
         self.recalled = self.recalled.split_off(&first);
+        self.healed = self.healed.split_off(&first);
         self.faulty = self.faulty.split_off(&first);
         self.floor = first;
         assert!(

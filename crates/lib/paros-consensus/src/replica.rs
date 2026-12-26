@@ -489,15 +489,15 @@ impl Replica {
         // continuation left by the walk, or while the fold waits for an old
         // record — an iff, split into its two directions so a violation names
         // the side that broke.
-        if self.chosen.contains(&self.first_unchosen()) && !self.fold_waits() {
-            assert!(
-                self.advance_pending,
-                "a chosen first-unchosen slot has a deferred prefix continuation"
-            );
-        }
+        assert!(
+            self.advance_pending
+                || self.fold_waits()
+                || !self.chosen.contains(&self.first_unchosen()),
+            "a chosen first-unchosen slot has a deferred prefix continuation"
+        );
         if self.advance_pending {
             assert!(
-                self.walk_continues(),
+                !self.fold_waits() && self.chosen.contains(&self.first_unchosen()),
                 "a deferred prefix continuation names a chosen first-unchosen slot"
             );
         }
@@ -518,12 +518,12 @@ impl Replica {
             "the journal fold lies at or below the first unchosen slot"
         );
         self.assert_window_invariants();
-        if self.folded < self.first_unchosen() && !self.fold_waits() {
-            assert!(
-                !self.chosen.contains(&self.folded),
-                "the journal fold stops only at a slot it does not hold"
-            );
-        }
+        assert!(
+            self.folded == self.first_unchosen()
+                || self.fold_waits()
+                || !self.chosen.contains(&self.folded),
+            "the journal fold stops only at a slot it does not hold"
+        );
         assert!(
             self.outcomes.keys().next().is_none_or(|s| *s >= floor),
             "no folded outcome survives below the floor"
@@ -1221,7 +1221,11 @@ impl Replica {
             if left == 0 {
                 break;
             }
-            if write.slot < self.window && log.record(write.slot).is_none() {
+            if log.record(write.slot).is_none() {
+                assert!(
+                    write.slot < self.window,
+                    "a record that is not in memory lies below the window"
+                );
                 let mut slots = window::old_slots(write.slot, self.window);
                 // Each write holds a record at least.
                 slots.truncate(left);

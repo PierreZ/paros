@@ -12,9 +12,9 @@ use crate::journal::{
     ClientAddress, ClientId, Command, Control, Entry, LeaderUuid, Op, Request, RequestId, Seq,
 };
 use crate::membership::ReplicaId;
-use crate::replica::{Committed, LogRead};
+use crate::replica::{ChosenLog, Committed, LogRead};
 use crate::replica_node::ReplicaNode;
-use crate::types::{Ballot, NodeId, Slot, Value};
+use crate::types::{Ballot, NodeId, Slot, Value, Weigh};
 use std::collections::BTreeMap;
 
 const SMALL: Limits = Limits {
@@ -58,6 +58,14 @@ impl OnDisk {
         }
     }
 
+    /// Stop, and start again on the disk with only the newest records in
+    /// memory.
+    fn reboot(&mut self, limits: Limits) {
+        self.disk.keep_recent(limits.window_bytes);
+        self.replica = ReplicaNode::new(ReplicaId(0), &self.disk, limits);
+        self.drain();
+    }
+
     fn step(&mut self, message: Message) {
         self.replica.step(message);
         self.drain();
@@ -71,6 +79,21 @@ impl OnDisk {
             )
         };
         slots.iter().map(read).collect()
+    }
+
+    /// Learn the first record that the replica lacks again from `log`: a
+    /// damaged one, or one above the chosen index, where a boot reports no
+    /// damage. Whether it was below the window, or `None` when it lacks none.
+    fn heal(&mut self, log: &[Command]) -> Option<bool> {
+        let faulty = self.replica.log.faulty().first().copied();
+        let held = self.replica.replica().chosen();
+        let end = self.replica.replica().first_unchosen();
+        let mut above = (end.0..log.len() as u64).map(Slot);
+        let slot = faulty.or_else(|| above.find(|slot| !held.contains(slot)))?;
+        let old = slot < self.replica.replica().window();
+        let at = usize::try_from(slot.0).expect("an index");
+        self.step(commit(slot.0, &log[at]));
+        Some(old)
     }
 
     /// Answer at most `page` of the slots that the replica waits for. Whether
@@ -202,6 +225,19 @@ fn next_command(rng: &mut u64, slot: u64, (first, next): (u64, u64), old: &[Comm
 /// base, client table and records as its twin, and so does its reboot.
 #[test]
 fn a_replica_with_little_memory_agrees_with_its_twin() {
+    agrees_with_its_twin(false);
+}
+
+/// The same, where the replica also restarts at any time, with damaged records
+/// that a peer sends again later. A boot reads only the newest records into
+/// memory, and folds the older ones from its disk.
+#[test]
+fn a_replica_that_restarts_with_little_memory_agrees_with_its_twin() {
+    agrees_with_its_twin(true);
+}
+
+fn agrees_with_its_twin(restarts: bool) {
+    let mut old_heals = 0;
     let (mut fold_waits, mut cuts, mut same_floor) = (0, 0, 0);
     for seed in 0..200 {
         let mut rng = seed;
@@ -223,6 +259,17 @@ fn a_replica_with_little_memory_agrees_with_its_twin() {
             if draw(&mut rng, 3) == 0 {
                 small.recall(1 + usize::try_from(draw(&mut rng, 3)).expect("a page"));
             }
+            if restarts && draw(&mut rng, 8) == 0 {
+                let floor = small.disk.learned_first().0;
+                let slot = Slot(floor + draw(&mut rng, (slot + 1 - floor).max(1)));
+                if draw(&mut rng, 2) == 0 && small.disk.learned(slot).is_some() {
+                    small.disk.rot_learned(slot);
+                }
+                small.reboot(limits);
+            }
+            if draw(&mut rng, 4) == 0 {
+                old_heals += u64::from(small.heal(&log) == Some(true));
+            }
             let view = whole.replica.replica().journal_view();
             log.push(next_command(
                 &mut rng,
@@ -231,12 +278,13 @@ fn a_replica_with_little_memory_agrees_with_its_twin() {
                 &log,
             ));
         }
-        small.recall_all(2);
+        while small.recall(2) || small.heal(&log[..80]).is_some() {}
         small.step(heartbeat(0, 1, Some(Slot(79)), None, None));
-        assert_eq!(
-            small.applied, whole.applied,
-            "seed {seed}: one verdict for each slot"
-        );
+        let slots = |twin: &OnDisk| -> Vec<Slot> { twin.applied.iter().map(|c| c.slot).collect() };
+        assert_eq!(slots(&small), slots(&whole), "seed {seed}: one walk");
+        for (one, other) in small.applied.iter().zip(&whole.applied) {
+            assert_eq!(one, other, "seed {seed}: one verdict for each slot");
+        }
         assert_eq!(
             small.replica.replica().journal(),
             whole.replica.replica().journal(),
@@ -259,17 +307,23 @@ fn a_replica_with_little_memory_agrees_with_its_twin() {
             whole.read_all(),
             "seed {seed}: one journal"
         );
-        let rebooted = ReplicaNode::new(ReplicaId(0), &small.disk, limits);
+        for reboot in [false, true] {
+            assert!(
+                small.replica.retained_bytes() <= limits.window_bytes,
+                "seed {seed}: the memory is inside its limit"
+            );
+            if !reboot {
+                small.reboot(limits);
+            }
+        }
+        small.recall_all(2);
         assert_eq!(
-            rebooted.replica().journal(),
+            small.replica.replica().journal(),
             whole.replica.replica().journal(),
             "seed {seed}"
         );
-        assert!(
-            small.replica.retained_bytes() <= limits.window_bytes,
-            "seed {seed}: the memory is inside its limit"
-        );
     }
+    assert_eq!(old_heals > 0, restarts, "a peer heals an old record");
     assert!(fold_waits > 0, "a fold waits for an old record");
     assert!(cuts > 0, "a truncation waits for an old record");
     assert!(same_floor > 150, "most cuts land at one floor");
@@ -417,4 +471,76 @@ fn a_recalled_record_serves_the_read_that_waits() {
     let ready = small.replica.ready();
     assert_eq!(ready.read_states().len(), 1);
     ready.advance();
+}
+
+/// A batch with two retries waits for two records. The disk gives one of them
+/// first, and the fold asks only for the other one.
+#[test]
+fn a_fold_keeps_the_part_that_the_disk_gave() {
+    let mut small = OnDisk::new(SMALL);
+    let writes = [0, 1].map(|seq| Request::anonymous(write_at(seq, 0)));
+    let single = writes.clone().map(Command::single);
+    for (slot, command) in (0..).zip([claim()].iter().chain(&single)) {
+        small.step(commit(slot, command));
+        small.step(heartbeat(0, 1, Some(Slot(slot)), None, None));
+    }
+    small.step(commit(3, &Command::Batch(writes.to_vec())));
+    assert_eq!(small.replica.recalls(), vec![Slot(1), Slot(2)]);
+    small.recall_all(1);
+    assert_eq!(
+        small.replica.replica().chosen_index(),
+        Some(Slot(3)),
+        "two reads of one record end the wait"
+    );
+    // The same with each step seen.
+    small.step(commit(4, &Command::Batch(writes.to_vec())));
+    let first = small.records(&[Slot(1)]);
+    small.replica.recalled(first);
+    assert_eq!(small.replica.recalls(), vec![Slot(2)], "slot 1 stays");
+    let second = small.records(&[Slot(2)]);
+    small.replica.recalled(second);
+    assert_eq!(small.replica.replica().chosen_index(), Some(Slot(4)));
+    let kept = small.replica.log.record(Slot(1));
+    assert!(kept.is_none(), "a record that nothing waits for goes");
+}
+
+/// While the fold waits, the window stays, also when newer records pass the
+/// limit: the set of records that the fold waits for does not change.
+#[test]
+fn the_window_stays_while_the_fold_waits() {
+    let write = |seq| Command::single(Request::anonymous(write_at(seq, 0)));
+    let mut small = OnDisk::new(Limits {
+        window_bytes: 2 * write(0).weight(),
+        ..Limits::DEFAULT
+    });
+    small.step(commit(0, &claim()));
+    for slot in 1..=5 {
+        small.step(commit(slot, &write(slot - 1)));
+        small.step(heartbeat(0, 1, Some(Slot(slot)), None, None));
+    }
+    let window = small.replica.replica().window();
+    assert_eq!(window, Slot(4), "two writes stay in memory");
+    assert_eq!(small.replica.chosen_at(Slot(3)), None, "only on disk");
+    assert_eq!(small.replica.chosen_at(window), Some(&write(3)));
+    small.step(commit(6, &write(0)));
+    for slot in 7..=9 {
+        small.step(commit(slot, &write(slot - 2)));
+        small.step(heartbeat(0, 1, Some(Slot(slot)), None, None));
+    }
+    assert!(small.replica.replica().fold_waits());
+    assert_eq!(small.replica.replica().window(), window);
+    small.recall_all(1);
+    assert!(small.replica.replica().window() > window);
+}
+
+/// A slot below the window that comes again is counted, and changes nothing.
+#[test]
+fn a_replica_learns_a_slot_below_the_window_again() {
+    let mut small = with_a_retry(2);
+    let before = small.replica.counters().relearned;
+    small.step(commit(
+        1,
+        &Command::single(Request::anonymous(write_at(0, 0))),
+    ));
+    assert_eq!(small.replica.counters().relearned, before + 1);
 }

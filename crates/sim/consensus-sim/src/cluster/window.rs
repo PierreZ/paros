@@ -2,7 +2,7 @@
 //! (`Limits::window_bytes`): the driver reads them when the core asks for
 //! them, and the oracles read them there.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use moonpool_walk::{Cx, Phase, sometimes};
 use paros_consensus::contract::mem_storage::MemStorage;
@@ -39,16 +39,21 @@ pub(super) fn old_records(replica: &Replica, disk: &MemStorage) -> Vec<(Slot, Co
 }
 
 /// Judge the records of `replica` below its window: each is `durable`, or its
-/// `disk` knows it as damaged. A relaxed write can still be in a buffer of the
+/// `disk` knows it as damaged, or it is one of `healed`, which are in memory. A relaxed write can still be in a buffer of the
 /// store, where a crash loses it.
 ///
 /// # Panics
 ///
 /// If one of them is not.
-pub(super) fn judge_durable(replica: &Replica, disk: &MemStorage, durable: impl Fn(Slot) -> bool) {
+pub(super) fn judge_durable(
+    replica: &Replica,
+    healed: &BTreeSet<Slot>,
+    disk: &MemStorage,
+    durable: impl Fn(Slot) -> bool,
+) {
     for slot in replica.chosen().range(..replica.window()) {
         assert!(
-            durable(*slot) || disk.learned_faulty().contains(slot),
+            durable(*slot) || disk.learned_faulty().contains(slot) || healed.contains(slot),
             "an old record is durable: slot {} is not",
             slot.0
         );

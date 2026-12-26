@@ -3,6 +3,7 @@ use crate::contract::write::WriteOp;
 use crate::journal::ClientId;
 use crate::replica::catch_up::Page;
 use crate::replica::catch_up::serve::{Served, SlotPage, TablePage, serve};
+use std::collections::BTreeSet;
 
 use crate::contract::limits::{CATCHUP_BATCH, TABLE_PAGE};
 
@@ -125,6 +126,13 @@ impl ColocatedNode {
     #[must_use]
     pub fn recalls(&self) -> Vec<Slot> {
         self.old_pulls.recalls(&self.replica, &self.learned)
+    }
+
+    /// The slots below the window learned again whose record no fsync covers
+    /// yet: memory holds these records too.
+    #[must_use]
+    pub fn healed(&self) -> &BTreeSet<Slot> {
+        self.learned.healed()
     }
 
     /// Take the learned `records` that the driver read for

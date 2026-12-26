@@ -4,6 +4,8 @@
 use super::*;
 use crate::journal::Seq;
 use crate::replica::LogRead;
+use crate::replica::window::OldPulls;
+use crate::types::Weigh;
 
 const SMALL: Limits = Limits {
     window_bytes: 0,
@@ -13,8 +15,15 @@ const SMALL: Limits = Limits {
 /// A leader with no memory for old records, two followers that keep every
 /// record, and a claim and two writes chosen, folded and below the floor point.
 fn small_leader() -> [ColocatedNode; 3] {
+    let nodes = leader_with(SMALL);
+    assert_eq!(nodes[0].replica().window(), Slot(3), "all is only on disk");
+    nodes
+}
+
+/// The same three nodes, where the leader runs under `limits`.
+fn leader_with(limits: Limits) -> [ColocatedNode; 3] {
     let mut nodes = cluster::<3>();
-    nodes[0] = limited_node(0, &[0, 1, 2], SMALL);
+    nodes[0] = limited_node(0, &[0, 1, 2], limits);
     make_leader(&mut nodes, 0);
     let _ = nodes[0].propose_anonymous_control(Control::SetLeader {
         new: Some(LeaderUuid(1)),
@@ -31,9 +40,69 @@ fn small_leader() -> [ColocatedNode; 3] {
         nodes[0].tick();
         pump(&mut nodes, 0);
     }
-    assert_eq!(nodes[0].replica().window(), Slot(3), "all is only on disk");
     assert_eq!(nodes[0].learned_floor(), Slot(0), "nothing is truncated");
     nodes
+}
+
+/// The newest records stay in memory, as many as the limit has room for, and
+/// no more than the older ones go.
+#[test]
+fn the_newest_records_stay_in_memory() {
+    let whole = small_leader();
+    let (_, last) = whole[1].learned_record(Slot(2)).expect("a held slot");
+    let limits = Limits {
+        window_bytes: last.weight(),
+        ..Limits::DEFAULT
+    };
+    let nodes = leader_with(limits);
+    assert_eq!(nodes[0].replica().window(), Slot(2), "the last write stays");
+    assert_eq!(nodes[0].chosen_at(Slot(1)), None, "only on disk");
+    assert!(nodes[0].chosen_at(Slot(2)).is_some(), "in memory");
+}
+
+/// Many learners ask for old records at once: a bounded number of them is kept,
+/// and each other one asks again.
+#[test]
+fn the_learners_that_wait_are_bounded() {
+    let nodes = small_leader();
+    let mut pulls = OldPulls::default();
+    for id in 0..100 {
+        let pull = (NodeId(id), Slot(1), None);
+        assert!(pulls.defer(&nodes[0].replica, &nodes[0].learned, pull));
+    }
+}
+
+/// A new request of a learner ends its old one, and no other learner's.
+#[test]
+fn a_new_request_ends_the_old_one_of_the_same_learner() {
+    let nodes = small_leader();
+    let (replica, log) = (&nodes[0].replica, &nodes[0].learned);
+    let mut pulls = OldPulls::default();
+    for (id, from) in [(1, 1), (2, 2)] {
+        assert!(pulls.defer(replica, log, (NodeId(id), Slot(from), None)));
+    }
+    pulls.forget(NodeId(1));
+    assert_eq!(pulls.recalls(replica, log), vec![Slot(2)]);
+}
+
+/// A request that waits for a slot below the floor is a broken invariant: no
+/// disk holds the slot.
+#[test]
+#[should_panic(expected = "a request that waits names a retained slot")]
+fn a_request_below_the_floor_fails_the_check() {
+    let nodes = small_leader();
+    let mut pulls = OldPulls::default();
+    let pull = (NodeId(1), Slot(1), None);
+    assert!(pulls.defer(&nodes[0].replica, &nodes[0].learned, pull));
+    pulls.assert_invariants(Slot(2));
+}
+
+/// A page of no record needs nothing from the disk.
+#[test]
+fn a_read_of_no_record_waits_for_nothing() {
+    let nodes = small_leader();
+    let none = nodes[0].read_log(Seq(0), 0, 1 << 20);
+    assert_eq!(none, nodes[1].read_log(Seq(0), 0, 1 << 20));
 }
 
 /// The records of `slots`, as the disk of `holder` has them.
@@ -183,6 +252,13 @@ fn a_recover_for_a_held_slot_opens_no_round_while_the_fold_waits() {
         slot: Slot(3),
     });
     assert!(nodes[0].is_leader() && nodes[0].ballot() == ballot);
+    // A slot that it does not hold needs a new round, also while the fold waits.
+    nodes[0].step(Message::Recover {
+        from: NodeId(1),
+        ballot,
+        slot: Slot(4),
+    });
+    assert!(nodes[0].ballot() > ballot);
 }
 
 /// A fold that waits for an old record below a damaged one still reports the

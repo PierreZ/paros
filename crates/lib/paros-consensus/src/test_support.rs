@@ -56,6 +56,7 @@ impl MemStorage {
             phase2_opened: n.phase2_opened(),
             retire_mark: n.retire_mark(),
             stored_config: n.stored_config().cloned(),
+            recent_bytes: u64::MAX,
         }
     }
 }

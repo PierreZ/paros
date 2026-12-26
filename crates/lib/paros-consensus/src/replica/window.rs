@@ -107,10 +107,8 @@ impl Replica {
     /// The slots below the window whose records the fold of `command`, at the
     /// fold's head, compares with.
     fn reads_of(&self, command: &Command) -> BTreeSet<Slot> {
-        let held = self.state.first_seq..self.state.next_seq;
         let writes = command.requests().iter().filter_map(Request::write);
         writes
-            .filter(|entry| entry.leader.is_set() && held.contains(&entry.seq))
             .filter_map(|entry| {
                 let row = self.accepted.binary_search_by_key(&entry.seq, |w| w.seq);
                 row.ok().map(|at| self.accepted[at].slot)
@@ -215,9 +213,8 @@ impl Replica {
     }
 
     /// Let the oldest records of `log` go until it weighs at most `limit`
-    /// bytes, or the next one is not folded or not below `durable`. The
-    /// caller's last batch is durable, so a record that healed an old slot goes
-    /// too.
+    /// bytes, or the next one is not folded or not below `durable`. A record that
+    /// healed an old slot goes when an fsync covers it.
     pub(crate) fn shrink(&mut self, log: &mut LearnedLog, limit: u64, durable: Slot) {
         let to = log.window_for(limit, self.window, durable.min(self.folded));
         self.raise_window(log, to);
@@ -245,15 +242,16 @@ impl Replica {
         log: &L,
         slot: Slot,
     ) -> BTreeMap<ClientId, Executed> {
-        if slot < self.window && slot > self.floor {
+        if slot == self.floor {
+            return self.base.clients.clone();
+        }
+        assert!(slot > self.floor, "a table is asked for a retained slot");
+        if slot < self.window {
             let cut = self.cut.as_ref().filter(|cut| cut.rolled == slot);
             return cut
                 .expect("a floor below the window has its table rolled")
                 .clients
                 .clone();
-        }
-        if slot <= self.floor {
-            return self.base.clients.clone();
         }
         let mut clients = self.clients_at_window().clone();
         for at in self.chosen.range(self.window..slot) {
@@ -298,7 +296,9 @@ impl Replica {
 
     /// Whether a truncation waits for records below the window.
     pub(super) fn cut_waits(&self) -> bool {
-        self.cut.as_ref().is_some_and(|cut| cut.rolled < cut.first)
+        // The caller cuts the log as soon as the table is rolled
+        // ([`Replica::may_cut`]), and the drop ends the cut.
+        self.cut.is_some()
     }
 
     /// Check the note of the fold on the retries of `slot` against its

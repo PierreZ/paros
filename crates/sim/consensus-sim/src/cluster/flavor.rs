@@ -1264,8 +1264,9 @@ impl Flavor {
     }
 
     /// The same flavor with no memory for old learned records
-    /// (`Limits::window_bytes`): the core asks its driver for each old record
-    /// that it needs ([`super::window`]).
+    /// (`Limits::window_bytes`), also at a boot (`MemStorage::keep_recent`):
+    /// the core asks its driver for each old record that it needs
+    /// ([`super::window`]).
     #[must_use]
     pub fn small_memory(self) -> Self {
         Self {

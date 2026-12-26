@@ -36,6 +36,7 @@ tokio = { version = "1", features = ["rt"] }
 
 [dev-dependencies]
 paros-replicated-state-machine = { path = "../../lib/paros-replicated-state-machine" }
+tokio = { version = "1", features = ["macros", "rt", "test-util", "time"] }
 
 [lints]
 workspace = true

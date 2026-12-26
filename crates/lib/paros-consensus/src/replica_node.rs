@@ -123,7 +123,7 @@
 
 pub mod ready;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::belief::{Belief, Judgement};
 use crate::contract::config::Config;
@@ -131,7 +131,7 @@ use crate::contract::limits::{CATCHUP_BATCH, Limits, READ_BATCH, READ_TTL_TICKS,
 use crate::contract::message::{Audience, Message, Party, ReadAt};
 use crate::contract::reply::ResultBatch;
 use crate::contract::storage::Storage;
-use crate::contract::write::WriteOp;
+use crate::contract::write::{MustSync, WriteOp};
 use crate::journal::state::JournalState;
 use crate::journal::{ClientId, Command, Seq};
 use crate::membership::{AcceptorConfig, MAX_ROLE_COUNT, ReaderId, ReplicaId};
@@ -1283,6 +1283,13 @@ impl ReplicaNode {
         self.old_pulls.recalls(&self.replica, &self.log)
     }
 
+    /// The slots below the window learned again whose record no fsync covers
+    /// yet: memory holds these records too.
+    #[must_use]
+    pub fn healed(&self) -> &BTreeSet<Slot> {
+        self.log.healed()
+    }
+
     /// Take the learned `records` that the driver read for
     /// [`ReplicaNode::recalls`], as [`crate::ColocatedNode::recalled`].
     ///
@@ -1356,6 +1363,9 @@ impl ReplicaNode {
     }
 
     fn clear_pending(&mut self) {
+        if MustSync::for_batch(&self.pending_writes) == MustSync::Sync {
+            self.log.note_synced();
+        }
         self.pending_writes.clear();
         self.pending_messages.clear();
         self.pending_results.clear();
