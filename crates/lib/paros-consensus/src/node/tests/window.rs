@@ -112,12 +112,19 @@ fn a_read_below_the_window_names_the_slots_on_disk() {
         nodes[0].read_log_with(&recalled, Seq(0), 10, 1 << 20),
         whole
     );
-    // One record is enough for a page, which the next read goes on from.
+    // A page is never short because a record is on disk: with one record, the
+    // read names the next slot, unless the reader wants no more.
     let one = on_disk(&nodes[1], &slots[..1]);
-    let LogRead::Page(page) = nodes[0].read_log_with(&one, Seq(0), 10, 1 << 20) else {
-        panic!("the record of the first position is there");
-    };
-    assert_eq!(page.records.len(), 1);
+    let next = nodes[0].read_log_with(&one, Seq(0), 10, 1 << 20);
+    assert_eq!(next, LogRead::OnDisk(vec![Slot(2)]));
+    let first = nodes[0].read_log_with(&one, Seq(0), 1, 1 << 20);
+    assert_eq!(first, nodes[1].read_log(Seq(0), 1, 1 << 20));
+    let named = nodes[0].read_log(Seq(0), 1, 1 << 20);
+    assert_eq!(
+        named,
+        LogRead::OnDisk(vec![Slot(1)]),
+        "no more than it wants"
+    );
 }
 
 /// The request of a learner that waits for old records ends when a truncation

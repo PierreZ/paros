@@ -30,7 +30,7 @@ use paros_consensus::contract::{AcceptorWrite, Party};
 use paros_consensus::journal::command_fingerprint;
 use paros_consensus::{Ballot, Message, NodeId, Slot, WriteOp};
 use paros_journal::config::{Address, JournalConfig, Role};
-use paros_journal::ports::{Network, Scrub, Storage};
+use paros_journal::ports::{LearnedStorage, Network, Records, Scrub, Storage};
 use paros_journal::wire::Packet;
 
 /// How many accepts [`StaleAccepts`] keeps: the oldest goes first.
@@ -136,6 +136,16 @@ where
 
     async fn scrub(&mut self, soon: bool) -> io::Result<Scrub> {
         self.store.lock().await.scrub(soon).await
+    }
+}
+
+impl<S, I> LearnedStorage for SharedStorage<S>
+where
+    S: LearnedStorage<Image = Option<I>>,
+    I: paros_consensus::Storage,
+{
+    async fn recall(&mut self, slots: &[Slot], max_bytes: u64) -> io::Result<Records> {
+        self.store.lock().await.recall(slots, max_bytes).await
     }
 }
 

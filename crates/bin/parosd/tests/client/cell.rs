@@ -22,11 +22,10 @@ use paros_client::{
     Client, JournalError, JournalName, LeaderUuid, Namespace, Patience, Seq, Value, WriteLimits,
     rpc_config,
 };
-use paros_consensus::WriteOp;
 use paros_consensus::journal::JournalView;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, RegistryStorage};
 use paros_control::cell::{Cell, Command, Description, MachineId, Step, Task, View};
-use paros_journal::ports::{Network, Storage};
+use paros_journal::ports::{LearnedStorage, Network, Storage};
 use paros_journal_moonpool::JournalRpc;
 use paros_journal_moonpool::storage::NodeImage;
 use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written};
@@ -226,12 +225,12 @@ impl<'a> Watch for Watched<'a> {
     type Node<S>
         = S
     where
-        S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
+        S: LearnedStorage<Image = Option<NodeImage>>;
 
     type Replica<S>
         = S
     where
-        S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
+        S: LearnedStorage<Image = Option<NodeImage>>;
 
     type Matchmaker<S>
         = S
@@ -247,14 +246,14 @@ impl<'a> Watch for Watched<'a> {
 
     fn node<S>(&self, _: Task, store: S) -> S
     where
-        S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
+        S: LearnedStorage<Image = Option<NodeImage>>,
     {
         store
     }
 
     fn replica<S>(&self, _: Task, store: S) -> S
     where
-        S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
+        S: LearnedStorage<Image = Option<NodeImage>>,
     {
         store
     }

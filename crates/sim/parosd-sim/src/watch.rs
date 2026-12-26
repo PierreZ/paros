@@ -15,11 +15,11 @@ use journal_sim::under_test::recorded::{
 };
 use journal_sim::under_test::whole::WholeReports;
 use moonpool_sim::{SimContext, TimeProvider};
-use paros_consensus::WriteOp;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry, RegistryStorage, ToMatchmaker};
+use paros_consensus::{Slot, WriteOp};
 use paros_control::cell::{Description, MachineId, Step, Task, View};
 use paros_journal::config::{Address, Role};
-use paros_journal::ports::{Network, ReplicaImage, Scrub, Storage};
+use paros_journal::ports::{LearnedStorage, Network, Records, ReplicaImage, Scrub, Storage};
 use paros_journal::wire::{ClientCall, Packet};
 use paros_journal_moonpool::storage::{self, NodeImage};
 use paros_replicated_state_machine::journal::Journal;
@@ -115,12 +115,12 @@ impl Watch for Watched {
     type Node<S>
         = Losing<Voted<RecordedStorage<S>>>
     where
-        S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
+        S: LearnedStorage<Image = Option<NodeImage>>;
 
     type Replica<S>
         = Losing<Reports<S>>
     where
-        S: Storage<Image = Option<NodeImage>, Write = WriteOp>;
+        S: LearnedStorage<Image = Option<NodeImage>>;
 
     type Matchmaker<S>
         = Losing<Formats<RecordedMatchmakerStorage<S>>>
@@ -151,7 +151,7 @@ impl Watch for Watched {
 
     fn node<S>(&self, task: Task, store: S) -> Self::Node<S>
     where
-        S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
+        S: LearnedStorage<Image = Option<NodeImage>>,
     {
         let recorder = self.record.recorder(task, &self.ctx);
         let agreement = Agreement::node(&self.ctx, &recorder);
@@ -178,7 +178,7 @@ impl Watch for Watched {
 
     fn replica<S>(&self, task: Task, store: S) -> Self::Replica<S>
     where
-        S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
+        S: LearnedStorage<Image = Option<NodeImage>>,
     {
         let held = HeldSlots::default();
         lock(&self.judges).insert(task, (None, held.clone()));
@@ -501,6 +501,13 @@ impl<S: Storage> Storage for Losing<S> {
     }
 }
 
+impl<S: LearnedStorage> LearnedStorage for Losing<S> {
+    async fn recall(&mut self, slots: &[Slot], max_bytes: u64) -> io::Result<Records> {
+        let records = self.inner.recall(slots, max_bytes).await;
+        self.judge(records)
+    }
+}
+
 /// The store of a replica: it tells the record each durable report, and its
 /// judge what the store holds.
 pub struct Reports<S> {
@@ -512,7 +519,7 @@ pub struct Reports<S> {
 
 impl<S> Storage for Reports<S>
 where
-    S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
+    S: LearnedStorage<Image = Option<NodeImage>>,
 {
     type Image = S::Image;
     type Write = WriteOp;
@@ -538,6 +545,15 @@ where
 
     async fn scrub(&mut self, spare: bool) -> io::Result<Scrub> {
         self.inner.scrub(spare).await
+    }
+}
+
+impl<S> LearnedStorage for Reports<S>
+where
+    S: LearnedStorage<Image = Option<NodeImage>>,
+{
+    async fn recall(&mut self, slots: &[Slot], max_bytes: u64) -> io::Result<Records> {
+        self.inner.recall(slots, max_bytes).await
     }
 }
 

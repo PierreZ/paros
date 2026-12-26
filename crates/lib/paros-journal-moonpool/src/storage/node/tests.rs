@@ -8,7 +8,7 @@ use paros_consensus::journal::{
     Command, Entry, JournalId as ParosJournal, LeaderUuid, Op, Request, Seq,
 };
 use paros_consensus::{Ballot, Config, NodeId, Slot, Storage as CoreStorage, Value, WriteOp};
-use paros_journal::ports::{Scrub, Scrubbed, Storage};
+use paros_journal::ports::{LearnedStorage, Records, Scrub, Scrubbed, Storage};
 
 use super::{NodeImage, NodeRecord, NodeStore, ballot_id, id_ballot, learned_key};
 use crate::storage::{MERGE_BUDGET, SCRUB_BUDGET, SCRUB_EVERY, StoreKind, journal_id};
@@ -344,6 +344,39 @@ fn a_damaged_learned_record_reads_as_faulty_until_a_learn_repairs_it() {
         reference.apply(&first);
         reference.apply(&repair);
         same_as(&image, &reference);
+    });
+}
+
+/// The core reads an old learned record back from the store, and a budget of
+/// bytes ends the answer after one record at least. A record that rotted since
+/// the load fails the read, and does not refuse the store: the next load finds
+/// the damage, so the core pulls the slot from a peer.
+#[test]
+fn an_old_record_is_read_back_and_its_damage_is_found() {
+    let dir = Dir::new("node-recall");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        store.load().await.expect("load");
+        let at = ballot(1, 2);
+        let command = |slot: u64| write(slot, format!("old-record-{slot}").as_bytes());
+        let batch = [0, 1, 2].map(|slot| learn(slot, at, command(slot)));
+        store.persist(&batch).await.expect("persist");
+        let slots = [0, 1, 2].map(Slot);
+        let records = |slots: &[u64]| -> Records {
+            let record = |slot: &u64| (Slot(*slot), (at, command(*slot)));
+            slots.iter().map(record).collect()
+        };
+        let all = store.recall(&slots, u64::MAX).await.expect("it reads");
+        assert_eq!(all, records(&[0, 1, 2]));
+        let one = store.recall(&slots, 0).await.expect("it reads");
+        assert_eq!(one, records(&[0]));
+
+        damage(&dir, b"old-record-1");
+        let failed = store.recall(&slots, u64::MAX).await.expect_err("damage");
+        assert!(!crate::storage::refuses(&failed), "{failed}");
+        let image = store.load().await.expect("load").expect("a store");
+        assert_eq!(image.learned_faulty(), [Slot(1)]);
+        assert_eq!(image.learned(Slot(2)), Some((at, command(2))));
     });
 }
 

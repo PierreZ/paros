@@ -126,9 +126,11 @@ pub enum LogRead {
     /// driver answers it unserved, never `Truncated` (the journal still has
     /// the record) and never a page (this replica cannot produce it).
     NotHeld,
-    /// The page starts with a record below the window, which is only on disk.
-    /// The driver reads these slots in order, one at least, and asks again
-    /// with their records (`read_log_with`).
+    /// The page needs a record below the window, which is only on disk. The
+    /// driver reads these slots in order, one at least, and asks again with
+    /// their records and those that it read before (`read_log_with`), until it
+    /// gets the page. A page is never short because a record is on disk: a
+    /// reader takes a short page for the end of the journal.
     OnDisk(Vec<Slot>),
 }
 
@@ -1209,12 +1211,15 @@ impl Replica {
             let write = self
                 .write_holding(at)
                 .expect("every position below next_seq lies in a retained write");
-            if write.slot < self.window && log.record(write.slot).is_none() {
-                if page.records.is_empty() && limit > 0 {
-                    return LogRead::OnDisk(window::old_slots(write.slot, self.window));
-                }
-                // The next page starts at the record that is on disk.
+            let left = limit.saturating_sub(page.records.len());
+            if left == 0 {
                 break;
+            }
+            if write.slot < self.window && log.record(write.slot).is_none() {
+                let mut slots = window::old_slots(write.slot, self.window);
+                // Each write holds a record at least.
+                slots.truncate(left);
+                return LogRead::OnDisk(slots);
             }
             let entry = self
                 .request_at(log, write.slot, write.place)

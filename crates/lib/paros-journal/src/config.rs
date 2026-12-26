@@ -99,6 +99,12 @@ pub const REPLY_ADDRESS_BYTES: usize = 129;
 /// write's worth of rows ([`JournalConfig::core_limits`]).
 pub const TABLE_ROW_BYTES: usize = 80;
 
+/// The learned records that a node or a replica keeps in memory, in bytes of
+/// commands ([`Limits::window_bytes`]), unless [`JournalConfig::limits`] says
+/// otherwise. An older record is read from the disk. A reader near the end of
+/// the journal, or a node that was down for a short time, needs no old one.
+pub const WINDOW_BYTES: u64 = 8 << 20;
+
 /// One task of a journal: the consensus role that it runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Role {
@@ -564,8 +570,8 @@ impl Replication {
 }
 
 impl JournalConfig {
-    /// A journal with these nodes and matchmakers, the default limits and
-    /// the default tunables. Every node is a member of the first
+    /// A journal with these nodes and matchmakers, the default limits (with a
+    /// window of [`WINDOW_BYTES`]) and the default tunables. Every node is a member of the first
     /// configuration: [`JournalConfig::with_members`] keeps some as spares.
     ///
     /// # Panics
@@ -591,7 +597,10 @@ impl JournalConfig {
             proxy_leaders: Vec::new(),
             replicas: Vec::new(),
             quorum: QuorumSystem::Majority,
-            limits: Limits::DEFAULT,
+            limits: Limits {
+                window_bytes: WINDOW_BYTES,
+                ..Limits::DEFAULT
+            },
             tunables: Tunables::DEFAULT,
         };
         assert!(!config.nodes.is_empty(), "a journal has a node");

@@ -23,7 +23,7 @@ use paros_consensus::{Ballot, ColocatedNode, Message, NodeId, Slot, WriteOp};
 use self::patience::Patience;
 use self::repeat::LastBeat;
 use crate::config::{Address, AddressBook, JournalConfig, Replication, Role};
-use crate::ports::{Clock, Network, Random, Storage};
+use crate::ports::{Clock, LearnedStorage, Network, Random};
 use crate::race::{First, first};
 use crate::shard;
 use crate::task::counted::Counted;
@@ -290,7 +290,7 @@ pub async fn run_node<S, I, N, C, R>(
     random: R,
 ) -> Result<(), TaskError>
 where
-    S: Storage<Image = Option<I>, Write = WriteOp>,
+    S: LearnedStorage<Image = Option<I>>,
     I: paros_consensus::Storage,
     N: Network,
     C: Clock,
@@ -416,7 +416,7 @@ pub async fn run_lost_node<N: Network>(
 
 impl<S, N, C> Node<'_, S, N, C>
 where
-    S: Storage<Write = WriteOp>,
+    S: LearnedStorage,
     N: Network,
     C: Clock,
 {
@@ -1722,7 +1722,38 @@ where
         if std::mem::take(&mut self.drained) {
             self.core.advance_recovery();
         }
+        self.drain().await?;
+        self.recall().await?;
         self.drain().await
+    }
+
+    /// Reads from the disk the old learned records that the core waits for, a
+    /// bounded part of them, and steps them in. The node then takes the packets
+    /// that wait before it reads the next part, as between two pages of a
+    /// recovery.
+    async fn recall(&mut self) -> Result<(), TaskError> {
+        let slots = self.core.recalls();
+        if slots.is_empty() {
+            return Ok(());
+        }
+        let budget = self.config.core_limits().page_bytes;
+        let records = self
+            .last_beat
+            .repeated_in(
+                &self.core,
+                (&self.network, &self.clock),
+                self.config.tunables.repeats(),
+                self.storage.recall(&slots, budget),
+            )
+            .await
+            .map_err(TaskError::Storage)?;
+        probe!(
+            reachable,
+            "paros-journal: a node reads old records from its disk"
+        );
+        self.core.recalled(records);
+        self.drained = true;
+        Ok(())
     }
 
     /// Drains the batches of the core until it has nothing more to do: for
@@ -1828,9 +1859,15 @@ where
             let mut answers = Vec::new();
             for read in served {
                 if let Some((reply_to, ask)) = self.reads.served(read) {
-                    let answer = page(&self.config.tunables, ask, |max, bytes| {
-                        self.core.read_log(ask.from, max, bytes)
+                    let (core, tunables) = (&self.core, &self.config.tunables);
+                    let page = page(tunables, ask, &mut self.storage, |old, max, bytes| {
+                        core.read_log_with(old, ask.from, max, bytes)
                     });
+                    let answer = self
+                        .last_beat
+                        .repeated_in(core, (&self.network, &self.clock), tunables.repeats(), page)
+                        .await
+                        .map_err(TaskError::Storage)?;
                     answers.push((reply_to, read.1, answer));
                 }
             }
@@ -2045,7 +2082,7 @@ fn mark_change_refused(refusal: ChangeRefusal) {
 
 #[cfg(test)]
 mod tests {
-    use crate::ports::{Scrub, Scrubbed};
+    use crate::ports::{Records, Scrub, Scrubbed, Storage};
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::future::Future;
@@ -2085,6 +2122,16 @@ mod tests {
         }
         fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<Scrub>> {
             std::future::ready(Ok(Scrub::UNCHECKED))
+        }
+    }
+
+    impl LearnedStorage for NodeDisk {
+        fn recall(
+            &mut self,
+            _slots: &[Slot],
+            _max_bytes: u64,
+        ) -> impl Future<Output = io::Result<Records>> {
+            std::future::ready(Err(io::Error::other("this test reads no old record")))
         }
     }
 
@@ -2295,6 +2342,16 @@ mod tests {
         }
     }
 
+    impl LearnedStorage for Hung {
+        fn recall(
+            &mut self,
+            _slots: &[Slot],
+            _max_bytes: u64,
+        ) -> impl Future<Output = io::Result<Records>> {
+            std::future::ready(Err(io::Error::other("this test reads no old record")))
+        }
+    }
+
     /// A clock whose every wait is over at once.
     struct Elapsed;
 
@@ -2348,6 +2405,16 @@ mod tests {
 
         fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<Scrub>> {
             std::future::ready(Ok(Scrub::UNCHECKED))
+        }
+    }
+
+    impl LearnedStorage for Sink<'_> {
+        fn recall(
+            &mut self,
+            _slots: &[Slot],
+            _max_bytes: u64,
+        ) -> impl Future<Output = io::Result<Records>> {
+            std::future::ready(Err(io::Error::other("this test reads no old record")))
         }
     }
 
@@ -2551,6 +2618,16 @@ mod tests {
                 _ => Scrubbed::Pass,
             };
             std::future::ready(Ok(Scrub { read: true, found }))
+        }
+    }
+
+    impl LearnedStorage for Passes<'_> {
+        fn recall(
+            &mut self,
+            _slots: &[Slot],
+            _max_bytes: u64,
+        ) -> impl Future<Output = io::Result<Records>> {
+            std::future::ready(Err(io::Error::other("this test reads no old record")))
         }
     }
 
@@ -3119,6 +3196,16 @@ mod tests {
                 Scrubbed::Part
             };
             std::future::ready(Ok(Scrub { read: true, found }))
+        }
+    }
+
+    impl LearnedStorage for SlowScrub<'_> {
+        fn recall(
+            &mut self,
+            _slots: &[Slot],
+            _max_bytes: u64,
+        ) -> impl Future<Output = io::Result<Records>> {
+            std::future::ready(Err(io::Error::other("this test reads no old record")))
         }
     }
 

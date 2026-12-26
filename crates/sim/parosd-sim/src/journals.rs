@@ -16,12 +16,12 @@ use journal_sim::judge::{
     Judge, Verdict, agreement::Agreement, judge, stores::Stores, votes::Votes,
 };
 use moonpool_sim::SimContext;
-use paros_consensus::WriteOp;
 use paros_consensus::contract::AcceptorWrite;
 use paros_consensus::journal::{Command, JournalId};
+use paros_consensus::{Slot, WriteOp};
 use paros_control::cell::Task;
 use paros_journal::config::Role;
-use paros_journal::ports::{Scrub, Storage};
+use paros_journal::ports::{LearnedStorage, Records, Scrub, Storage};
 use paros_journal::wire::{ClientAnswer, Packet};
 
 use crate::planted::Break;
@@ -132,5 +132,11 @@ impl<S: Storage<Write = WriteOp>> Storage for Voted<S> {
 
     async fn scrub(&mut self, soon: bool) -> io::Result<Scrub> {
         self.inner.scrub(soon).await
+    }
+}
+
+impl<S: LearnedStorage> LearnedStorage for Voted<S> {
+    async fn recall(&mut self, slots: &[Slot], max_bytes: u64) -> io::Result<Records> {
+        self.inner.recall(slots, max_bytes).await
     }
 }

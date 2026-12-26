@@ -16,8 +16,12 @@
     reason = "the futures of the ports are Send exactly when the program's are"
 )]
 
+use std::collections::BTreeMap;
 use std::io;
 use std::time::Duration;
+
+use paros_consensus::journal::Command;
+use paros_consensus::{Ballot, Slot, WriteOp};
 
 use crate::config::Address;
 use crate::wire::Packet;
@@ -156,6 +160,30 @@ pub trait Storage {
     /// The kinds of the errors are those of [`Storage::load`]. The task
     /// stops, as after a failed [`Storage::persist`].
     async fn scrub(&mut self, soon: bool) -> io::Result<Scrub>;
+}
+
+/// Learned records, by slot.
+pub type Records = BTreeMap<Slot, (Ballot, Command)>;
+
+/// The storage of a learner: a node, or a replica of the replica tier.
+///
+/// The core keeps only its recent learned records in memory
+/// (`Limits::window_bytes` of [`JournalConfig::limits`]). The task reads an
+/// older one back from here when a reader, a peer or the core needs it.
+///
+/// [`JournalConfig::limits`]: crate::config::JournalConfig::limits
+pub trait LearnedStorage: Storage<Write = WriteOp> {
+    /// Reads the learned records of `slots`, in order: the first of them, and
+    /// the next ones while all together weigh at most `max_bytes`
+    /// (`paros_consensus::Weigh`). The slots are not empty, a durable batch
+    /// wrote each of them, and no durable floor passed one.
+    ///
+    /// # Errors
+    ///
+    /// The kinds of the errors are those of [`Storage::load`]. A damaged record
+    /// is an error too, and no refusal: the task stops, and the next load finds
+    /// the damage, so the core learns the slot again from a peer.
+    async fn recall(&mut self, slots: &[Slot], max_bytes: u64) -> io::Result<Records>;
 }
 
 /// What a replica of the replica tier boots from

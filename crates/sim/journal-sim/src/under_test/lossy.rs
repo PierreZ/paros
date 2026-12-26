@@ -30,7 +30,7 @@ use std::io;
 use paros_consensus::contract::AcceptorWrite;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry};
 use paros_consensus::{Slot, Storage as _, WriteOp};
-use paros_journal::ports::{Scrub, Storage};
+use paros_journal::ports::{LearnedStorage, Records, Scrub, Storage};
 use paros_journal_moonpool::storage::NodeImage;
 
 /// What a broken store loses.
@@ -333,6 +333,12 @@ impl<S: Storage<Image: Damaged, Write: Losable>> Storage for Lossy<S> {
             });
         }
         Ok(scrubbed)
+    }
+}
+
+impl<S: LearnedStorage<Image: Damaged>> LearnedStorage for Lossy<S> {
+    async fn recall(&mut self, slots: &[Slot], max_bytes: u64) -> io::Result<Records> {
+        self.inner.recall(slots, max_bytes).await
     }
 }
 

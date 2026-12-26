@@ -10,9 +10,9 @@
 use std::io;
 
 use moonpool_sim::assert_sometimes;
-use paros_consensus::WriteOp;
+use paros_consensus::{Slot, WriteOp};
 use paros_journal::config::Address;
-use paros_journal::ports::{Network, Scrub, Storage};
+use paros_journal::ports::{LearnedStorage, Network, Records, Scrub, Storage};
 use paros_journal::wire::Packet;
 use paros_journal_moonpool::storage::NodeImage;
 
@@ -50,7 +50,7 @@ pub struct Relearned<S> {
 
 impl<S> Storage for Relearned<S>
 where
-    S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
+    S: LearnedStorage<Image = Option<NodeImage>>,
 {
     type Image = S::Image;
     type Write = WriteOp;
@@ -82,5 +82,14 @@ where
 
     async fn scrub(&mut self, soon: bool) -> io::Result<Scrub> {
         self.inner.scrub(soon).await
+    }
+}
+
+impl<S> LearnedStorage for Relearned<S>
+where
+    S: LearnedStorage<Image = Option<NodeImage>>,
+{
+    async fn recall(&mut self, slots: &[Slot], max_bytes: u64) -> io::Result<Records> {
+        self.inner.recall(slots, max_bytes).await
     }
 }

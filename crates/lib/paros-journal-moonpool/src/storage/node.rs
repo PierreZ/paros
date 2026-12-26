@@ -11,8 +11,9 @@ use moonpool_journal::{
 use paros_consensus::contract::{AcceptorWrite, RetireMark, StoredConfig};
 use paros_consensus::journal::Command;
 use paros_consensus::journal::state::JournalState;
+use paros_consensus::types::Weigh;
 use paros_consensus::{Ballot, Config, HardState, NodeId, Slot, Storage as CoreStorage, WriteOp};
-use paros_journal::ports::{ReplicaImage, Scrub, Scrubbed, Storage};
+use paros_journal::ports::{LearnedStorage, Records, ReplicaImage, Scrub, Scrubbed, Storage};
 use serde::{Deserialize, Serialize};
 
 use super::files;
@@ -1069,6 +1070,37 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             self.open = None;
         }
         scrubbed
+    }
+}
+
+impl<P: LocalStorageProvider> LearnedStorage for NodeStore<P> {
+    async fn recall(&mut self, slots: &[Slot], max_bytes: u64) -> io::Result<Records> {
+        let Some((journal, _)) = &mut self.open else {
+            return Err(refused("a node store", "it reads a record before a load"));
+        };
+        let mut records = Records::new();
+        let mut weight = 0;
+        for slot in slots {
+            let record = match journal.read(learned_key(*slot)).await {
+                Ok(entry) => record_of(&entry)?,
+                Err(error) => {
+                    // No later scrub reports the record again. The next load
+                    // does, and the core learns the slot from a peer.
+                    self.open = None;
+                    let what = "an old learned record of a node does not read";
+                    return Err(match error {
+                        ReadError::Damaged { .. } => files::failed(what, error),
+                        error => read_failed(what, error),
+                    });
+                }
+            };
+            weight += record.1.weight();
+            if !records.is_empty() && weight > max_bytes {
+                break;
+            }
+            records.insert(*slot, record);
+        }
+        Ok(records)
     }
 }
 

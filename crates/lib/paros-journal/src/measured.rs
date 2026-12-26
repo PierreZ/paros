@@ -11,10 +11,11 @@
 use std::io;
 use std::time::Duration;
 
+use paros_consensus::Slot;
 use paros_metrics::{Counter, Definition, Metrics, Unit};
 
 use crate::config::{Address, Role};
-use crate::ports::{Clock, Network, Scrub, Storage};
+use crate::ports::{Clock, LearnedStorage, Network, Records, Scrub, Storage};
 use crate::wire::Packet;
 
 /// `paros.store.writes`
@@ -133,6 +134,12 @@ impl<S: Storage, C: Clock, M: Metrics> Storage for MeasuredStorage<S, C, M> {
 
     async fn scrub(&mut self, soon: bool) -> io::Result<Scrub> {
         self.storage.scrub(soon).await
+    }
+}
+
+impl<S: LearnedStorage, C: Clock, M: Metrics> LearnedStorage for MeasuredStorage<S, C, M> {
+    async fn recall(&mut self, slots: &[Slot], max_bytes: u64) -> io::Result<Records> {
+        self.storage.recall(slots, max_bytes).await
     }
 }
 

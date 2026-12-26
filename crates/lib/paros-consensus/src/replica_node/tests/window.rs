@@ -112,7 +112,7 @@ impl OnDisk {
                     from = Seq(from.0 + page.records.len() as u64);
                     all.extend(page.records);
                 }
-                LogRead::OnDisk(slots) => recalled = self.records(&slots[..1]),
+                LogRead::OnDisk(slots) => recalled.extend(self.records(&slots[..1])),
                 other => panic!("a read of a retained position, not {other:?}"),
             }
         }

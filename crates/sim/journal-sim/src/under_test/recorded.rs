@@ -41,7 +41,7 @@ use paros_consensus::matchmaker::{
 use paros_consensus::membership::MatchmakerId;
 use paros_consensus::{Message, NodeId, Slot, Storage as _, WriteOp};
 use paros_journal::config::Address;
-use paros_journal::ports::{Network, Scrub, Storage};
+use paros_journal::ports::{LearnedStorage, Network, Records, Scrub, Storage};
 use paros_journal::wire::{ClientAnswer, ClientCall, Feedback, Packet};
 use paros_journal_moonpool::PacketTooLarge;
 use paros_journal_moonpool::storage::{NodeImage, NodeRecord};
@@ -185,7 +185,7 @@ pub struct RecordedStorage<S> {
 
 impl<S> Storage for RecordedStorage<S>
 where
-    S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
+    S: LearnedStorage<Image = Option<NodeImage>>,
 {
     type Image = Option<NodeImage>;
     type Write = WriteOp;
@@ -316,6 +316,16 @@ where
         let scrubbed = self.agreement.judge(scrubbed)?;
         self.whole.scrubbed(scrubbed.found);
         Ok(scrubbed)
+    }
+}
+
+impl<S> LearnedStorage for RecordedStorage<S>
+where
+    S: LearnedStorage<Image = Option<NodeImage>>,
+{
+    async fn recall(&mut self, slots: &[Slot], max_bytes: u64) -> io::Result<Records> {
+        let records = self.inner.recall(slots, max_bytes).await;
+        self.agreement.judge(records)
     }
 }
 

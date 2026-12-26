@@ -6,10 +6,11 @@ use std::future::Future;
 use std::io;
 use std::rc::Rc;
 
-use paros_consensus::WriteOp;
 use paros_consensus::contract::MemStorage;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry};
-use paros_journal::ports::{Scrub, Storage};
+use paros_consensus::types::Weigh;
+use paros_consensus::{Slot, Storage as _, WriteOp};
+use paros_journal::ports::{LearnedStorage, Records, Scrub, Storage};
 
 /// The disk of a node: the reference store of paros-consensus, formatted
 /// with the node's identity (its `Config`) when the program creates the
@@ -74,6 +75,24 @@ impl Storage for NodeDisk {
     }
     fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<Scrub>> {
         std::future::ready(Ok(Scrub::UNCHECKED))
+    }
+}
+
+impl LearnedStorage for NodeDisk {
+    fn recall(
+        &mut self,
+        slots: &[Slot],
+        max_bytes: u64,
+    ) -> impl Future<Output = io::Result<Records>> {
+        let store = self.store.borrow();
+        let mut weight = 0;
+        let read = slots.iter().map_while(|slot| {
+            let record = store.as_ref()?.learned(*slot)?;
+            let first = weight == 0;
+            weight += record.1.weight().max(1);
+            (first || weight <= max_bytes).then_some((*slot, record))
+        });
+        std::future::ready(Ok(read.collect()))
     }
 }
 
