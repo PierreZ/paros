@@ -229,7 +229,7 @@ async fn until_one<F: Future<Output = (SocketAddr, Asked)>>(
     time: &impl LocalTimeProvider,
     sockets: impl Iterator<Item = SocketAddr>,
     limits: Limits,
-    ask: impl Fn(SocketAddr, Duration) -> F,
+    mut ask: impl FnMut(SocketAddr, Duration) -> F,
 ) -> BTreeMap<SocketAddr, Asked> {
     let whole = ANSWER.min(limits.answer + limits.facts);
     let mut asked: BTreeMap<_, _> = sockets.map(|socket| (socket, Asked::Late)).collect();
@@ -256,7 +256,7 @@ async fn hear(
     asked: &mut BTreeMap<SocketAddr, Asked>,
 ) -> Option<Asked> {
     let (socket, said) = asks.next().await?;
-    if said != Asked::Late {
+    if !matches!(said, Asked::Silent | Asked::Late) || asked.get(&socket) == Some(&Asked::Late) {
         asked.insert(socket, said);
     }
     Some(said)

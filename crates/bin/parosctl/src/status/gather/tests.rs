@@ -48,7 +48,7 @@ fn at(node: u8) -> SocketAddr {
 
 /// What the nodes 1 and 2 say when `parosctl` has `total`. Each try hears the answer
 /// that `says` gives for its node, after that time.
-async fn heard(total: u64, says: impl Fn(SocketAddr) -> (u64, Asked)) -> Vec<Asked> {
+async fn heard(total: u64, mut says: impl FnMut(SocketAddr) -> (u64, Asked)) -> Vec<Asked> {
     let ask = |socket, within: Duration| {
         let (after, asked) = says(socket);
         async move {
@@ -95,4 +95,13 @@ async fn another_cell_is_heard_once() {
         }
     };
     assert_eq!(heard(6, says).await, [other, Asked::Silent]);
+    // The network loses the first try to each node. It ends after the second one.
+    for total in 3..12 {
+        let mut tries = 0;
+        let lost_first = |_| {
+            tries += 1;
+            (if tries > 2 { 10 } else { 60_000 }, other)
+        };
+        assert_eq!(heard(total, lost_first).await, [other; 2], "{total} s");
+    }
 }
