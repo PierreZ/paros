@@ -360,13 +360,13 @@ library in its own machine, and the journal of the election is the only server.
   their disks before the new ones took the seats, it can stop for good. That
   takes one election at most, then one record for each journal, then the time
   that a journal needs to move.
-- `parosctl status` and `parosctl init` take the descriptions of the two journals
-  of the cell from the first machine that answers. It can be one that did not
+- `parosctl status` and `parosctl cell init` take the descriptions of the two
+  journals of the cell from the first machine that answers. It can be one that did not
   read the last seats yet. Then `status` shows an older cell, and `init` can
   refuse a cell that healed.
 - While the machine of one replica is down, a client waits for its own re-send,
   0.5 s or more, on about every second write. No write is lost
-  (#2090 (a silent replica slows writes)). `parosctl status` says that some
+  (#2090 (a silent replica slows writes)). `parosctl status cell` says that some
   writes are slow.
 - A new machine runs the proxy leaders, the batchers and the unbatchers of the
   one that it replaces before it has their seats. `parosctl status` counts them as

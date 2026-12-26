@@ -87,7 +87,7 @@ The rules of a cell are in `crates/lib/paros-control`, and the design is in
 ## The life of a machine
 
 1. A machine with an empty disk draws a random id and waits.
-2. `parosctl init` gives it the plan of the cell. The machine writes the plan
+2. `parosctl cell init` gives it the plan of the cell. The machine writes the plan
    in its manifest, formats the stores that the plan gives to its id, and
    answers. Its tasks run.
 3. It reads the control journal again and again. It formats and runs each task

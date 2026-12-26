@@ -30,7 +30,7 @@ env:
   # The tests of the journal crates: all that the `test` job runs when a pull
   # request changes only journal crates (`consensus` of `scope`). Keep in step
   # with `JOURNAL` of `scripts/ci-plan.py`.
-  JOURNAL: package(election-sim) | package(journal-sim) | package(parosd-sim) | package(replicated-state-machine-sim) | package(parosctl) | package(parosd) | package(paros-client) | package(paros-control) | package(paros-journal) | package(paros-journal-moonpool) | package(paros-journal-port) | package(paros-protocol) | package(paros-replicated-state-machine)
+  JOURNAL: package(election-sim) | package(journal-sim) | package(parosd-sim) | package(replicated-state-machine-sim) | package(parosctl) | package(parosd) | package(paros-client) | package(paros-control) | package(paros-journal) | package(paros-journal-moonpool) | package(paros-journal-port) | package(paros-metrics) | package(paros-metrics-prometheus) | package(paros-protocol) | package(paros-replicated-state-machine)
   # The campaigns of election-sim, journal-sim, parosd-sim and
   # replicated-state-machine-sim, the calls of a client of parosd, and the two
   # tests of parosd that wait for a cell that never heals or run a cell again
@@ -173,6 +173,14 @@ jobs:
       # machine runs, a lost disk, a new controller (`crates/lib/paros-control/examples/`).
       - name: Run cell
         run: nix develop --command cargo run -p paros-control --example cell
+      # A store records what it does, with no knowledge of where the numbers go
+      # (`crates/lib/paros-metrics/examples/`).
+      - name: Run the metrics example
+        run: nix develop --command cargo run -p paros-metrics --example record
+      # A program with its Prometheus endpoint, and one scrape of it, under moonpool-sim
+      # (`crates/lib/paros-metrics-prometheus/examples/`).
+      - name: Run the metrics example endpoint
+        run: nix develop --command cargo run -p paros-metrics-prometheus --example endpoint
       # A program that uses a cell on moonpool-rpc under moonpool-sim
       # (`crates/lib/paros-client/examples/`).
       - name: Run client
@@ -198,7 +206,7 @@ jobs:
           tail -1 forget.log; grep -q "^demo-cell: the journal does not give its records" forget.log
       # nextest runs no doc test, so the examples of the rustdoc run here.
       - name: Run the doc examples
-        run: nix develop --command cargo test --doc -p paros-consensus -p paros-controller
+        run: nix develop --command cargo test --doc -p paros-consensus -p paros-controller -p paros-metrics
 
       # The sans-IO core and the library facade stay portable to wasm32: paros-consensus
       # is zero-dep/std-only. The browser build itself is the `wasm` job.

@@ -8,14 +8,13 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::task::{Context, Poll};
 
 use clap::Parser;
-use clap::error::ErrorKind;
 use futures::channel::mpsc::{Receiver, channel};
 use futures::{SinkExt as _, StreamExt as _};
 use moonpool_core::TokioProviders;
 use paros_client::{WriteLimits, variables};
 use parosctl::program::{self, Error};
 use parosctl::terminal::Terminal;
-use parosctl::{Cli, Command, CommandError};
+use parosctl::{Cli, Command, CommandError, JournalCommand};
 
 /// A wrong command line, or a variable that no program reads.
 const USAGE: u8 = 2;
@@ -54,6 +53,7 @@ fn largest() -> usize {
 struct Process {
     input: Mutex<Receiver<io::Result<Vec<u8>>>>,
     waiting: Arc<Waiting>,
+    json: bool,
 }
 
 impl Terminal for Process {
@@ -65,7 +65,14 @@ impl Terminal for Process {
     }
 
     fn note(&self, text: &str) {
-        let _ = io::stderr().write_all(text.as_bytes());
+        // A program that reads JSON gets nothing else.
+        if !self.json {
+            let _ = io::stderr().write_all(text.as_bytes());
+        }
+    }
+
+    fn person(&self) -> bool {
+        io::stdout().is_terminal()
     }
 
     fn poll_record(&self, context: &mut Context<'_>) -> Poll<Option<io::Result<Vec<u8>>>> {
@@ -133,18 +140,38 @@ fn this_host(machine: SocketAddr) -> Option<SocketAddr> {
 fn main() -> ExitCode {
     let cli = Cli::try_parse();
     let helps = matches!(&cli, Err(error) if !error.use_stderr());
+    // The line can be wrong, and its reader still wants JSON.
+    let json = std::env::args_os().any(|word| word == "--json");
+    let usage = |text: &str, hint: &str| {
+        let error = serde_json::json!({"code": "usage", "message": text, "hint": hint});
+        eprintln!("{}", serde_json::json!({ "error": error }));
+    };
     if !helps && let Err(error) = variables::check(std::env::vars_os().map(|(name, _)| name)) {
-        eprintln!("ERROR: {error}");
+        if json {
+            usage(&error.to_string(), "See the variables: --help");
+        } else {
+            eprintln!("Error: {error}");
+        }
         return ExitCode::from(USAGE);
     }
     let mut cli = match cli {
         Ok(cli) => cli,
         Err(error) => {
-            let no_cell = error.kind() == ErrorKind::MissingRequiredArgument
-                && error.to_string().contains("\n  --cell ");
-            let _ = error.print();
-            if no_cell {
-                eprintln!("\nThe variable PAROS_CELL stands for `--cell'.");
+            if json && error.use_stderr() {
+                let text = error.to_string();
+                if error.kind() == clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+                {
+                    usage("a command is missing", text.trim_end());
+                } else {
+                    // What is wrong, with the names and the tip of clap.
+                    let ends = ["\n\nUsage:", "\n\nFor more information"];
+                    let ends = ends.iter().filter_map(|end| text.find(end));
+                    let wrong = &text[..ends.min().unwrap_or(text.len())];
+                    let wrong = wrong.strip_prefix("error: ").unwrap_or(wrong);
+                    usage(wrong.trim_end(), "See the options: --help");
+                }
+            } else {
+                let _ = error.print();
             }
             return ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(USAGE));
         }
@@ -152,8 +179,8 @@ fn main() -> ExitCode {
     if cli.reach.listen.is_none() {
         cli.reach.listen = cli.reach.machines.iter().copied().find_map(this_host);
     }
-    let types = matches!(&cli.command, Command::Write { records, .. } if records.is_empty());
-    if types && io::stdin().is_terminal() {
+    let types = matches!(&cli.command, Command::Journal(JournalCommand::Write { records, .. }) if records.is_empty());
+    if types && !cli.json && io::stdin().is_terminal() {
         eprintln!("Each line is a record. Ctrl-D ends.");
     }
     let waiting = Arc::<Waiting>::default();
@@ -165,6 +192,7 @@ fn main() -> ExitCode {
     let terminal = Process {
         input: Mutex::new(input),
         waiting,
+        json: cli.json,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -176,18 +204,24 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         // `status` said it already.
         Err(Error::Command(CommandError::NotAvailable)) => ExitCode::FAILURE,
-        // A reader that left, as in `parosctl read acme/orders | head`, is
+        // A reader that left, as in `parosctl journal read acme/orders | head`, is
         // not a bug. A write that ends early is: records are not written.
         Err(Error::Command(CommandError::Terminal(error)))
             if error.kind() == io::ErrorKind::BrokenPipe
-                && !matches!(cli.command, Command::Write { .. }) =>
+                && !matches!(cli.command, Command::Journal(JournalCommand::Write { .. })) =>
         {
             ExitCode::FAILURE
         }
         Err(error) => {
-            terminal.note(&format!("ERROR: {error}\n"));
+            if cli.json {
+                eprintln!("{}", error.json(&cli));
+            }
+            terminal.note(&format!("Error: {error}\n"));
             if let Some(hint) = error.hint(&cli) {
                 terminal.note(&format!("{hint}\n"));
+            }
+            if matches!(error, Error::NoCell(_)) {
+                return ExitCode::from(USAGE);
             }
             ExitCode::FAILURE
         }

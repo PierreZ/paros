@@ -81,9 +81,9 @@ impl FaultInjector for LateMove {
 }
 
 /// What the leader that reported last says of its configurations.
-struct Leading {
-    leader: TaskId,
-    members: BTreeSet<TaskId>,
+pub(super) struct Leading {
+    pub leader: TaskId,
+    pub members: BTreeSet<TaskId>,
     /// No recovery and no repair is open.
     settled: bool,
     /// Every earlier configuration is out of force: no move runs.
@@ -91,7 +91,7 @@ struct Leading {
 }
 
 impl Leading {
-    fn last(ctx: &FaultContext, journal: JournalRef) -> Option<Self> {
+    pub fn last(ctx: &FaultContext, journal: JournalRef) -> Option<Self> {
         let events = Registry::of(ctx.state(), journal).since(0);
         events.iter().rev().find_map(|stamped| {
             let Event::NodeReport { acceptor, report } = &stamped.event else {
@@ -108,7 +108,7 @@ impl Leading {
     }
 
     /// The leadership is settled, and no move runs.
-    fn at_rest(&self) -> bool {
+    pub fn at_rest(&self) -> bool {
         self.settled && self.alone
     }
 }

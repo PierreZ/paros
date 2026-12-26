@@ -46,6 +46,10 @@ rule.
   (departure M12): a record under a misdirected, torn or lost write is not
   among them. It judges inside the process of the node, at each report
   (`src/under_test/whole.rs`).
+- **offers**: a journal controller moves the journal only onto a node whose
+  newest report says, as a spare, that its store is whole (departure M12). It
+  judges inside the process of the controller, at each move that leaves
+  (`src/under_test/offers.rs`).
 - **held**: a node or a replica reports its watermark only when each slot
   below it is on its disk: the garbage collection counts on that report. It
   judges inside the process of the learner, at each batch with a report (a
@@ -345,6 +349,7 @@ node).
 | mark | `paros-journal: controller: declares the move it orders` | a controller's target keeps its quorum (`keep_of`) before its leader declares it |
 | mark | `paros-journal: controller: drops a late feedback` | a late answer never replaces what its sender said since |
 | mark | `paros-journal: controller: a quorum of the target answers` | a controller calls a move only once all but the failures that its target tolerates answered |
+| mark | `paros-journal: controller: a chosen spare takes its report back` | an answer that proves a move takes back the report that chose its spare, and the move waits (departure M12) |
 | mark | `paros-journal: a lost node answers it is lost` | a node whose store is lost answers the controller that it is lost |
 | mark | `paros-journal: a floor ends the shard of a registration` | the protection of a registration ends once a floor passes its ballot |
 | mark | `paros-journal: handover: a node learns the set it is told` | a node learns a set that no refusal named to it, a steady leader too (#1762) |
@@ -388,6 +393,7 @@ node).
 | mark | `journal-sim: the only two learners of a slot lose their disks` | a configuration that outlives two failures keeps a slot that two lost nodes alone learned (#1968 (the floor point uses f = 1)) |
 | mark | `journal-sim: a move waits for members that lag` | a move does not end while too few of its members learned the log (#1962 (GC forgets the learners of the prefix)) |
 | mark | `journal-sim: the nodes that did not lag lose their disks` | after a move onto nodes that lagged, the nodes that did not lag lose their disks, and the journal keeps every slot |
+| mark | `journal-sim: a node unaware that it left is not taken back` | a member loses its disk, and the journal moves off it onto another node than one that left and still says that it is a member (departure M12) |
 | mark | `journal-sim: a call is sent again` | a client sends a call again |
 | mark | `journal-sim: an unfenced write waits on its ticket again` | a write under no leader sent again after Unknown under its ticket lands once |
 | mark | `journal-sim: every writer of the quiet tail is answered` | many writers write at once after the faults stop, and each one sees its writes acknowledged |

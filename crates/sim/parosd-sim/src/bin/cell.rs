@@ -26,7 +26,9 @@
 //!   `never-silent`, `health-hides-task`, `health-trusts-address`,
 //!   `status-trusts-silence`, `status-trusts-address`,
 //!   `status-keeps-controller`, `status-keeps-members`, `status-forgets-lost`,
-//!   `status-forgets-roles`,
+//!   `status-forgets-roles`, `status-keeps-lost-spares`, `status-keeps-records`,
+//!   `status-miscounts-records`,
+//!   `status-mistakes-the-writer`,
 //!   `status-has-no-limit`, `registers-unasked`, `chain-keeps-its-end`,
 //!   `chain-trusts-silence`, `never-truncates`, `truncates-at-once`,
 //!   `stops-with-no-fault`, `never-seats`, `never-books`, `few-spares`, `books-lost`,
@@ -71,7 +73,9 @@ fn main() -> ExitCode {
              |health-hides-task|health-trusts-address\
              |status-trusts-silence|status-trusts-address|status-keeps-controller\
              |status-keeps-members|status-forgets-lost|status-forgets-roles\
-             |status-has-no-limit\
+             |status-keeps-lost-spares|status-keeps-records\
+             |status-miscounts-records\
+             |status-mistakes-the-writer|status-has-no-limit\
              |registers-unasked|chain-keeps-its-end|chain-trusts-silence\
              |never-truncates|truncates-at-once|stops-with-no-fault\
              |never-seats|never-books|few-spares|books-lost|opens-old\
@@ -180,6 +184,10 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "status-keeps-members" => Break::StatusKeepsMembers,
                 "status-forgets-lost" => Break::StatusForgetsLostTasks,
                 "status-forgets-roles" => Break::StatusForgetsRoles,
+                "status-keeps-lost-spares" => Break::StatusKeepsLostSpares,
+                "status-keeps-records" => Break::StatusKeepsRecords,
+                "status-miscounts-records" => Break::StatusMiscountsRecords,
+                "status-mistakes-the-writer" => Break::StatusMistakesTheWriter,
                 "status-has-no-limit" => Break::StatusHasNoLimit,
                 "registers-unasked" => Break::RegistersUnasked,
                 "chain-keeps-its-end" => Break::ChainKeepsItsEnd,
