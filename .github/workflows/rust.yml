@@ -24,12 +24,19 @@ env:
   CARGO_TERM_COLOR: always
   # The sets of tests that the jobs below split (nextest filter expressions).
   # Every test of the workspace runs in exactly one job: `test` runs the
-  # complement of COVERAGE, MODELS and CAMPAIGNS, `models` runs MODELS, `campaigns` runs CAMPAIGNS in the
-  # `campaigns` profile (`campaigns.yml`), and `coverage-shard` runs COVERAGE (`--test coverage`).
+  # complement of COVERAGE, MODELS, FLAVORS and CAMPAIGNS, `models` runs
+  # MODELS, `flavors` runs FLAVORS in two parts, `campaigns` runs CAMPAIGNS in
+  # the `campaigns` profile (`campaigns.yml`), and `coverage-shard` runs
+  # COVERAGE (`--test coverage`).
   COVERAGE: package(consensus-sim) & binary(coverage)
   # The walks that a Quint model follows, and the test that takes each rule out
   # of a model (`docs/walk-traces.md`).
   MODELS: package(consensus-sim) & binary(models)
+  # The walks of every flavor of the cell (`tests/flavors.rs`), and every
+  # flavor again with no memory for old learned records (SMALL_MEMORY, a part
+  # of FLAVORS). They are more than half of the test time of the workspace.
+  FLAVORS: package(consensus-sim) & binary(flavors)
+  SMALL_MEMORY: test(/^small_memory::/)
   # The tests of the journal crates: all that the `test` job runs when a pull
   # request changes only journal crates (`consensus` of `scope`). Keep in step
   # with `JOURNAL` of `scripts/ci-plan.py`.
@@ -53,8 +60,8 @@ jobs:
   # to main runs everything, but the coverage gate only once for each state of
   # its inputs. `consensus` is false when every changed
   # path is a file of a journal crate or Markdown: then the jobs of the
-  # consensus core (`models`, `coverage-shard`, `coverage`) and the traces of
-  # `wasm` do not run, and `test` runs only the journal tests. Those jobs
+  # consensus core (`models`, `flavors`, `coverage-shard`, `coverage`) and the
+  # traces of `wasm` do not run, and `test` runs only the journal tests. Those jobs
   # build only crates that depend on no journal crate (the layers forbid it), and
   # the traces only the feature `paxos` of paros-wasm.
   # `coverage` is false too when the coverage gate already passed on the same
@@ -229,9 +236,10 @@ jobs:
       - name: Package the public crates as crates.io builds them
         run: nix develop --command cargo publish --dry-run --workspace --locked
 
-  # The workspace tests, in debug, without the coverage gate and the models. The job has 30
-  # minutes, and the coverage gate walks every flavor at its full budget: it
-  # runs in release, in the `coverage` job.
+  # The workspace tests, in debug, without the coverage gate, the models and
+  # the walks of the flavors. The job has 30 minutes, and the coverage gate
+  # walks every flavor at its full budget: it runs in release, in the
+  # `coverage` job.
   # The test sets are the filters of the workflow's `env`.
   test:
     needs: scope
@@ -241,19 +249,56 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/nix
-      # The test build took 3m25s from nothing on every run.
+      # The test build takes four minutes from nothing. `shared-key` names
+      # the cache without the name of the job, so the `flavors` job, which
+      # builds the same test programs, restores it.
       - uses: Swatinem/rust-cache@v2
         with:
-          key: test
+          shared-key: test
           cache-on-failure: true
       - name: Run cargo nextest
         env:
           CONSENSUS: ${{ needs.scope.outputs.consensus }}
         run: |
           if [ "$CONSENSUS" = true ]; then
-            filter="not (($COVERAGE) | ($MODELS) | ($CAMPAIGNS))"
+            filter="not (($COVERAGE) | ($MODELS) | ($FLAVORS) | ($CAMPAIGNS))"
           else
             filter="($JOURNAL) & not ($CAMPAIGNS)"
+          fi
+          nix develop --command cargo nextest run --profile ci -E "$filter"
+
+  # The walks of the flavors (`FLAVORS`), in debug, in two parts: the walks
+  # with a small memory (`SMALL_MEMORY`), and all other tests of
+  # `tests/flavors.rs`, so a new test of that file runs in the second part.
+  # Each part is a quarter to a third of the test time of the workspace. A
+  # runner can be half as fast as another, so the walks do not share a runner
+  # with the `test` job, which has 30 minutes too. Their inputs are those of
+  # `models`. They restore the build cache that `test` saves.
+  flavors:
+    needs: scope
+    if: ${{ needs.scope.outputs.consensus == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [small memory, other walks]
+    name: flavors (${{ matrix.part }})
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/nix
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test
+          save-if: false
+      - name: Walk the flavors
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          if [ "$PART" = "small memory" ]; then
+            filter="($FLAVORS) & ($SMALL_MEMORY)"
+          else
+            filter="($FLAVORS) & not ($SMALL_MEMORY)"
           fi
           nix develop --command cargo nextest run --profile ci -E "$filter"
 
