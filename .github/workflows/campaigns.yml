@@ -47,17 +47,19 @@ jobs:
 
   # A campaign runs its seeds on every core, and nextest runs as many
   # campaigns at once as the runner has cores, so a runner holds up to
-  # cores x cores simulations at once (about 260 MB for one campaign). The
+  # cores x cores simulations at once (about 260 MB for one campaign), and twice
+  # that for the tests of parosd-sim, whose campaigns run side by side. The
   # campaigns fill the four cores of one runner for about 190 minutes. The
   # slowest shard sets the time that a pull request waits, so each of the ten
   # shards gets the same sum of measured seconds
-  # (`scripts/campaign-shards.py`, `scripts/campaign-seconds.txt`): about 19
-  # minutes on a normal runner, and up to twice as long on a slow one. Every
-  # shard reads the same list of tests from the archive, so each campaign is
-  # in exactly one shard (`scripts/campaign-shard.sh`). The step that runs them has 50 minutes of the 60 of
-  # the job: a step that runs out of its time fails, and a job that runs out
-  # of time is only cancelled. With more shards a pull request ends sooner and
-  # takes more of the 40 jobs of the account.
+  # (`scripts/campaign-shards.py`, `scripts/campaign-seconds.txt`): about 18
+  # to 23 minutes on a normal runner, and up to twice as long on a slow one.
+  # Every shard reads the same list of tests from the archive, so each
+  # campaign is in exactly one shard (`scripts/campaign-shard.sh`). The step
+  # that runs them has 50 minutes of the 60 of the job: a step that runs out
+  # of its time fails, and a job that runs out of time is only cancelled. With
+  # more shards a pull request ends sooner and takes more of the 40 jobs of
+  # the account.
   journal-sim:
     needs: build
     runs-on: ubuntu-latest

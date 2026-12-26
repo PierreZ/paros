@@ -24,4 +24,4 @@ if [ "$found" != "$dealt" ]; then
 fi
 echo "campaign-shard: shard $k/$n runs $found of $(wc -l < "$tests") campaigns"
 [ "${4:-}" = --list ] && exit 0
-exec cargo nextest run --profile ci --archive-file "$archive" -E "$shard"
+cargo nextest run --profile ci --archive-file "$archive" -E "$shard"
