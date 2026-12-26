@@ -17,6 +17,7 @@ use crate::departure::Departure;
 use crate::machine::Machine;
 use crate::must_reach;
 use crate::neighbour::NEIGHBOUR;
+use crate::numbers::Keeps;
 use crate::planted::Break;
 use crate::program::{FAULTS_FOR, Program, waves};
 use crate::record::Record;
@@ -92,7 +93,7 @@ pub struct Campaign {
     canary: bool,
     mode: Mode,
     planted: Option<Break>,
-    counts: bool,
+    keeps: Keeps,
 }
 
 /// What a campaign found.
@@ -129,7 +130,7 @@ impl Campaign {
             canary: false,
             mode: Mode::Long,
             planted: None,
-            counts: true,
+            keeps: Keeps::Judged,
         }
     }
 
@@ -200,10 +201,15 @@ impl Campaign {
         self
     }
 
-    /// The machines drop their numbers. The run must go the same way.
+    /// One run of a pair that must go the same way: in one of them the machines keep
+    /// their numbers, and in the other they drop them. Compare the seals of the two.
     #[must_use]
-    pub fn without_numbers(mut self) -> Self {
-        self.counts = false;
+    pub fn compared(mut self, with_numbers: bool) -> Self {
+        self.keeps = if with_numbers {
+            Keeps::Compared
+        } else {
+            Keeps::Nothing
+        };
         self
     }
 
@@ -270,7 +276,7 @@ impl Campaign {
             level,
             planted,
             mode,
-            counts,
+            keeps,
             ..
         } = *self;
         let (waves, replaces) = (mode.is_in_waves(), mode == Mode::Replaces);
@@ -294,7 +300,7 @@ impl Campaign {
                             group,
                             level,
                             planted,
-                            counts,
+                            keeps,
                         })
                     })
                     .faults(GroupFaults::Dynamic)

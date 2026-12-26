@@ -81,9 +81,23 @@ struct Truth {
     tasks: Series,
 }
 
+/// What a campaign does with the numbers of its machines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Keeps {
+    /// It keeps them, and every judge reads them.
+    Judged,
+    /// It keeps them, to compare the run with one that drops them. The judge of the
+    /// waits ([`false_wait`]) is off: it takes time until the numbers are true, and a
+    /// run without numbers cannot take the same time.
+    Compared,
+    /// It drops them.
+    Nothing,
+}
+
 /// The numbers of one life of a machine, and what the harness saw of it.
 pub struct Numbers {
-    /// `None` when this campaign keeps no numbers.
+    keeps: Keeps,
+    /// `None` when this campaign drops the numbers.
     kept: Option<MemoryMetrics>,
     planted: Option<Break>,
     ctx: SimContext,
@@ -91,10 +105,11 @@ pub struct Numbers {
 }
 
 impl Numbers {
-    /// For a machine that starts. It keeps its numbers when `kept`.
-    pub(crate) fn new(ctx: &SimContext, kept: bool, planted: Option<Break>) -> Self {
+    /// For a machine that starts.
+    pub(crate) fn new(ctx: &SimContext, keeps: Keeps, planted: Option<Break>) -> Self {
         Self {
-            kept: kept.then(MemoryMetrics::new),
+            keeps,
+            kept: (keeps != Keeps::Nothing).then(MemoryMetrics::new),
             planted,
             ctx: ctx.clone(),
             truth: Mutex::default(),
@@ -237,13 +252,17 @@ pub(crate) fn false_number(
 }
 
 /// Why the numbers of `machines`, all that run, are false now about the leaders and the
-/// waits of `journals`, all of `cell`, whose machines are in `states`.
+/// waits of `journals`, all of `cell`, whose machines are in `states`. It says nothing
+/// in a run of a pair ([`Keeps::Compared`]).
 pub(crate) fn false_wait(
     cell: &Cell,
     states: &BTreeMap<MachineId, MachineState>,
     journals: &[InForce],
     machines: &BTreeMap<String, Arc<Numbers>>,
 ) -> Option<String> {
+    if machines.values().any(|one| one.keeps != Keeps::Judged) {
+        return None;
+    }
     if let Some(one) = journals.iter().find(|one| one.leader.is_none()) {
         return Some(format!("no node leads {}", one.name));
     }
