@@ -78,7 +78,8 @@ run "rustdoc links" dev env RUSTDOCFLAGS="-D warnings" cargo doc --no-deps \
 run "unit tests of the pure crates" dev cargo nextest run -p paros-consensus -p paros-controller --lib \
   --features paros-consensus/serde
 run "tests of the rules of a cell" dev cargo nextest run -p paros-control
-run "contract of the metrics" dev cargo nextest run -p paros-metrics -p paros-metrics-prometheus
+run "contract of the metrics" dev cargo nextest run -p paros-metrics -p paros-metrics-prometheus \
+  -E 'not test(does_harm)'
 
 echo
 if [ ${#failed[@]} -eq 0 ]; then

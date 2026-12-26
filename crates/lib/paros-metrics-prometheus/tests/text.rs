@@ -44,6 +44,7 @@ static WRITES: Counter<2> = Counter::new(
 static TIME: Counter = Counter::new("a.store.write.time", "Time.", Unit::Nanoseconds, &[]);
 static HELD: UpDown = UpDown::new("a.calls.held", "Calls.", Unit::Count, &[]);
 static DRIFT: UpDown = UpDown::new("a.drift", "Drift.", Unit::Nanoseconds, &[]);
+static IDLE: Gauge = Gauge::new("a.idle", "Idle.", Unit::Nanoseconds, &[]);
 static FREE: Gauge<1> = Gauge::new("a.disk.free", "Free.", Unit::Bytes, &["disk"]);
 static DISK: Gauge<1> = Gauge::new("a.disk", "Disk.", Unit::Count, &["disk"]);
 
@@ -54,6 +55,7 @@ fn the_text_is_the_format_of_prometheus() {
         TIME.definition(),
         HELD.definition(),
         DRIFT.definition(),
+        IDLE.definition(),
         FREE.definition(),
         DISK.definition(),
     ];
@@ -65,6 +67,7 @@ fn the_text_is_the_format_of_prometheus() {
     TIME.add(&metrics, [], 1_050_000_007);
     HELD.change(&metrics, [], -2);
     DRIFT.change(&metrics, [], -1_500_000_000);
+    IDLE.set(&metrics, [], 0);
     FREE.set(&metrics, ["C:\\ \"x\"\n"], u64::MAX);
     assert_eq!(
         text(&metrics.families()),
@@ -77,6 +80,9 @@ a_disk_free_bytes{disk="C:\\ \"x\"\n"} 18446744073709551615
 # HELP a_drift_seconds Drift.
 # TYPE a_drift_seconds gauge
 a_drift_seconds -1.500000000
+# HELP a_idle_seconds Idle.
+# TYPE a_idle_seconds gauge
+a_idle_seconds 0.000000000
 # HELP a_store_write_time_seconds_total Time.
 # TYPE a_store_write_time_seconds_total counter
 a_store_write_time_seconds_total 1.050000007

@@ -1,6 +1,7 @@
 //! `MemoryMetrics` keeps the contract, and the contract refuses an output that
 //! breaks one rule of it.
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -37,14 +38,23 @@ enum Break {
     KeepsTheLastAdd,
     SortsLabels,
     CutsTo32Bits,
+    CutsGaugesToFloats,
+    KeysByAddress,
     ForgetsToGiveBack,
     StopsAtZero,
     AddsToGauges,
 }
 
-struct Broken(Break, MemoryMetrics);
+struct Broken(Break, MemoryMetrics, Cell<Option<&'static Definition>>);
 
 impl Broken {
+    /// A counter with the name of the first one, at another address.
+    fn is_the_first_again(&self, counter: &'static Definition) -> bool {
+        let first = self.2.get().unwrap_or(counter);
+        self.2.set(Some(first));
+        first.name == counter.name && !std::ptr::eq(first, counter)
+    }
+
     fn labels(&self, labels: &[&'static str]) -> Vec<&'static str> {
         let mut labels = labels.to_vec();
         if self.0 == Break::SortsLabels {
@@ -59,6 +69,9 @@ impl Metrics for Broken {
         let labels = self.labels(labels);
         match self.0 {
             Break::HidesZeros if by == 0 => {}
+            // Another definition of the first name has its own series, which
+            // nobody reads.
+            Break::KeysByAddress if self.is_the_first_again(counter) => {}
             Break::KeepsTheLastAdd => self.1.set(counter, &labels, by),
             Break::CutsTo32Bits => self.1.add(counter, &labels, by & u64::from(u32::MAX)),
             _ => self.1.add(counter, &labels, by),
@@ -68,6 +81,7 @@ impl Metrics for Broken {
     fn change(&self, level: &'static Definition, labels: &[&'static str], by: i64) {
         let now = self.1.value(level, labels).unwrap_or(0);
         match self.0 {
+            Break::CutsTo32Bits => self.1.change(level, labels, by % (1 << 32)),
             Break::ForgetsToGiveBack if by < -1 => {}
             Break::StopsAtZero if now + i128::from(by) < 0 => self.1.change(level, labels, 0),
             _ => self.1.change(level, labels, by),
@@ -75,10 +89,11 @@ impl Metrics for Broken {
     }
 
     fn set(&self, gauge: &'static Definition, labels: &[&'static str], value: u64) {
-        if self.0 == Break::AddsToGauges {
-            self.1.add(gauge, labels, value);
-        } else {
-            self.1.set(gauge, labels, value);
+        match self.0 {
+            Break::AddsToGauges => self.1.add(gauge, labels, value),
+            // The digits that a float of 64 bits keeps.
+            Break::CutsGaugesToFloats if value > 1 << 53 => self.1.set(gauge, labels, value & !1),
+            _ => self.1.set(gauge, labels, value),
         }
     }
 }
@@ -87,7 +102,7 @@ impl Metrics for Broken {
 fn refusal(broken: Break) -> String {
     let result = std::panic::catch_unwind(|| {
         contract::check(
-            || Broken(broken, MemoryMetrics::new()),
+            || Broken(broken, MemoryMetrics::new(), Cell::new(None)),
             |metrics, definition, labels| metrics.1.value(definition, labels),
         );
     });
@@ -102,6 +117,8 @@ fn the_contract_refuses_each_break_by_its_rule() {
         (Break::KeepsTheLastAdd, "a counter is the sum"),
         (Break::SortsLabels, "each set of label values"),
         (Break::CutsTo32Bits, "a value keeps its unit"),
+        (Break::CutsGaugesToFloats, "a value keeps its unit"),
+        (Break::KeysByAddress, "one name is one metric"),
         (Break::ForgetsToGiveBack, "what a task held"),
         (Break::StopsAtZero, "a level is the sum of its changes"),
         (Break::AddsToGauges, "a gauge is the last value"),

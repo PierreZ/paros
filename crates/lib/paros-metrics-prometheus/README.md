@@ -8,7 +8,8 @@ scrapes `GET /metrics`.
   `paros_store_write_time_seconds_total`: `_` for each dot, the base unit, then
   `total` for a counter.
 - **It never hurts the program.** A request, a connection and the number of
-  connections have a limit (`Limits`). When the endpoint cannot listen, it logs
+  connections have a limit (`Limits`), and a new connection closes the oldest
+  one when there is no place. When the endpoint cannot listen, it logs
   it, waits and tries again.
 - **It has no credential.** Open it only at an address that the person who runs
   the program gives.

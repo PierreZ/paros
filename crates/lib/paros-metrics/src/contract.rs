@@ -13,6 +13,13 @@ static EVENTS: Counter<2> = Counter::new(
     Unit::Count,
     &["role", "outcome"],
 );
+/// `EVENTS` again, as another part of a program can define it.
+static SAME_EVENTS: Counter<2> = Counter::new(
+    "contract.events",
+    "Events of the contract.",
+    Unit::Count,
+    &["role", "outcome"],
+);
 static BYTES: Counter = Counter::new("contract.size", "Bytes of the contract.", Unit::Bytes, &[]);
 static TIME: Counter = Counter::new(
     "contract.time",
@@ -89,6 +96,16 @@ pub fn check<M: Metrics>(
         "a counter is the sum of what was added"
     );
 
+    SAME_EVENTS.add(&metrics, ["node", "ok"], 1);
+    assert_eq!(
+        (
+            events(&metrics, &["node", "ok"]),
+            read(&metrics, SAME_EVENTS.definition(), &["node", "ok"])
+        ),
+        (Some(6), Some(6)),
+        "one name is one metric, wherever it is defined"
+    );
+
     // The same two words in the other order are another series.
     EVENTS.add(&metrics, ["ok", "node"], 7);
     EVENTS.add(&metrics, ["node", "failed"], 11);
@@ -98,59 +115,77 @@ pub fn check<M: Metrics>(
             events(&metrics, &["ok", "node"]),
             events(&metrics, &["node", "failed"])
         ),
-        (Some(5), Some(7), Some(11)),
+        (Some(6), Some(7), Some(11)),
         "each set of label values is its own series"
     );
 
-    // A sum of small steps, and a step that a 32-bit number cannot hold.
+    // A sum of small steps, and values that 32 bits, or a float of 64 bits,
+    // cannot hold.
     BYTES.add(&metrics, [], 5_000_000_000);
     BYTES.add(&metrics, [], 1);
+    LEVEL.change(&metrics, ["large"], 5_000_000_000);
+    VALUE.set(&metrics, ["large"], 9_007_199_254_740_993);
     for _ in 0..1_000 {
         TIME.add(&metrics, [], 1_500_000);
     }
     assert_eq!(
         (
             read(&metrics, BYTES.definition(), &[]),
-            read(&metrics, TIME.definition(), &[])
+            read(&metrics, TIME.definition(), &[]),
+            level(&metrics, "large"),
+            value(&metrics, "large")
         ),
-        (Some(5_000_000_001), Some(1_500_000_000)),
+        (
+            Some(5_000_000_001),
+            Some(1_500_000_000),
+            Some(5_000_000_000),
+            Some(9_007_199_254_740_993)
+        ),
         "a value keeps its unit and its size"
     );
 
-    // Two tasks hold a part of one level, and the first one ends first.
-    let first = LEVEL.hold(&metrics, ["node"], 2);
-    let second = LEVEL.hold(&metrics, ["node"], 3);
-    LEVEL.change(&metrics, ["replica"], -1);
-    assert_eq!(
-        (level(&metrics, "node"), level(&metrics, "replica")),
-        (Some(5), Some(-1)),
-        "a level is the sum of its changes, and it can be below zero"
-    );
-    drop(first);
-    assert_eq!(
-        level(&metrics, "node"),
-        Some(3),
-        "what a task held is given back when it ends"
-    );
-    drop(second);
-    assert_eq!(
-        level(&metrics, "node"),
-        Some(0),
-        "a level with no holder is zero, and it stays shown"
-    );
-
-    VALUE.set(&metrics, ["node"], 9);
-    VALUE.set(&metrics, ["node"], 4);
-    VALUE.set(&metrics, ["replica"], 6);
-    assert_eq!(
-        (value(&metrics, "node"), value(&metrics, "replica")),
-        (Some(4), Some(6)),
-        "a gauge is the last value that was set"
-    );
+    check_holds_and_gauges(&metrics, level, value);
 
     assert_eq!(
         events(&new(), &["node", "ok"]),
         None,
         "two outputs share nothing"
+    );
+}
+
+fn check_holds_and_gauges<M: Metrics>(
+    metrics: &M,
+    level: impl Fn(&M, &'static str) -> Option<i128>,
+    value: impl Fn(&M, &'static str) -> Option<i128>,
+) {
+    // Two tasks hold a part of one level, and the first one ends first.
+    let first = LEVEL.hold(metrics, ["node"], 2);
+    let second = LEVEL.hold(metrics, ["node"], 3);
+    LEVEL.change(metrics, ["replica"], -1);
+    assert_eq!(
+        (level(metrics, "node"), level(metrics, "replica")),
+        (Some(5), Some(-1)),
+        "a level is the sum of its changes, and it can be below zero"
+    );
+    drop(first);
+    assert_eq!(
+        level(metrics, "node"),
+        Some(3),
+        "what a task held is given back when it ends"
+    );
+    drop(second);
+    assert_eq!(
+        level(metrics, "node"),
+        Some(0),
+        "a level with no holder is zero, and it stays shown"
+    );
+
+    VALUE.set(metrics, ["node"], 9);
+    VALUE.set(metrics, ["node"], 4);
+    VALUE.set(metrics, ["replica"], 6);
+    assert_eq!(
+        (value(metrics, "node"), value(metrics, "replica")),
+        (Some(4), Some(6)),
+        "a gauge is the last value that was set"
     );
 }

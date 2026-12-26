@@ -102,7 +102,7 @@ pub struct Definition {
 /// - A definition is the same metric wherever it is used, and its name says
 ///   which one it is.
 ///
-/// [`contract::check`] tests all of it but the first rule.
+/// [`contract::check`] tests all of it but the first rule, on one thread.
 pub trait Metrics {
     /// Adds `by` to a counter.
     fn add(&self, counter: &'static Definition, labels: &[&'static str], by: u64);

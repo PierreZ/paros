@@ -2,6 +2,7 @@
 //! harm while the network fails and the machines restart.
 
 use std::io;
+use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -10,7 +11,8 @@ use futures::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use moonpool_sim::{
     Attrition, AttritionScope, Chaos, ChaosMode, NetworkProvider as _, Process,
     RandomProvider as _, SimContext, SimNetworkProvider, SimulationBuilder, SimulationError,
-    SimulationReport, SimulationResult, TimeProvider as _, Workload,
+    SimulationReport, SimulationResult, TcpListenerTrait as _, TimeError, TimeProvider as _,
+    Workload,
 };
 use paros_metrics::{Counter, MemoryMetrics, Unit};
 use paros_metrics_prometheus::{Limits, serve, text};
@@ -26,13 +28,31 @@ const MACHINES: usize = 3;
 /// The faults and the bad scrapers run for this time.
 const HARM: Duration = Duration::from_secs(60);
 
-/// A good scraper has its answer long before this, once the harm ended. It is
-/// a limit for "never", not a time that the endpoint should need: the
-/// connections that wait then take three rounds of `Limits::connection`.
+/// Everything here ends long before this. It is a limit for "never".
 const FAR: Duration = Duration::from_secs(180);
 
+/// What is wrong with a machine.
+#[derive(Clone, Copy, PartialEq)]
+enum Plant {
+    /// Its work stops after one beat.
+    StopsBeating,
+    /// Its endpoint takes one connection after the other, with no limit.
+    OneAtATime,
+}
+
 /// A machine beats, and has the endpoint beside that.
-struct Machine(Limits);
+#[derive(Clone, Copy)]
+struct Machine(Limits, Option<Plant>);
+
+/// An endpoint such as a person writes first.
+async fn one_at_a_time(ctx: &SimContext, address: &str) -> io::Result<TimeError> {
+    let listener = ctx.network().bind(address).await?;
+    loop {
+        let (mut stream, _) = listener.accept().await?;
+        let mut request = Vec::new();
+        let _ = stream.read_to_end(&mut request).await;
+    }
+}
 
 #[async_trait]
 impl Process for Machine {
@@ -43,11 +63,19 @@ impl Process for Machine {
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let metrics = MemoryMetrics::new();
         let address = format!("{}:{PORT}", ctx.my_ip());
-        let endpoint = serve(&metrics, ctx.network(), ctx.time(), &address, self.0);
+        let endpoint = async {
+            if self.1 == Some(Plant::OneAtATime) {
+                return one_at_a_time(ctx, &address).await.map_err(failed);
+            }
+            Ok(serve(&metrics, ctx.network(), ctx.time(), &address, self.0).await)
+        };
         let beats = async {
             loop {
                 BEATS.add(&metrics, [], 1);
                 sleep(ctx, BEAT).await?;
+                if self.1 == Some(Plant::StopsBeating) {
+                    std::future::pending::<()>().await;
+                }
             }
         };
         let stopped = std::pin::pin!(ctx.shutdown().cancelled());
@@ -56,7 +84,7 @@ impl Process for Machine {
         match select(stopped, work).await {
             Either::Left(((), _)) => Ok(()),
             Either::Right((Either::Left((ended, _)), _)) => ended,
-            Either::Right((Either::Right((error, _)), _)) => Err(failed(error)),
+            Either::Right((Either::Right((ended, _)), _)) => Err(failed(ended?)),
         }
     }
 }
@@ -92,6 +120,21 @@ fn beats(answer: &str) -> Option<u64> {
         "# HELP machine_beats_total Beats.\n# TYPE machine_beats_total counter\nmachine_beats_total ",
     )?;
     number.strip_suffix('\n')?.parse().ok()
+}
+
+/// Scrapes a machine until it answers, as a Prometheus server does: it gives up
+/// after 10 seconds and comes again.
+async fn scrape(ctx: &SimContext, machine: &str) -> u64 {
+    loop {
+        let answer = ask(ctx, machine, SCRAPE);
+        let answer = ctx.time().timeout(Duration::from_secs(10), answer).await;
+        if let Ok(Ok(answer)) = answer
+            && let Some(beats) = beats(&answer)
+        {
+            return beats;
+        }
+        let _ = ctx.time().sleep(Duration::from_secs(1)).await;
+    }
 }
 
 fn machines(ctx: &SimContext) -> Vec<String> {
@@ -164,33 +207,34 @@ impl Workload for Scrapers {
     }
 
     /// The faults stopped. Every machine answers a good scraper, while the bad
-    /// ones still hold their connections.
+    /// ones still hold their connections, and its work goes on.
     async fn check(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         assert!(!self.held.is_empty(), "no scraper did harm");
         for machine in machines(ctx) {
-            let scraped = async {
+            let answers = ctx.time().timeout(FAR, scrape(ctx, &machine)).await;
+            answers.map_err(|_| failed(format!("{machine} answers no scraper")))?;
+            // A restart can come between two scrapes, and it starts at zero.
+            let works = async {
                 loop {
-                    let answer = ask(ctx, &machine, SCRAPE);
-                    // A Prometheus server gives up and comes again.
-                    let answer = ctx.time().timeout(Duration::from_secs(30), answer).await;
-                    if let Ok(Ok(answer)) = answer
-                        && beats(&answer).is_some()
-                    {
+                    let before = scrape(ctx, &machine).await;
+                    let _ = ctx.time().sleep(20 * BEAT).await;
+                    if scrape(ctx, &machine).await >= before + 19 {
                         return;
                     }
-                    let _ = ctx.time().sleep(Duration::from_secs(1)).await;
                 }
             };
-            let scraped = ctx.time().timeout(FAR, scraped).await;
-            scraped.map_err(|_| failed(format!("{machine} answers no scraper")))?;
+            let works = ctx.time().timeout(FAR, works).await;
+            works.map_err(|_| failed(format!("{machine} does not beat")))?;
         }
         Ok(())
     }
 }
 
-fn harm(limits: Limits, seeds: usize) -> SimulationReport {
+fn harm(plant: Option<Plant>, seeds: usize) -> SimulationReport {
     SimulationBuilder::new()
-        .processes(MACHINES, move || Box::new(Machine(limits)))
+        .processes(MACHINES, move || {
+            Box::new(Machine(Limits::default(), plant))
+        })
         .workload_factory(|| Box::new(Scrapers { held: Vec::new() }))
         .enable_chaos([
             Chaos::Network(ChaosMode::Swarm),
@@ -216,7 +260,7 @@ fn harm(limits: Limits, seeds: usize) -> SimulationReport {
 
 #[test]
 fn a_scraper_that_does_harm_never_stops_the_metrics() {
-    let report = harm(Limits::default(), 40);
+    let report = harm(None, 40);
     assert!(
         report.seeds_failing.is_empty() && report.seeds_stalled.is_empty(),
         "{:?}, stalled {:?}",
@@ -225,24 +269,31 @@ fn a_scraper_that_does_harm_never_stops_the_metrics() {
     );
 }
 
-#[test]
-fn a_connection_with_no_time_limit_turns_red() {
-    let limits = Limits {
-        connection: Duration::from_hours(24),
-        ..Limits::default()
-    };
-    let report = harm(limits, 5);
+fn turns_red(plant: Plant, judge: &str) {
+    let report = harm(Some(plant), 5);
     assert_eq!(report.seeds_failing.len(), 5, "every seed is red");
     for cause in report.failure_causes.values() {
-        assert!(cause.contains("answers no scraper"), "{cause}");
+        assert!(cause.contains(judge), "{cause}");
     }
+}
+
+#[test]
+fn an_endpoint_with_no_limit_turns_red() {
+    turns_red(Plant::OneAtATime, "answers no scraper");
+}
+
+#[test]
+fn a_machine_that_stops_its_work_turns_red() {
+    turns_red(Plant::StopsBeating, "does not beat");
 }
 
 /// What one run with no fault asks of one machine.
 #[derive(Clone, Copy)]
 enum Case {
     Answers,
-    TheNextOneWaits,
+    TheOldestLeaves,
+    ASilentOneLeaves,
+    HalfARequest,
     AnAddressThatIsTaken,
 }
 
@@ -257,14 +308,22 @@ impl Workload for Asker {
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         sleep(ctx, Duration::from_secs(1)).await?;
         let machine = "10.0.1.1";
+        let address = format!("{machine}:{PORT}");
         match self.0 {
             Case::Answers => {
+                let posted = [
+                    b"POST /metrics HTTP/1.1\r\n\r\n".as_slice(),
+                    &[b'x'; 15_000],
+                ]
+                .concat();
                 let large = [b"GET /metrics HTTP/1.1\r\nX: ".as_slice(), &[b'x'; 9_000]].concat();
                 for (request, status) in [
                     (SCRAPE, "200 OK"),
                     (b"GET /metrics?a=b HTTP/1.0\r\n\r\n", "200 OK"),
                     (b"GET / HTTP/1.1\r\n\r\n", "404 Not Found"),
                     (b"GET /metricsx HTTP/1.1\r\n\r\n", "404 Not Found"),
+                    (b"GET /metrics HTTP/1.1\nHost: a\n\n", "200 OK"),
+                    (&posted, "405 Method Not Allowed"),
                     (b"POST /metrics HTTP/1.1\r\n\r\n", "405 Method Not Allowed"),
                     (b"GET /metrics HTTP/2\r\n\r\n", "400 Bad Request"),
                     (b"GET /metrics\r\n\r\n", "400 Bad Request"),
@@ -283,19 +342,46 @@ impl Workload for Asker {
                     assert!(took < Duration::from_secs(5), "{status} after {took:?}");
                 }
             }
-            Case::TheNextOneWaits => {
-                let address = format!("{machine}:{PORT}");
+            Case::TheOldestLeaves => {
                 let mut silent = Vec::new();
                 for _ in 0..2 {
                     silent.push(ctx.network().connect(&address).await?);
                     sleep(ctx, Duration::from_secs(1)).await?;
                 }
-                // The machine takes two, and the first one leaves after 10 s.
+                // The machine keeps two connections, and both places are taken.
                 let before = ctx.time().now();
                 let answer = ask(ctx, machine, SCRAPE).await?;
                 assert!(beats(&answer).is_some(), "{answer}");
                 let took = ctx.time().now().saturating_sub(before);
-                assert!((7..=9).contains(&took.as_secs()), "after {took:?}");
+                assert!(took < Duration::from_secs(1), "after {took:?}");
+                // The second one still has its place.
+                let mut second = silent.pop().expect("two");
+                second.write_all(SCRAPE).await?;
+                let mut answer = [0; 15];
+                second.read_exact(&mut answer).await?;
+                assert_eq!(&answer, b"HTTP/1.1 200 OK");
+                let mut first = silent.pop().expect("one");
+                let left = first.read(&mut answer).await;
+                assert!(matches!(left, Ok(0) | Err(_)), "{left:?}");
+            }
+            Case::ASilentOneLeaves => {
+                let before = ctx.time().now();
+                let mut silent = ctx.network().connect(&address).await?;
+                let left = silent.read(&mut [0; 1]).await;
+                assert!(matches!(left, Ok(0) | Err(_)), "{left:?}");
+                let took = ctx.time().now().saturating_sub(before).as_secs();
+                assert!((10..12).contains(&took), "after {took} s");
+            }
+            Case::HalfARequest => {
+                let mut stream = ctx.network().connect(&address).await?;
+                stream.write_all(b"GET /metrics HTTP/1.1\r\n").await?;
+                stream.close().await?;
+                let mut answer = String::new();
+                stream.read_to_string(&mut answer).await?;
+                assert!(
+                    answer.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+                    "{answer}"
+                );
             }
             Case::AnAddressThatIsTaken => {
                 // `Holder` leaves the port after 12 s.
@@ -343,9 +429,9 @@ fn one(case: Case, limits: Limits) {
     let report = SimulationBuilder::new()
         .processes(1, move || -> Box<dyn Process> {
             if holds {
-                Box::new(Holder(Machine(limits)))
+                Box::new(Holder(Machine(limits, None)))
             } else {
-                Box::new(Machine(limits))
+                Box::new(Machine(limits, None))
             }
         })
         .workload(Asker(case))
@@ -365,12 +451,22 @@ fn each_request_has_its_answer() {
 }
 
 #[test]
-fn the_next_connection_waits_for_a_place() {
+fn half_a_request_is_no_request() {
+    one(Case::HalfARequest, Limits::default());
+}
+
+#[test]
+fn a_silent_connection_ends_at_its_limit() {
+    one(Case::ASilentOneLeaves, Limits::default());
+}
+
+#[test]
+fn a_new_connection_takes_the_place_of_the_oldest() {
     let limits = Limits {
-        connections: 2,
+        connections: NonZeroUsize::new(2).expect("not zero"),
         ..Limits::default()
     };
-    one(Case::TheNextOneWaits, limits);
+    one(Case::TheOldestLeaves, limits);
 }
 
 #[test]
