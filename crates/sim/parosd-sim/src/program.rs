@@ -1129,9 +1129,10 @@ impl Runtime {
     /// The numbers come to the truth of the journals of `cell`, whose machines are in
     /// `health`: one node leads each, and its controllers wait for what it misses.
     ///
-    /// Only after the matchmakers left the machines that are down
-    /// ([`Self::matchmakers_leave`]): a controller moves them before it waits for a
-    /// node.
+    /// A controller moves its matchmakers before it waits for a node. So after the
+    /// harness stops a machine, [`Self::go_on_without`] first waits for that move
+    /// ([`Self::matchmakers_leave`]), and a controller that does not move them has
+    /// the cause of its own judge.
     async fn true_waits(
         &self,
         cell: &Cell,
@@ -2846,6 +2847,9 @@ impl Runtime {
     /// When a journal is short, the machine that stopped last comes back with its
     /// disk, and the whole cell settles: the pool of the nodes
     /// ([`paros_journal::shard`]) wants a copy on each of its machines again.
+    ///
+    /// The numbers of the machines are judged here, once the matchmakers left the
+    /// machines that are silent ([`Self::true_waits`]).
     async fn go_on_without(
         &self,
         cell: &Cell,
