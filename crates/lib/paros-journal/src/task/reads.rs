@@ -48,6 +48,11 @@ pub(crate) struct Reads {
 }
 
 impl Reads {
+    /// How many reads wait.
+    pub(crate) fn held(&self) -> usize {
+        self.reading.len()
+    }
+
     /// Takes the `PreRead` or `Read` `message` of the handle at `reply_to`
     /// at tick `now`, with the pages that its reads ask for.
     ///

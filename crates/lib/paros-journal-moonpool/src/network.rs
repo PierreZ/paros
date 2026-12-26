@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 
@@ -64,6 +65,25 @@ pub const MAILBOX_PACKETS: usize = 1024;
 /// count of packets alone would let one slow task hold gigabytes. A mailbox
 /// that is empty always takes one packet, whatever its size.
 pub const MAILBOX_FRAMES: usize = 4;
+
+/// The bytes of the packets that a runtime carried since it started, of every
+/// journal, task and handle on it. A packet counts as its request, without
+/// what the transport puts around it. A packet between two tasks of this
+/// runtime counts too, as sent and as received, and it uses no network. One
+/// that was sent can be lost on its way, and one that came in can be dropped
+/// here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Traffic {
+    /// Given to the transport.
+    pub sent: u64,
+    /// Came in.
+    pub received: u64,
+}
+
+/// The bytes of `envelope` on the wire.
+fn request_bytes(envelope: &Envelope) -> usize {
+    request_envelope_len(envelope.encoded_len())
+}
 
 /// The key of a task on a runtime: its journal and its name.
 type Key = (u64, String);
@@ -121,10 +141,21 @@ impl<P: RpcProviders> JournalRpc<P> {
                     inlets,
                     mailboxes: BTreeMap::new(),
                     networks: 0,
+                    received: 0,
                 }),
                 wakers: Arc::new(Fanout::default()),
+                sent: AtomicU64::new(0),
             }),
         })
+    }
+
+    /// What this runtime carried up to now.
+    #[must_use]
+    pub fn traffic(&self) -> Traffic {
+        Traffic {
+            sent: self.shared.sent.load(Ordering::Relaxed),
+            received: self.shared.router().received,
+        }
     }
 
     /// The network of the task at `me` in the journal of `config`. `me` is
@@ -186,6 +217,8 @@ struct Shared {
     router: Mutex<Router>,
     /// The waker of each task that waits for a packet.
     wakers: Arc<Fanout>,
+    /// See [`Traffic::sent`].
+    sent: AtomicU64,
 }
 
 impl Shared {
@@ -234,6 +267,8 @@ struct Router {
     mailboxes: BTreeMap<Key, Mailbox>,
     /// The number of the last network created on this runtime.
     networks: u64,
+    /// See [`Traffic::received`].
+    received: u64,
 }
 
 /// The packets that wait for one task, each with the size of its body, and
@@ -257,6 +292,7 @@ impl Router {
             loop {
                 match inlet.poll(cx) {
                     Poll::Ready(Some(envelope)) => {
+                        self.received += request_bytes(&envelope) as u64;
                         Self::deliver(&mut self.mailboxes, inlet.kind(), envelope, wakers);
                     }
                     Poll::Ready(None) => break,
@@ -442,7 +478,7 @@ impl<P: RpcProviders> RpcNetwork<P> {
             target: task.to_owned(),
             body: encode(packet).map_err(io::Error::other)?,
         };
-        let len = request_envelope_len(envelope.encoded_len());
+        let len = request_bytes(&envelope);
         if len > self.frame {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -473,7 +509,9 @@ impl<P: RpcProviders> RpcNetwork<P> {
             kind @ Kind::Results => self.send_as::<ResultsMethod>(kind, socket, envelope),
             kind @ Kind::Reply => self.send_as::<ReplyMethod>(kind, socket, envelope),
         };
-        sent.map_err(io::Error::other)
+        sent.map_err(io::Error::other)?;
+        self.shared.sent.fetch_add(len as u64, Ordering::Relaxed);
+        Ok(())
     }
 
     /// Sends `envelope` on the well-known endpoint of `M`, the method of
@@ -527,7 +565,7 @@ impl<P: RpcProviders> Drop for RpcNetwork<P> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     use paros_consensus::{Message, NodeId};
 
@@ -580,8 +618,10 @@ mod tests {
                 })],
                 mailboxes: BTreeMap::new(),
                 networks: 0,
+                received: 0,
             }),
             wakers: Arc::new(Fanout::default()),
+            sent: AtomicU64::new(0),
         };
         (shared, envelopes)
     }

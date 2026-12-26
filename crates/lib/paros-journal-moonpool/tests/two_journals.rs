@@ -19,6 +19,9 @@
 //! - **Settled** ([`settled`]): after the crash, every node and every
 //!   matchmaker of both journals answers, and each journal has one leader
 //!   that every node follows and that hears every node.
+//! - **Traffic** ([`Program::traffic`]): the runtime of the program counts the
+//!   bytes of the packets that the program sent. It counts at least the ones
+//!   that the program took, and at most the ones that were sent to it.
 //!
 //! [`Plant`] is the control of each judge: a mistake that the judge must
 //! find on every seed. The fault levels are in `crates/sim/journal-sim`.
@@ -31,8 +34,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use futures::FutureExt as _;
 use futures::future::{self, Either};
 use moonpool_journal::JournalId as StoreId;
+use moonpool_rpc::protocol::request_envelope_len;
 use moonpool_rpc::{RpcConfig, RpcDriver};
 use moonpool_sim::{
     Process, RandomProvider, RebootKind, SimContext, SimFaultEvent, SimProviders,
@@ -45,15 +50,17 @@ use paros_consensus::membership::MatchmakerId;
 use paros_consensus::{NodeId, Value};
 use paros_journal::config::{Address, JournalConfig};
 use paros_journal::handle::{CallError, Handle};
+use paros_journal::numbers::NoMetrics;
 use paros_journal::ports::Network;
 use paros_journal::task::{run_matchmaker, run_node};
 use paros_journal::wire::{Feedback, Packet};
-use paros_journal_moonpool::methods::encode;
+use paros_journal_moonpool::methods::{Envelope, encode};
 use paros_journal_moonpool::storage::{JournalConfig as StoreConfig, StoreKind, journal_id};
 use paros_journal_moonpool::{
     Bounded, JournalRpc, MatchmakerStore, MoonpoolClock, MoonpoolRandom, NodeStore, RpcNetwork,
-    address, rpc_config,
+    Traffic, address, rpc_config,
 };
+use prost::Message as _;
 
 /// The two journals.
 const JOURNALS: [JournalId; 2] = [JournalId(1), JournalId(2)];
@@ -94,6 +101,11 @@ enum Plant {
     /// The machine that crashed starts no task of journal 2 when it boots
     /// again: the judge of the settled journals.
     HalfBoot,
+    /// The program sends a packet that the ledger does not see: the judge of
+    /// the traffic.
+    Unseen,
+    /// Packets come in that nobody sent, as the ledger says: the same judge.
+    Uninvited,
 }
 
 /// The socket of the runtime of machine `n`, from 1.
@@ -119,6 +131,12 @@ fn config(journal: JournalId) -> JournalConfig {
             )
         }),
     )
+}
+
+/// The socket of the runtime that carries the task at `address`.
+fn runtime(address: &Address) -> String {
+    let (socket, _) = address.0.split_once('/').expect("ip:port/task");
+    socket.to_owned()
 }
 
 /// The configuration of a runtime that carries both journals.
@@ -147,6 +165,10 @@ type Sent = (u64, String, Vec<u8>);
 struct Observed {
     /// The packets that each journal sent and that no one took yet.
     sent: BTreeMap<Sent, usize>,
+    /// The bytes that each runtime sent, and the ones that its tasks took.
+    traffic: BTreeMap<String, Traffic>,
+    /// The bytes that all the runtimes sent to each one.
+    addressed: BTreeMap<String, u64>,
     /// The boots of each machine.
     boots: BTreeMap<u64, u32>,
     /// The machines whose stores are formatted.
@@ -180,6 +202,32 @@ impl Ledger {
 
     fn lock(&self) -> MutexGuard<'_, Observed> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The runtime at `me` sent `packet` of `journal` to `to`.
+    fn carried(&self, me: &Address, journal: JournalId, to: &Address, packet: &Packet) {
+        let bytes = Self::bytes(journal, to, packet);
+        let mut observed = self.lock();
+        observed.traffic.entry(runtime(me)).or_default().sent += bytes;
+        *observed.addressed.entry(runtime(to)).or_default() += bytes;
+    }
+
+    /// The task at `me` took `packet` of `journal`.
+    fn took(&self, me: &Address, journal: JournalId, packet: &Packet) {
+        let bytes = Self::bytes(journal, me, packet);
+        let mut observed = self.lock();
+        observed.traffic.entry(runtime(me)).or_default().received += bytes;
+    }
+
+    /// The size of the request that brings `packet` of `journal` to `to`.
+    fn bytes(journal: JournalId, to: &Address, packet: &Packet) -> u64 {
+        let (_, target) = to.0.split_once('/').expect("ip:port/task");
+        let envelope = Envelope {
+            journal: journal.0,
+            target: target.to_owned(),
+            body: encode(packet).expect("a packet encodes"),
+        };
+        request_envelope_len(envelope.encoded_len()) as u64
     }
 
     /// `journal` sends `packet` to `to`.
@@ -251,12 +299,15 @@ impl Network for Judged {
     async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
         self.ledger.send(self.journal, to, &packet);
         let network = self.misrouted.as_ref().unwrap_or(&self.inner);
-        network.send(to, packet).await
+        network.send(to, packet.clone()).await?;
+        self.ledger.carried(&self.me, self.journal, to, &packet);
+        Ok(())
     }
 
     async fn receive(&self) -> io::Result<Packet> {
         let packet = self.inner.receive().await?;
         self.ledger.receive(self.journal, &self.me, &packet)?;
+        self.ledger.took(&self.me, self.journal, &packet);
         Ok(packet)
     }
 
@@ -341,6 +392,7 @@ impl Machine {
             node_network,
             MoonpoolClock(ctx.time().clone()),
             MoonpoolRandom(ctx.random().clone()),
+            NoMetrics,
         );
         let matchmaker = run_matchmaker(
             &config,
@@ -626,8 +678,57 @@ impl Program {
                 settled(ctx, &config, network).await
             }
         }))
-        .await
-        .map(drop)
+        .await?;
+        self.traffic(&ledger, rpc, me).await
+    }
+
+    /// The judge of the traffic. No journal works for the program any more.
+    async fn traffic(
+        &self,
+        ledger: &Ledger,
+        rpc: &JournalRpc<SimProviders>,
+        me: SocketAddr,
+    ) -> SimulationResult<()> {
+        let config = config(JOURNALS[0]);
+        let own = address(me, "stranger");
+        let ask = Packet::AskFeedback {
+            reply_to: own.clone(),
+            ask: 1,
+        };
+        let stranger = rpc.network(&config, &own).map_err(failed)?;
+        if self.plant == Some(Plant::Unseen) {
+            let to = &config.nodes[&NodeId(1)];
+            stranger.send(to, ask).await.map_err(failed)?;
+        } else if self.plant == Some(Plant::Uninvited) {
+            let bytes = Ledger::bytes(JOURNALS[0], &own, &ask);
+            let addressed = ledger.lock().addressed[&runtime(&own)];
+            // The packets that a fault lost can hide some of these. A fault can
+            // also take one of these, so no step waits for the one it sent.
+            while rpc.traffic().received <= addressed {
+                stranger.send(&own, ask.clone()).await.map_err(failed)?;
+                let _ = stranger.receive().now_or_never();
+                let mut observed = ledger.lock();
+                observed.traffic.entry(runtime(&own)).or_default().sent += bytes;
+            }
+        }
+        let (counted, observed) = (rpc.traffic(), ledger.lock());
+        let (seen, addressed) = (
+            observed.traffic[&runtime(&own)],
+            observed.addressed[&runtime(&own)],
+        );
+        if counted.sent != seen.sent {
+            return Err(failed(format!(
+                "traffic: the runtime counts {} bytes sent, and the program sent {}",
+                counted.sent, seen.sent
+            )));
+        }
+        if !(seen.received..=addressed).contains(&counted.received) {
+            return Err(failed(format!(
+                "traffic: the runtime counts {} bytes received, and the program took {} of {addressed}",
+                counted.received, seen.received
+            )));
+        }
+        Ok(())
     }
 
     /// The judge of the crash: machine `victim` crashed once, while writes
@@ -755,6 +856,16 @@ fn a_machine_that_stays_down_is_red() {
 #[test]
 fn a_journal_that_does_not_come_back_is_red() {
     assert_red(Plant::HalfBoot, "settled: journal 2");
+}
+
+#[test]
+fn a_packet_that_the_ledger_does_not_see_is_red() {
+    assert_red(Plant::Unseen, "bytes sent, and the program sent");
+}
+
+#[test]
+fn a_packet_that_nobody_sent_is_red() {
+    assert_red(Plant::Uninvited, "bytes received, and the program took");
 }
 
 /// A program that opens journals on one runtime whose frame is fixed.
