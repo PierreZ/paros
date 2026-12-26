@@ -600,6 +600,7 @@ impl ReplicaNode {
             self.counters.ignored += 1;
             return;
         }
+        self.old_pulls.forget(from);
         if (self.old_pulls).defer(&self.replica, &self.log, (from, from_slot, table_from)) {
             return;
         }
@@ -1293,6 +1294,7 @@ impl ReplicaNode {
         self.log.recall(self.replica.window(), records);
         self.advance();
         self.answer_old_pulls();
+        self.serve_held_reads();
         self.log.forget_recalled(self.replica.fold_reads());
         self.assert_marks_monotone(marks);
         self.assert_invariants();

@@ -75,8 +75,8 @@ sequenceDiagram
 
 ### The window: old records are only on disk
 
-A node keeps the learned records above its **window** in memory, and at most
-`Limits::window_bytes` of them (no limit by default). `floor <= window <= folded`. A record below
+A node keeps the learned records from its **window** up in memory. It raises the window when they
+weigh more than `Limits::window_bytes` (no limit by default). `floor <= window <= folded`. A record below
 the window is only in the durable learned log (#2208 (memory of a journal)). The window is no
 floor: the node still holds the slot, serves it and folds it again. The core reads no disk, so a
 step that needs an old record waits. The node names the slots (`ColocatedNode::recalls`), and the
@@ -88,7 +88,8 @@ driver steps the records in (`ColocatedNode::recalled`). Three things can wait:
 
 A wait changes when a verdict comes, never the verdict: it depends on the log alone. A record leaves
 the memory only when it is folded, reported durable and, on an acceptor, below the acceptor floor.
-So a Phase 1 or a repair finds each vote that it needs in memory.
+So a Phase 1 or a repair finds each vote that it needs in memory. Until then a record stays, so the
+memory can pass the limit.
 
 ## 5. Recovery flow
 

@@ -2537,13 +2537,13 @@ impl Cluster {
             let committed = ready.committed().to_vec();
             let mut results = ready.results().to_vec();
             let read_states = ready.read_states().to_vec();
-            ready.advance();
             if writes.is_empty()
                 && out.is_empty()
                 && committed.is_empty()
                 && results.is_empty()
                 && read_states.is_empty()
             {
+                replica.ready().advance();
                 self.fold_digest(digest);
                 return;
             }
@@ -2558,6 +2558,10 @@ impl Cluster {
             if synced {
                 site.sync();
             }
+            // The core kept the batch: it lets go of old records only here, when
+            // the report that covers them is durable.
+            let replica = site.live.as_mut().expect("it runs still");
+            replica.ready().advance();
             for event in trace::replica_writes(id, &writes, true) {
                 cx.record(event);
             }

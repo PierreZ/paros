@@ -256,3 +256,27 @@ fn a_boot_cuts_the_log_of_a_truncation_that_lost_its_cut() {
         "the first batch writes the cut"
     );
 }
+
+/// A beat with a low commit makes the node push slots to its sender. The push
+/// leaves the sender's own request, which waits for old records, in its place.
+#[test]
+fn a_push_keeps_the_request_that_waits() {
+    let mut nodes = small_leader();
+    nodes[0].step(Message::CatchUpRequest {
+        from: NodeId(1),
+        from_slot: Slot(1),
+        table_from: None,
+    });
+    let waits = nodes[0].recalls();
+    assert_eq!(waits, vec![Slot(1), Slot(2)]);
+    let led = nodes[0].ballot().round;
+    for (round, commit) in [(led + 1, Slot(2)), (led + 2, Slot(1))] {
+        let ballot = Ballot {
+            round,
+            node: NodeId(1),
+            ..nodes[0].ballot()
+        };
+        nodes[0].step(beat(1, ballot).commit(Some(commit)));
+        assert_eq!(nodes[0].recalls(), waits, "commit {commit}");
+    }
+}

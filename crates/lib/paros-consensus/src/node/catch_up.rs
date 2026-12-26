@@ -48,6 +48,7 @@ impl ColocatedNode {
         }
         let writes = self.pending_writes.len();
         let promised = self.acceptor.promised();
+        self.old_pulls.forget(from);
         self.serve_catchup(from, from_slot, table_from);
         // Negative space: serving history is a pure reply.
         assert!(
@@ -132,6 +133,30 @@ impl ColocatedNode {
     /// the catch-up answer that waited goes on, and its writes and messages
     /// join the next [`ColocatedNode::ready`] batch. A record that no step
     /// needs any more is ignored.
+    ///
+    /// ```
+    /// use paros_consensus::ColocatedNode;
+    /// use paros_consensus::contract::{MemStorage, Storage};
+    ///
+    /// /// The end of a driver's loop, when `ready()` is empty: whether the node
+    /// /// got records, so that the loop goes on.
+    /// fn give_back(node: &mut ColocatedNode, disk: &MemStorage) -> bool {
+    ///     let slots = node.recalls();
+    ///     let read = slots.iter().map(|slot| Some((*slot, disk.learned(*slot)?)));
+    ///     // It stops before a damaged record.
+    ///     let records = read.map_while(|record| record).collect();
+    ///     if slots.is_empty() {
+    ///         return false;
+    ///     }
+    ///     node.recalled(records);
+    ///     true
+    /// }
+    /// # use paros_consensus::journal::JournalId;
+    /// # use paros_consensus::{Config, Limits, NodeId};
+    /// # let disk = MemStorage::new(Config::new(NodeId(1), JournalId::UNSET).with_peers([NodeId(1)]));
+    /// # let mut node = ColocatedNode::new(&disk, Limits::DEFAULT);
+    /// assert!(!give_back(&mut node, &disk), "a new node waits for nothing");
+    /// ```
     ///
     /// # Panics
     ///

@@ -390,9 +390,9 @@ impl Replica {
     /// The fold starts from the sealed state at the floor and replays the
     /// retained chosen records in slot order, stopping at the first one the
     /// scan could not read (a faulty record): a restarted node reaches
-    /// exactly the state a node that never restarted holds. A truncation the
-    /// replay passes is not re-applied to the log: the store's floor is what
-    /// it is, and a lower floor only retains more.
+    /// exactly the state a node that never restarted holds. When the replay
+    /// passes a truncation whose cut the crash lost, the first walk cuts the
+    /// log.
     ///
     /// # Panics
     ///
@@ -781,7 +781,7 @@ impl Replica {
     #[must_use]
     pub fn fold_hole(&self) -> Option<Slot> {
         let mut hole = self.folded;
-        if self.fold_waits() {
+        if self.fold_waits() && hole < self.first_unchosen() {
             // A fold that waits for an old record holds its slot, and may hold
             // more slots before the hole.
             for held in self.chosen.range(self.folded..) {

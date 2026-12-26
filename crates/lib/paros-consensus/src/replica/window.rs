@@ -96,7 +96,7 @@ impl Replica {
     /// Whether the fold waits for records below the window. Its slot is
     /// chosen and held, so it is no hole: no round and no peer can help it.
     #[must_use]
-    pub fn fold_waits(&self) -> bool {
+    pub(crate) fn fold_waits(&self) -> bool {
         !self.fold_reads.is_empty()
     }
 
@@ -308,17 +308,21 @@ pub(crate) type Pull = (NodeId, Slot, Option<ClientId>);
 pub(crate) struct OldPulls(Vec<Pull>);
 
 impl OldPulls {
+    /// A new request of learner `from` came: the one before it is over.
+    pub(crate) fn forget(&mut self, from: NodeId) {
+        self.0.retain(|(kept, ..)| *kept != from);
+    }
+
     /// Whether the answer to `pull` waits for a record below the window. It is
-    /// then kept until [`OldPulls::take_ready`].
+    /// then kept until [`OldPulls::take_ready`], unless one of the same learner
+    /// waits already: a push that a beat starts never replaces a request.
     pub(crate) fn defer(&mut self, replica: &Replica, log: &LearnedLog, pull: Pull) -> bool {
         if !waits(replica, log, pull.1) {
-            self.0.retain(|(from, ..)| *from != pull.0);
             return false;
         }
         probe!(reachable, "window: a catch-up answer waits for old records");
-        if let Some(kept) = self.0.iter_mut().find(|(from, ..)| *from == pull.0) {
-            *kept = pull;
-        } else if self.0.len() < OLD_PULLS {
+        let known = self.0.iter().any(|(from, ..)| *from == pull.0);
+        if !known && self.0.len() < OLD_PULLS {
             self.0.push(pull);
         }
         assert!(self.0.len() <= OLD_PULLS, "the waiting pulls are bounded");

@@ -2,10 +2,10 @@
 //! that keeps no old record in memory judges, truncates, serves and reads as
 //! its twin that keeps every one.
 
-use super::{ballot, heartbeat, plain_replica, sent_all};
+use super::{ballot, heartbeat, plain_replica, read, sent_all};
 use crate::contract::limits::Limits;
 use crate::contract::mem_storage::MemStorage;
-use crate::contract::message::{Audience, Message, Party};
+use crate::contract::message::{Audience, Message, Party, ReadAt};
 use crate::contract::storage::Storage;
 use crate::contract::write::WriteOp;
 use crate::journal::{
@@ -197,15 +197,20 @@ fn next_command(rng: &mut u64, slot: u64, (first, next): (u64, u64), old: &[Comm
     Command::Batch(requests)
 }
 
-/// Over random logs, a replica with no memory for old records, whose driver
+/// Over random logs, a replica with little memory for old records, whose driver
 /// answers late and a few records at a time, ends with the same verdicts,
 /// base, client table and records as its twin, and so does its reboot.
 #[test]
-fn a_replica_with_no_old_record_in_memory_agrees_with_its_twin() {
+fn a_replica_with_little_memory_agrees_with_its_twin() {
     let (mut fold_waits, mut cuts, mut same_floor) = (0, 0, 0);
     for seed in 0..200 {
         let mut rng = seed;
-        let (mut whole, mut small) = (OnDisk::new(Limits::DEFAULT), OnDisk::new(SMALL));
+        // No memory for old records, or a few bytes.
+        let limits = Limits {
+            window_bytes: [0, 40, 150, 400][usize::try_from(seed % 4).expect("an index")],
+            ..Limits::DEFAULT
+        };
+        let (mut whole, mut small) = (OnDisk::new(Limits::DEFAULT), OnDisk::new(limits));
         let mut log = vec![claim()];
         for slot in 0..80 {
             let command = log[usize::try_from(slot).expect("an index")].clone();
@@ -254,16 +259,15 @@ fn a_replica_with_no_old_record_in_memory_agrees_with_its_twin() {
             whole.read_all(),
             "seed {seed}: one journal"
         );
-        let rebooted = ReplicaNode::new(ReplicaId(0), &small.disk, SMALL);
+        let rebooted = ReplicaNode::new(ReplicaId(0), &small.disk, limits);
         assert_eq!(
             rebooted.replica().journal(),
             whole.replica.replica().journal(),
             "seed {seed}"
         );
-        assert_eq!(
-            small.replica.retained_bytes(),
-            0,
-            "seed {seed}: no old record stays"
+        assert!(
+            small.replica.retained_bytes() <= limits.window_bytes,
+            "seed {seed}: the memory is inside its limit"
         );
     }
     assert!(fold_waits > 0, "a fold waits for an old record");
@@ -390,4 +394,27 @@ fn a_record_stays_in_memory_until_a_report_covers_it() {
         None,
         "the record is only on disk"
     );
+}
+
+/// The record that ends the wait of the fold also ends the wait of a read at the
+/// slot: it is served at once, and not at the next input.
+#[test]
+fn a_recalled_record_serves_the_read_that_waits() {
+    let mut small = OnDisk::new(SMALL);
+    let write = Command::single(Request::anonymous(write_at(0, 0)));
+    for (slot, command) in (0..).zip([claim(), write.clone()]) {
+        small.step(commit(slot, &command));
+        small.step(heartbeat(0, 1, Some(Slot(slot)), None, None));
+    }
+    small.step(commit(2, &write));
+    assert!(
+        small.replica.replica().fold_waits(),
+        "the retry reads slot 1"
+    );
+    small.step(read(&[7], ReadAt::AtLeast(Some(Slot(2)))));
+    let records = small.records(&small.replica.recalls());
+    small.replica.recalled(records);
+    let ready = small.replica.ready();
+    assert_eq!(ready.read_states().len(), 1);
+    ready.advance();
 }
