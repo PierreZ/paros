@@ -481,6 +481,9 @@ where
         // One packet can take the node into its configuration and the next one
         // out of it, before the next scrub.
         self.passes.stands(!self.core.is_acceptor());
+        // The clock or the packet before this one can open a campaign, and this
+        // packet can end it.
+        self.count_campaign();
         match packet {
             Packet::Peer { message, .. } | Packet::FromProxy { message, .. } => {
                 if let Some(config) = message.config() {
@@ -1265,8 +1268,6 @@ where
         self.core.resend_gc();
         self.last_beat.age(&self.core);
         self.core.tick();
-        // Before a packet of a rival can end the campaign.
-        self.count_campaign();
         let now = self.core.ticks();
         let keep = self.config.tunables.pending_ticks;
         let fresh = |since: u64| now.saturating_sub(since) <= keep;
@@ -2117,10 +2118,11 @@ mod tests {
         ToMatchmaker,
     };
     use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
-    use paros_metrics::NoMetrics;
+    use paros_metrics::{MemoryMetrics, NoMetrics};
 
     use super::*;
     use crate::config::{REPLY_ADDRESS_BYTES, endpoint_of};
+    use crate::numbers::{CAMPAIGNS, LEADS};
     use crate::task::tests::feedback_naming_node_9;
 
     /// A node storage: its writes are the writes of the core.
@@ -2925,6 +2927,54 @@ mod tests {
             vec![hosts(&[1, 2]), hosts(&[2, 3]), hosts(&[1, 2, 3])],
             "every configuration in force, oldest first"
         );
+    }
+
+    /// A controller makes the leader campaign again, and the `Prepare` of a rival
+    /// waits behind that call: it ends the campaign before the node takes its next
+    /// turn. The campaign still counts.
+    #[test]
+    fn a_campaign_that_the_next_packet_ends_counts() {
+        let config = journal(1);
+        let network = TwoPriors::default();
+        let metrics = MemoryMetrics::new();
+        let storage = Sink {
+            image: Some(MemStorage::new(config.node_config(NodeId(1)))),
+            persists: &Cell::new(0),
+        };
+        let run = run_node(
+            &config,
+            NodeId(1),
+            storage,
+            &network,
+            NextPoll,
+            Unused,
+            &metrics,
+        );
+        let mut run = pin!(run);
+        let mut cx = Context::from_waker(Waker::noop());
+        let polls = (0..1000).take_while(|_| {
+            assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
+            metrics.total(LEADS.definition()) == 0
+        });
+        assert!(polls.count() < 1000, "node 1 leads");
+        assert_eq!(metrics.total(CAMPAIGNS.definition()), 1);
+        let ballot = Ballot {
+            round: 1,
+            node: NodeId(1),
+            step: 0,
+        };
+        let again = Packet::Call {
+            reply_to: Address::from("controller"),
+            id: 1,
+            call: ClientCall::StepDown {
+                ballot,
+                above: Some(ballot),
+            },
+        };
+        network.inbox.lock().unwrap().extend([again, prepare(9)]);
+        assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
+        assert_eq!(metrics.total(LEADS.definition()), 0, "it stepped down");
+        assert_eq!(metrics.total(CAMPAIGNS.definition()), 2);
     }
 
     /// A spare wins an election, and the messages of its open slot are lost.

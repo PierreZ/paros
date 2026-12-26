@@ -204,7 +204,7 @@ fn an_answer_to_a_client_is_counted_by_its_outcome() {
     let counts = || ANSWERS.map(|one| metrics.value(CALLS.definition(), &[one]));
     assert_eq!(
         counts(),
-        [Some(0); 3],
+        [Some(0); 4],
         "each series is there from the start"
     );
     let answer = |answer| Packet::Answer { id: 1, answer };
@@ -251,11 +251,11 @@ fn an_answer_to_a_client_is_counted_by_its_outcome() {
     ] {
         send(packet).expect("sent");
     }
-    assert_eq!(counts(), [1, 3, 1].map(Some));
+    assert_eq!(counts(), [1, 3, 1, 1].map(Some));
     // A client that is gone got no answer.
     let gone = Address::from("gone");
     now(network.send(&gone, answer(ClientAnswer::NotServed))).expect_err("nobody is there");
-    assert_eq!(counts(), [1, 3, 1].map(Some));
+    assert_eq!(counts(), [1, 3, 1, 1].map(Some));
 }
 
 #[test]

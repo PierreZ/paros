@@ -247,6 +247,7 @@ pub(crate) fn false_wait(
     if let Some(one) = journals.iter().find(|one| one.leader.is_none()) {
         return Some(format!("no node leads {}", one.name));
     }
+    let mut seen = 0;
     for (ip, numbers) in machines {
         let kept = numbers.kept.as_ref()?;
         // The seats of a lost machine stay in the booking, at the address of the
@@ -261,6 +262,7 @@ pub(crate) fn false_wait(
         if says != leads {
             return Some(format!("{ip}: {says} nodes lead, and it is {leads}"));
         }
+        seen += leads;
         let waits = |reason| -> i128 {
             let waits = journals
                 .iter()
@@ -278,7 +280,12 @@ pub(crate) fn false_wait(
             ));
         }
     }
-    None
+    (seen != journals.len() as i128).then(|| {
+        format!(
+            "{seen} nodes lead on the machines that run, and there are {} journals",
+            journals.len()
+        )
+    })
 }
 
 /// It records as [`MemoryMetrics`] does, unless a break changes it.

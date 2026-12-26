@@ -63,11 +63,14 @@ pub static NETWORK_PACKETS: Counter<3> = Counter::new(
 /// What a client asks of a journal: a write, a truncate, a new writer, and each
 /// page of a read. The answer to a change comes from the task that sends it to the
 /// client: a node, a replica or an unbatcher. `not_held` is a page that the client
-/// asks of another node. The calls of an operator and of the journal controllers
-/// are not here, nor what a node gives back to a batcher: the client sees neither.
+/// asks of another node. `busy` is a call or a page that finds a task at its bound,
+/// and that its sender sends again: a call of an operator or of a journal
+/// controller too, since the answer does not name the call. The other answers to
+/// them are not here, nor the requests that a node gives back, to a batcher or to a
+/// client that has none.
 pub static CALLS: Counter<1> = Counter::new(
     "paros.journal.calls",
-    "Writes, truncates, claims and pages of reads that the tasks answered to clients, and how. One with no answer is in no number here.",
+    "Writes, truncates, claims and pages of reads that the tasks answered to clients, and how. Busy also counts the calls of the controllers. One with no answer is in no number here.",
     Unit::Count,
     &["outcome"],
 );
@@ -89,7 +92,8 @@ const RECEIVED: &str = "received";
 
 const REFUSED: &str = "refused";
 const NOT_HELD: &str = "not_held";
-const ANSWERS: [&str; 3] = [OK, REFUSED, NOT_HELD];
+const BUSY: &str = "busy";
+const ANSWERS: [&str; 4] = [OK, REFUSED, NOT_HELD, BUSY];
 
 /// How `packet` answers what a client asked of the journal: `None` when it does not.
 fn answers(packet: &Packet) -> Option<&'static str> {
@@ -111,6 +115,7 @@ fn answers(packet: &Packet) -> Option<&'static str> {
             ClientAnswer::Records { .. } => Some(OK),
             ClientAnswer::Truncated(_) => Some(REFUSED),
             ClientAnswer::NotServed => Some(NOT_HELD),
+            ClientAnswer::Busy => Some(BUSY),
             _ => None,
         },
         _ => None,
