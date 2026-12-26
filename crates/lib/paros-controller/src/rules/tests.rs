@@ -906,6 +906,156 @@ fn item_m3_with_no_leader_tells_each_node_a_later_set() {
     assert_eq!(decide(&view), Decision::Hold(HoldReason::NoLeader));
 }
 
+/// Node 3, which campaigns above the leader.
+fn above_the_leader(config: &AcceptorConfig) -> NodeFeedback {
+    NodeFeedback {
+        ballot: Ballot {
+            round: LEADS.round + 2,
+            node: NodeId(3),
+            step: 0,
+        },
+        ..follower(3, config)
+    }
+}
+
+/// A campaign above the leader needs a majority of the matchmakers, and the
+/// stuck member can be the one that it waits for. Rule 2 holds for as long
+/// as that campaign lasts, so item M2 gives its order there too.
+#[test]
+fn item_m2_replaces_a_stuck_member_under_a_campaign_above_the_leader() {
+    let config = majority(&[1, 2, 3]);
+    let nodes = [follower(2, &config), above_the_leader(&config)];
+    let mut view = View::new();
+    beats(
+        &mut view,
+        POLICY.install_ticks,
+        &config,
+        &nodes,
+        &stuck_two(&config),
+    );
+    assert_eq!(
+        evaluate(&view, &offer(&[], &[3]), &POLICY),
+        Decision::Hold(HoldReason::LeadershipMoves),
+        "a member that may only wait for its Chosen stays"
+    );
+    beats(&mut view, 1, &config, &nodes, &stuck_two(&config));
+    assert_eq!(evaluate(&view, &offer(&[], &[3]), &POLICY), off_two());
+}
+
+/// The state of #2222: five matchmakers, two of them silent for good, and a
+/// campaign above the leader. The first handover replaces the lowest of them.
+#[test]
+fn item_m2_replaces_two_silent_members_of_five_under_a_campaign() {
+    let config = majority(&[1, 2, 3]);
+    let nodes = [follower(2, &config), above_the_leader(&config)];
+    let five = set(0, &[0, 1, 2, 3, 4]);
+    let heard = [0, 1, 3]
+        .map(|id| in_set(id, &five, true, &config))
+        .into_iter()
+        .chain([5, 6].map(|id| in_set(id, &five, false, &config)))
+        .collect::<Vec<_>>();
+    let mut view = View::new();
+    beats(&mut view, POLICY.install_ticks + 1, &config, &nodes, &heard);
+    assert_eq!(
+        evaluate(&view, &offer(&[], &[5, 6]), &POLICY),
+        Decision::Order(Order::RunHandover {
+            set: five,
+            target: [0, 1, 3, 4, 5].into_iter().map(MatchmakerId).collect(),
+        })
+    );
+}
+
+/// A node above the leader refuses its beats, so it learns a later
+/// matchmaker set from item M3 alone, as with no leader.
+#[test]
+fn item_m3_tells_a_node_above_the_leader_a_later_set() {
+    let config = majority(&[1, 2, 3]);
+    let before = set(0, &[0, 1, 2]);
+    let later = set(2, &[3, 4, 6]);
+    let mut view = View::new();
+    for id in [3, 4, 6] {
+        view.observe_matchmaker(in_set(id, &later, true, &config));
+    }
+    for id in [0, 1, 2] {
+        view.observe_matchmaker(MatchmakerFeedback {
+            stopped: true,
+            ..in_set(id, &before, false, &config)
+        });
+    }
+    let knows = |node: NodeFeedback, generation| NodeFeedback {
+        matchmakers: Some(generation),
+        ..node
+    };
+    view.observe_node(knows(leader(&config, &[]), later.generation));
+    view.observe_node(knows(follower(2, &config), later.generation));
+    view.observe_node(knows(above_the_leader(&config), before.generation));
+    assert_eq!(
+        decide(&view),
+        Decision::Order(Order::Publish {
+            set: later.clone(),
+            to: Learner::Node(NodeId(3)),
+        })
+    );
+    view.observe_node(knows(above_the_leader(&config), later.generation));
+    assert_eq!(decide(&view), Decision::Hold(HoldReason::LeadershipMoves));
+}
+
+/// Under a campaign above the leader, item M2 comes before rule 1b, as in
+/// rule 1: the stuck member may be what the adopted campaign needs too.
+#[test]
+fn item_m2_comes_before_rule_1b_under_a_campaign_above_the_leader() {
+    let live = majority(&[2, 3, 4]);
+    let kept = Some((ballot(3, 2), live.clone()));
+    let first = set(0, &[0, 1, 2]);
+    let mut heard = [0, 1]
+        .map(|id| MatchmakerFeedback {
+            set: first.clone(),
+            ..keeps_unretired(id, &[1], kept.clone())
+        })
+        .to_vec();
+    heard.push(in_set(3, &first, false, &live));
+    let mut view = View::new();
+    for _ in 0..=POLICY.install_ticks {
+        view.tick();
+        view.observe_node(NodeFeedback {
+            leading: leader(&live, &[]).leading,
+            ..follower(2, &live)
+        });
+        view.observe_node(follower(4, &live));
+        view.observe_node(NodeFeedback {
+            campaign: majority(&[1, 2, 3]),
+            ..above_the_leader(&live)
+        });
+        for feedback in &heard {
+            view.observe_matchmaker(feedback.clone());
+        }
+    }
+    assert_eq!(evaluate(&view, &offer(&[], &[3]), &POLICY), off_two());
+    assert!(
+        matches!(decide(&view), Decision::Order(Order::Adopt { .. })),
+        "with no spare matchmaker, rule 1b gives its order"
+    );
+}
+
+/// The hold of item M2 (no spare, and the stuck member is silent) does not
+/// take the place of the hold of rule 2.
+#[test]
+fn item_m2_gives_no_hold_under_a_campaign_above_the_leader() {
+    let config = majority(&[1, 2, 3]);
+    let mut view = View::new();
+    beats(
+        &mut view,
+        POLICY.install_ticks + 1,
+        &config,
+        &[follower(2, &config), above_the_leader(&config)],
+        &stuck_two(&config)[..2],
+    );
+    assert_eq!(
+        evaluate(&view, &offer(&[], &[]), &POLICY),
+        Decision::Hold(HoldReason::LeadershipMoves)
+    );
+}
+
 #[test]
 fn item_m2_waits_until_the_set_served_for_the_install_ticks() {
     let config = majority(&[1, 2, 3]);

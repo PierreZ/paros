@@ -139,7 +139,8 @@ or stalled, and when an entry of the list below held on no seed of any
 level. Each level also runs 20 seeds twice under moonpool's determinism
 canary (`nightly canary`): a seed that draws differently the second time
 fails the night. A share of the seeds runs two journals on the same machines
-(`nightly two`), and each journal is judged alone. It records only what failed: each red seed is named in the
+(`nightly two`), and each journal is judged alone. One more job at rot runs a
+strike that needs some hundred seeds of its own (`nightly old-base`). It records only what failed: each red seed is named in the
 log, to replay with `Campaign::replay`. Nothing starts a fix by itself.
 
 To run it locally:
@@ -371,6 +372,7 @@ node).
 | mark | `paros-journal: controller: order a step down` | rule 2: the leader steps down above a ballot outside (#1711) |
 | mark | `paros-journal: controller: run a matchmaker handover` | items M1 and M2: a stopped set is finished, a stuck member is replaced (#1766) |
 | mark | `paros-journal: controller: heal the matchmakers with no leader` | rule 1: item M2 runs with no leader, which a stuck member can be the cause of |
+| mark | `paros-journal: controller: heal the matchmakers for a campaign` | rule 2: item M2 runs under a campaign above the leader, which can wait for a stuck member |
 | mark | `paros-journal: controller: publish the set to a matchmaker` | item M3: a matchmaker that missed the publication is told the set (#1727) |
 | mark | `paros-journal: controller: publish the set to a node` | item M3: a node that believes an older set is told the set (#1762) |
 | mark | `paros-journal: controller: hold, no leader` | rule 1: no fresh leader, no order |
@@ -447,6 +449,7 @@ node).
 | mark | `journal-sim: learned slots end the loss of a state` | a node that lost its sealed state holds an older one, and learned every slot from there up to the lost floor: its store is whole again with no new truncate |
 | mark | `journal-sim: a scrub writes the base of a node again` | a node that lost its sealed state learned every slot below the lost floor with no new truncate: the scrub of its store ends the damage |
 | mark | `journal-sim: a node boots from a base that lost its metainfo` | a node learned every slot below the floor of its damaged state, and a crash stopped the scrub that wrote the base again after the entry and before the metainfo: the node boots from that base, with the slots above it (#2104 (an old base above cleared slots)) |
+| mark | `journal-sim: an old base reads well again above cleared slots` | a node went on from an interim state while its base read damaged, and it cleared slots; then the base reads well again, and the node still boots from the interim state (#2104 (an old base above cleared slots)). Only the runs that aim at it get there |
 | mark | `journal-sim: the journal healed after a damage` | the journal settles after rot lost the state of a node |
 | count | `damaged` | a node that lost its state to rot never runs again under its id |
 

@@ -373,7 +373,12 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     before rule 6. With no leader, rule 1 reads M2 before M3: a check of a retirement that did not
     end can leave its record at some matchmakers, which then refuse each campaign on a
     configuration that names the node. When a quorum then needs the stuck member, no campaign
-    wins until a handover drops the record (departure M2). A lost store never serves under its id again: every matchmaker store holds
+    wins until a handover drops the record (departure M2). Where rule 2 would hold on
+    `LeadershipMoves`, items M2 and M3 and rule 1b give their orders too, in the same order (#2222): a campaign above the leader waits
+    for a majority of the matchmakers. When lost members and one member that refuses the campaign
+    as released leave no such majority, the campaign never ends, its node refuses the beats of
+    the leader, and the hold would last as long as the campaign. With no spare matchmaker that
+    answers, and each stuck member silent or lost, M2 gives no order, and that hold can stay. A lost store never serves under its id again: every matchmaker store holds
     an identity mark, and a store with no mark refuses every bootstrap.
   - **M3, a party that missed the publication** (found by the quiet-tail judge of journal-sim,
     C1 of the stage 1 close-out, 2026-12-12; #1727, #1762). A handover publishes the chosen set
@@ -388,7 +393,7 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     takes the place of a `Steady` or of a hold, so a member that cannot activate never starves
     a heal (the lesson of #1589). It takes the place of one order, a `Retire`, and only to tell a
     member of the set: the check of a retirement needs every member, so it cannot end before
-    that member serves, and M2 replaces a member that never does. M3 runs with no leader
+    that member serves, and M2 replaces a member that never does. M3 runs under that hold of rule 2, and with no leader
     too. It tells a member of the set before, a member of the set in force, which can be what
     keeps the set from a majority that serves, and then each node that believes an older set:
     the matchmakers that such a node asks can know no later set, since M3 tells a frozen member
