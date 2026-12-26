@@ -8,9 +8,10 @@ use serde_json::{Value as Json, json};
 
 use super::{MachineLine, MachineState};
 
-/// Whether the numbers of `line` are from before the node stopped answering.
+/// Whether the numbers of `line` are from before the controller stopped hearing the
+/// node: they come from its health check.
 fn is_old(line: &MachineLine) -> bool {
-    line.state != MachineState::Answers
+    line.state != MachineState::Answers || line.is_unheard()
 }
 
 /// What the line of a node that is up says of its load. The numbers of another one
@@ -33,7 +34,7 @@ pub(super) fn facts(line: &MachineLine) -> Vec<String> {
 pub(super) fn section(line: &MachineLine) -> Option<(&'static str, [(&'static str, String); 8])> {
     let load = line.load.as_ref()?;
     let title = if is_old(line) {
-        "Load, when the node last answered"
+        "Load, when the controller last heard the node"
     } else {
         "Load"
     };

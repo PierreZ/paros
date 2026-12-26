@@ -22,6 +22,7 @@ use paros_client::{
     Client, ClientError, Description, JournalHandle, MachineId, Named, Owner, Patience, Seq,
     TenantName, UniverseId, Who,
 };
+use paros_control::cell::health::TaskHealth;
 use paros_journal::handle::{CallError, Page};
 use paros_protocol::{Health, HealthReply, MachinesRequest};
 
@@ -75,24 +76,19 @@ const TRY: Patience = Patience {
     ..Patience::DEFAULT
 };
 
-/// The wait for the answer of one node of a journal, when every node is asked for
-/// the first time. A journal that lost its first disks still names their nodes, and
-/// they come first: a node that is gone costs little.
-const QUICK: Duration = Duration::from_millis(250);
+/// How long all nodes of a journal are asked for their leader, before they are asked
+/// again: a call that follows a hint to a node that is gone stays there. Floor: above
+/// the round trips to a node, and from there to the leader that it names.
+const ROUND: Duration = Duration::from_secs(1);
 
-/// The longest wait for one node, when every node is asked again: one that is slow
-/// has its time.
-const SLOW: Duration = Duration::from_secs(1);
+/// How long a journal is asked, at the least, before its silence means that it does not
+/// answer. Floor: above the time to elect a leader, plus one [`ROUND`] to find it.
+const SILENT: Duration = Duration::from_secs(2);
 
-/// The shortest wait that shows that a node does not answer.
-const SILENT: Duration = Duration::from_millis(500);
-
-/// How many calls run at the same time.
-const AT_ONCE: usize = 16;
-
-/// How many journals are read at the same time. One that answers no read holds its
-/// place until the end, so there are more places than for the other calls.
-const READS: usize = 128;
+/// How many calls run at the same time. A small limit costs time: the lists of many
+/// tenants then run in rounds, and on a slow network no time is left for the reads. A call for
+/// the members of a journal goes to each of its nodes.
+const AT_ONCE: usize = 128;
 
 /// A client whose calls all end at one time.
 struct Until<P: RpcProviders> {
@@ -161,6 +157,7 @@ pub(crate) async fn gather_about<P: RpcProviders>(
         machines: None,
         controller: None,
         named: Controller::Unknown,
+        heard: BTreeMap::new(),
         control: JournalFact::default(),
         election: JournalFact::default(),
         tenants: None,
@@ -196,7 +193,25 @@ pub(crate) async fn gather_about<P: RpcProviders>(
         let more = more.into_iter().filter(|at| !asked.contains_key(at));
         // One that was too slow has a second chance.
         let more = more.chain(slow);
-        asked.extend(who(client, more, limits.answer).await);
+        let silent = controller.iter().flat_map(|one| &one.health);
+        let silent = silent.filter(|(_, health)| **health == Health::Silent);
+        // One that is gone gave no answer before, and it costs no second wait.
+        let silent = silent.filter_map(|(id, _)| {
+            let at = machines.as_ref()?.get(id)?.socket;
+            let can_answer = match asked.get(&at) {
+                Some(Asked::Is(other)) => other == id,
+                Some(Asked::Late | Asked::Answers) | None => true,
+                Some(Asked::Silent | Asked::OtherCell(_)) => false,
+            };
+            can_answer.then_some((*id, at))
+        });
+        let last = Until {
+            end: time.timer().saturating_add(limits.answer),
+            client: client.reaching(Vec::new(), TRY),
+        };
+        let (more, still) = join(who(client, more, limits.answer), heard(&last, silent)).await;
+        asked.extend(more);
+        facts.heard = still;
         (facts.machines, facts.controller, facts.tenants) = (machines, controller, tenants);
         facts.named = named;
         facts.universe = universe;
@@ -212,15 +227,12 @@ pub(crate) async fn gather_about<P: RpcProviders>(
     facts
 }
 
-/// Runs `each`, `at_once` at a time.
-fn every<F: Future>(
-    at_once: usize,
-    each: impl Iterator<Item = F>,
-) -> impl Future<Output = Vec<F::Output>> {
+/// Runs `each`, [`AT_ONCE`] at a time.
+fn every<F: Future>(each: impl Iterator<Item = F>) -> impl Future<Output = Vec<F::Output>> {
     // A list holds no closure of the caller, so the future is `Send` when
     // each one of `each` is.
     let each: Vec<F> = each.collect();
-    stream::iter(each).buffered(at_once).collect()
+    stream::iter(each).buffered(AT_ONCE).collect()
 }
 
 /// What `ask` hears from each address of `sockets` in short `limits`.
@@ -306,6 +318,35 @@ async fn machines<P: RpcProviders>(near: &Until<P>) -> Option<BTreeMap<MachineId
         Some((MachineId(one.machine), fact))
     };
     reply.ok()?.machines.into_iter().map(fact).collect()
+}
+
+/// The machines of `silent` that still answer, each with its tasks whose store is gone.
+/// The controller called them silent, so only an answer that comes after that counts.
+async fn heard<P: RpcProviders>(
+    until: &Until<P>,
+    silent: impl Iterator<Item = (MachineId, SocketAddr)>,
+) -> BTreeMap<MachineId, BTreeSet<String>> {
+    let calls = until.client.calls();
+    let time = calls.providers().time();
+    let ask = |(id, at)| {
+        until.get(async move {
+            // The network can refuse a try with no fault of the machine.
+            loop {
+                if let Some(report) = calls.report(at, until.left()).await {
+                    return (id, report);
+                }
+                let _ = time.sleep(TRY.pause).await;
+            }
+        })
+    };
+    let said = join_all(silent.map(ask)).await.into_iter().flatten();
+    let said = said.filter(|(id, report)| report.machine == *id);
+    said.map(|(id, report)| {
+        let lost = report.tasks.into_iter();
+        let lost = lost.filter(|(_, health)| *health == TaskHealth::Lost);
+        (id, lost.map(|(name, _)| name).collect())
+    })
+    .collect()
 }
 
 /// The controller that a machine names, when it answers as the controller.
@@ -408,39 +449,30 @@ async fn tenants<P: RpcProviders>(near: &Until<P>) -> Option<Tenants> {
         .into_iter()
         .filter(|one| one.owner == Owner::Person)
         .map(|one| one.name);
-    let lists = every(
-        AT_ONCE,
-        tenants.map(|name| async move {
-            let journals = near.get(journals_of(&near.client, &name)).await;
-            (name, journals.and_then(Result::ok))
-        }),
-    );
+    let lists = every(tenants.map(|name| async move {
+        let journals = near.get(journals_of(&near.client, &name)).await;
+        (name, journals.and_then(Result::ok))
+    }));
     let lists = lists.await;
     // One list for the whole cell, so that the limit is for all its calls.
     let named = lists
         .iter()
         .flat_map(|(_, journals)| journals.iter().flatten());
-    let facts = every(
-        AT_ONCE,
-        named.map(|path| async move {
-            let of = near.client.namespace(path.of.clone());
-            let (fact, open) = match near.get(of.describe(&path.journal)).await {
-                Some(Ok(description)) => members(near, description).await,
-                Some(Err(_)) | None => Default::default(),
-            };
-            (path, fact, open)
-        }),
-    );
+    let facts = every(named.map(|path| async move {
+        let of = near.client.namespace(path.of.clone());
+        let (fact, open) = match near.get(of.describe(&path.journal)).await {
+            Some(Ok(description)) => members(near, description).await,
+            Some(Err(_)) | None => Default::default(),
+        };
+        (path, fact, open)
+    }));
     // The positions come last: a journal that answers no read takes no time from the
     // state of the others.
     let facts = facts.await.into_iter();
-    let facts = every(
-        READS,
-        facts.map(|(path, mut fact, open)| async move {
-            see(near, &mut fact, open).await;
-            (path, fact)
-        }),
-    );
+    let facts = every(facts.map(|(path, mut fact, open)| async move {
+        see(near, &mut fact, open).await;
+        (path, fact)
+    }));
     let facts = facts.await;
     let mut all: Tenants = (lists.iter())
         .map(|(tenant, journals)| (tenant.clone(), journals.as_ref().map(|_| BTreeMap::new())))
@@ -464,9 +496,29 @@ async fn journal<P: RpcProviders>(near: &Until<P>, description: Description) -> 
     fact
 }
 
+/// The first answer of `ask` in half of the time that is `left`: the other half stays
+/// for the reads. `ask` runs again every [`ROUND`], so it finds a leader elected since.
+/// Without an answer, it says whether that was long enough to mean something
+/// ([`SILENT`]).
+async fn in_rounds<T, E, F: Future<Output = Result<T, E>>>(
+    time: &impl LocalTimeProvider,
+    left: Duration,
+    ask: impl Fn() -> F,
+) -> (Option<T>, bool) {
+    let whole = left / 2;
+    let mut left = whole;
+    while !left.is_zero() {
+        let wait = ROUND.min(left);
+        if let Ok(Ok(answer)) = time.timeout(wait, ask()).await {
+            return (Some(answer), false);
+        }
+        left -= wait;
+    }
+    (None, whole >= SILENT)
+}
+
 /// The journal of `description`, with the members that it answers, and the
-/// handle that heard them. A call after one with no answer asks the next node. When
-/// no node answered its first call, each one gets a second call.
+/// handle that heard them.
 async fn members<P: RpcProviders>(
     near: &Until<P>,
     description: Description,
@@ -479,23 +531,9 @@ async fn members<P: RpcProviders>(
     if let Ok((handle, receiver)) = near.client.handle(config) {
         let mut runtime = Box::pin(receiver.run());
         let asks = async {
-            let count = description.booking().nodes.all().count();
-            let ask = async |wait| {
-                for _ in 0..count {
-                    if let Some(Ok(members)) = near.within(wait, handle.members()).await {
-                        return Some(members);
-                    }
-                }
-                None
-            };
-            fact.members = ask(QUICK).await;
-            if fact.members.is_none() {
-                // Each node gets the same part of what is left, and one part stays.
-                let parts = u32::try_from(count + 1).unwrap_or(u32::MAX);
-                let wait = SLOW.min(near.left() / parts);
-                fact.members = ask(wait).await;
-                fact.silent = fact.members.is_none() && wait >= SILENT;
-            }
+            let time = near.client.calls().providers().time();
+            (fact.members, fact.silent) =
+                in_rounds(time, near.left(), || handle.members_from_any()).await;
         };
         // A runtime of the tool that failed says nothing of the journal.
         let runs = matches!(select(pin!(asks), &mut runtime).await, Either::Left(_));

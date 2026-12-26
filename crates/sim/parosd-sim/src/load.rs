@@ -237,13 +237,15 @@ pub(crate) fn judge(ctx: &SimContext, record: &Record, view: &View, wrong: Optio
     }
 }
 
-/// Judges the loads that a `status` gives of the machines that answer.
+/// Judges the loads that a `status` gives of the machines that the controller hears.
 /// `is_new` when the last fault ended before the `status`: then they are new too.
 pub(crate) fn judge_status(ctx: &SimContext, record: &Record, said: &[MachineLine], is_new: bool) {
     for line in said {
         let load = line.load.as_ref();
         // The numbers of another one are old, and the world can have forgotten them.
-        let Some(load) = load.filter(|_| line.state == MachineState::Answers) else {
+        let Some(load) =
+            load.filter(|_| line.state == MachineState::Answers && line.heard != Some(false))
+        else {
             continue;
         };
         if let Some(why) = lie(ctx, record, line.id, load, is_new) {

@@ -271,6 +271,22 @@ impl Looker {
         }
     }
 
+    /// Changes the loads of `controller` as a wrong `gather` would fill them.
+    fn change_loads(&self, controller: &mut ControllerFact) {
+        match self.planted {
+            Some(Break::StatusHidesTheLoad) => controller.load.clear(),
+            Some(Break::StatusKeepsTheLoad) => {
+                let mut first = self.loads.lock().unwrap_or_else(PoisonError::into_inner);
+                for (id, load) in &mut controller.load {
+                    if load.disk_busy.is_some() {
+                        load.clone_from(first.entry(*id).or_insert(load.clone()));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Changes `facts` as a wrong `gather` would fill them.
     fn change(&self, facts: &mut Facts) {
         let machines = facts.machines.iter().flatten();
@@ -310,19 +326,7 @@ impl Looker {
                 if let Some(controller) = &mut facts.controller {
                     controller.lost.clear();
                 }
-            }
-            Some(Break::StatusHidesTheLoad) => {
-                if let Some(controller) = &mut facts.controller {
-                    controller.load.clear();
-                }
-            }
-            Some(Break::StatusKeepsTheLoad) => {
-                let mut first = self.loads.lock().unwrap_or_else(PoisonError::into_inner);
-                for (id, load) in facts.controller.iter_mut().flat_map(|one| &mut one.load) {
-                    if load.disk_busy.is_some() {
-                        load.clone_from(first.entry(*id).or_insert(load.clone()));
-                    }
-                }
+                facts.heard.values_mut().for_each(BTreeSet::clear);
             }
             Some(Break::StatusKeepsMembers) => {
                 let mut first = self.election.lock().unwrap_or_else(PoisonError::into_inner);
@@ -371,7 +375,10 @@ impl Looker {
                     }
                 }
             }
-            _ => {}
+            _ => facts
+                .controller
+                .iter_mut()
+                .for_each(|one| self.change_loads(one)),
         }
     }
 }
@@ -672,6 +679,11 @@ pub(crate) fn truth(
             id: *id,
             socket: machine.socket,
             state: state(id),
+            heard: match state(id) {
+                MachineState::Answers => Some(true),
+                MachineState::Silent => Some(false),
+                _ => None,
+            },
             journals: Some((
                 journals.iter().filter(holds).count(),
                 journals.iter().filter(waits).count(),

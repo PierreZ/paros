@@ -77,9 +77,12 @@ Node details:
 seconds at most, and a fact that it did not read by then prints as `unknown`. A
 `--timeout` below 16 seconds makes it shorter. Then a node that gives no answer is
 `unknown`, because it can be only slow, and it is `DOWN` only when the controller says
-so. When no node answered in 2 seconds, the cell is unavailable. A journal does not
-answer when each of its nodes had half a second or more and said nothing. The exit code is 0 when the
-thing that it asked about is available, and 1 when it is not: a journal does not
+so. A node that answers is `up`, also when the controller does not hear it: then an
+issue names it, because the network between the two can be cut. When no node answered
+in 2 seconds, the cell is unavailable. A journal does not answer when all its nodes
+were asked for 2 seconds or more and no leader answered, which is longer than the
+election of a new one. With less time, its state is `unknown`. The exit code is 0 when
+the thing that it asked about is available, and 1 when it is not: a journal does not
 answer, a node is down, or nobody could say.
 
 `Fault tolerance` is how many nodes can stop, whichever they are, while the
@@ -108,7 +111,7 @@ The load of a node is the one of its last 5 seconds: `cpu` is the CPU time of it
 `parosd`, where 100% is one core, and `disk` is the part of the time in which its disk
 was busy. `status node` gives more: `Run loop of parosd` is the part of the time in which `parosd` works, and
 at 100% it can do no more. The controller keeps the last load of a node that no longer
-answers, and `status node` prints it as `Load, when the node last answered`. A number
+answers, and `status node` prints it as `Load, when the controller last heard the node`. A number
 that a node did not measure is absent, or `not measured`. No decision of paros uses these numbers.
 `parosd --metrics` gives them over time to Prometheus.
 
@@ -119,7 +122,7 @@ prints one object on each line: none when it has no record to print. A record th
 no UTF-8 has `record_hex` in place of `record`. In `status`, `available` is `true`,
 `false`, or `null` when nobody could say. `tenant list` gives for each tenant its name
 (`tenant`) and `used_by_paros`, which is `true` for the tenant of paros itself. The `load` of a node has
-`null` for a number that the node did not measure, and `is_old` is `true` when the node no longer answers. `writer` of `status journal` is `everyone`,
+`null` for a number that the node did not measure, and `is_old` is `true` when the controller no longer hears the node. `writer` of `status journal` is `everyone`,
 `claimed`, or `paros` for a journal that only paros writes. An error is one object on stderr, with `code`, `message` and `hint`:
 
 ```
