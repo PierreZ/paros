@@ -1345,7 +1345,7 @@ impl Replica {
         // The write side of the outcomes pair `outcomes_at` reads back: a
         // reply and a rebooted node's replay both read it there.
         assert!(
-            self.outcomes_at(slot).unwrap_or_default() == outcomes,
+            self.outcomes_at(slot) == (!outcomes.is_empty()).then(|| outcomes.clone()),
             "a folded verdict reads back as its slot's outcomes"
         );
         outcomes
@@ -1643,7 +1643,7 @@ impl Replica {
         let kept = self.accepted.partition_point(|w| w.slot < first);
         self.accepted.drain(..kept);
         // A deque keeps the memory of its longest length.
-        self.accepted.shrink_to(2 * self.accepted.len());
+        self.accepted.shrink_to_fit();
         assert!(
             self.chosen.first().is_none_or(|s| *s >= first),
             "no chosen value survives below the floor"

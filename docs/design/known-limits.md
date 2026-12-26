@@ -125,7 +125,7 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
     runtime too.
   - Nothing bounds the memory of the retained log (#2208 (memory grows with each write)). A
     process keeps every record above the first position in memory, and only a truncation frees
-    it. The cost is for each write, not for each byte: one write of one record of 100 bytes
+    it. Each write costs its bytes and a fixed part: one write of one record of 100 bytes
     costs about 0.6 kB in a node and 0.6 kB in a replica. A restart loads the same records
     again.
 - **L29. The scope of the journal library, stage 1** (the plan of the stage 1 close-out, agreed

@@ -814,3 +814,23 @@ fn a_slot_of_accepted_writes_keeps_one_row_for_each_write() {
     }
     assert_eq!(r.state_at(Slot(6)), model.scalars());
 }
+
+/// #2208: a truncation gives back the memory of the rows it drops.
+#[test]
+fn a_truncation_frees_the_rows_of_the_index() {
+    let writes = (0..1_000).map(|seq| write(seq, &[b"a"]));
+    let truncate = crate::test_support::control_command(Control::Truncate {
+        leader: LeaderUuid(1),
+        up_to: Seq(990),
+        seen: Seq(1_000),
+    });
+    let commands: Vec<Command> = std::iter::once(claim())
+        .chain(writes)
+        .chain([truncate])
+        .collect();
+    let mut r = replica(&commands);
+    assert!(r.accepted.capacity() >= 1_000);
+    r.truncate(Slot(991));
+    assert_eq!(r.accepted.len(), 10);
+    assert!(r.accepted.capacity() < 100, "the dropped rows are freed");
+}
