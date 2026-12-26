@@ -587,7 +587,7 @@ impl Client<'_> {
             },
         );
         let moves_before = self.ctx.shards().counts().moves_done;
-        let answer = self.journal.call(op, CALL_TIMEOUT).await;
+        let answer = self.journal.call(call, op, CALL_TIMEOUT).await;
         // A shard move (of the nodes or of the matchmakers) that ended
         // while the call was out: the call crossed a move.
         if self.ctx.shards().counts().moves_done > moves_before {
@@ -1182,8 +1182,8 @@ impl Client<'_> {
                 given_up => {
                     // The workload never sends that call again: the system
                     // lets go of what it kept for it.
-                    if let Some((_, op)) = given_up {
-                        self.journal.forget(&op);
+                    if let Some((call, _)) = given_up {
+                        self.journal.forget(call);
                     }
                     let op = self
                         .draw(edges)
