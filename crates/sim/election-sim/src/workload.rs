@@ -13,7 +13,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use journal_sim::event::Registry as JournalRegistry;
+use journal_sim::event::{CallId, Registry as JournalRegistry};
 use journal_sim::judge as below_judge;
 use journal_sim::operation::{Block, Digest, LeaderUuid, Operation, Seq};
 use journal_sim::system::{Connection, JournalClient, System};
@@ -104,6 +104,7 @@ impl ElectionWorkload {
         let mut one = OneBlock {
             ctx,
             journal: client.as_ref(),
+            calls: 0,
         };
         moonpool_sim::select! {
             () = driver => return Err(SimulationError::IoError(
@@ -164,6 +165,8 @@ fn now_ms(ctx: &SimContext) -> u64 {
 struct OneBlock<'a> {
     ctx: &'a SimContext,
     journal: &'a dyn JournalClient,
+    /// The calls that it sent. It sends none again.
+    calls: u64,
 }
 
 #[async_trait]
@@ -181,7 +184,9 @@ impl OneWrite for OneBlock<'_> {
             seq: Seq(0),
             blocks: vec![block],
         };
-        self.journal.call(&write, timeout).await;
+        self.calls += 1;
+        let call = CallId(self.calls);
+        self.journal.call(call, &write, timeout).await;
     }
 }
 
