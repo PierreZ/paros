@@ -79,6 +79,7 @@ use crate::creator::{Created, Creator, JOURNALS, TENANT, asked_journals, journal
 use crate::guest::Guest;
 use crate::journals;
 use crate::line;
+use crate::load;
 use crate::neighbour::{self, LostCaller, NEIGHBOUR_PROGRAM, PROGRAM};
 use crate::numbers::{self, OF_A_CELL, OF_A_WAIT, OF_THE_JOURNALS};
 use crate::planted::Break;
@@ -1081,10 +1082,12 @@ impl Runtime {
         let end = self.ctx.time().now() + HEALTH_FOR;
         loop {
             let before = self.positions(cell).await?;
-            let (said, counted) = self.look().await;
+            let (mut said, counted) = self.look().await;
             let after = self.positions(cell).await?;
             let truth = self.truth(cell, &states);
+            let no_load = load::take(said.machines.as_deref_mut().unwrap_or_default());
             let why = status::untrue(&said, &truth)
+                .or(no_load)
                 .or_else(|| status::miscounted(&counted, &before, &after))
                 .or_else(|| {
                     let count = cell.bookings().count();

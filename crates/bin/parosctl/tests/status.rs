@@ -15,8 +15,8 @@ use paros_consensus::journal::JournalId;
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_consensus::{Ballot, NodeId};
 use paros_control::cell::{
-    Booking, Cell, CellId, CellIds, Command, IndexRole, IndexSeat, Plan, Seats, Shape, Task,
-    UniverseId,
+    Booking, Cell, CellId, CellIds, Command, IndexRole, IndexSeat, Load, Plan, Room, Seats, Shape,
+    Task, UniverseId,
 };
 use paros_journal::config::Role;
 use paros_journal::wire::Members;
@@ -111,6 +111,29 @@ fn path(name: &str) -> JournalPath {
     name.parse().expect("a name")
 }
 
+/// The load of machine `n`. Machine 3 knows nothing.
+fn load(n: u8) -> Load {
+    if n == 3 {
+        return Load::default();
+    }
+    Load {
+        process_cpu: Some(40 + u32::from(n)),
+        run_loop: Some(30),
+        machine_cpu: Some(105),
+        disk_busy: Some(3),
+        disk_active: Some(1),
+        disk: Some(Room {
+            free: 28_991_029_248,
+            total: 270_553_174_016,
+        }),
+        process_memory: Some(81_000_000),
+        memory: Some(Room {
+            free: 15_100_000_000,
+            total: 16_800_000_000,
+        }),
+    }
+}
+
 /// Everything answers.
 fn well() -> Facts {
     let acme = BTreeMap::from([
@@ -134,6 +157,7 @@ fn well() -> Facts {
             socket: socket(2),
             health: (1..=5).map(|n| (id(n), Health::Answers)).collect(),
             lost: BTreeSet::new(),
+            load: (1..=5).map(|n| (id(n), load(n))).collect(),
         }),
         named: Controller::None,
         control: journal([1, 2, 3, 5], 4),

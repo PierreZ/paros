@@ -10,13 +10,17 @@
 //!   levels, no CPU. These numbers must be absent: a zero would be a lie.
 //! - **The load is new.** Once the faults stopped, it is the one of the last
 //!   readings. While they run, a controller can stop for a long time in a round.
+//!
+//! `parosctl status` must give one of these loads too, and once the cell is whole, one
+//! for each machine that answers.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::time::Duration;
 
 use moonpool_sim::{SimContext, SystemSample};
-use paros_control::cell::{Load, View};
+use paros_control::cell::{Load, MachineId, View};
+use parosctl::status::{MachineLine, MachineState};
 
 use crate::planted::Break;
 use crate::record::Record;
@@ -145,28 +149,39 @@ fn planted(planted: Option<Break>, load: &Load) -> Load {
     load
 }
 
+/// Why `load`, which the machine `id` gave a short time before, is not the truth.
+/// `is_new` asks for one of its last loads.
+fn lie(
+    ctx: &SimContext,
+    record: &Record,
+    id: MachineId,
+    load: &Load,
+    is_new: bool,
+) -> Option<String> {
+    let Some(ip) = record.home_of(id) else {
+        return Some(format!("load: no machine ever was {:x}", id.0));
+    };
+    let kept = readings(ctx, &ip);
+    let is_told = record.with_lives(|lives| {
+        let states = lives.states(&ip, &kept);
+        let new = if is_new { NEW } else { states.len() };
+        let mut new = states.iter().rev().take(new);
+        new.any(|state| state.is_told_by(load))
+    });
+    (!is_told).then(|| format!("load: {ip} says {load:?}, and its readings do not"))
+}
+
 /// Judges the loads of a round of the health check that ended with `view`.
 pub(crate) fn judge(ctx: &SimContext, record: &Record, view: &View, wrong: Option<Break>) {
+    let is_new = record.is_quiet();
     for (id, seen) in view.machines() {
         // The report of a machine that missed this round is an older one.
         let Some(report) = seen.last().filter(|_| seen.missed() == 0) else {
             continue;
         };
         let load = planted(wrong, &report.load);
-        let Some(ip) = record.home_of(*id) else {
-            record.red(format!("load: no machine ever was {:x}", id.0));
-            continue;
-        };
-        let kept = readings(ctx, &ip);
-        let is_quiet = record.is_quiet();
-        let is_told = record.with_lives(|lives| {
-            let states = lives.states(&ip, &kept);
-            let new = if is_quiet { NEW } else { states.len() };
-            let mut new = states.iter().rev().take(new);
-            new.any(|state| state.is_told_by(&load))
-        });
-        if !is_told {
-            record.red(format!("load: {ip} says {load:?}, and its readings do not"));
+        if let Some(why) = lie(ctx, record, *id, &load, is_new) {
+            record.red(why);
             continue;
         }
         record.count(match load.disk_busy {
@@ -177,6 +192,34 @@ pub(crate) fn judge(ctx: &SimContext, record: &Record, view: &View, wrong: Optio
             record.count(OF_THE_CPU);
         }
     }
+}
+
+/// Judges the loads that a `status` gives of the machines that answer.
+pub(crate) fn judge_status(ctx: &SimContext, record: &Record, said: &[MachineLine]) {
+    for line in said {
+        let load = line.load.as_ref();
+        // The numbers of another one are old, and the world can have forgotten them.
+        let Some(load) = load.filter(|_| line.state == MachineState::Answers) else {
+            continue;
+        };
+        if let Some(why) = lie(ctx, record, line.id, load, false) {
+            record.red(format!("status: {why}"));
+        }
+    }
+}
+
+/// Takes the loads out of `said`, and gives the first machine that answers with no
+/// share of its disk. Each one of a whole cell has it.
+pub(crate) fn take(said: &mut [MachineLine]) -> Option<String> {
+    let mut missing = None;
+    for line in said {
+        let load = line.load.take();
+        let knows = load.is_some_and(|load| load.disk_busy.is_some());
+        if line.state == MachineState::Answers && !knows {
+            missing.get_or_insert(line.socket);
+        }
+    }
+    missing.map(|at| format!("status gives no load of {at}"))
 }
 
 #[cfg(test)]

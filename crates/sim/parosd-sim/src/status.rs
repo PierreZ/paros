@@ -41,6 +41,7 @@ use parosctl::status::{
     LONGEST, MachineLine, MachineState, Report, RoleLine, cell, gather, report,
 };
 
+use crate::load;
 use crate::neighbour;
 use crate::numbers::{NO_SPARE, NO_SPARE_MATCHMAKER};
 use crate::planted::Break;
@@ -177,6 +178,8 @@ impl Looker {
         if !said.asked.values().any(|answered| *answered) {
             self.record.count("status with no answer");
         }
+        let machines = said.machines.as_deref().unwrap_or_default();
+        load::judge_status(&self.ctx, &self.record, machines);
         let after = self.record.presence();
         let cell = self.record.reigns().cell();
         for why in lies(&said, &before, &after, cell.as_ref()) {
@@ -302,6 +305,11 @@ impl Looker {
             Some(Break::StatusForgetsLostTasks) => {
                 if let Some(controller) = &mut facts.controller {
                     controller.lost.clear();
+                }
+            }
+            Some(Break::StatusHidesTheLoad) => {
+                if let Some(controller) = &mut facts.controller {
+                    controller.load.clear();
                 }
             }
             Some(Break::StatusKeepsMembers) => {
@@ -657,6 +665,8 @@ pub(crate) fn truth(
                 journals.iter().filter(waits).count(),
             )),
             controller: machine.in_service && controller == Some(machine.socket),
+            // The judge of the load says if it is the truth (`load.rs`).
+            load: None,
         }
     };
     let mut machines: Vec<MachineLine> = cell.machines().iter().map(line).collect();

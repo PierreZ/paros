@@ -742,6 +742,16 @@ fn a_zero_for_a_load_that_nobody_knows_turns_red() {
     turn_red(campaign, Break::LoadSaysZero, rules);
 }
 
+#[test]
+fn a_status_with_no_load_turns_red() {
+    let campaign = || Campaign::new(Level::Calm, 2);
+    turn_red(
+        campaign,
+        Break::StatusHidesTheLoad,
+        &["status gives no load of"],
+    );
+}
+
 /// Runs new seeds at `level` with the numbers and without them. Gives, for each
 /// seed, whether both runs went the same way up to their quiet end.
 fn goes_the_same_way(level: Level, planted: Option<Break>) -> Vec<bool> {

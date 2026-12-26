@@ -33,6 +33,7 @@
 
 pub mod gather;
 mod layout;
+mod load;
 mod views;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,7 +43,7 @@ use paros_client::{
     CellId, Description, JournalName, MachineId, NamespacePath, TenantName, UniverseId,
 };
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
-use paros_control::cell::{IndexRole, Task};
+use paros_control::cell::{IndexRole, Load, Task};
 use paros_journal::config::Role;
 use paros_journal::wire::Members;
 use paros_protocol::Health;
@@ -118,6 +119,9 @@ pub struct ControllerFact {
     pub health: BTreeMap<MachineId, Health>,
     /// The tasks whose store is gone, by [`Task::name`].
     pub lost: BTreeSet<String>,
+    /// How busy each machine was when it last answered the controller. One that
+    /// never did is not there.
+    pub load: BTreeMap<MachineId, Load>,
 }
 
 /// What the calls answered for one journal.
@@ -209,6 +213,9 @@ pub struct MachineLine {
     pub journals: Option<(usize, usize)>,
     /// Whether it is the controller.
     pub controller: bool,
+    /// How busy it was when it last answered the controller, or `None` when no
+    /// controller says it. It is old when the machine does not answer.
+    pub load: Option<Load>,
 }
 
 /// One journal of a [`Report`].
@@ -654,6 +661,10 @@ impl Facts {
                 state,
                 journals: seats.map(count),
                 controller: machine.in_service && at == Some(machine.socket),
+                // The machine at the address is another one, so nothing here is its load.
+                load: (self.controller.as_ref())
+                    .filter(|_| state != MachineState::New)
+                    .and_then(|one| one.load.get(id).cloned()),
             }
         };
         let mut lines: Vec<MachineLine> = self.machines.as_ref()?.iter().map(line).collect();

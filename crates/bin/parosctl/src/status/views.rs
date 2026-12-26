@@ -14,6 +14,7 @@ use paros_control::cell::{CellId, IndexRole, Shape};
 use serde_json::{Value as Json, json};
 
 use super::layout::Page;
+use super::load;
 use super::{
     Controller, Duty, Facts, Healing, JournalFact, JournalLine, JournalState, MachineLine,
     MachineState, Report, RoleLine, report,
@@ -451,6 +452,7 @@ pub fn cell(report: &Report, records: Option<u64>) -> Answer {
         if line.controller {
             facts.push("controller".to_owned());
         }
+        facts.extend(load::facts(line));
         (line.socket.to_string(), facts)
     });
     let details = report.machines.is_some().then(|| details.collect());
@@ -493,6 +495,7 @@ pub fn cell(report: &Report, records: Option<u64>) -> Answer {
             "node": line.socket.to_string(),
             "state": node_word(line.state),
             "journals": held(report, line).map(|held| held.len()),
+            "load": load::json(line),
         })
     });
     let each: Vec<Json> = each.collect();
@@ -806,23 +809,27 @@ fn node(node: SocketAddr, report: &Report) -> Result<(Answer, bool), CommandErro
         (Some(false), _) => "no",
         (None, _) => "unknown",
     };
-    let page = Page::says(&sentence, &issues)
-        .section(
-            "Node",
-            [
-                ("Address", node.to_string()),
-                ("State", node_state(line.state).to_owned()),
-                ("Controls the cell", controller.to_owned()),
-                ("Journals", journals),
-            ],
-        )
-        .details("Role details", Some(known.clone()));
+    let page = Page::says(&sentence, &issues).section(
+        "Node",
+        [
+            ("Address", node.to_string()),
+            ("State", node_state(line.state).to_owned()),
+            ("Controls the cell", controller.to_owned()),
+            ("Journals", journals),
+        ],
+    );
+    let page = match load::section(line) {
+        Some((title, lines)) => page.section(title, lines),
+        None => page,
+    };
+    let page = page.details("Role details", Some(known.clone()));
     let json = json!({
         "node": node.to_string(),
         "state": node_word(line.state),
         "address_in_cell": report.others.get(&node).map(ToString::to_string),
         "controller": controls,
         "controller_state": controller_word(report.controller),
+        "load": load::json(line),
         "every_journal_is_known": every.is_some(),
         "issues": issues,
         "journals": known.iter().map(|(name, roles)| json!({

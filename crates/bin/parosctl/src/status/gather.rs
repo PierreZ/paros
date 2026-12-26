@@ -17,6 +17,7 @@ use futures::stream::{self, FuturesUnordered, StreamExt};
 use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::RpcProviders;
 use paros_client::known::known;
+use paros_client::load;
 use paros_client::{
     Client, ClientError, Description, JournalHandle, MachineId, Named, Owner, Patience, Seq,
     TenantName, UniverseId, Who,
@@ -327,6 +328,11 @@ async fn controller<P: RpcProviders>(
     let tasks = reply.machines.iter().flat_map(|one| &one.tasks);
     let lost = tasks.filter(|task| task.lost);
     let lost = lost.map(|task| task.name.clone()).collect();
+    let load = reply.machines.iter().filter_map(|one| {
+        let load = load::from_wire(Some(one.load.as_ref()?));
+        Some((MachineId(one.machine), load))
+    });
+    let load = load.collect();
     let health = reply.machines.into_iter().map(|one| {
         let health = Health::try_from(one.health).unwrap_or(Health::Unknown);
         (MachineId(one.machine), health)
@@ -335,6 +341,7 @@ async fn controller<P: RpcProviders>(
         socket,
         health: health.collect(),
         lost,
+        load,
     };
     (Some(controller), named)
 }

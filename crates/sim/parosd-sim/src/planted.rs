@@ -236,6 +236,8 @@ pub enum Break {
     HidesAWait,
     /// A node that led still leads in the numbers.
     KeepsALead,
+    /// `status` gives no load.
+    StatusHidesTheLoad,
     /// A machine gives its load over the time of two windows.
     LoadOfTwoWindows,
     /// A machine gives a zero for a CPU that it does not know.
@@ -318,6 +320,7 @@ impl Break {
             | Self::HidesTheController
             | Self::HidesAWait
             | Self::KeepsALead
+            | Self::StatusHidesTheLoad
             | Self::LoadOfTwoWindows
             | Self::LoadSaysZero
             | Self::RecordingDraws => false,
