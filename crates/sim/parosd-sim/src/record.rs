@@ -464,9 +464,7 @@ impl Record {
     /// The faults stopped.
     pub fn quiet(&self, ctx: &SimContext) {
         self.lock().phase = Phase::Quiet;
-        for registry in Registry::all(ctx.state()).values() {
-            registry.record(now_ms(ctx), Event::Quiet);
-        }
+        Registry::faults_stopped(ctx.state(), now_ms(ctx));
     }
 
     /// What somebody wrote to `journal`.

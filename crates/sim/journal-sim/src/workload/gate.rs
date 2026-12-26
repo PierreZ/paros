@@ -158,7 +158,7 @@ mod tests {
             1,
             "an event of journal 1 while journal 2 ran on is judged"
         );
-        Registry::of(&state, ONE).record(2, Event::Quiet);
+        Registry::of(&state, ONE).record(2, Event::Poll);
         assert_eq!(gate.streams()[&ONE].len(), 1, "the streams are copied once");
     }
 

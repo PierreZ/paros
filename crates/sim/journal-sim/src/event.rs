@@ -432,7 +432,7 @@ pub enum Event {
         acceptor: AcceptorId,
     },
     /// The faults stopped and the workload makes its last reads. From here
-    /// on, the judges also decide what was left open.
+    /// on, the judges also decide what was left open. A registry holds it once.
     Quiet,
     /// The write limits of the journal in this run, and the size of every
     /// block. The workload records it once, before its first call. A
@@ -722,10 +722,31 @@ impl Registry {
         })
     }
 
+    /// The faults stopped for every journal: each registry that does not hold
+    /// [`Event::Quiet`] yet records it. Two programs in one run can both say
+    /// so. A task reports once after the first one, so a second mark would
+    /// make a task that reported between the two look silent.
+    ///
+    /// # Panics
+    ///
+    /// A task panicked while it held the registries.
+    pub fn faults_stopped(state: &StateHandle, time_ms: u64) {
+        for registry in Self::all(state).values() {
+            if !registry.quiet() {
+                registry.record(time_ms, Event::Quiet);
+            }
+        }
+    }
+
     /// Records `event` at `time_ms` of simulated time.
+    ///
+    /// # Panics
+    ///
+    /// The faults stop twice: a registry holds [`Event::Quiet`] once.
     pub fn record(&self, time_ms: u64, event: Event) {
         if event == Event::Quiet {
-            self.quiet.store(true, Ordering::Relaxed);
+            let before = self.quiet.swap(true, Ordering::Relaxed);
+            assert!(!before, "the faults of a journal stop once");
         }
         if let Event::Promise { ballot, .. } = &event {
             let mut promised = self.promised();
