@@ -58,6 +58,9 @@ impl Storage for TenMethods {
     fn learned_first(&self) -> Slot {
         Slot(0)
     }
+    fn learned_window(&self) -> Slot {
+        self.learned_first()
+    }
     fn learned_last(&self) -> Option<Slot> {
         None
     }

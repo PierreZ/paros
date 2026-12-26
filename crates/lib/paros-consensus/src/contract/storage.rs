@@ -76,11 +76,9 @@ pub trait Storage {
     /// ([`ColocatedNode::recalls`](crate::ColocatedNode::recalls)). It is at or
     /// below the first slot that is not chosen, and on a node at or below
     /// [`Storage::first_slot`] when it is above the replica's floor. Each
-    /// slot below it is readable, or in [`Storage::learned_faulty`]. By
-    /// default the image holds every record.
-    fn learned_window(&self) -> Slot {
-        self.learned_first()
-    }
+    /// slot below it is readable, or in [`Storage::learned_faulty`]. An image
+    /// that holds every record answers [`Storage::learned_first`].
+    fn learned_window(&self) -> Slot;
 
     /// The learned records whose value a boot scan found lost: the replica
     /// pulls them again from a peer. A storage that cannot rot has none.

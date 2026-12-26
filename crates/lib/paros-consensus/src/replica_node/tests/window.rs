@@ -650,3 +650,17 @@ fn a_truncation_takes_a_healed_record_from_memory() {
     assert_eq!(small.replica.recalls(), [], "the truncation is done");
     assert_eq!(small.replica.first_slot(), Slot(7));
 }
+
+/// An old record learned again stays in memory until a batch with an fsync
+/// goes out. The batch that writes it has none, and a report has one.
+#[test]
+fn a_healed_record_waits_for_an_fsync() {
+    let mut small = stopped_at_a_damaged_slot();
+    let write = Command::single(Request::anonymous(write_at(3, 0)));
+    small.step(commit(4, &write));
+    let healed = BTreeSet::from([Slot(4)]);
+    assert_eq!(*small.replica.healed(), healed, "no fsync covers it yet");
+    small.recall_all(64);
+    small.step(heartbeat(0, 1, Some(Slot(8)), None, None));
+    assert!(small.replica.healed().is_empty(), "the record is durable");
+}

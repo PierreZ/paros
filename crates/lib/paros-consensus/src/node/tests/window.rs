@@ -2,10 +2,12 @@
 //! its old learned records are only on disk.
 
 use super::*;
+use crate::contract::write::MustSync;
 use crate::journal::Seq;
 use crate::replica::LogRead;
 use crate::replica::window::OldPulls;
 use crate::types::Weigh;
+use std::collections::BTreeSet;
 
 const SMALL: Limits = Limits {
     window_bytes: 0,
@@ -186,6 +188,39 @@ fn a_slot_below_the_window_is_learned_again() {
     let ready = nodes[0].ready();
     assert!(ready.writes().is_empty(), "the record is on disk already");
     ready.advance();
+}
+
+/// An old record that was damaged and learned again stays in memory until a
+/// batch with an fsync goes out. The batch that writes it has none.
+#[test]
+fn a_healed_record_waits_for_an_fsync() {
+    let nodes = small_leader();
+    let mut disk = MemStorage::from_node(&nodes[1]);
+    disk.rot_learned(Slot(1));
+    disk.keep_recent(0);
+    let mut n = ColocatedNode::new(&disk, SMALL);
+    drain(&mut n);
+    assert!(n.replica().window() > Slot(1));
+    let (ballot, command) = nodes[1].learned_record(Slot(1)).expect("a held slot");
+    n.step(Message::Commit {
+        from: Party::Node(NodeId(0)),
+        ballot,
+        slot: Slot(1),
+        command: command.clone(),
+    });
+    let healed = BTreeSet::from([Slot(1)]);
+    assert_eq!(*n.healed(), healed);
+    let ready = n.ready();
+    assert_eq!(MustSync::for_batch(ready.writes()), MustSync::Relaxed);
+    ready.advance();
+    assert_eq!(*n.healed(), healed, "no fsync covers it yet");
+    // A campaign writes its promise, with an fsync.
+    n.set_election_timeout(1);
+    for _ in 0..3 {
+        n.tick();
+        drain(&mut n);
+    }
+    assert!(n.healed().is_empty(), "the record is durable");
 }
 
 /// A read of an old record names its slot, and the same read with the record
