@@ -158,6 +158,7 @@ fn a_tenant_sees_only_its_journals() {
     for (tenant, status) in [
         ("zeta", Status::NotFound),
         ("nobody", Status::UnknownTenant),
+        ("paros", Status::OfParos),
     ] {
         let request = OpenRequest {
             tenant: tenant.to_owned(),
@@ -167,7 +168,7 @@ fn a_tenant_sees_only_its_journals() {
         };
         assert_eq!(answer::open(Some(&cell), &request).status(), status);
     }
-    // The cell tenant has no name, so it is not in the list.
+    // The tenant `paros` is not in the list yet.
     let tenants = answer::list_tenants(Some(&cell), &ListTenantsRequest::default());
     let names: Vec<&str> = tenants.page.iter().map(|one| one.name.as_str()).collect();
     assert_eq!(names, ["acme", "zeta"]);
@@ -214,6 +215,10 @@ fn an_outcome_becomes_an_answer() {
     assert_eq!(few.status(), Status::NotReady);
     let unknown = answer::created(Err(Refusal::UnknownTenant));
     assert_eq!(unknown.status(), Status::UnknownTenant);
+    let reserved = answer::created(Err(Refusal::ReservedName));
+    assert_eq!(reserved.status(), Status::ReservedName);
+    let of_paros = answer::created(Err(Refusal::OfParos));
+    assert_eq!(of_paros.status(), Status::OfParos);
 
     let joined = answer::registered(Ok(Done::Registered));
     assert_eq!(joined.status(), Status::Done);

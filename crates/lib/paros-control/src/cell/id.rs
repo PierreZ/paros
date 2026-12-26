@@ -57,6 +57,21 @@ name! {
     TenantName
 }
 
+impl TenantName {
+    /// `paros`, the tenant of the journals that Paros keeps for itself.
+    #[must_use]
+    pub fn paros() -> Self {
+        Self("paros".to_owned())
+    }
+
+    /// Whether the name is for Paros alone: `paros`, or one that starts with
+    /// `paros-`. No person gets a tenant with it.
+    #[must_use]
+    pub fn is_reserved(&self) -> bool {
+        self.0 == "paros" || self.0.starts_with("paros-")
+    }
+}
+
 name! {
     /// The name of a namespace, unique in its tenant: 1 to [`NAME_BYTES`]
     /// ASCII letters, digits, `-`, `_` and `.`.
@@ -70,10 +85,33 @@ impl Default for NamespaceName {
     }
 }
 
+impl NamespaceName {
+    /// `cell-<cell id>`, the namespace of the tenant `paros` for the journals
+    /// of `cell` itself.
+    #[must_use]
+    pub fn of_cell(cell: CellId) -> Self {
+        Self(format!("cell-{cell}"))
+    }
+}
+
 name! {
     /// The name of a journal, unique in its namespace: 1 to [`NAME_BYTES`]
     /// ASCII letters, digits, `-`, `_` and `.`.
     JournalName
+}
+
+impl JournalName {
+    /// `control`, the control journal of a cell.
+    #[must_use]
+    pub fn control() -> Self {
+        Self("control".to_owned())
+    }
+
+    /// `election`, the journal of the election of a cell.
+    #[must_use]
+    pub fn election() -> Self {
+        Self("election".to_owned())
+    }
 }
 
 /// The whole name of a namespace. Its text is `tenant/namespace`.
@@ -92,6 +130,15 @@ impl NamespacePath {
         Self {
             tenant,
             namespace: NamespaceName::default(),
+        }
+    }
+
+    /// The namespace of the journals of `cell` itself, `paros/cell-<cell id>`.
+    #[must_use]
+    pub fn of_cell(cell: CellId) -> Self {
+        Self {
+            tenant: TenantName::paros(),
+            namespace: NamespaceName::of_cell(cell),
         }
     }
 }

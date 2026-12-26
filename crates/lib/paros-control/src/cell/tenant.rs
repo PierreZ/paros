@@ -8,16 +8,59 @@ use super::bytes::{Reader, Writer};
 use super::id::{JournalName, NamespaceName, RequestId, TenantId};
 use super::placement::Booking;
 
+/// Whom a tenant belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owner {
+    /// Paros itself: it creates the tenant and writes to its journals. A person
+    /// only reads them.
+    Paros,
+    /// A person.
+    Person,
+}
+
+/// The record that created a tenant, a namespace or a journal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Birth {
+    /// The request that asked for it.
+    pub request: RequestId,
+    /// The position of the record.
+    pub at: Seq,
+}
+
+/// Adds `born` to `out`.
+fn write_birth(out: &mut Writer, born: Option<Birth>) {
+    out.u8(u8::from(born.is_some()));
+    if let Some(Birth { request, at }) = born {
+        out.u128(request.0);
+        out.u64(at.0);
+    }
+}
+
+/// What [`write_birth`] added.
+#[expect(
+    clippy::option_option,
+    reason = "as in every reader, the outer option says whether the bytes hold a value"
+)]
+fn read_birth(input: &mut Reader<'_>) -> Option<Option<Birth>> {
+    if !input.flag()? {
+        return Some(None);
+    }
+    let request = RequestId(input.u128()?);
+    let at = Seq(input.u64()?);
+    Some(Some(Birth { request, at }))
+}
+
 /// A tenant of the cell: its own namespaces.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tenant {
     /// Its id.
     pub id: TenantId,
-    /// The request that created it.
-    pub request: RequestId,
-    /// The position of the record that created it.
-    pub at: Seq,
-    /// Its namespaces by name. It is born with `default`.
+    /// Whom it belongs to.
+    pub owner: Owner,
+    /// The record that created it. `None` for the tenant `paros`: the plan of
+    /// the cell has it.
+    pub born: Option<Birth>,
+    /// Its namespaces by name. The tenant of a person is born with `default`.
     pub namespaces: BTreeMap<NamespaceName, Namespace>,
 }
 
@@ -36,8 +79,8 @@ impl Tenant {
     /// Adds the tenant to `out`, a checkpoint.
     pub(super) fn write(&self, out: &mut Writer) {
         out.u64(self.id.0);
-        out.u128(self.request.0);
-        out.u64(self.at.0);
+        out.u8(u8::from(self.owner == Owner::Paros));
+        write_birth(out, self.born);
         out.count(self.namespaces.len());
         for (name, namespace) in &self.namespaces {
             out.text(name.as_str());
@@ -45,68 +88,74 @@ impl Tenant {
         }
     }
 
-    /// The tenant that [`Tenant::write`] added. `None` when its namespace
-    /// `default` is not there, or is not of the record of the tenant: no record
-    /// builds that.
+    /// The tenant that [`Tenant::write`] added. `None` when it is the one of a
+    /// person, and its namespace `default` is not there or is not of the record of
+    /// the tenant: no record builds that.
     pub(super) fn read(input: &mut Reader<'_>) -> Option<Self> {
         let tenant = Self {
             id: TenantId(input.u64()?),
-            request: RequestId(input.u128()?),
-            at: Seq(input.u64()?),
+            owner: if input.flag()? {
+                Owner::Paros
+            } else {
+                Owner::Person
+            },
+            born: read_birth(input)?,
             namespaces: input.map(|input| {
                 let name = NamespaceName::new(input.text()?)?;
                 Some((name, Namespace::read(input)?))
             })?,
         };
-        let default = tenant.namespaces.get(&NamespaceName::default())?;
-        let born = default.request == tenant.request && default.at == tenant.at;
-        born.then_some(tenant)
+        if tenant.owner == Owner::Person {
+            let default = tenant.namespaces.get(&NamespaceName::default())?;
+            if default.born != tenant.born {
+                return None;
+            }
+        }
+        Some(tenant)
     }
 }
 
 /// A namespace of a tenant: its own names for its journals.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Namespace {
-    /// The request that created it: the one of the tenant for `default`.
-    pub request: RequestId,
-    /// The position of the record that created it.
-    pub at: Seq,
+    /// The record that created it: the one of the tenant for `default`. `None`
+    /// for the namespace of the cell itself: the plan has it.
+    pub born: Option<Birth>,
+    /// Whether it stays in its cell for ever.
+    pub pinned: bool,
     /// Its journals by name.
     pub journals: BTreeMap<JournalName, JournalEntry>,
 }
 
 impl Namespace {
-    /// The namespace that the record of `request` at the position `at`
-    /// created. It has no journal yet.
-    pub(super) fn born(request: RequestId, at: Seq) -> Self {
+    /// The namespace that the record of `born` created. It has no journal yet.
+    pub(super) fn new(born: Birth) -> Self {
         Self {
-            request,
-            at,
+            born: Some(born),
+            pinned: false,
             journals: BTreeMap::new(),
         }
     }
 
     fn write(&self, out: &mut Writer) {
-        out.u128(self.request.0);
-        out.u64(self.at.0);
+        write_birth(out, self.born);
+        out.u8(u8::from(self.pinned));
         out.count(self.journals.len());
         for (name, entry) in &self.journals {
             out.text(name.as_str());
-            out.u128(entry.request.0);
-            out.u64(entry.at.0);
+            write_birth(out, entry.born);
             out.booking(&entry.booking);
         }
     }
 
     fn read(input: &mut Reader<'_>) -> Option<Self> {
         Some(Self {
-            request: RequestId(input.u128()?),
-            at: Seq(input.u64()?),
+            born: read_birth(input)?,
+            pinned: input.flag()?,
             journals: input.map(|input| {
                 let name = JournalName::new(input.text()?)?;
                 let entry = JournalEntry {
-                    request: RequestId(input.u128()?),
-                    at: Seq(input.u64()?),
+                    born: read_birth(input)?,
                     booking: input.booking()?,
                 };
                 Some((name, entry))
@@ -118,10 +167,9 @@ impl Namespace {
 /// A journal of a namespace.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JournalEntry {
-    /// The request that created it.
-    pub request: RequestId,
-    /// The position of the record that created it.
-    pub at: Seq,
+    /// The record that created it. `None` for the two journals of the cell
+    /// itself: the plan has them.
+    pub born: Option<Birth>,
     /// Its ids and its machines.
     pub booking: Booking,
 }

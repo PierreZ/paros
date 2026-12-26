@@ -16,14 +16,14 @@ use super::bytes::{Reader, Writer};
 use super::command::{Command, Created, Done, Refusal};
 use super::description::Description;
 use super::id::{
-    JournalName, MachineId, NamespaceName, NamespacePath, RequestId, TenantId, TenantName,
+    CellId, JournalName, MachineId, NamespaceName, NamespacePath, RequestId, TenantId, TenantName,
 };
 use super::index::Index;
 use super::placement::{self, Booking, Fault, LAST_ID, Wanted, free_after};
 use super::plan::{FIRST_ID, Plan, WriteLimits};
 use super::shape::{IndexSeat, Shape};
 use super::team::Now;
-use super::tenant::{JournalEntry, Namespace, Tenant};
+use super::tenant::{Birth, JournalEntry, Namespace, Owner, Tenant};
 
 /// A machine of the cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,19 +80,19 @@ impl Missing {
 /// The state of a cell.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cell {
+    id: CellId,
     limits: WriteLimits,
     next_id: u64,
     machines: BTreeMap<MachineId, Machine>,
     last: Option<Seq>,
-    control: Booking,
-    election: Booking,
     tenants: BTreeMap<TenantName, Tenant>,
     index: Index,
 }
 
 impl Cell {
     /// The cell before the first record of the control journal: the
-    /// machines and the two journals of `plan`.
+    /// machines of `plan`, and the tenant `paros` with the two journals of the
+    /// cell.
     #[must_use]
     pub fn formed(plan: &Plan) -> Self {
         let machines = plan.machines().iter().map(|(id, socket)| {
@@ -102,15 +102,36 @@ impl Cell {
             };
             (*id, machine)
         });
+        let journal = |name, booking: &Booking| {
+            let entry = JournalEntry {
+                born: None,
+                booking: booking.clone(),
+            };
+            (name, entry)
+        };
+        let own = Namespace {
+            born: None,
+            pinned: true,
+            journals: BTreeMap::from([
+                journal(JournalName::control(), plan.control()),
+                journal(JournalName::election(), plan.election()),
+            ]),
+        };
+        let paros = Tenant {
+            id: plan.control().tenant,
+            owner: Owner::Paros,
+            born: None,
+            namespaces: BTreeMap::from([(NamespaceName::of_cell(plan.cell()), own)]),
+        };
+        let tenants = BTreeMap::from([(TenantName::paros(), paros)]);
         Self {
+            id: plan.cell(),
             limits: plan.limits(),
             next_id: plan.free_id(),
             machines: machines.collect(),
             last: None,
-            control: plan.control().clone(),
-            election: plan.election().clone(),
-            tenants: BTreeMap::new(),
-            index: Index::default(),
+            index: Index::of(&tenants),
+            tenants,
         }
     }
 
@@ -120,11 +141,17 @@ impl Cell {
         &self.machines
     }
 
-    /// The tenants by name, with their journals. The cell tenant has no name
-    /// and is not one of them.
+    /// The tenants by name, with their journals. The tenant `paros` is one of
+    /// them.
     #[must_use]
     pub fn tenants(&self) -> &BTreeMap<TenantName, Tenant> {
         &self.tenants
+    }
+
+    /// The tenants that belong to `owner`, by name.
+    pub fn tenants_of(&self, owner: Owner) -> impl Iterator<Item = (&TenantName, &Tenant)> + Clone {
+        let tenants = self.tenants.iter();
+        tenants.filter(move |(_, tenant)| tenant.owner == owner)
     }
 
     /// The namespace `path`.
@@ -153,48 +180,56 @@ impl Cell {
         self.last.is_some_and(|last| last >= position)
     }
 
+    /// The journal `name` of the cell itself, if there is one.
+    fn own(&self, name: &JournalName) -> Option<&JournalEntry> {
+        let own = self.namespace(&NamespacePath::of_cell(self.id)).ok()?;
+        own.journals.get(name)
+    }
+
     /// The booking of the control journal.
+    ///
+    /// # Panics
+    ///
+    /// Never: each cell has it.
     #[must_use]
     pub fn control(&self) -> &Booking {
-        &self.control
+        let entry = self.own(&JournalName::control());
+        &entry.expect("a cell has its control journal").booking
     }
 
     /// The booking of the journal of the election.
+    ///
+    /// # Panics
+    ///
+    /// Never: each cell has it.
     #[must_use]
     pub fn election(&self) -> &Booking {
-        &self.election
+        let entry = self.own(&JournalName::election());
+        &entry.expect("a cell has its election journal").booking
     }
 
-    /// Every booking, the ones of the cell tenant first.
+    /// Every booking, the ones of the tenant `paros` first. The control journal is
+    /// the first one, then the journal of the election.
     pub fn bookings(&self) -> impl Iterator<Item = &Booking> + Clone {
-        let journals = self.tenants.values().flat_map(Tenant::journals);
-        let journals = journals.map(|(_, _, entry)| &entry.booking);
-        [&self.control, &self.election].into_iter().chain(journals)
+        let tenants = self.tenants_of(Owner::Paros);
+        let tenants = tenants.chain(self.tenants_of(Owner::Person));
+        let journals = tenants.flat_map(|(_, tenant)| tenant.journals());
+        journals.map(|(_, _, entry)| &entry.booking)
     }
 
     /// The booking of `journal` of `tenant`.
     fn booking(&self, tenant: TenantId, journal: JournalId) -> Option<&Booking> {
-        let own = [&self.control, &self.election];
-        let own = own.into_iter().find(|one| one.journal == journal);
-        let booking = own.or_else(|| {
-            let (path, name) = self.index.journal(journal)?;
-            Some(&self.namespace(path).ok()?.journals.get(name)?.booking)
-        });
-        booking.filter(|one| one.tenant == tenant)
+        let (path, name) = self.index.journal(journal)?;
+        let booking = &self.namespace(path).ok()?.journals.get(name)?.booking;
+        (booking.tenant == tenant).then_some(booking)
     }
 
     /// [`Cell::booking`], to give it seats.
     fn booking_mut(&mut self, tenant: TenantId, journal: JournalId) -> Option<&mut Booking> {
-        let own = [&mut self.control, &mut self.election];
-        let own = own.into_iter().find(|one| one.journal == journal);
-        let booking = if let Some(own) = own {
-            own
-        } else {
-            let (path, name) = self.index.journal(journal)?;
-            let namespaces = &mut self.tenants.get_mut(&path.tenant)?.namespaces;
-            let journals = &mut namespaces.get_mut(&path.namespace)?.journals;
-            &mut journals.get_mut(name)?.booking
-        };
+        let (path, name) = self.index.journal(journal)?;
+        let namespaces = &mut self.tenants.get_mut(&path.tenant)?.namespaces;
+        let journals = &mut namespaces.get_mut(&path.namespace)?.journals;
+        let booking = &mut journals.get_mut(name)?.booking;
         (booking.tenant == tenant).then_some(booking)
     }
 
@@ -231,6 +266,7 @@ impl Cell {
     ///
     /// # Errors
     ///
+    /// - [`Refusal::ReservedName`]: the name is for Paros alone.
     /// - [`Refusal::NameTaken`]: another request created the tenant.
     /// - [`Refusal::UsedId`]: draw another id and ask again.
     pub fn create_tenant(
@@ -239,8 +275,11 @@ impl Cell {
         request: RequestId,
         drawn: TenantId,
     ) -> Result<Creation<TenantId>, Refusal> {
+        if name.is_reserved() {
+            return Err(Refusal::ReservedName);
+        }
         if let Some(known) = self.tenants.get(name) {
-            return repeated(known.request, request, known.id, known.at).map(Creation::Done);
+            return repeated(known.born, request, known.id).map(Creation::Done);
         }
         self.new_tenant_id(drawn)?;
         Ok(Creation::Write(Command::CreateTenant {
@@ -250,21 +289,30 @@ impl Cell {
         }))
     }
 
+    /// The tenant `name`, to create something in it for a person.
+    fn of_a_person(&self, name: &TenantName) -> Result<&Tenant, Refusal> {
+        let tenant = self.tenants.get(name).ok_or(Refusal::UnknownTenant)?;
+        match tenant.owner {
+            Owner::Person => Ok(tenant),
+            Owner::Paros => Err(Refusal::OfParos),
+        }
+    }
+
     /// What `create_namespace(path)` under `request` asks the controller to do.
     ///
     /// # Errors
     ///
     /// - [`Refusal::UnknownTenant`]: the cell has no such tenant.
+    /// - [`Refusal::OfParos`]: the tenant belongs to Paros.
     /// - [`Refusal::NameTaken`]: another request created the namespace.
     pub fn create_namespace(
         &self,
         path: &NamespacePath,
         request: RequestId,
     ) -> Result<Creation<()>, Refusal> {
-        let tenant = self.tenants.get(&path.tenant);
-        let tenant = tenant.ok_or(Refusal::UnknownTenant)?;
+        let tenant = self.of_a_person(&path.tenant)?;
         if let Some(known) = tenant.namespaces.get(&path.namespace) {
-            return repeated(known.request, request, (), known.at).map(Creation::Done);
+            return repeated(known.born, request, ()).map(Creation::Done);
         }
         Ok(Creation::Write(Command::CreateNamespace {
             name: path.namespace.clone(),
@@ -281,6 +329,7 @@ impl Cell {
     /// # Errors
     ///
     /// - [`Refusal::UnknownTenant`]: the cell has no such tenant.
+    /// - [`Refusal::OfParos`]: the tenant belongs to Paros.
     /// - [`Refusal::UnknownNamespace`]: the tenant has no such namespace.
     /// - [`Refusal::NameTaken`]: another request created the journal.
     /// - [`Refusal::UsedId`]: draw another id and ask again.
@@ -294,11 +343,11 @@ impl Cell {
         drawn: JournalId,
         answers: impl Fn(MachineId) -> bool,
     ) -> Result<Creation<JournalId>, Refusal> {
+        let tenant = self.of_a_person(&path.tenant)?;
         let namespace = self.namespace(path)?;
-        let tenant = &self.tenants[&path.tenant];
         if let Some(known) = namespace.journals.get(name) {
             let journal = known.booking.journal;
-            return repeated(known.request, request, journal, known.at).map(Creation::Done);
+            return repeated(known.born, request, journal).map(Creation::Done);
         }
         self.new_journal_id(drawn)?;
         let in_service = self.machines.iter().filter(|(_, one)| one.in_service);
@@ -471,8 +520,7 @@ impl Cell {
 
     /// Whether `id` can name a new tenant.
     fn new_tenant_id(&self, id: TenantId) -> Result<(), Refusal> {
-        let used = id == self.control.tenant || self.index.tenant(id).is_some();
-        if used || id == TenantId(0) {
+        if self.index.tenant(id).is_some() || id == TenantId(0) {
             Err(Refusal::UsedId)
         } else {
             Ok(())
@@ -482,9 +530,7 @@ impl Cell {
     /// Whether `id` can name a new journal. The id is unique in the cell, not
     /// only in the tenant.
     fn new_journal_id(&self, id: JournalId) -> Result<(), Refusal> {
-        let own = [self.control.journal, self.election.journal];
-        let used = own.contains(&id) || self.index.journal(id).is_some();
-        if used || id == JournalId(0) {
+        if self.index.journal(id).is_some() || id == JournalId(0) {
             Err(Refusal::UsedId)
         } else {
             Ok(())
@@ -498,16 +544,19 @@ impl Cell {
         request: RequestId,
         id: TenantId,
     ) -> Result<Done, Refusal> {
+        if name.is_reserved() {
+            return Err(Refusal::ReservedName);
+        }
         if let Some(known) = self.tenants.get(&name) {
-            return repeated(known.request, request, known.id, known.at).map(Done::CreatedTenant);
+            return repeated(known.born, request, known.id).map(Done::CreatedTenant);
         }
         self.new_tenant_id(id)?;
-        let first = Namespace::born(request, at);
+        let born = Birth { request, at };
         let tenant = Tenant {
             id,
-            request,
-            at,
-            namespaces: BTreeMap::from([(NamespaceName::default(), first)]),
+            owner: Owner::Person,
+            born: Some(born),
+            namespaces: BTreeMap::from([(NamespaceName::default(), Namespace::new(born))]),
         };
         self.index.add_tenant(id, name.clone());
         self.tenants.insert(name, tenant);
@@ -525,9 +574,9 @@ impl Cell {
         let tenant = tenant.and_then(|name| self.tenants.get_mut(name));
         let namespaces = &mut tenant.ok_or(Refusal::UnknownTenant)?.namespaces;
         if let Some(known) = namespaces.get(&name) {
-            return repeated(known.request, request, (), known.at).map(Done::CreatedNamespace);
+            return repeated(known.born, request, ()).map(Done::CreatedNamespace);
         }
-        namespaces.insert(name, Namespace::born(request, at));
+        namespaces.insert(name, Namespace::new(Birth { request, at }));
         Ok(Done::CreatedNamespace(Created { id: (), at }))
     }
 
@@ -547,7 +596,7 @@ impl Cell {
         };
         if let Some(known) = self.namespace(&path)?.journals.get(&name) {
             let journal = known.booking.journal;
-            return repeated(known.request, request, journal, known.at).map(Done::Created);
+            return repeated(known.born, request, journal).map(Done::Created);
         }
         self.new_journal_id(journal)?;
         booking
@@ -561,8 +610,7 @@ impl Cell {
         let namespace = namespaces.get_mut(&path.namespace);
         let journals = &mut namespace.ok_or(Refusal::UnknownNamespace)?.journals;
         let entry = JournalEntry {
-            request,
-            at,
+            born: Some(Birth { request, at }),
             booking,
         };
         journals.insert(name.clone(), entry);
@@ -645,6 +693,39 @@ impl Cell {
             })
     }
 
+    /// Whether the plan made the tenant `paros`, the namespace of the cell and its
+    /// two journals, and a record that this copy read made each other entry.
+    /// Only the namespace of the cell is pinned.
+    fn births_fit(&self) -> bool {
+        let own = NamespacePath::of_cell(self.id);
+        let names = [JournalName::control(), JournalName::election()];
+        // `None` is for an entry of the plan.
+        let fits = |born: Option<Birth>, of_plan: bool| match born {
+            Some(born) => !of_plan && self.read(born.at),
+            None => of_plan,
+        };
+        let tenant_fits = |(name, tenant): (&TenantName, &Tenant)| {
+            let of_paros = *name == own.tenant;
+            let owner = if of_paros {
+                Owner::Paros
+            } else {
+                Owner::Person
+            };
+            tenant.owner == owner
+                && name.is_reserved() == of_paros
+                && fits(tenant.born, of_paros)
+                && tenant.namespaces.iter().all(|(name, one)| {
+                    let is_own = of_paros && *name == own.namespace;
+                    let mut journals = one.journals.iter();
+                    one.pinned == is_own
+                        && fits(one.born, is_own)
+                        && journals
+                            .all(|(name, entry)| fits(entry.born, is_own && names.contains(name)))
+                })
+        };
+        names.iter().all(|name| self.own(name).is_some()) && self.tenants.iter().all(tenant_fits)
+    }
+
     /// Whether a state read from bytes keeps the rules of the fold.
     fn check(&self) -> Result<(), Fault> {
         // A machine leaves the service only for its replacement: each address
@@ -658,19 +739,10 @@ impl Cell {
         if let Some((lost, _)) = machines.find(|(_, one)| !sockets.contains(&one.socket)) {
             return Err(Fault::NotInService(*lost));
         }
-        let tenants = self.tenants.values();
-        let namespaces = tenants.clone().flat_map(|one| one.namespaces.values());
-        let entries = tenants.clone().flat_map(Tenant::journals);
-        let written = tenants.map(|one| one.at);
-        let written = written.chain(namespaces.map(|one| one.at));
-        let mut written = written.chain(entries.map(|(_, _, entry)| entry.at));
-        if self.next_id > LAST_ID + 1 || written.any(|at| !self.read(at)) {
+        if self.next_id > LAST_ID + 1 || !self.births_fit() {
             return Err(Fault::UsedId);
         }
-        if self.control.tenant == TenantId(0) || self.election.tenant != self.control.tenant {
-            return Err(Fault::UsedId);
-        }
-        let mut tenants = BTreeSet::from([TenantId(0), self.control.tenant]);
+        let mut tenants = BTreeSet::from([TenantId(0)]);
         for tenant in self.tenants.values() {
             let mut journals = tenant.journals();
             let of_another = |entry: &JournalEntry| entry.booking.tenant != tenant.id;
@@ -694,18 +766,12 @@ impl Cell {
     }
 }
 
-/// The answer to `request` for a name that `first` took at the position `at`:
-/// the same answer when it is the same request.
-fn repeated<I>(
-    first: RequestId,
-    request: RequestId,
-    id: I,
-    at: Seq,
-) -> Result<Created<I>, Refusal> {
-    let created = Created { id, at };
-    (first == request)
-        .then_some(created)
-        .ok_or(Refusal::NameTaken)
+/// The answer to `request` for a name that the record of `born` took: the same
+/// answer when it is the same request.
+fn repeated<I>(born: Option<Birth>, request: RequestId, id: I) -> Result<Created<I>, Refusal> {
+    let same = born.filter(|born| born.request == request);
+    let same = same.map(|born| Created { id, at: born.at });
+    same.ok_or(Refusal::NameTaken)
 }
 
 impl StateMachine for Cell {
@@ -759,6 +825,7 @@ impl StateMachine for Cell {
 
     fn checkpoint(&self) -> Vec<u8> {
         let mut out = Writer::new();
+        out.u64(self.id.0);
         out.limits(self.limits);
         out.u64(self.next_id);
         out.u8(u8::from(self.last.is_some()));
@@ -769,8 +836,6 @@ impl StateMachine for Cell {
             out.socket(machine.socket);
             out.u8(u8::from(machine.in_service));
         }
-        out.booking(&self.control);
-        out.booking(&self.election);
         out.count(self.tenants.len());
         for (name, tenant) in &self.tenants {
             out.text(name.as_str());
@@ -782,6 +847,7 @@ impl StateMachine for Cell {
     fn restore(bytes: &[u8]) -> Option<Self> {
         let mut input = Reader::new(bytes)?;
         let mut cell = Self {
+            id: CellId(input.u64()?),
             limits: input.limits()?,
             next_id: input.u64()?,
             last: {
@@ -797,8 +863,6 @@ impl StateMachine for Cell {
                 };
                 Some((id, machine))
             })?,
-            control: input.booking()?,
-            election: input.booking()?,
             tenants: input.map(|input| {
                 let name = TenantName::new(input.text()?)?;
                 Some((name, Tenant::read(input)?))
@@ -811,3 +875,6 @@ impl StateMachine for Cell {
         Some(cell)
     }
 }
+
+#[cfg(test)]
+mod tests;

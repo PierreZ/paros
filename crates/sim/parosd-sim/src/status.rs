@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use moonpool_sim::{LocalTimeProvider, RandomProvider, SimContext, SimProviders};
 use paros_client::{Client, MachineId};
-use paros_control::cell::{Booking, Cell, IndexRole, Machine, Plan, Shape};
+use paros_control::cell::{Booking, Cell, IndexRole, Machine, Owner, Plan, Shape};
 use paros_protocol::{Health, MachineHealth};
 use parosctl::status::{
     Asked, Controller, ControllerFact, FACTS, Facts, JournalFact, JournalLine, JournalState,
@@ -271,7 +271,7 @@ fn booked<'a>(cell: &'a Cell, name: &str) -> Option<&'a Booking> {
         "(cell)/control" => Some(cell.control()),
         "(cell)/election" => Some(cell.election()),
         _ => {
-            let mut of = cell.tenants().iter().flat_map(|(tenant, one)| {
+            let mut of = cell.tenants_of(Owner::Person).flat_map(|(tenant, one)| {
                 let journals = one.journals();
                 journals.map(move |(_, journal, entry)| (format!("{tenant}/{journal}"), entry))
             });
@@ -404,7 +404,7 @@ pub(crate) fn truth(
             .collect(),
         machines: Some(machines),
         controller: controller.map_or(Controller::None, Controller::At),
-        tenants: Some(cell.tenants().len()),
+        tenants: Some(cell.tenants_of(Owner::Person).count()),
         // The two journals of the cell are in no count.
         count: Some(lines.len() - 2),
         tolerance: lines.iter().filter_map(|line| line.tolerance).min(),

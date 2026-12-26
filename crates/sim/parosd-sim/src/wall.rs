@@ -20,7 +20,7 @@ use moonpool_sim::{
 };
 use paros_client::{CallError, Calls};
 use paros_consensus::journal::JournalId;
-use paros_control::cell::{Cell, Description, TenantName};
+use paros_control::cell::{Cell, Description, Owner, TenantName};
 use paros_protocol::{ListRequest, OpenRequest, Status};
 
 use crate::creator::{journal_name, journals};
@@ -95,7 +95,7 @@ impl Stranger {
     fn tenant(&self) -> Option<TenantName> {
         let cell = self.cell();
         journals(&cell).next()?;
-        let tenants = cell.tenants().iter();
+        let tenants = cell.tenants_of(Owner::Person);
         let without = tenants.filter(|(_, one)| one.journals().next().is_none());
         let without: Vec<_> = without.map(|(name, _)| name).collect();
         let some = without.len().checked_sub(1)?;

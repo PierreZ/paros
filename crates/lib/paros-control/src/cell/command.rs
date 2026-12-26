@@ -126,6 +126,10 @@ pub enum Refusal {
     /// Another request already created a tenant, a namespace of the same tenant
     /// or a journal of the same namespace, with this name.
     NameTaken,
+    /// The name is for Paros alone ([`TenantName::is_reserved`]).
+    ReservedName,
+    /// The tenant belongs to Paros: a person creates nothing in it.
+    OfParos,
     /// The cell has no such tenant.
     UnknownTenant,
     /// The tenant has no such namespace.
@@ -158,6 +162,8 @@ pub enum Refusal {
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::ReservedName => f.write_str("the name is for paros alone"),
+            Self::OfParos => f.write_str("the tenant belongs to paros"),
             Self::NameTaken => f.write_str("another request took this name"),
             Self::UnknownTenant => f.write_str("the cell has no such tenant"),
             Self::UnknownJournal => f.write_str("the namespace has no such journal"),

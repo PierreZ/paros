@@ -25,7 +25,8 @@ use moonpool_sim::{
     in_chaos, swarm_op_enabled,
 };
 use paros_client::{CallError, Calls};
-use paros_control::cell::{Cell, JournalEntry, JournalName, RequestId, TenantName};
+use paros_consensus::journal::Seq;
+use paros_control::cell::{Cell, JournalEntry, JournalName, Owner, RequestId, TenantName};
 use paros_protocol::{CreateReply, CreateRequest, CreateTenantRequest};
 
 use crate::failed;
@@ -73,14 +74,17 @@ pub(crate) fn journal_name() -> JournalName {
 pub(crate) struct Created {
     pub(crate) tenant: TenantName,
     pub(crate) entry: JournalEntry,
+    /// The position of the record that created it.
+    pub(crate) at: Seq,
 }
 
-/// Every journal of the tenants of `cell`.
+/// Every journal that a person created in `cell`.
 pub(crate) fn journals(cell: &Cell) -> impl Iterator<Item = Created> {
-    cell.tenants().iter().flat_map(|(name, tenant)| {
+    cell.tenants_of(Owner::Person).flat_map(|(name, tenant)| {
         tenant.journals().map(move |(_, _, entry)| Created {
             tenant: name.clone(),
             entry: entry.clone(),
+            at: entry.born.expect("a record created it").at,
         })
     })
 }
@@ -192,8 +196,10 @@ impl Creator {
             return Ok(false);
         };
         let cell = self.cell();
-        let mut tenants = cell.tenants().values();
-        let made = tenants.any(|one| one.id.0 == reply.id && one.at.0 == reply.position);
+        let mut tenants = cell.tenants_of(Owner::Person);
+        let made = tenants.any(|(_, one)| {
+            one.id.0 == reply.id && one.born.is_some_and(|born| born.at.0 == reply.position)
+        });
         if !made {
             return Err(failed(format!("create: no tenant at its place: {reply:?}")));
         }
@@ -211,7 +217,7 @@ impl Creator {
         let asks = self.record.asks();
         let asked = asks.with(|state| state.journal.clone()).or_else(|| {
             let cell = self.cell();
-            let mut tenants = cell.tenants().iter();
+            let mut tenants = cell.tenants_of(Owner::Person);
             let (name, _) = tenants.find(|(_, tenant)| tenant.journals().next().is_none())?;
             Some((name.clone(), self.request()))
         });
@@ -234,7 +240,7 @@ impl Creator {
         let created = journals(&cell).find(|one| {
             let entry = &one.entry;
             entry.booking.journal.0 == reply.id
-                && entry.at.0 == reply.position
+                && one.at.0 == reply.position
                 && one.tenant == tenant
         });
         let Some(created) = created else {

@@ -14,7 +14,7 @@ use paros_control::cell::team::TEAMS_PER_MACHINE;
 use paros_control::cell::{
     BadId, Booking, Cell, CellId, CellIds, Command, Created, Creation, Description, Done, Entry,
     IndexRole, IndexSeat, JournalEntry, JournalName, MachineId, Manifest, NamespaceName,
-    NamespacePath, Plan, Refusal, RequestId, Start, Task, TenantId, TenantName, UniverseId,
+    NamespacePath, Owner, Plan, Refusal, RequestId, Start, Task, TenantId, TenantName, UniverseId,
     WriteLimits, lost, work,
 };
 use paros_journal::config::Role;
@@ -30,7 +30,7 @@ fn plan(machines: u8) -> Plan {
     Plan::new(IDS, first, WriteLimits::DEFAULT).expect("a plan")
 }
 
-/// The cell tenant.
+/// The tenant `paros`.
 const CELL: TenantId = TenantId(0xCE11);
 
 /// The ids of the cell.
@@ -475,11 +475,8 @@ fn a_namespace_is_safe_to_repeat() {
     // The tenant is born with `default`, and nobody makes it again.
     let taken = asked(&cell, &default_of("acme"), 2);
     assert_eq!(taken, Err(Refusal::NameTaken));
-    // No client makes a namespace in the cell tenant.
-    for unknown in [CELL, TenantId(99)] {
-        let refused = apply(&mut cell, record(1, unknown));
-        assert_eq!(refused, Err(Refusal::UnknownTenant));
-    }
+    let refused = apply(&mut cell, record(1, TenantId(99)));
+    assert_eq!(refused, Err(Refusal::UnknownTenant));
     assert_eq!(cell, after);
 }
 
@@ -490,14 +487,80 @@ fn a_journal_needs_a_known_tenant() {
     let asked = cell.create(&nobody, &orders, RequestId(1), JournalId(7), |_| true);
     assert_eq!(asked, Err(Refusal::UnknownTenant));
     assert_eq!(cell.open(&nobody, &orders), Err(Refusal::UnknownTenant));
-    // No client creates a journal in the cell tenant.
     let mut record = creation(&cell, "orders", 1);
-    for unknown in [CELL, TenantId(99)] {
-        if let Command::Create { booking, .. } = &mut record {
-            booking.tenant = unknown;
+    if let Command::Create { booking, .. } = &mut record {
+        booking.tenant = TenantId(99);
+    }
+    assert_eq!(apply(&mut cell, record), Err(Refusal::UnknownTenant));
+}
+
+/// The journals of the cell itself are entries of the state as any other, and
+/// two fields of the state say the difference.
+#[test]
+fn the_cell_has_its_own_journals_in_the_tenant_paros() {
+    let cell = formed(&plan(5));
+    let own = NamespacePath::of_cell(IDS.cell);
+    assert_eq!(own.to_string(), format!("paros/cell-{}", IDS.cell));
+    let names: Vec<&str> = cell.tenants().keys().map(TenantName::as_str).collect();
+    assert_eq!(names, ["acme", "paros"]);
+    let of = |owner| cell.tenants_of(owner).map(|(name, _)| name.as_str());
+    assert!(of(Owner::Paros).eq(["paros"]) && of(Owner::Person).eq(["acme"]));
+    let (paros, acme) = (
+        &cell.tenants()[&own.tenant],
+        &cell.tenants()[&tenant("acme")],
+    );
+    assert_eq!((paros.id, paros.born), (CELL, None));
+    let namespaces: Vec<_> = paros.namespaces.iter().collect();
+    let [(of_cell, namespace)] = namespaces[..] else {
+        panic!("one namespace: {namespaces:?}");
+    };
+    assert_eq!(*of_cell, own.namespace);
+    assert!(namespace.pinned && !acme.namespaces[&NamespaceName::default()].pinned);
+    let journals: Vec<&str> = namespace.journals.keys().map(JournalName::as_str).collect();
+    assert_eq!(journals, ["control", "election"]);
+    // They open by name as any other journal.
+    for (text, booking) in [("control", cell.control()), ("election", cell.election())] {
+        let opened = cell.open(&own, &name(text)).expect("a namespace");
+        assert_eq!(opened, Some(cell.describe(booking)));
+    }
+    let first: Vec<&Booking> = cell.bookings().take(2).collect();
+    assert_eq!(first, [cell.control(), cell.election()]);
+}
+
+#[test]
+fn a_person_gets_no_name_of_paros() {
+    let mut cell = Cell::formed(&plan(5));
+    let before = cell.clone();
+    for text in ["paros", "paros-", "paros-tools"] {
+        let (name, request) = (tenant(text), RequestId(1));
+        let refused = cell.create_tenant(&name, request, TenantId(7));
+        assert_eq!(refused, Err(Refusal::ReservedName));
+        let record = Command::CreateTenant {
+            name,
+            request,
+            tenant: TenantId(7),
+        };
+        assert_eq!(apply(&mut cell, record), Err(Refusal::ReservedName));
+    }
+    assert_eq!(cell, before);
+    for (id, text) in (7..).zip(["parosd", "my-paros", "Paros"]) {
+        assert!(found(&mut cell, text, TenantId(id)).is_ok(), "{text}");
+    }
+}
+
+/// The controller refuses before it writes, for a name that is there too.
+#[test]
+fn a_person_creates_nothing_in_the_tenant_paros() {
+    let cell = formed(&plan(5));
+    let own = NamespacePath::of_cell(IDS.cell);
+    for path in [own, namespace("paros", "eu"), default_of("paros")] {
+        for text in ["control", "orders"] {
+            let journal = JournalId(7);
+            let asked = cell.create(&path, &name(text), RequestId(1), journal, |_| true);
+            assert_eq!(asked, Err(Refusal::OfParos), "{path}/{text}");
         }
-        let refused = apply(&mut cell, record.clone());
-        assert_eq!(refused, Err(Refusal::UnknownTenant));
+        let asked = cell.create_namespace(&path, RequestId(1));
+        assert_eq!(asked, Err(Refusal::OfParos), "{path}");
     }
 }
 
@@ -880,11 +943,12 @@ fn a_state_that_no_record_builds_is_refused() {
         bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
         Cell::restore(&bytes)
     };
-    // The version and the limits, then the next id, then the last position.
-    assert_eq!(with(9, u64::MAX), None);
+    // The version, the id of the cell and the limits, then the next id, then the
+    // last position.
+    assert_eq!(with(17, u64::MAX), None);
     let mut unread = bytes.clone();
-    assert_eq!(unread[17], 1);
-    unread[17] = 0;
+    assert_eq!(unread[25], 1);
+    unread[25] = 0;
     assert_eq!(Cell::restore(&unread), None);
     // Machine 5 lost its disk, and machine 50 is at its address: only one of
     // them is in service. Its flag is the byte before the next machine.
@@ -895,11 +959,12 @@ fn a_state_that_no_record_builds_is_refused() {
     assert_eq!(both[flag], 0);
     both[flag] = 1;
     assert_eq!(Cell::restore(&both), None);
-    // The two journals of the cell have one tenant, and it is not zero.
+    // The two journals of the cell have the id of their tenant, and it is not
+    // zero.
     let tenant = CELL.0.to_le_bytes();
     let is_tenant = |at: &usize| bytes[*at..*at + 8] == tenant;
     let at: Vec<usize> = (0..bytes.len() - 8).filter(is_tenant).collect();
-    assert_eq!(at.len(), 2);
+    assert_eq!(at.len(), 3);
     assert_eq!(with(at[1], CELL.0 + 1), None);
     let mut zero = bytes.clone();
     for at in at {

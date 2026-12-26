@@ -77,7 +77,7 @@ pub struct CellIds {
     pub universe: UniverseId,
     /// The cell.
     pub cell: CellId,
-    /// The cell tenant.
+    /// The tenant `paros`.
     pub tenant: TenantId,
     /// The control journal.
     pub control: JournalId,
@@ -100,8 +100,8 @@ pub struct CellIds {
 /// a later version that places in another way must never move the tasks of a
 /// cell that runs.
 ///
-/// The journals of the cell itself belong to the **cell tenant**. It has an
-/// id and no name, so no client can name it.
+/// The two journals are `control` and `election` of the namespace
+/// `cell-<cell id>` of the tenant `paros`.
 ///
 /// The plan names each first machine by its **id**, not only by its
 /// address. A first machine that loses its disk comes back with a new id:
@@ -264,7 +264,7 @@ impl Plan {
         self.limits
     }
 
-    /// The booking of the control journal. Its tenant is the cell tenant.
+    /// The booking of the control journal. Its tenant is `paros`.
     #[must_use]
     pub fn control(&self) -> &Booking {
         &self.control

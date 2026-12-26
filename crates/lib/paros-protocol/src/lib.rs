@@ -67,6 +67,11 @@ pub enum Status {
     /// The machine belongs to another cell than the one of the request, or it
     /// waits for another one.
     OtherCell = 8,
+    /// The name is for Paros alone: `paros`, or one that starts with `paros-`.
+    ReservedName = 9,
+    /// The tenant belongs to Paros: a person creates nothing in it, and no call
+    /// reads it by name yet.
+    OfParos = 10,
 }
 
 /// Asks a machine where the calls of the cell are.
@@ -169,7 +174,7 @@ to_cell!(
 /// The answer to [`OpenRequest`].
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct OpenReply {
-    /// `Done`, `UnknownTenant`, `NotFound`, `BadRequest` or `NotReady`.
+    /// `Done`, `UnknownTenant`, `OfParos`, `NotFound`, `BadRequest` or `NotReady`.
     #[prost(enumeration = "Status", tag = "1")]
     pub status: i32,
     /// With `Done`: the bytes of a `paros_control::cell::Description`.
@@ -228,7 +233,7 @@ pub struct Listed {
 /// The answer to [`ListRequest`] and to [`ListTenantsRequest`].
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct ListReply {
-    /// `Done`, `UnknownTenant`, `BadRequest` or `NotReady`.
+    /// `Done`, `UnknownTenant`, `OfParos`, `BadRequest` or `NotReady`.
     #[prost(enumeration = "Status", tag = "1")]
     pub status: i32,
     /// The page.
@@ -277,7 +282,8 @@ pub struct CreateRequest {
 /// The answer to [`CreateRequest`] and to [`CreateTenantRequest`].
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct CreateReply {
-    /// `Done`, `NameTaken`, `UnknownTenant`, `BadRequest` or `NotReady`.
+    /// `Done`, `NameTaken`, `UnknownTenant`, `ReservedName`, `OfParos`,
+    /// `BadRequest` or `NotReady`.
     #[prost(enumeration = "Status", tag = "1")]
     pub status: i32,
     /// With `Done`: the id of the tenant or of the journal.

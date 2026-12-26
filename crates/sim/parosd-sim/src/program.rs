@@ -61,7 +61,7 @@ use paros_consensus::NodeId;
 use paros_consensus::journal::{JournalId, JournalView, Seq};
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
 use paros_control::cell::{
-    Booking, Cell, CellIds, Description, IndexRole, MachineId, Plan, Shape, Task, TenantName,
+    Booking, Cell, CellIds, Description, IndexRole, MachineId, Owner, Plan, Shape, Task, TenantName,
 };
 use paros_journal::config::{JournalConfig, Role};
 use paros_journal::handle::{CallError, Handle};
@@ -967,7 +967,7 @@ impl Runtime {
             in_force("(cell)/control".to_owned(), cell.control()),
             in_force("(cell)/election".to_owned(), cell.election()),
         ];
-        for (name, tenant) in cell.tenants() {
+        for (name, tenant) in cell.tenants_of(Owner::Person) {
             for (_, journal, entry) in tenant.journals() {
                 all.push(in_force(format!("{name}/{journal}"), &entry.booking));
             }
@@ -1086,7 +1086,7 @@ impl Runtime {
                 }
                 Some(newest.0)
             }
-            _ => Some(created.entry.at.0),
+            _ => Some(created.at.0),
         };
         let request = OpenRequest {
             tenant: created.tenant.to_string(),
@@ -1102,9 +1102,7 @@ impl Runtime {
         let ask = |machine: SocketAddr| {
             let (calls, request) = (self.calls_once(machine), &request);
             // An `open` with a position gets "not ready" from an old state too.
-            let asked = position
-                .is_none()
-                .then_some((machine.ip(), created.entry.at));
+            let asked = position.is_none().then_some((machine.ip(), created.at));
             async move {
                 let open = calls.catalog(|at| at.open(), request);
                 self.record.while_open_waits(asked, open).await
@@ -1152,7 +1150,7 @@ impl Runtime {
         if known.is_none() {
             return Ok(());
         }
-        let Created { tenant, entry } = created;
+        let Created { tenant, entry, .. } = created;
         let id = entry.booking.journal;
         let chain = self.chain(id, tenant.clone());
         let of = self.client.tenant(tenant);
@@ -1935,11 +1933,8 @@ impl Runtime {
         if journals(cell).count() > 1 {
             self.record.count("two tenants use one name");
         }
-        let tenants: Vec<_> = cell.tenants().iter().collect();
-        let tenants: Vec<_> = tenants
-            .iter()
-            .map(|(name, one)| ((*name).clone(), one.id))
-            .collect();
+        let tenants = cell.tenants_of(Owner::Person);
+        let tenants: Vec<_> = tenants.map(|(name, one)| (name.clone(), one.id)).collect();
         for machine in self.running() {
             let client = self.client(vec![machine]);
             // Before the tenants: a machine reads the control journal again
@@ -2765,7 +2760,7 @@ impl Runtime {
                 } else if booking.journal == plan.election().journal {
                     Pen::Candidates
                 } else {
-                    let mut tenants = cell.tenants().iter();
+                    let mut tenants = cell.tenants_of(Owner::Person);
                     let tenant = tenants.find(|(_, tenant)| tenant.id == booking.tenant);
                     let (tenant, _) = tenant.expect("a journal has a tenant");
                     let chain = self.chain(booking.journal, tenant.clone());

@@ -51,10 +51,15 @@ test them.
   `default`. The state holds more namespaces, but no call names one yet: each
   call is about `default` ([#2135](https://github.com/PierreZ/paros/issues/2135)).
   A tenant and a journal have a name, a string, and an id, a `u64`. A namespace has
-  a name only. The two journals of the cell belong to the **cell tenant**, which has
-  no name today: no client reaches them. It becomes the tenant `paros`, and the two
-  journals go in its namespace `paros/cell-<cell id>` ("The tenant of Paros" in
-  [`universe.md`](universe.md)).
+  a name only. The two journals of the cell are `control` and `election` of
+  the namespace `paros/cell-<cell id>` ("The tenant of Paros" in
+  [`universe.md`](universe.md)). They are entries of the state as any other. The plan
+  makes them, and not a record.
+- **The tenant `paros` belongs to Paros.** The state says it: a tenant has an owner,
+  and a namespace says if it is pinned to its cell. A person gets no tenant with the
+  name `paros` or with a name that starts with `paros-`, and the controller refuses to
+  create something for a person in the tenant `paros`. No call reads this tenant by
+  name yet: `list_tenants` leaves it out.
 - **`cell init` forms it.** The operator runs it one time and names every
   machine. It draws one plan and gives it to each of them. The plan names the
   first machines by their random ids, and only `cell init` makes a machine

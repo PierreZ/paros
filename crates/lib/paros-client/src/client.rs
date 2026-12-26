@@ -83,6 +83,11 @@ pub enum ClientError {
     OtherCell(CellId),
     /// Another request took this name.
     NameTaken,
+    /// The name is for Paros alone: `paros`, or one that starts with `paros-`.
+    ReservedName,
+    /// The tenant belongs to Paros: a person creates nothing in it, and no call
+    /// reads it by name yet.
+    OfParos,
     /// The cell has no tenant with this name.
     UnknownTenant,
     /// The tenant has no journal with this name.
@@ -104,6 +109,10 @@ impl fmt::Display for ClientError {
             Self::NotReady => f.write_str(NOT_READY),
             Self::OtherCell(cell) => write!(f, "{OTHER_CELL} {cell}"),
             Self::NameTaken => f.write_str("another request took this name"),
+            Self::ReservedName => f.write_str(
+                "the name `paros' and the names that start with `paros-' are for paros itself",
+            ),
+            Self::OfParos => f.write_str("this tenant belongs to paros itself"),
             Self::UnknownTenant => f.write_str("no tenant has this name"),
             Self::NotFound => f.write_str("no journal has this name"),
             Self::Init(error) => error.fmt(f),
@@ -136,6 +145,8 @@ impl From<CallError> for ClientError {
             CallError::NotReady => Self::NotReady,
             CallError::OtherCell(cell) | CallError::NoneOfCell(cell) => Self::OtherCell(cell),
             CallError::Refused(Status::NameTaken) => Self::NameTaken,
+            CallError::Refused(Status::ReservedName) => Self::ReservedName,
+            CallError::Refused(Status::OfParos) => Self::OfParos,
             CallError::Refused(Status::UnknownTenant) => Self::UnknownTenant,
             CallError::Refused(Status::NotFound) => Self::NotFound,
             // No other status answers a call of a client.
@@ -250,8 +261,8 @@ impl<P: RpcProviders> Client<P> {
     ///
     /// # Errors
     ///
-    /// [`ClientError::NameTaken`] when the tenant exists already, or
-    /// another error of the call.
+    /// [`ClientError::NameTaken`] when the tenant exists already,
+    /// [`ClientError::ReservedName`] when the name is for Paros, or another error of the call.
     pub async fn create_tenant(&self, name: &TenantName) -> Result<TenantId, ClientError> {
         self.create_tenant_as(name, self.request()).await
     }
@@ -335,6 +346,7 @@ impl<'a, P: RpcProviders> Tenant<'a, P> {
     /// # Errors
     ///
     /// [`ClientError::NameTaken`] when the journal exists already,
+    /// [`ClientError::OfParos`] when the tenant belongs to Paros,
     /// [`ClientError::UnknownTenant`], or another error of the call.
     pub async fn create(&self, name: &JournalName) -> Result<JournalId, ClientError> {
         self.create_as(name, self.client.request()).await

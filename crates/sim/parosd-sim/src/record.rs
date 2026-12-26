@@ -4,7 +4,7 @@
 //! Six rules are judged here, at the moment that a machine breaks one:
 //!
 //! - **One cell.** The machines that hold a plan hold the same one. Each
-//!   plan has a random cell tenant, and each task names it.
+//!   plan has a random id for the tenant `paros`, and each task names it.
 //! - **Only what is booked.** A machine runs a task of a tenant only when the
 //!   control journal books that task at its address.
 //! - **A store is formatted once.** A node or a matchmaker never finds its

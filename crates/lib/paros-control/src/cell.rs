@@ -63,4 +63,4 @@ pub use plan::{CellIds, Plan, WriteLimits};
 pub use reign::{Answer, Reign, Step, Turn};
 pub use shape::{IndexRole, IndexSeat, Shape};
 pub use state::{Cell, Creation, Machine, Missing};
-pub use tenant::{JournalEntry, Namespace, Tenant};
+pub use tenant::{Birth, JournalEntry, Namespace, Owner, Tenant};

@@ -18,8 +18,8 @@ use moonpool_rpc::IncomingRequest;
 use paros_consensus::journal::Seq;
 use paros_control::cell::health::TaskHealth;
 use paros_control::cell::{
-    self, Cell, CellId, Done, JournalName, MachineId, Manifest, NamespacePath, Refusal, RequestId,
-    Task, TenantName, View,
+    self, Cell, CellId, Done, JournalName, MachineId, Manifest, NamespacePath, Owner, Refusal,
+    RequestId, Task, TenantName, View,
 };
 use paros_protocol::{
     CatalogRef, CatalogRequest, CellControllerRef, CellControllerRequest, CreateReply,
@@ -255,7 +255,9 @@ pub fn list_tenants(cell: Option<&Cell>, request: &ListTenantsRequest) -> ListRe
     let Some(cell) = current(cell, request.position) else {
         return ListReply::default();
     };
-    let tenants = cell.tenants().iter();
+    // No call reads the journals of the tenant `paros` by name yet, so it is not
+    // in the list.
+    let tenants = cell.tenants_of(Owner::Person);
     page(
         tenants.map(|(name, tenant)| (name.as_str(), tenant.id.0)),
         &request.after,
@@ -370,6 +372,10 @@ pub fn registration(request: &RegisterRequest) -> Option<(MachineId, std::net::S
 fn status(refusal: Refusal) -> Status {
     match refusal {
         Refusal::NameTaken => Status::NameTaken,
+        Refusal::ReservedName => Status::ReservedName,
+        // No call names a namespace yet: each one is about `default`. Only the
+        // tenant `paros` has none.
+        Refusal::OfParos | Refusal::UnknownNamespace => Status::OfParos,
         Refusal::UnknownTenant => Status::UnknownTenant,
         Refusal::Moved => Status::Moved,
         Refusal::Replaced => Status::Replaced,
@@ -379,8 +385,6 @@ fn status(refusal: Refusal) -> Status {
         | Refusal::UnknownMachine(_)
         | Refusal::Stale
         | Refusal::UnknownJournal
-        // No call names a namespace yet: each one is about `default`.
-        | Refusal::UnknownNamespace
         | Refusal::Seated
         | Refusal::UsedId
         | Refusal::TooFewMachines => Status::NotReady,
