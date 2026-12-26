@@ -1,5 +1,5 @@
 //! The requests that end in a record of the control journal, one at a time:
-//! the creation of a tenant, the creation of a journal, and the registration
+//! the creation of a tenant, of a namespace or of a journal, and the registration
 //! of a machine (`register.rs` says what that one checks). For a creation:
 //!
 //! 1. The controller reads the journal to its end, and looks for the request
@@ -21,11 +21,13 @@ use moonpool_rpc::{IncomingRequest, ReplyHandle, RpcMethod, RpcProviders};
 use paros_client::forming;
 use paros_consensus::journal::JournalId;
 use paros_control::cell::{
-    Answer, Cell, Command, Creation, Done, JournalName, MachineId, Refusal, Report, RequestId,
-    Step, TenantId, TenantName, View,
+    Answer, Cell, Command, Creation, Done, JournalName, MachineId, NamespacePath, Refusal, Report,
+    RequestId, Step, TenantId, TenantName, View,
 };
 use paros_metrics::Metrics;
-use paros_protocol::{CreateReply, CreateRequest, CreateTenantRequest, Status};
+use paros_protocol::{
+    CreateNamespaceRequest, CreateReply, CreateRequest, CreateTenantRequest, Status,
+};
 use paros_replicated_state_machine::journal::Journal;
 
 use super::health::ask;
@@ -60,8 +62,14 @@ pub(super) enum What {
         name: TenantName,
         request: RequestId,
     },
+    Namespace {
+        path: NamespacePath,
+        request: RequestId,
+        /// The controller must have read this record.
+        position: Option<u64>,
+    },
     Journal {
-        tenant: TenantName,
+        namespace: NamespacePath,
         name: JournalName,
         request: RequestId,
         /// The controller must have read this record.
@@ -98,13 +106,31 @@ impl<'a, T: LocalTimeProvider, N: Metrics> Asked<Caller<'a, T, N>> {
         M: RpcMethod<Request = CreateRequest, Reply = CreateReply>,
     {
         let IncomingRequest { request, reply } = asked;
-        let Some((tenant, name, id)) = answer::creation(&request) else {
+        let Some((namespace, name, id)) = answer::creation(&request) else {
             refuse(caller, reply);
             return None;
         };
         let what = What::Journal {
-            tenant,
+            namespace,
             name,
+            request: id,
+            position: request.position,
+        };
+        Some(Self::new(what, caller, replies(reply)))
+    }
+
+    /// The request to create a namespace. A bad one gets its answer here.
+    pub(super) fn namespace<M>(caller: Caller<'a, T, N>, asked: IncomingRequest<M>) -> Option<Self>
+    where
+        M: RpcMethod<Request = CreateNamespaceRequest, Reply = CreateReply>,
+    {
+        let IncomingRequest { request, reply } = asked;
+        let Some((path, id)) = answer::namespace_creation(&request) else {
+            refuse(caller, reply);
+            return None;
+        };
+        let what = What::Namespace {
+            path,
             request: id,
             position: request.position,
         };
@@ -283,9 +309,23 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
                     Err(refusal) => Next::Answer(Err(refusal)),
                 })
             }
+            What::Namespace {
+                path,
+                request,
+                position,
+            } => {
+                let Some(cell) = answer::current(self.cell(), *position) else {
+                    return Ok(Next::NotReady);
+                };
+                Ok(match cell.create_namespace(path, *request) {
+                    Ok(Creation::Done(known)) => Next::Answer(Ok(Done::CreatedNamespace(known))),
+                    Ok(Creation::Write(command)) => Next::Write(Box::new(command)),
+                    Err(refusal) => Next::Answer(Err(refusal)),
+                })
+            }
             What::Machine { machine, socket } => Ok(self.registration(*machine, *socket).await),
             What::Journal {
-                tenant,
+                namespace,
                 name,
                 request,
                 position,
@@ -296,7 +336,7 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
                 let place = |answers: &dyn Fn(MachineId) -> bool| {
                     draw(|| {
                         let id = JournalId(random.random());
-                        cell.create(tenant, name, *request, id, answers)
+                        cell.create(namespace, name, *request, id, answers)
                     })
                 };
                 // A name that is taken needs no machine.

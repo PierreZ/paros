@@ -196,6 +196,14 @@ pub enum Break {
     /// the call: it shows that the judge sees such an answer. The check itself has the
     /// test `a_machine_and_a_call_for_another_cell_are_refused` of parosd.
     ServesAnyCell,
+    /// The controller does not look at the owner of a tenant, so a person creates in
+    /// the tenant `paros`. The harness changes the tenant of the question: it shows
+    /// that the judge sees such an answer. The check itself has its tests in
+    /// paros-control.
+    ServesAnyOwner,
+    /// The client of a person does not look at the owner of a journal, and writes
+    /// to one of Paros.
+    WritesToAnyOwner,
     /// The operator gives a machine the machines of two cells and not the id of its
     /// own one. An empty machine can then enter the other cell.
     NamesNoCell,
@@ -288,6 +296,8 @@ impl Break {
             | Self::OpensByNameAlone
             | Self::ListsAnOldState
             | Self::ServesAnyCell
+            | Self::ServesAnyOwner
+            | Self::WritesToAnyOwner
             | Self::NamesNoCell
             | Self::StoresAnotherValue
             | Self::ForgetsARecord

@@ -122,7 +122,9 @@ struct Inner {
 /// The request of a record of the control journal.
 fn request(record: &[u8]) -> Option<RequestId> {
     match command(record)? {
-        Command::Create { request, .. } | Command::CreateTenant { request, .. } => Some(request),
+        Command::Create { request, .. }
+        | Command::CreateNamespace { request, .. }
+        | Command::CreateTenant { request, .. } => Some(request),
         _ => None,
     }
 }
@@ -856,7 +858,9 @@ pub fn same_request(record: &[u8], first: RequestId) -> Option<Vec<u8>> {
 pub fn other_request(record: &[u8]) -> Option<Vec<u8>> {
     let mut command = command(record)?;
     match &mut command {
-        Command::Create { request, .. } | Command::CreateTenant { request, .. } => {
+        Command::Create { request, .. }
+        | Command::CreateNamespace { request, .. }
+        | Command::CreateTenant { request, .. } => {
             request.0 = !request.0;
         }
         _ => return None,
@@ -868,7 +872,9 @@ pub fn other_request(record: &[u8]) -> Option<Vec<u8>> {
 mod tests {
     use std::net::SocketAddr;
 
-    use paros_control::cell::{CellId, CellIds, JournalName, TenantId, UniverseId, WriteLimits};
+    use paros_control::cell::{
+        CellId, CellIds, JournalName, NamespaceName, TenantId, UniverseId, WriteLimits,
+    };
 
     use super::*;
 
@@ -945,6 +951,7 @@ mod tests {
         let booking = Cell::formed(&plan).control().clone();
         let member = *booking.nodes.members.values().next().expect("a member");
         let record = encoded(&Command::Create {
+            namespace: NamespaceName::default(),
             name: JournalName::new("one").expect("a name"),
             request: RequestId(1),
             booking,

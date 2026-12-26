@@ -26,8 +26,8 @@ use moonpool_sim::{
     Workload,
 };
 use paros_client::{
-    ClientError, Journal, JournalError, JournalName, LeaderUuid, Patience, Seq, TenantName, Value,
-    WriteLimits,
+    ClientError, Journal, JournalError, JournalName, LeaderUuid, NamespacePath, Patience, Seq,
+    TenantName, Value, WriteLimits,
 };
 use paros_control::cell::health::TaskHealth;
 use paros_journal::handle::CallError;
@@ -273,29 +273,33 @@ async fn write_with(
         return append_with(ctx, run, pen, values).await;
     }
     with_client(ctx, Patience::DEFAULT, async |client| {
-        on_journal(&client.tenant(acme()), &orders(), async |journal| {
-            let view = journal.view().await.map_err(failed)?;
-            let place = match view.leader {
-                Some(writer) if pen == Pen::TakesNoPlace => (writer, view.next_seq),
-                _ => {
-                    let view = journal.take_over().await.map_err(failed)?;
-                    (journal.writer().expect("it took over"), view.next_seq)
-                }
-            };
-            let write = async {
-                if pen == Pen::Library {
-                    return match journal.write(values).await {
-                        Ok(at) => Ok(Said::Committed(at.0)),
-                        Err(JournalError::Deposed) => Ok(Said::Refused),
-                        Err(error) => Err(failed(error)),
-                    };
-                }
-                break_a_rule(journal, pen, place, &values).await
-            };
-            let (said, cuts) = join(write, cut_at_random(ctx, run, 0.5, 8)).await;
-            cuts?;
-            said
-        })
+        on_journal(
+            &client.namespace(NamespacePath::default_of(acme())),
+            &orders(),
+            async |journal| {
+                let view = journal.view().await.map_err(failed)?;
+                let place = match view.leader {
+                    Some(writer) if pen == Pen::TakesNoPlace => (writer, view.next_seq),
+                    _ => {
+                        let view = journal.take_over().await.map_err(failed)?;
+                        (journal.writer().expect("it took over"), view.next_seq)
+                    }
+                };
+                let write = async {
+                    if pen == Pen::Library {
+                        return match journal.write(values).await {
+                            Ok(at) => Ok(Said::Committed(at.0)),
+                            Err(JournalError::Deposed) => Ok(Said::Refused),
+                            Err(error) => Err(failed(error)),
+                        };
+                    }
+                    break_a_rule(journal, pen, place, &values).await
+                };
+                let (said, cuts) = join(write, cut_at_random(ctx, run, 0.5, 8)).await;
+                cuts?;
+                said
+            },
+        )
         .await
     })
     .await
@@ -315,36 +319,40 @@ async fn append_with(
     with_client(ctx, Patience::DEFAULT, async |opens| {
         // The machines can need a moment before the first open.
         opens
-            .tenant(acme())
+            .namespace(NamespacePath::default_of(acme()))
             .describe(&orders())
             .await
             .map_err(failed)
     })
     .await?;
     with_client(ctx, once, async |client| {
-        on_journal(&client.tenant(acme()), &orders(), async |journal| {
-            let append = async {
-                let mut answer = if pen == Pen::Append {
-                    journal.append(records.clone()).await
-                } else {
-                    append_new(journal, &records).await
-                };
-                while let Err(JournalError::NoAnswer) = answer {
-                    answer = if pen == Pen::Append {
-                        let next = journal.append(records.clone()).await;
-                        assert!(matches!(next, Err(JournalError::Unsettled)), "{next:?}");
-                        let settled = journal.settle().await;
-                        settled.map(|at| at.expect("its outcome was not known"))
+        on_journal(
+            &client.namespace(NamespacePath::default_of(acme())),
+            &orders(),
+            async |journal| {
+                let append = async {
+                    let mut answer = if pen == Pen::Append {
+                        journal.append(records.clone()).await
                     } else {
                         append_new(journal, &records).await
                     };
-                }
-                answer.map(|at| Said::Committed(at.0)).map_err(failed)
-            };
-            let (said, cuts) = join(append, cut_at_random(ctx, run, 0.5, 8)).await;
-            cuts?;
-            said
-        })
+                    while let Err(JournalError::NoAnswer) = answer {
+                        answer = if pen == Pen::Append {
+                            let next = journal.append(records.clone()).await;
+                            assert!(matches!(next, Err(JournalError::Unsettled)), "{next:?}");
+                            let settled = journal.settle().await;
+                            settled.map(|at| at.expect("its outcome was not known"))
+                        } else {
+                            append_new(journal, &records).await
+                        };
+                    }
+                    answer.map(|at| Said::Committed(at.0)).map_err(failed)
+                };
+                let (said, cuts) = join(append, cut_at_random(ctx, run, 0.5, 8)).await;
+                cuts?;
+                said
+            },
+        )
         .await
     })
     .await
@@ -355,7 +363,7 @@ async fn append_new(
     journal: &Journal<'_, SimProviders>,
     records: &[Value],
 ) -> Result<Seq, JournalError> {
-    match journal.handle().append(records.to_vec()).await {
+    match journal.handle()?.append(records.to_vec()).await {
         Ok(written) => Ok(written.seq),
         Err(CallError::Unknown) => Err(JournalError::NoAnswer),
         Err(error) => Err(JournalError::Unexpected(error)),
@@ -371,7 +379,12 @@ async fn break_a_rule(
     records: &[Value],
 ) -> SimulationResult<Said> {
     loop {
-        match journal.handle().write(uuid, at, records.to_vec()).await {
+        match journal
+            .handle()
+            .map_err(failed)?
+            .write(uuid, at, records.to_vec())
+            .await
+        {
             Ok(written) => return Ok(Said::Committed(written.seq.0)),
             Err(CallError::Unknown) => match pen {
                 Pen::NoAnswerIsWritten => return Ok(Said::Committed(at.0)),
@@ -577,10 +590,18 @@ async fn many_pages(ctx: &SimContext) -> SimulationResult<()> {
 
     // The control: a client that stops at the first page.
     let page = with_client(ctx, Patience::DEFAULT, async |client| {
-        on_journal(&client.tenant(acme()), &orders(), async |journal| {
-            let page = journal.handle().read(Seq(0), usize::MAX).await;
-            page.map_err(|error| failed(format!("{error:?}")))
-        })
+        on_journal(
+            &client.namespace(NamespacePath::default_of(acme())),
+            &orders(),
+            async |journal| {
+                let page = journal
+                    .handle()
+                    .map_err(failed)?
+                    .read(Seq(0), usize::MAX)
+                    .await;
+                page.map_err(|error| failed(format!("{error:?}")))
+            },
+        )
         .await
     });
     let page = data::lines(&page.await?.records);
@@ -616,33 +637,41 @@ async fn many_pages(ctx: &SimContext) -> SimulationResult<()> {
     // cut at the records.
     let bytes = usize::try_from(WriteLimits::DEFAULT.bytes).expect("a small limit");
     with_client(ctx, Patience::DEFAULT, async |client| {
-        on_journal(&client.tenant(acme()), &orders(), async |journal| {
-            let start = journal.take_over().await.map_err(failed)?.next_seq;
-            let large = |byte: u8| Value::from(vec![byte; bytes / 2 + 1]);
-            let refused = journal.write(vec![large(0), large(1)]).await;
-            assert!(matches!(refused, Err(JournalError::TooLarge)));
-            for byte in 0..3 {
-                let at = journal.write(vec![large(byte)]).await.map_err(failed)?;
-                assert_eq!(at.0, start.0 + u64::from(byte));
-            }
-            let read = journal.read(start, Seq(u64::MAX)).await.map_err(failed)?;
-            assert_eq!(read.len(), 3);
-            assert!(
-                (0..3)
-                    .zip(&read)
-                    .all(|(byte, record)| *record == large(byte))
-            );
+        on_journal(
+            &client.namespace(NamespacePath::default_of(acme())),
+            &orders(),
+            async |journal| {
+                let start = journal.take_over().await.map_err(failed)?.next_seq;
+                let large = |byte: u8| Value::from(vec![byte; bytes / 2 + 1]);
+                let refused = journal.write(vec![large(0), large(1)]).await;
+                assert!(matches!(refused, Err(JournalError::TooLarge)));
+                for byte in 0..3 {
+                    let at = journal.write(vec![large(byte)]).await.map_err(failed)?;
+                    assert_eq!(at.0, start.0 + u64::from(byte));
+                }
+                let read = journal.read(start, Seq(u64::MAX)).await.map_err(failed)?;
+                assert_eq!(read.len(), 3);
+                assert!(
+                    (0..3)
+                        .zip(&read)
+                        .all(|(byte, record)| *record == large(byte))
+                );
 
-            // The writer trims the journal: a read below says so.
-            let writer = journal.writer().expect("it took over");
-            let end = Seq(start.0 + 3);
-            let trimmed = journal.handle().truncate(writer, start, end).await;
-            assert_eq!(trimmed.map(|view| view.first_seq), Ok(start));
-            let below = journal.read(Seq(0), end).await;
-            assert!(matches!(below, Err(JournalError::Trimmed(first)) if first == start));
-            assert_eq!(journal.view().await.map_err(failed)?.next_seq, end);
-            Ok(())
-        })
+                // The writer trims the journal: a read below says so.
+                let writer = journal.writer().expect("it took over");
+                let end = Seq(start.0 + 3);
+                let trimmed = journal
+                    .handle()
+                    .map_err(failed)?
+                    .truncate(writer, start, end)
+                    .await;
+                assert_eq!(trimmed.map(|view| view.first_seq), Ok(start));
+                let below = journal.read(Seq(0), end).await;
+                assert!(matches!(below, Err(JournalError::Trimmed(first)) if first == start));
+                assert_eq!(journal.view().await.map_err(failed)?.next_seq, end);
+                Ok(())
+            },
+        )
         .await
     })
     .await?;
@@ -784,43 +813,51 @@ async fn deposed(ctx: &SimContext, again: bool) -> SimulationResult<()> {
     let mut typed = Typed::default();
     let record = |name: &str| vec![name.to_owned()];
     with_client(ctx, Patience::DEFAULT, async |client| {
-        on_journal(&client.tenant(acme()), &orders(), async |journal| {
-            let early = journal.write(vec![value("early")]).await;
-            assert!(matches!(early, Err(JournalError::NotWriter)));
-            journal.take_over().await.map_err(failed)?;
-            let at = journal.write(vec![value("a-0")]).await.map_err(failed)?;
-            typed.0.push((record("a-0"), Said::Committed(at.0)));
-
-            // Nobody appends beside the writer.
-            let other = record("b-0");
-            let said = type_records(ctx, &other).await?;
-            assert_eq!(said, Said::Refused);
-            typed.0.push((other, said));
-
-            let other = with_client(ctx, Patience::DEFAULT, async |client| {
-                on_journal(&client.tenant(acme()), &orders(), async |journal| {
-                    journal.take_over().await.map_err(failed)?;
-                    journal.write(vec![value("b-1")]).await.map_err(failed)
-                })
-                .await
-            });
-            let at = other.await?;
-            assert_eq!(at, Seq(1));
-            typed.0.push((record("b-1"), Said::Committed(at.0)));
-
-            let late = journal.write(vec![value("a-1")]).await;
-            assert!(matches!(late, Err(JournalError::Deposed)), "{late:?}");
-            typed.0.push((record("a-1"), Said::Refused));
-            if again {
+        on_journal(
+            &client.namespace(NamespacePath::default_of(acme())),
+            &orders(),
+            async |journal| {
+                let early = journal.write(vec![value("early")]).await;
+                assert!(matches!(early, Err(JournalError::NotWriter)));
                 journal.take_over().await.map_err(failed)?;
-                journal.write(vec![value("a-1")]).await.map_err(failed)?;
-            }
-            let last = journal.write(vec![value("a-2")]).await;
-            assert_eq!(matches!(last, Err(JournalError::NotWriter)), !again);
-            let said = last.map_or(Said::NotSent, |at| Said::Committed(at.0));
-            typed.0.push((record("a-2"), said));
-            Ok(())
-        })
+                let at = journal.write(vec![value("a-0")]).await.map_err(failed)?;
+                typed.0.push((record("a-0"), Said::Committed(at.0)));
+
+                // Nobody appends beside the writer.
+                let other = record("b-0");
+                let said = type_records(ctx, &other).await?;
+                assert_eq!(said, Said::Refused);
+                typed.0.push((other, said));
+
+                let other = with_client(ctx, Patience::DEFAULT, async |client| {
+                    on_journal(
+                        &client.namespace(NamespacePath::default_of(acme())),
+                        &orders(),
+                        async |journal| {
+                            journal.take_over().await.map_err(failed)?;
+                            journal.write(vec![value("b-1")]).await.map_err(failed)
+                        },
+                    )
+                    .await
+                });
+                let at = other.await?;
+                assert_eq!(at, Seq(1));
+                typed.0.push((record("b-1"), Said::Committed(at.0)));
+
+                let late = journal.write(vec![value("a-1")]).await;
+                assert!(matches!(late, Err(JournalError::Deposed)), "{late:?}");
+                typed.0.push((record("a-1"), Said::Refused));
+                if again {
+                    journal.take_over().await.map_err(failed)?;
+                    journal.write(vec![value("a-1")]).await.map_err(failed)?;
+                }
+                let last = journal.write(vec![value("a-2")]).await;
+                assert_eq!(matches!(last, Err(JournalError::NotWriter)), !again);
+                let said = last.map_or(Said::NotSent, |at| Said::Committed(at.0));
+                typed.0.push((record("a-2"), said));
+                Ok(())
+            },
+        )
         .await
     })
     .await?;
@@ -833,25 +870,29 @@ async fn deposed(ctx: &SimContext, again: bool) -> SimulationResult<()> {
 async fn is_whole(ctx: &SimContext, back: SocketAddr) -> SimulationResult<()> {
     let call = Patience::DEFAULT.call;
     with_client(ctx, Patience::DEFAULT, async |client| {
-        on_journal(&client.tenant(acme()), &orders(), async |journal| {
-            let end = ctx.time().now() + HEALS;
-            loop {
-                let report = client.calls().report(back, call).await;
-                let runs = report.as_ref().is_some_and(|one| {
-                    let runs = one.tasks.values().all(|task| *task == TaskHealth::Runs);
-                    one.position.is_some() && !one.tasks.is_empty() && runs
-                });
-                let members = journal.handle().members().await;
-                if runs && members.as_ref().is_ok_and(|now| !now.moving) {
-                    return Ok(());
+        on_journal(
+            &client.namespace(NamespacePath::default_of(acme())),
+            &orders(),
+            async |journal| {
+                let end = ctx.time().now() + HEALS;
+                loop {
+                    let report = client.calls().report(back, call).await;
+                    let runs = report.as_ref().is_some_and(|one| {
+                        let runs = one.tasks.values().all(|task| *task == TaskHealth::Runs);
+                        one.position.is_some() && !one.tasks.is_empty() && runs
+                    });
+                    let members = journal.handle().map_err(failed)?.members().await;
+                    if runs && members.as_ref().is_ok_and(|now| !now.moving) {
+                        return Ok(());
+                    }
+                    if ctx.time().now() >= end {
+                        let now = format!("{back} reports {report:?}, the members are {members:?}");
+                        return Err(failed(format!("the journal never heals: {now}")));
+                    }
+                    ctx.time().sleep(POLL).await.map_err(failed)?;
                 }
-                if ctx.time().now() >= end {
-                    let now = format!("{back} reports {report:?}, the members are {members:?}");
-                    return Err(failed(format!("the journal never heals: {now}")));
-                }
-                ctx.time().sleep(POLL).await.map_err(failed)?;
-            }
-        })
+            },
+        )
         .await
     })
     .await
@@ -861,7 +902,7 @@ async fn is_whole(ctx: &SimContext, back: SocketAddr) -> SimulationResult<()> {
 /// go on, and each one ends before its patience does.
 async fn one_machine_dies(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     let of = with_client(ctx, Patience::DEFAULT, async |client| {
-        let tenant = client.tenant(acme());
+        let tenant = client.namespace(NamespacePath::default_of(acme()));
         tenant.describe(&orders()).await.map_err(failed)
     })
     .await?;
@@ -907,59 +948,63 @@ async fn no_answer(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
         ..Patience::DEFAULT
     };
     with_client(ctx, once, async |client| {
-        on_journal(&client.tenant(acme()), &orders(), async |journal| {
-            journal.take_over().await.map_err(failed)?;
-            // The one round ends before the cut does. The journal opens
-            // again, and the write goes again.
-            let old = journal.handle().clone();
-            let handle_waits = WriteLimits::DEFAULT.tunables().call_timeout;
-            cut(ctx, &run.machines, handle_waits + once.pause * 3).await?;
-            let at = journal.write(vec![value("one")]).await.map_err(failed)?;
-            assert_eq!(at, Seq(0));
-            // Nobody receives for the old handle any more.
-            let answer = old.read(Seq(0), 1).await;
-            assert_eq!(answer, Err(CallError::Unknown), "it did not open again");
-            let at = journal.write(vec![value("two")]).await.map_err(failed)?;
-            assert_eq!(at, Seq(1));
+        on_journal(
+            &client.namespace(NamespacePath::default_of(acme())),
+            &orders(),
+            async |journal| {
+                journal.take_over().await.map_err(failed)?;
+                // The one round ends before the cut does. The journal opens
+                // again, and the write goes again.
+                let old = journal.handle().map_err(failed)?.clone();
+                let handle_waits = WriteLimits::DEFAULT.tunables().call_timeout;
+                cut(ctx, &run.machines, handle_waits + once.pause * 3).await?;
+                let at = journal.write(vec![value("one")]).await.map_err(failed)?;
+                assert_eq!(at, Seq(0));
+                // Nobody receives for the old handle any more.
+                let answer = old.read(Seq(0), 1).await;
+                assert_eq!(answer, Err(CallError::Unknown), "it did not open again");
+                let at = journal.write(vec![value("two")]).await.map_err(failed)?;
+                assert_eq!(at, Seq(1));
 
-            // Nothing answers for longer than the patience: the program does
-            // not know, and it is no writer.
-            let long = Duration::from_secs(20);
-            cut(ctx, &run.machines, long).await?;
-            let unknown = journal.write(vec![value("three")]).await;
-            assert!(matches!(unknown, Err(JournalError::NoAnswer)));
-            let next = journal.write(vec![value("four")]).await;
-            assert!(matches!(next, Err(JournalError::NotWriter)));
-            ctx.time().sleep(long).await.map_err(failed)?;
-            while let Err(error) = journal.take_over().await {
-                // One machine can refuse a call while the others are still
-                // silent. Both errors say: ask again.
-                let again = matches!(
-                    error,
-                    JournalError::NoAnswer | JournalError::Open(ClientError::NotReady)
-                );
-                assert!(again, "{error}");
-            }
-            let read = journal.read(Seq(0), Seq(u64::MAX)).await.map_err(failed)?;
-            // The third record can be there, one time.
-            let records = ["one", "two", "three"].map(value);
-            assert!(read == records || read == records[..2], "{read:?}");
+                // Nothing answers for longer than the patience: the program does
+                // not know, and it is no writer.
+                let long = Duration::from_secs(20);
+                cut(ctx, &run.machines, long).await?;
+                let unknown = journal.write(vec![value("three")]).await;
+                assert!(matches!(unknown, Err(JournalError::NoAnswer)));
+                let next = journal.write(vec![value("four")]).await;
+                assert!(matches!(next, Err(JournalError::NotWriter)));
+                ctx.time().sleep(long).await.map_err(failed)?;
+                while let Err(error) = journal.take_over().await {
+                    // One machine can refuse a call while the others are still
+                    // silent. Both errors say: ask again.
+                    let again = matches!(
+                        error,
+                        JournalError::NoAnswer | JournalError::Open(ClientError::NotReady)
+                    );
+                    assert!(again, "{error}");
+                }
+                let read = journal.read(Seq(0), Seq(u64::MAX)).await.map_err(failed)?;
+                // The third record can be there, one time.
+                let records = ["one", "two", "three"].map(value);
+                assert!(read == records || read == records[..2], "{read:?}");
 
-            // The program drops a write that left: it is no writer, and only
-            // a new take over ends the doubt.
-            let dropped = journal.write(vec![value("five")]).now_or_never();
-            assert!(dropped.is_none(), "{dropped:?}");
-            let next = journal.write(vec![value("six")]).await;
-            assert!(matches!(next, Err(JournalError::NotWriter)), "{next:?}");
-            let end = journal.take_over().await.map_err(failed)?.next_seq;
-            let at = journal.write(vec![value("seven")]).await;
-            assert_eq!(at.map_err(failed)?, end);
-            let after = Seq(read.len() as u64);
-            let read = journal.read(after, Seq(u64::MAX)).await.map_err(failed)?;
-            let records = ["five", "seven"].map(value);
-            assert!(read == records || read == records[1..], "{read:?}");
-            Ok(())
-        })
+                // The program drops a write that left: it is no writer, and only
+                // a new take over ends the doubt.
+                let dropped = journal.write(vec![value("five")]).now_or_never();
+                assert!(dropped.is_none(), "{dropped:?}");
+                let next = journal.write(vec![value("six")]).await;
+                assert!(matches!(next, Err(JournalError::NotWriter)), "{next:?}");
+                let end = journal.take_over().await.map_err(failed)?.next_seq;
+                let at = journal.write(vec![value("seven")]).await;
+                assert_eq!(at.map_err(failed)?, end);
+                let after = Seq(read.len() as u64);
+                let read = journal.read(after, Seq(u64::MAX)).await.map_err(failed)?;
+                let records = ["five", "seven"].map(value);
+                assert!(read == records || read == records[1..], "{read:?}");
+                Ok(())
+            },
+        )
         .await
     })
     .await
@@ -1030,48 +1075,52 @@ async fn released_claim(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     };
     let handle_waits = WriteLimits::DEFAULT.tunables().call_timeout;
     with_client(ctx, once, async |client| {
-        on_journal(&client.tenant(acme()), &orders(), async |journal| {
-            for _ in 0..CUT_CLAIMS {
-                let before = match journal.view().await {
-                    Ok(view) => view.leader,
-                    Err(JournalError::NoAnswer) => continue,
-                    Err(error) => return Err(failed(error)),
-                };
-                run.lock().released = None;
-                let began = ctx.time().now();
-                let cuts = async {
-                    let wait = Duration::from_micros(ctx.random().random_range(0..100_000));
-                    ctx.time().sleep(wait).await.map_err(failed)?;
-                    cut(ctx, &run.machines, handle_waits + once.pause * 3).await
-                };
-                let (taken, cuts) = join(journal.take_over(), cuts).await;
-                cuts?;
-                let took = ctx.time().now().saturating_sub(began);
-                let released = run.lock().released;
-                heal(ctx, &run.machines).await?;
-                let end = match taken {
-                    Ok(view) => view.next_seq,
-                    Err(JournalError::NoAnswer | JournalError::Busy) => continue,
-                    Err(error) => return Err(failed(error)),
-                };
-                // A take over that ended in time had its answer. A release
-                // of the writer from before says nothing of the claim.
-                if took < handle_waits || released.is_none() || released == before {
-                    continue;
+        on_journal(
+            &client.namespace(NamespacePath::default_of(acme())),
+            &orders(),
+            async |journal| {
+                for _ in 0..CUT_CLAIMS {
+                    let before = match journal.view().await {
+                        Ok(view) => view.leader,
+                        Err(JournalError::NoAnswer) => continue,
+                        Err(error) => return Err(failed(error)),
+                    };
+                    run.lock().released = None;
+                    let began = ctx.time().now();
+                    let cuts = async {
+                        let wait = Duration::from_micros(ctx.random().random_range(0..100_000));
+                        ctx.time().sleep(wait).await.map_err(failed)?;
+                        cut(ctx, &run.machines, handle_waits + once.pause * 3).await
+                    };
+                    let (taken, cuts) = join(journal.take_over(), cuts).await;
+                    cuts?;
+                    let took = ctx.time().now().saturating_sub(began);
+                    let released = run.lock().released;
+                    heal(ctx, &run.machines).await?;
+                    let end = match taken {
+                        Ok(view) => view.next_seq,
+                        Err(JournalError::NoAnswer | JournalError::Busy) => continue,
+                        Err(error) => return Err(failed(error)),
+                    };
+                    // A take over that ended in time had its answer. A release
+                    // of the writer from before says nothing of the claim.
+                    if took < handle_waits || released.is_none() || released == before {
+                        continue;
+                    }
+                    match journal.write(vec![value("one")]).await {
+                        Ok(at) => assert_eq!(at, end),
+                        // The other program released this claim too.
+                        Err(JournalError::Deposed) => continue,
+                        Err(error) => return Err(failed(error)),
+                    }
+                    if journal.writer() == released {
+                        return Err(failed("leads again: a released writer"));
+                    }
+                    return Ok(());
                 }
-                match journal.write(vec![value("one")]).await {
-                    Ok(at) => assert_eq!(at, end),
-                    // The other program released this claim too.
-                    Err(JournalError::Deposed) => continue,
-                    Err(error) => return Err(failed(error)),
-                }
-                if journal.writer() == released {
-                    return Err(failed("leads again: a released writer"));
-                }
-                return Ok(());
-            }
-            Err(failed("no cut hit the answer of a claim"))
-        })
+                Err(failed("no cut hit the answer of a claim"))
+            },
+        )
         .await
     })
     .await
@@ -1081,22 +1130,30 @@ async fn released_claim(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
 /// that client ended.
 async fn release_all(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     with_client(ctx, Patience::DEFAULT, async |client| {
-        on_journal(&client.tenant(acme()), &orders(), async |journal| {
-            while !run.lock().over {
-                ctx.time().sleep(POLL).await.map_err(failed)?;
-                if !run.machines.is_cut() {
-                    continue;
+        on_journal(
+            &client.namespace(NamespacePath::default_of(acme())),
+            &orders(),
+            async |journal| {
+                while !run.lock().over {
+                    ctx.time().sleep(POLL).await.map_err(failed)?;
+                    if !run.machines.is_cut() {
+                        continue;
+                    }
+                    let Some(leader) = journal.view().await.map_err(failed)?.leader else {
+                        continue;
+                    };
+                    let ended = journal
+                        .handle()
+                        .map_err(failed)?
+                        .set_leader(None, Some(leader))
+                        .await;
+                    if ended.is_ok() {
+                        run.lock().released = Some(leader);
+                    }
                 }
-                let Some(leader) = journal.view().await.map_err(failed)?.leader else {
-                    continue;
-                };
-                let ended = journal.handle().set_leader(None, Some(leader)).await;
-                if ended.is_ok() {
-                    run.lock().released = Some(leader);
-                }
-            }
-            Ok(())
-        })
+                Ok(())
+            },
+        )
         .await
     })
     .await
@@ -1157,16 +1214,20 @@ async fn claimed_command(ctx: &SimContext) -> SimulationResult<()> {
             type_records(ctx, &records).await
         };
         let other = with_client(ctx, Patience::DEFAULT, async |client| {
-            on_journal(&client.tenant(acme()), &orders(), async |journal| {
-                loop {
-                    let me = journal.take_over().await.map_err(failed)?.leader;
-                    let me = me.expect("this program claimed it");
-                    let view = journal.release(me).await.map_err(failed)?;
-                    if view.leader.is_some() {
-                        return Err::<(), _>(failed("nobody else claims it"));
+            on_journal(
+                &client.namespace(NamespacePath::default_of(acme())),
+                &orders(),
+                async |journal| {
+                    loop {
+                        let me = journal.take_over().await.map_err(failed)?.leader;
+                        let me = me.expect("this program claimed it");
+                        let view = journal.release(me).await.map_err(failed)?;
+                        if view.leader.is_some() {
+                            return Err::<(), _>(failed("nobody else claims it"));
+                        }
                     }
-                }
-            })
+                },
+            )
             .await
         });
         let said = match select(pin!(command), pin!(other)).await {
@@ -1199,46 +1260,50 @@ async fn unsettled_append(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
         ..Patience::DEFAULT
     };
     with_client(ctx, once, async |client| {
-        on_journal(&client.tenant(acme()), &orders(), async |journal| {
-            assert!(matches!(journal.settle().await, Ok(None)));
-            let at = journal.append(vec![value("one")]).await.map_err(failed)?;
-            assert_eq!(at, Seq(0));
+        on_journal(
+            &client.namespace(NamespacePath::default_of(acme())),
+            &orders(),
+            async |journal| {
+                assert!(matches!(journal.settle().await, Ok(None)));
+                let at = journal.append(vec![value("one")]).await.map_err(failed)?;
+                assert_eq!(at, Seq(0));
 
-            // The program drops an append that left.
-            let dropped = journal.append(vec![value("two")]).now_or_never();
-            assert!(dropped.is_none(), "{dropped:?}");
-            let next = journal.append(vec![value("no")]).await;
-            assert!(matches!(next, Err(JournalError::Unsettled)), "{next:?}");
-            assert_eq!(journal.settle().await.map_err(failed)?, Some(Seq(1)));
-            assert!(matches!(journal.settle().await, Ok(None)));
+                // The program drops an append that left.
+                let dropped = journal.append(vec![value("two")]).now_or_never();
+                assert!(dropped.is_none(), "{dropped:?}");
+                let next = journal.append(vec![value("no")]).await;
+                assert!(matches!(next, Err(JournalError::Unsettled)), "{next:?}");
+                assert_eq!(journal.settle().await.map_err(failed)?, Some(Seq(1)));
+                assert!(matches!(journal.settle().await, Ok(None)));
 
-            // An append with no answer, and the journal is open.
-            unanswered(ctx, run, journal, "three").await?;
-            assert_eq!(journal.settle().await.map_err(failed)?, Some(Seq(2)));
+                // An append with no answer, and the journal is open.
+                unanswered(ctx, run, journal, "three").await?;
+                assert_eq!(journal.settle().await.map_err(failed)?, Some(Seq(2)));
 
-            // The same, on a journal that another program claimed.
-            let claimed = parosctl(ctx, &["journal", "claim", ORDERS]).await?;
-            claimed.map_err(failed)?;
-            unanswered(ctx, run, journal, "four").await?;
-            let settled = journal.settle().await;
-            assert!(matches!(settled, Err(JournalError::Claimed)), "{settled:?}");
-            assert!(matches!(journal.settle().await, Ok(None)));
+                // The same, on a journal that another program claimed.
+                let claimed = parosctl(ctx, &["journal", "claim", ORDERS]).await?;
+                claimed.map_err(failed)?;
+                unanswered(ctx, run, journal, "four").await?;
+                let settled = journal.settle().await;
+                assert!(matches!(settled, Err(JournalError::Claimed)), "{settled:?}");
+                assert!(matches!(journal.settle().await, Ok(None)));
 
-            // The one round of the release ends before the cut does. The
-            // journal opens again, and the release goes again.
-            let writer = journal.view().await.map_err(failed)?.leader;
-            let writer = writer.expect("it is claimed");
-            let old = journal.handle().clone();
-            let handle_waits = WriteLimits::DEFAULT.tunables().call_timeout;
-            cut(ctx, &run.machines, handle_waits + once.pause * 3).await?;
-            let released = journal.release(writer).await.map_err(failed)?;
-            assert_eq!(released.leader, None);
-            let answer = old.read(Seq(0), 1).await;
-            assert_eq!(answer, Err(CallError::Unknown), "it did not open again");
-            let at = journal.append(vec![value("five")]).await.map_err(failed)?;
-            assert_eq!(at, Seq(3));
-            Ok(())
-        })
+                // The one round of the release ends before the cut does. The
+                // journal opens again, and the release goes again.
+                let writer = journal.view().await.map_err(failed)?.leader;
+                let writer = writer.expect("it is claimed");
+                let old = journal.handle().map_err(failed)?.clone();
+                let handle_waits = WriteLimits::DEFAULT.tunables().call_timeout;
+                cut(ctx, &run.machines, handle_waits + once.pause * 3).await?;
+                let released = journal.release(writer).await.map_err(failed)?;
+                assert_eq!(released.leader, None);
+                let answer = old.read(Seq(0), 1).await;
+                assert_eq!(answer, Err(CallError::Unknown), "it did not open again");
+                let at = journal.append(vec![value("five")]).await.map_err(failed)?;
+                assert_eq!(at, Seq(3));
+                Ok(())
+            },
+        )
         .await
     })
     .await?;
@@ -1345,7 +1410,7 @@ async fn time_limit(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     // Four machines with a node of the journal are down, and the other one
     // answers: a command makes several calls, and the limit is for all of them.
     let of = with_client(ctx, Patience::DEFAULT, async |client| {
-        let tenant = client.tenant(acme());
+        let tenant = client.namespace(NamespacePath::default_of(acme()));
         tenant.describe(&orders()).await.map_err(failed)
     })
     .await?;

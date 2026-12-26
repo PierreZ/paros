@@ -13,8 +13,8 @@ use std::task::{Context, Poll, Waker};
 
 use paros_consensus::journal::{JournalId, LeaderUuid};
 use paros_control::cell::{
-    Cell, CellId, CellIds, Creation, Done, JournalName, MachineId, Manifest, Plan, Refusal,
-    RequestId, Start, TenantId, TenantName, UniverseId, WriteLimits, work,
+    Cell, CellId, CellIds, Creation, Done, JournalName, MachineId, Manifest, NamespacePath, Plan,
+    Refusal, RequestId, Start, TenantId, TenantName, UniverseId, WriteLimits, work,
 };
 use paros_replicated_state_machine::journal::Journal;
 use paros_replicated_state_machine::journal::mem::MemJournal;
@@ -114,6 +114,8 @@ async fn run<J: Journal + Copy>(journal: J) {
     };
     assert_eq!(new.id, drawn);
     println!("tenant {acme} exists");
+    // It is born with the namespace `default`, where its journals go.
+    let acme = NamespacePath::default_of(acme);
 
     // A client creates a journal in it. The controller draws an id, places
     // the journal on machines that answer, and writes it.

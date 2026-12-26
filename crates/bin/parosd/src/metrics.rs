@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use moonpool_core::{LocalProviders, LocalTimeProvider, SystemProvider, SystemSample};
 use moonpool_rpc::{IncomingRequest, ReplyHandle, RpcMethod};
-use paros_control::cell::{Cell, Health, View};
+use paros_control::cell::{Cell, Health, Owner, View};
 use paros_journal::ports::Clock;
 use paros_journal::{measured, numbers};
 use paros_journal_moonpool::Traffic;
@@ -74,7 +74,7 @@ pub static MACHINES: Gauge<1> = Gauge::new(
 /// `paros.cell.tenants`
 pub static TENANTS: Gauge = Gauge::new(
     "paros.cell.tenants",
-    "Tenants of the cell, in the copy of the control journal of this machine.",
+    "Tenants of the cell without the one of Paros, in the copy of the control journal of this machine.",
     Unit::Count,
     &[],
 );
@@ -82,7 +82,7 @@ pub static TENANTS: Gauge = Gauge::new(
 /// `paros.cell.journals`
 pub static JOURNALS: Gauge = Gauge::new(
     "paros.cell.journals",
-    "Journals of the tenants of the cell, in the copy of the control journal of this machine.",
+    "Journals of these tenants, in the copy of the control journal of this machine. The control and election journals are not in it.",
     Unit::Count,
     &[],
 );
@@ -293,6 +293,9 @@ fn outcome(status: Status) -> &'static str {
         | Status::Moved
         | Status::Replaced
         | Status::UnknownTenant
+        | Status::UnknownNamespace
+        | Status::ReservedName
+        | Status::OfParos
         | Status::OtherCell => REFUSED,
     }
 }
@@ -354,6 +357,7 @@ impl Called for CatalogRequest {
         match self {
             Self::Open(request) => request.call(),
             Self::List(request) => request.call(),
+            Self::ListNamespaces(request) => request.call(),
             Self::ListTenants(request) => request.call(),
             Self::Plan(request) => request.call(),
             Self::Report(request) => request.call(),
@@ -375,6 +379,7 @@ impl Called for CellControllerRequest {
     fn call(&self) -> &'static str {
         match self {
             Self::Create(request) => request.call(),
+            Self::CreateNamespace(request) => request.call(),
             Self::CreateTenant(request) => request.call(),
             Self::Register(request) => request.call(),
             Self::Health(request) => request.call(),
@@ -443,9 +448,9 @@ pub(crate) fn starts(metrics: &impl Metrics) {
 
 /// The reader of the control journal gave `cell`.
 pub(crate) fn read(metrics: &impl Metrics, cell: &Cell) {
-    let tenants = cell.tenants();
-    let journals: usize = tenants.values().map(|tenant| tenant.journals.len()).sum();
-    TENANTS.set(metrics, [], tenants.len() as u64);
+    let tenants = cell.tenants_of(Owner::Person).map(|(_, tenant)| tenant);
+    let journals: usize = tenants.clone().map(|one| one.journals().count()).sum();
+    TENANTS.set(metrics, [], tenants.count() as u64);
     JOURNALS.set(metrics, [], journals as u64);
     POSITION.set(metrics, [], cell.position().0);
 }

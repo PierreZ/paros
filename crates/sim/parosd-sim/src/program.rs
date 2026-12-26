@@ -56,13 +56,14 @@ use moonpool_sim::{
 };
 use paros_client::{
     CallError as CallsError, Calls, Client, ClientError, Formed, InitError, JournalHandle,
-    JournalReceiver, Patience, forming, rpc_config,
+    JournalReceiver, ListedTenant, Patience, forming, rpc_config,
 };
 use paros_consensus::NodeId;
 use paros_consensus::journal::{JournalId, JournalView, Seq};
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
 use paros_control::cell::{
-    Booking, Cell, CellIds, Description, IndexRole, MachineId, Plan, Shape, Task, TenantName,
+    Booking, Cell, CellIds, Description, IndexRole, MachineId, NamespacePath, Owner, Plan, Shape,
+    Task,
 };
 use paros_journal::config::{JournalConfig, Role};
 use paros_journal::handle::{CallError, Handle};
@@ -75,6 +76,7 @@ use parosd::join::{self, JoinError};
 use crate::campaign::Tally;
 use crate::chain::{self, Chain, Writer};
 use crate::creator::{Created, Creator, JOURNALS, TENANT, asked_journals, journal_name, journals};
+use crate::guest::Guest;
 use crate::journals;
 use crate::line;
 use crate::neighbour::{self, LostCaller, NEIGHBOUR_PROGRAM, PROGRAM};
@@ -835,11 +837,13 @@ impl Runtime {
         let late = Box::pin(self.register_late(end));
         let stranger = self.stranger();
         let lost = LostCaller::new(&self.ctx, &self.rpc, self.planted);
-        let look = Box::pin(future::try_join4(
+        let guest = Guest::new(&self.ctx, &self.client, self.planted);
+        let look = Box::pin(future::try_join5(
             self.look_often(end),
             stranger.work(end),
             self.init_again(end),
             lost.work(end),
+            guest.work(end),
         ));
         future::try_join5(Box::pin(create), read, users, late, look)
             .await
@@ -1006,8 +1010,8 @@ impl Runtime {
             in_force("(cell)/control".to_owned(), cell.control()),
             in_force("(cell)/election".to_owned(), cell.election()),
         ];
-        for (name, tenant) in cell.tenants() {
-            for (journal, entry) in &tenant.journals {
+        for (name, tenant) in cell.tenants_of(Owner::Person) {
+            for (_, journal, entry) in tenant.journals() {
                 all.push(in_force(format!("{name}/{journal}"), &entry.booking));
             }
         }
@@ -1195,10 +1199,11 @@ impl Runtime {
                 }
                 Some(newest.0)
             }
-            _ => Some(created.entry.at.0),
+            _ => Some(created.at.0),
         };
         let request = OpenRequest {
-            tenant: created.tenant.to_string(),
+            tenant: created.path.tenant.to_string(),
+            namespace: created.path.namespace.to_string(),
             name: journal_name().to_string(),
             position,
             ..OpenRequest::default()
@@ -1211,9 +1216,7 @@ impl Runtime {
         let ask = |machine: SocketAddr| {
             let (calls, request) = (self.calls_once(machine), &request);
             // An `open` with a position gets "not ready" from an old state too.
-            let asked = position
-                .is_none()
-                .then_some((machine.ip(), created.entry.at));
+            let asked = position.is_none().then_some((machine.ip(), created.at));
             async move {
                 let open = calls.catalog(|at| at.open(), request);
                 self.record.while_open_waits(asked, open).await
@@ -1261,10 +1264,10 @@ impl Runtime {
         if known.is_none() {
             return Ok(());
         }
-        let Created { tenant, entry } = created;
+        let Created { path, entry, .. } = created;
         let id = entry.booking.journal;
-        let chain = self.chain(id, tenant.clone());
-        let of = self.client.tenant(tenant);
+        let chain = self.chain(id, path.clone());
+        let of = self.client.namespace(path);
         // Between two windows, half of the clients wait for the next one, so
         // that faults strike the opening too.
         if self.ctx.random().random_bool(0.5) {
@@ -1596,6 +1599,9 @@ impl Runtime {
         let stranger = self.stranger();
         self.step(State, "a stranger learns nothing", stranger.after(end))
             .await?;
+        let guest = Guest::new(&self.ctx, &self.client, self.planted);
+        self.step(State, "a person changes nothing of paros", guest.after(end))
+            .await?;
         LostCaller::new(&self.ctx, &self.rpc, self.planted)
             .after()
             .await?;
@@ -1668,7 +1674,7 @@ impl Runtime {
             self.step(Journals, "a created journal loses old ids", old)
                 .await?;
             let config = journal.config();
-            let chain = self.chain(config.journal, one.tenant.clone());
+            let chain = self.chain(config.journal, one.path.clone());
             let settled = self.settles_with(&chain, &config, end, false, &[]);
             self.step(Journals, "a created journal settles", settled)
                 .await?;
@@ -1704,7 +1710,7 @@ impl Runtime {
 
     /// A client that has only the name of `created` reads the whole journal.
     async fn reads_by_name(&self, created: Created, end: Duration) -> SimulationResult<()> {
-        let of = self.client.tenant(created.tenant);
+        let of = self.client.namespace(created.path);
         let (journal, receiver) = loop {
             if let Some(opened) = seen(of.open(&journal_name()).await)? {
                 break opened;
@@ -1791,7 +1797,7 @@ impl Runtime {
             ));
         };
         let config = self.cell().describe(&created.entry.booking).config();
-        let chain = self.chain(config.journal, created.tenant);
+        let chain = self.chain(config.journal, created.path);
         self.settles_with(&chain, &config, end, false, &[]).await?;
         self.record.count("journal created when machines came back");
         Ok(())
@@ -2135,11 +2141,12 @@ impl Runtime {
         if journals(cell).count() > 1 {
             self.record.count("two tenants use one name");
         }
-        let tenants: Vec<_> = cell.tenants().iter().collect();
-        let tenants: Vec<_> = tenants
-            .iter()
-            .map(|(name, one)| ((*name).clone(), one.id))
-            .collect();
+        let tenants = cell.tenants().iter().map(|(name, one)| ListedTenant {
+            name: name.clone(),
+            id: one.id,
+            owner: one.owner,
+        });
+        let tenants: Vec<_> = tenants.collect();
         for machine in self.running() {
             let client = self.client(vec![machine]);
             // Before the tenants: a machine reads the control journal again
@@ -2179,7 +2186,7 @@ impl Runtime {
             for created in journals(cell) {
                 // The tenant has this journal and no other one.
                 let id = created.entry.booking.journal;
-                let of = client.tenant(created.tenant);
+                let of = client.namespace(created.path);
                 let listed = loop {
                     match of.list().await {
                         Err(ClientError::NoAnswer | ClientError::NotReady) if !self.over(end) => {}
@@ -2987,10 +2994,10 @@ impl Runtime {
                 } else if booking.journal == plan.election().journal {
                     Pen::Candidates
                 } else {
-                    let mut tenants = cell.tenants().iter();
-                    let tenant = tenants.find(|(_, tenant)| tenant.id == booking.tenant);
-                    let (tenant, _) = tenant.expect("a journal has a tenant");
-                    let chain = self.chain(booking.journal, tenant.clone());
+                    let created = journals(cell)
+                        .find(|one| one.entry.booking.journal == booking.journal)
+                        .expect("a person created each other journal");
+                    let chain = self.chain(booking.journal, created.path);
                     let is_short = short.contains(&booking.journal);
                     let away = away(booking, back);
                     return (self.settles_with(&chain, &config, end, is_short, &away)).await;
@@ -3035,9 +3042,9 @@ impl Runtime {
         receiving(work, receiver).await
     }
 
-    /// The clients of the created journal `id` of `tenant`.
-    fn chain(&self, id: JournalId, tenant: TenantName) -> Chain {
-        Chain::new(&self.ctx, self.record.ledger(id), tenant, self.planted)
+    /// The clients of the created journal `id` of the namespace `path`.
+    fn chain(&self, id: JournalId, path: NamespacePath) -> Chain {
+        Chain::new(&self.ctx, self.record.ledger(id), path, self.planted)
     }
 
     /// [`Runtime::settles`], or [`Runtime::goes_on_alone`] when the journal is

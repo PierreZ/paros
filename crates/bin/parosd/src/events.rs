@@ -52,8 +52,7 @@ fn journal(manifest: &Manifest, cell: Option<&Cell>, task: Task) -> Option<Strin
         }
     }
     cell?.tenants().iter().find_map(|(tenant, held)| {
-        let mut journals = held.journals.iter();
-        let (name, _) = journals.find(|(_, entry)| is(&entry.booking))?;
+        let (_, name, _) = held.journals().find(|(_, _, entry)| is(&entry.booking))?;
         Some(format!("{tenant}/{name}"))
     })
 }

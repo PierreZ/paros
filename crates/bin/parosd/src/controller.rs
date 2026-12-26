@@ -191,6 +191,9 @@ impl Requests {
 fn refuse<P: RpcProviders, W: Watch>((caller, request): Request<'_, P, W>) {
     match request {
         CellControllerRequest::Create(asked) => caller.gets(asked.reply, &CreateReply::default()),
+        CellControllerRequest::CreateNamespace(asked) => {
+            caller.gets(asked.reply, &CreateReply::default());
+        }
         CellControllerRequest::CreateTenant(asked) => {
             caller.gets(asked.reply, &CreateReply::default());
         }
@@ -505,6 +508,7 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
         };
         let asked = match request {
             CellControllerRequest::Create(asked) => Asked::journal(caller, asked),
+            CellControllerRequest::CreateNamespace(asked) => Asked::namespace(caller, asked),
             CellControllerRequest::CreateTenant(asked) => Asked::tenant(caller, asked),
             CellControllerRequest::Register(asked) => Asked::machine(caller, asked),
             CellControllerRequest::Health(asked) => {

@@ -34,10 +34,10 @@ use paros_journal::wire::Members;
 use paros_journal_moonpool::JournalRpc;
 use paros_metrics::MemoryMetrics;
 use paros_protocol::{
-    CatalogClient, CellControllerClient, CreateRequest, CreateTenantRequest, FormRequest,
-    FormationClient, HealthRequest, ListRequest, ListTenantsRequest, MachinesRequest, OpenRequest,
-    PlanRequest, RegisterRequest, ReportRequest, Status, WHERE_IS, WhereIs, WhereReply,
-    WhereRequest,
+    CatalogClient, CellControllerClient, CreateNamespaceRequest, CreateRequest,
+    CreateTenantRequest, FormRequest, FormationClient, HealthRequest, ListNamespacesRequest,
+    ListRequest, ListTenantsRequest, MachinesRequest, OpenRequest, PlanRequest, RegisterRequest,
+    ReportRequest, Status, WHERE_IS, WhereIs, WhereReply, WhereRequest,
 };
 use parosctl::Cli;
 use parosctl::terminal::Terminal;
@@ -1252,6 +1252,75 @@ async fn where_is(
     }
 }
 
+/// Sends the request to `$service.$call()` until the network carries it: a call
+/// for another cell gets [`Status::OtherCell`].
+macro_rules! refused {
+    ($ctx:ident, $service:ident . $call:ident, $request:expr) => {{
+        let request = $request;
+        let reply = loop {
+            let service = $service.$call();
+            let asked = service.try_get_reply_within(&request, Patience::DEFAULT.call);
+            if let Ok(reply) = asked.await {
+                break reply;
+            }
+            $ctx.time().sleep(POLL).await.map_err(failed)?;
+        };
+        assert_eq!(reply.status(), Status::OtherCell, stringify!($call));
+    }};
+}
+
+/// The controller refuses each call for `cell`, which is not its own.
+async fn wrong_calls_of_the_controller(
+    ctx: &SimContext,
+    controller: &CellControllerClient<SimProviders>,
+    cell: u64,
+) -> SimulationResult<()> {
+    let tenant = || "intruder".to_owned();
+    refused!(ctx, controller.health, HealthRequest { cell });
+    refused!(
+        ctx,
+        controller.create_tenant,
+        CreateTenantRequest {
+            cell,
+            name: tenant(),
+            request: vec![7; 16]
+        }
+    );
+    refused!(
+        ctx,
+        controller.create_namespace,
+        CreateNamespaceRequest {
+            cell,
+            name: tenant(),
+            tenant: tenant(),
+            request: vec![9; 16],
+            position: None
+        }
+    );
+    refused!(
+        ctx,
+        controller.create,
+        CreateRequest {
+            cell,
+            name: tenant(),
+            tenant: tenant(),
+            namespace: tenant(),
+            request: vec![8; 16],
+            position: None
+        }
+    );
+    refused!(
+        ctx,
+        controller.register,
+        RegisterRequest {
+            cell,
+            machine: 9,
+            socket: socket(9).to_string()
+        }
+    );
+    Ok(())
+}
+
 /// Each call of a formed machine that carries another id, or none, gets
 /// `OtherCell` and changes nothing. [`Calls`] sends no such call to a machine
 /// that says its cell, so this one goes around it.
@@ -1260,21 +1329,6 @@ async fn wrong_calls(
     rpc: &RpcHandle<SimProviders>,
     calls: &Calls<SimProviders>,
 ) -> SimulationResult<()> {
-    /// Sends the request to `$service.$call()` until the network carries it.
-    macro_rules! refused {
-        ($service:ident . $call:ident, $request:expr) => {{
-            let request = $request;
-            let reply = loop {
-                let service = $service.$call();
-                let asked = service.try_get_reply_within(&request, Patience::DEFAULT.call);
-                if let Ok(reply) = asked.await {
-                    break reply;
-                }
-                ctx.time().sleep(POLL).await.map_err(failed)?;
-            };
-            assert_eq!(reply.status(), Status::OtherCell, stringify!($call));
-        }};
-    }
     let at = where_is(ctx, rpc, socket(3), |said| said.controller.is_some()).await?;
     let mine = at.cell.expect("a formed machine");
     assert_eq!(calls.cell(), Some(CellId(mine)));
@@ -1284,19 +1338,22 @@ async fn wrong_calls(
     let controller = CellControllerClient::bind(&controller, rpc).map_err(failed)?;
     for cell in [0, mine ^ 1] {
         let tenant = || "intruder".to_owned();
-        refused!(catalog.plan, PlanRequest { cell });
-        refused!(catalog.report, ReportRequest { cell });
-        refused!(catalog.machines, MachinesRequest { cell });
+        refused!(ctx, catalog.plan, PlanRequest { cell });
+        refused!(ctx, catalog.report, ReportRequest { cell });
+        refused!(ctx, catalog.machines, MachinesRequest { cell });
         refused!(
+            ctx,
             catalog.open,
             OpenRequest {
                 cell,
                 tenant: tenant(),
+                namespace: tenant(),
                 name: tenant(),
                 position: None
             }
         );
         refused!(
+            ctx,
             catalog.list,
             ListRequest {
                 cell,
@@ -1305,43 +1362,28 @@ async fn wrong_calls(
             }
         );
         refused!(
+            ctx,
+            catalog.list_namespaces,
+            ListNamespacesRequest {
+                cell,
+                tenant: tenant(),
+                ..ListNamespacesRequest::default()
+            }
+        );
+        refused!(
+            ctx,
             catalog.list_tenants,
             ListTenantsRequest {
                 cell,
                 ..ListTenantsRequest::default()
             }
         );
-        refused!(controller.health, HealthRequest { cell });
-        refused!(
-            controller.create_tenant,
-            CreateTenantRequest {
-                cell,
-                name: tenant(),
-                request: vec![7; 16]
-            }
-        );
-        refused!(
-            controller.create,
-            CreateRequest {
-                cell,
-                name: tenant(),
-                tenant: tenant(),
-                request: vec![8; 16],
-                position: None
-            }
-        );
-        refused!(
-            controller.register,
-            RegisterRequest {
-                cell,
-                machine: 9,
-                socket: socket(9).to_string()
-            }
-        );
+        wrong_calls_of_the_controller(ctx, &controller, cell).await?;
     }
     let request = ListTenantsRequest::default();
     let tenants = calls.catalog(|at| at.list_tenants(), &request).await;
-    assert_eq!(tenants.map_err(failed)?.page, Vec::new());
+    let page = tenants.map_err(failed)?.page;
+    assert!(page.iter().all(|one| one.of_paros), "{page:?}");
     assert!(!registered(calls).await?.contains(&9));
     Ok(())
 }

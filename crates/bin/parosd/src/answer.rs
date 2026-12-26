@@ -19,20 +19,21 @@ use moonpool_rpc::IncomingRequest;
 use paros_consensus::journal::Seq;
 use paros_control::cell::health::TaskHealth;
 use paros_control::cell::{
-    self, Cell, CellId, Done, JournalName, MachineId, Manifest, Refusal, RequestId, Task,
-    TenantName, View,
+    self, Cell, CellId, Done, JournalName, MachineId, Manifest, NamespaceName, NamespacePath,
+    Owner, Refusal, RequestId, Task, TenantName, View,
 };
 use paros_metrics::Metrics;
 use paros_protocol::{
-    CatalogRef, CatalogRequest, CellControllerRef, CellControllerRequest, CreateReply,
-    CreateRequest, CreateTenantRequest, FormationRef, Health, HealthReply, ListReply, ListRequest,
-    ListTenantsRequest, Listed, MachineHealth, MachineOf, MachinesReply, OpenReply, OpenRequest,
-    PlanReply, RegisterReply, RegisterRequest, ReportReply, Status, TaskReport, ToCell, WhereReply,
+    CatalogRef, CatalogRequest, CellControllerRef, CellControllerRequest, CreateNamespaceRequest,
+    CreateReply, CreateRequest, CreateTenantRequest, FormationRef, Health, HealthReply,
+    ListNamespacesRequest, ListReply, ListRequest, ListTenantsRequest, Listed, MachineHealth,
+    MachineOf, MachinesReply, OpenReply, OpenRequest, PlanReply, RegisterReply, RegisterRequest,
+    ReportReply, Status, TaskReport, ToCell, WhereReply,
 };
 
 use crate::metrics::Caller;
 
-/// The most names of one page of [`list`] and [`list_tenants`].
+/// The most names of one page of [`list`], [`list_namespaces`] and [`list_tenants`].
 pub const PAGE: usize = 1000;
 
 /// The answer to `WhereIs` of the machine that serves `catalog` and
@@ -81,6 +82,7 @@ pub(crate) fn catalog_of<T: LocalTimeProvider, M: Metrics>(
     let is_for = match &request {
         CatalogRequest::Open(asked) => is_for(cell, &asked.request),
         CatalogRequest::List(asked) => is_for(cell, &asked.request),
+        CatalogRequest::ListNamespaces(asked) => is_for(cell, &asked.request),
         CatalogRequest::ListTenants(asked) => is_for(cell, &asked.request),
         CatalogRequest::Plan(asked) => is_for(cell, &asked.request),
         CatalogRequest::Report(asked) => is_for(cell, &asked.request),
@@ -92,6 +94,7 @@ pub(crate) fn catalog_of<T: LocalTimeProvider, M: Metrics>(
     match request {
         CatalogRequest::Open(asked) => other_cell!(caller, asked.reply, OpenReply),
         CatalogRequest::List(asked) => other_cell!(caller, asked.reply, ListReply),
+        CatalogRequest::ListNamespaces(asked) => other_cell!(caller, asked.reply, ListReply),
         CatalogRequest::ListTenants(asked) => other_cell!(caller, asked.reply, ListReply),
         CatalogRequest::Plan(asked) => other_cell!(caller, asked.reply, PlanReply),
         CatalogRequest::Report(asked) => other_cell!(caller, asked.reply, ReportReply),
@@ -108,6 +111,7 @@ pub(crate) fn controller_of<T: LocalTimeProvider, M: Metrics>(
     let cell = Some(cell);
     let is_for = match &request {
         CellControllerRequest::Create(asked) => is_for(cell, &asked.request),
+        CellControllerRequest::CreateNamespace(asked) => is_for(cell, &asked.request),
         CellControllerRequest::CreateTenant(asked) => is_for(cell, &asked.request),
         CellControllerRequest::Register(asked) => is_for(cell, &asked.request),
         CellControllerRequest::Health(asked) => is_for(cell, &asked.request),
@@ -117,6 +121,9 @@ pub(crate) fn controller_of<T: LocalTimeProvider, M: Metrics>(
     }
     match request {
         CellControllerRequest::Create(asked) => other_cell!(caller, asked.reply, CreateReply),
+        CellControllerRequest::CreateNamespace(asked) => {
+            other_cell!(caller, asked.reply, CreateReply)
+        }
         CellControllerRequest::CreateTenant(asked) => other_cell!(caller, asked.reply, CreateReply),
         CellControllerRequest::Register(asked) => {
             let status = Status::OtherCell.into();
@@ -208,52 +215,87 @@ pub fn current(cell: Option<&Cell>, position: Option<u64>) -> Option<&Cell> {
     cell.filter(|cell| position.is_none_or(|position| cell.read(Seq(position))))
 }
 
+/// The namespace that two names of a request give, or `None` when one of them is
+/// no name.
+fn namespace(tenant: &str, namespace: &str) -> Option<NamespacePath> {
+    Some(NamespacePath {
+        tenant: TenantName::new(tenant)?,
+        namespace: NamespaceName::new(namespace)?,
+    })
+}
+
 /// The answer to `open`.
 #[must_use]
 pub fn open(cell: Option<&Cell>, request: &OpenRequest) -> OpenReply {
     let refused = |status: Status| OpenReply {
         status: status.into(),
-        description: Vec::new(),
+        ..OpenReply::default()
     };
-    let (tenant, name) = (
-        TenantName::new(&request.tenant),
-        JournalName::new(&request.name),
-    );
-    let Some((tenant, name)) = tenant.zip(name) else {
+    let path = namespace(&request.tenant, &request.namespace);
+    let Some((path, name)) = path.zip(JournalName::new(&request.name)) else {
         return refused(Status::BadRequest);
     };
     let Some(cell) = current(cell, request.position) else {
         return refused(Status::NotReady);
     };
-    match cell.open(&tenant, &name) {
+    match cell.open(&path, &name) {
         Err(refusal) => refused(status(refusal)),
         Ok(None) => refused(Status::NotFound),
         Ok(Some(description)) => OpenReply {
             status: Status::Done.into(),
             description: description.to_bytes(),
+            of_paros: cell.tenants()[&path.tenant].owner == Owner::Paros,
         },
+    }
+}
+
+/// The answer to a list that `refusal` ends.
+fn no_list(refusal: Status) -> ListReply {
+    ListReply {
+        status: refusal.into(),
+        ..ListReply::default()
     }
 }
 
 /// The answer to `list`.
 #[must_use]
 pub fn list(cell: Option<&Cell>, request: &ListRequest) -> ListReply {
-    let refused = |status: Status| ListReply {
-        status: status.into(),
-        ..ListReply::default()
-    };
-    let Some(tenant) = TenantName::new(&request.tenant) else {
-        return refused(Status::BadRequest);
+    let Some(path) = namespace(&request.tenant, &request.namespace) else {
+        return no_list(Status::BadRequest);
     };
     let Some(cell) = current(cell, request.position) else {
-        return refused(Status::NotReady);
+        return no_list(Status::NotReady);
+    };
+    let namespace = match cell.namespace(&path) {
+        Ok(namespace) => namespace,
+        Err(refusal) => return no_list(status(refusal)),
+    };
+    let journals = namespace.journals.iter().map(|(name, entry)| Listed {
+        name: name.to_string(),
+        id: entry.booking.journal.0,
+        ..Listed::default()
+    });
+    page(journals, &request.after)
+}
+
+/// The answer to `list_namespaces`.
+#[must_use]
+pub fn list_namespaces(cell: Option<&Cell>, request: &ListNamespacesRequest) -> ListReply {
+    let Some(tenant) = TenantName::new(&request.tenant) else {
+        return no_list(Status::BadRequest);
+    };
+    let Some(cell) = current(cell, request.position) else {
+        return no_list(Status::NotReady);
     };
     let Some(tenant) = cell.tenants().get(&tenant) else {
-        return refused(Status::UnknownTenant);
+        return no_list(Status::UnknownTenant);
     };
-    let journals = tenant.journals.iter();
-    let journals = journals.map(|(name, entry)| (name.as_str(), entry.booking.journal.0));
-    page(journals, &request.after)
+    let namespaces = tenant.namespaces.iter().map(|(name, one)| Listed {
+        name: name.to_string(),
+        pinned: one.pinned,
+        ..Listed::default()
+    });
+    page(namespaces, &request.after)
 }
 
 /// The answer to `list_tenants`.
@@ -262,11 +304,13 @@ pub fn list_tenants(cell: Option<&Cell>, request: &ListTenantsRequest) -> ListRe
     let Some(cell) = current(cell, request.position) else {
         return ListReply::default();
     };
-    let tenants = cell.tenants().iter();
-    page(
-        tenants.map(|(name, tenant)| (name.as_str(), tenant.id.0)),
-        &request.after,
-    )
+    let tenants = cell.tenants().iter().map(|(name, tenant)| Listed {
+        name: name.to_string(),
+        id: tenant.id.0,
+        of_paros: tenant.owner == Owner::Paros,
+        ..Listed::default()
+    });
+    page(tenants, &request.after)
 }
 
 /// The answer to `machines`.
@@ -300,6 +344,9 @@ pub(crate) fn catalog<T: LocalTimeProvider, M: Metrics>(
         CatalogRequest::ListTenants(asked) => {
             caller.gets(asked.reply, &list_tenants(cell, &asked.request));
         }
+        CatalogRequest::ListNamespaces(asked) => {
+            caller.gets(asked.reply, &list_namespaces(cell, &asked.request));
+        }
         CatalogRequest::Machines(asked) => caller.gets(asked.reply, &machines(cell)),
         // The machine answers it itself, with `report`.
         CatalogRequest::Report(_) => {}
@@ -313,11 +360,19 @@ pub(crate) fn is_enough(cell: &Cell, request: &CatalogRequest) -> bool {
     match request {
         CatalogRequest::Plan(_) | CatalogRequest::Report(_) | CatalogRequest::Machines(_) => true,
         CatalogRequest::Open(IncomingRequest { request, .. }) => {
-            let absent = [Status::NotFound, Status::UnknownTenant, Status::NotReady];
+            let absent = [
+                Status::NotFound,
+                Status::UnknownNamespace,
+                Status::UnknownTenant,
+                Status::NotReady,
+            ];
             let status = open(Some(cell), request).status;
             absent.iter().all(|absent| status != i32::from(*absent))
         }
         CatalogRequest::List(IncomingRequest { request, .. }) => {
+            namespace(&request.tenant, &request.namespace).is_none()
+        }
+        CatalogRequest::ListNamespaces(IncomingRequest { request, .. }) => {
             TenantName::new(&request.tenant).is_none()
         }
         CatalogRequest::ListTenants(_) => false,
@@ -325,15 +380,11 @@ pub(crate) fn is_enough(cell: &Cell, request: &CatalogRequest) -> bool {
 }
 
 /// The page of `named`, in the order of the names, that starts after `after`.
-fn page<'a>(named: impl Iterator<Item = (&'a str, u64)>, after: &str) -> ListReply {
-    let mut rest = named.filter(|(name, _)| *name > after);
-    let page = rest.by_ref().take(PAGE).map(|(name, id)| Listed {
-        name: name.to_owned(),
-        id,
-    });
+fn page(named: impl Iterator<Item = Listed>, after: &str) -> ListReply {
+    let mut rest = named.skip_while(|one| one.name.as_str() <= after);
     ListReply {
         status: Status::Done.into(),
-        page: page.collect(),
+        page: rest.by_ref().take(PAGE).collect(),
         more: rest.next().is_some(),
     }
 }
@@ -354,13 +405,23 @@ pub fn tenant_creation(request: &CreateTenantRequest) -> Option<(TenantName, Req
     ))
 }
 
+/// The namespace that `request` asks the controller to create, or `None` for a
+/// bad request ([`Status::BadRequest`]).
+#[must_use]
+pub fn namespace_creation(request: &CreateNamespaceRequest) -> Option<(NamespacePath, RequestId)> {
+    Some((
+        namespace(&request.tenant, &request.name)?,
+        request_id(&request.request)?,
+    ))
+}
+
 /// The journal that `request` asks the controller to create, or `None` for a
 /// bad request ([`Status::BadRequest`]). The controller places it in the cell
 /// that [`current`] gives for the position of the request.
 #[must_use]
-pub fn creation(request: &CreateRequest) -> Option<(TenantName, JournalName, RequestId)> {
+pub fn creation(request: &CreateRequest) -> Option<(NamespacePath, JournalName, RequestId)> {
     Some((
-        TenantName::new(&request.tenant)?,
+        namespace(&request.tenant, &request.namespace)?,
         JournalName::new(&request.name)?,
         request_id(&request.request)?,
     ))
@@ -377,7 +438,10 @@ pub fn registration(request: &RegisterRequest) -> Option<(MachineId, std::net::S
 fn status(refusal: Refusal) -> Status {
     match refusal {
         Refusal::NameTaken => Status::NameTaken,
+        Refusal::ReservedName => Status::ReservedName,
+        Refusal::OfParos => Status::OfParos,
         Refusal::UnknownTenant => Status::UnknownTenant,
+        Refusal::UnknownNamespace => Status::UnknownNamespace,
         Refusal::Moved => Status::Moved,
         Refusal::Replaced => Status::Replaced,
         // Another record landed before the one of the controller, or too few
@@ -392,12 +456,13 @@ fn status(refusal: Refusal) -> Status {
     }
 }
 
-/// The answer to `create` and to `create_tenant`, from the outcome of the
+/// The answer to `create`, to `create_namespace` and to `create_tenant`, from the outcome of the
 /// command.
 #[must_use]
 pub fn created(outcome: Result<Done, Refusal>) -> CreateReply {
     let (status, id, position) = match outcome {
         Ok(Done::Created(new)) => (Status::Done, new.id.0, new.at.0),
+        Ok(Done::CreatedNamespace(new)) => (Status::Done, 0, new.at.0),
         Ok(Done::CreatedTenant(new)) => (Status::Done, new.id.0, new.at.0),
         // The outcome of another command: a programmer error that promises
         // nothing to the caller.

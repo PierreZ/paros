@@ -6,15 +6,22 @@ reading order are in `crates/lib/paros-control`, and the design is in
 `docs/design/cell.md`.
 
 - `Client::create_tenant(name)` creates a tenant, and `Client::tenants()`
-  lists them. `Client::tenant(name)` gives a `Tenant`, with the calls below.
-- `Tenant::create(name)` draws a request id and answers the id of the journal.
-  `Tenant::create_as` takes the request id of the program.
-- `Tenant::list()` answers every journal of the tenant.
-- `Tenant::journal(name)` opens a `Journal`, to write it and to read it.
-- `Tenant::open(name)` answers a `Handle` of paros-journal with its four
+  lists them, with their owners. A tenant is born with the namespace `default`.
+- `Client::create_namespace(path)` creates another one, and
+  `Client::namespaces(tenant)` lists them. `Client::namespace(path)` gives a
+  `Namespace`, with the calls below.
+- `Namespace::create(name)` draws a request id and answers the id of the journal.
+  `Namespace::create_as` takes the request id of the program.
+- `Namespace::list()` answers every journal of the namespace.
+- `Namespace::journal(name)` opens a `Journal`, to write it and to read it.
+- `Namespace::open(name)` answers a `Handle` of paros-journal with its four
   calls. The calls of both go to the journal, never through the cell.
-- `Tenant::describe(name)` answers the machines that the cell booked for the
+- `Namespace::describe(name)` answers the machines that the cell booked for the
   journal.
+
+The tenant `paros` holds the journals of Paros itself. A person reads them by name.
+A `Journal` on one of them ends each call that changes it with
+`JournalError::OfParos`, and `Namespace::open` gives no `Handle` on it.
 
 A new journal takes the records of everyone: `Journal::append` writes at its
 end. After `JournalError::NoAnswer`, `Journal::settle` asks for the outcome of

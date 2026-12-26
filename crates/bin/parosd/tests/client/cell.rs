@@ -19,7 +19,7 @@ use moonpool_sim::{
     SimulationBuilder, SimulationError, SimulationResult, TimeProvider,
 };
 use paros_client::{
-    Client, JournalError, JournalName, LeaderUuid, Patience, Seq, Tenant, Value, WriteLimits,
+    Client, JournalError, JournalName, LeaderUuid, Namespace, Patience, Seq, Value, WriteLimits,
     rpc_config,
 };
 use paros_consensus::WriteOp;
@@ -75,14 +75,20 @@ pub struct Faults {
     pub down: BTreeSet<String>,
     /// The pairs of addresses with no network between them, and until when.
     cuts: BTreeMap<(String, String), Duration>,
-    /// The next controller that writes the creation of a journal dies before
-    /// it answers.
-    pub dies_after_a_create: bool,
+    /// The next controller that writes such a creation dies before it answers.
+    pub dies_after: Option<Creates>,
     /// The machine that died so.
     pub died: Option<String>,
     /// A planted break: this machine takes a control journal that does not
     /// answer for one with nothing new.
     pub trusts_silence: Option<String>,
+}
+
+/// What a record of the control journal creates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Creates {
+    Namespace,
+    Journal,
 }
 
 #[derive(Clone, Default)]
@@ -314,22 +320,21 @@ impl<J: Journal> Journal for Watching<'_, J> {
         seq: Seq,
         records: Vec<Value>,
     ) -> Result<Written, CallError> {
-        let creates = records.iter().any(is_create);
+        let creates: Vec<_> = records.iter().filter_map(creates).collect();
         let written = self.inner.write(leader, seq, records).await?;
-        if creates {
-            let dies = {
-                let mut faults = self.machines.lock();
-                let dies = std::mem::take(&mut faults.dies_after_a_create);
-                if dies {
-                    faults.down.insert(self.me.clone());
-                    faults.died = Some(self.me.clone());
-                }
-                dies
-            };
+        let dies = {
+            let mut faults = self.machines.lock();
+            let dies = faults.dies_after.is_some_and(|one| creates.contains(&one));
             if dies {
-                // The process is gone at the next look of its supervisor.
-                pending::<()>().await;
+                faults.dies_after = None;
+                faults.down.insert(self.me.clone());
+                faults.died = Some(self.me.clone());
             }
+            dies
+        };
+        if dies {
+            // The process is gone at the next look of its supervisor.
+            pending::<()>().await;
         }
         Ok(written)
     }
@@ -381,12 +386,16 @@ impl<J: Journal> Journal for Watching<'_, J> {
     }
 }
 
-/// Whether `record` of a control journal creates a journal.
-fn is_create(record: &Value) -> bool {
+/// What `record` of a control journal creates.
+fn creates(record: &Value) -> Option<Creates> {
     let Some(Record::Command(command)) = Record::decode(record.as_bytes()) else {
-        return false;
+        return None;
     };
-    matches!(Cell::decode(&command), Some(Command::Create { .. }))
+    match Cell::decode(&command)? {
+        Command::Create { .. } => Some(Creates::Journal),
+        Command::CreateNamespace { .. } => Some(Creates::Namespace),
+        _ => None,
+    }
 }
 
 /// Runs `work` with a client of the cell on a runtime of its own.
@@ -421,7 +430,7 @@ pub async fn with_runtime<T>(
 
 /// Runs `work` on the journal `name` of `tenant`.
 pub async fn on_journal<T>(
-    tenant: &Tenant<'_, SimProviders>,
+    tenant: &Namespace<'_, SimProviders>,
     name: &JournalName,
     work: impl AsyncFnOnce(&mut paros_client::Journal<'_, SimProviders>) -> SimulationResult<T>,
 ) -> SimulationResult<T> {

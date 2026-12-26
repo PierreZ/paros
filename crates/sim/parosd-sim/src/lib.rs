@@ -36,6 +36,7 @@ pub mod campaign;
 mod chain;
 mod creator;
 pub mod departure;
+mod guest;
 mod journals;
 pub mod ledger;
 pub mod line;

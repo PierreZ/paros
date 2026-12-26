@@ -21,8 +21,8 @@ use moonpool_sim::{
     Workload,
 };
 use paros_client::{
-    Client, ClientError, Journal, JournalError, JournalId, JournalName, Patience, RequestId, Seq,
-    TenantName, Value, WriteLimits, rpc_config,
+    Client, ClientError, Journal, JournalError, JournalId, JournalName, NamespacePath, Patience,
+    RequestId, Seq, TenantName, Value, WriteLimits, rpc_config,
 };
 use paros_control::cell::{Cell, CellId, CellIds, MachineId, Plan, TenantId, UniverseId};
 use paros_journal::config::{Address, JournalConfig};
@@ -36,11 +36,11 @@ use paros_journal_moonpool::{
     Bounded, JournalRpc, MatchmakerStore, MoonpoolClock, MoonpoolRandom, NodeStore,
 };
 use paros_protocol::{
-    Catalog, CatalogServer, CellController, CellControllerServer, CreateReply, CreateRequest,
-    CreateTenantRequest, HealthReply, HealthRequest, ListReply, ListRequest, ListTenantsRequest,
-    Listed, MachinesReply, MachinesRequest, OpenReply, OpenRequest, PlanReply, PlanRequest,
-    RegisterReply, RegisterRequest, ReportReply, ReportRequest, Status, WHERE_IS, WhereIs,
-    WhereReply,
+    Catalog, CatalogServer, CellController, CellControllerServer, CreateNamespaceRequest,
+    CreateReply, CreateRequest, CreateTenantRequest, HealthReply, HealthRequest,
+    ListNamespacesRequest, ListReply, ListRequest, ListTenantsRequest, Listed, MachinesReply,
+    MachinesRequest, OpenReply, OpenRequest, PlanReply, PlanRequest, RegisterReply,
+    RegisterRequest, ReportReply, ReportRequest, Status, WHERE_IS, WhereIs, WhereReply,
 };
 
 fn failed(error: impl std::fmt::Display) -> SimulationError {
@@ -91,7 +91,7 @@ impl Workload for Program {
 
 async fn use_cell(client: &Client<SimProviders>) -> Result<(), ClientError> {
     let acme = TenantName::new("acme").expect("a name");
-    let tenant = client.tenant(acme.clone());
+    let tenant = client.namespace(NamespacePath::default_of(acme.clone()));
     let orders = JournalName::new("orders").expect("a name");
     let early = tenant.create(&orders).await;
     assert!(matches!(early, Err(ClientError::UnknownTenant)));
@@ -179,6 +179,7 @@ impl Catalog for Machine {
         OpenReply {
             status: status.into(),
             description: self.cell.describe(self.cell.control()).to_bytes(),
+            ..OpenReply::default()
         }
     }
 
@@ -190,6 +191,7 @@ impl Catalog for Machine {
         let page = names.journals.keys().map(|name| Listed {
             name: name.clone(),
             id: self.cell.control().journal.0,
+            ..Listed::default()
         });
         ListReply {
             status: Status::Done.into(),
@@ -208,6 +210,10 @@ impl Catalog for Machine {
 
     fn plan(&self, _: PlanRequest) -> impl Future<Output = PlanReply> {
         future::ready(PlanReply::default())
+    }
+
+    fn list_namespaces(&self, _: ListNamespacesRequest) -> impl Future<Output = ListReply> {
+        future::ready(ListReply::default())
     }
 
     fn list_tenants(&self, _: ListTenantsRequest) -> impl Future<Output = ListReply> {
@@ -247,6 +253,10 @@ impl CellController for Machine {
             id: 4,
             position: TENANT_AT,
         }
+    }
+
+    fn create_namespace(&self, _: CreateNamespaceRequest) -> impl Future<Output = CreateReply> {
+        future::ready(CreateReply::default())
     }
 
     fn register(&self, _: RegisterRequest) -> impl Future<Output = RegisterReply> {

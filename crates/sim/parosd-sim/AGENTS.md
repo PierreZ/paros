@@ -40,6 +40,7 @@ recorders and the judges of journal-sim, and the truth of election-sim.
   with rot.
 - `src/journals.rs` → the judges of journal-sim on each journal of the cell.
 - `src/wall.rs` → the judge "wall": what a tenant sees of the other ones.
+- `src/guest.rs` → the judge "paros": a person changes nothing in the tenant `paros`.
 - `src/neighbour.rs` → a second whole cell in one run, with its own program and
   its own `Record`, and the judge "cell": no machine and no call crosses from one to
   the other.

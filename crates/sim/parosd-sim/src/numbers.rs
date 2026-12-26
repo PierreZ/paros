@@ -28,7 +28,7 @@ use moonpool_sim::{RandomProvider, SimContext};
 use paros_client::MachineId;
 use paros_consensus::NodeId;
 use paros_consensus::membership::MatchmakerId;
-use paros_control::cell::Cell;
+use paros_control::cell::{Cell, Owner};
 use paros_journal::config::{Address, Role};
 use paros_journal::measured::{NETWORK_PACKETS, STORE_WRITES};
 use paros_journal::numbers::{CALLS_HELD, CALLS_HELD_LIMIT, HOLDING, LEADS, WRITES_WAITING};
@@ -177,11 +177,11 @@ impl Numbers {
             (says.unwrap_or(0) != there)
                 .then(|| format!("{} {labels:?} is {says:?}, and it is {there}", metric.name))
         };
-        let tenants = cell.tenants();
-        let journals: usize = tenants.values().map(|one| one.journals.len()).sum();
+        let tenants = cell.tenants_of(Owner::Person).map(|(_, one)| one);
+        let journals: usize = tenants.clone().map(|one| one.journals().count()).sum();
         let tasks = self.truth().tasks.clone();
         self.false_count()
-            .or_else(|| differs(TENANTS.definition(), &[], tenants.len() as i128))
+            .or_else(|| differs(TENANTS.definition(), &[], tenants.clone().count() as i128))
             .or_else(|| differs(JOURNALS.definition(), &[], journals as i128))
             .or_else(|| differs(POSITION.definition(), &[], i128::from(cell.position().0)))
             .or_else(|| differs(CALLS_ACTIVE.definition(), &[], 0))
