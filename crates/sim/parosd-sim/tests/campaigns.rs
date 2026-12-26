@@ -724,6 +724,24 @@ fn a_wait_that_the_numbers_hide_turns_red() {
     turn_red(campaign, Break::HidesAWait, rules);
 }
 
+#[test]
+fn a_load_over_the_wrong_time_turns_red() {
+    // Every seed shows it: a formed cell writes on each disk.
+    let campaign = || Campaign::new(Level::Calm, 2);
+    turn_red(
+        campaign,
+        Break::LoadOfTwoWindows,
+        &["load:", "its readings do not"],
+    );
+}
+
+#[test]
+fn a_zero_for_a_load_that_nobody_knows_turns_red() {
+    let campaign = || Campaign::new(Level::Calm, 2);
+    let rules = &["load:", "process_cpu: Some(0)"];
+    turn_red(campaign, Break::LoadSaysZero, rules);
+}
+
 /// Runs new seeds at `level` with the numbers and without them. Gives, for each
 /// seed, whether both runs went the same way up to their quiet end.
 fn goes_the_same_way(level: Level, planted: Option<Break>) -> Vec<bool> {

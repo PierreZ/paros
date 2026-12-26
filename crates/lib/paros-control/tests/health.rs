@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use paros_consensus::journal::{JournalId, Seq};
 use paros_control::cell::health::{Health, Report, SILENT_AFTER, View};
 use paros_control::cell::{
-    Cell, CellId, CellIds, MachineId, Plan, TenantId, UniverseId, WriteLimits,
+    Cell, CellId, CellIds, Load, MachineId, Plan, TenantId, UniverseId, WriteLimits,
 };
 use paros_replicated_state_machine::StateMachine;
 
@@ -39,6 +39,7 @@ fn report(machine: u64, position: u64) -> Report {
         machine: MachineId(machine),
         position: Some(Seq(position)),
         tasks: BTreeMap::new(),
+        load: Load::default(),
     }
 }
 

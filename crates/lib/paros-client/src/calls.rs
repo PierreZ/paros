@@ -25,6 +25,8 @@ use paros_protocol::{
     Status, TaskReport, ToCell, WHERE_IS, WhereIs, WhereReply, WhereRequest,
 };
 
+use crate::load;
+
 /// How long a call is tried.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Patience {
@@ -414,6 +416,7 @@ impl<P: RpcProviders> Calls<P> {
             tasks: tasks
                 .map(|task| (task.name.clone(), health(task)))
                 .collect(),
+            load: load::from_wire(reply.load.as_ref()),
         })
     }
 

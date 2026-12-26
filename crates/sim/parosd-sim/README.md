@@ -351,7 +351,9 @@ first description of a created journal. `NeverTruncates` writes no checkpoint.
 `ForgetsAStore` does not count the writes of the matchmakers, `KeepsACall` counts
 one call in a hundred for ever, `HidesTheController` is a cell where no machine says
 that it is the controller, `KeepsALead` says of each node that led that it still
-leads, `HidesAWait` never says that a journal waits for a spare, and `RecordingDraws` draws a random value for each number. A judge
+leads, `HidesAWait` never says that a journal waits for a spare, and `RecordingDraws` draws a random value for each number. `LoadOfTwoWindows` gives the load of a
+machine over twice its time, and `LoadSaysZero` gives a zero for a CPU that nobody
+knows. A judge
 must turn each one red.
 
 ## Run it

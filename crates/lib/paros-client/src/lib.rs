@@ -20,6 +20,7 @@ pub mod forming;
 pub mod init;
 pub mod journal;
 pub mod known;
+pub mod load;
 pub mod variables;
 
 pub use calls::{CallError, Calls, Named, Patience, Who};

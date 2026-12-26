@@ -87,6 +87,7 @@ use crate::disk::Disk;
 use crate::events::{self, Ended};
 use crate::follow::{Asked, follow};
 use crate::join::{JoinError, Known};
+use crate::load::Window;
 use crate::metrics::{self, BEATS};
 use crate::tasks::{Job, Runner};
 use crate::watch::Watch;
@@ -286,8 +287,10 @@ async fn life<P: RpcProviders, W: Watch>(
     };
     let (jobs, started) = unbounded();
     let calls = calls(&providers, &rpc, settings);
+    let window = Window::default();
     let machine = Machine {
         disk,
+        load: &window,
         settings,
         cell: None,
         jobs,
@@ -311,7 +314,8 @@ async fn life<P: RpcProviders, W: Watch>(
             &providers,
             &settings.dir,
             || journals.traffic(),
-            watch.metrics()
+            watch.metrics(),
+            &window,
         )
         .fuse()
     );
@@ -333,6 +337,8 @@ fn calls<P: RpcProviders>(providers: &P, rpc: &RpcHandle<P>, settings: &Settings
 /// The part of a machine that owns its manifest.
 struct Machine<'a, S: LocalStorageProvider> {
     disk: Disk<S>,
+    /// The reader of the counters of the host fills it.
+    load: &'a Window,
     settings: &'a Settings,
     /// The state of the cell at the last whole read of the control journal.
     cell: Option<Cell>,
@@ -474,7 +480,10 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         match (self.cell.as_ref(), request) {
             (cell, CatalogRequest::Report(IncomingRequest { reply, .. })) => {
                 let machine = self.disk.manifest().machine();
-                caller.gets(reply, &answer::report(machine, cell, &self.running));
+                caller.gets(
+                    reply,
+                    &answer::report(machine, cell, &self.running, &self.load.load()),
+                );
             }
             // The reader runs as long as the machine.
             (Some(cell), request) if !answer::is_enough(cell, &request) => {

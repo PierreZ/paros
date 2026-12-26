@@ -24,6 +24,7 @@ pub mod flags;
 mod follow;
 pub mod join;
 mod journal;
+pub mod load;
 pub mod machine;
 pub mod metrics;
 mod tasks;
