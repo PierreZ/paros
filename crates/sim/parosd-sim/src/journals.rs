@@ -136,6 +136,10 @@ impl<S: Storage<Write = WriteOp>> Storage for Voted<S> {
 }
 
 impl<S: LearnedStorage> LearnedStorage for Voted<S> {
+    fn keep_recent(&mut self, bytes: u64) {
+        self.inner.keep_recent(bytes);
+    }
+
     async fn recall(&mut self, slots: &[Slot], max_bytes: u64) -> io::Result<Records> {
         self.inner.recall(slots, max_bytes).await
     }

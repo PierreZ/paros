@@ -38,6 +38,8 @@ use paros_consensus::{Ballot, Slot, Storage as _, Value, WriteOp};
 use paros_journal::ports::{LearnedStorage, Records, Scrub, Storage};
 use paros_journal_moonpool::storage::NodeImage;
 
+use super::translate;
+
 /// What a broken store loses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Loss {
@@ -208,7 +210,7 @@ impl Damaged for Option<NodeImage> {
             lost: Some(lost),
             floor,
             learned: slots
-                .filter(|slot| image.learned(*slot).is_some())
+                .filter(|slot| translate::holds(image, *slot))
                 .collect(),
         };
         base.settle();
@@ -385,6 +387,10 @@ impl<S: Storage<Image: Damaged, Write: Losable>> Storage for Lossy<S> {
 }
 
 impl<S: LearnedStorage<Image: Damaged>> LearnedStorage for Lossy<S> {
+    fn keep_recent(&mut self, bytes: u64) {
+        self.inner.keep_recent(bytes);
+    }
+
     async fn recall(&mut self, slots: &[Slot], max_bytes: u64) -> io::Result<Records> {
         let lost = |slot: &Slot| Some((*slot, self.lost.get(slot)?.clone()));
         let lost: Records = slots.iter().map_while(lost).collect();

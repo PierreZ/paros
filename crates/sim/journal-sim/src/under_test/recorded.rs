@@ -163,6 +163,9 @@ fn trims(state: &JournalState) -> usize {
         .count()
 }
 
+/// The bytes of old records that the judge of a load reads at once.
+const OLD_BYTES: u64 = 1024 * 1024;
+
 /// The storage of a node, recorded.
 pub struct RecordedStorage<S> {
     /// The storage of the node.
@@ -196,7 +199,21 @@ where
         let Some(image) = self.agreement.judge(self.inner.load().await)? else {
             return Ok(None);
         };
-        let read = translate::node_image(&image);
+        // The judges of the store read the whole log.
+        let mut left = translate::left_on_disk(&image);
+        let mut old = Records::new();
+        while !left.is_empty() {
+            let part = self.inner.recall(&left, OLD_BYTES).await;
+            let part = self.agreement.judge(part)?;
+            assert!(!part.is_empty(), "a store reads one old record at least");
+            left.drain(..part.len());
+            old.extend(part);
+        }
+        assert_sometimes!(
+            !old.is_empty(),
+            "journal-sim: a boot leaves old records on the disk"
+        );
+        let read = translate::node_image(&image, &old);
         self.recorder.read_store(read.clone());
         self.held.opened(&image);
         let (votes, damaged) = (read.votes, read.damaged_votes);
@@ -323,6 +340,10 @@ impl<S> LearnedStorage for RecordedStorage<S>
 where
     S: LearnedStorage<Image = Option<NodeImage>>,
 {
+    fn keep_recent(&mut self, bytes: u64) {
+        self.inner.keep_recent(bytes);
+    }
+
     async fn recall(&mut self, slots: &[Slot], max_bytes: u64) -> io::Result<Records> {
         let records = self.inner.recall(slots, max_bytes).await;
         assert_sometimes!(records.is_err(), "journal-sim: an old record does not read");

@@ -173,6 +173,13 @@ pub type Records = BTreeMap<Slot, (Ballot, Command)>;
 ///
 /// [`JournalConfig::limits`]: crate::config::JournalConfig::limits
 pub trait LearnedStorage: Storage<Write = WriteOp> {
+    /// From now on a [`Storage::load`] leaves only the newest learned records
+    /// in memory, about `bytes` of them
+    /// (`paros_consensus::Storage::learned_window` of its image). It still
+    /// reads every record and reports each damaged one. The task calls this
+    /// before its load with the `Limits::window_bytes` that it gives the core.
+    fn keep_recent(&mut self, bytes: u64);
+
     /// Reads the learned records of `slots`, in order: the first of them, and
     /// the next ones while all together weigh at most `max_bytes`
     /// (`paros_consensus::Weigh`). The slots are not empty, a durable batch

@@ -79,6 +79,12 @@ impl Storage for NodeDisk {
 }
 
 impl LearnedStorage for NodeDisk {
+    fn keep_recent(&mut self, bytes: u64) {
+        if let Some(disk) = self.store.borrow_mut().as_mut() {
+            disk.keep_recent(bytes);
+        }
+    }
+
     fn recall(
         &mut self,
         slots: &[Slot],

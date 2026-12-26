@@ -69,6 +69,7 @@ where
     };
     config.tunables.assert_valid();
     let id = replica_node_id(index);
+    storage.keep_recent(config.core_limits().window_bytes);
     let Some(image) = storage.load().await.map_err(TaskError::Storage)? else {
         return Err(TaskError::Blank(id));
     };
@@ -479,6 +480,8 @@ mod tests {
     }
 
     impl LearnedStorage for Taken {
+        fn keep_recent(&mut self, _bytes: u64) {}
+
         fn recall(
             &mut self,
             _slots: &[Slot],
@@ -590,6 +593,10 @@ mod tests {
     }
 
     impl LearnedStorage for Disk {
+        fn keep_recent(&mut self, bytes: u64) {
+            self.0.borrow_mut().keep_recent(bytes);
+        }
+
         fn recall(
             &mut self,
             slots: &[Slot],
@@ -887,6 +894,8 @@ mod tests {
     }
 
     impl LearnedStorage for Whole<'_> {
+        fn keep_recent(&mut self, _bytes: u64) {}
+
         fn recall(
             &mut self,
             _slots: &[Slot],

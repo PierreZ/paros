@@ -300,6 +300,7 @@ where
         return Err(TaskError::NotInJournal(Role::Node(id)));
     }
     config.tunables.assert_valid();
+    storage.keep_recent(config.core_limits().window_bytes);
     let Some(image) = storage.load().await.map_err(TaskError::Storage)? else {
         probe!(reachable, "paros-journal: a node refuses a blank storage");
         return Err(TaskError::Blank(id));
@@ -2126,6 +2127,8 @@ mod tests {
     }
 
     impl LearnedStorage for NodeDisk {
+        fn keep_recent(&mut self, _bytes: u64) {}
+
         fn recall(
             &mut self,
             _slots: &[Slot],
@@ -2343,6 +2346,8 @@ mod tests {
     }
 
     impl LearnedStorage for Hung {
+        fn keep_recent(&mut self, _bytes: u64) {}
+
         fn recall(
             &mut self,
             _slots: &[Slot],
@@ -2409,6 +2414,8 @@ mod tests {
     }
 
     impl LearnedStorage for Sink<'_> {
+        fn keep_recent(&mut self, _bytes: u64) {}
+
         fn recall(
             &mut self,
             _slots: &[Slot],
@@ -2622,6 +2629,8 @@ mod tests {
     }
 
     impl LearnedStorage for Passes<'_> {
+        fn keep_recent(&mut self, _bytes: u64) {}
+
         fn recall(
             &mut self,
             _slots: &[Slot],
@@ -3200,6 +3209,8 @@ mod tests {
     }
 
     impl LearnedStorage for SlowScrub<'_> {
+        fn keep_recent(&mut self, _bytes: u64) {}
+
         fn recall(
             &mut self,
             _slots: &[Slot],

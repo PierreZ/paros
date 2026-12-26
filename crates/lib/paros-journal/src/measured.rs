@@ -138,6 +138,10 @@ impl<S: Storage, C: Clock, M: Metrics> Storage for MeasuredStorage<S, C, M> {
 }
 
 impl<S: LearnedStorage, C: Clock, M: Metrics> LearnedStorage for MeasuredStorage<S, C, M> {
+    fn keep_recent(&mut self, bytes: u64) {
+        self.storage.keep_recent(bytes);
+    }
+
     async fn recall(&mut self, slots: &[Slot], max_bytes: u64) -> io::Result<Records> {
         self.storage.recall(slots, max_bytes).await
     }
