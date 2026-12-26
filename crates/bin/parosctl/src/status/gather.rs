@@ -18,8 +18,8 @@ use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::RpcProviders;
 use paros_client::known::known;
 use paros_client::{
-    Client, ClientError, Description, JournalHandle, JournalName, MachineId, Named, Patience, Seq,
-    TenantName, Who,
+    Client, ClientError, Description, JournalHandle, JournalName, MachineId, Named, NamespacePath,
+    Owner, Patience, Seq, TenantName, UniverseId, Who,
 };
 use paros_journal::handle::{CallError, Page};
 use paros_protocol::{Health, MachinesRequest};
@@ -129,10 +129,12 @@ pub(crate) async fn gather_about<P: RpcProviders>(
     )
     .await;
     let up: Vec<SocketAddr> = (asked.iter())
-        .filter(|(_, asked)| **asked != Asked::Silent)
+        .filter(|(_, asked)| !asked.is_silent())
         .map(|(socket, _)| *socket)
         .collect();
     let mut facts = Facts {
+        cell: None,
+        universe: None,
         asked: BTreeMap::new(),
         machines: None,
         controller: None,
@@ -151,7 +153,7 @@ pub(crate) async fn gather_about<P: RpcProviders>(
                 .saturating_add(limits.facts),
             client: client.reaching(up, TRY),
         };
-        let (machines, (controller, named), journals, tenants) = Box::pin(join4(
+        let (machines, (controller, named), (universe, journals), tenants) = Box::pin(join4(
             machines(&near),
             controller(&near, limits.answer),
             async {
@@ -174,8 +176,15 @@ pub(crate) async fn gather_about<P: RpcProviders>(
         asked.extend(who(client, more, limits.answer).await);
         (facts.machines, facts.controller, facts.tenants) = (machines, controller, tenants);
         facts.named = named;
+        facts.universe = universe;
         [facts.control, facts.election] = journals;
     }
+    // The person can name the cell, and a node with no plan answers too, so the id is a
+    // fact only when a node said it. With no answer at all, it is the cell that the
+    // person asked for.
+    let is_silent = asked.values().all(|asked| asked.is_silent());
+    let is_fact = is_silent || client.calls().found_the_cell();
+    facts.cell = client.calls().cell().filter(|_| is_fact);
     facts.asked = asked;
     facts
 }
@@ -200,6 +209,7 @@ async fn who<P: RpcProviders>(
             Who::Silent => Asked::Silent,
             Who::Answers => Asked::Answers,
             Who::Machine(id) => Asked::Is(id),
+            Who::OtherCell(cell) => Asked::OtherCell(cell),
         };
         (socket, asked)
     };
@@ -210,7 +220,8 @@ async fn who<P: RpcProviders>(
 
 async fn machines<P: RpcProviders>(near: &Until<P>) -> Option<BTreeMap<MachineId, MachineFact>> {
     let calls = near.client.calls();
-    let asked = calls.catalog(|at| at.machines(), &MachinesRequest {});
+    let request = MachinesRequest::default();
+    let asked = calls.catalog(|at| at.machines(), &request);
     let reply = near.get(asked).await?;
     let fact = |one: paros_protocol::MachineOf| {
         let fact = MachineFact {
@@ -258,15 +269,16 @@ async fn controller<P: RpcProviders>(
     (Some(controller), Controller::At(socket))
 }
 
-/// The control journal and the one of the election.
-async fn of_the_cell<P: RpcProviders>(near: &Until<P>) -> [JournalFact; 2] {
+/// The universe of the cell, the control journal and the one of the election.
+async fn of_the_cell<P: RpcProviders>(near: &Until<P>) -> (Option<UniverseId>, [JournalFact; 2]) {
     // The plan names the first tasks only.
     let Some(Ok(known)) = near.get(known(near.client.calls())).await else {
         return Default::default();
     };
+    let universe = Some(known.plan.universe());
     let [control, election] = known.journals;
     let (control, election) = join(journal(near, control), journal(near, election)).await;
-    [control, election]
+    (universe, [control, election])
 }
 
 type Tenants = BTreeMap<TenantName, Option<BTreeMap<JournalName, JournalFact>>>;
@@ -274,7 +286,9 @@ type Tenants = BTreeMap<TenantName, Option<BTreeMap<JournalName, JournalFact>>>;
 /// The tenant of `path` with this journal only, or without it when the cell has no
 /// such journal.
 async fn one<P: RpcProviders>(near: &Until<P>, path: &JournalPath) -> Option<Tenants> {
-    let of = near.client.tenant(path.tenant.clone());
+    let of = near
+        .client
+        .namespace(NamespacePath::default_of(path.tenant.clone()));
     let journals = match near.get(of.describe(&path.journal)).await? {
         Ok(description) => {
             let fact = journal(near, description).await;
@@ -293,9 +307,12 @@ async fn tenants<P: RpcProviders>(near: &Until<P>) -> Option<Tenants> {
         .await?
         .ok()?
         .into_iter()
-        .map(|(name, _)| name);
+        .filter(|one| one.owner == Owner::Person)
+        .map(|one| one.name);
     let lists = every(tenants.map(|name| async move {
-        let of = near.client.tenant(name.clone());
+        let of = near
+            .client
+            .namespace(NamespacePath::default_of(name.clone()));
         let journals = near.get(of.list()).await;
         (name, journals.and_then(Result::ok))
     }));
@@ -306,7 +323,9 @@ async fn tenants<P: RpcProviders>(near: &Until<P>) -> Option<Tenants> {
         journals.map(move |(name, _)| (tenant.clone(), name.clone()))
     });
     let facts = every(named.map(|(tenant, name)| async move {
-        let of = near.client.tenant(tenant.clone());
+        let of = near
+            .client
+            .namespace(NamespacePath::default_of(tenant.clone()));
         let (fact, open) = match near.get(of.describe(&name)).await {
             Some(Ok(description)) => members(near, description).await,
             Some(Err(_)) | None => Default::default(),

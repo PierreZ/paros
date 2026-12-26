@@ -340,6 +340,8 @@ fn cell() -> Cell {
 
 fn plan() -> Plan {
     let ids = CellIds {
+        universe: UniverseId(0x0A11),
+        cell: CellId(0xCE),
         tenant: CELL,
         control: JournalId(0xC0),
         election: JournalId(0xE1),
@@ -360,6 +362,7 @@ fn cell_of(shape: Shape) -> Cell {
     let mut booking = placed_from(100, shape, 5, &[], &[]).expect("five machines");
     booking.journal = ORDERS;
     let create = Command::Create {
+        namespace: NamespaceName::default(),
         name: JournalName::new("orders").expect("a name"),
         request: RequestId(1),
         booking,

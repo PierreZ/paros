@@ -9,6 +9,8 @@
 //! outside. [`Break::StoresAnotherValue`] changes what a store writes,
 //! [`Break::ForgetsARecord`] what a node answers (`journals.rs`), and
 //! [`Break::OpensByNameAlone`] what a client asks (`wall.rs`).
+//! [`Break::ServesAnyCell`], [`Break::NamesNoCell`], [`Break::StatusMistakesTheCell`] and
+//! [`Break::StatusForgetsAnotherCell`] need a second cell (`neighbour.rs`).
 //! [`Break::PastTheEdge`] stops more machines than a journal can lose, and
 //! [`Break::InitTrustsMachines`] takes their disks (`program.rs`). [`Break::MatchmakersStay`] loses what the controllers of a
 //! journal send, and [`Break::RetiresNodes`] adds a call to it (`watch.rs`).
@@ -124,6 +126,11 @@ pub enum Break {
     /// `parosctl status` says that a journal which one program claimed is open
     /// to everyone, and the other way round.
     StatusMistakesTheWriter,
+    /// `parosctl status` says a wrong id: of its cell, or of the cell of a machine that
+    /// is in another one.
+    StatusMistakesTheCell,
+    /// `parosctl status` says of one machine of another cell that it is silent.
+    StatusForgetsAnotherCell,
     /// `parosctl status` has no time limit for its facts.
     StatusHasNoLimit,
     /// A client of a created journal that takes the place again links to the
@@ -182,6 +189,21 @@ pub enum Break {
     /// harness changes the question: it shows that the judge sees such an
     /// answer.
     OpensByNameAlone,
+    /// A machine serves a call that names another cell. The harness changes the id of
+    /// the call: it shows that the judge sees such an answer. The check itself has the
+    /// test `a_machine_and_a_call_for_another_cell_are_refused` of parosd.
+    ServesAnyCell,
+    /// The controller does not look at the owner of a tenant, so a person creates in
+    /// the tenant `paros`. The harness changes the tenant of the question: it shows
+    /// that the judge sees such an answer. The check itself has its tests in
+    /// paros-control.
+    ServesAnyOwner,
+    /// The client of a person does not look at the owner of a journal, and writes
+    /// to one of Paros.
+    WritesToAnyOwner,
+    /// The operator gives a machine the machines of two cells and not the id of its
+    /// own one. An empty machine can then enter the other cell.
+    NamesNoCell,
     /// A machine lists the tenants without the last one. The harness changes the
     /// answer: it shows that the judge sees such an answer.
     ListsAnOldState,
@@ -235,6 +257,8 @@ impl Break {
             | Self::StatusKeepsRecords
             | Self::StatusMiscountsRecords
             | Self::StatusMistakesTheWriter
+            | Self::StatusMistakesTheCell
+            | Self::StatusForgetsAnotherCell
             | Self::StatusHasNoLimit
             | Self::ChainKeepsItsEnd
             | Self::ChainTrustsSilence
@@ -255,6 +279,10 @@ impl Break {
             | Self::StopsWithNoFault
             | Self::OpensByNameAlone
             | Self::ListsAnOldState
+            | Self::ServesAnyCell
+            | Self::ServesAnyOwner
+            | Self::WritesToAnyOwner
+            | Self::NamesNoCell
             | Self::StoresAnotherValue
             | Self::ForgetsARecord
             | Self::InitChangesThePlan => false,

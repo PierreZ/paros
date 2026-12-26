@@ -16,22 +16,28 @@ use std::time::Duration;
 use async_trait::async_trait;
 use clap::Parser;
 use futures::future::{self, Either, select};
-use moonpool_rpc::{RpcConfig, RpcDriver, RpcHandle};
+use moonpool_rpc::{AccessClass, BootstrapAddress, RpcConfig, RpcDriver, RpcHandle, WellKnownRef};
 use moonpool_sim::{
     Process, SimContext, SimProviders, SimulationBuilder, SimulationError, SimulationResult,
     StorageProvider, TimeProvider, Workload,
 };
 use paros_client::{
-    CallError, Calls, Client, Formed, InitError, JournalHandle, Patience, rpc_config,
+    CallError, Calls, Client, Formed, InitError, JournalHandle, Patience, Who, rpc_config,
 };
 use paros_consensus::NodeId;
+use paros_consensus::journal::JournalId;
 use paros_control::cell::health::TaskHealth;
-use paros_control::cell::{Booking, MachineId, Plan, Task, WriteLimits};
+use paros_control::cell::{Booking, CellId, CellIds, MachineId, Plan, Task, TenantId, WriteLimits};
 use paros_journal::config::Role;
 use paros_journal::shard;
 use paros_journal::wire::Members;
 use paros_journal_moonpool::JournalRpc;
-use paros_protocol::{ListRequest, ListTenantsRequest, OpenRequest, Status};
+use paros_protocol::{
+    CatalogClient, CellControllerClient, CreateNamespaceRequest, CreateRequest,
+    CreateTenantRequest, FormRequest, FormationClient, HealthRequest, ListNamespacesRequest,
+    ListRequest, ListTenantsRequest, MachinesRequest, OpenRequest, PlanRequest, RegisterRequest,
+    ReportRequest, Status, WHERE_IS, WhereIs, WhereReply, WhereRequest,
+};
 use parosctl::Cli;
 use parosctl::terminal::Terminal;
 use parosd::join::JoinError;
@@ -80,6 +86,8 @@ struct Life {
     limits: WriteLimits,
     /// Whether it knows the other machines.
     others: bool,
+    /// The one cell that it enters.
+    cell: Option<CellId>,
     fault: Option<Fault>,
     /// Whether a request waits longer for a read ([`PATIENT_READ`]) than the
     /// read takes to fail.
@@ -103,6 +111,7 @@ const FIRST: Life = Life {
     dir: "first",
     limits: WriteLimits::DEFAULT,
     others: true,
+    cell: None,
     fault: None,
     patient: false,
 };
@@ -259,6 +268,7 @@ impl Process for Machine {
                 let settings = Settings::new(at, life.dir, others);
                 let settings = Settings {
                     limits: life.limits,
+                    cell: life.cell,
                     slow_read: if life.patient {
                         PATIENT_READ
                     } else {
@@ -351,6 +361,8 @@ enum Case {
     CutDeletion,
     /// The control journal has no majority.
     NoMajority,
+    /// Machines and calls name another cell.
+    OtherCell,
     /// The control journal has no majority, and a request waits for the read
     /// that fails.
     FailedRead,
@@ -404,6 +416,11 @@ impl Workload for Operator {
                 Case::OtherLimits => other_limits(ctx, &self.0).await,
                 Case::DamagedManifest => damaged_manifest(ctx, &self.0, &calls, &plan).await,
                 Case::CutDeletion => cut_deletion(ctx, &self.0, &plan).await,
+                Case::OtherCell => {
+                    other_cell(ctx, &self.0, &calls, &plan).await?;
+                    wrong_calls(ctx, &rpc, &calls).await?;
+                    waits_for(ctx, &self.0, &rpc, &calls, &plan).await
+                }
                 Case::FailedRead => failed_read(ctx, &self.0, &providers, &rpc, &plan).await,
                 Case::NoMajority => no_majority(ctx, &self.0, &providers, &rpc, &plan).await,
             }
@@ -432,17 +449,27 @@ impl Terminal for Person {
     }
 }
 
+/// Runs `parosctl cell init`, as a person does.
+async fn parosctl_init(
+    ctx: &SimContext,
+    person: &Person,
+    cell: Option<CellId>,
+) -> Result<(), parosctl::program::Error> {
+    let machines: Vec<String> = (1..=MACHINES).map(|n| socket(n).to_string()).collect();
+    let (machines, listen) = (machines.join(","), format!("{}:6001", ctx.my_ip()));
+    let id = cell.map(|cell| cell.to_string());
+    let mut line = vec!["parosctl", "--cell", &machines, "--listen", &listen];
+    line.extend(["cell", "init"]);
+    line.extend(id.iter().flat_map(|id| ["--cell-id", id]));
+    let cli = Cli::try_parse_from(line).expect("a good command line");
+    parosctl::program::run(ctx.providers().clone(), &cli, person).await
+}
+
 impl Operator {
-    /// Forms the cell with the program `parosctl`, as a person does.
+    /// Forms the cell with the program `parosctl`.
     async fn init(&self, ctx: &SimContext) -> SimulationResult<()> {
-        let cell: Vec<String> = (1..=MACHINES).map(|n| socket(n).to_string()).collect();
-        let (cell, listen) = (cell.join(","), format!("{}:6001", ctx.my_ip()));
-        let line = ["parosctl", "--cell", &cell, "--listen", &listen];
-        let line = line.iter().chain(&["cell", "init"]);
-        let cli = Cli::try_parse_from(line).map_err(failed)?;
         let person = Person::default();
-        let ended = parosctl::program::run(ctx.providers().clone(), &cli, &person);
-        ended.await.map_err(failed)?;
+        parosctl_init(ctx, &person, None).await.map_err(failed)?;
         let printed = person.0.into_inner().expect("no panic");
         let ready = (1..=MACHINES).map(|n| (socket(n), Formed::Ready));
         assert_eq!(printed, parosctl::formed(&ready.collect::<Vec<_>>()).text);
@@ -1135,6 +1162,313 @@ async fn no_majority(
     Ok(())
 }
 
+/// The ids of the machines that the cell of `calls` knows.
+async fn registered(calls: &Calls<SimProviders>) -> SimulationResult<Vec<u64>> {
+    let request = MachinesRequest::default();
+    let known = calls.catalog(|at| at.machines(), &request).await;
+    let known = known.map_err(failed)?.machines;
+    Ok(known.iter().map(|one| one.machine).collect())
+}
+
+/// A machine that is started for one cell enters no other one, and stops when it
+/// finds only machines of another one.
+async fn other_cell(
+    ctx: &SimContext,
+    machines: &Machines,
+    calls: &Calls<SimProviders>,
+    plan: &Plan,
+) -> SimulationResult<()> {
+    let (mine, other) = (plan.cell(), CellId(plan.cell().0 ^ 1));
+    let refused = |finds| {
+        Some(format!(
+            "the machine is for the cell {other}, and {finds} the cell {mine}"
+        ))
+    };
+    let life = |dir, cell| Life {
+        dir,
+        cell: Some(cell),
+        ..FIRST
+    };
+    // It holds the plan already.
+    machines.start(ctx, socket(1), life("first", other)).await?;
+    let on_disk = refused("its disk is of");
+    assert_eq!(machines.end(ctx, socket(1)).await?, on_disk);
+    machines.start(ctx, socket(1), life("first", mine)).await?;
+
+    // A new machine, with the addresses of the wrong cell.
+    machines
+        .start(ctx, socket(2), life("second", other))
+        .await?;
+    let found = refused("it finds");
+    assert_eq!(machines.end(ctx, socket(2)).await?, found);
+    let (new, _) = machines.found(ctx, socket(2)).await?;
+    assert!(!registered(calls).await?.contains(&new.0));
+
+    // The same disk, for the right cell.
+    machines.start(ctx, socket(2), life("second", mine)).await?;
+    assert_eq!(machines.end(ctx, socket(2)).await?, None);
+    assert_eq!(calls.machine(socket(2)).await, Some(new));
+    assert_eq!(calls.cell(), Some(mine));
+    Ok(())
+}
+
+/// What `machine` says of its services, once that `is_enough`.
+async fn where_is(
+    ctx: &SimContext,
+    rpc: &RpcHandle<SimProviders>,
+    machine: SocketAddr,
+    is_enough: impl Fn(&WhereReply) -> bool,
+) -> SimulationResult<WhereReply> {
+    let at = BootstrapAddress::Resolved(machine);
+    let target = WellKnownRef::<WhereIs>::new(at, WHERE_IS, AccessClass::Public);
+    let calls = target.at(machine).bind(rpc);
+    loop {
+        let said = calls.try_get_reply_within(&WhereRequest {}, Patience::DEFAULT.call);
+        if let Ok(said) = said.await
+            && is_enough(&said)
+        {
+            return Ok(said);
+        }
+        ctx.time().sleep(POLL).await.map_err(failed)?;
+    }
+}
+
+/// Sends the request to `$service.$call()` until the network carries it: a call
+/// for another cell gets [`Status::OtherCell`].
+macro_rules! refused {
+    ($ctx:ident, $service:ident . $call:ident, $request:expr) => {{
+        let request = $request;
+        let reply = loop {
+            let service = $service.$call();
+            let asked = service.try_get_reply_within(&request, Patience::DEFAULT.call);
+            if let Ok(reply) = asked.await {
+                break reply;
+            }
+            $ctx.time().sleep(POLL).await.map_err(failed)?;
+        };
+        assert_eq!(reply.status(), Status::OtherCell, stringify!($call));
+    }};
+}
+
+/// The controller refuses each call for `cell`, which is not its own.
+async fn wrong_calls_of_the_controller(
+    ctx: &SimContext,
+    controller: &CellControllerClient<SimProviders>,
+    cell: u64,
+) -> SimulationResult<()> {
+    let tenant = || "intruder".to_owned();
+    refused!(ctx, controller.health, HealthRequest { cell });
+    refused!(
+        ctx,
+        controller.create_tenant,
+        CreateTenantRequest {
+            cell,
+            name: tenant(),
+            request: vec![7; 16]
+        }
+    );
+    refused!(
+        ctx,
+        controller.create_namespace,
+        CreateNamespaceRequest {
+            cell,
+            name: tenant(),
+            tenant: tenant(),
+            request: vec![9; 16],
+            position: None
+        }
+    );
+    refused!(
+        ctx,
+        controller.create,
+        CreateRequest {
+            cell,
+            name: tenant(),
+            tenant: tenant(),
+            namespace: tenant(),
+            request: vec![8; 16],
+            position: None
+        }
+    );
+    refused!(
+        ctx,
+        controller.register,
+        RegisterRequest {
+            cell,
+            machine: 9,
+            socket: socket(9).to_string()
+        }
+    );
+    Ok(())
+}
+
+/// Each call of a formed machine that carries another id, or none, gets
+/// `OtherCell` and changes nothing. [`Calls`] sends no such call to a machine
+/// that says its cell, so this one goes around it.
+async fn wrong_calls(
+    ctx: &SimContext,
+    rpc: &RpcHandle<SimProviders>,
+    calls: &Calls<SimProviders>,
+) -> SimulationResult<()> {
+    let at = where_is(ctx, rpc, socket(3), |said| said.controller.is_some()).await?;
+    let mine = at.cell.expect("a formed machine");
+    assert_eq!(calls.cell(), Some(CellId(mine)));
+    let catalog = at.catalog.expect("each machine has a catalog");
+    let catalog = CatalogClient::bind(&catalog, rpc).map_err(failed)?;
+    let controller = at.controller.expect("the loop waits for it");
+    let controller = CellControllerClient::bind(&controller, rpc).map_err(failed)?;
+    for cell in [0, mine ^ 1] {
+        let tenant = || "intruder".to_owned();
+        refused!(ctx, catalog.plan, PlanRequest { cell });
+        refused!(ctx, catalog.report, ReportRequest { cell });
+        refused!(ctx, catalog.machines, MachinesRequest { cell });
+        refused!(
+            ctx,
+            catalog.open,
+            OpenRequest {
+                cell,
+                tenant: tenant(),
+                namespace: tenant(),
+                name: tenant(),
+                position: None
+            }
+        );
+        refused!(
+            ctx,
+            catalog.list,
+            ListRequest {
+                cell,
+                tenant: tenant(),
+                ..ListRequest::default()
+            }
+        );
+        refused!(
+            ctx,
+            catalog.list_namespaces,
+            ListNamespacesRequest {
+                cell,
+                tenant: tenant(),
+                ..ListNamespacesRequest::default()
+            }
+        );
+        refused!(
+            ctx,
+            catalog.list_tenants,
+            ListTenantsRequest {
+                cell,
+                ..ListTenantsRequest::default()
+            }
+        );
+        wrong_calls_of_the_controller(ctx, &controller, cell).await?;
+    }
+    let request = ListTenantsRequest::default();
+    let tenants = calls.catalog(|at| at.list_tenants(), &request).await;
+    let page = tenants.map_err(failed)?.page;
+    assert!(page.iter().all(|one| one.of_paros), "{page:?}");
+    assert!(!registered(calls).await?.contains(&9));
+    Ok(())
+}
+
+/// What `machine` answers to a plan for the machines of `plan` in another cell.
+async fn form(
+    ctx: &SimContext,
+    rpc: &RpcHandle<SimProviders>,
+    machine: SocketAddr,
+    plan: &Plan,
+) -> SimulationResult<Status> {
+    let ids = CellIds {
+        universe: plan.universe(),
+        cell: CellId(plan.cell().0 ^ 1),
+        tenant: TenantId(1),
+        control: JournalId(1),
+        election: JournalId(2),
+    };
+    let other = Plan::new(ids, plan.machines().clone(), plan.limits()).expect("a plan");
+    let request = FormRequest {
+        ticket: 1,
+        plan: other.to_bytes(),
+    };
+    loop {
+        let said = where_is(ctx, rpc, machine, |_| true).await?;
+        let at = said.formation.as_ref().expect("every machine has one");
+        let service = FormationClient::bind(at, rpc).map_err(failed)?;
+        let sent = service.form();
+        if let Ok(reply) = sent
+            .try_get_reply_within(&request, Patience::DEFAULT.call)
+            .await
+        {
+            return Ok(reply.status());
+        }
+        ctx.time().sleep(POLL).await.map_err(failed)?;
+    }
+}
+
+/// `init` gives no plan to a machine that waits for a cell, nor to the machines
+/// beside it.
+async fn waits_for(
+    ctx: &SimContext,
+    machines: &Machines,
+    rpc: &RpcHandle<SimProviders>,
+    calls: &Calls<SimProviders>,
+    plan: &Plan,
+) -> SimulationResult<()> {
+    let new = Life {
+        dir: "third",
+        ..FIRST
+    };
+    let waits = Life {
+        cell: Some(plan.cell()),
+        ..new
+    };
+    // No machine with a plan is left to learn it from.
+    let down = Life {
+        fault: Some(Fault::Down),
+        ..FIRST
+    };
+    for n in 1..=MACHINES {
+        machines.start(ctx, socket(n), down).await?;
+    }
+    for n in 1..=MACHINES {
+        let life = if n == 3 { waits } else { new };
+        machines.start(ctx, socket(n), life).await?;
+    }
+    let person = Person::default();
+    // A new cell draws its own id.
+    let formed = parosctl_init(ctx, &person, Some(plan.cell())).await;
+    let why = InitError::NoSuchCell(plan.cell()).to_string();
+    assert_eq!(formed.map_err(|error| error.to_string()), Err(why));
+    let formed = parosctl_init(ctx, &person, None).await;
+    let why = InitError::WaitsFor(socket(3), plan.cell()).to_string();
+    assert_eq!(formed.map_err(|error| error.to_string()), Err(why));
+    // `init` asked first. A machine also refuses the plan itself.
+    assert_eq!(form(ctx, rpc, socket(3), plan).await?, Status::OtherCell);
+    for n in 1..=MACHINES {
+        let said = where_is(ctx, rpc, socket(n), |_| true).await?;
+        assert_eq!(said.cell, None, "machine {n}");
+    }
+    // Its answer makes no fact of an id that only the caller said.
+    let (providers, patience) = (calls.providers().clone(), calls.patience());
+    let named = Calls::new(providers, rpc.clone(), vec![socket(1)], patience);
+    named.keep_to(plan.cell()).expect("new calls have no cell");
+    let who = named.who(socket(1), Duration::from_secs(5)).await;
+    assert!(matches!(who, Who::Machine(_)), "{who:?}");
+    assert!(calls.found_the_cell() && !named.found_the_cell());
+    machines.start(ctx, socket(3), new).await?;
+    parosctl_init(ctx, &person, None).await.map_err(failed)?;
+    // The new cell is another one, and no id is wrong only a little.
+    let formed = parosctl_init(ctx, &person, Some(plan.cell())).await;
+    let said = formed
+        .expect_err("the machines have another cell")
+        .to_string();
+    assert!(said.starts_with("the nodes are in the cell"), "{said}");
+    assert!(!said.contains(&plan.cell().to_string()), "{said}");
+    let said = calls
+        .catalog(|at| at.machines(), &MachinesRequest::default())
+        .await;
+    assert!(matches!(said, Err(CallError::OtherCell(cell)) if cell != plan.cell()));
+    Ok(())
+}
+
 fn run(case: Case) {
     let machines = Machines::default();
     let operated = machines.clone();
@@ -1210,6 +1544,11 @@ fn a_machine_runs_after_a_stop_cut_the_deletion_of_a_store() {
 #[test]
 fn a_machine_says_not_ready_in_time_when_the_control_journal_has_no_majority() {
     run(Case::NoMajority);
+}
+
+#[test]
+fn a_machine_and_a_call_for_another_cell_are_refused() {
+    run(Case::OtherCell);
 }
 
 #[test]

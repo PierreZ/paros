@@ -214,6 +214,9 @@ struct Sealed {
     lost: Option<Slot>,
     /// The journal holds an entry at [`INTERIM`].
     interim: bool,
+    /// The floor of the entry at [`SEALED`], which reads and is older than the
+    /// interim state.
+    outrun: Option<Slot>,
     /// The entries at [`SEALED`] and [`INTERIM`] that read damaged.
     unread: Vec<NodeRecord>,
 }
@@ -280,10 +283,14 @@ async fn load_sealed<P: LocalStorageProvider>(
             ..Sealed::default()
         });
     };
-    let old = match &read {
-        Ok(entry) => held && decode_sealed(entry)?.1 < meta.learned_first,
-        Err(_) => false,
+    // The floor of an entry that an interim state and a later metainfo make old.
+    let kept = match &read {
+        Ok(entry) if held => {
+            Some(decode_sealed(entry)?.1).filter(|floor| *floor < meta.learned_first)
+        }
+        _ => None,
     };
+    let old = kept.is_some();
     let lost = match &read {
         // The metainfo keeps the lost floor while the entry is damaged. It can
         // be older than the entry: then the learned log still holds every slot
@@ -334,6 +341,7 @@ async fn load_sealed<P: LocalStorageProvider>(
         }
     };
     loaded.promise = promise;
+    loaded.outrun = kept.filter(|kept| *kept < meta.learned_first);
     loaded.lost = lost;
     loaded.interim = held;
     loaded.unread = unread;
@@ -368,6 +376,8 @@ pub struct NodeImage {
     learned_faulty: Vec<Slot>,
     /// A vote is above the promise of the metainfo.
     vote_ahead: bool,
+    /// Slots above an old sealed state are gone ([`Self::sealed_outrun`]).
+    outrun: bool,
 }
 
 impl NodeImage {
@@ -398,6 +408,14 @@ impl NodeImage {
     #[must_use]
     pub fn sealed_rebased(&self) -> bool {
         self.sealed.found == Found::Rebased
+    }
+
+    /// Whether the entry of the sealed state reads well and is older than the
+    /// interim state, and a batch cleared slots between the two: the node
+    /// boots from the interim state, because the old entry misses them.
+    #[must_use]
+    pub fn sealed_outrun(&self) -> bool {
+        self.outrun
     }
 
     /// The entries of the sealed state that read damaged. The node can boot
@@ -782,8 +800,12 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             .replay(meta.first.0..LEARNED)
             .await
             .map_err(|e| device_failed("the log of a node does not read", &e, &e))?;
+        let gone = |slot| journal.state(learned_key(Slot(slot))) == State::Empty;
+        let floor = meta.learned_first;
+        let outrun = sealed.outrun.unwrap_or(floor).0..floor.0;
+        let outrun = outrun.into_iter().any(gone);
         let records = journal
-            .replay(learned_key(meta.learned_first)..INTERIM)
+            .replay(learned_key(floor)..INTERIM)
             .await
             .map_err(|e| device_failed("the learned log of a node does not read", &e, &e))?;
         for (position, read) in votes {
@@ -823,6 +845,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
             learned,
             learned_faulty,
             vote_ahead: false,
+            outrun,
         };
         image.raise_promise();
         self.restates = encode_meta(&image.meta, image.sealed.lost)? != journal.meta();

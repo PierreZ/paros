@@ -20,11 +20,12 @@ use moonpool_sim::{
 };
 use paros_client::{CallError, Calls};
 use paros_consensus::journal::JournalId;
-use paros_control::cell::{Cell, Description, TenantName};
+use paros_control::cell::{Cell, Description, NamespaceName, Owner, TenantName};
 use paros_protocol::{ListRequest, OpenRequest, Status};
 
 use crate::creator::{journal_name, journals};
 use crate::failed;
+use crate::neighbour;
 use crate::planted::Break;
 use crate::record::Record;
 
@@ -46,7 +47,7 @@ pub(crate) struct Stranger {
 
 /// The journals of `tenant` in `cell`.
 fn of(cell: &Cell, tenant: &TenantName) -> Vec<JournalId> {
-    let own = journals(cell).filter(|one| one.tenant == *tenant);
+    let own = journals(cell).filter(|one| one.path.tenant == *tenant);
     own.map(|one| one.entry.booking.journal).collect()
 }
 
@@ -54,7 +55,8 @@ fn of(cell: &Cell, tenant: &TenantName) -> Vec<JournalId> {
 fn answered<T>(answer: Result<T, CallError>) -> SimulationResult<Option<T>> {
     match answer {
         Ok(answer) => Ok(Some(answer)),
-        Err(CallError::NoAnswer | CallError::NotReady) => Ok(None),
+        // `NoneOfCell`: only machines of the other cell were there to answer.
+        Err(CallError::NoAnswer | CallError::NotReady | CallError::NoneOfCell(_)) => Ok(None),
         Err(error) => Err(failed(format!("wall: {error}"))),
     }
 }
@@ -93,8 +95,8 @@ impl Stranger {
     fn tenant(&self) -> Option<TenantName> {
         let cell = self.cell();
         journals(&cell).next()?;
-        let tenants = cell.tenants().iter();
-        let without = tenants.filter(|(_, one)| one.journals.is_empty());
+        let tenants = cell.tenants_of(Owner::Person);
+        let without = tenants.filter(|(_, one)| one.journals().next().is_none());
         let without: Vec<_> = without.map(|(name, _)| name).collect();
         let some = without.len().checked_sub(1)?;
         Some(without[self.ctx.random().random_range(0..some + 1)].clone())
@@ -109,12 +111,14 @@ impl Stranger {
     ) -> SimulationResult<bool> {
         // The planted break looks the journal up by its name alone: it is the one
         // of the first tenant that has this name.
-        let first = journals(&self.cell()).next().map(|one| one.tenant);
+        let first = journals(&self.cell()).next().map(|one| one.path.tenant);
         let asked = first.filter(|_| self.planted == Some(Break::OpensByNameAlone));
         let request = OpenRequest {
             tenant: asked.as_ref().unwrap_or(tenant).to_string(),
+            namespace: NamespaceName::default().to_string(),
             name: journal_name().to_string(),
             position: None,
+            ..OpenRequest::default()
         };
         match calls.catalog(|at| at.open(), &request).await {
             Err(CallError::Refused(Status::NotFound)) => {}
@@ -130,7 +134,9 @@ impl Stranger {
         let request = ListRequest {
             after: String::new(),
             tenant: tenant.to_string(),
+            namespace: NamespaceName::default().to_string(),
             position: None,
+            ..ListRequest::default()
         };
         let listed = calls.catalog(|at| at.list(), &request).await;
         let Some(listed) = answered(listed)? else {
@@ -158,7 +164,8 @@ impl Stranger {
                 continue;
             };
             let (_, calls) = &self.machines[random.random_range(0..self.machines.len())];
-            if self.ask(calls, &tenant).await? && self.record.has_faults() {
+            let asked = self.ask(calls, &tenant).await?;
+            if asked && self.record.has_faults() {
                 self.record.count("tenant with no journal asked for one");
             }
         }
@@ -177,6 +184,9 @@ impl Stranger {
                     return Err(failed(why));
                 }
             }
+        }
+        if !neighbour::others(&self.ctx).is_empty() {
+            self.record.count(neighbour::CLIENT_AMONG_BOTH);
         }
         self.record.count("every machine keeps the tenants apart");
         Ok(())

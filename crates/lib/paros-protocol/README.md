@@ -6,9 +6,9 @@ crate has no rule and depends on no other crate of paros.
 | Service | Where | Calls |
 |---|---|---|
 | `WhereIs` | a fixed endpoint, on every machine | where the others are |
-| `Catalog` | every machine | `open`, `list`, `list_tenants`, `plan`, `report`, `machines` |
+| `Catalog` | every machine | `open`, `list`, `list_namespaces`, `list_tenants`, `plan`, `report`, `machines` |
 | `Formation` | every machine | `identify`, `form` |
-| `CellController` | the machine of the controller | `create_tenant`, `create`, `register`, `health` |
+| `CellController` | the machine of the controller | `create_tenant`, `create_namespace`, `create`, `register`, `health` |
 
 `Catalog`, `Formation` and `CellController` are typed interfaces with dynamic references. A
 reference carries the identity of the process that made it, so it never
@@ -22,9 +22,13 @@ descriptions of the two journals of the cell. `report` says what the machine
 does, and `machines` names the machines of the cell, from the copy that the
 machine has. None of them needs a controller.
 
-The answer of `create_tenant` and `create` carries the position of the record.
-`open`, `list` and `list_tenants` can name a position: a machine that did not
-read it answers `NotReady`.
+The answer of `create_tenant`, `create_namespace` and `create` carries the position
+of the record. `open` and the three lists can name a position: a machine that did
+not read it answers `NotReady`.
+
+`create`, `open` and `list` name a tenant and a namespace. A tenant of a list and the
+answer of `open` say whether it belongs to Paros (`of_paros`), and a namespace of a
+list says whether it stays in its cell (`pinned`). So no caller guesses from a name.
 
 A candidate can register `CellController` before it leads. It answers
 `NotReady` until then.

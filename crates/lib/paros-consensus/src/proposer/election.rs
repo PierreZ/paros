@@ -615,7 +615,7 @@ impl<Id: Copy + Ord, V: Clone + PartialEq> Proposer<Id, V> {
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
-    pub(crate) fn note_testimony(&mut self, from: Id, ballot: Ballot, won: Ballot) {
+    pub fn note_testimony(&mut self, from: Id, ballot: Ballot, won: Ballot) {
         let Some(e) = self.election.as_mut() else {
             return;
         };

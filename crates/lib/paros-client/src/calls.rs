@@ -4,6 +4,8 @@
 use std::fmt;
 use std::net::SocketAddr;
 use std::pin::pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use futures::StreamExt as _;
@@ -16,11 +18,11 @@ use moonpool_rpc::{
 };
 use paros_consensus::journal::Seq;
 use paros_control::cell::health::TaskHealth;
-use paros_control::cell::{MachineId, Report};
+use paros_control::cell::{CellId, MachineId, Report};
 use paros_protocol::{
     CatalogClient, CellControllerClient, CreateReply, FormationClient, HealthReply, HealthRequest,
     IdentifyRequest, ListReply, MachinesReply, OpenReply, PlanReply, RegisterReply, ReportRequest,
-    Status, TaskReport, WHERE_IS, WhereIs, WhereReply, WhereRequest,
+    Status, TaskReport, ToCell, WHERE_IS, WhereIs, WhereReply, WhereRequest,
 };
 
 /// How long a call is tried.
@@ -60,6 +62,11 @@ impl Patience {
 pub(crate) const NOT_READY: &str =
     "the nodes answer, but the cell is not ready: it may have no controller now";
 
+/// The text of [`CallError::OtherCell`] and [`CallError::NoneOfCell`], before the
+/// id.
+pub(crate) const OTHER_CELL: &str =
+    "no node of the right cell answered. One that did is in the cell";
+
 /// The controller that a machine names ([`Calls::health`]).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Named {
@@ -83,6 +90,11 @@ pub enum CallError {
     /// controller now, a machine did not read enough of the control journal,
     /// or it has too much work. The call may have an effect.
     NotReady,
+    /// Every machine that these calls ask is in another cell. This is the cell of
+    /// one of them. The call has no effect.
+    OtherCell(CellId),
+    /// No machine of the cell answered in time, and one of this other cell did.
+    NoneOfCell(CellId),
     /// The cell refused the call.
     Refused(Status),
     /// The answer has no meaning: the two sides have different versions.
@@ -94,6 +106,7 @@ impl fmt::Display for CallError {
         match self {
             Self::NoAnswer => f.write_str("no machine of the cell answered in time"),
             Self::NotReady => f.write_str(NOT_READY),
+            Self::OtherCell(cell) | Self::NoneOfCell(cell) => write!(f, "{OTHER_CELL} {cell}"),
             Self::Refused(status) => write!(f, "the cell refused the call: {status:?}"),
             Self::Version => f.write_str("this program and the cell have different versions"),
         }
@@ -131,6 +144,8 @@ answer!(
 /// What one try of a call gave.
 enum Once<T> {
     Reply(T),
+    /// The machine is in this cell, and the call is for another one.
+    OtherCell(CellId),
     /// The machine answers, and the service does not: the machine knows no
     /// such service, the reference that it gave is stale, or the machine has
     /// too much work to take the call.
@@ -160,6 +175,10 @@ struct Heard {
     round: Option<Duration>,
     /// When the last try that a machine answered ended.
     last: Option<Duration>,
+    /// Whether a machine of the cell of the call answered.
+    cell: bool,
+    /// The other cell of a machine that answered.
+    other: Option<CellId>,
 }
 
 impl Heard {
@@ -171,6 +190,9 @@ impl Heard {
     /// machines can take longer than that, and then the last whole round
     /// decides.
     fn at_the_end(&self, now: Duration, call: Duration) -> CallError {
+        if let Some(other) = self.other.filter(|_| !self.cell) {
+            return CallError::NoneOfCell(other);
+        }
         let recent = now.saturating_sub(call);
         let since = self.round.map_or(recent, |began| began.min(recent));
         if self.last.is_some_and(|last| last >= since) {
@@ -188,6 +210,8 @@ pub enum Who {
     Silent,
     /// A machine that did not say its id.
     Answers,
+    /// A machine of another cell.
+    OtherCell(CellId),
     /// This machine.
     Machine(MachineId),
 }
@@ -196,11 +220,26 @@ pub enum Who {
 ///
 /// It keeps no reference: each call asks a machine where the service is, so
 /// a machine or a controller that changed costs one more try.
+///
+/// **One cell.** Each call carries the id of the cell. These calls learn it from
+/// the first machine that says one, when [`Calls::keep_to`] did not give it. From
+/// then on a machine of another cell gets no call.
 pub struct Calls<P: RpcProviders> {
     providers: P,
     rpc: RpcHandle<P>,
     machines: Vec<SocketAddr>,
     patience: Patience,
+    /// The cell of these calls. The calls to other machines of the same cell
+    /// ([`Calls::reaching`]) share it.
+    cell: Arc<Kept>,
+}
+
+/// The cell that some calls keep to.
+#[derive(Default)]
+struct Kept {
+    cell: OnceLock<CellId>,
+    /// Whether a machine said this id. Else only the caller did.
+    is_said: AtomicBool,
 }
 
 impl<P: RpcProviders> Calls<P> {
@@ -225,12 +264,54 @@ impl<P: RpcProviders> Calls<P> {
             rpc,
             machines,
             patience,
+            cell: Arc::default(),
         }
     }
 
     pub(crate) fn reaching(&self, machines: Vec<SocketAddr>, patience: Patience) -> Self {
         let (providers, rpc) = (self.providers.clone(), self.rpc.clone());
-        Self::new(providers, rpc, machines, patience)
+        Self {
+            cell: self.cell.clone(),
+            ..Self::new(providers, rpc, machines, patience)
+        }
+    }
+
+    /// The cell of these calls, once it is known.
+    #[must_use]
+    pub fn cell(&self) -> Option<CellId> {
+        self.cell.cell.get().copied()
+    }
+
+    /// Whether a machine of [`Calls::cell`] answered. Without one, the id is only the
+    /// one that [`Calls::keep_to`] got.
+    #[must_use]
+    pub fn found_the_cell(&self) -> bool {
+        self.cell.is_said.load(Ordering::Relaxed)
+    }
+
+    /// Makes `cell` the cell of these calls, for ever.
+    ///
+    /// # Errors
+    ///
+    /// The other cell that these calls are for already.
+    pub fn keep_to(&self, cell: CellId) -> Result<(), CellId> {
+        let kept = *self.cell.cell.get_or_init(|| cell);
+        if kept == cell { Ok(()) } else { Err(kept) }
+    }
+
+    /// The id that a call carries to the machine that `said` where its services
+    /// are. A machine with no plan has no cell, so it does not check the id.
+    ///
+    /// # Errors
+    ///
+    /// The cell of the machine, when it is another one.
+    fn stamp(&self, said: &WhereReply) -> Result<u64, CellId> {
+        let Some(cell) = said.cell.map(CellId) else {
+            return Ok(self.cell().map_or(0, |cell| cell.0));
+        };
+        self.keep_to(cell).map_err(|_| cell)?;
+        self.cell.is_said.store(true, Ordering::Relaxed);
+        Ok(cell.0)
     }
 
     /// The providers of these calls.
@@ -283,8 +364,12 @@ impl<P: RpcProviders> Calls<P> {
         let bind = |at: &WhereReply| FormationClient::bind(at.formation.as_ref()?, &self.rpc).ok();
         let end = self.end();
         loop {
-            let reply = self.once(machine, |at| bind(at).map(&call), request);
-            if let Once::Reply(reply) = reply.await {
+            if let Some(at) = self.where_is(machine).await
+                && let Some(service) = bind(&at).map(&call)
+                && let Ok(reply) = service
+                    .try_get_reply_within(request, self.patience.call)
+                    .await
+            {
                 return Some(reply);
             }
             if !self.pause(end).await {
@@ -301,14 +386,20 @@ impl<P: RpcProviders> Calls<P> {
     }
 
     /// What the machine at `socket` says about itself, or `None` when it did
-    /// not answer `within` this time. It is asked one time.
+    /// not answer `within` this time, or is in another cell. It is asked one time.
     pub async fn report(&self, socket: SocketAddr, within: Duration) -> Option<Report> {
         let bind = |at: &WhereReply| CatalogClient::bind(at.catalog.as_ref()?, &self.rpc).ok();
-        let request = ReportRequest {};
-        let asked = self.once(socket, |at| Some(bind(at)?.report()), &request);
+        let request = ReportRequest::default();
+        let asked = async {
+            let said = self.locate(socket).await;
+            self.at(said, |at| Some(bind(at)?.report()), &request).await
+        };
         let Ok(Once::Reply(reply)) = self.providers.time().timeout(within, asked).await else {
             return None;
         };
+        if reply.status != i32::from(Status::Done) {
+            return None;
+        }
         let health = |task: &TaskReport| {
             if task.lost {
                 TaskHealth::Lost
@@ -327,7 +418,7 @@ impl<P: RpcProviders> Calls<P> {
     }
 
     /// Who answers at `socket`, asked again and again until a machine says its
-    /// id or `within` is over.
+    /// id or its other cell, or `within` is over.
     pub async fn who(&self, socket: SocketAddr, within: Duration) -> Who {
         let end = self.providers.time().now() + within;
         let mut who = Who::Silent;
@@ -335,16 +426,20 @@ impl<P: RpcProviders> Calls<P> {
             loop {
                 if let Some(at) = self.where_is(socket).await {
                     who = Who::Answers;
-                    let bound = at.catalog.as_ref();
-                    let bound = bound.and_then(|at| CatalogClient::bind(at, &self.rpc).ok());
-                    if let Some(catalog) = bound {
-                        let service = catalog.report();
-                        let call = self.patience.call;
-                        let asked = service.try_get_reply_within(&ReportRequest {}, call);
-                        if let Ok(reply) = asked.await {
+                    let bind =
+                        |at: &WhereReply| CatalogClient::bind(at.catalog.as_ref()?, &self.rpc).ok();
+                    let request = ReportRequest::default();
+                    let asked = self.at(Ok(at), |at| Some(bind(at)?.report()), &request);
+                    match asked.await {
+                        Once::Reply(reply) if reply.status == i32::from(Status::Done) => {
                             who = Who::Machine(MachineId(reply.machine));
                             return;
                         }
+                        Once::OtherCell(cell) => {
+                            who = Who::OtherCell(cell);
+                            return;
+                        }
+                        Once::Reply(_) | Once::NoService | Once::Silent => {}
                     }
                 }
                 if !self.pause(end).await {
@@ -357,13 +452,18 @@ impl<P: RpcProviders> Calls<P> {
     }
 
     /// The controller that the machine at `socket` names, asked for `health`
-    /// again and again until it answers or `within` is over.
+    /// again and again until it answers or `within` is over. A machine of another
+    /// cell names none that these calls can ask: it is [`Named::Unknown`].
     pub async fn health(&self, socket: SocketAddr, within: Duration) -> Named {
         let end = self.providers.time().now() + within;
         let mut said = Named::Unknown;
         let asks = async {
             loop {
                 if let Some(at) = self.where_is(socket).await {
+                    let Ok(stamp) = self.stamp(&at) else {
+                        return;
+                    };
+                    let request = HealthRequest { cell: stamp };
                     said = Named::None;
                     let Some(named) = at.controller else {
                         return;
@@ -375,7 +475,7 @@ impl<P: RpcProviders> Calls<P> {
                     said = Named::Silent(at);
                     let service = service.health();
                     let call = self.patience.call;
-                    let asked = service.try_get_reply_within(&HealthRequest {}, call);
+                    let asked = service.try_get_reply_within(&request, call);
                     if let Ok(reply) = asked.await {
                         let done = reply.status == i32::from(Status::Done);
                         said = if done {
@@ -406,7 +506,7 @@ impl<P: RpcProviders> Calls<P> {
         request: &M::Request,
     ) -> Result<M::Reply, CallError>
     where
-        M: RpcMethod,
+        M: RpcMethod<Request: ToCell + Clone>,
         M::Reply: Answer,
     {
         let bind = |at: &WhereReply| CatalogClient::bind(at.catalog.as_ref()?, &self.rpc).ok();
@@ -424,7 +524,7 @@ impl<P: RpcProviders> Calls<P> {
         request: &M::Request,
     ) -> Result<M::Reply, CallError>
     where
-        M: RpcMethod,
+        M: RpcMethod<Request: ToCell + Clone>,
         M::Reply: Answer,
     {
         let bind =
@@ -448,20 +548,9 @@ impl<P: RpcProviders> Calls<P> {
         asked.await.map_err(|error| error.reason().clone())
     }
 
-    /// Sends `request` one time to the service that `route` picks from what
-    /// `machine` knows.
-    async fn once<M: RpcMethod>(
-        &self,
-        machine: SocketAddr,
-        route: impl Fn(&WhereReply) -> Option<ServiceClient<P, M>>,
-        request: &M::Request,
-    ) -> Once<M::Reply> {
-        self.at(self.locate(machine).await, route, request).await
-    }
-
-    /// Sends `request` one time to the service that `route` picks from what a
-    /// machine `said`.
-    async fn at<M: RpcMethod>(
+    /// Sends `request` one time, for the cell of these calls, to the service that
+    /// `route` picks from what a machine `said`.
+    async fn at<M: RpcMethod<Request: ToCell + Clone>>(
         &self,
         said: Result<WhereReply, ErrorReason>,
         route: impl Fn(&WhereReply) -> Option<ServiceClient<P, M>>,
@@ -471,10 +560,15 @@ impl<P: RpcProviders> Calls<P> {
             Ok(at) => at,
             Err(reason) => return Once::without_answer(&reason),
         };
+        let stamp = match self.stamp(&at) {
+            Ok(stamp) => stamp,
+            Err(other) => return Once::OtherCell(other),
+        };
         let Some(service) = route(&at) else {
             return Once::NoService;
         };
-        let call = service.try_get_reply_within(request, self.patience.call);
+        let request = request.clone().to_cell(stamp);
+        let call = service.try_get_reply_within(&request, self.patience.call);
         call.await.map_or(Once::NoService, Once::Reply)
     }
 
@@ -484,13 +578,15 @@ impl<P: RpcProviders> Calls<P> {
     /// at a time. A machine that is silent for [`Patience::next`] does not hold up
     /// the ones after it. It still holds up the next round, which starts when
     /// every machine answered or was silent for [`Patience::call`].
+    ///
+    /// When every machine of a round is in another cell, the call ends.
     async fn ask<M>(
         &self,
         route: impl Fn(&WhereReply) -> Option<ServiceClient<P, M>>,
         request: &M::Request,
     ) -> Result<M::Reply, CallError>
     where
-        M: RpcMethod,
+        M: RpcMethod<Request: ToCell + Clone>,
         M::Reply: Answer,
     {
         let end = self.end();
@@ -500,6 +596,7 @@ impl<P: RpcProviders> Calls<P> {
             let began = now();
             let mut machines = self.machines.iter();
             let mut asked = FuturesUnordered::new();
+            let mut others = Vec::new();
             loop {
                 // Then it asks no other machine, and waits for the open questions.
                 let over = heard.round.is_some() && self.over(end);
@@ -520,10 +617,18 @@ impl<P: RpcProviders> Calls<P> {
                 let Some(said) = said else {
                     break;
                 };
+                let cell = said.as_ref().ok().and_then(|at| at.cell);
                 // Every failure asks again: a call that did run is safe to
                 // repeat.
-                let reply = match self.at(said, &route, request).await {
+                let once = self.at(said, &route, request).await;
+                heard.cell |= cell.is_some() && cell == self.cell().map(|cell| cell.0);
+                let reply = match once {
                     Once::Reply(reply) => reply,
+                    Once::OtherCell(cell) => {
+                        others.push(cell);
+                        heard.other = Some(cell);
+                        continue;
+                    }
                     Once::NoService => {
                         heard.last = Some(now());
                         if over {
@@ -534,7 +639,8 @@ impl<P: RpcProviders> Calls<P> {
                     Once::Silent => continue,
                 };
                 match Status::try_from(reply.status()) {
-                    Ok(Status::NotReady) => {
+                    // The machine took its plan after it said that it has none.
+                    Ok(Status::NotReady | Status::OtherCell) => {
                         heard.last = Some(now());
                         if over {
                             break 'rounds;
@@ -546,6 +652,11 @@ impl<P: RpcProviders> Calls<P> {
                 }
             }
             heard.round = Some(began);
+            if others.len() == self.machines.len()
+                && let Some(cell) = others.first()
+            {
+                return Err(CallError::OtherCell(*cell));
+            }
             if !self.pause(end).await {
                 break;
             }
@@ -564,6 +675,7 @@ mod tests {
         let heard = Heard {
             round: Some(Duration::from_secs(round)),
             last: last.map(Duration::from_secs),
+            ..Heard::default()
         };
         heard.at_the_end(Duration::from_secs(20), CALL)
     }

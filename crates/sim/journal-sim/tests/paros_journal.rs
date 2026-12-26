@@ -848,6 +848,8 @@ fn a_floor_taken_for_learned_slots_turns_red() {
 /// A journal of five members under the strike of its control
 /// [`a_floor_taken_for_learned_slots_turns_red`], without the break: each
 /// move waits for its members, and every seed is green.
+/// 80 of 427 seeds made the last wipe when measured, so [`LEARNER_SEEDS`] seeds
+/// miss it about one run in two hundred thousand.
 #[test]
 fn a_move_waits_for_members_that_lag() {
     let report = Campaign::new(ParosJournal::default().of_five(Aim::LateMove), Level::Wipe)

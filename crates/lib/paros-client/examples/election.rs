@@ -75,7 +75,7 @@ async fn listen(
 }
 
 /// A handle on the journal, from the process at `me`. A user of a cell gets
-/// one from `Tenant::open`.
+/// one from `Namespace::open`.
 fn open(
     ctx: &SimContext,
     journals: &JournalRpc<SimProviders>,

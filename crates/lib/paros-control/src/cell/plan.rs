@@ -8,7 +8,7 @@ use paros_consensus::journal::JournalId;
 use paros_journal::config::Tunables;
 
 use super::bytes::{Reader, Writer};
-use super::id::{MachineId, TenantId};
+use super::id::{CellId, MachineId, TenantId, UniverseId};
 use super::placement::{self, Booking, Wanted};
 use super::shape::Shape;
 use super::team::Now;
@@ -73,7 +73,11 @@ pub(super) const FIRST_ID: u64 = 1;
 /// The random ids of a new cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CellIds {
-    /// The cell tenant.
+    /// The universe of the cell.
+    pub universe: UniverseId,
+    /// The cell.
+    pub cell: CellId,
+    /// The tenant `paros`.
     pub tenant: TenantId,
     /// The control journal.
     pub control: JournalId,
@@ -81,8 +85,8 @@ pub struct CellIds {
     pub election: JournalId,
 }
 
-/// The plan of a cell: its first machines, its write limits and its own two
-/// journals.
+/// The plan of a cell: its id and the one of its universe, its first machines, its
+/// write limits and its own two journals.
 ///
 /// - The **control journal** has one writer, the controller.
 /// - The **journal of the election** has many writers: its
@@ -96,8 +100,8 @@ pub struct CellIds {
 /// a later version that places in another way must never move the tasks of a
 /// cell that runs.
 ///
-/// The journals of the cell itself belong to the **cell tenant**. It has an
-/// id and no name, so no client can name it.
+/// The two journals are `control` and `election` of the namespace
+/// `cell-<cell id>` of the tenant `paros`.
 ///
 /// The plan names each first machine by its **id**, not only by its
 /// address. A first machine that loses its disk comes back with a new id:
@@ -105,6 +109,8 @@ pub struct CellIds {
 /// control journal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
+    universe: UniverseId,
+    cell: CellId,
     machines: BTreeMap<MachineId, SocketAddr>,
     limits: WriteLimits,
     control: Booking,
@@ -186,6 +192,8 @@ impl Plan {
         let booked = std::slice::from_ref(&control);
         let election = place(ids.election, booked, next)?;
         let plan = Self {
+            universe: ids.universe,
+            cell: ids.cell,
             machines,
             limits,
             control,
@@ -204,7 +212,9 @@ impl Plan {
             return Err(PlanError::WriteLimits);
         }
         let (control, election) = (&self.control, &self.election);
-        let zero = control.tenant == TenantId(0)
+        let zero = self.universe == UniverseId(0)
+            || self.cell == CellId(0)
+            || control.tenant == TenantId(0)
             || control.journal == JournalId(0)
             || election.journal == JournalId(0);
         if zero || control.journal == election.journal || control.tenant != election.tenant {
@@ -230,6 +240,18 @@ impl Plan {
         self.next_id().expect("a plan was checked")
     }
 
+    /// The id of the universe of the cell.
+    #[must_use]
+    pub fn universe(&self) -> UniverseId {
+        self.universe
+    }
+
+    /// The id of the cell.
+    #[must_use]
+    pub fn cell(&self) -> CellId {
+        self.cell
+    }
+
     /// The first machines, with their addresses.
     #[must_use]
     pub fn machines(&self) -> &BTreeMap<MachineId, SocketAddr> {
@@ -242,7 +264,7 @@ impl Plan {
         self.limits
     }
 
-    /// The booking of the control journal. Its tenant is the cell tenant.
+    /// The booking of the control journal. Its tenant is `paros`.
     #[must_use]
     pub fn control(&self) -> &Booking {
         &self.control
@@ -258,6 +280,8 @@ impl Plan {
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Writer::new();
+        out.u64(self.universe.0);
+        out.u64(self.cell.0);
         out.limits(self.limits);
         out.sockets(&self.machines);
         out.booking(&self.control);
@@ -270,6 +294,8 @@ impl Plan {
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
         let mut input = Reader::new(bytes)?;
         let plan = Self {
+            universe: UniverseId(input.u64()?),
+            cell: CellId(input.u64()?),
             limits: input.limits()?,
             machines: input.sockets()?,
             control: input.booking()?,

@@ -7,12 +7,13 @@ use moonpool_rpc::{AccessClass, Endpoint, EndpointToken, Incarnation};
 use paros_consensus::journal::{JournalId, Seq};
 use paros_control::cell::health::TaskHealth;
 use paros_control::cell::{
-    Cell, CellIds, Created, Creation, Description, Done, JournalName, MachineId, Manifest, Plan,
-    Refusal, Report, RequestId, Task, TenantId, TenantName, View, WriteLimits,
+    Cell, CellId, CellIds, Created, Creation, Description, Done, JournalName, MachineId, Manifest,
+    NamespacePath, Plan, Refusal, Report, RequestId, Task, TenantId, TenantName, UniverseId, View,
+    WriteLimits,
 };
 use paros_protocol::{
-    CatalogRef, CellControllerRef, CreateRequest, FormationRef, Health, ListRequest,
-    ListTenantsRequest, OpenRequest, RegisterRequest, Status,
+    CatalogRef, CellControllerRef, CreateRequest, FormationRef, Health, ListNamespacesRequest,
+    ListRequest, ListTenantsRequest, OpenRequest, RegisterRequest, Status,
 };
 use paros_replicated_state_machine::StateMachine;
 use parosd::answer;
@@ -24,6 +25,8 @@ fn socket(n: u8) -> SocketAddr {
 fn plan(limits: WriteLimits) -> Plan {
     let machines = (1..=5).map(|n| (MachineId(u64::from(n)), socket(n)));
     let ids = CellIds {
+        universe: UniverseId(0x0A11),
+        cell: CellId(0xCE),
         tenant: TenantId(1),
         control: JournalId(2),
         election: JournalId(3),
@@ -53,7 +56,7 @@ fn cell(limits: WriteLimits, journals: impl IntoIterator<Item = String>) -> Cell
     let mut cell = Cell::formed(&plan(limits));
     found(&mut cell, "acme", 2);
     for (id, journal) in (10..).zip(journals) {
-        let (acme, journal) = (tenant("acme"), name(&journal));
+        let (acme, journal) = (NamespacePath::default_of(tenant("acme")), name(&journal));
         let written = cell.create(&acme, &journal, RequestId(1), JournalId(id), |_| true);
         let Ok(Creation::Write(create)) = written else {
             panic!("a new name");
@@ -68,7 +71,9 @@ fn page_after(after: &str) -> ListRequest {
     ListRequest {
         after: after.to_owned(),
         tenant: "acme".to_owned(),
+        namespace: "default".to_owned(),
         position: None,
+        ..ListRequest::default()
     }
 }
 
@@ -81,8 +86,10 @@ fn endpoint(token: u64) -> Endpoint {
 fn a_machine_that_read_nothing_never_says_not_found() {
     let open = OpenRequest {
         tenant: "acme".to_owned(),
+        namespace: "default".to_owned(),
         name: "orders".to_owned(),
         position: None,
+        ..OpenRequest::default()
     };
     assert_eq!(answer::open(None, &open).status(), Status::NotReady);
     let list = answer::list(None, &page_after(""));
@@ -100,13 +107,15 @@ fn open_answers_the_journal() {
     let cell = cell(WriteLimits::DEFAULT, ["orders".to_owned()]);
     let ask = |name: &str| OpenRequest {
         tenant: "acme".to_owned(),
+        namespace: "default".to_owned(),
         name: name.to_owned(),
         position: None,
+        ..OpenRequest::default()
     };
     let reply = answer::open(Some(&cell), &ask("orders"));
     assert_eq!(reply.status(), Status::Done);
     let described = Description::from_bytes(&reply.description);
-    let known = cell.open(&tenant("acme"), &name("orders"));
+    let known = cell.open(&NamespacePath::default_of(tenant("acme")), &name("orders"));
     assert_eq!(described, known.expect("a known tenant"));
     let bad = answer::open(Some(&cell), &ask("no name"));
     assert_eq!(bad.status(), Status::BadRequest);
@@ -127,9 +136,8 @@ fn a_long_list_comes_in_pages() {
     let mut names: Vec<&str> = first.page.iter().map(|one| one.name.as_str()).collect();
     names.extend(second.page.iter().map(|one| one.name.as_str()));
     let known: Vec<&str> = cell.tenants()[&tenant("acme")]
-        .journals
-        .keys()
-        .map(JournalName::as_str)
+        .journals()
+        .map(|(_, name, _)| name.as_str())
         .collect();
     assert_eq!(names, known);
 }
@@ -141,6 +149,7 @@ fn a_tenant_sees_only_its_journals() {
     let of = |tenant: &str| {
         let request = ListRequest {
             tenant: tenant.to_owned(),
+            namespace: "default".to_owned(),
             ..ListRequest::default()
         };
         let reply = answer::list(Some(&cell), &request);
@@ -153,36 +162,106 @@ fn a_tenant_sees_only_its_journals() {
     for (tenant, status) in [
         ("zeta", Status::NotFound),
         ("nobody", Status::UnknownTenant),
+        ("paros", Status::UnknownNamespace),
     ] {
         let request = OpenRequest {
             tenant: tenant.to_owned(),
+            namespace: "default".to_owned(),
             name: "orders".to_owned(),
             position: None,
+            ..OpenRequest::default()
         };
         assert_eq!(answer::open(Some(&cell), &request).status(), status);
     }
-    // The cell tenant has no name, so it is not in the list.
     let tenants = answer::list_tenants(Some(&cell), &ListTenantsRequest::default());
     let names: Vec<&str> = tenants.page.iter().map(|one| one.name.as_str()).collect();
-    assert_eq!(names, ["acme", "zeta"]);
+    assert_eq!(names, ["acme", "paros", "zeta"]);
+}
+
+#[test]
+fn the_journals_of_paros_have_their_owner() {
+    let cell = cell(WriteLimits::DEFAULT, ["orders".to_owned()]);
+    let tenants = answer::list_tenants(Some(&cell), &ListTenantsRequest::default());
+    let owners: Vec<bool> = tenants.page.iter().map(|one| one.of_paros).collect();
+    assert_eq!(owners, [false, true]);
+    let namespaces = |tenant: &str| {
+        let request = ListNamespacesRequest {
+            tenant: tenant.to_owned(),
+            ..ListNamespacesRequest::default()
+        };
+        answer::list_namespaces(Some(&cell), &request)
+    };
+    let of = |tenant: &str| match namespaces(tenant).page.as_slice() {
+        [one] => (one.name.clone(), one.pinned),
+        page => panic!("one namespace: {page:?}"),
+    };
+    assert_eq!(of("acme"), ("default".to_owned(), false));
+    let (own, pinned) = of("paros");
+    assert!(own.starts_with("cell-") && pinned);
+    assert_eq!(namespaces("nobody").status(), Status::UnknownTenant);
+    assert_eq!(namespaces("a/b").status(), Status::BadRequest);
+    for (tenant, namespace, name, of_paros) in [
+        ("acme", "default", "orders", false),
+        ("paros", own.as_str(), "control", true),
+        ("paros", own.as_str(), "election", true),
+    ] {
+        let request = OpenRequest {
+            tenant: tenant.to_owned(),
+            namespace: namespace.to_owned(),
+            name: name.to_owned(),
+            ..OpenRequest::default()
+        };
+        let reply = answer::open(Some(&cell), &request);
+        assert_eq!((reply.status(), reply.of_paros), (Status::Done, of_paros));
+    }
 }
 
 #[test]
 fn a_bad_request_is_refused() {
     let create = |name: &str, bytes: usize| CreateRequest {
         tenant: "acme".to_owned(),
+        namespace: "default".to_owned(),
         name: name.to_owned(),
         request: vec![1; bytes],
         position: None,
+        ..CreateRequest::default()
     };
     let id = RequestId(u128::from_le_bytes([1; 16]));
     let good = answer::creation(&create("orders", 16));
-    assert_eq!(good, Some((tenant("acme"), name("orders"), id)));
+    assert_eq!(
+        good,
+        Some((
+            NamespacePath::default_of(tenant("acme")),
+            name("orders"),
+            id
+        ))
+    );
     assert_eq!(answer::creation(&create("orders", 15)), None);
     assert_eq!(answer::creation(&create("", 16)), None);
+    // A call with no namespace never means `default`.
+    let nowhere = CreateRequest {
+        namespace: String::new(),
+        ..create("orders", 16)
+    };
+    assert_eq!(answer::creation(&nowhere), None);
+    let cell = cell(WriteLimits::DEFAULT, ["orders".to_owned()]);
+    let open = OpenRequest {
+        tenant: "acme".to_owned(),
+        name: "orders".to_owned(),
+        ..OpenRequest::default()
+    };
+    let opened = answer::open(Some(&cell), &open);
+    assert_eq!(opened.status(), Status::BadRequest);
+    let list = ListRequest {
+        namespace: String::new(),
+        ..page_after("")
+    };
+    let listed = answer::list(Some(&cell), &list);
+    assert_eq!(listed.status(), Status::BadRequest);
     let register = |socket: &str| RegisterRequest {
         machine: 9,
         socket: socket.to_owned(),
+        ..RegisterRequest::default()
     };
     let good = answer::registration(&register("10.0.1.9:4500"));
     assert_eq!(good, Some((MachineId(9), socket(9))));
@@ -202,10 +281,17 @@ fn an_outcome_becomes_an_answer() {
     let created = answer::created(Ok(Done::CreatedTenant(Created { id, at })));
     assert_eq!((created.status(), created.id), (Status::Done, 9));
     assert_eq!(created.position, 41);
+    let at = Seq(42);
+    let created = answer::created(Ok(Done::CreatedNamespace(Created { id: (), at })));
+    assert_eq!((created.status(), created.position), (Status::Done, 42));
     let few = answer::created(Err(Refusal::TooFewMachines));
     assert_eq!(few.status(), Status::NotReady);
     let unknown = answer::created(Err(Refusal::UnknownTenant));
     assert_eq!(unknown.status(), Status::UnknownTenant);
+    let reserved = answer::created(Err(Refusal::ReservedName));
+    assert_eq!(reserved.status(), Status::ReservedName);
+    let of_paros = answer::created(Err(Refusal::OfParos));
+    assert_eq!(of_paros.status(), Status::OfParos);
 
     let joined = answer::registered(Ok(Done::Registered));
     assert_eq!(joined.status(), Status::Done);
@@ -232,8 +318,10 @@ fn a_machine_behind_the_client_is_not_ready() {
     ] {
         let open = OpenRequest {
             tenant: "acme".to_owned(),
+            namespace: "default".to_owned(),
             name: "orders".to_owned(),
             position,
+            ..OpenRequest::default()
         };
         assert_eq!(answer::open(Some(&cell), &open).status(), status);
         // The controller asks the same before it places a journal.
@@ -247,6 +335,13 @@ fn a_machine_behind_the_client_is_not_ready() {
             ..ListTenantsRequest::default()
         };
         assert_eq!(answer::list_tenants(Some(&cell), &tenants).status(), status);
+        let namespaces = ListNamespacesRequest {
+            tenant: "acme".to_owned(),
+            position,
+            ..ListNamespacesRequest::default()
+        };
+        let listed = answer::list_namespaces(Some(&cell), &namespaces);
+        assert_eq!(listed.status(), status);
     }
 }
 
@@ -355,11 +450,12 @@ fn where_is_names_the_controller_of_the_election() {
     let catalog = CatalogRef::new(endpoint(1), AccessClass::Public);
     let controller = CellControllerRef::new(endpoint(2), AccessClass::Public);
     let formation = FormationRef::new(endpoint(3), AccessClass::Public);
-    let nobody = answer::where_is(&catalog, &formation, None);
+    let nobody = answer::where_is(&catalog, &formation, None, None);
     assert_eq!(
         (nobody.catalog, nobody.controller),
         (Some(catalog.clone()), None)
     );
-    let elected = answer::where_is(&catalog, &formation, Some(&controller));
+    let elected = answer::where_is(&catalog, &formation, Some(&controller), Some(CellId(0xCE)));
     assert_eq!(elected.controller, Some(controller));
+    assert_eq!((nobody.cell, elected.cell), (None, Some(0xCE)));
 }

@@ -25,8 +25,13 @@ pub struct Known {
 ///
 /// [`CallError`]
 pub async fn known<P: RpcProviders>(calls: &Calls<P>) -> Result<Known, CallError> {
-    let reply = calls.catalog(|at| at.plan(), &PlanRequest {}).await?;
+    let reply = calls
+        .catalog(|at| at.plan(), &PlanRequest::default())
+        .await?;
     let plan = Plan::from_bytes(&reply.plan).ok_or(CallError::Version)?;
+    if calls.cell() != Some(plan.cell()) {
+        return Err(CallError::Version);
+    }
     let read = |bytes: &[u8], first: &Booking| {
         let journal = Description::from_bytes(bytes)?;
         let booking = journal.booking();

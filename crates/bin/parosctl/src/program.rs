@@ -101,8 +101,17 @@ impl Error {
             "message": self.to_string(),
             "hint": self.hint(cli),
         });
-        if let Self::Command(CommandError::NoJournal { near, .. }) = self {
-            error["did_you_mean"] = near.as_ref().map(ToString::to_string).into();
+        if let Self::Command(command) = self {
+            if let CommandError::NoJournal { near, .. } = command.cause() {
+                error["did_you_mean"] = near.as_ref().map(ToString::to_string).into();
+            }
+            if let CommandError::AmongOthers { others, .. } = command {
+                let others = others.iter();
+                error["in_other_cells"] = others
+                    .map(|(at, cell)| (at.to_string(), cell.to_string().into()))
+                    .collect::<serde_json::Map<_, _>>()
+                    .into();
+            }
         }
         serde_json::json!({ "error": error })
     }
@@ -236,6 +245,10 @@ pub async fn run<P: RpcProviders>(
     };
     let time = providers.time().clone();
     let client = Client::new(providers, rpc, journals, me, nodes, patience);
+    if let Some(cell) = cli.reach.cell_id {
+        // It fails only for a client that knows another cell, and this one is new.
+        let _ = client.calls().keep_to(cell);
+    }
     let terminal = Watched {
         inner: terminal,
         time: &time,
