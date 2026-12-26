@@ -411,6 +411,7 @@ node).
 | mark | `paros-journal: a node admits a node that announced itself` | a node that knows no leader, or a spare, tells the nodes it knows where it is, and they admit it to their pool |
 | mark | `paros-journal: a node passes an announcement on to the leader` | a node that does not lead passes a new node's announcement on to the leader it knows |
 | mark | `paros-journal: a task that hears no node asks the matchmakers` | a client or a batcher that hears no node asks the matchmakers where the members are |
+| mark | `paros-journal: a controller tells a task whom to contact` | a controller passes the feedback of the matchmakers on to a task that hears no node |
 | mark | `paros-journal: a matchmaker tells a task where a member is` | a client or a batcher learns a member that joined later from a matchmaker |
 | mark | `paros-journal: a node that knows no leader asks the matchmakers` | a node that knows no leader asks the matchmakers where the members are |
 | mark | `paros-journal: a matchmaker tells a node where a member is` | a node that asked learns a member that joined later from a matchmaker |

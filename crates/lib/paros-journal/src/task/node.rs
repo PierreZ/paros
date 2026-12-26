@@ -209,9 +209,12 @@ struct Node<'a, S, N, C, M: Metrics> {
     waits: bool,
     /// For each controller and each node, by its address, the tick of its
     /// last ask for feedback (a controller), or of the last announcement
-    /// to it ([`Node::announce`]). For each matchmaker, the tick of the last
-    /// ask of this node for its feedback.
+    /// to it ([`Node::announce`]).
     asked: BTreeMap<Address, u64>,
+    /// For each matchmaker and each controller, by its address, the tick
+    /// when this node last asked it where the members are
+    /// ([`Node::announce`]).
+    guided: BTreeMap<Address, u64>,
     /// The ballot of the configuration in force that the book last learned
     /// the addresses of ([`Node::learn_from_core`]).
     learned: Option<Ballot>,
@@ -369,6 +372,7 @@ where
         rests: Rests::default(),
         waits: false,
         asked: BTreeMap::new(),
+        guided: BTreeMap::new(),
         learned: None,
         relayed_to: BTreeMap::new(),
         patience,
@@ -1282,11 +1286,12 @@ where
         self.taken
             .retain(|_, since| now.saturating_sub(*since) <= keep);
         // An announcement or an ask older than the announce period is the
-        // same as none ([`announce_to`]): it is dropped, so the map holds
+        // same as none ([`announce_to`]): it is dropped, so each map holds
         // only the addresses of one period.
         let every = self.config.tunables.announce_ticks();
-        self.asked
-            .retain(|_, since| now.saturating_sub(*since) < every);
+        for asked in [&mut self.asked, &mut self.guided] {
+            asked.retain(|_, since| now.saturating_sub(*since) < every);
+        }
         // A tick can end a CheckQuorum window, so the members that hold the
         // log can change with no batch to persist.
         self.declare();
@@ -1306,24 +1311,24 @@ where
     /// the same pace ([`Node::learn_from_matchmaker`]): each node it knows
     /// may be lost, and then its announcements reach no live node. A refusal
     /// of its campaign is not enough: one below the floor names no
-    /// configuration.
+    /// configuration. Each matchmaker it knows may be lost too, so it asks
+    /// the controllers with them ([`AddressBook::guides`]).
     async fn announce(&mut self) {
         let now = self.core.ticks();
         if self.core.leader().is_none() {
             let every = self.config.tunables.announce_ticks();
-            let matchmakers =
-                announce_to(self.book.matchmakers().values(), &self.asked, now, every);
+            let guides = announce_to(&self.book.guides(), &self.guided, now, every);
             if let Some(me) = self.book.get(self.id).cloned()
-                && !matchmakers.is_empty()
+                && !guides.is_empty()
             {
-                for address in &matchmakers {
-                    self.asked.insert(address.clone(), now);
+                for address in &guides {
+                    self.guided.insert(address.clone(), now);
                 }
                 probe!(
                     reachable,
                     "paros-journal: a node that knows no leader asks the matchmakers"
                 );
-                ask_for_members(&self.network, matchmakers, &me).await;
+                ask_for_members(&self.network, guides, &me).await;
             }
         }
         let controllers = announce_to(
@@ -3690,8 +3695,10 @@ mod tests {
         inbox: Mutex<VecDeque<Packet>>,
         /// Who got an announcement of the node.
         told: Mutex<Vec<Address>>,
-        /// Which matchmakers the node asked for their feedback.
+        /// Whom the node asked for the feedback of the matchmakers.
         asked: Mutex<Vec<Address>>,
+        /// The matchmakers are lost too, and only the controller answers.
+        no_matchmaker: bool,
     }
 
     impl Network for &OnlyMatchmakers {
@@ -3728,6 +3735,10 @@ mod tests {
                 }
                 _ => None,
             };
+            let answer = answer.filter(|_| {
+                let controller = to.0 == "controller";
+                controller == self.no_matchmaker
+            });
             self.inbox.lock().unwrap().extend(answer);
             std::future::ready(Ok(()))
         }
@@ -3809,6 +3820,33 @@ mod tests {
             asked.contains(&Address::from("mm-5")),
             "node 1 asked {asked:?}"
         );
+    }
+
+    /// Every node and every matchmaker that a new node knows is lost: it
+    /// learns from the controller where the members are.
+    #[test]
+    fn a_node_that_knows_only_lost_matchmakers_asks_the_controllers() {
+        let network = OnlyMatchmakers {
+            no_matchmaker: true,
+            ..OnlyMatchmakers::default()
+        };
+        run_spare(&network, false);
+        let told = network.told.lock().unwrap();
+        assert!(
+            told.contains(&Address::from("node-9")),
+            "node 1 announced itself to {told:?}"
+        );
+        // The node still announces itself to the controller, and it asks it
+        // once in each period, not at each beat.
+        let controller = Address::from("controller");
+        assert!(
+            told.contains(&controller),
+            "node 1 announced itself to {told:?}"
+        );
+        let asked = network.asked.lock().unwrap();
+        let asked = asked.iter().filter(|to| **to == controller).count();
+        let told = told.iter().filter(|to| **to == controller).count();
+        assert_eq!(asked, told, "one ask and one announcement in each period");
     }
 
     /// A node that follows a leader asks no matchmaker, so a quiet journal
