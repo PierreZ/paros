@@ -7,10 +7,10 @@ how long each one takes, and reads all of them back.
 $ export PAROS_CELL=127.0.0.1:4501,127.0.0.1:4502,127.0.0.1:4503,127.0.0.1:4504,127.0.0.1:4505
 
 $ paros-bench run --max-rate 200 --warmup 2s --duration 8s --expect 'errors == 0'
-Writes bench/append-only-1-efc09d875d98d42c for 10s
+Writes bench/default/append-only-1-efc09d875d98d42c for 10s
 append-only, 1 writer, 200 records/s of 512 bytes, 8s after 2s of warm-up
 Run with seed 1:
-  journals  bench/append-only-1-efc09d875d98d42c
+  journals  bench/default/append-only-1-efc09d875d98d42c
   nodes     127.0.0.1:4501, 127.0.0.1:4502, 127.0.0.1:4503, 127.0.0.1:4504, 127.0.0.1:4505
   commit    d44c20dcf51aa97691e683e313421f77e81ff1ad-dirty
   host      Intel(R) Xeon(R) Processor @ 2.10GHz, 4 threads, 15 GiB, linux x86_64

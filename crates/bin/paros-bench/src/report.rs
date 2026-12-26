@@ -415,7 +415,7 @@ pub(crate) mod tests {
         Report {
             runs: vec![Source {
                 seed: 7,
-                journals: vec!["bench/one".to_owned()],
+                journals: vec!["bench/default/one".to_owned()],
                 nodes: vec!["10.0.1.1:4500".to_owned()],
                 commit: None,
                 host: None,
@@ -454,7 +454,7 @@ pub(crate) mod tests {
             slow.write.record(Duration::from_secs(5));
         }
         slow.write.answer_in_time(50);
-        slow.runs[0].journals = vec!["bench/two".to_owned()];
+        slow.runs[0].journals = vec!["bench/default/two".to_owned()];
         slow.check.wrong.push("one".to_owned());
         let mut sum = report();
         sum.add(slow).expect("the runs are equal");
@@ -484,7 +484,7 @@ pub(crate) mod tests {
     #[test]
     fn one_run_does_not_add_to_itself() {
         let error = report().add(report()).expect_err("it is the same run");
-        assert!(error.contains("bench/one"), "{error}");
+        assert!(error.contains("bench/default/one"), "{error}");
     }
 
     #[test]
@@ -513,8 +513,8 @@ pub(crate) mod tests {
     fn a_writer_that_stopped_makes_a_bad_run() {
         let mut one = report();
         assert!(one.good());
-        one.stopped.push("bench/one: gone".to_owned());
-        assert!(!one.good() && one.to_string().contains("STOPPED: bench/one: gone"));
+        one.stopped.push("bench/default/one: gone".to_owned());
+        assert!(!one.good() && one.to_string().contains("STOPPED: bench/default/one: gone"));
     }
 
     #[test]
@@ -523,7 +523,7 @@ pub(crate) mod tests {
         let text = one.to_string();
         for part in [
             "append-only, 1 writer, 10 records/s of 100 bytes, 10s after 5s of warm-up",
-            "bench/one",
+            "bench/default/one",
             "10.0.1.1:4500",
             "Errors: 2 NoAnswer",
             "Read back: 150 records, all right.",

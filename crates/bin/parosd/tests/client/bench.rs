@@ -297,10 +297,11 @@ async fn alone(
     let mut after = tenants(client).await?;
     after.retain(|name| name != TENANT);
     let bench = TenantName::new(TENANT).expect("a name");
+    let path = NamespacePath::default_of(bench.clone());
     let of_bench = journals(client, &bench).await?;
     let of_bench: Vec<_> = of_bench
         .iter()
-        .map(|name| format!("{TENANT}/{name}"))
+        .map(|name| format!("{path}/{name}"))
         .collect();
     let mut of_run = report.runs[0].journals.clone();
     of_run.sort();

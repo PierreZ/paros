@@ -170,7 +170,8 @@ async fn open<'a, P: RpcProviders>(
         Ok(_) | Err(ClientError::NameTaken) => {}
         Err(error) => return Err(error.into()),
     }
-    let namespace = client.namespace(NamespacePath::default_of(tenant));
+    let path = NamespacePath::default_of(tenant);
+    let namespace = client.namespace(path.clone());
     let mut opened = Vec::new();
     for writer in 0..args.writers {
         let name = if args.writers == 1 {
@@ -186,7 +187,7 @@ async fn open<'a, P: RpcProviders>(
         let (journal, receiving) = namespace.journal(&name).await?;
         let shared = (args.writers, args.max_rate);
         opened.push(Opened {
-            name: format!("{TENANT}/{name}"),
+            name: format!("{path}/{name}"),
             writer: Writer {
                 stream: Stream {
                     run,
