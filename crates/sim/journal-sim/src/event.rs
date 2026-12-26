@@ -144,6 +144,16 @@ pub struct NodeReport {
     pub leading: Option<LeadReport>,
 }
 
+impl NodeReport {
+    /// Does node `id`, which reports this, say as a spare that its store is
+    /// whole (departure M12)? A node that left and did not hear it yet reports
+    /// as a member, and its report says nothing of the damage since it left.
+    #[must_use]
+    pub fn is_whole_spare(&self, id: AcceptorId) -> bool {
+        self.whole && !self.members.contains(&id)
+    }
+}
+
 /// What a leader reports beside [`NodeReport`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LeadReport {
