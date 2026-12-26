@@ -565,7 +565,8 @@ impl<N: Network> Controller<'_, N> {
     ///
     /// The booking of one generation keeps every target that this run
     /// booked for it, and the chosen set when this run publishes it or
-    /// meets it: it never shrinks while the run lives. A chosen set met
+    /// meets it: it never shrinks while the run lives. A restart keeps each
+    /// target that the old set can still choose. A chosen set met
     /// through `Superseded` (a set past the next generation, or a quorum
     /// that already serves the chosen set) is booked with no set before,
     /// so it keeps every member. The booking ends once every
@@ -576,18 +577,14 @@ impl<N: Network> Controller<'_, N> {
         }
         let (old, members, holders) = match self.handover.phase() {
             ReconfigurerPhase::Stopping { old, target, .. } => {
-                (Some(old), target.members().to_vec(), Vec::new())
+                (Some(old), target.members().to_vec(), BTreeSet::new())
             }
             ReconfigurerPhase::Bootstrapping {
                 old,
                 bootstrap,
                 acks,
                 ..
-            } => (
-                Some(old),
-                bootstrap.set.members().to_vec(),
-                acks.iter().copied().collect(),
-            ),
+            } => (Some(old), bootstrap.set.members().to_vec(), acks.clone()),
             ReconfigurerPhase::Deciding {
                 old,
                 bootstrap,
@@ -596,7 +593,7 @@ impl<N: Network> Controller<'_, N> {
             } => (
                 Some(old),
                 bootstrap.set.members().to_vec(),
-                boot_acks.iter().copied().collect(),
+                boot_acks.clone(),
             ),
             ReconfigurerPhase::Publishing {
                 old,
@@ -610,7 +607,7 @@ impl<N: Network> Controller<'_, N> {
                 boot_acks.union(new_acks).copied().collect(),
             ),
             ReconfigurerPhase::Idle => match &self.superseded {
-                Some(successor) => (None, successor.members().to_vec(), Vec::new()),
+                Some(successor) => (None, successor.members().to_vec(), BTreeSet::new()),
                 None => return,
             },
         };
@@ -629,26 +626,31 @@ impl<N: Network> Controller<'_, N> {
                 0,
             )
         };
-        let mut booking = match self.target_booked.take() {
-            Some((booked, booking)) if booked == generation => booking,
-            Some((booked, _)) => {
-                // A booking of an earlier generation: a later set was
-                // chosen, so its handover ended or never chooses.
-                shard::end_matchmaker_owner_booking(self.config, &self.me, booked);
-                shard::OwnerBooking::default()
-            }
-            None => shard::OwnerBooking::default(),
+        let last = self.target_booked.replace(generation);
+        if let Some(booked) = last.filter(|booked| *booked != generation) {
+            // A booking of an earlier generation: a later set was chosen,
+            // so its handover ended or never chooses.
+            shard::end_matchmaker_owner_booking(self.config, &self.me, booked);
+        }
+        let target = shard::BookedTarget {
+            members: members.into_iter().collect(),
+            slack,
+            holders,
+            quorum,
+            chosen: matches!(
+                self.handover.phase(),
+                ReconfigurerPhase::Publishing { .. } | ReconfigurerPhase::Idle
+            ),
         };
-        if booking.add(&members, slack, quorum, &holders) {
-            let host = |address: &Address| self.network.host(address);
-            shard::book_owner(self.config, &self.me, generation, &booking, &host);
+        let new_run = last.is_none();
+        let host = |address: &Address| self.network.host(address);
+        if shard::book_owner(self.config, &self.me, generation, target, new_run, &host) {
             self.own_ended = None;
             probe!(
                 reachable,
                 "paros-journal: handover: the owner books its target"
             );
         }
-        self.target_booked = Some((generation, booking));
     }
 
     /// Ends the target bookings of every controller of a handover that
@@ -721,8 +723,7 @@ impl<N: Network> Controller<'_, N> {
         let serving = |set: &MatchmakerSet, fresh: Option<u64>| {
             set.has_quorum(&serving_members(matchmakers, set, fresh))
         };
-        if let Some((generation, _)) = &self.target_booked {
-            let generation = *generation;
+        if let Some(generation) = self.target_booked {
             let fresh_in_force = idle
                 && generation == in_force
                 && matchmakers

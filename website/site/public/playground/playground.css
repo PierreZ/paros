@@ -1,0 +1,103 @@
+/* The playground. Its colours come from shared/tokens.css, and its panels,
+ * chips, buttons and blocks from shared/base.css. */
+
+.play { max-width: 1280px; margin: 0 auto; padding: 24px 24px 72px; }
+.play .aside { color: var(--muted); font-size: 13px; }
+.play select, .play input {
+  min-height: 34px; padding: 2px 8px; border: 1px solid var(--rule-strong); border-radius: 0;
+  background: var(--bg); color: var(--fg); font: 13px var(--font-mono);
+}
+.play select { padding-right: 22px; }
+
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin: 0 0 16px; font-size: 13px; }
+.controls #seed { width: 9ch; }
+
+.failed { border-color: var(--fail); }
+.failed pre { overflow-x: auto; white-space: pre-wrap; color: var(--fail); }
+
+/* ---- the tour: one step, one button ---- */
+
+.tour {
+  position: sticky; top: var(--bar); z-index: 20; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; min-height: 60px;
+  margin: 0 0 16px; padding: 10px 12px; border: 1px solid var(--accent); background: var(--bg);
+}
+.tour .btn { max-width: 100%; text-transform: none; letter-spacing: normal; text-align: left; overflow-wrap: anywhere; }
+.tour .btn[aria-disabled="true"] { opacity: 0.5; cursor: default; box-shadow: none; }
+.plain { min-height: 34px; padding: 0 8px; border: 0; background: none; color: var(--muted); font: 13px var(--font-mono); text-decoration: underline; cursor: pointer; }
+
+/* ---- the picture ---- */
+
+.health { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-height: 3.2em; font-size: 13px; }
+.nodes { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin: 10px 0; }
+.node { display: flex; flex-direction: column; min-height: 268px; padding: 8px 10px; border: 1px solid var(--rule-strong); background: var(--panel); }
+.node.off { color: var(--muted); border-style: dashed; }
+.node.down { border-color: var(--fail); }
+.node.cut { border-color: var(--fault); border-style: dashed; }
+.node-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.node .leads { color: var(--accent); }
+.node .about { color: var(--muted); font-size: 11px; }
+.roles { flex: 1; margin: 8px 0; padding: 0; list-style: none; font-size: 12px; line-height: 1.7; }
+.roles .spare { color: var(--muted); }
+.roles .down { color: var(--fail); }
+.faults { display: flex; flex-wrap: wrap; gap: 6px; }
+.faults button {
+  min-height: 32px; padding: 0 8px; border: 1px solid var(--fault); background: var(--bg); color: var(--fault);
+  font: 12px var(--font-mono); cursor: pointer;
+}
+.faults button:hover { background: var(--fault); color: var(--bg); }
+
+.journals { display: flex; flex-wrap: wrap; gap: 6px; min-height: 34px; }
+.journal { max-width: 100%; min-height: 34px; padding: 2px 8px; border: 1px solid var(--rule); background: var(--bg); color: var(--fg); font: 12px var(--font-mono); text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.journal[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }
+
+/* ---- the commands and the terminal ---- */
+
+.hands { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 0 16px; align-items: start; }
+.play .block { --block: var(--panel); --block-fg: var(--fg); border: 1px solid var(--rule-strong); border-radius: 0; }
+.play .block .field { min-width: 0; max-width: 24ch; border: 1px solid var(--rule); border-radius: 0; }
+.block .go { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; cursor: inherit; }
+
+.log { height: 460px; overflow: auto; padding: 0 0 8px; font-size: 12.5px; line-height: 1.5; overscroll-behavior: contain; }
+.log .line { white-space: pre-wrap; overflow-wrap: anywhere; }
+.log .prompt { margin-top: 10px; font-weight: 600; }
+.log .again { margin-top: 6px; color: var(--muted); }
+.log .note { color: var(--muted); }
+.log .world { color: var(--fault); }
+.log .at { color: var(--time); }
+.running { display: flex; flex-wrap: wrap; gap: 6px; }
+.running:not(:empty) { padding: 6px 0; }
+.running .stop { padding: 0 6px; border: 1px solid var(--rule-strong); background: var(--bg); color: var(--fg); font: 11px var(--font-mono); text-align: left; overflow-wrap: anywhere; min-height: 28px; cursor: pointer; }
+.terminal { display: flex; align-items: center; gap: 1ch; padding-top: 8px; border-top: 1px solid var(--rule); font-size: 13px; }
+.terminal label { white-space: nowrap; }
+.terminal input { flex: 1; min-width: 0; }
+
+/* ---- the time and the last line, always in sight ---- */
+
+.dock {
+  position: sticky; bottom: 0; z-index: 30; display: flex; align-items: baseline; gap: 14px;
+  padding: 8px 12px; border: 1px solid var(--rule-strong); background: var(--bg); font-size: 13px;
+}
+.dock .time { color: var(--time); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dock .aside { white-space: nowrap; }
+.dock .last { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+
+.about-page dd::first-letter { text-transform: uppercase; }
+.about-page { max-width: 80ch; margin-top: 32px; }
+
+@media (max-width: 900px) {
+  /* The step stays in sight, so it is low: Skip goes on the line of the count. */
+  .tour { gap: 4px 14px; padding: 6px 10px; }
+  #tour-count { order: -2; }
+  #tour-skip { order: -1; margin-left: auto; }
+  #tour-say { flex-basis: 100%; }
+  .play { padding: 16px 12px 48px; }
+  .hands { grid-template-columns: minmax(0, 1fr); }
+  .nodes { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .node { min-height: 0; }
+  .roles { display: flex; flex-wrap: wrap; gap: 0 12px; margin: 4px 0; }
+  .faults button { min-height: 38px; }
+  .log { height: 320px; }
+  .running .stop { min-height: 38px; }
+  /* 16 px: a phone then does not zoom into the field. */
+  .play input, .play select, .play .block .field { font-size: 16px; }
+}

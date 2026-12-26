@@ -511,6 +511,10 @@ pub struct MachineHealth {
     /// The tasks of its last report.
     #[prost(message, repeated, tag = "5")]
     pub tasks: Vec<TaskReport>,
+    /// The load of its last report. It stays when the machine is silent, and is
+    /// old then.
+    #[prost(message, optional, tag = "6")]
+    pub load: Option<LoadReport>,
 }
 
 /// The answer to [`HealthRequest`].
@@ -560,6 +564,50 @@ pub struct ReportReply {
     /// `Done` or `OtherCell`.
     #[prost(enumeration = "Status", tag = "4")]
     pub status: i32,
+    /// How busy the machine is.
+    #[prost(message, optional, tag = "5")]
+    pub load: Option<LoadReport>,
+}
+
+/// How busy a machine is, over its last seconds. A number that the machine does
+/// not know is absent, and never zero.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct LoadReport {
+    /// The CPU time of the process, in thousandths of one core.
+    #[prost(uint32, optional, tag = "1")]
+    pub process_cpu: Option<u32>,
+    /// The busy time of the run loop, in thousandths.
+    #[prost(uint32, optional, tag = "2")]
+    pub run_loop: Option<u32>,
+    /// The busy time of all the cores of the host, in thousandths of them all.
+    #[prost(uint32, optional, tag = "3")]
+    pub machine_cpu: Option<u32>,
+    /// The time when the disk had something to do, in thousandths.
+    #[prost(uint32, optional, tag = "4")]
+    pub disk_busy: Option<u32>,
+    /// The operations that the disk has to do now.
+    #[prost(uint64, optional, tag = "5")]
+    pub disk_active: Option<u64>,
+    /// The filesystem of the machine.
+    #[prost(message, optional, tag = "6")]
+    pub disk: Option<RoomReport>,
+    /// The memory of the process, in bytes.
+    #[prost(uint64, optional, tag = "7")]
+    pub process_memory: Option<u64>,
+    /// The memory of the host.
+    #[prost(message, optional, tag = "8")]
+    pub memory: Option<RoomReport>,
+}
+
+/// How full a disk or a memory is.
+#[derive(Clone, Copy, PartialEq, Eq, prost::Message)]
+pub struct RoomReport {
+    /// The bytes that are left.
+    #[prost(uint64, tag = "1")]
+    pub free: u64,
+    /// All its bytes.
+    #[prost(uint64, tag = "2")]
+    pub total: u64,
 }
 
 /// Asks for the machines of the cell.

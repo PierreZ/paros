@@ -17,7 +17,10 @@
 //     last step, or does not fit a phone, and an op or a kind of scene that
 //     does not draw (tests/paper-scenes.mjs);
 //   - an exercise that the scripted clicks on Deliver and Drop do not
-//     solve, and the Ready and quorum widgets that do not answer.
+//     solve, and the Ready and quorum widgets that do not answer;
+//   - the playground (public/playground/): a tour that does not reach its
+//     end, and a block, a terminal line, Stop, Pause or a new cell that does
+//     not do what it says.
 // No test is skipped, and a red run is not run again (AGENTS.md).
 import { expect, test } from "@playwright/test";
 import { readFileSync, readdirSync, statSync } from "node:fs";
@@ -1464,4 +1467,260 @@ test("papers: the pager goes through every part, with the index at both ends", a
     if (next !== PAPERS) await page.goto(next);
   }
   w.check();
+});
+
+// ---- the playground: a live cell of parosd (#2045) ----
+
+// A step of the tour can wait for the cell to heal. This is far above that.
+const NEVER = 100_000;
+const waits = { timeout: NEVER };
+
+async function startCell(page, speed = "10") {
+  await page.goto("playground/");
+  await page.selectOption("#speed", speed);
+  await page.click("#start");
+  await expect(page.locator("#tour")).toBeVisible(waits);
+}
+
+for (const width of [1280, 390]) {
+  test(`/playground/: the tour goes to its end at ${width} px`, async ({ page }) => {
+    test.setTimeout(600_000);
+    await page.setViewportSize({ width, height: 800 });
+    const w = watch(page);
+    await startCell(page);
+    const next = page.locator("#tour-next");
+    const log = page.locator("#log");
+    const steps = Number((await page.textContent("#tour-count")).split("/")[1]);
+    expect(steps).toBeGreaterThan(10);
+    for (let at = 1; at <= steps; at += 1) {
+      await expect(page.locator("#tour-count")).toHaveText(`Tour ${at}/${steps}`, waits);
+      await expect(next).toBeEnabled(waits);
+      const what = await next.textContent();
+      await next.click();
+      // Each click prints its line, or what it does to the simulated world.
+      const fault = / node (\d)$/.exec(what);
+      await expect(log).toContainText(fault ? `# sim: node ${fault[1]} ` : `$ ${what}`, waits);
+    }
+    await expect(next).toBeHidden(waits);
+    await expect(page.locator("#tour-why")).toBeEmpty();
+    // The records outlive a crash, a new controller and a lost disk.
+    await expect(log.locator(".line.answer").last()).toHaveText(/0\s+hello\n1\s+one node is down/);
+    await expect(page.locator("#health")).toHaveText("healthy", waits);
+    await expect(page.locator(".node", { hasText: "disk 2" })).toContainText("Node 4");
+    // The journal that the picture shows has every row of its grid on nodes that run.
+    const roles = page.locator(".node.up .roles li.up");
+    await expect(roles.filter({ hasText: "acceptor, row" })).toHaveCount(4, waits);
+    const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(wide, "no sideways scroll").toBeLessThanOrEqual(0);
+    w.check();
+  });
+}
+
+test("/playground/: the terminal, the blocks, Stop, Pause and a new cell", async ({ page }) => {
+  test.setTimeout(300_000);
+  const w = watch(page);
+  await startCell(page);
+  const log = page.locator("#log");
+  const type = async (line) => { await page.fill("#line", line); await page.press("#line", "Enter"); };
+  const block = (id) => page.locator(`.block[data-act="${id}"]`);
+
+  // A line that parosctl refuses, and one that is for a shell.
+  await type("journal erase");
+  await expect(log).toContainText("unrecognized subcommand 'erase'", waits);
+  await type("tenant list | cat");
+  await expect(log).toContainText("is for a shell", waits);
+  await page.press("#line", "ArrowUp");
+  await expect(page.locator("#line")).toHaveValue("tenant list | cat");
+  await page.fill("#line", "");
+
+  // A block is possible only when its values are.
+  await expect(block("tenant").locator(".go")).toBeDisabled();
+  await expect(block("write")).toHaveAttribute("title", "Form the cell first.");
+  await block("init").locator(".go").click();
+  await expect(block("tenant").locator(".go")).toBeEnabled(waits);
+  await expect(block("write")).not.toHaveAttribute("title", "Form the cell first.");
+  await block("tenant").locator("input").fill("it's me");
+  await block("tenant").locator(".go").click();
+  await expect(log).toContainText(`$ parosctl tenant create 'it'\\''s me'`, waits);
+  await type("tenant create acme");
+  await expect(block("create").locator(".go")).toBeEnabled(waits);
+  await block("create").locator(".go").click();
+  await expect(block("write").locator(".go")).toBeEnabled(waits);
+
+  // A command that follows runs beside another one, and stops.
+  await block("follow").locator(".go").click();
+  await block("write").locator("input").fill("two words");
+  await block("write").locator(".go").click();
+  await expect(log).toContainText("$ parosctl journal write acme/default/orders 'two words'", waits);
+  await expect(log.locator(".line.answer", { hasText: /0\s+two words$/ })).toBeVisible(waits);
+  const stop = page.locator("#running .stop", { hasText: "--follow" });
+  await stop.click();
+  await expect(log).toContainText("^C", waits);
+  await expect(stop).toHaveCount(0, waits);
+
+  await block("claim").locator(".go").click();
+  await expect(block("claim")).toHaveAttribute("title", "It is claimed.", waits);
+  await block("release").locator(".go").click();
+  await expect(block("release")).toHaveAttribute("title", "It is not claimed.", waits);
+
+  // A cut leaves the node up, and the engine offers the end of the cut.
+  const third = page.locator(".node").nth(2);
+  await third.locator('[data-fault="cut"]').click();
+  await expect(third).toHaveClass(/up cut/, waits);
+  await expect(page.locator("#health")).toContainText("10.0.1.3:4500 is DOWN", waits);
+  await third.locator('[data-fault="heal"]').click();
+  await expect(page.locator("#health")).toHaveText("healthy", waits);
+
+  // A list keeps the choice of the visitor when it grows, and the picture stays.
+  await type("journal create acme/default/zeta");
+  await block("write").locator("select").selectOption("acme/default/zeta", waits);
+  await type("journal create acme/default/aaa");
+  await expect(page.locator(".journal", { hasText: "acme/default/aaa" })).toBeVisible(waits);
+  await expect(block("write").locator("select")).toHaveValue("acme/default/zeta");
+  await expect(page.locator('.journal[aria-pressed="true"]')).toContainText("acme/default/orders");
+  // A claim of one journal says nothing of another one.
+  await type("journal claim acme/default/aaa");
+  await page.locator(".journal", { hasText: "acme/default/aaa" }).click();
+  await expect(block("claim")).toHaveAttribute("title", "It is claimed.", waits);
+  await block("claim").locator("select").selectOption("acme/default/orders");
+  await expect(block("claim").locator(".go")).toBeEnabled();
+  await page.locator(".journal", { hasText: "/control" }).click();
+  await page.waitForTimeout(1000);
+  await expect(page.locator('.journal[aria-pressed="true"]')).toContainText("/control");
+
+  // Pause stops the clock of the cell, and so does a hidden tab.
+  await page.click("#pause");
+  await expect(page.locator("#rate")).toHaveText("paused");
+  await page.waitForTimeout(300);
+  const stopped = await page.textContent("#time");
+  await page.waitForTimeout(700);
+  expect(await page.textContent("#time")).toBe(stopped);
+  await page.click("#pause");
+  await expect(page.locator("#time")).not.toHaveText(stopped, waits);
+  const hide = (hidden) => page.evaluate((yes) => {
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => yes });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, hidden);
+  await hide(true);
+  await page.waitForTimeout(300);
+  const unseen = await page.textContent("#time");
+  await page.waitForTimeout(700);
+  expect(await page.textContent("#time")).toBe(unseen);
+  await hide(false);
+  await expect(page.locator("#time")).not.toHaveText(unseen, waits);
+
+  // A new cell knows nothing of the old one.
+  await page.fill("#seed", "7");
+  await page.click("#start");
+  await expect(block("init").locator(".go")).toBeEnabled(waits);
+  await expect(log).not.toContainText("two words");
+  await expect(page.locator("#tour-count")).toHaveText(/^Tour 1\//);
+  w.check();
+});
+
+test("/playground/: three dead nodes, the keyboard, Skip, and too many commands", async ({ page }) => {
+  test.setTimeout(300_000);
+  const w = watch(page);
+  await startCell(page);
+  const next = page.locator("#tour-next");
+  const count = page.locator("#tour-count");
+  const health = page.locator("#health");
+
+  // The keyboard goes through the steps with Enter only.
+  await next.focus();
+  for (const step of [2, 3, 4]) {
+    await page.keyboard.press("Enter");
+    await expect(count).toHaveText(new RegExp(`^Tour ${step}/`), waits);
+    await expect(next).toBeFocused();
+  }
+  // Skip while a step runs moves one step, also when that step ends.
+  const log = page.locator("#log");
+  await next.click();
+  await page.click("#tour-skip");
+  await expect(log).toContainText("1 record written", waits);
+  await expect(count).toHaveText(/^Tour 5\//);
+
+  // From a fault to the next answer, the page says that it does not know.
+  const nodes = page.locator(".node");
+  await expect(health).toHaveText("healthy", waits);
+  await expect(page.locator(".leads")).toHaveCount(1);
+  await page.click("#pause");
+  await nodes.nth(4).locator('[data-fault="cut"]').click();
+  await expect(health).toContainText("asking again");
+  await expect(page.locator(".journal", { hasText: "not known now" })).toHaveCount(3);
+  await expect(page.locator(".leads")).toHaveCount(0);
+  await page.click("#pause");
+  await nodes.nth(4).locator('[data-fault="heal"]').click();
+  await expect(health).toHaveText("healthy", waits);
+
+  // Nobody can say the roles of a journal, and the page goes on.
+  for (const at of [0, 1, 2]) {
+    await nodes.nth(at).locator('[data-fault="kill"]').press("Enter");
+    await expect(nodes.nth(at)).toHaveClass(/down/, waits);
+    await expect(nodes.nth(at).locator('[data-fault="start"]')).toBeFocused();
+  }
+  await expect(health).not.toContainText("healthy", waits);
+  const time = () => page.evaluate(() => parseFloat(document.getElementById("time").textContent));
+  await expect.poll(async () => (await page.textContent("#time")).includes("min") || (await time()) > 40, waits).toBe(true);
+  await expect(page.locator(".journal", { hasText: "acme/default/orders" })).toContainText("no answer", waits);
+  for (const at of [0, 1, 2]) await nodes.nth(at).locator('[data-fault="start"]').click();
+  await expect(health).toHaveText("healthy", waits);
+  await expect(page.locator(".roles li.up").first()).toBeVisible(waits);
+
+  // The commands of the visitor can take the last place. The page says it.
+  const follow = page.locator('.block[data-act="follow"] .go');
+  await expect.poll(async () => {
+    await follow.click();
+    return page.locator("#running .stop").count();
+  }, waits).toBe(8);
+  await expect(health).toContainText("Stop one", waits);
+  await page.locator("#running .stop").first().click();
+  await expect(health).toHaveText("healthy", waits);
+  w.check();
+});
+
+test("/playground/: a cell that stops leaves nothing of itself, and says why", async ({ page }) => {
+  // The worker of this test stops its cell at the first journal that is picked.
+  await page.route("**/playground/worker.js", async (route) => {
+    const response = await route.fetch();
+    const stop = `
+      const receive = self.onmessage;
+      self.onmessage = (event) => (event.data.type === "pick" ? fail("the test stops it") : receive(event));`;
+    await route.fulfill({ response, body: (await response.text()) + stop });
+  });
+  const w = watch(page);
+  await startCell(page);
+  await page.click("#tour-next");
+  await expect(page.locator(".journal", { hasText: "/control" })).toBeVisible(waits);
+  // A command that runs has a Stop, which goes with the cell.
+  await page.click("#pause");
+  await page.fill("#line", "tenant list");
+  await page.press("#line", "Enter");
+  await expect(page.locator("#running .stop")).toHaveCount(1);
+  await page.locator(".journal", { hasText: "/control" }).click();
+  await expect(page.locator("#why")).toHaveText("the test stops it", waits);
+  await expect(page.locator("#failed-say")).toContainText("a bug of the page or of paros");
+  await expect(page.locator(".journal")).toHaveCount(0);
+  await expect(page.locator("#running .stop")).toHaveCount(0);
+  await expect(page.locator(".node.off")).toHaveCount(5);
+  w.check();
+});
+
+test("/playground/: a bundle that does not load says so, and a new start works", async ({ page }) => {
+  await page.route("**/paros_cell_bg.wasm", (route) => route.abort());
+  await page.goto("playground/");
+  await page.click("#start");
+  await expect(page.locator("#failed")).toBeVisible(waits);
+  await expect(page.locator("#why")).not.toBeEmpty();
+  await page.unroute("**/paros_cell_bg.wasm");
+  await page.click("#start");
+  await expect(page.locator("#tour")).toBeVisible(waits);
+  await expect(page.locator("#failed")).toBeHidden();
+  // Nothing of the old cell stays while a new one loads, or when it does not.
+  await expect(page.locator(".node.up")).toHaveCount(5, waits);
+  await page.route("**/paros_cell_bg.wasm", (route) => route.abort());
+  await page.click("#start");
+  await expect(page.locator("#failed")).toBeVisible(waits);
+  await expect(page.locator(".node.off")).toHaveCount(5);
+  await expect(page.locator("[data-fault]")).toHaveCount(0);
 });

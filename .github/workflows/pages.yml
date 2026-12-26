@@ -24,6 +24,9 @@ on:
       - "crates/lib/*/examples/**"
       - "crates/*/*/Cargo.toml"
       - "docs/design/goals.md"
+      # /playground/ reads the roles of a journal and the commands of its tour
+      # there, and /parosd/ the command that starts a cell.
+      - "docs/demo.md"
       - "crates/sim/consensus-sim/src/oracle/**"
       - "crates/sim/consensus-sim/src/cluster/flavor.rs"
       # scripts/check-lists.mjs reads the trace views (Spec::name).
@@ -60,7 +63,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/nix
-      - name: Build the wasm tool and stage it at /paxos/wasm/
+      - name: Build the wasm tools and stage them at /paxos/wasm/ and /playground/wasm/
         run: nix develop --command scripts/build-wasm.sh
       - name: Build the site (Astro, #810 (website redo 1/4))
         id: site

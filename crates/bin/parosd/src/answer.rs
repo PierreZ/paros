@@ -17,10 +17,11 @@ use std::net::SocketAddr;
 
 use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::IncomingRequest;
+use paros_client::load;
 use paros_consensus::journal::Seq;
 use paros_control::cell::health::TaskHealth;
 use paros_control::cell::{
-    self, Cell, CellId, Done, JournalName, MachineId, Manifest, NamespaceName, NamespacePath,
+    self, Cell, CellId, Done, JournalName, Load, MachineId, Manifest, NamespaceName, NamespacePath,
     Owner, Refusal, RequestId, Task, TenantName, View,
 };
 use paros_control::universe::Map;
@@ -190,12 +191,13 @@ pub fn map(newest: Option<&Map>) -> MapReply {
     })
 }
 
-/// The answer to `report` of `machine`, with its `tasks`.
+/// The answer to `report` of `machine`, with its `tasks` and its `load`.
 #[must_use]
 pub fn report(
     machine: MachineId,
     cell: Option<&Cell>,
     tasks: &BTreeMap<Task, TaskHealth>,
+    load: &Load,
 ) -> ReportReply {
     let tasks = tasks.iter().map(|(task, health)| TaskReport {
         name: task.name(),
@@ -208,6 +210,7 @@ pub fn report(
         position: cell.map(|cell| cell.position().0),
         tasks,
         status: Status::Done.into(),
+        load: Some(load::to_wire(load)),
     }
 }
 
@@ -238,6 +241,7 @@ pub fn health(seen: Option<(&View, &BTreeMap<MachineId, SocketAddr>)>) -> Health
                     lost: *health == TaskHealth::Lost,
                 })
                 .collect(),
+            load: last.map(|report| load::to_wire(&report.load)),
         })
     };
     HealthReply {

@@ -275,10 +275,9 @@ struct Controller<'a, N> {
     /// The chosen set that this controller last declared to a simulation,
     /// the members it named, and whether it declared the set before it too.
     declared: Option<(MatchmakerGeneration, Vec<MatchmakerId>, bool)>,
-    /// The handovers whose targets this run booked and whose shards still
-    /// stand: the generation they replace, the set of that generation and
-    /// the targets ([`shard::OwnerBooking`]).
-    target_booked: Option<(MatchmakerGeneration, shard::OwnerBooking)>,
+    /// The generation whose handovers this run booked, while that booking
+    /// stands ([`shard::OwnerBooking`]).
+    target_booked: Option<MatchmakerGeneration>,
     /// The beats since this run last drove a handover or published a set
     /// it met: only a feedback younger than that tells that a set never
     /// stopped after this run's handover.

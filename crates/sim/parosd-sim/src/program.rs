@@ -79,6 +79,7 @@ use crate::creator::{Created, Creator, JOURNALS, TENANT, asked_journals, journal
 use crate::guest::Guest;
 use crate::journals;
 use crate::line;
+use crate::load;
 use crate::neighbour::{self, LostCaller, NEIGHBOUR_PROGRAM, PROGRAM};
 use crate::numbers::{self, OF_A_CELL, OF_A_WAIT, OF_THE_JOURNALS};
 use crate::one_universe::Traveller;
@@ -1097,10 +1098,12 @@ impl Runtime {
         let end = self.ctx.time().now() + HEALTH_FOR;
         loop {
             let before = self.positions(cell).await?;
-            let (said, counted) = self.look().await;
+            let (mut said, counted) = self.look().await;
             let after = self.positions(cell).await?;
             let truth = self.truth(cell, &states);
+            let no_load = load::take(said.machines.as_deref_mut().unwrap_or_default());
             let why = status::untrue(&said, &truth)
+                .or(no_load)
                 .or_else(|| status::miscounted(&counted, &before, &after))
                 .or_else(|| {
                     let count = cell.bookings().count();
@@ -1584,6 +1587,9 @@ impl Runtime {
             self.step(Part::Journals, "a journal of the cell loses old ids", old)
                 .await?;
         }
+        let idle = self.stays_idle(&cell, &creator, self.far());
+        self.step(Part::Controller, "an idle cell writes nothing", idle)
+            .await?;
         let health = self.true_health(&cell);
         self.step(Part::Health, "the health check says the truth", health)
             .await?;
@@ -1595,6 +1601,35 @@ impl Runtime {
             .await?;
         self.record.count(OF_A_CELL);
         Ok(())
+    }
+
+    /// Nobody asks for anything, and the control journal stays as it is for
+    /// [`load::IDLE_FOR`], before `end`. A record of an older request can still come,
+    /// but a controller that writes in each round never stops.
+    async fn stays_idle(
+        &self,
+        cell: &Cell,
+        creator: &Creator,
+        end: Duration,
+    ) -> SimulationResult<()> {
+        let control = cell.control().journal;
+        let written = || self.record.written().get(&control).copied().flatten();
+        loop {
+            let (before, until) = (written(), self.ctx.time().now() + load::IDLE_FOR);
+            while !self.over(until) {
+                if self.planted == Some(Break::WritesTheLoad) {
+                    creator.create_tenant(until).await?;
+                }
+                self.ctx.time().sleep(POLL).await.map_err(failed)?;
+            }
+            if written() == before {
+                self.record.count(load::IDLE);
+                return Ok(());
+            }
+            if self.over(end) {
+                return Err(failed("load: the control journal grows in an idle cell"));
+            }
+        }
     }
 
     /// The numbers of the machines say what is there in the whole cell. A call

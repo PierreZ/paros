@@ -3,6 +3,7 @@ export const NAV = [
   { name: "Paxos", path: "paxos/" },
   { name: "Consensus", path: "consensus/" },
   { name: "parosd", path: "parosd/" },
+  { name: "Playground", path: "playground/" },
   { name: "Engineering", path: "engineering/" },
 ] as const;
 

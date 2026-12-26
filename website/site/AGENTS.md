@@ -2,30 +2,31 @@
 
 The paros website. One Astro app, one style for every page. Build: `npm ci && npm run build` (output in `dist/`), preview:
 `npm run dev`, tests: `npm run check-links` and `npm test` (see "Tests"). The live parts need the wasm first: `scripts/build-wasm.sh` stages
-`paros-consensus` into `public/paxos/wasm/`.
+`paros-consensus` into `public/paxos/wasm/` and the live cell into `public/playground/wasm/`.
 
 ## What the site is for
 
 Three jobs, in short pages: teach the Paxos flavors paros builds, show
 how it is built on the real `paros-consensus` running in the browser (in the spirit of "The
-Secret Lives of Data"), and tease the journal service that is being rewritten, with a pointer
+Secret Lives of Data"), and let a reader play with a cell of `parosd` with no install, with a pointer
 to the tag `v0.2.0-alpha.1` for the version before the rewrite. The site describes only what is
 in the repository; the old service is named only as "at the tag". No long book pages and no
 "blabla": a page fits its job or goes.
 
 | Path | Source | Job |
 |---|---|---|
-| `/` | `src/pages/index.astro` | what paros is now: the flavors to learn, the core, the journal to come |
+| `/` | `src/pages/index.astro` | what paros is now: the flavors to learn, the core, the journal and its service |
 | `/paxos/` | `src/pages/paxos/*.md`, `index.astro` | the course map (`src/course.ts`), the map of the flavors and the words; one page per flavor: the problem, a story and a step-through diagram, the rule, where in paros |
 | `/paxos/concepts/` | `src/pages/paxos/concepts.astro` | one entry per verified card of `docs/knowledge/concepts/`, built from the card at build time: a new card needs its page in `SHOWN`, or the build fails |
 | `/paxos/papers/` | `src/papers.ts`, `src/papers/`, `src/pages/paxos/papers/` + `public/paper.js` | the papers behind the flavors, as one course of five parts: one page per topic, in paper order, with prose and one or two scripted drawings (see "The paper walkthroughs") |
 | `/consensus/` | `src/pages/consensus/*` | the `paros-consensus` library: what the crate is and each flavor with its type and example (`index.astro`), the driver loop with the `Ready` widget (`driver.md`), the three deployments and the matchmaker (`deployments.md`), how it is checked (`proof.md`). Each Paxos page's "In paros" section links its Consensus page, and back |
 | `/engineering/` | `src/pages/engineering/*` + `public/engineering.js` | how paros is made safe: the safety case (`index.astro`: one row per safety claim of `paros-consensus` and of the layered parosd (each model adds its row in the pull request that merges it), with its model and invariant, trace spec, walk and oracle, the controls and mutants that must die, and its state: checked, model only or open, with the issue; the open rows stay), one page each for simulation (`simulation.md`) and mutants and assertions (`mutants.md`), and grid quorums with its live widget. A figure on these pages comes from a dated run, with its date |
-| `/parosd/` | `src/pages/parosd/index.astro` | the service that paros is for: what it will be, the goals of paros (read at build time from the table of `docs/design/goals.md`, "The goals"), the limits (nothing of it is built), and how to run the version before the rewrite at the tag. One page: the design is in [`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture), and the page links it and copies no rule. A design page comes back when its code is built |
+| `/parosd/` | `src/pages/parosd/index.astro` | the service that paros is for: what it is, how to run a cell (the command is read from `docs/demo.md`), the goals of paros (read at build time from the table of `docs/design/goals.md`, "The goals"), the limits, and how to run the version before the rewrite at the tag. One page: the design is in [`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture), and the page links it and copies no rule. A design page comes back when its code is built |
+| `/playground/` | `src/pages/playground/index.astro` + `public/playground/` | a live cell of five nodes in the browser (see "The playground") |
 
-The top bar (`src/nav.ts`) is `Paxos · Consensus · parosd · Engineering`.
+The top bar (`src/nav.ts`) is `Paxos · Consensus · parosd · Playground · Engineering`.
 
-Old URLs (the Zola book, the mdbook `.html` pages, `/play/`, `/sandbox/`, `/playground/`,
+Old URLs (the Zola book, the mdbook `.html` pages, `/play/`, `/sandbox/`,
 `/docs/`, the old `/parosd/*` pages, the removed Engineering pages) redirect in
 `astro.config.mjs`. Add a redirect when a page moves. The page of a tool that the project
 removed gets no redirect.
@@ -68,6 +69,7 @@ build fails:
 - `examples()`: the examples of the library crates (`crates/lib/*/examples/*.rs`). The count on
   the home page and on `/consensus/` is counted, and each example that a row of `/consensus/`
   names must exist.
+- `journalRoles()`: the roles of a journal in `docs/demo.md`, the list of `/playground/`.
 - `goals()`: the table of goals of `docs/design/goals.md`, "The goals", the list of `/parosd/`.
 - `crates()`: the crates of the table of layers of `scripts/layers.sh`, with the `description`
   of each `Cargo.toml`: the table "The crates" of the home page.
@@ -110,7 +112,7 @@ that changes one of these files.
   green "passed" (`--pass`: a chosen value, a goal that holds, a right answer), blue a fault
   that something injected (`--fault`: a lost message), red a failed assertion or a dead process
   (`--fail`: two values chosen, a node that is down, a wrong answer), violet simulated time
-  (`--time`, kept for a figure of simulated time; no page has one yet). A state that is none of
+  (`--time`, the clock of the playground). A state that is none of
   these (open, model only, refused, retired, a hole) is ink or muted. A message on the wire is
   ink (`--msg`) whatever its phase: its label names the phase. A mark never uses colour alone:
   it also has a glyph (✓ ✗ ✕ ●) or a label. Each text colour has 4.5:1 or more on the page and on
@@ -172,6 +174,31 @@ check out that commit and run, in the folder of the model: `nix shell nixpkgs#tl
 -workers auto -deadlock -config <config>.cfg MC.tla`, copy "distinct states found", and change
 `TLC_RUN` the same day. A lesson whose run alone is
 new names its own day (`date` of its `tlc`).
+
+## The playground
+
+`/playground/` runs the libraries of `parosd` and `parosctl` on a simulated network, disk and
+clock: the bundle `paros_cell` (`crates/support/paros-wasm/AGENTS.md`, "The live cell"). These
+rules are Pierre's.
+
+- **Each click prints its line**: the `parosctl` line that it runs, or a `# sim:` line for a
+  fault. A block is a line with its values as fields. The page has no other way to act on the cell.
+- **No rule of paros in the page.** `parosctl` parses and refuses a line. The engine says which
+  fault is possible (`acts`), and the page has a button for these only. The health and the roles
+  come from `parosctl status ... --json`, which the worker asks at fixed simulated times.
+- **No fault with no click**, and no replay mode.
+- **The page says that the world is simulated**, and shows no measure of paros.
+- **The cell runs in a worker** (`worker.js`), one worker for each cell: a new cell ends the old
+  worker. A hidden tab stops the clock. The bundle loads at "Start", not with the page.
+
+| Concern | File of `public/playground/` |
+|---|---|
+| the clock, and what the picture asks | `worker.js` |
+| what the page reads and writes, and the steps of the tour, with no DOM (`src/lib/playground.test.mjs`) | `cell.js` |
+| the page: the blocks, the picture, the terminal | `main.js` |
+
+A new command in `docs/demo.md` can become a block (`BLOCKS`) or a step of the tour (`TOUR`). A
+test holds each command of the tour to `docs/demo.md` and the faults to the engine.
 
 ## The paper walkthroughs
 
@@ -302,5 +329,5 @@ Both run on the built site, so build the wasm and the site first.
   scene to its last step at 390 px, and so do the scenes of `tests/paper-scenes.mjs`, which use
   every op. The arrow keys, a swipe, the bar of a phone, the short path and the word count of the pages have
   their tests too. With `SMOKE_PORT=<port>`, two checkouts can run the test at the same time. The quorum picker,
-  the `quorums` widget and the `Ready` widget must answer. A new live part gets its test in
+  the `quorums` widget and the `Ready` widget must answer. The tour of the playground goes to its end at 1280 px and at 390 px. A new live part gets its test in
   the same pull request. No test is skipped, and a red run is not run again (`AGENTS.md`).

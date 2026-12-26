@@ -19,7 +19,8 @@
 //! read (`status.rs`). The breaks of the chain are in its clients (`chain.rs`).
 //! [`Break::ForgetsAStore`], [`Break::KeepsACall`], [`Break::HidesTheController`],
 //! [`Break::HidesAWait`], [`Break::KeepsALead`] and [`Break::RecordingDraws`] are in
-//! `numbers.rs`.
+//! `numbers.rs`, and [`Break::LoadOfTwoWindows`] and [`Break::LoadSaysZero`] in
+//! `load.rs`.
 //! The other ones change the calls of the control journal ([`crate::line`]). The
 //! machine itself runs
 //! unchanged.
@@ -246,6 +247,18 @@ pub enum Break {
     HidesAWait,
     /// A node that led still leads in the numbers.
     KeepsALead,
+    /// `status` gives no load.
+    StatusHidesTheLoad,
+    /// `status` gives for ever the first load that it saw of a machine.
+    StatusKeepsTheLoad,
+    /// The controller writes the load of the cell in the control journal. The harness
+    /// creates tenants in the place of these records: it shows that the judge sees
+    /// them.
+    WritesTheLoad,
+    /// A machine gives its load over the time of two windows.
+    LoadOfTwoWindows,
+    /// A machine gives a zero for a CPU that it does not know.
+    LoadSaysZero,
     /// To record a number draws a random value, so the run is another one.
     RecordingDraws,
 }
@@ -328,6 +341,11 @@ impl Break {
             | Self::HidesTheController
             | Self::HidesAWait
             | Self::KeepsALead
+            | Self::StatusHidesTheLoad
+            | Self::StatusKeepsTheLoad
+            | Self::WritesTheLoad
+            | Self::LoadOfTwoWindows
+            | Self::LoadSaysZero
             | Self::RecordingDraws => false,
         }
     }

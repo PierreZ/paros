@@ -255,6 +255,10 @@ state.
   and the machine of each journal controller says if it waits for a spare. The output must change nothing: a seed that
   keeps the numbers and the same seed that drops them go the same way. In such a pair
   the judge of the waits is off, because it takes time until the numbers are true.
+- **Load** (`src/load.rs`): the load that a machine reports is not the one between two
+  readings of its host, one after the other, in one life. A number that the host does not
+  tell is there, or once the faults stopped, `parosctl status` gives an old load, or none.
+  Or the control journal grows while nobody uses a whole cell.
 - A machine stops with no fault of its disk, or an assert fails. Any fault of its
   disk since its start, or damage that is there, explains a stop: the judge does
   not compare it with the error.
@@ -364,7 +368,10 @@ first description of a created journal. `NeverTruncates` writes no checkpoint.
 `ForgetsAStore` does not count the writes of the matchmakers, `KeepsACall` counts
 one call in a hundred for ever, `HidesTheController` is a cell where no machine says
 that it is the controller, `KeepsALead` says of each node that led that it still
-leads, `HidesAWait` never says that a journal waits for a spare, and `RecordingDraws` draws a random value for each number. A judge
+leads, `HidesAWait` never says that a journal waits for a spare, and `RecordingDraws` draws a random value for each number. `LoadOfTwoWindows` gives the load of a
+machine over twice its time, and `LoadSaysZero` gives a zero for a CPU that nobody
+knows. `StatusHidesTheLoad` is a `status` with no load, and `StatusKeepsTheLoad` one that
+gives for ever the first load that it saw. `WritesTheLoad` writes in the control journal while nobody uses the cell. A judge
 must turn each one red.
 
 ## Run it
