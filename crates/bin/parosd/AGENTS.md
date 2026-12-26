@@ -31,6 +31,12 @@ paros-client, because a machine finds the controller as a client does.
 - `src/tasks.rs` → one future for each task. `src/watch.rs` → `Watch`, the
   place where a simulation sees the ports of each task, the journals of the
   cell and the steps of the controller.
+- `src/metrics.rs` → the numbers. A label has a fixed set of values: no name of a
+  tenant or a journal, no id. A `Caller` goes with its request to the place that
+  answers, and its end records the call. What is taken (`hold`) is given back by a
+  drop. Measure time with `Exact`: another clock of a simulation moves when it is
+  read. `numbers.rs` of parosd-sim judges the counts of the stores and the packets, and
+  the gauges of a whole cell.
 - `src/answer.rs` → the answers, pure functions of `Option<&Cell>`. `None`, or a
   copy below the position of the request, is `NotReady`, never `NotFound`.
   `is_enough` names the only answers that an old state may give.

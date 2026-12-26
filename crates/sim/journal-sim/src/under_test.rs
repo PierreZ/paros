@@ -130,6 +130,7 @@ use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, QuorumSyst
 use paros_consensus::{NodeId, Value};
 use paros_journal::config::{Address, JournalConfig, WINDOW_BYTES};
 use paros_journal::handle::{CallError, Handle, Ticket};
+use paros_journal::numbers::NoMetrics;
 use paros_journal::task::{
     Policy, TaskError, run_batcher, run_controller, run_lost_node, run_matchmaker, run_node,
     run_proxy_leader, run_replica, run_unbatcher,
@@ -1185,6 +1186,7 @@ async fn controller<N: paros_journal::ports::Network>(
             clock.clone(),
             MoonpoolRandom(ctx.random().clone()),
             policy,
+            NoMetrics,
         );
         if !restarts || registry.quiet() {
             return run.await;
@@ -1995,18 +1997,16 @@ impl ParosJournal {
             let node = async {
                 let ran = if self.early == Some(Early::StaleAccept) {
                     let storage = SharedStorage::new(storage);
-                    let network = StaleAccepts {
-                        inner: network,
-                        storage: storage.clone(),
-                        me: id,
-                        config: config.clone(),
-                        kept: Mutex::new(Vec::new()),
-                        held_back: Mutex::default(),
-                        accepts: AtomicU64::new(0),
-                    };
-                    Box::pin(run_node(&config, id, storage, network, clock, random)).await
+                    let network = StaleAccepts::new(network, storage.clone(), id, &config);
+                    Box::pin(run_node(
+                        &config, id, storage, network, clock, random, NoMetrics,
+                    ))
+                    .await
                 } else {
-                    Box::pin(run_node(&config, id, storage, network, clock, random)).await
+                    Box::pin(run_node(
+                        &config, id, storage, network, clock, random, NoMetrics,
+                    ))
+                    .await
                 };
                 if blank {
                     return ran;

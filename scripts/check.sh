@@ -80,6 +80,7 @@ run "rustdoc links" dev env RUSTDOCFLAGS="-D warnings" cargo doc --no-deps \
 run "unit tests of the pure crates" dev cargo nextest run -p paros-consensus -p paros-controller --lib \
   --features paros-consensus/serde
 run "tests of the rules of a cell" dev cargo nextest run -p paros-control
+run "alerts of the metrics" dev bash -c 'promtool check rules monitoring/alerts.yml && promtool check config monitoring/prometheus.yml && promtool test rules monitoring/alerts.test.yml'
 run "contract of the metrics" dev cargo nextest run -p paros-metrics -p paros-metrics-prometheus \
   -E 'not test(does_harm)'
 

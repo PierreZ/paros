@@ -8,6 +8,7 @@ mod patience;
 mod repeat;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use moonpool_buggify::{buggify_fault_with_prob, buggify_with_prob, hint};
 use paros_consensus::contract::feedback::MatchmakerFeedback;
@@ -18,11 +19,14 @@ use paros_consensus::journal::{ClientId, Command, Op, Request, RequestId};
 use paros_consensus::matchmaker::ToMatchmaker;
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem, ReaderId};
 use paros_consensus::node::{AdoptResult, OrderResult, ProposeResult, ReconfigureRefusal};
+use paros_consensus::replica::Committed;
 use paros_consensus::{Ballot, ColocatedNode, Message, NodeId, Slot, WriteOp};
+use paros_metrics::Metrics;
 
 use self::patience::Patience;
 use self::repeat::LastBeat;
 use crate::config::{Address, AddressBook, JournalConfig, Replication, Role};
+use crate::numbers::{Holds, NodeNumbers};
 use crate::ports::{Clock, LearnedStorage, Network, Random};
 use crate::race::{First, first};
 use crate::shard;
@@ -53,6 +57,8 @@ struct Proposed {
     members: Vec<NodeId>,
     /// The tick of the node when the batch came.
     since: u64,
+    /// The time of the node when the batch came.
+    at: Duration,
     /// The ballot that this node led at when it proposed the batch.
     ballot: Ballot,
     /// The grid column that the leader picked for the slot at `ballot`.
@@ -149,7 +155,7 @@ enum Place {
 }
 
 /// The node, and the calls that wait on it.
-struct Node<'a, S, N, C> {
+struct Node<'a, S, N, C, M: Metrics> {
     id: NodeId,
     config: &'a JournalConfig,
     /// Where each node is: the nodes of `config`, and each node that a
@@ -229,6 +235,9 @@ struct Node<'a, S, N, C> {
     /// Whether the node drained a batch since it last opened a page
     /// ([`Node::drain_and_open_page`]): the core may have one more.
     drained: bool,
+    numbers: NodeNumbers<M>,
+    /// The round of the last campaign in `numbers`.
+    counted: u64,
 }
 
 /// What the loop does after an input.
@@ -269,6 +278,9 @@ enum Flow {
 /// that does gets a node that boots from the retired storage: it can still
 /// send messages, but no configuration takes it as a member again.
 ///
+/// It records its numbers into `metrics` ([`crate::numbers`]): give
+/// [`NoMetrics`](paros_metrics::NoMetrics) to have none.
+///
 /// # Errors
 ///
 /// The storage or the network failed ([`TaskError`]): a storage I/O that
@@ -281,13 +293,14 @@ enum Flow {
 ///
 /// When a tunable is below its floor
 /// ([`Tunables::assert_valid`](crate::config::Tunables::assert_valid)).
-pub async fn run_node<S, I, N, C, R>(
+pub async fn run_node<S, I, N, C, R, M>(
     config: &JournalConfig,
     id: NodeId,
     mut storage: S,
     network: N,
     clock: C,
     random: R,
+    metrics: M,
 ) -> Result<(), TaskError>
 where
     S: LearnedStorage<Image = Option<I>>,
@@ -295,6 +308,7 @@ where
     N: Network,
     C: Clock,
     R: Random,
+    M: Metrics + Clone,
 {
     if !config.nodes.contains_key(&id) {
         return Err(TaskError::NotInJournal(Role::Node(id)));
@@ -329,6 +343,7 @@ where
     drop(image);
     shard::boot_node(config, id, core.acceptor().promised());
     let spare = !core.is_acceptor();
+    let started = core.ballot().round;
     let patience = Patience::new(
         config.tunables.election_ticks,
         config.tunables.election_doublings,
@@ -362,6 +377,8 @@ where
         drawn: None,
         gc_hold: None,
         drained: false,
+        counted: started,
+        numbers: NodeNumbers::new(metrics, config.tunables.held_calls),
     };
     // The configurations that the node stores name the nodes that joined
     // after the journal started: the pool of the core admits them again at
@@ -415,11 +432,12 @@ pub async fn run_lost_node<N: Network>(
     }
 }
 
-impl<S, N, C> Node<'_, S, N, C>
+impl<S, N, C, M> Node<'_, S, N, C, M>
 where
     S: LearnedStorage,
     N: Network,
     C: Clock,
+    M: Metrics + Clone,
 {
     /// Steps into the node the packets that already wait, up to
     /// [`TAKE_AT_ONCE`] with the packet that woke it, so that one persist
@@ -464,6 +482,9 @@ where
         // One packet can take the node into its configuration and the next one
         // out of it, before the next scrub.
         self.passes.stands(!self.core.is_acceptor());
+        // The clock or the packet before this one can open a campaign, and this
+        // packet can end it.
+        self.count_campaign();
         match packet {
             Packet::Peer { message, .. } | Packet::FromProxy { message, .. } => {
                 if let Some(config) = message.config() {
@@ -644,6 +665,7 @@ where
     /// long as that range.
     fn election_range(&mut self) -> Option<(u64, u64)> {
         let ballot = self.core.ballot();
+        self.count_campaign();
         if ballot.node == self.id {
             self.patience.campaigned(ballot);
         }
@@ -669,6 +691,16 @@ where
             self.drawn = Some(place);
             self.patience.range(place == Place::Spare)
         })
+    }
+
+    /// Counts the campaign that this node opened, if it is a new one: a round
+    /// of its own.
+    fn count_campaign(&mut self) {
+        let ballot = self.core.ballot();
+        if ballot.node == self.id && ballot.round > self.counted {
+            self.counted = ballot.round;
+            self.numbers.campaigned();
+        }
     }
 
     /// Declares to a simulation the configurations in force, when this
@@ -1240,7 +1272,9 @@ where
         let now = self.core.ticks();
         let keep = self.config.tunables.pending_ticks;
         let fresh = |since: u64| now.saturating_sub(since) <= keep;
+        let waited = self.proposed.len();
         self.proposed.retain(|_, proposed| fresh(proposed.since));
+        self.numbers.dropped(waited - self.proposed.len());
         self.moving.retain(|moving| fresh(moving.since));
         // The core holds a read for one read window: its page and its
         // reader's address stay as long, whatever `pending_ticks` is.
@@ -1562,16 +1596,18 @@ where
         match self.core.propose(requests.clone()) {
             ProposeResult::Accepted(slot) => {
                 probe!(reachable, "paros-journal: a leader proposes a batch");
-                self.proposed.insert(
+                let before = self.proposed.insert(
                     slot,
                     Proposed {
                         command,
                         members: self.core.acceptors().members().to_vec(),
                         since: self.core.ticks(),
+                        at: self.clock.now(),
                         ballot: self.core.ballot(),
                         column: self.core.round_column(slot),
                     },
                 );
+                self.numbers.dropped(usize::from(before.is_some()));
             }
             ProposeResult::NotLeader(hint) => {
                 probe!(reachable, "paros-journal: a node gives a batch back");
@@ -1657,6 +1693,12 @@ where
             }
             self.drain_and_open_page().await?;
             self.declare();
+            self.numbers.holds(&Holds {
+                waiting: self.proposed.len(),
+                reads: self.reads.held(),
+                remembered: self.taken.len(),
+                leads: self.core.is_leader(),
+            });
             let wait = next_beat.saturating_sub(self.clock.now());
             // A due beat goes first: `first` polls the network before the clock,
             // so steady traffic would otherwise starve the beats (heartbeats,
@@ -1824,36 +1866,7 @@ where
             }
             // 3. Learn: the slots that this batch decided, their results,
             //    and the reads that it served.
-            for committed in committed {
-                if let QuorumSystem::Grid { cols, .. } = self.config.quorum
-                    && let Some(proposed) = self.proposed.get(&committed.slot)
-                    && proposed.ballot == committed.ballot
-                    && committed
-                        .command
-                        .requests()
-                        .iter()
-                        .any(|request| matches!(request.op, Op::Write(_)))
-                    && let Some(column) = proposed.column
-                    && self.grid_columns.insert(column)
-                    && self.grid_columns.len() == cols
-                {
-                    probe!(
-                        reachable,
-                        "paros-journal: a grid journal chooses writes in every column"
-                    );
-                }
-                if let Some(proposed) = self.proposed.remove(&committed.slot)
-                    && committed.command == proposed.command
-                    && proposed
-                        .command
-                        .requests()
-                        .iter()
-                        .any(|request| matches!(request.op, Op::Write(_)))
-                    && proposed.members != self.core.acceptors().members()
-                {
-                    probe!(reachable, "paros-journal: a write is applied across a move");
-                }
-            }
+            self.learn_committed(committed);
             for batch in results {
                 send_results(&self.network, self.config, batch).await;
             }
@@ -1876,6 +1889,48 @@ where
                 self.answer(&reply_to, ctx, answer).await;
             }
             self.answer_moves().await;
+        }
+    }
+
+    /// Ends the wait for each batch of this node whose slot is in `committed`,
+    /// chosen or not.
+    fn learn_committed(&mut self, committed: Vec<Committed>) {
+        for committed in committed {
+            if let QuorumSystem::Grid { cols, .. } = self.config.quorum
+                && let Some(proposed) = self.proposed.get(&committed.slot)
+                && proposed.ballot == committed.ballot
+                && committed
+                    .command
+                    .requests()
+                    .iter()
+                    .any(|request| matches!(request.op, Op::Write(_)))
+                && let Some(column) = proposed.column
+                && self.grid_columns.insert(column)
+                && self.grid_columns.len() == cols
+            {
+                probe!(
+                    reachable,
+                    "paros-journal: a grid journal chooses writes in every column"
+                );
+            }
+            let Some(proposed) = self.proposed.remove(&committed.slot) else {
+                continue;
+            };
+            if committed.command != proposed.command {
+                self.numbers.dropped(1);
+                continue;
+            }
+            let took = self.clock.now().saturating_sub(proposed.at);
+            self.numbers.chosen(&proposed.command, took);
+            if proposed
+                .command
+                .requests()
+                .iter()
+                .any(|request| matches!(request.op, Op::Write(_)))
+                && proposed.members != self.core.acceptors().members()
+            {
+                probe!(reachable, "paros-journal: a write is applied across a move");
+            }
         }
     }
 
@@ -2092,7 +2147,6 @@ mod tests {
     use std::rc::Rc;
     use std::sync::Mutex;
     use std::task::{Context, Poll, Waker};
-    use std::time::Duration;
 
     use paros_consensus::Value;
     use paros_consensus::contract::{AcceptorWrite, MemStorage, Party};
@@ -2102,9 +2156,11 @@ mod tests {
         ToMatchmaker,
     };
     use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
+    use paros_metrics::{MemoryMetrics, NoMetrics};
 
     use super::*;
     use crate::config::{REPLY_ADDRESS_BYTES, endpoint_of};
+    use crate::numbers::{CAMPAIGNS, LEADS};
     use crate::task::tests::feedback_naming_node_9;
 
     /// A node storage: its writes are the writes of the core.
@@ -2179,7 +2235,15 @@ mod tests {
 
     /// Boots node 1 of `config` on `image`; the boot must end at once.
     fn boot(config: &JournalConfig, image: Option<MemStorage>) -> Result<(), TaskError> {
-        let run = run_node(config, NodeId(1), NodeDisk(image), Unused, Unused, Unused);
+        let run = run_node(
+            config,
+            NodeId(1),
+            NodeDisk(image),
+            Unused,
+            Unused,
+            Unused,
+            NoMetrics,
+        );
         match pin!(run)
             .as_mut()
             .poll(&mut Context::from_waker(Waker::noop()))
@@ -2234,6 +2298,7 @@ mod tests {
                 Unused,
                 Unused,
                 Unused,
+                NoMetrics,
             );
             let poll = pin!(run)
                 .as_mut()
@@ -2299,6 +2364,7 @@ mod tests {
             &network,
             Unused,
             Unused,
+            NoMetrics,
         );
         let poll = pin!(run)
             .as_mut()
@@ -2373,7 +2439,7 @@ mod tests {
     #[test]
     fn a_node_whose_storage_times_out_stops() {
         let config = journal(1);
-        let run = run_node(&config, NodeId(1), Hung, Unused, Elapsed, Unused);
+        let run = run_node(&config, NodeId(1), Hung, Unused, Elapsed, Unused, NoMetrics);
         let Poll::Ready(result) = pin!(run)
             .as_mut()
             .poll(&mut Context::from_waker(Waker::noop()))
@@ -2508,7 +2574,15 @@ mod tests {
             persists: &persists,
             persist,
         };
-        let run = run_node(config, NodeId(1), storage, &script, clock, Unused);
+        let run = run_node(
+            config,
+            NodeId(1),
+            storage,
+            &script,
+            clock,
+            Unused,
+            NoMetrics,
+        );
         let mut run = pin!(run);
         let mut cx = Context::from_waker(Waker::noop());
         for _ in 0..8 {
@@ -2688,7 +2762,7 @@ mod tests {
                 soon: &soon,
                 damage: None,
             };
-            let run = run_node(&config, node, storage, Unused, NextPoll, Unused);
+            let run = run_node(&config, node, storage, Unused, NextPoll, Unused, NoMetrics);
             let mut run = pin!(run);
             poll_until(run.as_mut(), || soon.lock().unwrap().len() >= 6);
             let soon = soon.lock().unwrap();
@@ -2909,7 +2983,15 @@ mod tests {
             image: Some(MemStorage::new(config.node_config(NodeId(1)))),
             persists: &Cell::new(0),
         };
-        let run = run_node(&config, NodeId(1), storage, &network, NextPoll, Unused);
+        let run = run_node(
+            &config,
+            NodeId(1),
+            storage,
+            &network,
+            NextPoll,
+            Unused,
+            NoMetrics,
+        );
         let mut run = pin!(run);
         let mut cx = Context::from_waker(Waker::noop());
         let led = |views: &Vec<Vec<Vec<String>>>| views.iter().any(|sets| sets.len() > 1);
@@ -2931,6 +3013,54 @@ mod tests {
             vec![hosts(&[1, 2]), hosts(&[2, 3]), hosts(&[1, 2, 3])],
             "every configuration in force, oldest first"
         );
+    }
+
+    /// A controller makes the leader campaign again, and the `Prepare` of a rival
+    /// waits behind that call: it ends the campaign before the node takes its next
+    /// turn. The campaign still counts.
+    #[test]
+    fn a_campaign_that_the_next_packet_ends_counts() {
+        let config = journal(1);
+        let network = TwoPriors::default();
+        let metrics = MemoryMetrics::new();
+        let storage = Sink {
+            image: Some(MemStorage::new(config.node_config(NodeId(1)))),
+            persists: &Cell::new(0),
+        };
+        let run = run_node(
+            &config,
+            NodeId(1),
+            storage,
+            &network,
+            NextPoll,
+            Unused,
+            &metrics,
+        );
+        let mut run = pin!(run);
+        let mut cx = Context::from_waker(Waker::noop());
+        let polls = (0..1000).take_while(|_| {
+            assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
+            metrics.total(LEADS.definition()) == 0
+        });
+        assert!(polls.count() < 1000, "node 1 leads");
+        assert_eq!(metrics.total(CAMPAIGNS.definition()), 1);
+        let ballot = Ballot {
+            round: 1,
+            node: NodeId(1),
+            step: 0,
+        };
+        let again = Packet::Call {
+            reply_to: Address::from("controller"),
+            id: 1,
+            call: ClientCall::StepDown {
+                ballot,
+                above: Some(ballot),
+            },
+        };
+        network.inbox.lock().unwrap().extend([again, prepare(9)]);
+        assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
+        assert_eq!(metrics.total(LEADS.definition()), 0, "it stepped down");
+        assert_eq!(metrics.total(CAMPAIGNS.definition()), 2);
     }
 
     /// A spare wins an election, and the messages of its open slot are lost.
@@ -2958,7 +3088,15 @@ mod tests {
                 image: Some(MemStorage::new(config.node_config(NodeId(1)))),
                 persists: &Cell::new(0),
             };
-            let run = run_node(&config, NodeId(1), storage, &network, NextPoll, Unused);
+            let run = run_node(
+                &config,
+                NodeId(1),
+                storage,
+                &network,
+                NextPoll,
+                Unused,
+                NoMetrics,
+            );
             let mut run = pin!(run);
             let mut cx = Context::from_waker(Waker::noop());
             for poll in 0..POLLS {
@@ -3043,7 +3181,9 @@ mod tests {
                 asked: Cell::new(0),
                 whole: Mutex::default(),
             };
-            let run = run_node(&config, node, storage, &network, NextPoll, Unused);
+            let run = run_node(
+                &config, node, storage, &network, NextPoll, Unused, NoMetrics,
+            );
             let mut run = pin!(run);
             poll_until(run.as_mut(), || scrubs.lock().unwrap().len() >= 6);
             // The storage ends its first pass at the third scrub.
@@ -3124,7 +3264,15 @@ mod tests {
             inbox: Mutex::new([ask(), joins, leaves, ask()].into()),
             whole: Mutex::default(),
         };
-        let run = run_node(&config, NodeId(1), storage, &network, NextPoll, Unused);
+        let run = run_node(
+            &config,
+            NodeId(1),
+            storage,
+            &network,
+            NextPoll,
+            Unused,
+            NoMetrics,
+        );
         let mut run = pin!(run);
         poll_until(run.as_mut(), || network.whole.lock().unwrap().len() >= 2);
         let whole = network.whole.lock().unwrap().clone();
@@ -3236,7 +3384,7 @@ mod tests {
             elapsed: &elapsed,
             began: &began,
         };
-        let run = run_node(&config, node, storage, Unused, &elapsed, Unused);
+        let run = run_node(&config, node, storage, Unused, &elapsed, Unused, NoMetrics);
         let mut run = pin!(run);
         poll_until(run.as_mut(), || began.lock().unwrap().len() >= 6);
         let began = began.lock().unwrap();
@@ -3295,7 +3443,15 @@ mod tests {
             damage: None,
         };
         let network = OnlyMatchmakers::default();
-        let run = run_node(&config, NodeId(1), storage, &network, NextPoll, Unused);
+        let run = run_node(
+            &config,
+            NodeId(1),
+            storage,
+            &network,
+            NextPoll,
+            Unused,
+            NoMetrics,
+        );
         let mut run = pin!(run);
         let mut cx = Context::from_waker(Waker::noop());
         let mut follow = |members: &[u64], round| {
@@ -3361,7 +3517,15 @@ mod tests {
             image: Some(MemStorage::new(config.node_config(NodeId(1)))),
             persists: &persists,
         };
-        let run = run_node(&config, NodeId(1), storage, &script, Sleeper(&now), Unused);
+        let run = run_node(
+            &config,
+            NodeId(1),
+            storage,
+            &script,
+            Sleeper(&now),
+            Unused,
+            NoMetrics,
+        );
         let mut run = pin!(run);
         let wait = config.tunables.learned_wait;
         poll_until(run.as_mut(), || now.get() >= wait / 2);
@@ -3707,7 +3871,15 @@ mod tests {
             image: Some(MemStorage::new(config.node_config(NodeId(1)))),
             persists: &Cell::new(0),
         };
-        let run = run_node(&config, NodeId(1), storage, network, NextPoll, Unused);
+        let run = run_node(
+            &config,
+            NodeId(1),
+            storage,
+            network,
+            NextPoll,
+            Unused,
+            NoMetrics,
+        );
         let mut run = pin!(run);
         let mut cx = Context::from_waker(Waker::noop());
         for _ in 0..100 {
@@ -4040,6 +4212,7 @@ mod tests {
                 command: Command::Batch(vec![write(7, 1), anonymous.clone()]),
                 members: nodes(&[1, 2, 3]),
                 since: 0,
+                at: Duration::ZERO,
                 ballot: at(2),
             },
         );

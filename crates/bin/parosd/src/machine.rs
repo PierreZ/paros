@@ -74,6 +74,7 @@ use paros_journal::config::{Role, Tunables};
 use paros_journal::task::{Policy, TaskError};
 use paros_journal_moonpool::storage::{self, JournalConfig};
 use paros_journal_moonpool::{Bounded, JournalRpc};
+use paros_metrics::Metrics;
 use paros_protocol::{
     CatalogRequest, CatalogServer, CellControllerRef, FormReply, FormRequest, FormationRequest,
     FormationServer, IdentifyReply, Status, WHERE_IS, WhereIs,
@@ -84,8 +85,9 @@ use prost::Message;
 use crate::controller::{Machinery, run_cell_controller};
 use crate::disk::Disk;
 use crate::events::{self, Ended};
-use crate::follow::follow;
+use crate::follow::{Asked, follow};
 use crate::join::{JoinError, Known};
+use crate::metrics::{self, BEATS};
 use crate::tasks::{Job, Runner};
 use crate::watch::Watch;
 use crate::{answer, copies, join};
@@ -304,11 +306,21 @@ async fn life<P: RpcProviders, W: Watch>(
         watch,
     };
     let served = pin!(machine.serve(&on, ended_tasks).fuse());
-    let (mut driver, mut tasks, mut served) = (driver, tasks, served);
+    let sampled = pin!(
+        metrics::sample(
+            &providers,
+            &settings.dir,
+            || journals.traffic(),
+            watch.metrics()
+        )
+        .fuse()
+    );
+    let (mut driver, mut tasks, mut served, mut sampled) = (driver, tasks, served, sampled);
     futures::select_biased! {
         error = driver => Err(MachineError::Failed(error)),
         error = tasks => Err(error),
         ended = served => ended,
+        never = sampled => match never {},
     }
 }
 
@@ -351,7 +363,8 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         on: &Machinery<'_, P, W>,
         mut ended_tasks: UnboundedReceiver<(Task, Ended)>,
     ) -> Result<Infallible, MachineError> {
-        let (providers, rpc) = (on.providers, on.rpc);
+        let (providers, rpc, numbers) = (on.providers, on.rpc, on.watch.metrics());
+        metrics::starts(numbers);
         self.start().await?;
         let public = AccessClass::Public;
         let mut catalog = CatalogServer::register(rpc, public)?;
@@ -377,6 +390,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         let mut controlling = Fuse::terminated();
         let (lead, mut leaders) = unbounded();
         loop {
+            BEATS.add(numbers, [], 1);
             let manifest = self.disk.manifest();
             if to_reader.is_some()
                 && let (Some(plan), Some(journals)) = (manifest.plan(), manifest.cell_journals())
@@ -404,25 +418,17 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
             if self.is_new()? && !is_registered && registering.is_empty() {
                 registering.push(self.register(on));
             }
-            // A caller that left does not read its answer.
             futures::select_biased! {
                 request = asked.recv().fuse() => {
-                    let IncomingRequest { reply, .. } = request.ok_or_else(gone)?;
-                    let _ = reply.send(&here);
+                    let request = request.ok_or_else(gone)?;
+                    on.caller_of(&request).gets(request.reply, &here);
                 }
-                request = formation.next().fuse() => match request.ok_or_else(gone)? {
-                    FormationRequest::Identify(IncomingRequest { reply, .. }) => {
-                        let _ = reply.send(&self.identify(providers.random().random()));
-                    }
-                    FormationRequest::Form(IncomingRequest { request, reply }) => {
-                        let status = self.form(&request).await?.into();
-                        // The answer says that the stores are formatted.
-                        self.start().await?;
-                        let _ = reply.send(&FormReply { status });
-                    }
-                },
+                request = formation.next().fuse() => {
+                    self.formation(on, request.ok_or_else(gone)?).await?;
+                }
                 request = catalog.next().fuse() => {
-                    self.answer(request.ok_or_else(gone)?, &ask);
+                    let request = request.ok_or_else(gone)?;
+                    self.answer((on.caller_of(&request), request), &ask);
                 }
                 (ticket, known) = learning.select_next_some() => {
                     match known {
@@ -432,7 +438,10 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                     }
                 }
                 done = registering.select_next_some() => is_registered = is_taken(done)?,
-                cell = read.select_next_some() => self.take(cell).await?,
+                cell = read.select_next_some() => {
+                    metrics::read(numbers, &cell);
+                    self.take(cell).await?;
+                }
                 leader = leaders.select_next_some() => {
                     here.controller = leader.as_ref().and_then(controller);
                 }
@@ -454,22 +463,49 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
 
     /// Answers `request`, or gives it to the reader of the control journal, which
     /// takes the requests of `ask`.
-    fn answer(&self, request: CatalogRequest, ask: &UnboundedSender<CatalogRequest>) {
-        let Some(request) = answer::catalog_of(self.cell_id(), request) else {
+    fn answer<'c, T: LocalTimeProvider, M: Metrics>(
+        &self,
+        (caller, request): Asked<'c, T, M>,
+        ask: &UnboundedSender<Asked<'c, T, M>>,
+    ) {
+        let Some((caller, request)) = answer::catalog_of(self.cell_id(), request, caller) else {
             return;
         };
         match (self.cell.as_ref(), request) {
             (cell, CatalogRequest::Report(IncomingRequest { reply, .. })) => {
                 let machine = self.disk.manifest().machine();
-                // A caller that left does not read its answer.
-                let _ = reply.send(&answer::report(machine, cell, &self.running));
+                caller.gets(reply, &answer::report(machine, cell, &self.running));
             }
             // The reader runs as long as the machine.
             (Some(cell), request) if !answer::is_enough(cell, &request) => {
-                let _ = ask.unbounded_send(request);
+                let _ = ask.unbounded_send((caller, request));
             }
-            (cell, request) => answer::catalog(cell, Some(self.disk.manifest()), request),
+            (cell, request) => {
+                answer::catalog(cell, Some(self.disk.manifest()), request, caller);
+            }
         }
+    }
+
+    /// Answers a request of `cell init`, or of a machine that learns the plan.
+    async fn formation<P: RpcProviders, W: Watch>(
+        &mut self,
+        on: &Machinery<'_, P, W>,
+        request: FormationRequest,
+    ) -> Result<(), MachineError> {
+        let caller = on.caller_of(&request);
+        match request {
+            FormationRequest::Identify(asked) => {
+                let ticket = on.providers.random().random();
+                caller.gets(asked.reply, &self.identify(ticket));
+            }
+            FormationRequest::Form(asked) => {
+                let status = self.form(&asked.request).await?.into();
+                // The answer says that the stores are formatted.
+                self.start().await?;
+                caller.gets(asked.reply, &FormReply { status });
+            }
+        }
+        Ok(())
     }
 
     /// Who the machine is. Its answer carries `ticket`, a new one.

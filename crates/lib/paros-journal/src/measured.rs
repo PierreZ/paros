@@ -12,11 +12,12 @@ use std::io;
 use std::time::Duration;
 
 use paros_consensus::Slot;
+use paros_consensus::journal::Outcome;
 use paros_metrics::{Counter, Definition, Metrics, Unit};
 
 use crate::config::{Address, Role};
 use crate::ports::{Clock, LearnedStorage, Network, Records, Scrub, Storage};
-use crate::wire::Packet;
+use crate::wire::{ClientAnswer, Packet};
 
 /// `paros.store.writes`
 pub static STORE_WRITES: Counter<2> = Counter::new(
@@ -58,19 +59,69 @@ pub static NETWORK_PACKETS: Counter<3> = Counter::new(
     &["role", "direction", "outcome"],
 );
 
+/// `paros.journal.calls`
+///
+/// What a client asks of a journal: a write, a truncate, a new writer, and each
+/// page of a read. The answer to a change comes from the task that sends it to the
+/// client: a node, a replica or an unbatcher. `not_held` is a page that the client
+/// asks of another node. `busy` is a call or a page that finds a task at its bound,
+/// and that its sender sends again: a call of an operator or of a journal
+/// controller too, since the answer does not name the call. The other answers to
+/// them are not here, nor the requests that a node gives back, to a batcher or to a
+/// client that has none.
+pub static CALLS: Counter<1> = Counter::new(
+    "paros.journal.calls",
+    "Writes, truncates, claims and pages of reads that the tasks answered to clients, and how. Busy also counts the calls of the controllers. One with no answer is in no number here.",
+    Unit::Count,
+    &["outcome"],
+);
+
 /// What this module records: for the check of the names of a program
 /// ([`paros_metrics::check_definitions`]).
-pub static DEFINITIONS: [&Definition; 4] = [
+pub static DEFINITIONS: [&Definition; 5] = [
     STORE_WRITES.definition(),
     STORE_WRITE_TIME.definition(),
     STORE_SLOW_WRITES.definition(),
     NETWORK_PACKETS.definition(),
+    CALLS.definition(),
 ];
 
 const OK: &str = "ok";
 const FAILED: &str = "failed";
 const SENT: &str = "sent";
 const RECEIVED: &str = "received";
+
+const REFUSED: &str = "refused";
+const NOT_HELD: &str = "not_held";
+const BUSY: &str = "busy";
+const ANSWERS: [&str; 4] = [OK, REFUSED, NOT_HELD, BUSY];
+
+/// How `packet` answers what a client asked of the journal: `None` when it does not.
+fn answers(packet: &Packet) -> Option<&'static str> {
+    match packet {
+        Packet::Reply(reply) => Some(match &reply.outcome {
+            Outcome::Accepted { .. }
+            | Outcome::Duplicate { .. }
+            | Outcome::Leader(_)
+            | Outcome::Trimmed(_) => OK,
+            // No reply has one of the last two (`Reply::outcome`).
+            Outcome::Refused(_)
+            | Outcome::Truncated(_)
+            | Outcome::LeaderRefused(_)
+            | Outcome::TruncateRefused(_)
+            | Outcome::Repeat(_)
+            | Outcome::Stale => REFUSED,
+        }),
+        Packet::Answer { answer, .. } => match answer {
+            ClientAnswer::Records { .. } => Some(OK),
+            ClientAnswer::Truncated(_) => Some(REFUSED),
+            ClientAnswer::NotServed => Some(NOT_HELD),
+            ClientAnswer::Busy => Some(BUSY),
+            _ => None,
+        },
+        _ => None,
+    }
+}
 
 fn outcome<T>(result: &io::Result<T>) -> &'static str {
     if result.is_ok() { OK } else { FAILED }
@@ -164,6 +215,9 @@ impl<N: Network, M: Metrics> MeasuredNetwork<N, M> {
                 NETWORK_PACKETS.add(&metrics, [role, direction, outcome], 0);
             }
         }
+        for outcome in ANSWERS {
+            CALLS.add(&metrics, [outcome], 0);
+        }
         Self {
             network,
             metrics,
@@ -178,8 +232,12 @@ impl<N: Network, M: Metrics> MeasuredNetwork<N, M> {
 
 impl<N: Network, M: Metrics> Network for MeasuredNetwork<N, M> {
     async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
+        let answered = answers(&packet);
         let sent = self.network.send(to, packet).await;
         self.count(SENT, &sent);
+        if let (Some(outcome), Ok(())) = (answered, &sent) {
+            CALLS.add(&self.metrics, [outcome], 1);
+        }
         sent
     }
 
