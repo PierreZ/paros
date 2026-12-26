@@ -16,11 +16,12 @@ use crate::creator::TENANT_UNDER_FAULTS;
 use crate::guest;
 use crate::line::{BEFORE_IT_SERVES, IN_A_ROW, WHILE_IT_SERVES};
 use crate::neighbour;
+use crate::numbers::{OF_A_CELL, OF_A_LIFE, OF_A_WAIT, OF_THE_JOURNALS};
 use crate::program::DONE_UNDER_FAULTS;
 use crate::whole::Part;
 
 /// What every level must do.
-const ALWAYS: [&str; 44] = [
+const ALWAYS: [&str; 46] = [
     "journal created after the faults",
     "chain: a client lost its place",
     "chain: a client left in a write",
@@ -65,6 +66,8 @@ const ALWAYS: [&str; 44] = [
     Part::Records.line(),
     Part::State.line(),
     Part::Health.line(),
+    OF_A_CELL,
+    OF_THE_JOURNALS,
 ];
 
 /// What `status` must say of a journal with a member that is down, in a cell of
@@ -195,6 +198,7 @@ const WANTED: [Wanted; 11] = [
             "machine asked for a restart",
             "status with no answer",
             "journal went on short of a node",
+            OF_A_WAIT,
             "machine with a matchmaker in force held down",
             "cell settled with its machine back",
             "too few machines for a new journal",
@@ -275,6 +279,7 @@ pub fn of(level: Level, machines: usize) -> Vec<&'static str> {
     if level != Level::Calm {
         must.extend([under_faults, "chain: write while the faults run"]);
         must.push(TENANT_UNDER_FAULTS);
+        must.push(OF_A_LIFE);
     }
     let own = WANTED
         .iter()

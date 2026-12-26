@@ -17,6 +17,9 @@
 //! The breaks of `status` change what
 //! `parosctl` read, and [`Break::HealthHidesTask`] what the judge of the health
 //! read (`status.rs`). The breaks of the chain are in its clients (`chain.rs`).
+//! [`Break::ForgetsAStore`], [`Break::KeepsACall`], [`Break::HidesTheController`],
+//! [`Break::HidesAWait`], [`Break::KeepsALead`] and [`Break::RecordingDraws`] are in
+//! `numbers.rs`.
 //! The other ones change the calls of the control journal ([`crate::line`]). The
 //! machine itself runs
 //! unchanged.
@@ -216,6 +219,19 @@ pub enum Break {
     /// `cell init` on a formed cell gives the two journals of the cell the id of
     /// each other. The harness changes the plan that it reads.
     InitChangesThePlan,
+    /// A machine does not count the writes of its matchmakers. The harness loses the
+    /// count, as a store with no wrapper would.
+    ForgetsAStore,
+    /// One call in a hundred is still there in the numbers after its end.
+    KeepsACall,
+    /// No machine says that it is the controller.
+    HidesTheController,
+    /// The numbers never say that a controller waits.
+    HidesAWait,
+    /// A node that led still leads in the numbers.
+    KeepsALead,
+    /// To record a number draws a random value, so the run is another one.
+    RecordingDraws,
 }
 
 impl Break {
@@ -285,7 +301,13 @@ impl Break {
             | Self::NamesNoCell
             | Self::StoresAnotherValue
             | Self::ForgetsARecord
-            | Self::InitChangesThePlan => false,
+            | Self::InitChangesThePlan
+            | Self::ForgetsAStore
+            | Self::KeepsACall
+            | Self::HidesTheController
+            | Self::HidesAWait
+            | Self::KeepsALead
+            | Self::RecordingDraws => false,
         }
     }
 

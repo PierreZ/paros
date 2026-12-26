@@ -15,6 +15,7 @@ use paros_consensus::membership::MatchmakerId;
 use paros_journal::config::{Address, JournalConfig, Role};
 use paros_journal::handle::Handle;
 use paros_journal::measured::{MeasuredNetwork, MeasuredStorage};
+use paros_journal::numbers::NoMetrics;
 use paros_journal::ports::{Clock, Network, Storage};
 use paros_journal::task::{
     Policy, TaskError, run_batcher, run_controller, run_matchmaker, run_node, run_proxy_leader,
@@ -165,10 +166,12 @@ impl Machines {
         let (config, clock) = (self.config.clone(), self.clock.clone());
         let network = self.counted_wire(Role::Controller(id), &config.controllers[&id]);
         let start = self.gate(CONTROLLER_GATE);
+        let metrics = Rc::clone(&self.metrics);
         executor.spawn(async move {
             start.await;
             let random = Draws(Cell::new(0x2545_f491_4f6c_dd1d ^ id.0));
-            let stopped = run_controller(&config, id, network, clock, random, policy).await;
+            let stopped =
+                run_controller(&config, id, network, clock, random, policy, metrics).await;
             panic!("the controller stopped: {stopped:?}");
         });
     }
@@ -205,7 +208,7 @@ impl Machines {
         let disk = self.disks.borrow()[&id].clone();
         let clock = self.clock.clone();
         let (program, random) = (self.program.clone(), Draws(Cell::new(1)));
-        run_node(&self.config, id, disk, program, clock, random).await
+        run_node(&self.config, id, disk, program, clock, random, NoMetrics).await
     }
 
     /// A machine comes back with an empty disk under the new id `id`: the
@@ -258,7 +261,7 @@ impl Machines {
             Draws(Cell::new(0x9e37_79b9_7f4a_7c15 ^ id.0)),
         );
         let start = later.then(|| self.gate(&format!("start-{}", config.nodes[&id])));
-        let retired = Rc::clone(&self.retired);
+        let (retired, metrics) = (Rc::clone(&self.retired), Rc::clone(&self.metrics));
         executor.spawn(async move {
             if let Some(start) = start {
                 start.await;
@@ -266,7 +269,7 @@ impl Machines {
             // A node runs until it retires, until its storage or its network
             // fails, which never happens here, or until its machine stops.
             let retired = Rc::clone(&retired);
-            let mut node = Box::pin(run_node(&config, id, disk, network, clock, random));
+            let mut node = Box::pin(run_node(&config, id, disk, network, clock, random, metrics));
             let stopped = std::future::poll_fn(|cx| {
                 if lost.get() {
                     Poll::Ready(None)

@@ -18,6 +18,13 @@ parosd --listen 127.0.0.1:4501 --data ./cell/1 --cell 127.0.0.1:4501,127.0.0.1:4
   joins another cell: it ends with code 70 when its disk, or every other machine
   of `--cell`, is of another one. When some of these machines are silent, it logs
   a warning and asks again.
+- `--metrics`, or `PAROSD_METRICS`, answers the numbers of the machine at
+  `http://IP:PORT/metrics`, for a Prometheus server. Without it, no such port is
+  open. The port has no credential, so give it an address that only your own
+  network reaches. When another program has the port, the machine
+  runs, logs a warning and tries again. `monitoring/alerts.yml`, at the root of
+  this repository, holds the alerts of a cell, each with what to do. They want a Prometheus for
+  each cell, with the machines in a scrape job of the name `paros`.
 
 The program logs on stderr, one line for each fact: what it found on its disk,
 which journals it runs tasks for, a task that ended, when it becomes the
@@ -72,9 +79,13 @@ returns only on an error.
   seats of a lost machine to the one that replaced it.
 - `src/journal.rs`: opens the two journals of the cell.
 - `src/tasks.rs`: runs the tasks of paros-journal, each on its own store.
+- `src/metrics.rs`: every number of a machine, with its meaning. The machine
+  records into `Watch::metrics` and does not know Prometheus: `src/main.rs`
+  gives it a `MemoryMetrics` and serves its text.
 - `src/watch.rs`: what a program sees of the disk that the machine found, of
   its tasks and of the controller. A simulation puts its recorders there. A
-  program that wants only what the machine found gives `Reports`.
+  program that wants only what the machine found gives `Reports`, with
+  `NoMetrics` when it wants no numbers.
 - `src/answer.rs`: the answer to each call of a cell, a pure function of the
   state that the machine holds.
 - `src/join.rs`: the two calls that bring a machine in the cell. `plan` asks any
