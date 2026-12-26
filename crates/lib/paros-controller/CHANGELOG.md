@@ -5,6 +5,40 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-26
+
+### 🚀 Features
+
+- **paros-consensus**: Only the journal controller heals a retired configuration (#1875 step 2) ([#2199](https://github.com/PierreZ/paros/pull/2199))
+- **paros-controller**: The journal controller gives a blocked node a registered configuration (#1875 step 1) ([#2150](https://github.com/PierreZ/paros/pull/2150))
+- The leader feedback reports one page of prior configurations (#1873 PR 1) ([#2066](https://github.com/PierreZ/paros/pull/2066))
+
+### 🐛 Bug Fixes
+
+- **paros-controller**: Replace a stuck matchmaker with no leader too ([#2108](https://github.com/PierreZ/paros/pull/2108))
+- **paros-controller**: Rule 12 keeps the f of the configuration it heals ([#1967](https://github.com/PierreZ/paros/pull/1967))
+
+### 📚 Documentation
+
+- Agent files keep the rules and leave the code tour to the module docs ([#1920](https://github.com/PierreZ/paros/pull/1920))
+
+### 📦 Other
+
+- Paros-controller, journal-sim: replace a lost matchmaker under a campaign, and the strike that found it (#2222, #2104) ([#2224](https://github.com/PierreZ/paros/pull/2224))
+- The controller gives the seats of lost machines (#1912, part 3) ([#2146](https://github.com/PierreZ/paros/pull/2146))
+- The controller replaces every silent member of a grid in one move (#1868 step 2) ([#2004](https://github.com/PierreZ/paros/pull/2004))
+- The journal controller heals when its view turns, and never picks a lost matchmaker ([#2002](https://github.com/PierreZ/paros/pull/2002))
+- The f of a configuration follows its size ([#1997](https://github.com/PierreZ/paros/pull/1997))
+- A task that knows only lost nodes finds the live ones through the matchmakers ([#1916](https://github.com/PierreZ/paros/pull/1916))
+- Rule 2 holds its step-down while no campaign can win; announcements reach each leader ([#1908](https://github.com/PierreZ/paros/pull/1908))
+- Rule 2 steps the leader down past a registration above it ([#1891](https://github.com/PierreZ/paros/pull/1891))
+- Strict settle rule 5: red on any wiped member, kept by a node pool ([#1858](https://github.com/PierreZ/paros/pull/1858))
+- Replace the hand TLA+ with Specular, on demand ([#1861](https://github.com/PierreZ/paros/pull/1861))
+- A spare that only a campaign that lost named stays a spare ([#1718](https://github.com/PierreZ/paros/pull/1718)) ([#1855](https://github.com/PierreZ/paros/pull/1855))
+- Let a later owner bootstrap a chosen matchmaker set again ([#1847](https://github.com/PierreZ/paros/pull/1847))
+- A lost node answers that it is lost; settle holds the matchmaker set ([#1850](https://github.com/PierreZ/paros/pull/1850))
+
+
 ## [0.3.0] - 2026-12-18
 
 ### 🚀 Features
