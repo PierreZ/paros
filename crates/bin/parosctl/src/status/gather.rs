@@ -68,8 +68,11 @@ const TRY: Patience = Patience {
     ..Patience::DEFAULT
 };
 
-/// The wait for the answer of one node of a journal.
-const NODE: Duration = Duration::from_secs(1);
+/// The waits for the answer of one node of a journal: every node is asked with the
+/// first one, then every node with the second one. A journal that lost its first
+/// disks still names their nodes, and they come first. So a node that is gone
+/// costs little, and one that is slow still has its time.
+const NODE: [Duration; 2] = [Duration::from_millis(250), Duration::from_secs(1)];
 
 /// How many calls run at the same time.
 const AT_ONCE: usize = 16;
@@ -83,8 +86,18 @@ struct Until<P: RpcProviders> {
 impl<P: RpcProviders> Until<P> {
     /// The answer of `call`, or `None` when the time is over.
     async fn get<T>(&self, call: impl Future<Output = T>) -> Option<T> {
+        self.within(Duration::MAX, call).await
+    }
+
+    /// Whether the time is over.
+    fn is_over(&self) -> bool {
+        self.client.calls().providers().time().timer() >= self.end
+    }
+
+    /// As [`Self::get`], and the answer comes in `wait`.
+    async fn within<T>(&self, wait: Duration, call: impl Future<Output = T>) -> Option<T> {
         let time = self.client.calls().providers().time();
-        let left = self.end.saturating_sub(time.timer());
+        let left = self.end.saturating_sub(time.timer()).min(wait);
         if left.is_zero() {
             return None;
         }
@@ -339,21 +352,24 @@ async fn members<P: RpcProviders>(
 ) -> (JournalFact, Option<Open<P, impl Future>>) {
     let mut fact = JournalFact::default();
     let mut config = description.config();
-    config.tunables.call_timeout = NODE;
+    // The limit is the one of `near`.
+    config.tunables.call_timeout = FACTS;
     let mut open = None;
     if let Ok((handle, receiver)) = near.client.handle(config) {
         let mut runtime = Box::pin(receiver.run());
         let asks = async {
-            for _ in description.booking().nodes.all() {
-                let Some(members) = near.get(handle.members()).await else {
-                    return;
-                };
-                if let Ok(members) = members {
-                    fact.members = Some(members);
-                    return;
+            for wait in NODE {
+                for _ in description.booking().nodes.all() {
+                    if near.is_over() {
+                        return;
+                    }
+                    if let Some(Ok(members)) = near.within(wait, handle.members()).await {
+                        fact.members = Some(members);
+                        return;
+                    }
                 }
             }
-            fact.silent = true;
+            fact.silent = !near.is_over();
         };
         // A runtime of the tool that failed says nothing of the journal.
         let runs = matches!(select(pin!(asks), &mut runtime).await, Either::Left(_));
@@ -364,27 +380,21 @@ async fn members<P: RpcProviders>(
 }
 
 /// Fills in the positions of the journal `fact` and whether it is claimed, as the
-/// handle of its members reads them. A read has the time to ask two nodes, and both can be
-/// lost in a journal that healed. The next read starts one node further.
+/// handle of its members reads them. It is one read, as long as the time of `near`:
+/// a read asks each node in turn, and a new one asks the same silent nodes again.
 async fn see<P: RpcProviders>(
     near: &Until<P>,
     fact: &mut JournalFact,
     open: Option<Open<P, impl Future>>,
 ) {
-    let Some(((handle, runtime), description)) = open.zip(fact.description.as_ref()) else {
+    let Some((handle, runtime)) = open else {
         return;
     };
     let asks = async {
-        for _ in description.booking().nodes.all() {
-            match near.get(handle.read(Seq(0), 1)).await? {
-                Ok(Page { view, .. }) | Err(CallError::Truncated(view)) => {
-                    return Some(view);
-                }
-                Err(CallError::Unknown) => {}
-                Err(_) => return None,
-            }
+        match near.get(handle.read(Seq(0), 1)).await? {
+            Ok(Page { view, .. }) | Err(CallError::Truncated(view)) => Some(view),
+            Err(_) => None,
         }
-        None
     };
     if let Either::Left((Some(view), _)) = select(pin!(asks), runtime).await {
         fact.records = Some((view.first_seq.0, view.next_seq.0));

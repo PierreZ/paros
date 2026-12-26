@@ -14,6 +14,8 @@
 //! - [`ports`]: the four traits through which the journal reaches the
 //!   outside: [`ports::Storage`], [`ports::Network`], [`ports::Clock`] and
 //!   [`ports::Random`]. The library does no I/O and starts no runtime.
+//! - [`measured`]: a storage and a network that count what a task does, for
+//!   any output of `paros-metrics`.
 //! - [`wire`]: the calls of the protocol between the tasks and the
 //!   handles.
 //! - [`shard`]: what the journal declares to a simulation with `shard!`:
@@ -43,6 +45,7 @@ mod probe;
 
 pub mod config;
 pub mod handle;
+pub mod measured;
 pub mod ports;
 mod race;
 pub mod shard;
