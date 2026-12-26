@@ -79,13 +79,13 @@ breaks_and_heals() {
   echo "== $1: the journal goes on"
   # The journal is on its acceptors, and `status journal' says which ones.
   says "$HEALTHY" parosctl status cell
-  node=$(parosctl status journal acme/orders |
+  node=$(parosctl status journal acme/default/orders |
     sed -n 's/^  Acceptors, grid row 1  *- \([0-9.:]*\), .*/\1/p')
   n=$(for n in $MACHINES; do [ "$(socket_of "$n")" != "$node" ] || echo "$n"; done)
   [ -n "$n" ] || fail "\`status journal' names no acceptor of the journal"
   ${2//@/parosd$n}
   says "^  $node  *(DOWN;" parosctl status cell
-  wrote parosctl journal write acme/orders "$1"
+  wrote parosctl journal write acme/default/orders "$1"
   read_all
   ${3//@/parosd$n}
   says "$AVAILABLE" parosctl status cell

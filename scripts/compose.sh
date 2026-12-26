@@ -99,9 +99,9 @@ case "${1:-}" in
 
 This shell is on the network of the cell. Try:
   parosctl tenant create acme
-  parosctl journal create acme/orders
-  parosctl journal write acme/orders hello
-  parosctl journal read acme/orders --follow
+  parosctl journal create acme/default/orders
+  parosctl journal write acme/default/orders hello
+  parosctl journal read acme/default/orders --follow
 In another terminal, in the checkout:
   docker compose exec shell bash     one more shell
   docker compose kill parosd2        docker compose start parosd2

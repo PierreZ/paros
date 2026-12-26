@@ -62,8 +62,8 @@ use paros_consensus::NodeId;
 use paros_consensus::journal::{JournalId, JournalView, Seq};
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
 use paros_control::cell::{
-    Booking, Cell, CellIds, Description, IndexRole, MachineId, NamespacePath, Owner, Plan, Shape,
-    Task,
+    Booking, Cell, CellIds, Description, IndexRole, MachineId, NamespaceName, NamespacePath, Plan,
+    Shape, Task,
 };
 use paros_journal::config::{JournalConfig, Role};
 use paros_journal::handle::{CallError, Handle};
@@ -85,7 +85,7 @@ use crate::planted::Break;
 use crate::record::{LATE_REGISTER, Record};
 use crate::shape::{self, diskless};
 use crate::status::{self, InForce, Looker, Positions, Seen};
-use crate::wall::Stranger;
+use crate::wall::{self, Stranger};
 use crate::whole::Part;
 use crate::{LIMITS, failed, socket};
 use crate::{replacements, seats};
@@ -1019,16 +1019,9 @@ impl Runtime {
                 leader,
             }
         };
-        let mut all = vec![
-            in_force("(cell)/control".to_owned(), cell.control()),
-            in_force("(cell)/election".to_owned(), cell.election()),
-        ];
-        for (name, tenant) in cell.tenants_of(Owner::Person) {
-            for (_, journal, entry) in tenant.journals() {
-                all.push(in_force(format!("{name}/{journal}"), &entry.booking));
-            }
-        }
-        all
+        status::named(cell)
+            .map(|(name, booking)| in_force(name, booking))
+            .collect()
     }
 
     /// What `status` must say of `cell`, whose machines are in `states`.
@@ -2155,8 +2148,14 @@ impl Runtime {
 
     /// Every machine gives the tenants and the journals of `cell`.
     async fn one_state(&self, cell: &Cell, end: Duration) -> SimulationResult<()> {
-        if journals(cell).count() > 1 {
+        let used: Vec<_> = journals(cell).map(|one| one.path).collect();
+        let tenants: BTreeSet<_> = used.iter().map(|path| &path.tenant).collect();
+        if tenants.len() > 1 {
             self.record.count("two tenants use one name");
+        }
+        if tenants.len() < used.len() {
+            self.record
+                .count("two namespaces of one tenant use one name");
         }
         let tenants = cell.tenants().iter().map(|(name, one)| ListedTenant {
             name: name.clone(),
@@ -2201,9 +2200,14 @@ impl Runtime {
                 }
             }
             for created in journals(cell) {
-                // The tenant has this journal and no other one.
+                // The namespace has this journal and no other one.
                 let id = created.entry.booking.journal;
-                let of = client.namespace(created.path);
+                let mut path = created.path;
+                // On the other seeds the judge "wall" sees the break.
+                if self.planted == Some(Break::ForgetsTheNamespace) && !wall::asks_often() {
+                    path.namespace = NamespaceName::default();
+                }
+                let of = client.namespace(path);
                 let listed = loop {
                     match of.list().await {
                         Err(ClientError::NoAnswer | ClientError::NotReady) if !self.over(end) => {}
