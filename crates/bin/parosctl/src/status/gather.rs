@@ -141,19 +141,13 @@ pub(crate) async fn gather_about<P: RpcProviders>(
 ) -> Facts {
     let time = client.calls().providers().time();
     let started = time.timer();
-    let asks = client.calls().machines();
-    let mut asked = who(client, asks.iter().copied(), limits.answer).await;
-    if asked.values().all(|asked| asked.is_silent()) {
-        // Nothing is known without one node, so the first answer has its usual time
-        // when the command has it.
-        let all = ANSWER.min(limits.answer + limits.facts);
-        let more = all.saturating_sub(limits.answer);
-        asked.extend(until_first(client, more).await);
-        if all == ANSWER && asked.values().all(|asked| asked.is_silent()) {
-            let late = asked.values_mut().filter(|asked| **asked == Asked::Late);
-            late.for_each(|asked| *asked = Asked::Silent);
-        }
-    }
+    let asks = client.calls().machines().iter().copied();
+    let mut asked = if limits.are_short() {
+        let ask = |at, within| async move { (at, answers_at(client, at, within).await) };
+        until_one(time, asks, limits, ask).await
+    } else {
+        who(client, asks, limits.answer).await
+    };
     let up: Vec<SocketAddr> = (asked.iter())
         .filter(|(_, asked)| !asked.is_silent())
         .map(|(socket, _)| *socket)
@@ -226,26 +220,46 @@ fn every<F: Future>(
     stream::iter(each).buffered(at_once).collect()
 }
 
-/// What answers in `within`, until the first machine of the cell does.
-async fn until_first<P: RpcProviders>(
-    client: &Client<P>,
-    within: Duration,
-) -> Vec<(SocketAddr, Asked)> {
-    let mut all = Vec::new();
-    if within.is_zero() {
-        return all;
+/// What `ask` hears from each address of `sockets` in short `limits`.
+///
+/// Nothing is known without one node. So the calls go on after
+/// `limits.answer`, until the first machine of the cell answers or each one had
+/// [`ANSWER`], when the command has that time.
+async fn until_one<F: Future<Output = (SocketAddr, Asked)>>(
+    time: &impl LocalTimeProvider,
+    sockets: impl Iterator<Item = SocketAddr>,
+    limits: Limits,
+    ask: impl Fn(SocketAddr, Duration) -> F,
+) -> BTreeMap<SocketAddr, Asked> {
+    let whole = ANSWER.min(limits.answer + limits.facts);
+    let mut asked: BTreeMap<_, _> = sockets.map(|socket| (socket, Asked::Late)).collect();
+    let mut asks: FuturesUnordered<_> = asked.keys().map(|at| ask(*at, whole)).collect();
+    let all = async { while hear(&mut asks, &mut asked).await.is_some() {} };
+    let _ = time.timeout(limits.answer, all).await;
+    if asked.values().any(|asked| !asked.is_silent()) {
+        return asked;
     }
-    let asks = client.calls().machines().iter();
-    let mut asks: FuturesUnordered<_> = (asks.copied())
-        .map(|socket| async move { (socket, answers_at(client, socket, within).await) })
-        .collect();
-    while let Some((socket, asked)) = asks.next().await {
-        all.push((socket, asked));
-        if !asked.is_silent() {
-            break;
-        }
+    // A try that the network lost takes the whole time, so a second one runs beside it.
+    let late = asked.iter().filter(|(_, asked)| **asked == Asked::Late);
+    late.for_each(|(at, _)| asks.push(ask(*at, whole.saturating_sub(limits.answer))));
+    while hear(&mut asks, &mut asked)
+        .await
+        .is_some_and(Asked::is_silent)
+    {}
+    asked
+}
+
+/// Writes the next answer of `asks` in `asked`. A try that ends with none does not
+/// replace what another one said.
+async fn hear(
+    asks: &mut FuturesUnordered<impl Future<Output = (SocketAddr, Asked)>>,
+    asked: &mut BTreeMap<SocketAddr, Asked>,
+) -> Option<Asked> {
+    let (socket, said) = asks.next().await?;
+    if said != Asked::Late {
+        asked.insert(socket, said);
     }
-    all
+    Some(said)
 }
 
 /// What answers at `socket` in `within`.

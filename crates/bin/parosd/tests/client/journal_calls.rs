@@ -1387,7 +1387,7 @@ async fn silent_status(ctx: &SimContext) -> SimulationResult<()> {
 async fn one_node_status(ctx: &SimContext) -> SimulationResult<()> {
     for (seconds, says) in [
         (3, "  Writer                 - unknown\n"),
-        (10, "The journal acme/orders does not answer."),
+        (14, "The journal acme/orders does not answer."),
     ] {
         let person = Person::default();
         let limit = seconds.to_string();
