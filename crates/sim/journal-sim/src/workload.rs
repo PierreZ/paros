@@ -2278,21 +2278,23 @@ async fn drive(
             crowd(ctx, &registry, connection.client.as_ref(), &calls, writers).await;
         }
     };
+    // A quiet gap that does not settle ends the run at once: the windows
+    // after it would only strike a journal that is already red.
     let gaps = async {
         if in_waves {
-            gaps(ctx, &registry, system, connection.client.as_ref(), &calls).await
-        } else {
-            Ok(())
+            gaps(ctx, &registry, system, connection.client.as_ref(), &calls).await?;
         }
+        futures::future::pending::<SimulationResult<()>>().await
     };
-    let clients = futures::future::join4(futures::future::join_all(clients), operator, crowd, gaps);
+    let clients = futures::future::join3(futures::future::join_all(clients), operator, crowd);
     moonpool_sim::select! {
         () = connection.driver => Err(SimulationError::IoError(
             "the network runtime of the client stopped".into(),
         )),
-        (_, (), (), gaps) = clients => {
+        red = gaps => red,
+        (_, (), ()) = clients => {
             ctx.state().publish(&journal_key(CALLS, system.journal()), calls.load(Ordering::Relaxed));
-            gaps
+            Ok(())
         },
     }
 }
