@@ -33,7 +33,7 @@ env:
   # The tests of the journal crates: all that the `test` job runs when a pull
   # request changes only journal crates (`consensus` of `scope`). Keep in step
   # with `JOURNAL` of `scripts/ci-plan.py`.
-  JOURNAL: package(election-sim) | package(journal-sim) | package(parosd-sim) | package(replicated-state-machine-sim) | package(parosctl) | package(parosd) | package(paros-client) | package(paros-control) | package(paros-journal) | package(paros-journal-moonpool) | package(paros-journal-port) | package(paros-metrics) | package(paros-metrics-prometheus) | package(paros-protocol) | package(paros-replicated-state-machine)
+  JOURNAL: package(election-sim) | package(journal-sim) | package(parosd-sim) | package(replicated-state-machine-sim) | package(paros-bench) | package(parosctl) | package(parosd) | package(paros-client) | package(paros-control) | package(paros-journal) | package(paros-journal-moonpool) | package(paros-journal-port) | package(paros-metrics) | package(paros-metrics-prometheus) | package(paros-protocol) | package(paros-replicated-state-machine)
   # The campaigns of election-sim, journal-sim, parosd-sim and
   # replicated-state-machine-sim, the calls of a client of parosd, and the two
   # tests of parosd that wait for a cell that never heals or run a cell again

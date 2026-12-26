@@ -49,6 +49,7 @@ of five containers on your host, and `nix run .#cell` one of five processes
 | [`crates/lib/paros-protocol`](crates/lib/paros-protocol) | the calls of a cell on moonpool-rpc, and their messages |
 | [`crates/lib/paros-client`](crates/lib/paros-client) | the client of a cell: it forms the cell, creates a journal, lists the journals and opens one by name |
 | [`crates/bin/parosctl`](crates/bin/parosctl) | the command line of a cell: a library and the program `parosctl` |
+| [`crates/bin/paros-bench`](crates/bin/paros-bench) | the load generator of a cell: throughput and latency of its journals, with a check of every record |
 | [`crates/bin/parosd`](crates/bin/parosd) | the machine of a cell: its manifest, its tasks and its answers; a library and the program `parosd` |
 | [`crates/lib/paros-controller`](crates/lib/paros-controller) | the journal controller: a pure function over the feedback of the deployments of one journal that orders a spare in place of a silent acceptor, or the retirement of a node that left; wasm-safe |
 | [`crates/lib/paros-journal`](crates/lib/paros-journal) | the journal as a library: the tasks of one journal, the handle with its four calls, the traits a program implements |

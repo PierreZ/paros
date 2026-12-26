@@ -39,7 +39,6 @@ paros-consensus.workspace = true
 paros-control = { path = "../../lib/paros-control" }
 paros-journal = { path = "../../lib/paros-journal" }
 paros-client = { path = "../../lib/paros-client" }
-paros-journal-moonpool = { path = "../../lib/paros-journal-moonpool" }
 paros-protocol = { path = "../../lib/paros-protocol" }
 moonpool-core = { version = "0.9.0", default-features = false, features = ["select"] }
 moonpool-rpc = "0.9.0"

@@ -1,10 +1,10 @@
 //! The program `parosctl`, apart from its process: a network runtime, a
-//! [`Client`] and a [`Universe`] on it, and one command. It takes the providers from its
+//! [`Client`](paros_client::Client) and a [`Universe`](paros_client::Universe) on it, and one command. It takes the providers from its
 //! caller, so a simulation runs the same program.
 
 use std::fmt;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::pin::pin;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
@@ -12,9 +12,9 @@ use std::time::Duration;
 
 use futures::future::{Either, select};
 use moonpool_core::LocalTimeProvider;
-use moonpool_rpc::{RpcConfig, RpcDriver, RpcProviders};
-use paros_client::{Client, ClientError, Patience, Universe, WriteLimits, rpc_config};
-use paros_journal_moonpool::JournalRpc;
+use moonpool_rpc::RpcProviders;
+use paros_client::connect::{Connected, LOCAL, connect};
+use paros_client::{ClientError, Patience};
 
 use crate::terminal::Terminal;
 use crate::{Cli, Command, CommandError, JournalCommand, NoNodes, print_completion};
@@ -27,9 +27,6 @@ pub(crate) const SILENCE: Duration = Duration::from_secs(3);
 
 /// How often the program looks at the time of the last progress.
 const TICK: Duration = Duration::from_millis(250);
-
-/// The address of a program that has none: a free port of this host.
-const LOCAL: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 
 /// Why a command failed.
 #[derive(Debug)]
@@ -235,28 +232,20 @@ pub async fn run<P: RpcProviders>(
     if listen.ip().is_unspecified() {
         return Err(Error::Listen(listen));
     }
-    let config = rpc_config(WriteLimits::DEFAULT, RpcConfig::default());
-    let at = listen.to_string();
-    let runtime = RpcDriver::listen(providers.clone(), &at, config.clone());
-    let (driver, rpc) = runtime.await.map_err(Error::Network)?;
-    let me = rpc.address().unwrap_or(listen);
-    let journals = JournalRpc::register(&rpc, &config)
-        .map_err(|error| Error::Network(io::Error::other(error)))?;
     let after = cli.timeout;
     let patience = Patience {
         total: after.mul_f64(0.75),
         ..Patience::DEFAULT
     };
     let time = providers.time().clone();
-    let universe = Universe::new(
-        providers.clone(),
-        rpc.clone(),
-        journals.clone(),
-        me,
-        nodes.clone(),
-        patience,
-    );
-    let near = Client::new(providers, rpc, journals, me, nodes, patience);
+    let Connected {
+        client: near,
+        universe,
+        driver,
+        ..
+    } = connect(providers, listen, nodes, patience)
+        .await
+        .map_err(Error::Network)?;
     if let Some(cell) = cli.command.cell().and_then(|cell| cell.cell_id) {
         // It fails only for a client that knows another cell, and this one is new.
         let _ = near.calls().keep_to(cell);
