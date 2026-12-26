@@ -17,3 +17,17 @@ priority = 50
 [[profile.ci.overrides]]
 filter = 'package(journal-sim) & test(/^a_wipe_past_the_edge/)'
 priority = 50
+
+# The tests of a mutant (`.cargo/mutants.toml`). nextest stops a run at the
+# first test that fails, and a unit test of the core catches most mutants in
+# under a second. So the unit tests run first, then the walks of consensus-sim,
+# and the long model runs last: a mutant that a unit test catches does not wait
+# for the walks. The order changes no verdict: a mutant that no test catches
+# still runs every test.
+[[profile.mutants.overrides]]
+filter = 'package(paros-consensus)'
+priority = 100
+
+[[profile.mutants.overrides]]
+filter = 'package(consensus-sim) & (binary(models) | binary(differential))'
+priority = -100

@@ -12,13 +12,12 @@
 #
 # The shards: one for each 50 lines that the diff adds outside the test files
 # (`tests.rs`, `tests/`), at least two. cargo-mutants makes no mutant in a test
-# module. The measure: the runs of #2069 (a leader skips a late grid column) had
-# three shards of 17 mutants each. A shard took 21 to 29 minutes, about 90
-# seconds for each mutant, and one was cut off at the 30 minutes: a mutant that
-# makes a test wait costs the 120 seconds of its time limit. With 50 lines a
-# shard has about 12 mutants, so the job ends well inside its 30 minutes with
-# the Nix setup and the build. When a shard nears the 30 minutes, measure again
-# and change the number here.
+# module. With 50 lines a shard has about 12 mutants. A shard first measures
+# the tests on the code as it is (`scripts/mutants.sh`). Then a mutant costs
+# its build and, when a unit test catches it, a few seconds of tests; a mutant
+# that no unit test catches runs the walks too, and one that makes a test wait
+# costs the whole time limit. When a shard nears the 30 minutes of the job,
+# measure again and change the number here.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
