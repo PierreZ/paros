@@ -15,8 +15,8 @@ use std::time::Duration;
 use moonpool_core::{LocalProviders, LocalTimeProvider, SystemProvider, SystemSample};
 use moonpool_rpc::{IncomingRequest, ReplyHandle, RpcMethod};
 use paros_control::cell::{Cell, Health, View};
-use paros_journal::measured;
 use paros_journal::ports::Clock;
+use paros_journal::{measured, numbers};
 use paros_journal_moonpool::Traffic;
 use paros_metrics::{Counter, Definition, Gauge, Held, Metrics, Unit, UpDown};
 use paros_protocol::{
@@ -224,7 +224,9 @@ pub fn definitions() -> impl Iterator<Item = &'static Definition> {
         MACHINE_CPU.definition(),
         MACHINE_CPU_CAPACITY.definition(),
     ];
-    own.into_iter().chain(measured::DEFINITIONS)
+    own.into_iter()
+        .chain(measured::DEFINITIONS)
+        .chain(numbers::DEFINITIONS)
 }
 
 /// A write of a store that takes longer is a slow one. A healthy disk syncs in

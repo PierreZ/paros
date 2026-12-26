@@ -142,6 +142,17 @@ tests:
         eval_time: 20m
         exp_samples: []
 
+  - name: a journal with no spare for five minutes, and two that heal
+    interval: 15s
+    input_series:
+      - {series: 'paros_journal_holding{instance="1", reason="no_spare"}', values: "0x4 2x60"}
+      - {series: 'paros_journal_holding{instance="2", reason="no_spare_matchmaker"}', values: "0x4 1x12 0x60"}
+      - {series: 'paros_journal_holding{instance="3", reason="gc_not_effective"}', values: "1x60"}
+    promql_expr_test:
+      - expr: count by (instance, reason) (ALERTS{alertname="ParosJournalCannotHeal", alertstate="firing"})
+        eval_time: 10m
+        exp_samples: [{labels: '{instance="1", reason="no_spare"}', value: 1}]
+
   - name: a disk that is almost full
     interval: 15s
     input_series:

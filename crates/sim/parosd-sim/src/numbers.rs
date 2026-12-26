@@ -2,7 +2,7 @@
 //!
 //! The harness counts what passes at the ports of the tasks by itself, and never
 //! believes the numbers. It compares the two at the end of each life of a
-//! machine, and one time more when the cell is whole. Three rules:
+//! machine, and one time more when the cell is whole. Four rules:
 //!
 //! - **A count is true.** The writes of the stores and the packets are the ones
 //!   that the harness saw, with their outcome.
@@ -12,7 +12,11 @@
 //!   controller, and each one says the tenants, the journals and the tasks that
 //!   there are, and how far it read.
 //!
-//! A fourth rule needs two runs: to record changes nothing
+//! - **A wait shows, and its reason.** One node leads each journal. A controller of a
+//!   journal waits while a member is down and no spare can take its place, and
+//!   for nothing else.
+//!
+//! One more rule needs two runs: to record changes nothing
 //! ([`Report::seals`](crate::campaign::Report::seals)).
 
 use std::collections::BTreeMap;
@@ -20,23 +24,39 @@ use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use moonpool_sim::{RandomProvider, SimContext};
+use paros_client::MachineId;
 use paros_consensus::NodeId;
 use paros_consensus::membership::MatchmakerId;
 use paros_control::cell::Cell;
 use paros_journal::config::{Address, Role};
 use paros_journal::measured::{NETWORK_PACKETS, STORE_WRITES};
+use paros_journal::numbers::{CALLS_HELD, CALLS_HELD_LIMIT, HOLDING, LEADS, WRITES_WAITING};
 use paros_journal::ports::Network;
 use paros_journal::wire::Packet;
 use paros_metrics::{Definition, MemoryMetrics, Metrics};
+use parosctl::status::MachineState;
 use parosd::metrics::{CALLS_ACTIVE, CONTROLLER, JOURNALS, MACHINES, POSITION, TASKS, TENANTS};
 
 use crate::planted::Break;
+use crate::status::InForce;
 
 /// The numbers of a whole cell are the truth.
 pub(crate) const OF_A_CELL: &str = "numbers: the truth of a whole cell";
 
 /// The numbers of a life of a machine are the truth.
 pub(crate) const OF_A_LIFE: &str = "numbers: the truth of a life that ended";
+
+/// The numbers say who leads and what waits, and it is the truth.
+pub(crate) const OF_THE_JOURNALS: &str = "numbers: the truth of the journals";
+
+/// The numbers show a journal that waits for a spare.
+pub(crate) const OF_A_WAIT: &str = "numbers: a journal that waits for a spare";
+
+/// The reason of a controller with no spare node.
+pub(crate) const NO_SPARE: &str = "no_spare";
+
+/// The reason of a controller with no spare matchmaker.
+pub(crate) const NO_SPARE_MATCHMAKER: &str = "no_spare_matchmaker";
 
 /// How many roles a task can have, one of each.
 const ROLES: [Role; 7] = [
@@ -133,6 +153,11 @@ impl Numbers {
             TASKS.definition(),
             CONTROLLER.definition(),
             MACHINES.definition(),
+            WRITES_WAITING.definition(),
+            CALLS_HELD.definition(),
+            CALLS_HELD_LIMIT.definition(),
+            LEADS.definition(),
+            HOLDING.definition(),
         ];
         self.false_count().or_else(|| {
             given_back.into_iter().find_map(|level| {
@@ -210,6 +235,45 @@ pub(crate) fn false_number(
     })
 }
 
+/// Why the numbers of `machines`, all that run, are false now about the leaders and the
+/// waits of `journals`, all of `cell`, whose machines are in `states`.
+pub(crate) fn false_wait(
+    cell: &Cell,
+    states: &BTreeMap<MachineId, MachineState>,
+    journals: &[InForce],
+    machines: &BTreeMap<String, Arc<Numbers>>,
+) -> Option<String> {
+    let mut leads = 0;
+    for (ip, numbers) in machines {
+        let kept = numbers.kept.as_ref()?;
+        leads += kept.total(LEADS.definition());
+        let here = |on: &&MachineId| cell.machines()[on].socket.ip().to_string() == *ip;
+        let waits = |reason| -> i128 {
+            let waits = journals
+                .iter()
+                .filter(|one| one.wait(states) == Some(reason))
+                .map(|one| one.controllers.iter().filter(here).count() as i128);
+            waits.sum()
+        };
+        let (nodes, matchmakers) = (waits(NO_SPARE), waits(NO_SPARE_MATCHMAKER));
+        let says = |reason| kept.value(HOLDING.definition(), &[reason]).unwrap_or(0);
+        let said = [says(NO_SPARE), says(NO_SPARE_MATCHMAKER)];
+        let all = kept.total(HOLDING.definition());
+        if said != [nodes, matchmakers] || all != nodes + matchmakers {
+            return Some(format!(
+                "{ip}: {all} controllers wait, {said:?} for a spare (node, matchmaker), and it is {:?}",
+                [nodes, matchmakers]
+            ));
+        }
+    }
+    (leads != journals.len() as i128).then(|| {
+        format!(
+            "{leads} nodes lead, and there are {} journals",
+            journals.len()
+        )
+    })
+}
+
 /// It records as [`MemoryMetrics`] does, unless a break changes it.
 impl Metrics for Numbers {
     fn add(&self, counter: &'static Definition, labels: &[&'static str], by: u64) {
@@ -233,9 +297,13 @@ impl Metrics for Numbers {
             && self.ctx.random().random_bool(0.01);
         let is_hidden =
             self.planted == Some(Break::HidesTheController) && level == CONTROLLER.definition();
+        let is_lead = self.planted == Some(Break::KeepsALead) && level == LEADS.definition();
+        let is_wait = self.planted == Some(Break::HidesAWait) && level == HOLDING.definition();
         if let Some(kept) = &self.kept
             && !is_kept
             && !is_hidden
+            && !is_wait
+            && !(is_lead && by < 0)
         {
             kept.change(level, labels, by);
         }

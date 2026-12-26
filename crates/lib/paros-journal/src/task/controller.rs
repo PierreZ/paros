@@ -38,8 +38,10 @@ use paros_consensus::{Ballot, NodeId};
 use paros_controller::{
     Decision, HoldReason, Learner, Order, Policy, Spares, View, evaluate, matchmakers_in_force,
 };
+use paros_metrics::Metrics;
 
 use crate::config::{Address, AddressBook, JournalConfig, Role};
+use crate::numbers::Holding;
 use crate::ports::{Clock, Network, Random};
 use crate::race::{First, first};
 use crate::shard;
@@ -81,6 +83,9 @@ use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Packet};
 /// it is lost ([`super::run_lost_node`]), the controller never offers it,
 /// and the rules replace it before any member that may only restart.
 ///
+/// What its rules wait for is in `metrics`
+/// ([`numbers::HOLDING`](crate::numbers::HOLDING)).
+///
 /// # Errors
 ///
 /// The network of the controller stopped ([`TaskError::Network`]), or the
@@ -91,18 +96,20 @@ use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Packet};
 /// When a tunable is below its floor
 /// ([`Tunables::assert_valid`](crate::config::Tunables::assert_valid)), or
 /// when `policy.silent_windows` is zero.
-pub async fn run_controller<N, C, R>(
+pub async fn run_controller<N, C, R, M>(
     config: &JournalConfig,
     id: NodeId,
     network: N,
     clock: C,
     random: R,
     policy: Policy,
+    metrics: M,
 ) -> Result<(), TaskError>
 where
     N: Network,
     C: Clock,
     R: Random,
+    M: Metrics + Clone,
 {
     let Some(me) = config.controllers.get(&id).cloned() else {
         return Err(TaskError::NotInJournal(Role::Controller(id)));
@@ -114,13 +121,14 @@ where
     );
     let beat = config.tunables.controller_tick;
     let mut controller = Controller::new(config, id, me, network, &random, policy);
+    let mut holding = Holding::new(metrics);
     let mut next_beat = clock.now();
     loop {
         let wait = next_beat.saturating_sub(clock.now());
         // A due beat goes first: `first` polls the network before the clock,
         // so steady feedback would otherwise starve the beats.
         if wait.is_zero() {
-            controller.beat(&random).await;
+            holding.set(controller.beat(&random).await.as_ref());
             next_beat = next_beat_after(next_beat, beat, clock.now());
             continue;
         }
@@ -129,7 +137,7 @@ where
                 controller.take(packet.map_err(TaskError::Network)?).await;
             }
             First::Right(()) => {
-                controller.beat(&random).await;
+                holding.set(controller.beat(&random).await.as_ref());
                 next_beat = next_beat_after(next_beat, beat, clock.now());
             }
         }
@@ -533,8 +541,8 @@ impl<'a, N: Network> Controller<'a, N> {
     }
 
     /// One beat: age the view, ask every task again, and carry the order
-    /// of the rules, if any.
-    async fn beat(&mut self, random: &impl Random) {
+    /// of the rules, if any. Returns why the rules wait, if they do.
+    async fn beat(&mut self, random: &impl Random) -> Option<HoldReason> {
         self.view.tick();
         self.end_passed_bookings();
         self.beat_handover(random).await;
@@ -569,7 +577,12 @@ impl<'a, N: Network> Controller<'a, N> {
             );
         }
         self.pass_leader_fence();
+        let hold = match &decision {
+            Decision::Hold(reason) => Some(reason.clone()),
+            _ => None,
+        };
         self.follow(decision).await;
+        hold
     }
 
     /// Carries what the rules decided at this beat. The move of an earlier
@@ -1327,6 +1340,7 @@ fn mark_decision(decision: &Decision) {
 
 #[cfg(test)]
 mod tests {
+    use paros_metrics::NoMetrics;
     use std::cell::{Cell, RefCell};
     use std::future::Future;
     use std::io;
@@ -1545,6 +1559,7 @@ mod tests {
             clock.clone(),
             Counter::default(),
             POLICY,
+            NoMetrics,
         ));
         let mut poll = || {
             assert!(

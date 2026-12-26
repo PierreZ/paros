@@ -30,6 +30,7 @@ use paros_consensus::{NodeId, Value};
 use paros_journal::config::{Address, JournalConfig, Replication};
 use paros_journal::handle::{CallError, Handle};
 use paros_journal::measured::{NETWORK_PACKETS, STORE_WRITES};
+use paros_journal::numbers::{HOLDING, LEADS, RECORDS, WRITES_WAITING};
 use paros_journal::ports::Clock;
 use paros_journal::task::{Policy, TaskError};
 use paros_journal::wire::{ChangeRefusal, RetireWait};
@@ -125,6 +126,16 @@ fn numbers(machines: &Machines) {
         assert!(out > 0 && back > 0, "a {role} speaks with the others");
         sent += out;
     }
+    let records = machines.metrics.total(RECORDS.definition());
+    println!("   {records} records in the batches that the leaders saw chosen");
+    // Four that the journal took, a copy of one, and one of a writer that lost
+    // its place: the journal refuses it after the leader saw it chosen.
+    assert_eq!(records, 6);
+    // The journal is whole again: one node leads, and nothing waits.
+    for (level, now) in [(&LEADS, 1), (&WRITES_WAITING, 0)] {
+        assert_eq!(machines.metrics.total(level.definition()), now);
+    }
+    assert_eq!(machines.metrics.total(HOLDING.definition()), 0);
     // The wire of a machine that stopped takes a packet and drops it.
     println!("   {sent} packets in all, some to a machine that stopped");
 }

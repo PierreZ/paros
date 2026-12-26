@@ -569,6 +569,21 @@ fn numbers_with_no_controller_turn_red() {
     turn_red(campaign, Break::HidesTheController, rules);
 }
 
+#[test]
+fn a_node_that_leads_for_ever_in_the_numbers_turns_red() {
+    // Every seed shows it: the first leader of a journal rarely leads to the end.
+    let campaign = || Campaign::new(Level::Calm, 2);
+    turn_red(campaign, Break::KeepsALead, &["numbers:", "nodes lead"]);
+}
+
+#[test]
+fn a_wait_that_the_numbers_hide_turns_red() {
+    // Four machines: no journal has a spare, and one machine stops.
+    let campaign = || Campaign::new(Level::Calm, 2).machines(4);
+    let rules = &["numbers:", "0 controllers wait"];
+    turn_red(campaign, Break::HidesAWait, rules);
+}
+
 /// Runs new seeds at `level` with the numbers and without them. Gives, for each
 /// seed, whether both runs went the same way up to their quiet end.
 fn goes_the_same_way(level: Level, planted: Option<Break>) -> Vec<bool> {

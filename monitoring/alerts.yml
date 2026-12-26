@@ -60,6 +60,14 @@ groups:
           summary: "{{ $labels.instance }} found a store that is {{ $labels.reason }}"
           action: "The journal heals by itself when it has a spare, and `parosctl status` says when it did. If it stays, add a machine. A second time on the same machine is a bad disk."
 
+      # Only the reasons that a person can end: a journal passes the others while it heals.
+      - alert: ParosJournalCannotHeal
+        expr: sum by (instance, reason) (paros_journal_holding{reason=~"no_spare|no_spare_matchmaker"}) > 0
+        for: 5m
+        annotations:
+          summary: "A journal lost a member, and no machine can take its place ({{ $labels.reason }})"
+          action: "`parosctl status` names the journals and the machines. Start a machine that is down, or add a new one: the journal then heals by itself."
+
       - alert: ParosDiskAlmostFull
         expr: paros_disk_free_bytes < 0.1 * paros_disk_size_bytes
         for: 5m

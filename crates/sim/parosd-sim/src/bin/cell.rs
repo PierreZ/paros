@@ -205,6 +205,8 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "stops-with-no-fault" => Break::StopsWithNoFault,
                 "forgets-a-store" => Break::ForgetsAStore,
                 "hides-the-controller" => Break::HidesTheController,
+                "hides-a-wait" => Break::HidesAWait,
+                "keeps-a-lead" => Break::KeepsALead,
                 "keeps-a-call" => Break::KeepsACall,
                 "init-changes-the-plan" => Break::InitChangesThePlan,
                 "lists-an-old-state" => Break::ListsAnOldState,

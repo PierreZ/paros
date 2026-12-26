@@ -50,6 +50,7 @@ use paros_consensus::membership::MatchmakerId;
 use paros_consensus::{NodeId, Value};
 use paros_journal::config::{Address, JournalConfig};
 use paros_journal::handle::{CallError, Handle};
+use paros_journal::numbers::NoMetrics;
 use paros_journal::ports::Network;
 use paros_journal::task::{run_matchmaker, run_node};
 use paros_journal::wire::{Feedback, Packet};
@@ -391,6 +392,7 @@ impl Machine {
             node_network,
             MoonpoolClock(ctx.time().clone()),
             MoonpoolRandom(ctx.random().clone()),
+            NoMetrics,
         );
         let matchmaker = run_matchmaker(
             &config,

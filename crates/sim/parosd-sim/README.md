@@ -313,7 +313,8 @@ first description of a created journal. `NeverTruncates` writes no checkpoint.
 `TruncatesAtOnce` tries a truncate with no answer again before it takes a request.
 `ForgetsAStore` does not count the writes of the matchmakers, `KeepsACall` counts
 one call in a hundred for ever, `HidesTheController` is a cell where no machine says
-that it is the controller, and `RecordingDraws` draws a random value for each number. A judge
+that it is the controller, `KeepsALead` says of each node that led that it still
+leads, `HidesAWait` never says that a journal waits for a spare, and `RecordingDraws` draws a random value for each number. A judge
 must turn each one red.
 
 ## Run it

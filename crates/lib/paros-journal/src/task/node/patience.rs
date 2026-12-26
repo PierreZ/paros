@@ -62,9 +62,11 @@ impl Patience {
     }
 
     /// The node operates at `ballot`, a ballot of its own: a campaign, if
-    /// its round is new. A move of a leader keeps the round.
-    pub(super) fn campaigned(&mut self, ballot: Ballot) {
-        if ballot.round > self.latest {
+    /// its round is new. A move of a leader keeps the round. Returns whether
+    /// it is a new campaign.
+    pub(super) fn campaigned(&mut self, ballot: Ballot) -> bool {
+        let new = ballot.round > self.latest;
+        if new {
             self.latest = ballot.round;
             self.campaigns = self.campaigns.saturating_add(1);
             if self.doublings() > 0 {
@@ -74,6 +76,7 @@ impl Patience {
                 );
             }
         }
+        new
     }
 
     /// At tick `now` the leader at `ballot` proves that it leads: the node

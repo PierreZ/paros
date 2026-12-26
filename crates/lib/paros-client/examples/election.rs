@@ -26,6 +26,7 @@ use paros_consensus::NodeId;
 use paros_consensus::membership::MatchmakerId;
 use paros_journal::config::JournalConfig;
 use paros_journal::handle::Handle;
+use paros_journal::numbers::NoMetrics;
 use paros_journal::task::{run_matchmaker, run_node};
 use paros_journal_moonpool::storage::{JournalConfig as StoreConfig, StoreKind, journal_id};
 use paros_journal_moonpool::{
@@ -175,6 +176,7 @@ impl Process for Machine {
                 node_network,
                 clock.clone(),
                 random,
+                NoMetrics,
             ),
             run_matchmaker(
                 &config,

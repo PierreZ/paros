@@ -77,7 +77,7 @@ use crate::creator::{Created, Creator, JOURNALS, TENANT, asked_journals, journal
 use crate::journals;
 use crate::line;
 use crate::neighbour::{self, LostCaller, NEIGHBOUR_PROGRAM, PROGRAM};
-use crate::numbers::{self, OF_A_CELL};
+use crate::numbers::{self, OF_A_CELL, OF_A_WAIT, OF_THE_JOURNALS};
 use crate::planted::Break;
 use crate::record::{LATE_REGISTER, Record};
 use crate::shape::{self, diskless};
@@ -918,8 +918,8 @@ impl Runtime {
         Settle::of(&events)
     }
 
-    /// What `status` must say of `cell`, whose machines are in `states`.
-    fn truth(&self, cell: &Cell, states: &BTreeMap<MachineId, MachineState>) -> Report {
+    /// The members of each journal of `cell` in force now, and its spares.
+    fn in_force(&self, cell: &Cell) -> Vec<InForce> {
         let in_force = |name: String, booking: &Booking| {
             // The judge names a node by the number of its task.
             let nodes: BTreeMap<u64, MachineId> = (booking.nodes.all())
@@ -962,6 +962,7 @@ impl Runtime {
                 spare_matchmakers,
                 lost_nodes,
                 lost_matchmakers,
+                controllers: booking.controllers.values().copied().collect(),
             }
         };
         let mut all = vec![
@@ -973,13 +974,18 @@ impl Runtime {
                 all.push(in_force(format!("{name}/{journal}"), &entry.booking));
             }
         }
+        all
+    }
+
+    /// What `status` must say of `cell`, whose machines are in `states`.
+    fn truth(&self, cell: &Cell, states: &BTreeMap<MachineId, MachineState>) -> Report {
         let holder = self.record.reigns().holder();
         let plan = self.record.plan();
         status::truth(
             plan.as_ref(),
             cell,
             states,
-            &all,
+            &self.in_force(cell),
             holder.map(|ip| socket(&ip)),
         )
     }
@@ -1025,10 +1031,35 @@ impl Runtime {
                     (false, false) => "status showed a replaced machine",
                     (false, true) => "status showed a whole cell",
                 });
-                return Ok(());
+                return self.true_waits(cell, &states).await;
             };
             if self.over(end) {
                 return Err(failed(format!("status: {why}")));
+            }
+            self.sleep_up_to(POLL).await?;
+        }
+    }
+
+    /// The numbers come to the truth of the journals of `cell`, whose machines are in
+    /// `states`: one node leads each, and its controllers wait for what it misses.
+    async fn true_waits(
+        &self,
+        cell: &Cell,
+        states: &BTreeMap<MachineId, MachineState>,
+    ) -> SimulationResult<()> {
+        let end = self.ctx.time().now() + HEALTH_FOR;
+        loop {
+            let journals = self.in_force(cell);
+            let numbers = self.record.numbers();
+            let Some(why) = numbers::false_wait(cell, states, &journals, &numbers) else {
+                self.record.count(OF_THE_JOURNALS);
+                if journals.iter().any(|one| one.wait(states).is_some()) {
+                    self.record.count(OF_A_WAIT);
+                }
+                return Ok(());
+            };
+            if self.over(end) {
+                return Err(failed(format!("numbers: {why}")));
             }
             self.sleep_up_to(POLL).await?;
         }
@@ -2554,7 +2585,10 @@ impl Runtime {
         // This break stops its two machines later, from a cell that is whole.
         let held = self.planted != Some(Break::PastTheEdge)
             && !can_stop.is_empty()
-            && (!whole || !mixed.is_empty() || self.ctx.random().random_bool(0.5));
+            && (!whole
+                || !mixed.is_empty()
+                || self.planted == Some(Break::HidesAWait)
+                || self.ctx.random().random_bool(0.5));
         if held {
             let among = if mixed.is_empty() { &can_stop } else { &mixed };
             let mut id = among[self.ctx.random().random_range(0..among.len())];

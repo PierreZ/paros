@@ -26,6 +26,7 @@ use paros_client::{
 };
 use paros_control::cell::{Cell, CellId, CellIds, MachineId, Plan, TenantId, UniverseId};
 use paros_journal::config::{Address, JournalConfig};
+use paros_journal::numbers::NoMetrics;
 use paros_journal::task::{
     TaskError, run_batcher, run_matchmaker, run_node, run_proxy_leader, run_replica, run_unbatcher,
 };
@@ -297,6 +298,7 @@ async fn run_tasks(
         node_network,
         clock.clone(),
         random,
+        NoMetrics,
     );
     let matchmaker = run_matchmaker(
         journal,

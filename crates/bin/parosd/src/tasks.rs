@@ -94,7 +94,15 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
                 if !lost {
                     let kept = NodeStore::new(storage, &dir, of, store);
                     let kept = self.watch.node(task, self.measures(task, kept));
-                    let node = run_node(&config, id, kept, network()?, clock, random);
+                    let node = run_node(
+                        &config,
+                        id,
+                        kept,
+                        network()?,
+                        clock,
+                        random,
+                        self.watch.metrics(),
+                    );
                     let runs = runs();
                     let ended = Box::pin(node).await;
                     drop(runs);
@@ -122,7 +130,15 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
             Role::Controller(id) => {
                 let _runs = runs();
                 let policy = self.policy;
-                let run = run_controller(&config, id, network()?, clock, random, policy);
+                let run = run_controller(
+                    &config,
+                    id,
+                    network()?,
+                    clock,
+                    random,
+                    policy,
+                    self.watch.metrics(),
+                );
                 Ok(Box::pin(run).await?)
             }
             // These three keep nothing on disk: they end only with the process.

@@ -11,11 +11,12 @@
 use std::io;
 use std::time::Duration;
 
+use paros_consensus::journal::Outcome;
 use paros_metrics::{Counter, Definition, Metrics, Unit};
 
 use crate::config::{Address, Role};
 use crate::ports::{Clock, Network, Scrub, Storage};
-use crate::wire::Packet;
+use crate::wire::{ClientAnswer, Packet};
 
 /// `paros.store.writes`
 pub static STORE_WRITES: Counter<2> = Counter::new(
@@ -57,19 +58,75 @@ pub static NETWORK_PACKETS: Counter<3> = Counter::new(
     &["role", "direction", "outcome"],
 );
 
+/// `paros.journal.calls`
+///
+/// The result of a write comes from the task that sends it to its client: a
+/// node, a replica or an unbatcher. `not_held` is a page or a retirement that
+/// must be asked again. A call that gets no answer is in no number here.
+pub static CALLS: Counter<1> = Counter::new(
+    "paros.journal.calls",
+    "Calls of the clients of the journals that the tasks answered, and how.",
+    Unit::Count,
+    &["outcome"],
+);
+
 /// What this module records: for the check of the names of a program
 /// ([`paros_metrics::check_definitions`]).
-pub static DEFINITIONS: [&Definition; 4] = [
+pub static DEFINITIONS: [&Definition; 5] = [
     STORE_WRITES.definition(),
     STORE_WRITE_TIME.definition(),
     STORE_SLOW_WRITES.definition(),
     NETWORK_PACKETS.definition(),
+    CALLS.definition(),
 ];
 
 const OK: &str = "ok";
 const FAILED: &str = "failed";
 const SENT: &str = "sent";
 const RECEIVED: &str = "received";
+
+const ANSWERS: [&str; 5] = [OK, "refused", "not_leader", "busy", "not_held"];
+
+/// How a write or a truncate of a client ended.
+fn result(outcome: &Outcome) -> &'static str {
+    match outcome {
+        Outcome::Accepted { .. }
+        | Outcome::Duplicate { .. }
+        | Outcome::Leader(_)
+        | Outcome::Trimmed(_) => OK,
+        Outcome::Repeat(first) => result(first),
+        Outcome::Refused(_)
+        | Outcome::Truncated(_)
+        | Outcome::LeaderRefused(_)
+        | Outcome::TruncateRefused(_)
+        | Outcome::Stale => ANSWERS[1],
+    }
+}
+
+/// How `packet` answers calls, and how many: `None` for a packet between tasks.
+fn answers(packet: &Packet) -> Option<(&'static str, usize)> {
+    let [_, refused, not_leader, busy, not_held] = ANSWERS;
+    let answer = match packet {
+        Packet::NotLeader { requests, .. } => return Some((not_leader, requests.len())),
+        Packet::Reply(reply) => result(&reply.outcome),
+        Packet::Answer { answer, .. } => match answer {
+            ClientAnswer::Records { .. }
+            | ClientAnswer::Truncated(_)
+            | ClientAnswer::Members(_)
+            | ClientAnswer::Reconfiguring(_)
+            | ClientAnswer::HandingOver(_)
+            | ClientAnswer::Retired
+            | ClientAnswer::SteppedDown
+            | ClientAnswer::Adopted => OK,
+            ClientAnswer::ChangeRefused(_) => refused,
+            ClientAnswer::NotLeader(..) => not_leader,
+            ClientAnswer::Busy => busy,
+            ClientAnswer::NotServed | ClientAnswer::RetireWaits(_) => not_held,
+        },
+        _ => return None,
+    };
+    Some((answer, 1))
+}
 
 fn outcome<T>(result: &io::Result<T>) -> &'static str {
     if result.is_ok() { OK } else { FAILED }
@@ -153,6 +210,9 @@ impl<N: Network, M: Metrics> MeasuredNetwork<N, M> {
                 NETWORK_PACKETS.add(&metrics, [role, direction, outcome], 0);
             }
         }
+        for outcome in ANSWERS {
+            CALLS.add(&metrics, [outcome], 0);
+        }
         Self {
             network,
             metrics,
@@ -167,8 +227,12 @@ impl<N: Network, M: Metrics> MeasuredNetwork<N, M> {
 
 impl<N: Network, M: Metrics> Network for MeasuredNetwork<N, M> {
     async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
+        let answered = answers(&packet);
         let sent = self.network.send(to, packet).await;
         self.count(SENT, &sent);
+        if let (Some((outcome, calls)), Ok(())) = (answered, &sent) {
+            CALLS.add(&self.metrics, [outcome], calls as u64);
+        }
         sent
     }
 
