@@ -428,7 +428,8 @@ jobs:
   # browser)): Chromium plays the tour that the native build just played, and each
   # reply must be the same. It is built from every library that parosd and parosctl
   # stand on, so each change of Rust code can move it. Every tool comes from the
-  # flake.
+  # flake, but Playwright, which website/site/package.json pins: pages.yml runs its
+  # own Playwright test for each change of the site.
   wasm:
     needs: scope
     if: ${{ needs.scope.outputs.consensus == 'true' || needs.scope.outputs.rust == 'true' }}

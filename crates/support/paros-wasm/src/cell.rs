@@ -321,7 +321,7 @@ impl Inner {
 
 /// The first sign in `line` that a shell reads as more than a letter of a word:
 /// another command, a pipe, a file, a variable. A record with it is not what the
-/// person means.
+/// person means. A pattern (`*`, `~`, `{a,b}`) stays as it is: no file is there.
 fn of_a_shell(line: &str) -> Option<char> {
     let mut quote = None;
     let mut letters = line.chars();
@@ -356,7 +356,7 @@ fn words(line: &str) -> Result<Vec<String>, String> {
             "{sign:?} is for a shell, and there is none: quote it with '...'"
         ));
     }
-    let mut words = shlex::split(line).ok_or("a quote of the line has no end")?;
+    let mut words = shlex::split(line).ok_or("a quote of the line has no end, or a \\ ends it")?;
     if words.first().is_none_or(|word| word != "parosctl") {
         words.insert(0, "parosctl".to_owned());
     }

@@ -5,7 +5,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use moonpool_sim::{FaultContext, FaultInjector, RebootKind, SimulationResult, TimeProvider as _};
 
-use super::{Act, Fault, NODES, Shared, State, TICK, socket};
+use super::{Act, Fault, Inner, NODES, Shared, State, TICK, socket};
 
 /// moonpool ends a cut by itself after one hour. A cut of the visitor lasts until
 /// they heal it, so each one starts again after this time.
@@ -115,7 +115,12 @@ impl FaultInjector for Visitor {
                 cut = now;
                 self.cut_again(ctx)?;
             }
-            while let Some(act) = self.0.with(|inner| inner.acts.pop_front()) {
+            // A cut also cuts the commands, so no act comes before their address.
+            let next = |inner: &mut Inner| {
+                inner.operator.as_ref()?;
+                inner.acts.pop_front()
+            };
+            while let Some(act) = self.0.with(next) {
                 self.act(ctx, act)?;
             }
             ctx.sleep(TICK).await?;

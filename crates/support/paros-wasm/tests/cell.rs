@@ -242,8 +242,39 @@ fn a_command_that_follows_runs_beside_another_and_stops() {
     assert_eq!(page.ask(&stop), Reply::Waits);
     page.step(100);
     assert_eq!(page.last.commands, [0_u32; 0]);
+    let stopped = |command| {
+        [Exit {
+            command,
+            status: 130,
+        }]
+    };
+    assert_eq!(page.last.exits, stopped(follow));
     let refused = page.ask(&stop);
     assert!(matches!(refused, Reply::Refused { .. }), "{refused:?}");
+
+    // Also a command that did not start yet.
+    let command = page.start("status cell");
+    assert_eq!(page.ask(&Request::Stop { command }), Reply::Waits);
+    page.step(100);
+    assert_eq!(page.last.exits, stopped(command));
+}
+
+/// The commands start with the simulation, and a cut before that holds for them.
+#[test]
+fn a_cut_before_the_first_step_cuts_the_commands_too() {
+    let mut live = Live::new(7);
+    let mut done = |request| live.request(request);
+    let (fault, node) = (Fault::Cut, 3);
+    assert_eq!(done(Request::Break(Act { fault, node })), Reply::Waits);
+    went(done(Request::Advance { ms: 1_000 }));
+    let init = "cell init --timeout 10".to_owned();
+    assert_eq!(
+        done(Request::Run { line: init }),
+        Reply::Runs { command: 1 }
+    );
+    let step = went(done(Request::Advance { ms: 30_000 }));
+    let (command, status) = (1, 1);
+    assert_eq!(step.exits, [Exit { command, status }], "{step:?}");
 }
 
 /// With no act of the visitor no node stops and no disk is lost.
@@ -332,8 +363,11 @@ fn a_request_that_is_not_possible_is_refused_with_its_bound() {
     assert!(step.printed[0].text.contains("erase"), "{step:?}");
     let (command, status) = (1, 2);
     assert_eq!(step.exits, [Exit { command, status }]);
-    for _ in 0..8 {
-        live.ask(r#"{"ask":"run","line":"status cell"}"#);
+    // Wrong lines count too: a page that never lets the time go on cannot fill
+    // the memory with their texts.
+    for line in ["status cell", "journal erase"].repeat(4) {
+        let run = format!(r#"{{"ask":"run","line":"{line}"}}"#);
+        assert!(live.ask(&run).contains("runs"), "{line}");
     }
     refused(
         &mut live,
