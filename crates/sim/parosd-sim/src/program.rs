@@ -84,7 +84,7 @@ use crate::planted::Break;
 use crate::record::{LATE_REGISTER, Record};
 use crate::shape::{self, diskless};
 use crate::status::{self, InForce, Looker, Positions, Seen};
-use crate::wall::Stranger;
+use crate::wall::{self, Stranger};
 use crate::whole::Part;
 use crate::{LIMITS, failed, socket};
 use crate::{replacements, seats};
@@ -2134,7 +2134,8 @@ impl Runtime {
                 // The namespace has this journal and no other one.
                 let id = created.entry.booking.journal;
                 let mut path = created.path;
-                if self.planted == Some(Break::ForgetsTheNamespace) {
+                // On the other seeds the judge "wall" sees the break.
+                if self.planted == Some(Break::ForgetsTheNamespace) && !wall::asks_often() {
                     path.namespace = NamespaceName::default();
                 }
                 let of = client.namespace(path);

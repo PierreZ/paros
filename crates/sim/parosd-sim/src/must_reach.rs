@@ -20,7 +20,7 @@ use crate::program::DONE_UNDER_FAULTS;
 use crate::whole::Part;
 
 /// What every level must do.
-const ALWAYS: [&str; 45] = [
+const ALWAYS: [&str; 46] = [
     "journal created after the faults",
     "chain: a client lost its place",
     "chain: a client left in a write",
@@ -59,6 +59,7 @@ const ALWAYS: [&str; 45] = [
     "read starts at a checkpoint",
     "creation while the truncate waits",
     "every machine keeps the namespaces apart",
+    "every machine keeps two namespaces of one tenant apart",
     guest::AFTER,
     Part::Controller.line(),
     Part::Journals.line(),

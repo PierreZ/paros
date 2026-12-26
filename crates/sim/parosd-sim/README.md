@@ -182,9 +182,10 @@ state.
   does not read back what it wrote, or two nodes hold two values, two
   configurations or two sets of matchmakers where the protocol allows one.
 - **Wall** (`src/wall.rs`): a machine opens or lists a journal for a namespace that
-  does not have it. Every journal of a run has the same name, in two tenants or in two
-  namespaces of one tenant. A stranger asks for that name in a namespace with no journal: on half of the seeds while the faults
-  run, and on each seed after them.
+  does not have it. Every journal of a run has the same name: the two are in two
+  tenants, or in two namespaces of one tenant that has a third one with no journal. A
+  stranger asks for that name in a namespace with no journal: on half of the seeds
+  while the faults run, and on each seed after them.
 - **Paros** (`src/guest.rs`): a person gets a reserved name, or creates or writes
   something in the tenant `paros`, or the refusal does not name the reason. A
   guest asks on half of the seeds while the faults run, and on each seed after them.

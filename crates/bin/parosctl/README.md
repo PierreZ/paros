@@ -60,8 +60,8 @@ Cell:
 
 Data:
   Journal health         - SHORT: a role that has no spare is down
-  Tenants                - 1
-  Journals               - 1, and 2 of the cell
+  Tenants                - 1, and paros
+  Journals               - 1, and 2 of paros
   Records                - 3
   Fewest spares left     - 0
 
@@ -109,7 +109,8 @@ worst journal:
 `--json` works on every command. A command prints one object, and `journal read`
 prints one object on each line: none when it has no record to print. A record that is
 no UTF-8 has `record_hex` in place of `record`. In `status`, `available` is `true`,
-`false`, or `null` when nobody could say. An error is one object on stderr, with `code`, `message` and `hint`:
+`false`, or `null` when nobody could say. `tenant list` gives for each tenant its name
+(`tenant`) and `used_by_paros`, which is `true` for the tenant of paros itself. An error is one object on stderr, with `code`, `message` and `hint`:
 
 ```
 $ parosctl journal read acme/default/orders --json
@@ -137,7 +138,7 @@ gave.
 
 ## Write and read
 
-A journal is always `tenant/namespace/journal`. Each tenant has the namespace `default`.
+A journal is always `tenant/namespace/journal`. Each tenant that a person creates has the namespace `default`.
 
 The tenant `paros` holds the two journals that the cell keeps for itself: `control` and
 `election`, in the namespace `cell-<id of the cell>`. Everyone can read them, and only paros

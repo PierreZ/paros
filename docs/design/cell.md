@@ -48,9 +48,8 @@ test them.
   tries again after a pause (`Settings::truncate_again`).
 - **Tenants and namespaces.** Each journal belongs to one namespace of one tenant,
   and its name is unique in that namespace. A tenant is born with the namespace
-  `default`, and `create_namespace` adds more. `parosctl` has no command for a
-  namespace yet, and each of its commands is about `default`
-  ([#2135](https://github.com/PierreZ/paros/issues/2135)).
+  `default`, and `create_namespace` adds more. A person names a journal
+  `tenant/namespace/journal`. `parosctl` has no command that creates a namespace.
   A tenant and a journal have a name, a string, and an id, a `u64`. A namespace has
   a name only. The two journals of the cell are `control` and `election` of
   the namespace `paros/cell-<cell id>` ("The tenant of Paros" in

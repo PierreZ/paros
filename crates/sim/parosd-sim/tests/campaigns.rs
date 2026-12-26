@@ -633,7 +633,7 @@ fn a_state_that_ignores_the_namespace_turns_red() {
     turns_red(
         Level::Calm,
         Break::ForgetsTheNamespace,
-        &["one state: 10.0.1."],
+        &["one state: 10.0.1.", "wall: tenant-"],
     );
 }
 

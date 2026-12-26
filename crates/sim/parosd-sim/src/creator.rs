@@ -15,7 +15,7 @@
 //! is in another tenant, or in a second namespace of the tenant of the first one: so
 //! two tenants, or two namespaces of one tenant, use one name for two journals.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -91,12 +91,13 @@ pub(crate) fn journal_name() -> JournalName {
     JournalName::new("orders").expect("a good name")
 }
 
-/// The namespace that the program creates in a tenant, beside `default`.
-fn second_of(tenant: &TenantName) -> NamespacePath {
-    NamespacePath {
+/// The namespaces that the program creates in a tenant, beside `default`: the first one
+/// stays empty, and the second one gets a journal.
+fn more_of(tenant: &TenantName) -> [NamespacePath; 2] {
+    ["empty", "second"].map(|name| NamespacePath {
         tenant: tenant.clone(),
-        namespace: NamespaceName::new("second").expect("a good name"),
-    }
+        namespace: NamespaceName::new(name).expect("a good name"),
+    })
 }
 
 /// A journal of a person.
@@ -134,8 +135,8 @@ struct State {
     tenants: usize,
     /// The journal that it asked for.
     journal: Option<(NamespacePath, RequestId)>,
-    /// The request of the namespace of that journal.
-    namespace: Option<RequestId>,
+    /// The namespaces that it asked for.
+    namespaces: BTreeMap<NamespacePath, RequestId>,
 }
 
 impl Asks {
@@ -203,9 +204,13 @@ impl Creator {
             journals(&self.cell()).for_each(&mut give);
             let few = journals(&self.cell()).count() < asked_journals(&self.record);
             if few && self.ctx.random().random_bool(0.6) {
-                self.waits_for_a_loss(end).await?;
-                let some = self.ctx.time().now() + JOURNAL_FOR;
-                if let Some(journal) = self.create_journal(some.min(end)).await? {
+                let soon = || end.min(self.ctx.time().now() + JOURNAL_FOR);
+                // The namespace comes before the loss: the journal is asked for at once
+                // after it.
+                if self.place_for_a_journal(soon()).await?.is_some()
+                    && self.waits_for_a_loss(end).await?
+                    && let Some(journal) = self.create_journal(soon()).await?
+                {
                     give(journal);
                 }
             } else if !self.create_tenant(end).await? {
@@ -225,24 +230,25 @@ impl Creator {
     /// machine loses its disk and the cell does not know it yet: the first one
     /// goes through every loss. The controller can still hold the machine for
     /// one that answers, and must not book a member on it. No loss comes after the
-    /// faults, so the wait ends with them.
-    async fn waits_for_a_loss(&self, end: Duration) -> SimulationResult<()> {
+    /// faults, so the wait ends with them. `false` when `end` came first: the journal
+    /// then waits for a loss of the next phase.
+    async fn waits_for_a_loss(&self, end: Duration) -> SimulationResult<bool> {
         let until = end.min(self.ctx.time().now() + LOSS_FOR);
         while self.record.is_replacing() && !self.record.is_quiet() && !self.over(until) {
             let cell = self.cell();
             // An older try can still make the second one.
             if !(1..JOURNALS).contains(&journals(&cell).count()) {
-                return Ok(());
+                return Ok(true);
             }
             let is_in = |id| cell.machines().get(id).is_some_and(|one| one.in_service);
             if self.record.all_gone(&self.ctx).iter().any(is_in) {
                 self.record
                     .count("journal asked for just after a machine lost its disk");
-                return Ok(());
+                return Ok(true);
             }
             self.ctx.time().sleep(LOSS_POLL).await.map_err(failed)?;
         }
-        Ok(())
+        Ok(!self.over(end))
     }
 
     /// Creates a tenant. `false` when that did not end before `end`.
@@ -285,7 +291,7 @@ impl Creator {
         if swarm_op_enabled(NAMESPACES)
             && let Some(first) = journals(cell).next()
         {
-            let second = second_of(&first.path.tenant);
+            let [_, second] = more_of(&first.path.tenant);
             if journals(cell).all(|one| one.path != second) {
                 return Some(second);
             }
@@ -304,7 +310,7 @@ impl Creator {
     ) -> SimulationResult<bool> {
         let asks = self.record.asks();
         let new = self.request();
-        let request = asks.with(|state| *state.namespace.get_or_insert(new));
+        let request = asks.with(|state| *state.namespaces.entry(path.clone()).or_insert(new));
         let ask = Ask::Namespace(CreateNamespaceRequest {
             tenant: path.tenant.to_string(),
             name: path.namespace.to_string(),
@@ -314,7 +320,7 @@ impl Creator {
         let Some(reply) = self.ask(&ask, request, end).await? else {
             return Ok(false);
         };
-        asks.with(|state| state.namespace = None);
+        asks.with(|state| state.namespaces.remove(path));
         let cell = self.cell();
         let born = cell.namespace(path).ok().and_then(|one| one.born);
         if born.is_none_or(|born| born.at.0 != reply.position) {
@@ -325,10 +331,13 @@ impl Creator {
         Ok(true)
     }
 
-    /// Creates a journal in a namespace that has none, and answers it. `None`
-    /// when no tenant is free, or when that did not end before `end`: the next
-    /// call goes on with the same request.
-    pub(crate) async fn create_journal(&self, end: Duration) -> SimulationResult<Option<Created>> {
+    /// The namespace of the next journal and the request for this journal. It creates
+    /// the namespace when the cell does not have it. `None` when no tenant is free, or
+    /// when that did not end before `end`: the next call goes on with the same place.
+    async fn place_for_a_journal(
+        &self,
+        end: Duration,
+    ) -> SimulationResult<Option<(NamespacePath, RequestId)>> {
         let asks = self.record.asks();
         let asked = asks
             .with(|state| state.journal.clone())
@@ -336,14 +345,31 @@ impl Creator {
         let Some((path, request)) = asked else {
             return Ok(None);
         };
-        asks.with(|state| state.journal = Some((path.clone(), request)));
-        // With an open request, the creation can be there and its answer not.
-        let asks_first = asks.with(|state| state.namespace.is_some());
-        if (asks_first || self.cell().namespace(&path).is_err())
-            && !self.create_namespace(&path, end).await?
-        {
-            return Ok(None);
+        if path.namespace != NamespaceName::default() {
+            for one in more_of(&path.tenant) {
+                // With an open request, the creation can be there and its answer not.
+                let is_open = asks.with(|state| state.namespaces.contains_key(&one));
+                if (is_open || self.cell().namespace(&one).is_err())
+                    && !self.create_namespace(&one, end).await?
+                {
+                    return Ok(None);
+                }
+            }
         }
+        Ok(Some((path, request)))
+    }
+
+    /// Creates a journal in a namespace that has none, and answers it. `None`
+    /// when no tenant is free, or when that did not end before `end`: the next
+    /// call goes on with the same request.
+    pub(crate) async fn create_journal(&self, end: Duration) -> SimulationResult<Option<Created>> {
+        let Some((path, request)) = self.place_for_a_journal(end).await? else {
+            return Ok(None);
+        };
+        // Only now, and not with its namespace: the program ends an open request before the
+        // next faults, and a journal that waits for a loss must still wait.
+        let asks = self.record.asks();
+        asks.with(|state| state.journal = Some((path.clone(), request)));
         let ask = Ask::Journal(CreateRequest {
             tenant: path.tenant.to_string(),
             namespace: path.namespace.to_string(),

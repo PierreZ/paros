@@ -146,6 +146,10 @@ pub(crate) async fn release<P: RpcProviders, T: Terminal>(
     out: &Out<'_, T>,
     path: &JournalPath,
 ) -> Result<(), CommandError> {
+    // The one of an election has no leader, and still nobody but paros writes it.
+    if path.is_own() {
+        return Err(failed(path, JournalError::OfParos));
+    }
     let start = out.clock();
     on_journal(client, path, async |journal| {
         let view = journal.view().await;

@@ -282,8 +282,8 @@ Cell:
 
 Data:
   Journal health         - HEALING: a spare takes the place of a member that is down or lost its disk
-  Tenants                - 2
-  Journals               - 3, and 2 of the cell
+  Tenants                - 2, and paros
+  Journals               - 3, and 2 of paros
   Records                - 9
   Fewest spares left     - 0
 
@@ -1046,7 +1046,7 @@ fn a_journal_of_the_cell_counts_as_every_other_one() {
     let mut facts = well();
     (facts.election.members, facts.election.silent) = (None, true);
     assert_eq!(summary(&facts), is(false, "degraded", "unknown"));
-    assert_eq!(value(&facts, "Journals"), "3, and 2 of the cell");
+    assert_eq!(value(&facts, "Journals"), "3, and 2 of paros");
     assert_eq!(
         issues(&facts),
         ["1 journal does not answer: paros/cell-00000000000000ce/election."]
@@ -1198,6 +1198,9 @@ Journal details:
     let control = of("paros/cell-00000000000000ce/control");
     let (control, available) = view(&control, &facts).expect("an answer");
     assert!(available, "{}", control.text);
+    let writer = "  Writer                 - only paros itself\n";
+    assert!(control.text.contains(writer), "{}", control.text);
+    assert_eq!(control.json["writer"], "paros");
     for missing in [
         "paros/cell-00000000000000ce/orders",
         "paros/cell-00000000000000cf/control",

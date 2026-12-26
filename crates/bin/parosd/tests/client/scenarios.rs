@@ -322,6 +322,12 @@ async fn two_tenants(
             "TENANT  NOTE\nacme\nbeta\nparos   used by paros\n",
         ),
         (
+            &["tenant", "list", "--json"],
+            "{\"tenants\":[{\"tenant\":\"acme\",\"used_by_paros\":false},\
+             {\"tenant\":\"beta\",\"used_by_paros\":false},\
+             {\"tenant\":\"paros\",\"used_by_paros\":true}]}\n",
+        ),
+        (
             &["journal", "list", "acme"],
             "JOURNAL\nacme/default/bills\nacme/default/orders\n",
         ),
@@ -612,6 +618,10 @@ async fn person_in_paros(ctx: &SimContext, own: &str) -> SimulationResult<()> {
         ),
         (
             &["journal", "claim", &election],
+            "this journal belongs to paros itself: you only read it",
+        ),
+        (
+            &["journal", "release", &election],
             "this journal belongs to paros itself: you only read it",
         ),
         (&["journal", "create", nowhere], unknown),

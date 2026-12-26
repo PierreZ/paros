@@ -323,7 +323,8 @@ fn a_name_with_no_namespace_says_the_whole_name() {
     let three = "a journal is named tenant/namespace/journal";
     let whole = format!("{three}. Did you mean beta/default/bills?");
     assert_eq!(error("beta/bills"), whole);
-    for text in ["bills", "beta/", "beta/default/bills/a"] {
+    // The tenant of paros has no namespace `default`.
+    for text in ["bills", "beta/", "beta/default/bills/a", "paros/control"] {
         assert_eq!(error(text), format!("{three}, as in acme/default/orders"));
     }
 }

@@ -159,13 +159,13 @@ pub(crate) async fn gather_about<P: RpcProviders>(
             controller(&near, limits.answer),
             async {
                 match about {
-                    Some(path) if !is_own(path) => Default::default(),
+                    Some(path) if !path.is_own() => Default::default(),
                     _ => of_the_cell(&near).await,
                 }
             },
             async {
                 match about {
-                    Some(path) if is_own(path) => None,
+                    Some(path) if path.is_own() => None,
                     Some(path) => one(&near, path).await,
                     None => tenants(&near).await,
                 }
@@ -281,11 +281,6 @@ async fn of_the_cell<P: RpcProviders>(near: &Until<P>) -> (Option<UniverseId>, [
     let [control, election] = known.journals;
     let (control, election) = join(journal(near, control), journal(near, election)).await;
     (universe, [control, election])
-}
-
-/// Whether the journal `path` is one of paros itself.
-fn is_own(path: &JournalPath) -> bool {
-    path.of.tenant == TenantName::paros()
 }
 
 type Tenants = BTreeMap<TenantName, Option<BTreeMap<JournalPath, JournalFact>>>;

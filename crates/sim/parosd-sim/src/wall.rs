@@ -61,6 +61,11 @@ fn answered<T>(answer: Result<T, CallError>) -> SimulationResult<Option<T>> {
     }
 }
 
+/// Whether the stranger asks while the faults run, and not only after them.
+pub(crate) fn asks_often() -> bool {
+    swarm_op_enabled(ASKS)
+}
+
 impl Stranger {
     pub(crate) fn new(
         ctx: &SimContext,
@@ -91,10 +96,8 @@ impl Stranger {
         Err(failed(why))
     }
 
-    /// A namespace with no journal, while another one has one.
-    fn empty(&self) -> Option<NamespacePath> {
-        let cell = self.cell();
-        journals(&cell).next()?;
+    /// The namespaces with no journal in `cell`.
+    fn empty(cell: &Cell) -> Vec<NamespacePath> {
         let tenants = cell.tenants_of(Owner::Person);
         let every = tenants.flat_map(|(tenant, one)| {
             one.namespaces.keys().map(|namespace| NamespacePath {
@@ -102,9 +105,27 @@ impl Stranger {
                 namespace: namespace.clone(),
             })
         });
-        let without: Vec<_> = every.filter(|path| of(&cell, path).is_empty()).collect();
-        let some = without.len().checked_sub(1)?;
-        Some(without[self.ctx.random().random_range(0..some + 1)].clone())
+        every.filter(|path| of(cell, path).is_empty()).collect()
+    }
+
+    /// A namespace with no journal, while another one has one.
+    fn some_empty(&self) -> Option<NamespacePath> {
+        let cell = self.cell();
+        journals(&cell).next()?;
+        let mut without = Self::empty(&cell);
+        if without.is_empty() {
+            return None;
+        }
+        let one = self.ctx.random().random_range(0..without.len());
+        Some(without.swap_remove(one))
+    }
+
+    /// A namespace with no journal, in a tenant that has one.
+    fn sibling(&self) -> Option<NamespacePath> {
+        let cell = self.cell();
+        let used: Vec<_> = journals(&cell).map(|one| one.path.tenant).collect();
+        let mut without = Self::empty(&cell).into_iter();
+        without.find(|path| used.contains(&path.tenant))
     }
 
     /// Judges the journals that a machine opens and lists for `path`, each
@@ -114,10 +135,16 @@ impl Stranger {
         calls: &Calls<SimProviders>,
         path: &NamespacePath,
     ) -> SimulationResult<bool> {
-        // The planted break looks the journal up by its name alone: it is the one
-        // of the first namespace that has this name.
-        let first = journals(&self.cell()).next().map(|one| one.path);
-        let asked = first.filter(|_| self.planted == Some(Break::OpensByNameAlone));
+        let first = || journals(&self.cell()).next().map(|one| one.path);
+        let asked = match self.planted {
+            // It looks the journal up by its name alone: it is the one of the first
+            // namespace that has this name.
+            Some(Break::OpensByNameAlone) => first(),
+            Some(Break::ForgetsTheNamespace) => {
+                Some(NamespacePath::default_of(path.tenant.clone()))
+            }
+            _ => None,
+        };
         let asked = asked.as_ref().unwrap_or(path);
         let request = OpenRequest {
             tenant: asked.tenant.to_string(),
@@ -160,13 +187,15 @@ impl Stranger {
     /// ([`Break::StopsReading`]).
     pub(crate) async fn work(&self, end: Duration) -> SimulationResult<()> {
         let (time, random) = (self.ctx.time(), self.ctx.random());
-        if !swarm_op_enabled(ASKS) {
+        if !asks_often() {
             return Ok(());
         }
         while time.now() < end {
             let pause = PAUSE.mul_f64(random.random_ratio());
             time.sleep(pause).await.map_err(failed)?;
-            let Some(path) = self.empty() else {
+            // Half of the questions are about a namespace beside one with a journal.
+            let sibling = self.sibling().filter(|_| random.random_bool(0.5));
+            let Some(path) = sibling.or_else(|| self.some_empty()) else {
                 continue;
             };
             let (_, calls) = &self.machines[random.random_range(0..self.machines.len())];
@@ -178,18 +207,25 @@ impl Stranger {
         Ok(())
     }
 
-    /// Each machine says that a namespace has no journal. The cell creates nothing
-    /// now.
+    /// Each machine says that a namespace has no journal, and that one beside a namespace
+    /// with a journal has none. The cell creates nothing now.
     pub(crate) async fn after(&self, end: Duration) -> SimulationResult<()> {
-        let path = self.empty();
+        let path = self.some_empty();
         let path = path.ok_or_else(|| failed("wall: every namespace has a journal"))?;
-        for (machine, calls) in &self.machines {
-            while !self.ask(calls, &path).await? {
-                if self.ctx.time().now() >= end {
-                    let why = format!("liveness: {machine} says nothing of {path}");
-                    return Err(failed(why));
+        let sibling = self.sibling();
+        for path in [Some(&path), sibling.as_ref()].into_iter().flatten() {
+            for (machine, calls) in &self.machines {
+                while !self.ask(calls, path).await? {
+                    if self.ctx.time().now() >= end {
+                        let why = format!("liveness: {machine} says nothing of {path}");
+                        return Err(failed(why));
+                    }
                 }
             }
+        }
+        if sibling.is_some() {
+            self.record
+                .count("every machine keeps two namespaces of one tenant apart");
         }
         if !neighbour::others(&self.ctx).is_empty() {
             self.record.count(neighbour::CLIENT_AMONG_BOTH);

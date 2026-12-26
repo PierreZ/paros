@@ -194,8 +194,9 @@ pub enum Break {
     /// test `a_machine_and_a_call_for_another_cell_are_refused` of parosd.
     ServesAnyCell,
     /// The state of a machine does not look at the namespace of a journal, and gives the
-    /// one that the namespace `default` has. The harness changes the question: it
-    /// shows that the judge sees such an answer.
+    /// one that the namespace `default` has. The harness changes the question: the judge
+    /// "wall" sees it on the seeds where the stranger asks during the faults, and "one
+    /// state" on the other ones.
     ForgetsTheNamespace,
     /// The controller does not look at the owner of a tenant, so a person creates in
     /// the tenant `paros`. The harness changes the tenant of the question: it shows

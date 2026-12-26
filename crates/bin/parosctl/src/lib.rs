@@ -138,6 +138,13 @@ pub struct JournalPath {
     pub journal: JournalName,
 }
 
+impl JournalPath {
+    /// Whether paros keeps this journal for itself: a person only reads it.
+    pub(crate) fn is_own(&self) -> bool {
+        self.of.tenant == TenantName::paros()
+    }
+}
+
 impl fmt::Display for JournalPath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}/{}", self.of, self.journal)
@@ -153,7 +160,8 @@ impl FromStr for JournalPath {
             [tenant, namespace, journal] => (tenant, namespace, journal),
             [tenant, journal] => {
                 let meant = format!("{tenant}/{}/{journal}", NamespaceName::default());
-                let meant = meant.parse().map(Box::new).ok();
+                let meant: Option<JournalPath> = meant.parse().ok();
+                let meant = meant.filter(|path| !path.is_own()).map(Box::new);
                 return Err(BadName::NotThree { meant });
             }
             _ => return Err(BadName::NotThree { meant: None }),
@@ -477,11 +485,15 @@ impl CommandError {
             Self::NoTenant(tenant) => Some(format!(
                 "See all: parosctl tenant list\nCreate it: parosctl tenant create {tenant}"
             )),
-            Self::NoNamespace(path) => Some(format!(
-                "See all: parosctl journal list {}\nEach tenant has the namespace {}",
-                path.tenant,
-                NamespaceName::default()
-            )),
+            Self::NoNamespace(path) => {
+                let all = format!("See all: parosctl journal list {}", path.tenant);
+                // The tenant of paros has no namespace `default`.
+                if path.tenant == TenantName::paros() {
+                    return Some(all);
+                }
+                let born = NamespaceName::default();
+                Some(format!("{all}\nEach tenant has the namespace {born}"))
+            }
             Self::NoJournal { path, near } => {
                 let near = near.as_ref();
                 let near = near.map(|near| format!("Did you mean {near}?\n"));

@@ -438,9 +438,11 @@ pub fn cell(report: &Report, records: Option<u64>) -> Answer {
         Controller::Unknown => "unknown".to_owned(),
     };
     let journals = report.count.map(|count| {
-        let of_cell = report.journals.len() - count;
-        format!("{count}, and {of_cell} of the cell")
+        let own = report.journals.len() - count;
+        format!("{count}, and {own} of paros")
     });
+    // `tenant list` shows the tenant of paros too.
+    let tenants = report.tenants.map(|count| format!("{count}, and paros"));
     let page = Page::says(&cell_verdict("cell", report, &issues), &issues)
         .section("Configuration", configuration())
         .section(
@@ -457,7 +459,7 @@ pub fn cell(report: &Report, records: Option<u64>) -> Answer {
             "Data",
             [
                 ("Journal health", cell_health(report)),
-                ("Tenants", number(report.tenants)),
+                ("Tenants", number(tenants)),
                 ("Journals", number(journals)),
                 ("Records", number(records)),
                 ("Fewest spares left", number(report.spares)),
@@ -930,7 +932,7 @@ fn away(roles: &[RoleLine]) -> Vec<String> {
 fn find<'a>(path: &JournalPath, facts: &'a Facts) -> Result<&'a JournalFact, CommandError> {
     const WHERE: CommandError = CommandError::Unknown("whether the cell has this journal");
     let tenant = &path.of.tenant;
-    let fact = if *tenant == TenantName::paros() {
+    let fact = if path.is_own() {
         facts.cell.ok_or(WHERE)?;
         let name = path.to_string();
         let mut own = facts.own().into_iter();
@@ -962,6 +964,7 @@ fn journal(
         _ => number(fact.len()),
     };
     let writer = match fact.claimed {
+        _ if path.is_own() => "only paros itself",
         Some(true) => "only the program that claimed it",
         Some(false) => "everyone",
         None => "unknown",
@@ -1021,7 +1024,7 @@ fn journal(
         "state": word(line.state),
         "reason": reason(line),
         "issues": issues,
-        "writer": fact.claimed.map(crate::data::writer),
+        "writer": if path.is_own() { Some("paros") } else { fact.claimed.map(crate::data::writer) },
         "can_lose_nodes": line.tolerance,
         "spares": line.spares,
         "first_position": fact.records.map(|records| records.0),
