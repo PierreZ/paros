@@ -106,24 +106,15 @@ impl ColocatedNode {
         );
         replica.set_apply_page(limits.apply_page);
 
-        // Next free slot: one past the highest accepted entry (readable or
+        // The next free slot, the allocator frontier: one past the highest accepted entry (readable or
         // faulty) or learned record, or (when both logs are empty, e.g.
         // fully truncated) one past the durable chosen index; at least the
         // acceptor floor, which a floor point may have carried past the
         // chosen prefix.
-        let next_slot = next_free_slot(
-            accepted
-                .keys()
-                .chain(faulty.keys())
-                .chain(learned_above.keys())
-                .copied(),
-            first_unchosen.max(first_slot),
-        );
-
-        // The allocator frontier the durable log implies: one past the highest
-        // record read back.
+        let records = accepted.keys().chain(faulty.keys());
+        let records = records.chain(learned_above.keys()).copied();
         let mut proposer = Proposer::new();
-        proposer.set_next_slot(next_slot);
+        proposer.set_next_slot(next_free_slot(records, first_unchosen.max(first_slot)));
 
         let pool = config.pool().to_vec();
         let mut node = Self {

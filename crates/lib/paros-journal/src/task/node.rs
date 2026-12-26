@@ -286,7 +286,7 @@ enum Flow {
 /// The storage or the network failed ([`TaskError`]): a storage I/O that
 /// takes more than
 /// [`Tunables::storage_timeout`](crate::config::Tunables::storage_timeout)
-/// fails ([`Storage`]). Or the journal has no node `id`, or the storage holds no
+/// fails ([`Storage`](crate::ports::Storage)). Or the journal has no node `id`, or the storage holds no
 /// identity mark, or the mark of another node or of another journal.
 ///
 /// # Panics

@@ -188,12 +188,14 @@ pub struct Limits {
     /// pages by count alone.
     pub page_bytes: u64,
     /// The bytes of learned records that a node or a replica keeps in memory,
-    /// by the memory that each command takes ([`Command::footprint`]), once its
-    /// driver gave back a durable batch. The oldest records leave first, and the replica reads them from
-    /// disk when it needs them ([`crate::ColocatedNode::recalls`]). A record
-    /// that is not folded, not reported durable or not below the acceptor floor
-    /// stays, so the memory can pass this. `u64::MAX` keeps every record, and
-    /// zero keeps only those that must stay.
+    /// by the memory that each command takes
+    /// ([`Command::footprint`](crate::journal::Command::footprint)), once its
+    /// driver gave back a durable batch. The oldest records leave first, and the
+    /// replica reads them from disk when it needs them
+    /// ([`crate::ColocatedNode::recalls`]). A record that is not folded, not
+    /// reported durable or not below the acceptor floor stays, so the memory can
+    /// pass this. `u64::MAX` keeps every record, and zero keeps only those that
+    /// must stay.
     pub window_bytes: u64,
 }
 

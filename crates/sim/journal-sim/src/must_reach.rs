@@ -471,6 +471,22 @@ pub const MUST_REACH: &[Must] = &[
         "a peer that is behind asks for slots below the window",
     ),
     mark(
+        "window: a fold reads its own slots from disk",
+        "a restart folds the slots that its load left on the disk",
+    ),
+    mark(
+        "window: a learn heals an old record",
+        "a damaged record below the window is learned again from a peer",
+    ),
+    mark(
+        "journal-sim: a boot leaves old records on the disk",
+        "a node restarts with more records than its window holds (`Storage::learned_window`)",
+    ),
+    mark(
+        "journal-sim: an old record does not read",
+        "a node asks for an old record that the disk damaged after the load",
+    ),
+    mark(
         "paros-journal: a leader repeats its beat during a disk wait",
         "a call of the storage of a leader outlasts a tick (`Tunables::repeated_beats`)",
     ),
