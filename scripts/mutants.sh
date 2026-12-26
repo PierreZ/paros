@@ -13,8 +13,8 @@
 # The time limit of a mutant: a test run above the limit counts as caught,
 # because a mutant that makes a test loop for ever changed what the code does.
 # So a limit below the time of the tests hides every survivor. The script first
-# runs the same tests on the code as it is, with the share of the CPUs that one
-# mutant gets, and the limit is three times that time (`MUTANTS_TIMEOUT`, in
+# runs the same tests on the code as it is, on about the share of the CPUs that
+# one mutant gets, and the limit is three times that time (`MUTANTS_TIMEOUT`, in
 # seconds, sets it without the measure). Tests that fail on the code as it is
 # stop the script: they can judge no mutant.
 #
@@ -35,7 +35,10 @@ config=.cargo/mutants.toml
 rm -rf survivors.txt mutants.out
 # A cut with no mutant (`--in-diff` of a diff that changes only comments of
 # the core) has nothing to run or to measure.
-if [ "$(cargo mutants -p paros-consensus --config "$config" --list "$@" | wc -l)" -eq 0 ]; then
+# An error of cargo-mutants (a diff that it cannot read, a wrong argument)
+# stops the script here.
+cut=$(cargo mutants -p paros-consensus --config "$config" --list "$@")
+if [ -z "$cut" ]; then
   touch survivors.txt
   echo "The cut holds no mutant. Nothing to run."
   exit 0
@@ -45,7 +48,7 @@ timeout=${MUTANTS_TIMEOUT:-}
 if [ -z "$timeout" ]; then
   # The tests of a mutant, read from the configuration so that the measure
   # runs what cargo-mutants runs.
-  mapfile -t judge < <(python3 - "$config" << 'PY'
+  args=$(python3 - "$config" << 'PY'
 import sys
 import tomllib
 
@@ -58,8 +61,11 @@ print("--features", ",".join(config["features"]), sep="\n")
 print(*config["additional_cargo_test_args"], sep="\n")
 PY
   )
+  mapfile -t judge <<< "$args"
   threads=$(($(nproc) / jobs))
   [ "$threads" -ge 1 ] || threads=1
+  # The build is not part of the measure.
+  cargo nextest run --no-run "${judge[@]}"
   start=$(date +%s)
   cargo nextest run "${judge[@]}" --test-threads "$threads"
   whole=$(($(date +%s) - start))

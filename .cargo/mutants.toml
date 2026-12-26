@@ -23,7 +23,7 @@
 exclude_re = []
 
 # The judge: cargo-mutants builds the mutated package, then runs the tests of
-# both packages without two sets, because a run above `minimum_test_timeout`
+# both packages without two sets, because a run above the time limit
 # counts as caught and would hide a survivor:
 # - The coverage gate of consensus-sim (`tests/coverage.rs`): it judges that the
 #   walks reach every probe, not what the core does once there, and it is a
@@ -53,3 +53,5 @@ profile = "mutants"
 # limit counts as caught, so a short limit hides every survivor.
 # `scripts/mutants.sh` measures these tests on the code as it is and gives
 # `--timeout` three times that.
+# So run the mutants only with `scripts/mutants.sh`: a bare `cargo mutants`
+# takes the short limit.
