@@ -43,7 +43,9 @@ matter.
    `paros-consensus/src/node/replication.rs`), in **both** directions:
    - **Behind** (`commit > ci`): `pull_gap` sends a `CatchUpRequest` from its first unchosen
      slot to the beat's sender, unless a page came since the last beat that says that more is on
-     its way (`CatchUp::heard_beat`).
+     its way (`CatchUp::heard_beat`). It pulls at most once in one batch: the beats that queued
+     behind a slow disk reach it in one batch, and any request of that batch (a pull, a page, a
+     broadcast) is the pull of the batch.
    - **Ahead** (`commit < ci`): it pushes the sender what the sender lacks (`serve_catchup` from
      `commit + 1`).
 3. The server answers from its own chosen prefix (`serve_catchup`,
@@ -142,7 +144,8 @@ Phase-1 answers stay what they were (`"a trim-point jump never moves the promise
 - A follower behind a live leader catches up at the pace of the answers: each answer that
   ends below the beat's commit asks for the next one. A lost page inside an answer costs one more
   request, and the pages after it cross again. After a lost first page, end or request, the second
-  beat after the last page that came is the retry; pages of an older answer count too.
+  beat after the last page that came is the retry; pages of an older answer count too. A beat
+  that a request of its own batch made silent is retried by the first beat of the next batch.
 - A follower whose path to the leader is dead still catches up from any peer after the
   fallback (#641). The beats of that leader do not end the chain with the peer that answers.
 - A leader behind its followers catches up through the push.
@@ -157,7 +160,8 @@ Phase-1 answers stay what they were (`"a trim-point jump never moves the promise
 - A trim-point jump costs one message and no bytes: the journal state is a small fold (paros
   runs no application, #186), not a snapshot of user data.
 - At most one request for the next slots is in flight between two beats: only the end of the newest
-  answer asks again, and a beat pulls only when no answer comes. That pull heals a lost request.
+  answer asks again, and a beat pulls only when no answer comes, at most once in one batch. That pull
+heals a lost request.
   Before the first page of an answer came, each beat pulls, and so does each second beat with no page
   between. So on a link that takes longer than a beat (50 ms) for one page, whole answers cross more
   than one time, and a backlog of several small pages drains slower than one page for each request.
@@ -187,6 +191,9 @@ and in the comments of `on_heartbeat`.
   each numbered beat, because a leader sends copies of its last beat while it waits for its disk.
 - `"catch-up: a replay stops at the server's own faulty chosen record"`.
 - `"catch-up: a page asks for the next one before the beat"`.
+- `"catch-up: a beat of the batch that asked pulls nothing"`: a learner pulls at most once in one
+  batch, because the beats that queued behind a slow disk all reach it in one batch, and each
+  pull would bring the same page again. The first beat of the next batch is the retry.
 - `"catch-up: one request brings several pages of decided slots"`.
 - `"catch-up: a trim-point jump resolves a repair probe's blocked slot"`.
 - `"catch-up: a trim point crosses in several pages of the client table"`.

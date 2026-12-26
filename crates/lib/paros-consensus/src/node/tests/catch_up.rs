@@ -867,6 +867,32 @@ fn a_copy_of_a_beat_is_answered_and_asks_for_no_catch_up() {
     assert_eq!(answers(5, 102), (1, 1), "the next beat");
 }
 
+/// A follower pulls at most once in one batch: the beats that queued while
+/// its disk was slow come in one batch, and only the first one pulls. The
+/// first beat of the next batch is the retry.
+#[test]
+fn a_follower_pulls_once_for_the_beats_of_one_batch() {
+    let mut n = node(1, &[0, 1, 2]);
+    let pulls = |sent: Vec<(NodeId, Message)>| {
+        sent.iter()
+            .filter(|(_, m)| matches!(m, Message::CatchUpRequest { .. }))
+            .count()
+    };
+    let numbered = |number: u64| {
+        let mut message = beat(0, ballot(1, 0)).commit(Some(Slot(5)));
+        if let Message::Heartbeat { beat, .. } = &mut message {
+            *beat = number;
+        }
+        message
+    };
+    for number in 1..=4 {
+        n.step(numbered(number));
+    }
+    assert_eq!(pulls(drain(&mut n)), 1, "one pull for the batch");
+    n.step(numbered(5));
+    assert_eq!(pulls(drain(&mut n)), 1, "the next batch retries");
+}
+
 /// The pull count belongs to one chosen index: a follower that learns a slot
 /// between two pulls starts the count over and keeps asking the sender.
 #[test]
