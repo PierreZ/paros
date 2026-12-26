@@ -574,7 +574,7 @@ impl<'a, N: Network> Controller<'a, N> {
             ),
             Some(Campaigns::AboveTheLeader) => probe!(
                 reachable,
-                "paros-journal: controller: heal the matchmakers under a campaign"
+                "paros-journal: controller: heal the matchmakers for a campaign"
             ),
             None => {}
         }

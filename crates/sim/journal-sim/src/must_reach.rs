@@ -699,7 +699,7 @@ pub const MUST_REACH: &[Must] = &[
         "rule 1: item M2 runs with no leader, which a stuck member can be the cause of",
     ),
     mark(
-        "paros-journal: controller: heal the matchmakers under a campaign",
+        "paros-journal: controller: heal the matchmakers for a campaign",
         "rule 2: item M2 runs under a campaign above the leader, which can wait for a stuck member",
     ),
     mark(
