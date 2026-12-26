@@ -20,6 +20,9 @@ paros-controller.workspace = true
 # the same crates.io version as the `moonpool-assertions` line of
 # paros-consensus, so the workspace resolves one copy of the assertion table.
 moonpool-walk = "0.9.0"
+# The label of a step and the view of a state, for the model that follows a
+# walk (`src/decree.rs`).
+moonpool-machine = "0.9.0"
 # The campaign owns the assertion table, so it judges which sites a flavor
 # must reach (`src/campaign.rs`).
 moonpool-assertions = "0.9.0"
@@ -27,8 +30,11 @@ moonpool-assertions = "0.9.0"
 # to check (`src/harness.rs`, `docs/walk-traces.md`).
 moonpool-tla = "0.9.0"
 
-# Tests only: `tests/coverage.rs`.
 [dev-dependencies]
+# The Quint models of `paros-consensus/models/` follow the walks. It runs the
+# program `quint` of the dev shell.
+moonpool-quint.workspace = true
+# `tests/coverage.rs` only.
 # Code coverage for the exploring walks (#1199): `sancov_edges_covered_live`
 # reads the SanitizerCoverage counters of `paros-consensus` when
 # `scripts/sancov-rustc.sh` instruments it, and returns 0 otherwise.

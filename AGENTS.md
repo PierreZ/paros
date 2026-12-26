@@ -105,7 +105,7 @@ manager; a missing tool goes in `flake.nix`. On Claude Code on the web, set Nix 
 - `cargo clippy --all-targets -- -D warnings`: pedantic is on for the workspace. Never
   `#[allow]`; a wrong lint on one item gets `#[expect(clippy::<lint>, reason = "..")]`.
 
-CI runs more (examples, doc tests, wasm, layers, coverage gate, the trace harness,
+CI runs more (examples, doc tests, wasm, layers, the Quint models, coverage gate, the trace harness,
 mutants of the changed lines, journal campaigns): read `.github/workflows/rust.yml` and
 `scripts/ci-plan.py`. A PR that changes only Markdown, `docs/` or `website/site/` starts no
 job of `rust.yml` (its `paths-ignore`); the site workflow runs when its paths match. Other

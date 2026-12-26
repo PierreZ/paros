@@ -14,8 +14,10 @@ order, but it checks the model, not the code.
 ## The technique
 
 Seeded walks run the code with faults on, and oracles judge each step. A flavor with a
-trace view also writes some walks as traces, for a model to check. The [Engineering](../../engineering/) pages show each technique,
-and the safety case lists each claim of the core.
+trace view also writes some walks as traces. The [Engineering](../../engineering/) pages show each technique.
+
+A [Quint](https://quint-lang.org) model follows each walk with no faulty record, and must allow each
+step of the code. In the table, "oracles only" means that the walk writes no trace.
 
 ## Each flavor and its judges
 
@@ -41,7 +43,8 @@ Each flavor of `for_each_flavor!` has its row, or the build fails.
 
 <aside class="callout" data-tag="What it does not do">
 <ul>
-<li>No model is checked against the traces today. The hand TLA+ models stopped at commit <code>301b57d</code>.</li>
+<li>A green walk stays inside the model. It does not show that the model is right.</li>
+<li>No model has the reads, the proxy leaders or the disk faults. The oracles judge them.</li>
 <li>A walk runs the core alone, with a test driver. No driver that does real I/O is checked.</li>
 <li>The walks cover the branches of the core, not the states of a model.</li>
 </ul>
@@ -50,7 +53,7 @@ Each flavor of `for_each_flavor!` has its row, or the build fails.
 ## In paros
 
 - [`docs/walk-traces.md`](https://github.com/PierreZ/paros/blob/main/docs/walk-traces.md): what
-  the trace harness gives. The hand TLA+ models
+  the models and the trace harness give. The hand TLA+ models
   are at [commit `301b57d`](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla).
 - [`crates/sim/consensus-sim/`](https://github.com/PierreZ/paros/tree/main/crates/sim/consensus-sim):
   the walks (`tests/flavors.rs`), the trace harness (`src/harness.rs`, `tests/harness.rs`),

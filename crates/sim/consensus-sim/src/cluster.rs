@@ -78,7 +78,7 @@ pub use readers::READ_ANSWERED;
 pub use removed::REMOVED_LEADER_ENDS;
 pub use silent::{READ_PAST_SILENCE, ROW_SERVES};
 pub use steady::{PROXY_SERVES, STEADY_LEADER, WRITES_ADVANCE};
-pub use trace::{ClusterEvent, Cmd, Rule, Spec, TAUGHT};
+pub use trace::{ClusterEvent, Cmd, Rule, Spec, TAUGHT, handover_labels, log_labels};
 pub use writers::WRITER_ANSWERED;
 
 /// The coverage sites of the cluster. A walk names the ones its flavor must
@@ -859,7 +859,9 @@ impl Model for Cluster {
                         if let Message::Nack { from, floor, .. } = &msg {
                             self.tracer.taught(id, *from, *floor);
                         }
-                        let node = self.node_mut(id).live.as_mut().expect("a live node");
+                        let node = self.nodes[Self::index(id.0)].live.as_mut();
+                        let node = node.expect("a live node");
+                        self.tracer.counts(node, &msg);
                         node.step(msg);
                     }
                     Wire::MatchReply(reply) => {
@@ -3494,7 +3496,7 @@ struct Seen {
     /// skips them.
     known: Vec<(Slot, Cmd)>,
     /// The configurations of an open campaign (`H_b`), that a `Prepare`
-    /// of the batch opens Phase 1 over.
+    /// of the batch opens Phase 1 over, or the ones of a leader but its own.
     prior: Vec<Vec<NodeId>>,
     /// Whether a leader's move holds an open fence Phase 1.
     fenced: bool,
@@ -3513,9 +3515,12 @@ impl Seen {
                 .map(|(s, command)| (s, Cmd::of(command)))
                 .collect()
         });
-        let prior = node.proposer().election().map_or_else(Vec::new, |e| {
-            e.prior().iter().map(|c| c.members().to_vec()).collect()
-        });
+        let members = |config: &AcceptorConfig| config.members().to_vec();
+        let prior = match (node.proposer().election(), node.configs_in_force()) {
+            (Some(election), _) => election.prior().iter().map(members).collect(),
+            (None, Some((prior, _))) => prior.into_iter().map(members).collect(),
+            (None, None) => Vec::new(),
+        };
         Self {
             leading,
             known,

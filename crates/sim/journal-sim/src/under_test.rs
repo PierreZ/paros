@@ -1572,7 +1572,8 @@ const GRIDS: [(usize, usize); 3] = [(2, 2), (2, 3), (3, 2)];
 pub enum Aim {
     /// The only learners of a slot lose their disks ([`aimed_loss`]).
     Learners,
-    /// The journal moves onto nodes that lag ([`late_move`]).
+    /// The journal moves onto nodes that lag ([`late_move`]). It has no replica
+    /// tier.
     LateMove,
     /// The nodes of one column of the grid lose their disks at one instant
     /// ([`column_wipe`]). It strikes on a grid only.
@@ -1780,9 +1781,11 @@ impl Tasks for ParosJournal {
         let proxy_leaders = counts[ctx.random().random_range(0..counts.len())];
         // A tier of one replica on each process of the group, when it has
         // more replicas than the failures that the first configuration
-        // tolerates ([`REPLICA_PROCESSES`]).
+        // tolerates ([`REPLICA_PROCESSES`]). With a tier, a move waits for no
+        // node that lags, so a run that aims at that wait has none.
         let replica_processes = Topology::processes_in(ctx, "replicas");
-        let replicas = if replica_processes > failures {
+        let tier = self.members != Members::Five(Aim::LateMove);
+        let replicas = if tier && replica_processes > failures {
             replica_processes
         } else {
             0
