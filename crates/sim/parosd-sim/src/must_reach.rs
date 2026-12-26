@@ -20,7 +20,7 @@ use crate::program::DONE_UNDER_FAULTS;
 use crate::whole::Part;
 
 /// What every level must do.
-const ALWAYS: [&str; 44] = [
+const ALWAYS: [&str; 45] = [
     "journal created after the faults",
     "chain: a client lost its place",
     "chain: a client left in a write",
@@ -33,6 +33,7 @@ const ALWAYS: [&str; 44] = [
     "task of a created journal",
     "created journal opened by name",
     "two tenants use one name",
+    "two namespaces of one tenant use one name",
     "control write",
     "election write",
     "whole read",
@@ -57,7 +58,7 @@ const ALWAYS: [&str; 44] = [
     "control journal truncated",
     "read starts at a checkpoint",
     "creation while the truncate waits",
-    "every machine keeps the tenants apart",
+    "every machine keeps the namespaces apart",
     guest::AFTER,
     Part::Controller.line(),
     Part::Journals.line(),
@@ -118,7 +119,7 @@ const WANTED: [Wanted; 11] = [
             "controller stopped after a checkpoint",
             "chain: write with no controller",
             "journal created while the faults run",
-            "tenant with no journal asked for one",
+            "namespace with no journal asked for one",
             guest::UNDER_FAULTS,
             "truncate to the checkpoint of another controller",
         ],

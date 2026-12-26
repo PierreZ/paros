@@ -355,9 +355,9 @@ in_a_shell() {
 
 This shell has `parosctl' and `cell'. Try:
   parosctl tenant create acme
-  parosctl journal create acme/orders
-  parosctl journal write acme/orders hello
-  parosctl journal read acme/orders
+  parosctl journal create acme/default/orders
+  parosctl journal write acme/default/orders hello
+  parosctl journal read acme/default/orders
   cell kill controller
   parosctl status cell
 The cell runs on after you leave. `cell down' stops it, `cell help' says more.

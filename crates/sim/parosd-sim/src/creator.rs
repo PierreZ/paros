@@ -11,8 +11,9 @@
 //! - no name is taken: each name goes with one request;
 //! - the control journal holds the creation at the position of the answer.
 //!
-//! Each tenant has at most one journal, always with the same name: so two
-//! tenants use one name for two journals.
+//! Each namespace has at most one journal, always with the same name. The second journal
+//! is in another tenant, or in a second namespace of the tenant of the first one: so
+//! two tenants, or two namespaces of one tenant, use one name for two journals.
 
 use std::collections::BTreeSet;
 use std::pin::pin;
@@ -27,8 +28,12 @@ use moonpool_sim::{
 };
 use paros_client::{CallError, Calls};
 use paros_consensus::journal::Seq;
-use paros_control::cell::{Cell, JournalEntry, JournalName, NamespacePath, Owner, RequestId};
-use paros_protocol::{CreateReply, CreateRequest, CreateTenantRequest, Status};
+use paros_control::cell::{
+    Cell, JournalEntry, JournalName, NamespaceName, NamespacePath, Owner, RequestId, TenantName,
+};
+use paros_protocol::{
+    CreateNamespaceRequest, CreateReply, CreateRequest, CreateTenantRequest, Status,
+};
 
 use crate::failed;
 use crate::record::Record;
@@ -44,6 +49,10 @@ pub(crate) const JOURNALS: usize = 2;
 
 /// The swarm id of a run that creates all of [`JOURNALS`] before the quiet tail.
 const BOTH: u8 = 26;
+
+/// The swarm id of a run whose second journal is in a second namespace of the tenant of
+/// the first one. In another run it is in another tenant.
+const NAMESPACES: u8 = 30;
 
 /// How many journals the program asks for before the quiet tail: one or two. Always
 /// two in a run that replaces every machine, where the second one is asked for just
@@ -82,6 +91,14 @@ pub(crate) fn journal_name() -> JournalName {
     JournalName::new("orders").expect("a good name")
 }
 
+/// The namespace that the program creates in a tenant, beside `default`.
+fn second_of(tenant: &TenantName) -> NamespacePath {
+    NamespacePath {
+        tenant: tenant.clone(),
+        namespace: NamespaceName::new("second").expect("a good name"),
+    }
+}
+
 /// A journal of a person.
 #[derive(Clone, Debug)]
 pub(crate) struct Created {
@@ -117,6 +134,8 @@ struct State {
     tenants: usize,
     /// The journal that it asked for.
     journal: Option<(NamespacePath, RequestId)>,
+    /// The request of the namespace of that journal.
+    namespace: Option<RequestId>,
 }
 
 impl Asks {
@@ -128,6 +147,7 @@ impl Asks {
 /// A request to the controller.
 enum Ask {
     Tenant(CreateTenantRequest),
+    Namespace(CreateNamespaceRequest),
     Journal(CreateRequest),
 }
 
@@ -260,21 +280,70 @@ impl Creator {
         self.record.asks().with(|state| state.journal.is_some())
     }
 
-    /// Creates a journal in a tenant that has none, and answers it. `None`
+    /// The namespace of the next journal: it has none, and it may not exist yet.
+    fn place(cell: &Cell) -> Option<NamespacePath> {
+        if swarm_op_enabled(NAMESPACES)
+            && let Some(first) = journals(cell).next()
+        {
+            let second = second_of(&first.path.tenant);
+            if journals(cell).all(|one| one.path != second) {
+                return Some(second);
+            }
+        }
+        let mut tenants = cell.tenants_of(Owner::Person);
+        let (name, _) = tenants.find(|(_, tenant)| tenant.journals().next().is_none())?;
+        Some(NamespacePath::default_of(name.clone()))
+    }
+
+    /// Creates the namespace `path`. `false` when that did not end before `end`: the
+    /// next call goes on with the same request.
+    async fn create_namespace(
+        &self,
+        path: &NamespacePath,
+        end: Duration,
+    ) -> SimulationResult<bool> {
+        let asks = self.record.asks();
+        let new = self.request();
+        let request = asks.with(|state| *state.namespace.get_or_insert(new));
+        let ask = Ask::Namespace(CreateNamespaceRequest {
+            tenant: path.tenant.to_string(),
+            name: path.namespace.to_string(),
+            request: request.0.to_le_bytes().to_vec(),
+            ..CreateNamespaceRequest::default()
+        });
+        let Some(reply) = self.ask(&ask, request, end).await? else {
+            return Ok(false);
+        };
+        asks.with(|state| state.namespace = None);
+        let cell = self.cell();
+        let born = cell.namespace(path).ok().and_then(|one| one.born);
+        if born.is_none_or(|born| born.at.0 != reply.position) {
+            let why = format!("create: no namespace {path} at its place: {reply:?}");
+            return Err(failed(why));
+        }
+        self.record.count("namespace created");
+        Ok(true)
+    }
+
+    /// Creates a journal in a namespace that has none, and answers it. `None`
     /// when no tenant is free, or when that did not end before `end`: the next
     /// call goes on with the same request.
     pub(crate) async fn create_journal(&self, end: Duration) -> SimulationResult<Option<Created>> {
         let asks = self.record.asks();
-        let asked = asks.with(|state| state.journal.clone()).or_else(|| {
-            let cell = self.cell();
-            let mut tenants = cell.tenants_of(Owner::Person);
-            let (name, _) = tenants.find(|(_, tenant)| tenant.journals().next().is_none())?;
-            Some((NamespacePath::default_of(name.clone()), self.request()))
-        });
+        let asked = asks
+            .with(|state| state.journal.clone())
+            .or_else(|| Some((Self::place(&self.cell())?, self.request())));
         let Some((path, request)) = asked else {
             return Ok(None);
         };
         asks.with(|state| state.journal = Some((path.clone(), request)));
+        // With an open request, the creation can be there and its answer not.
+        let asks_first = asks.with(|state| state.namespace.is_some());
+        if (asks_first || self.cell().namespace(&path).is_err())
+            && !self.create_namespace(&path, end).await?
+        {
+            return Ok(None);
+        }
         let ask = Ask::Journal(CreateRequest {
             tenant: path.tenant.to_string(),
             namespace: path.namespace.to_string(),
@@ -391,6 +460,7 @@ impl Creator {
             let answer = async {
                 match ask {
                     Ask::Tenant(ask) => calls.controller(|at| at.create_tenant(), ask).await,
+                    Ask::Namespace(ask) => calls.controller(|at| at.create_namespace(), ask).await,
                     Ask::Journal(ask) => calls.controller(|at| at.create(), ask).await,
                 }
             };

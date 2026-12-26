@@ -246,7 +246,7 @@ for round in 1 2 3; do
   journals_work
   echo "all five are back after $(since "$began")"
   read_all
-  wrote parosctl journal write acme/orders "restart $round"
+  wrote parosctl journal write acme/default/orders "restart $round"
 done
 back=$(timeout "$LIMIT" parosctl cell init) || fail "the last init failed"
 [ "$back" = "$first" ] || fail "the cell came back as: $back"

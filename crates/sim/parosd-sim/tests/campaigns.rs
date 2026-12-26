@@ -629,6 +629,15 @@ fn a_machine_that_opens_by_the_name_alone_turns_red() {
 }
 
 #[test]
+fn a_state_that_ignores_the_namespace_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::ForgetsTheNamespace,
+        &["one state: 10.0.1."],
+    );
+}
+
+#[test]
 fn a_controller_that_ignores_the_owner_turns_red() {
     turns_red(
         Level::Calm,

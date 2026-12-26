@@ -18,13 +18,13 @@ use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::RpcProviders;
 use paros_client::known::known;
 use paros_client::{
-    Client, ClientError, Description, JournalHandle, JournalName, MachineId, Named, NamespacePath,
-    Owner, Patience, Seq, TenantName, UniverseId, Who,
+    Client, ClientError, Description, JournalHandle, MachineId, Named, Owner, Patience, Seq,
+    TenantName, UniverseId, Who,
 };
 use paros_journal::handle::{CallError, Page};
 use paros_protocol::{Health, MachinesRequest};
 
-use crate::JournalPath;
+use crate::{JournalPath, journals_of};
 
 use super::{Asked, Controller, ControllerFact, Facts, JournalFact, MachineFact};
 
@@ -116,7 +116,8 @@ pub async fn gather<P: RpcProviders>(client: &Client<P>, facts_for: Duration) ->
 }
 
 /// As [`gather()`], and with a journal in `about` it asks for no other journal. A
-/// node that lost its controller still knows where a journal is, and lists none.
+/// node that lost its controller still knows where a journal is, and lists none. The
+/// journals of the cell itself come with their own calls in both cases.
 pub(crate) async fn gather_about<P: RpcProviders>(
     client: &Client<P>,
     limits: Limits,
@@ -158,12 +159,13 @@ pub(crate) async fn gather_about<P: RpcProviders>(
             controller(&near, limits.answer),
             async {
                 match about {
-                    Some(_) => Default::default(),
-                    None => of_the_cell(&near).await,
+                    Some(path) if !is_own(path) => Default::default(),
+                    _ => of_the_cell(&near).await,
                 }
             },
             async {
                 match about {
+                    Some(path) if is_own(path) => None,
                     Some(path) => one(&near, path).await,
                     None => tenants(&near).await,
                 }
@@ -281,24 +283,27 @@ async fn of_the_cell<P: RpcProviders>(near: &Until<P>) -> (Option<UniverseId>, [
     (universe, [control, election])
 }
 
-type Tenants = BTreeMap<TenantName, Option<BTreeMap<JournalName, JournalFact>>>;
+/// Whether the journal `path` is one of paros itself.
+fn is_own(path: &JournalPath) -> bool {
+    path.of.tenant == TenantName::paros()
+}
+
+type Tenants = BTreeMap<TenantName, Option<BTreeMap<JournalPath, JournalFact>>>;
 
 /// The tenant of `path` with this journal only, or without it when the cell has no
 /// such journal.
 async fn one<P: RpcProviders>(near: &Until<P>, path: &JournalPath) -> Option<Tenants> {
-    let of = near
-        .client
-        .namespace(NamespacePath::default_of(path.tenant.clone()));
+    let of = near.client.namespace(path.of.clone());
     let journals = match near.get(of.describe(&path.journal)).await? {
         Ok(description) => {
             let fact = journal(near, description).await;
-            BTreeMap::from([(path.journal.clone(), fact)])
+            BTreeMap::from([(path.clone(), fact)])
         }
-        Err(ClientError::NotFound) => BTreeMap::new(),
+        Err(ClientError::NotFound | ClientError::UnknownNamespace) => BTreeMap::new(),
         Err(ClientError::UnknownTenant) => return Some(Tenants::new()),
         Err(_) => return None,
     };
-    Some(Tenants::from([(path.tenant.clone(), Some(journals))]))
+    Some(Tenants::from([(path.of.tenant.clone(), Some(journals))]))
 }
 
 async fn tenants<P: RpcProviders>(near: &Until<P>) -> Option<Tenants> {
@@ -310,42 +315,36 @@ async fn tenants<P: RpcProviders>(near: &Until<P>) -> Option<Tenants> {
         .filter(|one| one.owner == Owner::Person)
         .map(|one| one.name);
     let lists = every(tenants.map(|name| async move {
-        let of = near
-            .client
-            .namespace(NamespacePath::default_of(name.clone()));
-        let journals = near.get(of.list()).await;
+        let journals = near.get(journals_of(&near.client, &name)).await;
         (name, journals.and_then(Result::ok))
     }));
     let lists = lists.await;
     // One list for the whole cell, so that the limit is for all its calls.
-    let named = lists.iter().flat_map(|(tenant, journals)| {
-        let journals = journals.iter().flatten();
-        journals.map(move |(name, _)| (tenant.clone(), name.clone()))
-    });
-    let facts = every(named.map(|(tenant, name)| async move {
-        let of = near
-            .client
-            .namespace(NamespacePath::default_of(tenant.clone()));
-        let (fact, open) = match near.get(of.describe(&name)).await {
+    let named = lists
+        .iter()
+        .flat_map(|(_, journals)| journals.iter().flatten());
+    let facts = every(named.map(|path| async move {
+        let of = near.client.namespace(path.of.clone());
+        let (fact, open) = match near.get(of.describe(&path.journal)).await {
             Some(Ok(description)) => members(near, description).await,
             Some(Err(_)) | None => Default::default(),
         };
-        (tenant, name, fact, open)
+        (path, fact, open)
     }));
     // The positions come last: a journal that answers no read takes no time from
     // the state of the others.
     let facts = facts.await.into_iter();
-    let facts = every(facts.map(|(tenant, name, mut fact, open)| async move {
+    let facts = every(facts.map(|(path, mut fact, open)| async move {
         see(near, &mut fact, open).await;
-        (tenant, name, fact)
+        (path, fact)
     }));
     let facts = facts.await;
     let mut all: Tenants = (lists.iter())
         .map(|(tenant, journals)| (tenant.clone(), journals.as_ref().map(|_| BTreeMap::new())))
         .collect();
-    for (tenant, name, fact) in facts {
-        if let Some(Some(journals)) = all.get_mut(&tenant) {
-            journals.insert(name, fact);
+    for (path, fact) in facts {
+        if let Some(Some(journals)) = all.get_mut(&path.of.tenant) {
+            journals.insert(path.clone(), fact);
         }
     }
     Some(all)

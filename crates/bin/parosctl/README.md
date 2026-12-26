@@ -9,15 +9,15 @@ $ export PAROS_CELL=127.0.0.1:4501,127.0.0.1:4502,127.0.0.1:4503,127.0.0.1:4504,
 $ parosctl tenant create acme
 Tenant acme created (51 ms)
 
-$ parosctl journal create acme/orders
-Journal acme/orders created on 5 nodes, survives the loss of 1 (48 ms)
+$ parosctl journal create acme/default/orders
+Journal acme/default/orders created on 5 nodes, survives the loss of 1 (48 ms)
 
-$ parosctl journal write acme/orders hello
-Journal acme/orders: 1 record written, position 0 (22 ms)
+$ parosctl journal write acme/default/orders hello
+Journal acme/default/orders: 1 record written, position 0 (22 ms)
 
-$ parosctl journal read acme/ordres
-Error: journal acme/ordres does not exist
-Did you mean acme/orders?
+$ parosctl journal read acme/default/ordres
+Error: journal acme/default/ordres does not exist
+Did you mean acme/default/orders?
 See all: parosctl journal list acme
 ```
 
@@ -43,7 +43,7 @@ $ parosctl status cell
 The cell is available, but has issues.
 
 Node 127.0.0.1:4502 is DOWN. Start it again.
-3 journals are short: (cell)/control, (cell)/election, acme/orders.
+3 journals are short: paros/cell-00000000000000ce/control, paros/cell-00000000000000ce/election, acme/default/orders.
 Some writes are slow: a replica or an unbatcher of 3 journals is down.
 
 Configuration:
@@ -112,7 +112,7 @@ no UTF-8 has `record_hex` in place of `record`. In `status`, `available` is `tru
 `false`, or `null` when nobody could say. An error is one object on stderr, with `code`, `message` and `hint`:
 
 ```
-$ parosctl journal read acme/orders --json
+$ parosctl journal read acme/default/orders --json
 {"position":0,"record":"hello"}
 ```
 
@@ -137,7 +137,11 @@ gave.
 
 ## Write and read
 
-A journal is always `tenant/journal`.
+A journal is always `tenant/namespace/journal`. Each tenant has the namespace `default`.
+
+The tenant `paros` holds the two journals that the cell keeps for itself: `control` and
+`election`, in the namespace `cell-<id of the cell>`. Everyone can read them, and only paros
+writes them.
 
 `journal write` writes the records of its command line in one write: all of them, or none.
 It prints the position of each one, and the first record of a journal is at
@@ -145,11 +149,11 @@ position 0. Two `journal write` at the same time both land. With no record on th
 command line, each line of the input is a record:
 
 ```
-$ parosctl journal write acme/orders < orders.txt
-Journal acme/orders: 1024 records written, positions 2 to 1025 (31 ms)
-Journal acme/orders: 282 records written, positions 1026 to 1307 (12 ms)
+$ parosctl journal write acme/default/orders < orders.txt
+Journal acme/default/orders: 1024 records written, positions 2 to 1025 (31 ms)
+Journal acme/default/orders: 282 records written, positions 1026 to 1307 (12 ms)
 
-$ tail -f app.log | parosctl journal write acme/orders
+$ tail -f app.log | parosctl journal write acme/default/orders
 ```
 
 The lines that are there at the same time go in one write, and each write prints
@@ -168,16 +172,16 @@ who writes. When `claim` or `release` gets no
 answer, look there first: a second run stops whoever claimed the journal since.
 
 ```
-$ parosctl journal claim acme/orders
-Journal acme/orders claimed (24 ms)
-Writes are refused until: parosctl journal release acme/orders
+$ parosctl journal claim acme/default/orders
+Journal acme/default/orders claimed (24 ms)
+Writes are refused until: parosctl journal release acme/default/orders
 
-$ parosctl journal write acme/orders no
-Error: journal acme/orders is claimed: these records are not in it
-Open it to everyone, and stop whoever claimed it: parosctl journal release acme/orders
+$ parosctl journal write acme/default/orders no
+Error: journal acme/default/orders is claimed: these records are not in it
+Open it to everyone, and stop whoever claimed it: parosctl journal release acme/default/orders
 
-$ parosctl journal release acme/orders
-Journal acme/orders released, everyone can write it (25 ms)
+$ parosctl journal release acme/default/orders
+Journal acme/default/orders released, everyone can write it (25 ms)
 ```
 
 When no answer comes, `write` says that the records can be there, now or later.

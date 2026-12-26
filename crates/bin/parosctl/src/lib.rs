@@ -1,8 +1,8 @@
 //! **parosctl**: the command line of a parosd cell.
 //!
 //! ```text
-//! $ parosctl --cell 10.0.1.1:4500,10.0.1.2:4500 journal create acme/orders
-//! Journal acme/orders created on 5 nodes, survives the loss of 1 (17 ms)
+//! $ parosctl --cell 10.0.1.1:4500,10.0.1.2:4500 journal create acme/default/orders
+//! Journal acme/default/orders created on 5 nodes, survives the loss of 1 (17 ms)
 //! ```
 //!
 //! The library holds the commands and runs them on a [`Client`]. [`program`]
@@ -29,7 +29,7 @@ use moonpool_core::LocalTimeProvider as _;
 use moonpool_rpc::RpcProviders;
 use paros_client::{
     CellId, Client, ClientError, Formed, InitError, JournalError, JournalName, ListedTenant,
-    NamespacePath, Owner, TenantName, WriteLimits,
+    NamespaceName, NamespacePath, Owner, TenantName, WriteLimits,
 };
 use paros_control::cell::Shape;
 use serde_json::{Value as Json, json};
@@ -129,18 +129,18 @@ impl fmt::Display for NoCell {
 
 impl std::error::Error for NoCell {}
 
-/// The name of a journal as a person types it: `tenant/journal`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The name of a journal as a person types it: `tenant/namespace/journal`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct JournalPath {
-    /// The tenant.
-    pub tenant: TenantName,
-    /// The journal in the tenant.
+    /// The tenant and its namespace.
+    pub of: NamespacePath,
+    /// The journal in the namespace.
     pub journal: JournalName,
 }
 
 impl fmt::Display for JournalPath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}/{}", self.tenant, self.journal)
+        write!(f, "{}/{}", self.of, self.journal)
     }
 }
 
@@ -148,9 +148,21 @@ impl FromStr for JournalPath {
     type Err = BadName;
 
     fn from_str(text: &str) -> Result<Self, BadName> {
-        let (tenant, journal) = text.split_once('/').ok_or(BadName::NoTenant)?;
+        let names: Vec<&str> = text.split('/').collect();
+        let (tenant, namespace, journal) = match names[..] {
+            [tenant, namespace, journal] => (tenant, namespace, journal),
+            [tenant, journal] => {
+                let meant = format!("{tenant}/{}/{journal}", NamespaceName::default());
+                let meant = meant.parse().map(Box::new).ok();
+                return Err(BadName::NotThree { meant });
+            }
+            _ => return Err(BadName::NotThree { meant: None }),
+        };
         Ok(Self {
-            tenant: tenant_name(tenant)?,
+            of: NamespacePath {
+                tenant: tenant_name(tenant)?,
+                namespace: NamespaceName::new(namespace).ok_or(BadName::Letters)?,
+            },
             journal: JournalName::new(journal).ok_or(BadName::Letters)?,
         })
     }
@@ -221,8 +233,8 @@ pub enum CellCommand {
 pub enum JournalCommand {
     /// Create a journal
     Create {
-        /// The journal, as in `acme/orders`.
-        #[arg(value_name = "TENANT/JOURNAL")]
+        /// The journal, as in `acme/default/orders`.
+        #[arg(value_name = "TENANT/NAMESPACE/JOURNAL")]
         journal: JournalPath,
     },
     /// List the journals of a tenant
@@ -235,12 +247,12 @@ pub enum JournalCommand {
     ///
     /// The records of the command line go in one write: all of them, or none.
     /// With none there, each line of the input is a record, as in
-    /// `parosctl journal write acme/orders < FILE`.
+    /// `parosctl journal write acme/default/orders < FILE`.
     ///
     /// The command fails while the journal is claimed.
     Write {
-        /// The journal, as in `acme/orders`.
-        #[arg(value_name = "TENANT/JOURNAL")]
+        /// The journal, as in `acme/default/orders`.
+        #[arg(value_name = "TENANT/NAMESPACE/JOURNAL")]
         journal: JournalPath,
         /// The records, in order. Put `--` before one that starts with `-`.
         #[arg(value_name = "RECORD")]
@@ -252,8 +264,8 @@ pub enum JournalCommand {
     /// that program is refused at its next write. A program that claims the
     /// journal after this command can write it.
     Claim {
-        /// The journal, as in `acme/orders`.
-        #[arg(value_name = "TENANT/JOURNAL")]
+        /// The journal, as in `acme/default/orders`.
+        #[arg(value_name = "TENANT/NAMESPACE/JOURNAL")]
         journal: JournalPath,
     },
     /// Open a claimed journal to everyone
@@ -261,8 +273,8 @@ pub enum JournalCommand {
     /// A program that claimed the journal and still runs is refused at its
     /// next write.
     Release {
-        /// The journal, as in `acme/orders`.
-        #[arg(value_name = "TENANT/JOURNAL")]
+        /// The journal, as in `acme/default/orders`.
+        #[arg(value_name = "TENANT/NAMESPACE/JOURNAL")]
         journal: JournalPath,
     },
     /// Read the records of a journal
@@ -271,8 +283,8 @@ pub enum JournalCommand {
     /// records only, one on each line. A control character or a byte that is
     /// no UTF-8 is `\xNN`, and a backslash is `\\`.
     Read {
-        /// The journal, as in `acme/orders`.
-        #[arg(value_name = "TENANT/JOURNAL")]
+        /// The journal, as in `acme/default/orders`.
+        #[arg(value_name = "TENANT/NAMESPACE/JOURNAL")]
         journal: JournalPath,
         /// Which records.
         #[command(flatten)]
@@ -302,8 +314,8 @@ pub enum Level {
     },
     /// One journal, and the nodes of each role
     Journal {
-        /// The journal, as in `acme/orders`.
-        #[arg(value_name = "TENANT/JOURNAL")]
+        /// The journal, as in `acme/default/orders`.
+        #[arg(value_name = "TENANT/NAMESPACE/JOURNAL")]
         journal: JournalPath,
     },
 }
@@ -349,12 +361,14 @@ pub enum CommandError {
     JournalExists(JournalPath),
     /// The cell has no such tenant.
     NoTenant(TenantName),
-    /// The tenant has no such journal.
+    /// The tenant has no such namespace.
+    NoNamespace(NamespacePath),
+    /// The namespace has no such journal.
     NoJournal {
         /// The name that the person gave.
         path: JournalPath,
-        /// The journal of the tenant with the nearest name.
-        near: Option<JournalPath>,
+        /// The journal of the namespace with the nearest name.
+        near: Option<Box<JournalPath>>,
     },
     /// The cell has no node at this address.
     NoNode(SocketAddr),
@@ -393,7 +407,8 @@ impl CommandError {
                 path: path.clone(),
                 near: None,
             },
-            error => Self::of_tenant(error, &path.tenant),
+            ClientError::UnknownNamespace => Self::NoNamespace(path.of.clone()),
+            error => Self::of_tenant(error, &path.of.tenant),
         }
     }
 
@@ -402,10 +417,6 @@ impl CommandError {
         match error {
             ClientError::NameTaken => Self::TenantExists(tenant.clone()),
             ClientError::UnknownTenant => Self::NoTenant(tenant.clone()),
-            // No command names a namespace: a person asked for the tenant.
-            ClientError::UnknownNamespace if *tenant == TenantName::paros() => {
-                Self::Client(ClientError::OfParos)
-            }
             error => Self::Client(error),
         }
     }
@@ -443,6 +454,7 @@ impl CommandError {
             Self::TenantExists(_) => "tenant_exists",
             Self::JournalExists(_) => "journal_exists",
             Self::NoTenant(_) => "tenant_not_found",
+            Self::NoNamespace(_) => "namespace_not_found",
             Self::NoJournal { .. } => "journal_not_found",
             Self::NoNode(_) => "node_not_found",
             Self::Unknown(_) => "unknown",
@@ -465,13 +477,18 @@ impl CommandError {
             Self::NoTenant(tenant) => Some(format!(
                 "See all: parosctl tenant list\nCreate it: parosctl tenant create {tenant}"
             )),
+            Self::NoNamespace(path) => Some(format!(
+                "See all: parosctl journal list {}\nEach tenant has the namespace {}",
+                path.tenant,
+                NamespaceName::default()
+            )),
             Self::NoJournal { path, near } => {
                 let near = near.as_ref();
                 let near = near.map(|near| format!("Did you mean {near}?\n"));
                 Some(format!(
                     "{}See all: parosctl journal list {}",
                     near.unwrap_or_default(),
-                    path.tenant
+                    path.of.tenant
                 ))
             }
             Self::NoNode(_) => Some("See all: parosctl status cell".to_owned()),
@@ -528,6 +545,7 @@ impl fmt::Display for CommandError {
             Self::TenantExists(tenant) => write!(f, "tenant {tenant} exists already"),
             Self::JournalExists(path) => write!(f, "journal {path} exists already"),
             Self::NoTenant(tenant) => write!(f, "tenant {tenant} does not exist"),
+            Self::NoNamespace(path) => write!(f, "namespace {path} does not exist"),
             Self::NoJournal { path, .. } => write!(f, "journal {path} does not exist"),
             Self::NoNode(node) => write!(f, "the cell has no node {node}"),
             Self::Unknown(what) => write!(f, "nobody could say {what}"),
@@ -564,6 +582,7 @@ impl std::error::Error for CommandError {
             Self::TenantExists(_)
             | Self::JournalExists(_)
             | Self::NoTenant(_)
+            | Self::NoNamespace(_)
             | Self::NoJournal { .. }
             | Self::NoNode(_)
             | Self::Unknown(_)
@@ -667,14 +686,13 @@ impl Command {
         };
         if let CommandError::NoJournal { path, near } = error.cause_mut() {
             // The nearest name is a help only: with no list, there is none.
-            let names = client
-                .namespace(NamespacePath::default_of(path.tenant.clone()))
-                .list()
-                .await;
+            let names = client.namespace(path.of.clone()).list().await;
             let names = names.unwrap_or_default().into_iter().map(|(name, _)| name);
-            *near = nearest(&path.journal, names).map(|journal| JournalPath {
-                tenant: path.tenant.clone(),
-                journal,
+            *near = nearest(&path.journal, names).map(|journal| {
+                Box::new(JournalPath {
+                    of: path.of.clone(),
+                    journal,
+                })
             });
         }
         Err(error)
@@ -700,10 +718,10 @@ impl Command {
             }
             Self::Tenant(TenantCommand::List) => {
                 let tenants = client.tenants().await?;
-                names("TENANT", "tenants", of_people(&tenants))
+                listed(&tenants)
             }
             Self::Journal(JournalCommand::Create { journal }) => {
-                let tenant = client.namespace(NamespacePath::default_of(journal.tenant.clone()));
+                let tenant = client.namespace(journal.of.clone());
                 let created = tenant.create(&journal.journal).await;
                 created.map_err(|error| CommandError::of(error, journal))?;
                 let millis = millis();
@@ -727,13 +745,8 @@ impl Command {
                 }
             }
             Self::Journal(JournalCommand::List { tenant }) => {
-                let journals = client
-                    .namespace(NamespacePath::default_of(tenant.clone()))
-                    .list()
-                    .await;
-                let journals = journals.map_err(|error| CommandError::of_tenant(error, tenant))?;
-                let paths = journals.iter().map(|(name, _)| format!("{tenant}/{name}"));
-                names("JOURNAL", "journals", paths)
+                let journals = journals_of(client, tenant).await;
+                names(&journals.map_err(|error| CommandError::of_tenant(error, tenant))?)
             }
             Self::Journal(JournalCommand::Write { journal, records }) => {
                 return if records.is_empty() {
@@ -774,10 +787,41 @@ impl Command {
     }
 }
 
-/// The tenants of the persons, by name.
-fn of_people(tenants: &[ListedTenant]) -> impl Iterator<Item = &TenantName> {
-    let tenants = tenants.iter().filter(|one| one.owner == Owner::Person);
-    tenants.map(|one| &one.name)
+/// Every journal of `tenant`, in all its namespaces.
+pub(crate) async fn journals_of<P: RpcProviders>(
+    client: &Client<P>,
+    tenant: &TenantName,
+) -> Result<Vec<JournalPath>, ClientError> {
+    let mut all = Vec::new();
+    for namespace in client.namespaces(tenant).await? {
+        let of = NamespacePath {
+            tenant: tenant.clone(),
+            namespace: namespace.name,
+        };
+        let journals = client.namespace(of.clone()).list().await?;
+        all.extend(journals.into_iter().map(|(journal, _)| JournalPath {
+            of: of.clone(),
+            journal,
+        }));
+    }
+    Ok(all)
+}
+
+/// What `tenant list` prints. The tenant of paros itself is there too, with a note.
+#[must_use]
+pub fn listed(tenants: &[ListedTenant]) -> Answer {
+    let is_own = |one: &ListedTenant| one.owner == Owner::Paros;
+    let rows = tenants.iter().map(|one| {
+        let note = if is_own(one) { "used by paros" } else { "" };
+        vec![one.name.to_string(), note.to_owned()]
+    });
+    let each = tenants
+        .iter()
+        .map(|one| json!({"tenant": one.name.to_string(), "used_by_paros": is_own(one)}));
+    Answer {
+        text: table(&["TENANT", "NOTE"], rows),
+        json: json!({"tenants": each.collect::<Vec<_>>()}),
+    }
 }
 
 /// What `cell init` prints.
@@ -803,17 +847,17 @@ pub fn formed(machines: &[(SocketAddr, Formed)]) -> Answer {
     }
 }
 
-/// A list of names, below `title`.
-fn names(title: &str, things: &str, names: impl Iterator<Item = impl fmt::Display>) -> Answer {
-    let names: Vec<String> = names.map(|name| name.to_string()).collect();
+/// What `journal list` prints.
+fn names(journals: &[JournalPath]) -> Answer {
+    let names: Vec<String> = journals.iter().map(ToString::to_string).collect();
     let text = if names.is_empty() {
-        format!("No {things}\n")
+        "No journals\n".to_owned()
     } else {
-        table(&[title], names.iter().map(|name| vec![name.clone()]))
+        table(&["JOURNAL"], names.iter().map(|name| vec![name.clone()]))
     };
     Answer {
         text,
-        json: json!({things: names}),
+        json: json!({"journals": names}),
     }
 }
 
@@ -858,20 +902,25 @@ fn nearest(typed: &JournalName, names: impl Iterator<Item = JournalName>) -> Opt
 }
 
 /// Why a text is no name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BadName {
-    /// The name of a journal without its tenant.
-    NoTenant,
+    /// The name of a journal that is not `tenant/namespace/journal`.
+    NotThree {
+        /// The journal in the namespace `default`, for a name with no namespace.
+        meant: Option<Box<JournalPath>>,
+    },
     /// A letter that no name has, or too few or too many of them.
     Letters,
 }
 
 impl fmt::Display for BadName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::NoTenant => "a journal is named with its tenant, as in acme/orders",
-            Self::Letters => "a name has 1 to 64 letters, digits, '-', '_' or '.'",
-        })
+        const THREE: &str = "a journal is named tenant/namespace/journal";
+        match self {
+            Self::NotThree { meant: Some(meant) } => write!(f, "{THREE}. Did you mean {meant}?"),
+            Self::NotThree { meant: None } => write!(f, "{THREE}, as in acme/default/orders"),
+            Self::Letters => f.write_str("a name has 1 to 64 letters, digits, '-', '_' or '.'"),
+        }
     }
 }
 

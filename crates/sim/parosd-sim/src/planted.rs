@@ -185,7 +185,7 @@ pub enum Break {
     TruncatesAtOnce,
     /// A machine stops as if its disk had failed, at a random moment.
     StopsWithNoFault,
-    /// A machine opens a journal by its name alone, whatever the tenant. The
+    /// A machine opens a journal by its name alone, whatever the namespace. The
     /// harness changes the question: it shows that the judge sees such an
     /// answer.
     OpensByNameAlone,
@@ -193,6 +193,10 @@ pub enum Break {
     /// the call: it shows that the judge sees such an answer. The check itself has the
     /// test `a_machine_and_a_call_for_another_cell_are_refused` of parosd.
     ServesAnyCell,
+    /// The state of a machine does not look at the namespace of a journal, and gives the
+    /// one that the namespace `default` has. The harness changes the question: it
+    /// shows that the judge sees such an answer.
+    ForgetsTheNamespace,
     /// The controller does not look at the owner of a tenant, so a person creates in
     /// the tenant `paros`. The harness changes the tenant of the question: it shows
     /// that the judge sees such an answer. The check itself has its tests in
@@ -280,6 +284,7 @@ impl Break {
             | Self::OpensByNameAlone
             | Self::ListsAnOldState
             | Self::ServesAnyCell
+            | Self::ForgetsTheNamespace
             | Self::ServesAnyOwner
             | Self::WritesToAnyOwner
             | Self::NamesNoCell
