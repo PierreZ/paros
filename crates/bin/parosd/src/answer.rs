@@ -18,8 +18,8 @@ use moonpool_rpc::IncomingRequest;
 use paros_consensus::journal::Seq;
 use paros_control::cell::health::TaskHealth;
 use paros_control::cell::{
-    self, Cell, CellId, Done, JournalName, MachineId, Manifest, Refusal, RequestId, Task,
-    TenantName, View,
+    self, Cell, CellId, Done, JournalName, MachineId, Manifest, NamespacePath, Refusal, RequestId,
+    Task, TenantName, View,
 };
 use paros_protocol::{
     CatalogRef, CatalogRequest, CellControllerRef, CellControllerRequest, CreateReply,
@@ -217,7 +217,7 @@ pub fn open(cell: Option<&Cell>, request: &OpenRequest) -> OpenReply {
     let Some(cell) = current(cell, request.position) else {
         return refused(Status::NotReady);
     };
-    match cell.open(&tenant, &name) {
+    match cell.open(&NamespacePath::default_of(tenant), &name) {
         Err(refusal) => refused(status(refusal)),
         Ok(None) => refused(Status::NotFound),
         Ok(Some(description)) => OpenReply {
@@ -240,10 +240,11 @@ pub fn list(cell: Option<&Cell>, request: &ListRequest) -> ListReply {
     let Some(cell) = current(cell, request.position) else {
         return refused(Status::NotReady);
     };
-    let Some(tenant) = cell.tenants().get(&tenant) else {
-        return refused(Status::UnknownTenant);
+    let namespace = match cell.namespace(&NamespacePath::default_of(tenant)) {
+        Ok(namespace) => namespace,
+        Err(refusal) => return refused(status(refusal)),
     };
-    let journals = tenant.journals.iter();
+    let journals = namespace.journals.iter();
     let journals = journals.map(|(name, entry)| (name.as_str(), entry.booking.journal.0));
     page(journals, &request.after)
 }
@@ -378,6 +379,8 @@ fn status(refusal: Refusal) -> Status {
         | Refusal::UnknownMachine(_)
         | Refusal::Stale
         | Refusal::UnknownJournal
+        // No call names a namespace yet: each one is about `default`.
+        | Refusal::UnknownNamespace
         | Refusal::Seated
         | Refusal::UsedId
         | Refusal::TooFewMachines => Status::NotReady,
@@ -393,7 +396,7 @@ pub fn created(outcome: Result<Done, Refusal>) -> CreateReply {
         Ok(Done::CreatedTenant(new)) => (Status::Done, new.id.0, new.at.0),
         // The outcome of another command: a programmer error that promises
         // nothing to the caller.
-        Ok(Done::Registered | Done::Seated) => (Status::NotReady, 0, 0),
+        Ok(Done::Registered | Done::Seated | Done::CreatedNamespace(_)) => (Status::NotReady, 0, 0),
         Err(refusal) => (status(refusal), 0, 0),
     };
     CreateReply {

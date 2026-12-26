@@ -96,7 +96,7 @@ impl Stranger {
         let cell = self.cell();
         journals(&cell).next()?;
         let tenants = cell.tenants().iter();
-        let without = tenants.filter(|(_, one)| one.journals.is_empty());
+        let without = tenants.filter(|(_, one)| one.journals().next().is_none());
         let without: Vec<_> = without.map(|(name, _)| name).collect();
         let some = without.len().checked_sub(1)?;
         Some(without[self.ctx.random().random_range(0..some + 1)].clone())

@@ -968,7 +968,7 @@ impl Runtime {
             in_force("(cell)/election".to_owned(), cell.election()),
         ];
         for (name, tenant) in cell.tenants() {
-            for (journal, entry) in &tenant.journals {
+            for (_, journal, entry) in tenant.journals() {
                 all.push(in_force(format!("{name}/{journal}"), &entry.booking));
             }
         }

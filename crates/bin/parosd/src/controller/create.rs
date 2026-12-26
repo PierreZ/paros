@@ -21,8 +21,8 @@ use moonpool_rpc::{IncomingRequest, ReplyHandle, RpcMethod, RpcProviders};
 use paros_client::forming;
 use paros_consensus::journal::JournalId;
 use paros_control::cell::{
-    Answer, Cell, Command, Creation, Done, JournalName, MachineId, Refusal, Report, RequestId,
-    Step, TenantId, TenantName, View,
+    Answer, Cell, Command, Creation, Done, JournalName, MachineId, NamespacePath, Refusal, Report,
+    RequestId, Step, TenantId, TenantName, View,
 };
 use paros_protocol::{CreateReply, CreateRequest, CreateTenantRequest, Status};
 use paros_replicated_state_machine::journal::Journal;
@@ -275,10 +275,12 @@ impl<P: RpcProviders, W: Watch, J: Journal> Reigning<'_, P, W, J> {
                 let Some(cell) = answer::current(self.cell(), *position) else {
                     return Ok(Next::NotReady);
                 };
+                // No call names a namespace yet.
+                let path = NamespacePath::default_of(tenant.clone());
                 let place = |answers: &dyn Fn(MachineId) -> bool| {
                     draw(|| {
                         let id = JournalId(random.random());
-                        cell.create(tenant, name, *request, id, answers)
+                        cell.create(&path, name, *request, id, answers)
                     })
                 };
                 // A name that is taken needs no machine.

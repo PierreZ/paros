@@ -272,8 +272,8 @@ fn booked<'a>(cell: &'a Cell, name: &str) -> Option<&'a Booking> {
         "(cell)/election" => Some(cell.election()),
         _ => {
             let mut of = cell.tenants().iter().flat_map(|(tenant, one)| {
-                let journals = one.journals.iter();
-                journals.map(move |(journal, entry)| (format!("{tenant}/{journal}"), entry))
+                let journals = one.journals();
+                journals.map(move |(_, journal, entry)| (format!("{tenant}/{journal}"), entry))
             });
             of.find_map(|(one, entry)| (one == name).then_some(&entry.booking))
         }

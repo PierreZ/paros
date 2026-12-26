@@ -12,11 +12,12 @@ use std::str::FromStr;
 use paros_consensus::NodeId;
 use paros_consensus::membership::MatchmakerId;
 
-/// The most bytes of a [`TenantName`] or a [`JournalName`].
+/// The most bytes of a [`TenantName`], a [`NamespaceName`] or a [`JournalName`].
 pub const NAME_BYTES: usize = 64;
 
 /// Whether `text` is a name: 1 to [`NAME_BYTES`] ASCII letters, digits, `-`,
-/// `_` and `.`. A name holds no `/`, so `tenant/journal` reads one way.
+/// `_` and `.`. A name holds no `/`, so `tenant/namespace/journal`
+/// reads one way.
 fn is_name(text: &str) -> bool {
     let good = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
     (1..=NAME_BYTES).contains(&text.len()) && text.bytes().all(good)
@@ -57,9 +58,48 @@ name! {
 }
 
 name! {
-    /// The name of a journal, unique in its tenant: 1 to [`NAME_BYTES`]
+    /// The name of a namespace, unique in its tenant: 1 to [`NAME_BYTES`]
+    /// ASCII letters, digits, `-`, `_` and `.`.
+    NamespaceName
+}
+
+impl Default for NamespaceName {
+    /// `default`, the namespace that each tenant is born with.
+    fn default() -> Self {
+        Self("default".to_owned())
+    }
+}
+
+name! {
+    /// The name of a journal, unique in its namespace: 1 to [`NAME_BYTES`]
     /// ASCII letters, digits, `-`, `_` and `.`.
     JournalName
+}
+
+/// The whole name of a namespace. Its text is `tenant/namespace`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NamespacePath {
+    /// The tenant.
+    pub tenant: TenantName,
+    /// The namespace of the tenant.
+    pub namespace: NamespaceName,
+}
+
+impl NamespacePath {
+    /// The namespace `default` of `tenant`.
+    #[must_use]
+    pub fn default_of(tenant: TenantName) -> Self {
+        Self {
+            tenant,
+            namespace: NamespaceName::default(),
+        }
+    }
+}
+
+impl fmt::Display for NamespacePath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.tenant, self.namespace)
+    }
 }
 
 macro_rules! hex_id {
@@ -130,7 +170,7 @@ impl fmt::Display for MachineId {
     }
 }
 
-/// The id of one request to create a tenant or a journal: a random value that
+/// The id of one request to create a tenant, a namespace or a journal: a random value that
 /// the client draws once, and keeps for each repeat of the request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RequestId(pub u128);

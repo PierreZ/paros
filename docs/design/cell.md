@@ -46,9 +46,12 @@ test them.
   then truncates the journal to it. A machine that starts reads from the last
   checkpoint. While the journal takes no truncate, it grows, and the controller
   tries again after a pause (`Settings::truncate_again`).
-- **Tenants.** Each journal belongs to one tenant, and its name is unique in
-  that tenant. A tenant and a journal have a name, a string, and an id, a
-  `u64`. The two journals of the cell belong to the **cell tenant**, which has
+- **Tenants and namespaces.** Each journal belongs to one namespace of one tenant,
+  and its name is unique in that namespace. A tenant is born with the namespace
+  `default`. The state holds more namespaces, but no call names one yet: each
+  call is about `default` ([#2135](https://github.com/PierreZ/paros/issues/2135)).
+  A tenant and a journal have a name, a string, and an id, a `u64`. A namespace has
+  a name only. The two journals of the cell belong to the **cell tenant**, which has
   no name today: no client reaches them. It becomes the tenant `paros`, and the two
   journals go in its namespace `paros/cell-<cell id>` ("The tenant of Paros" in
   [`universe.md`](universe.md)).
@@ -445,4 +448,4 @@ library in its own machine, and the journal of the election is the only server.
 - A tenant is a name space, not a wall: there is no access token, so any
   client reads every tenant. There is no quota either.
 - The cell deletes and moves no journal and no tenant.
-- The format of the bytes is version 1. It is not frozen.
+- The format of the bytes is version 2. It is not frozen.

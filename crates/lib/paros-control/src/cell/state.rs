@@ -15,12 +15,15 @@ use paros_replicated_state_machine::StateMachine;
 use super::bytes::{Reader, Writer};
 use super::command::{Command, Created, Done, Refusal};
 use super::description::Description;
-use super::id::{JournalName, MachineId, RequestId, TenantId, TenantName};
+use super::id::{
+    JournalName, MachineId, NamespaceName, NamespacePath, RequestId, TenantId, TenantName,
+};
 use super::index::Index;
 use super::placement::{self, Booking, Fault, LAST_ID, Wanted, free_after};
 use super::plan::{FIRST_ID, Plan, WriteLimits};
 use super::shape::{IndexSeat, Shape};
 use super::team::Now;
+use super::tenant::{JournalEntry, Namespace, Tenant};
 
 /// A machine of the cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,31 +36,8 @@ pub struct Machine {
     pub in_service: bool,
 }
 
-/// A tenant of the cell: its own names for its journals.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Tenant {
-    /// Its id.
-    pub id: TenantId,
-    /// The request that created it.
-    pub request: RequestId,
-    /// The position of the record that created it.
-    pub at: Seq,
-    /// Its journals by name.
-    pub journals: BTreeMap<JournalName, JournalEntry>,
-}
-
-/// A journal of a tenant.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct JournalEntry {
-    /// The request that created it.
-    pub request: RequestId,
-    /// The position of the record that created it.
-    pub at: Seq,
-    /// Its ids and its machines.
-    pub booking: Booking,
-}
-
-/// What the controller does with a request to create a tenant or a journal.
+/// What the controller does with a request to create a tenant, a namespace or a
+/// journal.
 /// `I` is the id of what it creates.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(
@@ -147,6 +127,19 @@ impl Cell {
         &self.tenants
     }
 
+    /// The namespace `path`.
+    ///
+    /// # Errors
+    ///
+    /// - [`Refusal::UnknownTenant`]: the cell has no such tenant.
+    /// - [`Refusal::UnknownNamespace`]: the tenant has no such namespace.
+    pub fn namespace(&self, path: &NamespacePath) -> Result<&Namespace, Refusal> {
+        let tenant = self.tenants.get(&path.tenant);
+        let namespaces = &tenant.ok_or(Refusal::UnknownTenant)?.namespaces;
+        let namespace = namespaces.get(&path.namespace);
+        namespace.ok_or(Refusal::UnknownNamespace)
+    }
+
     /// The position after the last command that this copy took.
     #[must_use]
     pub fn position(&self) -> Seq {
@@ -174,8 +167,8 @@ impl Cell {
 
     /// Every booking, the ones of the cell tenant first.
     pub fn bookings(&self) -> impl Iterator<Item = &Booking> + Clone {
-        let journals = self.tenants.values().flat_map(|one| one.journals.values());
-        let journals = journals.map(|entry| &entry.booking);
+        let journals = self.tenants.values().flat_map(Tenant::journals);
+        let journals = journals.map(|(_, _, entry)| &entry.booking);
         [&self.control, &self.election].into_iter().chain(journals)
     }
 
@@ -184,8 +177,8 @@ impl Cell {
         let own = [&self.control, &self.election];
         let own = own.into_iter().find(|one| one.journal == journal);
         let booking = own.or_else(|| {
-            let (tenant, name) = self.index.journal(journal)?;
-            Some(&self.tenants.get(tenant)?.journals.get(name)?.booking)
+            let (path, name) = self.index.journal(journal)?;
+            Some(&self.namespace(path).ok()?.journals.get(name)?.booking)
         });
         booking.filter(|one| one.tenant == tenant)
     }
@@ -197,8 +190,9 @@ impl Cell {
         let booking = if let Some(own) = own {
             own
         } else {
-            let (tenant, name) = self.index.journal(journal)?;
-            let journals = &mut self.tenants.get_mut(tenant)?.journals;
+            let (path, name) = self.index.journal(journal)?;
+            let namespaces = &mut self.tenants.get_mut(&path.tenant)?.namespaces;
+            let journals = &mut namespaces.get_mut(&path.namespace)?.journals;
             &mut journals.get_mut(name)?.booking
         };
         (booking.tenant == tenant).then_some(booking)
@@ -256,7 +250,30 @@ impl Cell {
         }))
     }
 
-    /// What `create(name)` in `tenant` under `request` asks the controller
+    /// What `create_namespace(path)` under `request` asks the controller to do.
+    ///
+    /// # Errors
+    ///
+    /// - [`Refusal::UnknownTenant`]: the cell has no such tenant.
+    /// - [`Refusal::NameTaken`]: another request created the namespace.
+    pub fn create_namespace(
+        &self,
+        path: &NamespacePath,
+        request: RequestId,
+    ) -> Result<Creation<()>, Refusal> {
+        let tenant = self.tenants.get(&path.tenant);
+        let tenant = tenant.ok_or(Refusal::UnknownTenant)?;
+        if let Some(known) = tenant.namespaces.get(&path.namespace) {
+            return repeated(known.request, request, (), known.at).map(Creation::Done);
+        }
+        Ok(Creation::Write(Command::CreateNamespace {
+            name: path.namespace.clone(),
+            request,
+            tenant: tenant.id,
+        }))
+    }
+
+    /// What `create(name)` in the namespace `path` under `request` asks the controller
     /// to do. `drawn` is a random id for a new journal. `answers` says which
     /// machines the controller knows to answer: only they are members. A
     /// machine that does not answer can be a spare when no other one is left.
@@ -264,20 +281,22 @@ impl Cell {
     /// # Errors
     ///
     /// - [`Refusal::UnknownTenant`]: the cell has no such tenant.
+    /// - [`Refusal::UnknownNamespace`]: the tenant has no such namespace.
     /// - [`Refusal::NameTaken`]: another request created the journal.
     /// - [`Refusal::UsedId`]: draw another id and ask again.
     /// - [`Refusal::TooFewMachines`]: fewer machines answer than a journal
     ///   has members. Ask again later.
     pub fn create(
         &self,
-        tenant: &TenantName,
+        path: &NamespacePath,
         name: &JournalName,
         request: RequestId,
         drawn: JournalId,
         answers: impl Fn(MachineId) -> bool,
     ) -> Result<Creation<JournalId>, Refusal> {
-        let tenant = self.tenants.get(tenant).ok_or(Refusal::UnknownTenant)?;
-        if let Some(known) = tenant.journals.get(name) {
+        let namespace = self.namespace(path)?;
+        let tenant = &self.tenants[&path.tenant];
+        if let Some(known) = namespace.journals.get(name) {
             let journal = known.booking.journal;
             return repeated(known.request, request, journal, known.at).map(Creation::Done);
         }
@@ -293,6 +312,7 @@ impl Cell {
         let booking = placement::place(wanted, machines, self.bookings(), &now, self.next_id)
             .ok_or(Refusal::TooFewMachines)?;
         Ok(Creation::Write(Command::Create {
+            namespace: path.namespace.clone(),
             name: name.clone(),
             request,
             booking,
@@ -384,19 +404,18 @@ impl Cell {
         }
     }
 
-    /// What a client needs to reach the journal `name` of `tenant`.
+    /// What a client needs to reach the journal `name` of the namespace `path`,
+    /// or `None` when the namespace has no such journal.
     ///
     /// # Errors
     ///
-    /// [`Refusal::UnknownTenant`] when the cell has no such tenant. `None`
-    /// when the tenant has no such journal.
+    /// The ones of [`Cell::namespace`].
     pub fn open(
         &self,
-        tenant: &TenantName,
+        path: &NamespacePath,
         name: &JournalName,
     ) -> Result<Option<Description>, Refusal> {
-        let tenant = self.tenants.get(tenant).ok_or(Refusal::UnknownTenant)?;
-        let entry = tenant.journals.get(name);
+        let entry = self.namespace(path)?.journals.get(name);
         Ok(entry.map(|entry| self.describe(&entry.booking)))
     }
 
@@ -483,29 +502,50 @@ impl Cell {
             return repeated(known.request, request, known.id, known.at).map(Done::CreatedTenant);
         }
         self.new_tenant_id(id)?;
+        let first = Namespace::born(request, at);
         let tenant = Tenant {
             id,
             request,
             at,
-            journals: BTreeMap::new(),
+            namespaces: BTreeMap::from([(NamespaceName::default(), first)]),
         };
         self.index.add_tenant(id, name.clone());
         self.tenants.insert(name, tenant);
         Ok(Done::CreatedTenant(Created { id, at }))
     }
 
+    fn found_namespace(
+        &mut self,
+        at: Seq,
+        name: NamespaceName,
+        request: RequestId,
+        tenant: TenantId,
+    ) -> Result<Done, Refusal> {
+        let tenant = self.index.tenant(tenant);
+        let tenant = tenant.and_then(|name| self.tenants.get_mut(name));
+        let namespaces = &mut tenant.ok_or(Refusal::UnknownTenant)?.namespaces;
+        if let Some(known) = namespaces.get(&name) {
+            return repeated(known.request, request, (), known.at).map(Done::CreatedNamespace);
+        }
+        namespaces.insert(name, Namespace::born(request, at));
+        Ok(Done::CreatedNamespace(Created { id: (), at }))
+    }
+
     fn book(
         &mut self,
         at: Seq,
+        namespace: NamespaceName,
         name: JournalName,
         request: RequestId,
         booking: Booking,
     ) -> Result<Done, Refusal> {
         let journal = booking.journal;
-        let owner = self.index.tenant(booking.tenant);
-        let owner = owner.ok_or(Refusal::UnknownTenant)?.clone();
-        let tenant = self.tenants.get(&owner).ok_or(Refusal::UnknownTenant)?;
-        if let Some(known) = tenant.journals.get(&name) {
+        let tenant = self.index.tenant(booking.tenant);
+        let path = NamespacePath {
+            tenant: tenant.ok_or(Refusal::UnknownTenant)?.clone(),
+            namespace,
+        };
+        if let Some(known) = self.namespace(&path)?.journals.get(&name) {
             let journal = known.booking.journal;
             return repeated(known.request, request, journal, known.at).map(Done::Created);
         }
@@ -516,15 +556,17 @@ impl Cell {
         self.next_id = booking
             .ids_from(self.next_id)
             .map_err(Refusal::BadBooking)?;
-        let tenant = self.tenants.get_mut(&owner);
-        let journals = &mut tenant.ok_or(Refusal::UnknownTenant)?.journals;
+        let tenant = self.tenants.get_mut(&path.tenant);
+        let namespaces = &mut tenant.ok_or(Refusal::UnknownTenant)?.namespaces;
+        let namespace = namespaces.get_mut(&path.namespace);
+        let journals = &mut namespace.ok_or(Refusal::UnknownNamespace)?.journals;
         let entry = JournalEntry {
             request,
             at,
             booking,
         };
         journals.insert(name.clone(), entry);
-        self.index.add_journal(journal, owner, name);
+        self.index.add_journal(journal, path, name);
         Ok(Done::Created(Created { id: journal, at }))
     }
 
@@ -616,9 +658,12 @@ impl Cell {
         if let Some((lost, _)) = machines.find(|(_, one)| !sockets.contains(&one.socket)) {
             return Err(Fault::NotInService(*lost));
         }
-        let entries = self.tenants.values().flat_map(|one| one.journals.values());
-        let written = self.tenants.values().map(|one| one.at);
-        let mut written = written.chain(entries.map(|entry| entry.at));
+        let tenants = self.tenants.values();
+        let namespaces = tenants.clone().flat_map(|one| one.namespaces.values());
+        let entries = tenants.clone().flat_map(Tenant::journals);
+        let written = tenants.map(|one| one.at);
+        let written = written.chain(namespaces.map(|one| one.at));
+        let mut written = written.chain(entries.map(|(_, _, entry)| entry.at));
         if self.next_id > LAST_ID + 1 || written.any(|at| !self.read(at)) {
             return Err(Fault::UsedId);
         }
@@ -627,9 +672,9 @@ impl Cell {
         }
         let mut tenants = BTreeSet::from([TenantId(0), self.control.tenant]);
         for tenant in self.tenants.values() {
-            let mut journals = tenant.journals.values();
-            if !tenants.insert(tenant.id) || journals.any(|entry| entry.booking.tenant != tenant.id)
-            {
+            let mut journals = tenant.journals();
+            let of_another = |entry: &JournalEntry| entry.booking.tenant != tenant.id;
+            if !tenants.insert(tenant.id) || journals.any(|(_, _, entry)| of_another(entry)) {
                 return Err(Fault::UsedId);
             }
         }
@@ -687,11 +732,17 @@ impl StateMachine for Cell {
                 request,
                 tenant,
             } => self.found(at, name, request, tenant),
+            Command::CreateNamespace {
+                name,
+                request,
+                tenant,
+            } => self.found_namespace(at, name, request, tenant),
             Command::Create {
+                namespace,
                 name,
                 request,
                 booking,
-            } => self.book(at, name, request, booking),
+            } => self.book(at, namespace, name, request, booking),
             Command::Seat {
                 tenant,
                 journal,
@@ -723,16 +774,7 @@ impl StateMachine for Cell {
         out.count(self.tenants.len());
         for (name, tenant) in &self.tenants {
             out.text(name.as_str());
-            out.u64(tenant.id.0);
-            out.u128(tenant.request.0);
-            out.u64(tenant.at.0);
-            out.count(tenant.journals.len());
-            for (name, entry) in &tenant.journals {
-                out.text(name.as_str());
-                out.u128(entry.request.0);
-                out.u64(entry.at.0);
-                out.booking(&entry.booking);
-            }
+            tenant.write(&mut out);
         }
         out.finish()
     }
@@ -759,21 +801,7 @@ impl StateMachine for Cell {
             election: input.booking()?,
             tenants: input.map(|input| {
                 let name = TenantName::new(input.text()?)?;
-                let tenant = Tenant {
-                    id: TenantId(input.u64()?),
-                    request: RequestId(input.u128()?),
-                    at: Seq(input.u64()?),
-                    journals: input.map(|input| {
-                        let name = JournalName::new(input.text()?)?;
-                        let entry = JournalEntry {
-                            request: RequestId(input.u128()?),
-                            at: Seq(input.u64()?),
-                            booking: input.booking()?,
-                        };
-                        Some((name, entry))
-                    })?,
-                };
-                Some((name, tenant))
+                Some((name, Tenant::read(input)?))
             })?,
             index: Index::default(),
         };

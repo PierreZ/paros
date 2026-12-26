@@ -1,12 +1,12 @@
 //! A cell: a group of machines that serves journals by name. The names are
-//! those of a tenant: two tenants can both have a journal `orders`.
+//! those of a namespace of a tenant: two namespaces can both have a journal `orders`.
 //!
 //! The state of a cell is one paros journal, the **control journal**. One
 //! machine at a time writes it, the **controller**; every machine folds it
 //! into the same [`Cell`]:
 //!
 //! ```text
-//! client -- create("acme", "orders") --> controller -- Command::Create --> control journal
+//! client -- create("acme/default", "orders") --> controller -- Command::Create --> control journal
 //!                                                                    |
 //!            every machine reads the control journal  <--------------+
 //!            and starts what the fold books on it (work)
@@ -17,6 +17,7 @@
 //!
 //! - [`command`]: what the controller writes, and the answers.
 //! - [`state`]: the fold, [`Cell`].
+//! - [`tenant`]: the namespaces of a tenant and their journals, [`Tenant`].
 //! - [`placement`]: which machines carry a new journal, [`Booking`].
 //! - [`shape`]: the quorum system of a journal and the count of each role,
 //!   [`Shape`].
@@ -45,16 +46,21 @@ pub mod reign;
 pub mod shape;
 pub mod state;
 pub mod team;
+pub mod tenant;
 #[cfg(test)]
 mod tests;
 
 pub use command::{Command, Created, Done, Refusal};
 pub use description::Description;
 pub use health::{Health, Report, View};
-pub use id::{BadId, CellId, JournalName, MachineId, RequestId, TenantId, TenantName, UniverseId};
+pub use id::{
+    BadId, CellId, JournalName, MachineId, NamespaceName, NamespacePath, RequestId, TenantId,
+    TenantName, UniverseId,
+};
 pub use machine::{Entry, Manifest, Start, Task, Work, lost, work};
 pub use placement::{Booking, Seats};
 pub use plan::{CellIds, Plan, WriteLimits};
 pub use reign::{Answer, Reign, Step, Turn};
 pub use shape::{IndexRole, IndexSeat, Shape};
-pub use state::{Cell, Creation, JournalEntry, Machine, Missing, Tenant};
+pub use state::{Cell, Creation, Machine, Missing};
+pub use tenant::{JournalEntry, Namespace, Tenant};

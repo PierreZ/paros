@@ -21,7 +21,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 
-use paros_control::cell::{Booking, Cell, MachineId, Shape, Task};
+use paros_control::cell::{Booking, Cell, MachineId, Shape, Task, Tenant};
 use paros_journal::config::Role;
 
 use crate::shape::diskless;
@@ -119,7 +119,8 @@ pub fn seen(cell: &Cell) -> Vec<&'static str> {
     let mut created = cell
         .tenants()
         .values()
-        .flat_map(|one| one.journals.values());
+        .flat_map(Tenant::journals)
+        .map(|(_, _, entry)| entry);
     let seen = [
         (
             cell.bookings().any(|one| losses(one) > 0),

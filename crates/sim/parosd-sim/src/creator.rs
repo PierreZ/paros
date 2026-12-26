@@ -78,8 +78,7 @@ pub(crate) struct Created {
 /// Every journal of the tenants of `cell`.
 pub(crate) fn journals(cell: &Cell) -> impl Iterator<Item = Created> {
     cell.tenants().iter().flat_map(|(name, tenant)| {
-        let journals = tenant.journals.values();
-        journals.map(move |entry| Created {
+        tenant.journals().map(move |(_, _, entry)| Created {
             tenant: name.clone(),
             entry: entry.clone(),
         })
@@ -213,7 +212,7 @@ impl Creator {
         let asked = asks.with(|state| state.journal.clone()).or_else(|| {
             let cell = self.cell();
             let mut tenants = cell.tenants().iter();
-            let (name, _) = tenants.find(|(_, tenant)| tenant.journals.is_empty())?;
+            let (name, _) = tenants.find(|(_, tenant)| tenant.journals().next().is_none())?;
             Some((name.clone(), self.request()))
         });
         let Some((tenant, request)) = asked else {

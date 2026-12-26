@@ -8,7 +8,8 @@ use paros_consensus::journal::{JournalId, Seq};
 use paros_control::cell::health::TaskHealth;
 use paros_control::cell::{
     Cell, CellId, CellIds, Created, Creation, Description, Done, JournalName, MachineId, Manifest,
-    Plan, Refusal, Report, RequestId, Task, TenantId, TenantName, UniverseId, View, WriteLimits,
+    NamespacePath, Plan, Refusal, Report, RequestId, Task, TenantId, TenantName, UniverseId, View,
+    WriteLimits,
 };
 use paros_protocol::{
     CatalogRef, CellControllerRef, CreateRequest, FormationRef, Health, ListRequest,
@@ -55,7 +56,7 @@ fn cell(limits: WriteLimits, journals: impl IntoIterator<Item = String>) -> Cell
     let mut cell = Cell::formed(&plan(limits));
     found(&mut cell, "acme", 2);
     for (id, journal) in (10..).zip(journals) {
-        let (acme, journal) = (tenant("acme"), name(&journal));
+        let (acme, journal) = (NamespacePath::default_of(tenant("acme")), name(&journal));
         let written = cell.create(&acme, &journal, RequestId(1), JournalId(id), |_| true);
         let Ok(Creation::Write(create)) = written else {
             panic!("a new name");
@@ -111,7 +112,7 @@ fn open_answers_the_journal() {
     let reply = answer::open(Some(&cell), &ask("orders"));
     assert_eq!(reply.status(), Status::Done);
     let described = Description::from_bytes(&reply.description);
-    let known = cell.open(&tenant("acme"), &name("orders"));
+    let known = cell.open(&NamespacePath::default_of(tenant("acme")), &name("orders"));
     assert_eq!(described, known.expect("a known tenant"));
     let bad = answer::open(Some(&cell), &ask("no name"));
     assert_eq!(bad.status(), Status::BadRequest);
@@ -132,9 +133,8 @@ fn a_long_list_comes_in_pages() {
     let mut names: Vec<&str> = first.page.iter().map(|one| one.name.as_str()).collect();
     names.extend(second.page.iter().map(|one| one.name.as_str()));
     let known: Vec<&str> = cell.tenants()[&tenant("acme")]
-        .journals
-        .keys()
-        .map(JournalName::as_str)
+        .journals()
+        .map(|(_, name, _)| name.as_str())
         .collect();
     assert_eq!(names, known);
 }

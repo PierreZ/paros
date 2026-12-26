@@ -114,7 +114,9 @@ struct Inner {
 /// The request of a record of the control journal.
 fn request(record: &[u8]) -> Option<RequestId> {
     match command(record)? {
-        Command::Create { request, .. } | Command::CreateTenant { request, .. } => Some(request),
+        Command::Create { request, .. }
+        | Command::CreateNamespace { request, .. }
+        | Command::CreateTenant { request, .. } => Some(request),
         _ => None,
     }
 }
@@ -731,7 +733,9 @@ pub fn instead_of_request(record: &[u8], other: &Command) -> Option<Vec<u8>> {
 pub fn other_request(record: &[u8]) -> Option<Vec<u8>> {
     let mut command = command(record)?;
     match &mut command {
-        Command::Create { request, .. } | Command::CreateTenant { request, .. } => {
+        Command::Create { request, .. }
+        | Command::CreateNamespace { request, .. }
+        | Command::CreateTenant { request, .. } => {
             request.0 = !request.0;
         }
         _ => return None,

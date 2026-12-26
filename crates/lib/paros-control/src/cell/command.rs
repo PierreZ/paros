@@ -13,7 +13,7 @@ use paros_consensus::journal::{JournalId, Seq};
 use paros_consensus::membership::MatchmakerId;
 
 use super::bytes::{Reader, Writer};
-use super::id::{JournalName, MachineId, RequestId, TenantId, TenantName};
+use super::id::{JournalName, MachineId, NamespaceName, RequestId, TenantId, TenantName};
 use super::placement::{Booking, Fault};
 use super::shape::IndexSeat;
 
@@ -33,8 +33,8 @@ pub enum Command {
         /// newer machine out of service.
         replaces: Option<MachineId>,
     },
-    /// The tenant `name` is born with the id that the controller drew. Safe
-    /// to repeat under the same `request`.
+    /// The tenant `name` is born with the id that the controller drew, and
+    /// with the namespace `default`. Safe to repeat under the same `request`.
     CreateTenant {
         /// The name of the tenant.
         name: TenantName,
@@ -43,14 +43,26 @@ pub enum Command {
         /// The id. The fold refuses one that the cell used before.
         tenant: TenantId,
     },
-    /// The journal `name` is born in the tenant of `booking`, on its
-    /// machines. Safe to repeat under the same `request`.
+    /// The namespace `name` is born in `tenant`. Safe to repeat under the same
+    /// `request`.
+    CreateNamespace {
+        /// The name of the namespace in its tenant.
+        name: NamespaceName,
+        /// The request of the client.
+        request: RequestId,
+        /// The tenant.
+        tenant: TenantId,
+    },
+    /// The journal `name` is born in `namespace` of the tenant of `booking`, on
+    /// its machines. Safe to repeat under the same `request`.
     ///
     /// The controller draws the id of the journal and places it, and the
     /// record carries the result: a later version may place in another way, and the fold of
     /// an old record stays the same.
     Create {
-        /// The name of the journal in its tenant.
+        /// The namespace of the journal.
+        namespace: NamespaceName,
+        /// The name of the journal in its namespace.
         name: JournalName,
         /// The request of the client.
         request: RequestId,
@@ -99,6 +111,9 @@ pub enum Done {
     Registered,
     /// The tenant exists. A repeat gets the same answer.
     CreatedTenant(Created<TenantId>),
+    /// The namespace exists. It has no id of its own. A repeat gets the same
+    /// answer.
+    CreatedNamespace(Created<()>),
     /// The journal exists. A repeat gets the same answer.
     Created(Created<JournalId>),
     /// The machine has the seats.
@@ -108,12 +123,14 @@ pub enum Done {
 /// Why a command changed nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// Another request already created a tenant, or a journal of the same
-    /// tenant, with this name.
+    /// Another request already created a tenant, a namespace of the same tenant
+    /// or a journal of the same namespace, with this name.
     NameTaken,
     /// The cell has no such tenant.
     UnknownTenant,
-    /// The tenant has no such journal.
+    /// The tenant has no such namespace.
+    UnknownNamespace,
+    /// The namespace has no such journal.
     UnknownJournal,
     /// The id of the new tenant or journal is not new, or is zero: draw
     /// another one.
@@ -143,7 +160,8 @@ impl fmt::Display for Refusal {
         match self {
             Self::NameTaken => f.write_str("another request took this name"),
             Self::UnknownTenant => f.write_str("the cell has no such tenant"),
-            Self::UnknownJournal => f.write_str("the tenant has no such journal"),
+            Self::UnknownJournal => f.write_str("the namespace has no such journal"),
+            Self::UnknownNamespace => f.write_str("the tenant has no such namespace"),
             Self::UsedId => f.write_str("the id is not new"),
             Self::TooFewMachines => f.write_str("too few machines answer to carry a journal"),
             Self::BadBooking(fault) => write!(f, "the booking does not fit the cell: {fault}"),
@@ -162,6 +180,7 @@ const REGISTER: u8 = 1;
 const CREATE: u8 = 2;
 const CREATE_TENANT: u8 = 3;
 const SEAT: u8 = 4;
+const CREATE_NAMESPACE: u8 = 5;
 
 impl Command {
     /// The bytes of the command in a record.
@@ -189,12 +208,24 @@ impl Command {
                 out.u128(request.0);
                 out.u64(tenant.0);
             }
+            Self::CreateNamespace {
+                name,
+                request,
+                tenant,
+            } => {
+                out.u8(CREATE_NAMESPACE);
+                out.text(name.as_str());
+                out.u128(request.0);
+                out.u64(tenant.0);
+            }
             Self::Create {
+                namespace,
                 name,
                 request,
                 booking,
             } => {
                 out.u8(CREATE);
+                out.text(namespace.as_str());
                 out.text(name.as_str());
                 out.u128(request.0);
                 out.booking(booking);
@@ -236,7 +267,13 @@ impl Command {
                 request: RequestId(input.u128()?),
                 tenant: TenantId(input.u64()?),
             },
+            CREATE_NAMESPACE => Self::CreateNamespace {
+                name: NamespaceName::new(input.text()?)?,
+                request: RequestId(input.u128()?),
+                tenant: TenantId(input.u64()?),
+            },
             CREATE => Self::Create {
+                namespace: NamespaceName::new(input.text()?)?,
                 name: JournalName::new(input.text()?)?,
                 request: RequestId(input.u128()?),
                 booking: input.booking()?,
