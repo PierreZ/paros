@@ -348,6 +348,8 @@ impl Watch for Watched {
                 Some(whole) => network.judging(whole),
                 None => network,
             }
+        } else if matches!(task.role, Role::Controller(_)) {
+            network.of_controller()
         } else {
             network
         };

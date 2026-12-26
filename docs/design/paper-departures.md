@@ -653,7 +653,7 @@ configuration"). A node also takes a configuration from a matchmaker's `Released
   `a_late_nack_of_a_spare_does_not_depose_the_leader`, and the journal simulation, whose settle
   judge turns red without the keep-alive.
   No model checked it.
-- **M16. A node with no leader asks the matchmakers whom to contact.** Neither paper says how a
+- **M16. A task that hears no node asks the matchmakers and the controllers whom to contact.** Neither paper says how a
   machine that joins finds the live nodes: MMP §4 has an external service that knows them. paros: a
   node of paros-journal that knows no leader asks the matchmakers for their feedback at each announce
   period, as a handle and a batcher do after a silence (D9). It learns the addresses of the members of
@@ -670,15 +670,16 @@ configuration"). A node also takes a configuration from a matchmaker's `Released
 
   The matchmakers that such a task knows may all be lost too: each handover replaces one, and the
   task saw none of the handovers. So a node, a handle and a batcher ask the controllers of the
-  journal at the same time (`AddressBook::guides`), and a controller passes on the last feedback of
-  each matchmaker that it heard (`paros-journal/src/task/controller.rs`, `guide`). The controller is
+  journal at the same time (`AddressBook::guides`), and a controller passes on the
+  feedback with the newest set, the newest reconfiguration and the newest registration that it
+  heard from a matchmaker (`paros-journal/src/task/controller.rs`, `guide`). The controller is
   the external service of MMP §4: each new node and each new matchmaker announces itself to it. The
   answer is the same feedback, and serves only to know whom to contact. The limit: the list of
   controllers of a `JournalConfig` is fixed. A task that knows only lost nodes, lost matchmakers
   and controllers that are down gets no answer: a call of a handle ends as unknown, the next one
-  asks again, and the task goes on once one controller runs again at its address. When every
-  controller moved to another address, the task needs a new `JournalConfig`: a client of a cell
-  gets it from the cell. Check: `a_read_finds_the_members_through_a_controller`,
+  asks again, and the task goes on once one controller runs again at its address. A cell that
+  replaces a controller gives the new one a new id and a new address, so a task whose controllers
+  were all replaced needs a new `JournalConfig` (`known-limits.md`). Check: `a_read_finds_the_members_through_a_controller`,
   `a_batcher_with_no_live_matchmaker_asks_the_controllers`,
   `a_node_that_knows_only_lost_matchmakers_asks_the_controllers` and
   `a_controller_tells_a_task_what_the_matchmakers_said`.

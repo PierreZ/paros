@@ -556,7 +556,7 @@ impl Recorder {
     }
 
     /// The task of this recorder.
-    fn task(&self) -> TaskId {
+    pub(crate) fn task(&self) -> TaskId {
         TaskId(u16::try_from(self.acceptor.0).expect("a task id fits in 16 bits"))
     }
 

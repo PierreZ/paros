@@ -156,7 +156,7 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
     again as a new node under a new id: each configuration carries the address of each member,
     and a new node announces itself to the controllers and, while it knows no leader or is a
     spare, to the nodes it knows, which admit it to their pool and pass it on to the leader; with
-    no leader it also asks the matchmakers and the controllers where the members are
+    no leader it also asks the matchmakers and the controllers where the members are (M16)
     (#1869 (pool refills)). The pool that an
     announcement grows lives in memory: a node that restarts forgets a new node that no
     configuration it stores names, until the new node, which then hears no leader, announces
@@ -172,6 +172,15 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
     machine of the lost one. So each loss declares every shard that names the lost one again,
     without it and with as many copies to keep (`Listed` of `paros_journal::shard`), before the
     new one runs.
+  - **A task finds the members only through a task that it knows.** A handle, a batcher or a node
+    starts from a `JournalConfig`, whose list of controllers is fixed, and asks the nodes, the
+    matchmakers and the controllers that it knows (M16 of `paper-departures.md`). When all of them
+    were replaced since that configuration, it finds nobody, and each call of a handle ends as
+    unknown. In a cell, the configuration comes from the description of the journal, which names
+    the tasks of today. A call of `paros_client::Journal` that gets no answer opens the journal
+    again with the description of today, except while an append has no answer. A handle that a
+    program keeps by itself, and a task that already runs, get no newer description
+    (#2286 (move a diskless seat)).
   - **One journal for each set of tasks.** A `JournalConfig` names one `JournalId`, and each
     task (a node, a matchmaker, a controller) serves that journal alone. A runtime of
     paros-journal-moonpool can carry the tasks of many journals, each at its own address. A

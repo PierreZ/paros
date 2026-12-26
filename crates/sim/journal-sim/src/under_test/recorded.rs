@@ -49,6 +49,7 @@ use paros_journal_moonpool::storage::{NodeImage, NodeRecord};
 use super::agreement::Agreement;
 use super::held::HeldSlots;
 use super::lossy::{Damaged, LostBase};
+use super::matchmaker_task;
 use super::translate;
 use super::whole::WholeReports;
 use crate::event::{AcceptorId, Ballot, LeadReport, MatchmakerRef, MatchmakerReport, NodeReport};
@@ -338,6 +339,9 @@ pub struct RecordedNetwork<N> {
     pub whole: Option<WholeReports>,
     /// The judge of the watermarks, for a node or a replica.
     pub held: Option<HeldSlots>,
+    /// The task is a controller. The feedback of a matchmaker that it sends
+    /// is one that it passes on, and no report.
+    pub controller: bool,
 }
 
 impl<N> RecordedNetwork<N> {
@@ -351,6 +355,16 @@ impl<N> RecordedNetwork<N> {
             last: std::sync::Mutex::new(None),
             whole: None,
             held: None,
+            controller: false,
+        }
+    }
+
+    /// The same network, of a controller.
+    #[must_use]
+    pub fn of_controller(self) -> Self {
+        Self {
+            controller: true,
+            ..self
         }
     }
 
@@ -519,7 +533,12 @@ impl<N: Network> Network for RecordedNetwork<N> {
             Packet::Feedback {
                 feedback: Feedback::Matchmaker(feedback),
                 ..
-            } => {
+            } if !self.controller => {
+                assert_eq!(
+                    matchmaker_task(feedback.id),
+                    self.recorder.task(),
+                    "a matchmaker reports itself"
+                );
                 self.report(Report::Matchmaker(matchmaker_report(feedback)));
             }
             _ => {}

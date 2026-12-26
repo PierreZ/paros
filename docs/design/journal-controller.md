@@ -145,10 +145,11 @@ A new machine can come when every node of its `JournalConfig` is lost: its annou
 reach no live node. A node that knows no leader therefore asks the matchmakers for their
 feedback, which names the newest registration and the newest reconfiguration that each one keeps,
 learns where the members of both are, and announces itself to them. A handle or a batcher that gets
-no answer in time asks the matchmakers the same way. The matchmakers that a task knows may all be
-lost too, so it asks the controllers with them, and a controller passes on the last feedback of
-each matchmaker. Each needs both: a late campaign can register
-an old configuration above the reconfiguration that names the live members. The refusal of a
+no answer in time asks the matchmakers the same way. Each needs the newest
+registration and the newest reconfiguration: a late campaign can register
+an old configuration above the reconfiguration that names the live members. The matchmakers that a
+task knows may all be lost too, so it asks the controllers with them, and a controller passes on
+the newest feedback of the matchmakers. The refusal of a
 campaign is not enough for a node: `Released` and `Retired` name a configuration, but
 `BelowWatermark` names none, and a floor that rises with each new leader can refuse one campaign
 after the other.

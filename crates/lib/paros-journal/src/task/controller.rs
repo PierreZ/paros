@@ -5,7 +5,8 @@
 //! At each beat the controller ages its view, asks every node and every
 //! matchmaker of the journal for its feedback ([`Packet::AskFeedback`]),
 //! and evaluates the rules once. Between two beats it keeps each feedback
-//! that arrives ([`Packet::Feedback`]). An order of the rules becomes the
+//! that arrives ([`Packet::Feedback`]), and answers a task that hears no
+//! node with the newest feedback of the matchmakers. An order of the rules becomes the
 //! call that an operator makes: a reconfiguration to the leader, a
 //! retirement or a step down to the node. A reconfiguration leaves only
 //! once all but the failures that its target tolerates answered an ask
@@ -384,7 +385,8 @@ impl<'a, N: Network> Controller<'a, N> {
 
     /// Keeps a feedback, and the spares of a reconfiguration refused as
     /// retired; steps an answer of a matchmaker to the handover; answers
-    /// the handover call of an operator. Every other packet is not for a
+    /// the handover call of an operator; tells a task that hears no node
+    /// whom to contact. Every other packet is not for a
     /// controller (the other answers to an order included: the next
     /// feedback shows what it did).
     async fn take(&mut self, packet: Packet) {
@@ -510,19 +512,39 @@ impl<'a, N: Network> Controller<'a, N> {
         self.send_proven().await;
     }
 
-    /// Passes the last feedback of each matchmaker on to the task at `to`: a
-    /// handle, a batcher or a node that hears no node, and that may know only
-    /// lost matchmakers ([`AddressBook::guides`]). A feedback may be old. It
-    /// tells the task whom to contact, and decides nothing.
+    /// Tells the task at `to` where the members are, with the last feedback
+    /// of the matchmakers: a handle, a batcher or a node that hears no node,
+    /// and that may know only lost matchmakers ([`AddressBook::guides`]).
+    ///
+    /// The view keeps the feedback of every matchmaker that this run heard,
+    /// the lost ones too. So three are enough: the one with the newest set,
+    /// the one with the newest reconfiguration and the one with the newest
+    /// registration ([`learn_members`](crate::task::learn_members)). They tell
+    /// the task whom to contact, and decide nothing.
+    ///
+    /// A controller gets no answer: it would take an old feedback for a new
+    /// one.
     async fn guide(&self, to: &Address, ask: u64) {
-        for heard in self.view.matchmakers().values() {
+        if self.addresses.controllers().contains(to) {
+            return;
+        }
+        let heard = || self.view.matchmakers().values().map(|aged| &aged.feedback);
+        let ballot = |of: &Option<(Ballot, _)>| of.as_ref().map(|(ballot, _)| *ballot);
+        let newest = [
+            heard().max_by_key(|feedback| feedback.set.generation),
+            heard().max_by_key(|feedback| ballot(&feedback.reconfigured)),
+            heard().max_by_key(|feedback| ballot(&feedback.registered)),
+        ];
+        let newest = newest.into_iter().flatten();
+        let newest: BTreeMap<_, _> = newest.map(|feedback| (feedback.id, feedback)).collect();
+        for feedback in newest.into_values() {
             probe!(
                 reachable,
                 "paros-journal: a controller tells a task whom to contact"
             );
             let packet = Packet::Feedback {
                 ask,
-                feedback: Feedback::Matchmaker(Box::new(heard.feedback.clone())),
+                feedback: Feedback::Matchmaker(Box::new(feedback.clone())),
             };
             let _ = self.network.send(to, packet).await;
         }
@@ -1703,7 +1725,8 @@ mod tests {
     }
 
     /// A task that knows only lost matchmakers asks the controller, which
-    /// passes on what each matchmaker told it last.
+    /// passes on the newest that the matchmakers told it, and not the
+    /// feedback of each matchmaker that it ever heard.
     #[test]
     fn a_controller_tells_a_task_what_the_matchmakers_said() {
         let config = journal();
@@ -1726,9 +1749,60 @@ mod tests {
             sent.iter().map(to_client).collect::<Vec<_>>()
         };
         assert!(answers(&mut controller).is_empty(), "it heard none yet");
+        let at = |round| {
+            let config = AcceptorConfig::new(vec![NodeId(1)], QuorumSystem::Majority);
+            let ballot = Ballot {
+                round,
+                ..Ballot::zero()
+            };
+            Some((ballot, config))
+        };
+        // Matchmaker 0 has the newest reconfiguration, matchmaker 1 the
+        // newest registration, and matchmaker 2 the newest set.
+        for (id, generation, reconfigured, registered) in [
+            (0, 0, at(5), at(5)),
+            (1, 0, at(3), at(9)),
+            (2, 1, None, None),
+        ] {
+            let Packet::Feedback {
+                ask,
+                feedback: Feedback::Matchmaker(mut feedback),
+            } = matchmaker_packet(id, &[])
+            else {
+                unreachable!("the feedback of a matchmaker");
+            };
+            feedback.set.generation = MatchmakerGeneration(generation);
+            feedback.reconfigured = reconfigured;
+            feedback.registered = registered;
+            let feedback = Feedback::Matchmaker(feedback);
+            take(&mut controller, Packet::Feedback { ask, feedback });
+        }
+        let each = [0, 1, 2].map(MatchmakerId);
+        assert_eq!(answers(&mut controller), each);
+        // A later answer of matchmaker 2 is the newest in all three.
+        let mut newest = controller.view.matchmakers()[&MatchmakerId(2)]
+            .feedback
+            .clone();
+        newest.reconfigured = at(10);
+        newest.registered = at(10);
+        controller.view.observe_matchmaker(newest);
+        assert_eq!(answers(&mut controller), [MatchmakerId(2)]);
+    }
+
+    /// The answer to a lost task carries old feedback. A controller would
+    /// take it for a new one, so it gets none.
+    #[test]
+    fn a_controller_guides_no_controller() {
+        let config = journal().with_controllers([(NodeId(100), Address::from("controller"))]);
+        let mut controller = controller(&config);
         take(&mut controller, matchmaker_packet(0, &[]));
-        take(&mut controller, matchmaker_packet(2, &[]));
-        assert_eq!(answers(&mut controller), [MatchmakerId(0), MatchmakerId(2)]);
+        controller.network.0.borrow_mut().clear();
+        let ask = Packet::AskFeedback {
+            reply_to: Address::from("controller"),
+            ask: FIRST_ASK,
+        };
+        take(&mut controller, ask);
+        assert!(controller.network.0.borrow().is_empty());
     }
 
     /// A matchmaker that joined the journal under a new id announces

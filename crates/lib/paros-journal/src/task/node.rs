@@ -209,9 +209,12 @@ struct Node<'a, S, N, C, M: Metrics> {
     waits: bool,
     /// For each controller and each node, by its address, the tick of its
     /// last ask for feedback (a controller), or of the last announcement
-    /// to it ([`Node::announce`]). For each matchmaker, the tick of the last
-    /// ask of this node for its feedback.
+    /// to it ([`Node::announce`]).
     asked: BTreeMap<Address, u64>,
+    /// For each matchmaker and each controller, by its address, the tick
+    /// when this node last asked it where the members are
+    /// ([`Node::announce`]).
+    guided: BTreeMap<Address, u64>,
     /// The ballot of the configuration in force that the book last learned
     /// the addresses of ([`Node::learn_from_core`]).
     learned: Option<Ballot>,
@@ -369,6 +372,7 @@ where
         rests: Rests::default(),
         waits: false,
         asked: BTreeMap::new(),
+        guided: BTreeMap::new(),
         learned: None,
         relayed_to: BTreeMap::new(),
         patience,
@@ -1282,11 +1286,12 @@ where
         self.taken
             .retain(|_, since| now.saturating_sub(*since) <= keep);
         // An announcement or an ask older than the announce period is the
-        // same as none ([`announce_to`]): it is dropped, so the map holds
+        // same as none ([`announce_to`]): it is dropped, so each map holds
         // only the addresses of one period.
         let every = self.config.tunables.announce_ticks();
-        self.asked
-            .retain(|_, since| now.saturating_sub(*since) < every);
+        for asked in [&mut self.asked, &mut self.guided] {
+            asked.retain(|_, since| now.saturating_sub(*since) < every);
+        }
         // A tick can end a CheckQuorum window, so the members that hold the
         // log can change with no batch to persist.
         self.declare();
@@ -1312,20 +1317,17 @@ where
         let now = self.core.ticks();
         if self.core.leader().is_none() {
             let every = self.config.tunables.announce_ticks();
-            let mut guides = announce_to(self.book.matchmakers().values(), &self.asked, now, every);
+            let guides = announce_to(&self.book.guides(), &self.guided, now, every);
             if let Some(me) = self.book.get(self.id).cloned()
                 && !guides.is_empty()
             {
                 for address in &guides {
-                    self.asked.insert(address.clone(), now);
+                    self.guided.insert(address.clone(), now);
                 }
                 probe!(
                     reachable,
                     "paros-journal: a node that knows no leader asks the matchmakers"
                 );
-                // The ask of a controller is not noted: `asked` holds when
-                // that controller last asked this node.
-                guides.extend_from_slice(self.book.controllers());
                 ask_for_members(&self.network, guides, &me).await;
             }
         }

@@ -257,8 +257,8 @@ impl<'a> Lane<'a> {
 
     /// Sends a copy that a handle sent again to every node of the journal,
     /// alone in its batch: the node that leads takes it, and each other
-    /// node gives it back with its hint. The matchmakers name the members
-    /// that the batcher does not know, for the next copy.
+    /// node gives it back with its hint. The matchmakers and the controllers
+    /// name the members that the batcher does not know, for the next copy.
     async fn ask_every_node<N: Network>(
         &mut self,
         network: &N,

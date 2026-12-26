@@ -596,7 +596,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
     /// As [`Self::members`].
     pub async fn members_from_any(&self) -> Result<Members, CallError> {
         let nodes = self.inner.nodes().into_iter().enumerate();
-        // One of them asks the matchmakers for them all.
+        // One of them asks the matchmakers and the controllers for them all.
         let ask = |(at, node)| Box::pin(self.ask_from(node, ClientCall::Members, at == 0));
         let mut asks: Vec<_> = nodes.map(ask).collect();
         let first = std::future::poll_fn(|cx| {
@@ -742,7 +742,8 @@ impl<N: Network, C: Clock> Handle<N, C> {
     /// operator now names in a [`Handle::reconfigure`] (#1869 (pool
     /// refills)). A node that the handle knows keeps its address. The
     /// handle also learns a node from a hint, from a configuration that a
-    /// node sends it, and from the matchmakers when it hears no node.
+    /// node sends it, and from the matchmakers and the controllers when it
+    /// hears no node.
     pub fn admit(&self, node: NodeId, address: Address) {
         self.inner.book().admit(node, address);
     }
@@ -1083,7 +1084,8 @@ impl<N: Network, C: Clock> Handle<N, C> {
     }
 
     /// As [`Self::ask`], from the node `target` on. It gives the node that answered too.
-    /// With `learns`, it asks the matchmakers for the nodes while no answer comes.
+    /// With `learns`, it asks the matchmakers and the controllers for the nodes
+    /// while no answer comes.
     async fn ask_from(
         &self,
         mut target: NodeId,
@@ -1121,8 +1123,8 @@ impl<N: Network, C: Clock> Handle<N, C> {
             };
             let _ = inner.network.send(&address, packet).await;
             // The node may be lost, and each node that the handle knows with
-            // it: the handle asks the matchmakers after each re-send period
-            // with no answer, so it learns the live nodes also when the
+            // it: the handle asks the matchmakers and the controllers after
+            // each re-send period with no answer, so it learns the live nodes also when the
             // caller drops the call before the deadline.
             let mut left = left;
             let answer = loop {
@@ -2226,8 +2228,8 @@ mod tests {
             .poll(&mut Context::from_waker(Waker::noop()))
     }
 
-    /// Whether `to` is a matchmaker: a handle that hears no node asks them
-    /// where the members are.
+    /// Whether `to` is a matchmaker or the controller: a handle that hears no
+    /// node asks them where the members are.
     fn is_guide(to: &Address) -> bool {
         to.0.starts_with("matchmaker-") || to.0 == "controller"
     }

@@ -67,8 +67,8 @@ impl AddressBook {
 
     /// Whom a task that hears no node asks where the members are: every
     /// known matchmaker, then every controller. Each known matchmaker may be
-    /// lost for good, as each known node may. A controller stays at its
-    /// address, and passes on what the live matchmakers told it.
+    /// lost for good, as each known node may. A controller that restarts keeps
+    /// its address, and passes on what the live matchmakers told it.
     #[must_use]
     pub fn guides(&self) -> Vec<Address> {
         let matchmakers = self.matchmakers.values();
