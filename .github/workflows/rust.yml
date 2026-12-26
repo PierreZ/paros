@@ -303,7 +303,7 @@ jobs:
   # `.cargo/mutants.toml`). A surviving mutant fails the job: add the test
   # that sees it. A push to main runs none: its pull request ran them. The
   # step that runs the mutants has 40 minutes of the 45 of the job
-  # (`scripts/mutants-plan.sh` holds the measure): a step that runs out of its
+  # (`scripts/mutants-plan.sh`): a step that runs out of its
   # time fails and the next step shows what the shard ended, and a job that
   # runs out of time is only cancelled.
   mutants:

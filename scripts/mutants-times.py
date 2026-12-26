@@ -6,7 +6,8 @@
 `scripts/mutants.sh` runs it after cargo-mutants, and the `mutants` job of
 `.github/workflows/rust.yml` runs it when a shard fails or runs out of its
 time: cargo-mutants writes the file again after each mutant, so a shard that
-was cut still shows the mutants that it ended. The next measure of the shards
+was cut still shows the mutants that its last pass ended (the lines of an
+earlier pass are above in the log). The next measure of the shards
 (`scripts/mutants-plan.sh`) starts from these lines.
 """
 
