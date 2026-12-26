@@ -235,12 +235,13 @@ impl Replica {
             clients: self.base.clients.clone(),
         });
         cut.first = first;
-        while cut.rolled < first
-            && let Some((_, command)) = log.record(cut.rolled)
-        {
-            let outcomes = self.outcomes_at(cut.rolled).unwrap_or_default();
+        for slot in (cut.rolled.0..first.0).map(Slot) {
+            let Some((_, command)) = log.record(slot) else {
+                break;
+            };
+            let outcomes = self.outcomes_at(slot).unwrap_or_default();
             roll_clients(&mut cut.clients, command, outcomes);
-            cut.rolled = Slot(cut.rolled.0 + 1);
+            cut.rolled = Slot(slot.0 + 1);
         }
         let done = cut.rolled == first;
         probe!(

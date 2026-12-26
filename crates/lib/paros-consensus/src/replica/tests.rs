@@ -870,3 +870,12 @@ fn a_truncation_frees_the_rows_of_the_index() {
     assert_eq!(r.accepted.len(), 10);
     assert!(r.accepted.capacity() < 100, "the dropped rows are freed");
 }
+
+/// A window past the fold names records that no fold judged.
+#[test]
+#[should_panic(expected = "the window lies between the floor and the fold")]
+fn a_window_past_the_fold_fails_the_check() {
+    let mut r = replica(&[Command::Noop]);
+    r.replica.window = Slot(99);
+    r.replica.assert_window_invariants();
+}
