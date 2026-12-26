@@ -22,7 +22,7 @@ use crate::program::DONE_UNDER_FAULTS;
 use crate::whole::Part;
 
 /// What every level must do.
-const ALWAYS: [&str; 52] = [
+const ALWAYS: [&str; 51] = [
     "journal created after the faults",
     "chain: a client lost its place",
     "chain: a client left in a write",
@@ -73,7 +73,6 @@ const ALWAYS: [&str; 52] = [
     OF_THE_JOURNALS,
     OF_A_WINDOW,
     NO_WINDOW,
-    OF_THE_SPACE,
     IDLE,
 ];
 
@@ -101,7 +100,14 @@ struct Wanted {
     counts: &'static [&'static str],
 }
 
-const WANTED: [Wanted; 11] = [
+const WANTED: [Wanted; 12] = [
+    // A disk has a size only while the faults run, and a controller seldom ends a round
+    // of its health check then at the other levels.
+    Wanted {
+        level: Level::Calm,
+        machines: MACHINES,
+        counts: &[OF_THE_SPACE],
+    },
     Wanted {
         level: Level::Calm,
         machines: MACHINES,

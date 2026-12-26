@@ -243,9 +243,7 @@ pub(crate) fn judge_status(ctx: &SimContext, record: &Record, said: &[MachineLin
     for line in said {
         let load = line.load.as_ref();
         // The numbers of another one are old, and the world can have forgotten them.
-        let Some(load) =
-            load.filter(|_| line.state == MachineState::Answers && line.heard != Some(false))
-        else {
+        let Some(load) = load.filter(|_| line.heard == Some(true)) else {
             continue;
         };
         if let Some(why) = lie(ctx, record, line.id, load, is_new) {

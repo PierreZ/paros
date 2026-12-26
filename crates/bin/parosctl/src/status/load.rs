@@ -6,16 +6,16 @@
 use paros_control::cell::{Load, Room};
 use serde_json::{Value as Json, json};
 
-use super::{MachineLine, MachineState};
+use super::MachineLine;
 
 /// Whether the numbers of `line` are from before the controller stopped hearing the
 /// node: they come from its health check.
 fn is_old(line: &MachineLine) -> bool {
-    line.state != MachineState::Answers || line.is_unheard()
+    line.heard != Some(true)
 }
 
-/// What the line of a node that is up says of its load. The numbers of another one
-/// are old, and only the section of the node gives them.
+/// What the line of a node that the controller hears says of its load. The numbers of
+/// another one are old, and only the section of the node gives them.
 pub(super) fn facts(line: &MachineLine) -> Vec<String> {
     let Some(load) = line.load.as_ref().filter(|_| !is_old(line)) else {
         return Vec::new();

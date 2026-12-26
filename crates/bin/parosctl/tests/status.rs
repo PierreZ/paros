@@ -557,6 +557,30 @@ fn the_controller_gives_the_state_of_a_machine() {
 /// The answer of a node to the tool is a fact. The word of the controller says only that
 /// it heard none.
 #[test]
+fn a_load_is_old_when_the_controller_does_not_hear_the_node() {
+    const TITLE: &str = "\nLoad:\n";
+    const OLD: &str = "\nLoad, when the controller last heard the node:\n";
+    let page = |facts: &Facts| {
+        let level = Level::Node { node: socket(2) };
+        view(&level, facts).expect("an answer").0
+    };
+    let is_old = |facts: &Facts| page(facts).json["load"]["is_old"].clone();
+    let mut facts = well();
+    assert!(page(&facts).text.contains(TITLE));
+    assert_eq!(is_old(&facts), false);
+    // The tool does not reach the node, and the controller does.
+    facts.asked.insert(socket(2), Asked::Silent);
+    assert!(page(&facts).text.contains(TITLE), "{}", page(&facts).text);
+    assert_eq!(is_old(&facts), false);
+    // The other way round.
+    let mut facts = well();
+    set_health(&mut facts, 2, Health::Silent);
+    facts.heard.insert(id(2), BTreeSet::new());
+    assert!(page(&facts).text.contains(OLD), "{}", page(&facts).text);
+    assert_eq!(is_old(&facts), true);
+}
+
+#[test]
 fn a_node_that_answers_is_up_when_the_controller_does_not_hear_it() {
     let mut facts = well();
     set_health(&mut facts, 3, Health::Silent);

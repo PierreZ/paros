@@ -222,7 +222,8 @@ pub struct MachineLine {
     /// Whether it is the controller.
     pub controller: bool,
     /// How busy it was when it last answered the controller, or `None` when no
-    /// controller says it. It is old when the machine does not answer.
+    /// controller says it. It is old when the controller does not hear the
+    /// machine.
     pub load: Option<Load>,
 }
 
