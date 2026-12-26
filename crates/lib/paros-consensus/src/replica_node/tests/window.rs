@@ -14,7 +14,7 @@ use crate::journal::{
 use crate::membership::ReplicaId;
 use crate::replica::{ChosenLog, Committed, LogRead};
 use crate::replica_node::ReplicaNode;
-use crate::types::{Ballot, NodeId, Slot, Value, Weigh};
+use crate::types::{Ballot, NodeId, Slot, Value};
 use std::collections::BTreeMap;
 
 const SMALL: Limits = Limits {
@@ -251,7 +251,7 @@ fn agrees_with_its_twin(restarts: bool) {
         let mut rng = seed;
         // No memory for old records, or a few bytes.
         let limits = Limits {
-            window_bytes: [0, 40, 150, 400][usize::try_from(seed % 4).expect("an index")],
+            window_bytes: [0, 300, 1100, 3000][usize::try_from(seed % 4).expect("an index")],
             ..Limits::DEFAULT
         };
         let (mut whole, mut small) = (OnDisk::new(Limits::DEFAULT), OnDisk::new(limits));
@@ -518,7 +518,7 @@ fn a_fold_keeps_the_part_that_the_disk_gave() {
 fn the_window_stays_while_the_fold_waits() {
     let write = |seq| Command::single(Request::anonymous(write_at(seq, 0)));
     let mut small = OnDisk::new(Limits {
-        window_bytes: 2 * write(0).weight(),
+        window_bytes: 2 * write(0).footprint(),
         ..Limits::DEFAULT
     });
     small.step(commit(0, &claim()));

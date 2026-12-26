@@ -29,6 +29,8 @@ pub(crate) struct LearnedLog {
     /// The sum of the weights of `records` ([`Weigh`], #1153 (retained log
     /// memory)).
     retained_bytes: u64,
+    /// The sum of the footprints of `records` ([`Command::footprint`]).
+    footprint: u64,
     /// Retained slots whose durable record a boot read faulty: the replica
     /// pulls them again until a learn heals them.
     faulty: BTreeSet<Slot>,
@@ -48,6 +50,14 @@ pub(crate) struct LearnedBoot {
     pub(crate) window: Slot,
     /// The records at or above it.
     pub(crate) above: BTreeMap<Slot, (Ballot, Command)>,
+}
+
+/// What `records` weigh, and the memory that they take.
+fn sizes(records: &BTreeMap<Slot, (Ballot, Command)>) -> (u64, u64) {
+    let commands = records.values().map(|(_, command)| command);
+    commands.fold((0, 0), |(weight, footprint), command| {
+        (weight + command.weight(), footprint + command.footprint())
+    })
 }
 
 impl ChosenLog for LearnedLog {
@@ -111,13 +121,14 @@ impl LearnedLog {
                  {first_unchosen})"
             );
         }
-        let retained_bytes = below.values().map(|(_, command)| command.weight()).sum();
+        let (retained_bytes, footprint) = sizes(&below);
         LearnedBoot {
             log: Self {
                 records: below,
                 recalled: BTreeMap::new(),
                 healed: BTreeSet::new(),
                 retained_bytes,
+                footprint,
                 faulty,
                 floor,
             },
@@ -214,22 +225,23 @@ impl LearnedLog {
 
     /// Hold a record read back at boot (its write is already durable).
     pub(crate) fn hold(&mut self, slot: Slot, record: (Ballot, Command)) {
-        let added = record.1.weight();
+        let (weight, footprint) = (record.1.weight(), record.1.footprint());
         let replaced = self.records.insert(slot, record);
         assert!(replaced.is_none(), "a replica never holds a slot twice");
-        self.retained_bytes += added;
+        self.retained_bytes += weight;
+        self.footprint += footprint;
     }
 
     /// How far up the window of the replica goes, from `window` to at most
-    /// `end`, so that the records in memory weigh at most `limit` bytes.
+    /// `end`, so that the records in memory take at most `limit` bytes.
     pub(crate) fn window_for(&self, limit: u64, window: Slot, end: Slot) -> Slot {
-        let mut left = self.retained_bytes;
+        let mut left = self.footprint;
         let mut to = window;
         for (slot, (_, command)) in &self.records {
             if left <= limit || *slot >= end {
                 break;
             }
-            left -= command.weight();
+            left -= command.footprint();
             to = Slot(slot.0 + 1);
         }
         to
@@ -243,12 +255,18 @@ impl LearnedLog {
         }
         let kept = self.records.split_off(&window);
         let gone = std::mem::replace(&mut self.records, kept);
-        let weight: u64 = gone.values().map(|(_, command)| command.weight()).sum();
+        self.discount(&gone);
+    }
+
+    /// Count the records `gone` no more: they left `records`.
+    fn discount(&mut self, gone: &BTreeMap<Slot, (Ballot, Command)>) {
+        let (weight, footprint) = sizes(gone);
         assert!(
-            weight <= self.retained_bytes,
-            "the retained bytes hold the weight of every record that leaves"
+            weight <= self.retained_bytes && footprint <= self.footprint,
+            "the counts hold every record that leaves"
         );
         self.retained_bytes -= weight;
+        self.footprint -= footprint;
     }
 
     /// Take `records`, which a driver read from disk, for the work that waits.
@@ -290,17 +308,8 @@ impl LearnedLog {
             "the learned floor never moves backward"
         );
         let kept = self.records.split_off(&first);
-        let dropped: u64 = self
-            .records
-            .values()
-            .map(|(_, command)| command.weight())
-            .sum();
-        assert!(
-            dropped <= self.retained_bytes,
-            "the retained bytes hold the weight of every record a prefix drops"
-        );
-        self.retained_bytes -= dropped;
-        self.records = kept;
+        let gone = std::mem::replace(&mut self.records, kept);
+        self.discount(&gone);
         self.recalled = self.recalled.split_off(&first);
         self.healed = self.healed.split_off(&first);
         self.faulty = self.faulty.split_off(&first);

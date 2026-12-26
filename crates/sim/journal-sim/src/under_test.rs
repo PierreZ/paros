@@ -125,7 +125,9 @@ use moonpool_sim::{
     assert_sometimes,
 };
 use paros_consensus::contract::Limits;
-use paros_consensus::journal::{JournalId, LeaderUuid, Seq as CoreSeq};
+use paros_consensus::journal::{
+    Command, Entry, JournalId, LeaderUuid, Op, Request, Seq as CoreSeq,
+};
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, QuorumSystem};
 use paros_consensus::{NodeId, Value};
 use paros_journal::config::{Address, JournalConfig, WINDOW_BYTES};
@@ -249,11 +251,21 @@ fn core_limits(ctx: &SimContext) -> Limits {
     let block = WriteLimits::of(ctx).block;
     let random = ctx.random();
     let default = Limits::DEFAULT;
+    let one_block = Command::single(Request::anonymous(Op::Write(Entry {
+        leader: LeaderUuid::UNSET,
+        seq: CoreSeq(0),
+        records: vec![Value::from(vec![
+            0;
+            usize::try_from(block)
+                .expect("a small block")
+        ])],
+    })));
     let mut limits = Limits {
         registry_page: [1, 2, default.registry_page][random.random_range(0..3usize)],
         window_bytes: match random.random_range(0..3u32) {
             0 => WINDOW_BYTES,
-            _ => block * random.random_range(0..17u64),
+            // Room for up to 16 writes of one block.
+            _ => one_block.footprint() * random.random_range(0..17u64),
         },
         ..default
     };

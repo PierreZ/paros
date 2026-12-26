@@ -217,7 +217,7 @@ impl Replica {
         probe!(reachable, "window: old records leave the memory");
     }
 
-    /// Let the oldest records of `log` go until it weighs at most `limit`
+    /// Let the oldest records of `log` go until it takes at most `limit`
     /// bytes, or the next one is not folded or not below `durable`. A record that
     /// healed an old slot goes when an fsync covers it.
     pub(crate) fn shrink(&mut self, log: &mut LearnedLog, limit: u64, durable: Slot) {

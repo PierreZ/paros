@@ -7,7 +7,6 @@ use paros_consensus::journal::state::JournalState;
 use paros_consensus::journal::{
     Command, Entry, JournalId as ParosJournal, LeaderUuid, Op, Request, Seq,
 };
-use paros_consensus::types::Weigh;
 use paros_consensus::{Ballot, Config, NodeId, Slot, Storage as CoreStorage, Value, WriteOp};
 use paros_journal::ports::{LearnedStorage, Records, Scrub, Scrubbed, Storage};
 
@@ -422,9 +421,9 @@ fn a_load_leaves_old_records_on_the_disk() {
         damage(&dir, b"old-record-77.");
         reference.rot_learned(Slot(77));
 
-        let weight = command(SLOTS - 1).weight();
+        let size = command(SLOTS - 1).footprint();
         let mut windows = Vec::new();
-        for limit in [u64::MAX, 100 * weight, 0] {
+        for limit in [u64::MAX, 100 * size, 0] {
             store.keep_recent(limit);
             reference.keep_recent(limit);
             let image = store.load().await.expect("load").expect("a mark");

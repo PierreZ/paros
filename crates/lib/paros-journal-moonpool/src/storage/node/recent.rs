@@ -3,7 +3,7 @@
 //! A load reads every learned record, because it is the one place that finds
 //! damage for the core: a scrub that finds it stops the task, and the next
 //! load reports the slot. It reads them a part at a time and lets the oldest
-//! ones go once they weigh too much, so a restart needs no more memory than
+//! ones go once they take too much, so a restart needs no more memory than
 //! the run before it. The core asks for a record that left
 //! ([`LearnedStorage::recall`](paros_journal::ports::LearnedStorage::recall)).
 
@@ -13,7 +13,6 @@ use std::io;
 use moonpool_core::LocalStorageProvider;
 use moonpool_journal::{Journal, ReadError, State};
 use paros_consensus::journal::Command;
-use paros_consensus::types::Weigh;
 use paros_consensus::{Ballot, Slot};
 
 use super::super::files::{device_failed, read_failed};
@@ -35,13 +34,13 @@ pub(super) struct Recent {
     /// The first slot whose record is in memory
     /// ([`Storage::learned_window`](paros_consensus::Storage::learned_window)).
     pub(super) window: Slot,
-    /// What `records` weigh.
-    weight: u64,
+    /// The memory that `records` take ([`Command::footprint`]).
+    footprint: u64,
 }
 
 impl Recent {
     /// Reads the learned log of `journal` from `floor` on. The oldest records
-    /// leave the memory while all of them weigh more than `limit` bytes, but
+    /// leave the memory while all of them take more than `limit` bytes, but
     /// none at or above `end`.
     pub(super) async fn load<P: LocalStorageProvider>(
         journal: &mut Journal<P>,
@@ -81,7 +80,7 @@ impl Recent {
     }
 
     fn hold(&mut self, slot: Slot, record: (Ballot, Command)) {
-        self.weight += record.1.weight();
+        self.footprint += record.1.footprint();
         self.records.insert(slot, record);
     }
 
@@ -89,9 +88,9 @@ impl Recent {
     /// does not hold: the core judges such a hole, and it sees only the slots
     /// from the window on.
     fn let_go(&mut self, end: Slot, limit: u64) {
-        while self.weight > limit && self.window < end {
+        while self.footprint > limit && self.window < end {
             if let Some((_, command)) = self.records.remove(&self.window) {
-                self.weight -= command.weight();
+                self.footprint -= command.footprint();
             } else if self.faulty.binary_search(&self.window).is_err() {
                 break;
             }

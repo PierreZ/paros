@@ -9,7 +9,7 @@ use crate::contract::storage::Storage;
 use crate::contract::write::{AcceptorWrite, RetireMark, StoredConfig, WriteOp};
 use crate::journal::Command;
 use crate::journal::state::JournalState;
-use crate::types::{Ballot, Slot, Weigh};
+use crate::types::{Ballot, Slot};
 
 /// An in-memory store: the durable scalars, the accepted log, the
 /// compaction floor and the sealed journal state of one deployment, as a
@@ -281,7 +281,7 @@ impl Storage for MemStorage {
         let mut window = self.learned_last().map_or(Slot(0), |last| Slot(last.0 + 1));
         let mut left = self.recent_bytes;
         for (slot, (_, command)) in self.learned.iter().rev() {
-            let Some(rest) = left.checked_sub(command.weight()) else {
+            let Some(rest) = left.checked_sub(command.footprint()) else {
                 break;
             };
             left = rest;

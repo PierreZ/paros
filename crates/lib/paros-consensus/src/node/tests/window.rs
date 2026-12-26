@@ -51,13 +51,35 @@ fn the_newest_records_stay_in_memory() {
     let whole = small_leader();
     let (_, last) = whole[1].learned_record(Slot(2)).expect("a held slot");
     let limits = Limits {
-        window_bytes: last.weight(),
+        window_bytes: last.footprint(),
         ..Limits::DEFAULT
     };
     let nodes = leader_with(limits);
     assert_eq!(nodes[0].replica().window(), Slot(2), "the last write stays");
     assert_eq!(nodes[0].chosen_at(Slot(1)), None, "only on disk");
     assert!(nodes[0].chosen_at(Slot(2)).is_some(), "in memory");
+}
+
+/// A record with no client byte takes memory too: a limit bounds a log of
+/// control commands, which weigh nothing.
+#[test]
+fn a_command_with_no_bytes_takes_memory() {
+    let whole = small_leader();
+    let (_, claim) = whole[1].learned_record(Slot(0)).expect("a held slot");
+    assert_eq!(claim.weight(), 0, "a control command has no client byte");
+    assert_eq!(claim.footprint(), 80 + 144, "a slot and one request");
+    assert_eq!(Command::Noop.footprint(), 80, "a slot");
+    let (_, write) = whole[1].learned_record(Slot(1)).expect("a held slot");
+    assert_eq!(write.footprint(), 80 + 144 + 48 + write.weight());
+    let sizes = (0..3).filter_map(|slot| whole[1].learned_record(Slot(slot)));
+    let all: u64 = sizes.map(|(_, command)| command.footprint()).sum();
+    for (window_bytes, window) in [(all, Slot(0)), (all - 1, Slot(1))] {
+        let nodes = leader_with(Limits {
+            window_bytes,
+            ..Limits::DEFAULT
+        });
+        assert_eq!(nodes[0].replica().window(), window, "limit {window_bytes}");
+    }
 }
 
 /// Many learners ask for old records at once: a bounded number of them is kept,
