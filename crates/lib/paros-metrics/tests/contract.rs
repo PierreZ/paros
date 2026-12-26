@@ -206,6 +206,8 @@ fn a_mistake_in_a_definition_is_named() {
         check_definitions(&[&NO_HELP]),
         Err(Mistake::Help("a.b_c.d1"))
     );
+    let said = Mistake::Twice("a.b").to_string();
+    assert_eq!(said, "a.b is the name of two metrics");
     for bad in [&BYTES, &TOTAL] {
         assert_eq!(check_definitions(&[bad]), Err(Mistake::Unit(bad.name)));
     }

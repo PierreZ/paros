@@ -1,8 +1,11 @@
 //! The endpoint in a simulation: its answers, its limits, and scrapers that do
 //! harm while the network fails and the machines restart.
 
-use std::io;
+use std::collections::VecDeque;
+use std::io::{self, ErrorKind};
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -485,4 +488,118 @@ fn the_judge_refuses_an_answer_that_is_cut() {
     );
     assert_eq!(beats(&answer), Some(12));
     assert_eq!(beats(&answer[..answer.len() - 2]), None);
+}
+
+/// A network that fails the accepts after the first one with these errors, and
+/// counts its listeners.
+#[derive(Clone)]
+struct Failing {
+    network: SimNetworkProvider,
+    errors: Arc<Mutex<VecDeque<ErrorKind>>>,
+    binds: Arc<AtomicUsize>,
+}
+
+struct FailingListener {
+    listener: <SimNetworkProvider as moonpool_sim::NetworkProvider>::TcpListener,
+    accepts: AtomicUsize,
+    errors: Arc<Mutex<VecDeque<ErrorKind>>>,
+}
+
+impl moonpool_sim::NetworkProvider for Failing {
+    type TcpStream = Stream;
+    type TcpListener = FailingListener;
+
+    async fn bind(&self, address: &str) -> io::Result<FailingListener> {
+        self.binds.fetch_add(1, Ordering::Relaxed);
+        Ok(FailingListener {
+            listener: self.network.bind(address).await?,
+            accepts: AtomicUsize::new(0),
+            errors: Arc::clone(&self.errors),
+        })
+    }
+
+    async fn connect(&self, address: &str) -> io::Result<Stream> {
+        self.network.connect(address).await
+    }
+}
+
+impl moonpool_sim::TcpListenerTrait for FailingListener {
+    type TcpStream = Stream;
+
+    async fn accept(&self) -> io::Result<(Stream, String)> {
+        if self.accepts.fetch_add(1, Ordering::Relaxed) > 0 {
+            let error = self.errors.lock().expect("no panic").pop_front();
+            if let Some(error) = error {
+                return Err(error.into());
+            }
+        }
+        self.listener.accept().await
+    }
+
+    fn local_addr(&self) -> io::Result<String> {
+        self.listener.local_addr()
+    }
+}
+
+/// One accept fails while a scraper waits for its answer.
+struct AcceptFails(ErrorKind);
+
+#[async_trait]
+impl Workload for AcceptFails {
+    fn name(&self) -> &'static str {
+        "accepts"
+    }
+
+    async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
+        let network = Failing {
+            network: ctx.network().clone(),
+            errors: Arc::new(Mutex::new([self.0].into())),
+            binds: Arc::default(),
+        };
+        let metrics = MemoryMetrics::new();
+        BEATS.add(&metrics, [], 7);
+        let me = ctx.my_ip().to_owned();
+        let address = format!("{me}:{PORT}");
+        let endpoint = serve(&metrics, &network, ctx.time(), &address, Limits::default());
+        let of_one_peer = self.0 == ErrorKind::ConnectionAborted;
+        let scraper = async {
+            sleep(ctx, Duration::from_secs(1)).await?;
+            let mut stream = ctx.network().connect(&address).await?;
+            // The next accept fails now, before the request.
+            sleep(ctx, Duration::from_secs(1)).await?;
+            let answer = async {
+                stream.write_all(SCRAPE).await?;
+                stream.read_exact(&mut [0; 15]).await
+            };
+            let answer = answer.await;
+            // An error of another peer changes nothing for this one. Any other
+            // error closes the listener, and a later one answers.
+            assert_eq!(answer.is_ok(), of_one_peer, "{answer:?}");
+            assert_eq!(scrape(ctx, &me).await, 7);
+            let binds = network.binds.load(Ordering::Relaxed);
+            assert_eq!(binds, if of_one_peer { 1 } else { 2 });
+            Ok(())
+        };
+        match select(std::pin::pin!(scraper), std::pin::pin!(endpoint)).await {
+            Either::Left((ended, _)) => ended,
+            Either::Right((error, _)) => Err(failed(error)),
+        }
+    }
+}
+
+#[test]
+fn an_accept_that_fails_costs_no_more_than_it_must() {
+    // `Other` stands for a process with no file left.
+    for error in [ErrorKind::ConnectionAborted, ErrorKind::Other] {
+        let report = SimulationBuilder::new()
+            .workload(AcceptFails(error))
+            .set_iterations(1)
+            .run()
+            .expect("the simulation is configured");
+        assert!(
+            report.seeds_failing.is_empty(),
+            "{error}: {:?}",
+            report.failure_causes
+        );
+    }
 }
