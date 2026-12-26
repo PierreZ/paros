@@ -123,6 +123,8 @@
 
 pub mod ready;
 
+use std::collections::BTreeMap;
+
 use crate::belief::{Belief, Judgement};
 use crate::contract::config::Config;
 use crate::contract::limits::{CATCHUP_BATCH, Limits, READ_BATCH, READ_TTL_TICKS, TABLE_PAGE};
@@ -137,7 +139,8 @@ use crate::quorum_read::{HeldReads, ReadBasis};
 use crate::replica::catch_up::serve::{Served, SlotPage, TablePage, serve};
 use crate::replica::catch_up::{CatchUp, Page};
 use crate::replica::learned::{LearnedBoot, LearnedLog};
-use crate::replica::{Answers, Replica, UnbatcherTurn};
+use crate::replica::window::OldPulls;
+use crate::replica::{Answers, Replica, UnbatcherTurn, WithRecalled};
 use crate::types::{Ballot, NodeId, Slot};
 
 /// Monotone counters this incarnation, for the driver's audit report and
@@ -218,6 +221,9 @@ pub struct ReplicaNode {
     /// The highest watermark this replica reported this incarnation,
     /// synced before it left (`WriteOp::Report`). Volatile.
     reported: Slot,
+    /// The requests of learners that wait for records below the window.
+    /// Volatile: a learner asks again.
+    old_pulls: OldPulls,
 }
 
 impl ReplicaNode {
@@ -273,6 +279,7 @@ impl ReplicaNode {
             counters: ReplicaCounters::default(),
             catch_up: CatchUp::default(),
             reported: Slot(0),
+            old_pulls: OldPulls::default(),
         };
         for (slot, record) in above {
             let command = record.1.clone();
@@ -552,7 +559,9 @@ impl ReplicaNode {
         self.learn_config(ballot, config);
         if self.catch_up.first_of(ballot, beat) {
             let pulls = self.catch_up.heard_beat(commit);
-            if pulls && commit > self.replica.chosen_index() {
+            // The slot of a fold that waits is held already.
+            let behind = commit > self.replica.chosen_index() && !self.replica.fold_waits();
+            if pulls && behind {
                 self.request_catch_up(from, self.replica.first_unchosen());
             }
         }
@@ -589,6 +598,10 @@ impl ReplicaNode {
     fn on_catchup_request(&mut self, from: NodeId, from_slot: Slot, table_from: Option<ClientId>) {
         if from == self.config.id {
             self.counters.ignored += 1;
+            return;
+        }
+        self.old_pulls.forget(from);
+        if (self.old_pulls).defer(&self.replica, &self.log, (from, from_slot, table_from)) {
             return;
         }
         let writes = self.pending_writes.len();
@@ -864,6 +877,12 @@ impl ReplicaNode {
         if slot < self.log.floor() {
             return;
         }
+        if slot < self.replica.window() {
+            // Learned before, and only on disk.
+            self.counters.relearned += 1;
+            self.advance();
+            return;
+        }
         if let Some(known) = self.replica.chosen_at(&self.log, slot) {
             assert!(
                 known == command,
@@ -973,11 +992,15 @@ impl ReplicaNode {
         if first <= self.log.floor() {
             return;
         }
+        if !self.replica.may_cut(&self.log, first) {
+            return;
+        }
         let writes = self.pending_writes.len();
         let sealed = self.replica.truncate(&self.log, first);
         self.log.drop_below(first);
         self.pending_writes
             .push(WriteOp::Truncate { first, sealed });
+        self.answer_old_pulls();
         assert!(
             self.pending_writes.len() == writes + 1,
             "a truncation is one durable write"
@@ -1005,6 +1028,7 @@ impl ReplicaNode {
             state: sealed,
         });
         self.counters.trim_jumps += 1;
+        self.answer_old_pulls();
         assert!(
             self.log.floor() == point,
             "a replica's trim jump lands its floor on the point"
@@ -1037,19 +1061,22 @@ impl ReplicaNode {
             "a replica's floor never outruns its chosen prefix"
         );
         self.replica.assert_invariants(self.log.floor());
-        // The records are exactly the slots the replica knows chosen: one
+        self.old_pulls.assert_invariants(self.log.floor());
+        let retained = self.replica.chosen_in_memory();
+        // The records are exactly the slots the replica knows chosen, from its
+        // window up: one
         // copy of the retained log. Compared at both ends, so the check
         // stays O(log n) at every entry point (#619 (O(n) invariants)).
         assert!(
-            self.log.records().keys().next() == self.replica.chosen().first(),
+            self.log.records().keys().next() == retained.first,
             "a replica's lowest record is its lowest chosen slot"
         );
         assert!(
-            self.log.records().keys().next_back() == self.replica.chosen().last(),
+            self.log.records().keys().next_back() == retained.last,
             "a replica's highest record is its highest chosen slot"
         );
         assert!(
-            self.log.records().len() == self.replica.chosen().len(),
+            self.log.records().len() == retained.count,
             "a replica holds one record per chosen slot"
         );
         assert!(
@@ -1121,7 +1148,7 @@ impl ReplicaNode {
     #[must_use]
     pub fn replica(&self) -> &Replica {
         assert_eq!(
-            self.replica.chosen().len(),
+            self.replica.chosen_in_memory().count,
             self.log.records().len(),
             "a replica holds one record per chosen slot"
         );
@@ -1129,7 +1156,8 @@ impl ReplicaNode {
     }
 
     /// Every slot this replica knows chosen with its command, in slot
-    /// order, read from its records.
+    /// order, read from its records. The slots below the window
+    /// ([`Replica::window`]) are only on disk, and not here.
     ///
     /// # Panics
     ///
@@ -1147,7 +1175,8 @@ impl ReplicaNode {
 
     /// The command chosen at `slot`, if this replica learned it and still
     /// holds it: read from its records, its one copy of the retained log
-    /// (`Replica::chosen_at` over the records).
+    /// (`Replica::chosen_at` over the records). `None` below the window
+    /// ([`Replica::window`]) too, where the record is only on disk.
     ///
     /// # Panics
     ///
@@ -1155,6 +1184,9 @@ impl ReplicaNode {
     /// never an operating condition.
     #[must_use]
     pub fn chosen_at(&self, slot: Slot) -> Option<&Command> {
+        if slot < self.replica.window() {
+            return None;
+        }
         let command = self.replica.chosen_at(&self.log, slot);
         assert_eq!(
             command.is_some(),
@@ -1223,6 +1255,59 @@ impl ReplicaNode {
         read
     }
 
+    /// [`ReplicaNode::read_log`] with the `recalled` records that the driver
+    /// read from its learned log, after the read answered
+    /// [`LogRead::OnDisk`](crate::replica::LogRead::OnDisk).
+    ///
+    /// # Panics
+    ///
+    /// As [`ReplicaNode::read_log`].
+    #[must_use]
+    pub fn read_log_with(
+        &self,
+        recalled: &BTreeMap<Slot, (Ballot, Command)>,
+        from: Seq,
+        limit: usize,
+        max_bytes: usize,
+    ) -> crate::replica::LogRead {
+        let log = &self.log;
+        self.replica
+            .read(&WithRecalled { log, recalled }, from, limit, max_bytes)
+    }
+
+    /// The slots whose records this replica waits for, as
+    /// [`crate::ColocatedNode::recalls`].
+    #[must_use]
+    pub fn recalls(&self) -> Vec<Slot> {
+        self.old_pulls.recalls(&self.replica, &self.log)
+    }
+
+    /// Take the learned `records` that the driver read for
+    /// [`ReplicaNode::recalls`], as [`crate::ColocatedNode::recalled`].
+    ///
+    /// # Panics
+    ///
+    /// If an internal invariant is broken.
+    #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(replica = self.config.id.0, records = records.len())))]
+    pub fn recalled(&mut self, records: BTreeMap<Slot, (Ballot, Command)>) {
+        let marks = self.marks();
+        self.log.recall(self.replica.window(), records);
+        self.advance();
+        self.answer_old_pulls();
+        self.serve_held_reads();
+        self.log.forget_recalled(self.replica.fold_reads());
+        self.assert_marks_monotone(marks);
+        self.assert_invariants();
+    }
+
+    /// Answer the requests that waited for old records and no longer do, as
+    /// the node's method of this name.
+    fn answer_old_pulls(&mut self) {
+        for (from, from_slot, table_from) in self.old_pulls.take_ready(&self.replica, &self.log) {
+            self.on_catchup_request(from, from_slot, table_from);
+        }
+    }
+
     /// The node whose beat this replica heard last, if any.
     ///
     /// # Panics
@@ -1260,6 +1345,13 @@ impl ReplicaNode {
             "a replica with no record retains no byte"
         );
         bytes
+    }
+
+    /// Let go of the oldest records past the memory limit, as a node does. A
+    /// replica casts no vote, so its last report alone bounds what goes.
+    fn shrink_window(&mut self) {
+        self.replica
+            .shrink(&mut self.log, self.limits.window_bytes, self.reported);
     }
 
     fn clear_pending(&mut self) {

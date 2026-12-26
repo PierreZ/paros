@@ -15,6 +15,8 @@
 //!   restarts and wipes no machine ([`Campaign::aimed`]). `cell replay-aimed <level> <seed>` replays one.
 //! - `cell replay <level> <seed>`: one seed that a report named, and
 //!   `cell replay-waves <level> <seed>` when the report says `waves`.
+//! - `cell pair <level> <seed>`: one seed with the numbers of the machines and
+//!   without them ([`Campaign::parts`]). Both runs must go the same way.
 //! - `cell judge <report>...`: reads the reports of the runs of a night, and
 //!   fails when no seed reached a count of [`must_reach`].
 //! - `cell <command> <level> <seeds> <machines>`: a cell of that many machines.
@@ -61,6 +63,12 @@ fn main() -> ExitCode {
     {
         return judge(files);
     }
+    if let [command, level, seed] = args.as_slice()
+        && command == "pair"
+        && let Some((level, seed)) = level_of(level).zip(seed.parse().ok())
+    {
+        return pair(level, seed);
+    }
     let campaign = match args.as_slice() {
         [command, level, number] => campaign(command, level, number),
         [command, level, number, machines] => {
@@ -95,6 +103,7 @@ fn main() -> ExitCode {
              |forgets-a-store|keeps-a-call|keeps-a-lead|hides-a-wait|hides-the-controller \
              <level> <seeds> [<machines>] \
              | cell replay|replay-beside|replay-waves|replay-aimed|replay-replaces <level> <seed> [<machines>] \
+             | cell pair <level> <seed> \
              | cell judge <report>..."
         );
         return ExitCode::FAILURE;
@@ -140,9 +149,26 @@ fn judge(files: &[String]) -> ExitCode {
     }
 }
 
+fn level_of(name: &str) -> Option<Level> {
+    let named = |known: &Level| format!("{known:?}").to_lowercase() == name;
+    Level::ALL.into_iter().find(named)
+}
+
+fn pair(level: Level, seed: u64) -> ExitCode {
+    match Campaign::new(level, 1).parts(seed) {
+        Ok(None) => {
+            println!("{level:?} {seed}: both runs went the same way");
+            ExitCode::SUCCESS
+        }
+        Ok(Some(why)) | Err(why) => {
+            println!("{why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
-    let named = |known: &Level| format!("{known:?}").to_lowercase() == level;
-    let level = Level::ALL.into_iter().find(named)?;
+    let level = level_of(level)?;
     let number: u64 = number.parse().ok()?;
     let seeds = usize::try_from(number).unwrap_or(usize::MAX);
     match command {

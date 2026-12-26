@@ -11,6 +11,8 @@ use crate::contract::write::WriteOp;
 use crate::journal::state::{JournalState, Outcome};
 use std::collections::BTreeMap;
 
+mod window;
+
 use crate::journal::{Command, Control, Entry, LeaderUuid, Seq};
 use crate::membership::{AcceptorConfig, MatchmakerId, ProxyId, QuorumSystem, ReaderId};
 use crate::node::ColocatedNode;
