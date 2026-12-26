@@ -26,6 +26,8 @@ type Stream = <SimNetworkProvider as moonpool_sim::NetworkProvider>::TcpStream;
 
 const PORT: u16 = 9100;
 const BEAT: Duration = Duration::from_millis(100);
+/// A beat that comes later than this is a stall of the machine.
+const LATE: Duration = Duration::from_secs(1);
 const MACHINES: usize = 3;
 
 /// The faults and the bad scrapers run for this time.
@@ -39,6 +41,8 @@ const FAR: Duration = Duration::from_secs(180);
 enum Plant {
     /// Its work stops after one beat.
     StopsBeating,
+    /// Its work waits for 10 seconds, once.
+    Stalls,
     /// Its endpoint takes one connection after the other, with no limit.
     OneAtATime,
 }
@@ -75,7 +79,13 @@ impl Process for Machine {
         let beats = async {
             loop {
                 BEATS.add(&metrics, [], 1);
+                let before = ctx.time().now();
                 sleep(ctx, BEAT).await?;
+                if self.1 == Some(Plant::Stalls) && metrics.total(BEATS.definition()) == 20 {
+                    sleep(ctx, Duration::from_secs(10)).await?;
+                }
+                let took = ctx.time().now().saturating_sub(before);
+                assert!(took < LATE, "the work waited for {took:?}");
                 if self.1 == Some(Plant::StopsBeating) {
                     std::future::pending::<()>().await;
                 }
@@ -160,7 +170,7 @@ impl Scrapers {
     async fn harm_one(ctx: &SimContext, machine: &str) -> Vec<Stream> {
         let end = ctx.time().now() + HARM;
         let address = format!("{machine}:{PORT}");
-        let large = vec![b'x'; 20_000];
+        let large = vec![b'x'; 200_000];
         let mut held = Vec::new();
         while ctx.time().now() < end {
             let sent: &[u8] = match ctx.random().random_range(0..5_u32) {
@@ -286,6 +296,11 @@ fn an_endpoint_with_no_limit_turns_red() {
 }
 
 #[test]
+fn a_machine_that_stalls_turns_red() {
+    turns_red(Plant::Stalls, "the work waited");
+}
+
+#[test]
 fn a_machine_that_stops_its_work_turns_red() {
     turns_red(Plant::StopsBeating, "does not beat");
 }
@@ -297,6 +312,7 @@ enum Case {
     TheOldestLeaves,
     ASilentOneLeaves,
     HalfARequest,
+    NoEnd,
     AnAddressThatIsTaken,
 }
 
@@ -375,6 +391,17 @@ impl Workload for Asker {
                 let took = ctx.time().now().saturating_sub(before).as_secs();
                 assert!((10..12).contains(&took), "after {took} s");
             }
+            Case::NoEnd => {
+                let mut stream = ctx.network().connect(&address).await?;
+                let before = ctx.time().now();
+                let mut sent = 0;
+                while stream.write_all(&[b'x'; 1024]).await.is_ok() {
+                    sent += 1024;
+                    assert!(sent < 1_000_000, "the machine reads without end");
+                }
+                let took = ctx.time().now().saturating_sub(before);
+                assert!(took < Limits::default().connection, "after {took:?}");
+            }
             Case::HalfARequest => {
                 let mut stream = ctx.network().connect(&address).await?;
                 stream.write_all(b"GET /metrics HTTP/1.1\r\n").await?;
@@ -451,6 +478,11 @@ fn one(case: Case, limits: Limits) {
 #[test]
 fn each_request_has_its_answer() {
     one(Case::Answers, Limits::default());
+}
+
+#[test]
+fn a_request_with_no_end_is_cut() {
+    one(Case::NoEnd, Limits::default());
 }
 
 #[test]
@@ -561,7 +593,7 @@ impl Workload for AcceptFails {
         let me = ctx.my_ip().to_owned();
         let address = format!("{me}:{PORT}");
         let endpoint = serve(&metrics, &network, ctx.time(), &address, Limits::default());
-        let of_one_peer = self.0 == ErrorKind::ConnectionAborted;
+        let of_one_peer = self.0 != ErrorKind::Other;
         let scraper = async {
             sleep(ctx, Duration::from_secs(1)).await?;
             let mut stream = ctx.network().connect(&address).await?;
@@ -590,7 +622,12 @@ impl Workload for AcceptFails {
 #[test]
 fn an_accept_that_fails_costs_no_more_than_it_must() {
     // `Other` stands for a process with no file left.
-    for error in [ErrorKind::ConnectionAborted, ErrorKind::Other] {
+    for error in [
+        ErrorKind::ConnectionAborted,
+        ErrorKind::ConnectionReset,
+        ErrorKind::Interrupted,
+        ErrorKind::Other,
+    ] {
         let report = SimulationBuilder::new()
             .workload(AcceptFails(error))
             .set_iterations(1)

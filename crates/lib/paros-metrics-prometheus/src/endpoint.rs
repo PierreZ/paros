@@ -21,6 +21,9 @@ use crate::text::{CONTENT_TYPE, text};
 pub struct Limits {
     /// The bytes of a request, up to the empty line that ends it.
     pub request: usize,
+    /// The bytes after the head of a request, which the endpoint reads and
+    /// drops. A scraper that sends without end takes no more of the thread.
+    pub rest: usize,
     /// The life of a connection, from the accept to the last byte of the
     /// answer.
     pub connection: Duration,
@@ -38,6 +41,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             request: 8 * 1024,
+            rest: 64 * 1024,
             connection: Duration::from_secs(10),
             connections: const { NonZeroUsize::new(8).unwrap() },
             retry: Duration::from_secs(5),
@@ -106,7 +110,7 @@ async fn listen<N: LocalNetworkProvider, T: LocalTimeProvider>(
         open.push_back(Box::pin(LocalTimeProvider::timeout(
             time,
             limits.connection,
-            answer(metrics, stream, limits.request),
+            answer(metrics, stream, limits),
         )));
     }
 }
@@ -127,9 +131,9 @@ fn is_of_one_peer(error: &io::Error) -> bool {
 async fn answer<S: AsyncRead + AsyncWrite + Unpin>(
     metrics: &MemoryMetrics,
     mut stream: S,
-    limit: usize,
+    limits: Limits,
 ) -> io::Result<()> {
-    let request = read_request(&mut stream, limit).await?;
+    let request = read_request(&mut stream, limits.request).await?;
     let (status, more, body) = match judge(&request) {
         Asked::Metrics => ("200 OK", "", text(&metrics.families())),
         Asked::OtherPath => ("404 Not Found", "", "the numbers are at /metrics\n".into()),
@@ -154,9 +158,10 @@ async fn answer<S: AsyncRead + AsyncWrite + Unpin>(
     stream.close().await?;
     // To drop a stream with bytes that nobody read resets the connection, and
     // the scraper loses the answer. So this reads until the scraper leaves, or
-    // until the time limit.
-    let mut rest = [0; 1024];
-    while stream.read(&mut rest).await? > 0 {}
+    // until a limit.
+    let mut rest = stream.take(limits.rest as u64);
+    let mut chunk = [0; 1024];
+    while rest.read(&mut chunk).await? > 0 {}
     Ok(())
 }
 
