@@ -16,44 +16,44 @@ use super::shape::{IndexRole, IndexSeat, Shape};
 
 const VERSION: u8 = 3;
 
-pub(super) struct Writer(Vec<u8>);
+pub(crate) struct Writer(Vec<u8>);
 
 impl Writer {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self(vec![VERSION])
     }
 
-    pub(super) fn finish(self) -> Vec<u8> {
+    pub(crate) fn finish(self) -> Vec<u8> {
         self.0
     }
 
-    pub(super) fn u8(&mut self, value: u8) {
+    pub(crate) fn u8(&mut self, value: u8) {
         self.0.push(value);
     }
 
-    pub(super) fn u32(&mut self, value: u32) {
+    pub(crate) fn u32(&mut self, value: u32) {
         self.0.extend_from_slice(&value.to_le_bytes());
     }
 
-    pub(super) fn u64(&mut self, value: u64) {
+    pub(crate) fn u64(&mut self, value: u64) {
         self.0.extend_from_slice(&value.to_le_bytes());
     }
 
-    pub(super) fn u128(&mut self, value: u128) {
+    pub(crate) fn u128(&mut self, value: u128) {
         self.0.extend_from_slice(&value.to_le_bytes());
     }
 
     /// A count, before that many values.
-    pub(super) fn count(&mut self, count: usize) {
+    pub(crate) fn count(&mut self, count: usize) {
         self.u32(u32::try_from(count).expect("a count of a cell fits a u32"));
     }
 
-    pub(super) fn bytes(&mut self, bytes: &[u8]) {
+    pub(crate) fn bytes(&mut self, bytes: &[u8]) {
         self.count(bytes.len());
         self.0.extend_from_slice(bytes);
     }
 
-    pub(super) fn socket(&mut self, socket: SocketAddr) {
+    pub(crate) fn socket(&mut self, socket: SocketAddr) {
         match socket {
             SocketAddr::V4(socket) => {
                 self.u8(4);
@@ -70,30 +70,30 @@ impl Writer {
     }
 
     /// An id, or none.
-    pub(super) fn optional(&mut self, id: Option<u64>) {
+    pub(crate) fn optional(&mut self, id: Option<u64>) {
         self.u8(u8::from(id.is_some()));
         if let Some(id) = id {
             self.u64(id);
         }
     }
 
-    pub(super) fn text(&mut self, text: &str) {
+    pub(crate) fn text(&mut self, text: &str) {
         self.bytes(text.as_bytes());
     }
 
-    pub(super) fn limits(&mut self, limits: WriteLimits) {
+    pub(crate) fn limits(&mut self, limits: WriteLimits) {
         self.u32(limits.records);
         self.u32(limits.bytes);
     }
 
-    pub(super) fn machines(&mut self, machines: &BTreeSet<MachineId>) {
+    pub(crate) fn machines(&mut self, machines: &BTreeSet<MachineId>) {
         self.count(machines.len());
         for machine in machines {
             self.u64(machine.0);
         }
     }
 
-    pub(super) fn sockets(&mut self, sockets: &BTreeMap<MachineId, SocketAddr>) {
+    pub(crate) fn sockets(&mut self, sockets: &BTreeMap<MachineId, SocketAddr>) {
         self.count(sockets.len());
         for (machine, socket) in sockets {
             self.u64(machine.0);
@@ -109,7 +109,7 @@ impl Writer {
         }
     }
 
-    pub(super) fn booking(&mut self, booking: &Booking) {
+    pub(crate) fn booking(&mut self, booking: &Booking) {
         self.u64(booking.tenant.0);
         self.u64(booking.journal.0);
         self.shape(&booking.shape);
@@ -149,7 +149,7 @@ impl Writer {
     }
 
     /// Tasks with an index, in order.
-    pub(super) fn index_seats(&mut self, seats: &BTreeSet<IndexSeat>) {
+    pub(crate) fn index_seats(&mut self, seats: &BTreeSet<IndexSeat>) {
         self.count(seats.len());
         for seat in seats {
             self.index_seat(*seat);
@@ -157,17 +157,17 @@ impl Writer {
     }
 }
 
-pub(super) struct Reader<'a>(&'a [u8]);
+pub(crate) struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
     /// A reader after the version of `bytes`.
-    pub(super) fn new(bytes: &'a [u8]) -> Option<Self> {
+    pub(crate) fn new(bytes: &'a [u8]) -> Option<Self> {
         let mut reader = Self(bytes);
         (reader.u8()? == VERSION).then_some(reader)
     }
 
     /// `Some` when nothing is left.
-    pub(super) fn end(&self) -> Option<()> {
+    pub(crate) fn end(&self) -> Option<()> {
         self.0.is_empty().then_some(())
     }
 
@@ -177,12 +177,12 @@ impl<'a> Reader<'a> {
         Some(*head)
     }
 
-    pub(super) fn u8(&mut self) -> Option<u8> {
+    pub(crate) fn u8(&mut self) -> Option<u8> {
         self.take::<1>().map(|[byte]| byte)
     }
 
     /// A byte that is 0 or 1.
-    pub(super) fn flag(&mut self) -> Option<bool> {
+    pub(crate) fn flag(&mut self) -> Option<bool> {
         match self.u8()? {
             0 => Some(false),
             1 => Some(true),
@@ -190,30 +190,30 @@ impl<'a> Reader<'a> {
         }
     }
 
-    pub(super) fn u32(&mut self) -> Option<u32> {
+    pub(crate) fn u32(&mut self) -> Option<u32> {
         self.take().map(u32::from_le_bytes)
     }
 
-    pub(super) fn u64(&mut self) -> Option<u64> {
+    pub(crate) fn u64(&mut self) -> Option<u64> {
         self.take().map(u64::from_le_bytes)
     }
 
-    pub(super) fn u128(&mut self) -> Option<u128> {
+    pub(crate) fn u128(&mut self) -> Option<u128> {
         self.take().map(u128::from_le_bytes)
     }
 
-    pub(super) fn bytes(&mut self) -> Option<&'a [u8]> {
+    pub(crate) fn bytes(&mut self) -> Option<&'a [u8]> {
         let len = usize::try_from(self.u32()?).ok()?;
         let (head, rest) = self.0.split_at_checked(len)?;
         self.0 = rest;
         Some(head)
     }
 
-    pub(super) fn text(&mut self) -> Option<&'a str> {
+    pub(crate) fn text(&mut self) -> Option<&'a str> {
         std::str::from_utf8(self.bytes()?).ok()
     }
 
-    pub(super) fn socket(&mut self) -> Option<SocketAddr> {
+    pub(crate) fn socket(&mut self) -> Option<SocketAddr> {
         let port = |input: &mut Self| input.take().map(u16::from_le_bytes);
         match self.u8()? {
             4 => {
@@ -234,7 +234,7 @@ impl<'a> Reader<'a> {
         clippy::option_option,
         reason = "as in every reader, the outer option says whether the bytes hold a value"
     )]
-    pub(super) fn optional<I>(&mut self, id: impl Fn(u64) -> I) -> Option<Option<I>> {
+    pub(crate) fn optional<I>(&mut self, id: impl Fn(u64) -> I) -> Option<Option<I>> {
         if self.flag()? {
             Some(Some(id(self.u64()?)))
         } else {
@@ -242,7 +242,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    pub(super) fn limits(&mut self) -> Option<WriteLimits> {
+    pub(crate) fn limits(&mut self) -> Option<WriteLimits> {
         let limits = WriteLimits {
             records: self.u32()?,
             bytes: self.u32()?,
@@ -250,13 +250,13 @@ impl<'a> Reader<'a> {
         limits.valid().then_some(limits)
     }
 
-    pub(super) fn sockets(&mut self) -> Option<BTreeMap<MachineId, SocketAddr>> {
+    pub(crate) fn sockets(&mut self) -> Option<BTreeMap<MachineId, SocketAddr>> {
         self.map(|input| Some((MachineId(input.u64()?), input.socket()?)))
     }
 
     /// The values that a count announces, each read by `one`. A repeated
     /// key is no value.
-    pub(super) fn map<K: Ord, V>(
+    pub(crate) fn map<K: Ord, V>(
         &mut self,
         mut one: impl FnMut(&mut Self) -> Option<(K, V)>,
     ) -> Option<BTreeMap<K, V>> {
@@ -270,7 +270,7 @@ impl<'a> Reader<'a> {
         Some(map)
     }
 
-    pub(super) fn machines(&mut self) -> Option<BTreeSet<MachineId>> {
+    pub(crate) fn machines(&mut self) -> Option<BTreeSet<MachineId>> {
         let machines = self.map(|input| Some((MachineId(input.u64()?), ())))?;
         Some(machines.into_keys().collect())
     }
@@ -279,7 +279,7 @@ impl<'a> Reader<'a> {
         self.map(|input| Some((I::from_raw(input.u64()?), MachineId(input.u64()?))))
     }
 
-    pub(super) fn booking(&mut self) -> Option<Booking> {
+    pub(crate) fn booking(&mut self) -> Option<Booking> {
         Some(Booking {
             tenant: TenantId(self.u64()?),
             journal: JournalId(self.u64()?),
@@ -326,7 +326,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Tasks with an index. A repeated one, or one out of order, is no value.
-    pub(super) fn index_seats(&mut self) -> Option<BTreeSet<IndexSeat>> {
+    pub(crate) fn index_seats(&mut self) -> Option<BTreeSet<IndexSeat>> {
         let mut seats = BTreeSet::new();
         for _ in 0..self.u32()? {
             let seat = self.index_seat()?;

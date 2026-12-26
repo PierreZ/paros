@@ -39,8 +39,9 @@ use paros_protocol::{
     Catalog, CatalogServer, CellController, CellControllerServer, CreateNamespaceRequest,
     CreateReply, CreateRequest, CreateTenantRequest, HealthReply, HealthRequest,
     ListNamespacesRequest, ListReply, ListRequest, ListTenantsRequest, Listed, MachinesReply,
-    MachinesRequest, OpenReply, OpenRequest, PlanReply, PlanRequest, RegisterReply,
-    RegisterRequest, ReportReply, ReportRequest, Status, WHERE_IS, WhereIs, WhereReply,
+    MachinesRequest, MapReply, MapRequest, OpenReply, OpenRequest, PlanReply, PlanRequest,
+    RegisterReply, RegisterRequest, ReportReply, ReportRequest, Status, WHERE_IS, WhereIs,
+    WhereReply,
 };
 
 fn failed(error: impl std::fmt::Display) -> SimulationError {
@@ -196,7 +197,7 @@ impl Catalog for Machine {
         ListReply {
             status: Status::Done.into(),
             page: page.collect(),
-            more: false,
+            ..ListReply::default()
         }
     }
 
@@ -206,6 +207,10 @@ impl Catalog for Machine {
 
     fn machines(&self, _: MachinesRequest) -> impl Future<Output = MachinesReply> {
         future::ready(MachinesReply::default())
+    }
+
+    fn map(&self, _: MapRequest) -> impl Future<Output = MapReply> {
+        future::ready(MapReply::default())
     }
 
     fn plan(&self, _: PlanRequest) -> impl Future<Output = PlanReply> {
@@ -243,6 +248,7 @@ impl CellController for Machine {
             status: status.into(),
             id,
             position: JOURNAL_AT,
+            ..CreateReply::default()
         }
     }
 
@@ -252,6 +258,7 @@ impl CellController for Machine {
             status: Status::Done.into(),
             id: 4,
             position: TENANT_AT,
+            ..CreateReply::default()
         }
     }
 

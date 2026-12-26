@@ -1,10 +1,10 @@
 # parosctl
 
-The command line of a parosd cell. Each command names the kind of thing that it
+The command line of a paros universe. Each command names the kind of thing that it
 acts on: `parosctl <thing> <action>`, and `parosctl status <level>` for the health.
 
 ```
-$ export PAROS_CELL=127.0.0.1:4501,127.0.0.1:4502,127.0.0.1:4503,127.0.0.1:4504,127.0.0.1:4505
+$ export PAROS_UNIVERSE=127.0.0.1:4501,127.0.0.1:4502
 
 $ parosctl tenant create acme
 Tenant acme created (51 ms)
@@ -77,9 +77,12 @@ Node details:
 seconds at most, and a fact that it did not read by then prints as `unknown`. A
 `--timeout` below 16 seconds makes it shorter. Then a node that gives no answer is
 `unknown`, because it can be only slow, and it is `DOWN` only when the controller says
-so. When no node answered in 2 seconds, the cell is unavailable. A journal does not
-answer when each of its nodes had half a second or more and said nothing. The exit code is 0 when the
-thing that it asked about is available, and 1 when it is not: a journal does not
+so. A node that answers is `up`, also when the controller does not hear it: then an
+issue names it, because the network between the two can be cut. When no node answered
+in 2 seconds, the cell is unavailable. A journal does not answer when all its nodes
+were asked for 2 seconds or more and no leader answered, which is longer than the
+election of a new one. With less time, its state is `unknown`. The exit code is 0 when
+the thing that it asked about is available, and 1 when it is not: a journal does not
 answer, a node is down, or nobody could say.
 
 `Fault tolerance` is how many nodes can stop, whichever they are, while the
@@ -120,12 +123,22 @@ $ parosctl journal read acme/default/orders --json
 {"position":0,"record":"hello"}
 ```
 
-## The cell and the time
+## The universe, the cell and the time
 
-`--cell` takes several nodes with commas between them. The variable
-`PAROS_CELL` stands for it, and `PAROS_TIMEOUT` for `--timeout`. `--cell-id`, or
+`--universe`, or the variable `PAROS_UNIVERSE`, takes nodes with commas between them. They can
+be of any cell, and one that answers is enough: it gives the map that says which cell has a
+namespace. A command on a name (`tenant`, `journal`, `status tenant`, `status journal`) then
+asks the nodes of that cell. `tenant list` shows only the tenants of the cell that answers:
+today a universe has one cell.
+
+Three commands are about nodes and not about a name: `cell init`, `status cell` and
+`status node`. They have two more options. `--cell`, or `PAROS_CELL`, names nodes of the cell:
+`cell init` needs it, and `status` asks the nodes of `--universe` without it. `--cell-id`, or
 `PAROS_CELL_ID`, is the id of the cell that `status` prints. It is not needed: with
-it, a command never works with another cell. A variable
+it, the command never works with another cell. A command on a name does not read these
+two variables.
+
+`PAROS_TIMEOUT` stands for `--timeout`. A variable
 `PAROS_*`, `PAROSD_*` or `PAROSCTL_*` that no program of paros reads is an error.
 
 A command gives up after 30 seconds, or after `--timeout SECONDS`. The error

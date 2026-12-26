@@ -26,11 +26,23 @@ use parosctl::status::{
     Asked, Controller, ControllerFact, Facts, Healing, JournalFact, JournalLine, JournalState,
     MachineFact, MachineState, Report, cell, report, view,
 };
-use parosctl::{CommandError, JournalPath, Level};
+use parosctl::{CellReach, CommandError, JournalPath, Level};
 use serde_json::{Value as Json, json};
 
 fn socket(n: u8) -> SocketAddr {
     SocketAddr::from(([10, 0, 0, n], 4500))
+}
+
+/// The levels of a cell and of the node `n`: which nodes to ask changes no text.
+fn of_cell() -> Level {
+    Level::Cell(CellReach::default())
+}
+
+fn of_node(n: u8) -> Level {
+    Level::Node {
+        node: socket(n),
+        cell: CellReach::default(),
+    }
 }
 
 fn id(n: u8) -> MachineId {
@@ -136,6 +148,7 @@ fn well() -> Facts {
             lost: BTreeSet::new(),
         }),
         named: Controller::None,
+        heard: BTreeMap::new(),
         control: journal([1, 2, 3, 5], 4),
         election: journal([1, 2, 3, 5], 4),
         tenants: Some(BTreeMap::from([
@@ -188,7 +201,7 @@ fn state(facts: &Facts, name: &str) -> JournalState {
 /// agree on whether the cell is available.
 fn answer(facts: &Facts) -> (String, Json) {
     let report = report(facts);
-    let (viewed, available) = view(&Level::Cell, facts).expect("an answer");
+    let (viewed, available) = view(&of_cell(), facts).expect("an answer");
     let answer = cell(&report, viewed.json["records"].as_u64());
     assert_eq!((&viewed.text, &viewed.json), (&answer.text, &answer.json));
     assert_eq!(available, report.is_available());
@@ -300,7 +313,7 @@ Node details:
     assert_eq!(json["universe"], "0000000000000a11");
     assert_eq!(json["can_lose_nodes"], 0);
     assert_eq!(json["controller"], "10.0.0.2:4500");
-    let four = json!({"node": "10.0.0.4:4500", "state": "down", "journals": 5});
+    let four = json!({"node": "10.0.0.4:4500", "state": "down", "heard_by_controller": false, "journals": 5});
     assert_eq!(json["nodes"][3], four);
     let users = json!({
         "journal": "acme/default/users", "state": "healing", "can_lose_nodes": 0, "spares": 1,
@@ -337,7 +350,7 @@ Cell details:
     assert_eq!(universe.json["cells"][0]["nodes_up"], 4);
 
     // The exit code of a level is about that level.
-    let (node, available) = said(&Level::Node { node: socket(4) });
+    let (node, available) = said(&of_node(4));
     assert!(!available);
     let expected = "\
 Node 10.0.0.4:4500 is DOWN. Start it again.
@@ -357,7 +370,7 @@ Role details:
 ";
     assert_eq!(node.text, expected);
     assert_eq!(node.json["state"], "down");
-    assert!(said(&Level::Node { node: socket(1) }).1);
+    assert!(said(&of_node(1)).1);
 
     let (acme, available) = said(&Level::Tenant {
         tenant: tenant("acme"),
@@ -451,7 +464,7 @@ fn a_thing_that_is_not_there_is_an_error() {
         let failed = view(level, facts).map(|(answer, _)| answer.text);
         failed.expect_err("an error")
     };
-    let node = failed(&Level::Node { node: socket(9) }, &facts);
+    let node = failed(&of_node(9), &facts);
     assert_eq!(node.to_string(), "the cell has no node 10.0.0.9:4500");
     let of = Level::Tenant {
         tenant: tenant("nobody"),
@@ -465,7 +478,7 @@ fn a_thing_that_is_not_there_is_an_error() {
     // Control: with no list, nobody says that a thing does not exist.
     let mut facts = well();
     (facts.tenants, facts.machines) = (None, None);
-    for level in [Level::Node { node: socket(9) }, of, users_level()] {
+    for level in [of_node(9), of, users_level()] {
         let error = failed(&level, &facts);
         assert!(matches!(error, CommandError::Unknown(_)), "{error}");
     }
@@ -485,6 +498,7 @@ fn a_cell_that_is_well() {
 fn the_controller_gives_the_state_of_a_machine() {
     let mut facts = well();
     set_health(&mut facts, 3, Health::Silent);
+    facts.asked.insert(socket(3), Asked::Silent);
     set_health(&mut facts, 4, Health::Unknown);
     let controller = facts.controller.as_mut().expect("a controller");
     controller.health.remove(&id(5));
@@ -501,6 +515,68 @@ fn the_controller_gives_the_state_of_a_machine() {
     };
     let states: Vec<String> = (1..=5).map(state).collect();
     assert_eq!(states, ["up", "up", "DOWN", "unknown", "unknown"]);
+}
+
+/// The answer of a node to the tool is a fact. The word of the controller says only that
+/// it heard none.
+#[test]
+fn a_node_that_answers_is_up_when_the_controller_does_not_hear_it() {
+    let mut facts = well();
+    set_health(&mut facts, 3, Health::Silent);
+    // It answered before the controller did, so it can be gone since then.
+    assert_eq!(machine(&report(&facts), 3), MachineState::Silent);
+    facts.heard.insert(id(3), BTreeSet::new());
+    assert_eq!(machine(&report(&facts), 3), MachineState::Answers);
+    assert_eq!(state(&facts, "acme/default/users"), JournalState::Healthy);
+    let (text, _) = answer(&facts);
+    assert!(text.starts_with("The cell is available, but has issues."));
+    let issue = "Node 10.0.0.3:4500 is up, but the controller does not hear it.";
+    assert!(text.contains(issue), "{text}");
+    assert!(!text.contains("DOWN"), "{text}");
+    let row = row(&facts, "10.0.0.3:4500");
+    assert!(row.contains("(up; "), "{row}");
+    assert!(row.contains("not heard by the controller"), "{row}");
+    let heard = |facts: &Facts| answer(facts).1["nodes"][2]["heard_by_controller"].clone();
+    assert_eq!(heard(&facts), false);
+    let mut alone = facts.clone();
+    alone.controller = None;
+    assert_eq!(heard(&alone), json!(null));
+
+    // The controller puts no journal on a node that it does not hear.
+    let waits = "A create waits: the controller hears 3 nodes, and a new journal needs 4.";
+    assert!(!text.contains("A create waits"), "{text}");
+    set_health(&mut facts, 4, Health::Silent);
+    facts.heard.insert(id(4), BTreeSet::new());
+    let (text, _) = answer(&facts);
+    assert!(text.contains(waits), "{text}");
+}
+
+/// The controller has an old report of a node that it does not hear, or none.
+#[test]
+fn an_unheard_node_says_itself_which_store_it_lost() {
+    let mut facts = well();
+    set_health(&mut facts, 3, Health::Silent);
+    let description = facts.control.description.clone().expect("a booking");
+    let booking = description.booking();
+    let (role, _) = (booking
+        .tasks()
+        .find(|(role, on)| *on == id(3) && matches!(role, Role::Node(_))))
+    .expect("an acceptor on the node 3");
+    let task = Task {
+        tenant: booking.tenant,
+        journal: booking.journal,
+        role,
+    };
+    facts.heard.insert(id(3), BTreeSet::from([task.name()]));
+    let now = state(&facts, "paros/cell-00000000000000ce/control");
+    assert!(matches!(now, JournalState::Healing(_)), "{now:?}");
+
+    // It started again, and did not open its stores yet. The controller knows better.
+    facts.heard.insert(id(3), BTreeSet::new());
+    let controller = facts.controller.as_mut().expect("a controller");
+    controller.lost.insert(task.name());
+    let now = state(&facts, "paros/cell-00000000000000ce/control");
+    assert!(matches!(now, JournalState::Healing(_)), "{now:?}");
 }
 
 #[test]
@@ -1228,7 +1304,7 @@ fn a_node_whose_address_another_cell_has() {
     assert_eq!(lines[0], down);
     let of_it = |line: &&String| line.contains("another cell");
     assert_eq!(lines.iter().filter(of_it).count(), 1, "{lines:?}");
-    let (node, available) = view(&Level::Node { node: socket(4) }, &facts).expect("an answer");
+    let (node, available) = view(&of_node(4), &facts).expect("an answer");
     assert!(!available);
     assert!(node.text.starts_with(&format!("{down}\n")), "{}", node.text);
     assert_eq!(node.json["address_in_cell"], "00000000000000cf");
@@ -1249,8 +1325,8 @@ fn every_level_says_that_an_address_is_in_another_cell() {
     let tenant = Level::Tenant {
         tenant: TenantName::new("acme").expect("a name"),
     };
-    let node = Level::Node { node: socket(1) };
-    for level in [Level::Cell, node, tenant, users_level()] {
+    let node = of_node(1);
+    for level in [of_cell(), node, tenant, users_level()] {
         let (answer, available) = view(&level, &facts).expect("an answer");
         assert!(available, "{level:?}");
         assert!(answer.text.contains(other), "{level:?}: {}", answer.text);
@@ -1258,7 +1334,7 @@ fn every_level_says_that_an_address_is_in_another_cell() {
     }
     // What the cell does not have can be in the other one.
     let missing = [
-        (Level::Node { node: socket(6) }, "node_not_found"),
+        (of_node(6), "node_not_found"),
         (
             Level::Tenant {
                 tenant: TenantName::new("nobody").expect("a name"),
@@ -1317,6 +1393,7 @@ fn dead(asked: RangeInclusive<u8>) -> Facts {
         machines: None,
         controller: None,
         named: Controller::Unknown,
+        heard: BTreeMap::new(),
         control: JournalFact::default(),
         election: JournalFact::default(),
         tenants: None,
@@ -1335,12 +1412,7 @@ Nodes that were asked:
   10.0.0.1:4500          (no answer)
   10.0.0.2:4500          (no answer)
 ";
-    let levels = [
-        Level::Universe,
-        Level::Cell,
-        Level::Node { node: socket(1) },
-        users_level(),
-    ];
+    let levels = [Level::Universe, of_cell(), of_node(1), users_level()];
     for level in levels {
         let (answer, available) = view(&level, &facts).expect("an answer");
         assert_eq!((answer.text.as_str(), available), (text, false));
@@ -1353,8 +1425,8 @@ Nodes that were asked:
 fn levels() -> [Level; 5] {
     [
         Level::Universe,
-        Level::Cell,
-        Level::Node { node: socket(4) },
+        of_cell(),
+        of_node(4),
         Level::Tenant {
             tenant: tenant("acme"),
         },
@@ -1413,12 +1485,12 @@ fn a_node_that_had_little_time_is_not_down() {
     // does not make the node up.
     let mut facts = well();
     facts.asked.insert(socket(4), Asked::Late);
-    let level = Level::Node { node: socket(4) };
+    let level = of_node(4);
     let (node, up) = view(&level, &facts).expect("an answer");
     assert_eq!((&node.json["state"], up), (&json!("unknown"), false));
 
     facts.controller = None;
-    let (cell, _) = view(&Level::Cell, &facts).expect("an answer");
+    let (cell, _) = view(&of_cell(), &facts).expect("an answer");
     let says = "Nobody could say if node 10.0.0.4:4500 is up.";
     assert!(cell.text.contains(says), "{}", cell.text);
     assert!(!cell.text.contains("DOWN"), "{}", cell.text);
@@ -1427,7 +1499,7 @@ fn a_node_that_had_little_time_is_not_down() {
     for n in 1..=5 {
         facts.asked.insert(socket(n), Asked::Late);
     }
-    let (cell, available) = view(&Level::Cell, &facts).expect("an answer");
+    let (cell, available) = view(&of_cell(), &facts).expect("an answer");
     let says = " is available: no node answered in the short time.";
     assert!(cell.text.starts_with("Nobody could say if the cell"));
     assert!(cell.text.contains(says), "{}", cell.text);
@@ -1508,7 +1580,7 @@ Roles:
     assert_eq!(users.json["issues"], json!([]));
 
     // The new machine has its own roles, and none of the old one.
-    let (node, up) = view(&Level::Node { node: socket(4) }, &facts).expect("an answer");
+    let (node, up) = view(&of_node(4), &facts).expect("an answer");
     assert!(up);
     let of_users = format!(
         "{:<22} (spare acceptor; spare matchmaker; replica; proxy leader; batcher; unbatcher)",
@@ -1552,7 +1624,7 @@ fn a_journal_that_did_not_heal_yet_names_the_lost_disk() {
     assert!(users.text.contains(lost), "{}", users.text);
     assert!(users.text.contains("10.0.0.4:4500 (lost its disk)"));
     // The member is not one of the new machine.
-    let (node, _) = view(&Level::Node { node: socket(4) }, &facts).expect("an answer");
+    let (node, _) = view(&of_node(4), &facts).expect("an answer");
     assert!(!node.text.contains("(acceptor"), "{}", node.text);
 }
 
@@ -1563,7 +1635,7 @@ fn a_task_that_lost_its_store_shows_on_a_node_that_is_up() {
     let (users, _) = view(&users_level(), &facts).expect("an answer");
     let lost = "Node 10.0.0.4:4500 is up, and these tasks on it lost their store: acceptor.";
     assert!(users.text.contains(lost), "{}", users.text);
-    let (node, _) = view(&Level::Node { node: socket(4) }, &facts).expect("an answer");
+    let (node, _) = view(&of_node(4), &facts).expect("an answer");
     assert!(
         node.text.contains("(acceptor, lost its store; matchmaker;"),
         "{}",
@@ -1574,7 +1646,7 @@ fn a_task_that_lost_its_store_shows_on_a_node_that_is_up() {
 #[test]
 fn a_node_never_hides_what_is_not_known() {
     let of = |facts: &Facts, n| {
-        let (node, _) = view(&Level::Node { node: socket(n) }, facts).expect("an answer");
+        let (node, _) = view(&of_node(n), facts).expect("an answer");
         (node.text, node.json)
     };
     let mut facts = well();
@@ -1618,14 +1690,14 @@ fn the_first_sentence_never_calls_an_unknown_state_an_outage() {
     let mut facts = well();
     (users(&mut facts).members, users(&mut facts).silent) = (None, true);
     let silent = "is degraded: 1 journal does not answer.";
-    assert_eq!(first(&Level::Cell, &facts), format!("The cell {silent}"));
+    assert_eq!(first(&of_cell(), &facts), format!("The cell {silent}"));
     assert_eq!(first(&acme, &facts), format!("The tenant acme {silent}"));
     let of = "The journal acme/default/users does not answer.";
     assert_eq!(first(&users_level(), &facts), of);
 
     users(&mut facts).silent = false;
     let nobody = |thing| format!("Nobody could say if the {thing} is available.");
-    assert_eq!(first(&Level::Cell, &facts), nobody("cell"));
+    assert_eq!(first(&of_cell(), &facts), nobody("cell"));
     assert_eq!(first(&acme, &facts), nobody("tenant acme"));
     assert_eq!(
         first(&users_level(), &facts),
@@ -1643,7 +1715,7 @@ fn the_first_sentence_never_calls_an_unknown_state_an_outage() {
 fn a_new_machine_that_the_cell_did_not_take_has_no_roles() {
     let mut facts = well();
     facts.asked.insert(socket(4), Asked::Is(id(6)));
-    let level = Level::Node { node: socket(4) };
+    let level = of_node(4);
     let (node, up) = view(&level, &facts).expect("an answer");
     assert!(!up);
     assert!(node.text.contains("  Journals               - 0\n"));

@@ -135,6 +135,12 @@ impl Cell {
         }
     }
 
+    /// The id of the cell.
+    #[must_use]
+    pub const fn id(&self) -> CellId {
+        self.id
+    }
+
     /// The machines, lost ones included.
     #[must_use]
     pub fn machines(&self) -> &BTreeMap<MachineId, Machine> {
