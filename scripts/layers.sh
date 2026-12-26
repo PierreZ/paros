@@ -8,7 +8,7 @@
 # build for wasm32-unknown-unknown. Layer 6 holds the adapters, the only crates
 # that may depend on a crate outside the workspace for what they do. Layer 7
 # holds the facade and the client of a cell. Layers 8 and 9 hold the programs:
-# parosctl, then parosd, whose example runs parosctl. Layer 10 holds the crates
+# parosctl and paros-bench, then parosd, whose example runs parosctl. Layer 10 holds the crates
 # that only test or show the others (the walks and the site's wasm tool), and
 # layer 11 the walks that run on top of another walk: election-sim and
 # replicated-state-machine-sim use the fault levels and the judges of
@@ -35,6 +35,7 @@ LAYER_TABLE='
 6 paros-protocol
 7 paros
 7 paros-client
+8 paros-bench
 8 parosctl
 9 parosd
 10 consensus-sim

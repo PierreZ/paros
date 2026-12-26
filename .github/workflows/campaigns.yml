@@ -1,7 +1,7 @@
 # The campaigns of election-sim, journal-sim, parosd-sim and
-# replicated-state-machine-sim, and the slow tests of parosd: the `CAMPAIGNS`
-# filter of `rust.yml`, which calls this workflow. They run in the `campaigns`
-# profile of Cargo.toml (release with debug assertions and overflow checks):
+# replicated-state-machine-sim, the slow tests of parosd and the live cell of
+# the site: the `CAMPAIGNS` filter of `rust.yml`, which calls this workflow.
+# They run in the `campaigns` profile of Cargo.toml (release with debug assertions and overflow checks):
 # each runs dozens of seeds of the whole journal, too slow in debug for the
 # `test` job.
 name: Campaigns
@@ -35,7 +35,7 @@ jobs:
           key: journal-sim
           cache-on-failure: true
       - name: Build the campaigns into one archive
-        run: nix develop --command cargo nextest archive --cargo-profile campaigns -p election-sim -p journal-sim -p parosd -p parosd-sim -p replicated-state-machine-sim --archive-file campaigns.tar.zst
+        run: nix develop --command cargo nextest archive --cargo-profile campaigns -p election-sim -p journal-sim -p parosd -p parosd-sim -p replicated-state-machine-sim -p paros-wasm --archive-file campaigns.tar.zst
       # The archive is compressed already. Only this run reads it.
       - uses: actions/upload-artifact@v4
         with:

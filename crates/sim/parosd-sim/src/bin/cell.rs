@@ -94,7 +94,7 @@ fn main() -> ExitCode {
              |status-mistakes-the-writer|status-has-no-limit\
              |registers-unasked|chain-keeps-its-end|chain-trusts-silence\
              |never-truncates|truncates-at-once|stops-with-no-fault\
-             |never-seats|never-books|few-spares|books-lost|opens-old\
+             |never-seats|never-books|stops-after-the-faults|few-spares|books-lost|opens-old\
              |opens-by-name-alone|lists-an-old-state|stores-another-value|forgets-a-record\
              |init-changes-the-plan|serves-any-cell|names-no-cell\
              |forgets-the-namespace|serves-any-owner|writes-to-any-owner\
@@ -201,6 +201,8 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 | Break::KeepsItsMap
                 | Break::StatusMistakesTheCell
                 | Break::StatusForgetsAnotherCell => campaign.beside(),
+                // The work of a run in waves has its limit from the last window.
+                Break::StopsAfterTheFaults => campaign.in_waves(),
                 _ => campaign,
             };
             Some(campaign.plant(planted))
@@ -252,6 +254,7 @@ fn planted(name: &str) -> Option<Break> {
         "chain-keeps-its-end" => Break::ChainKeepsItsEnd,
         "chain-trusts-silence" => Break::ChainTrustsSilence,
         "never-books" => Break::NeverBooks,
+        "stops-after-the-faults" => Break::StopsAfterTheFaults,
         "never-seats" => Break::NeverSeats,
         "few-spares" => Break::FewSpares,
         "books-lost" => Break::BooksLost,

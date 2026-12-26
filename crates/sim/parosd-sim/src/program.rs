@@ -1480,7 +1480,18 @@ impl Runtime {
         Ok(())
     }
 
-    /// Waits until the cell did all of `work`. After `limit` it names what is
+    /// `limit`, or [`QUIET_FOR`] after the last window of faults when that is
+    /// earlier. The planned end of the waves is only their latest end: the last
+    /// window can end before it, and the work and the quiet tail share one
+    /// [`QUIET_FOR`] from the real last fault. A run with no waves keeps `limit`,
+    /// which already counts from its last fault.
+    fn work_ends(&self, limit: Duration) -> Duration {
+        let last_window_ended = self.record.in_a_gap() && self.record.is_over();
+        let ended = chaos_ended_at().filter(|_| last_window_ended);
+        ended.map_or(limit, |ended| limit.min(ended + QUIET_FOR))
+    }
+
+    /// Waits until the cell did all of `work`. After [`Self::work_ends`] it names what is
     /// not done.
     async fn is_done(&self, work: Work, limit: Duration) -> SimulationResult<()> {
         loop {
@@ -1492,7 +1503,7 @@ impl Runtime {
                 }
                 return Ok(());
             }
-            if self.over(limit) {
+            if self.over(self.work_ends(limit)) {
                 let left = left.join(", ");
                 return Err(failed(format!("liveness: the work did not end: {left}")));
             }
