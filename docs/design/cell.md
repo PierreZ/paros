@@ -453,4 +453,4 @@ library in its own machine, and the journal of the election is the only server.
 - A tenant is a name space, not a wall: there is no access token, so any
   client reads every tenant. There is no quota either.
 - The cell deletes and moves no journal and no tenant.
-- The format of the bytes is version 2. It is not frozen.
+- The format of the bytes is version 3. It is not frozen.

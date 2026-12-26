@@ -13,8 +13,11 @@ paros-journal for `JournalConfig` and its types, never for a task.
   replacement of a lost machine must take, and `Cell::seat` gives the record.
   The fold finds a tenant and a journal by id in `src/cell/index.rs`: a record
   never looks at every journal, because a new controller folds them all.
-- `src/cell/tenant.rs` → `Tenant`, `Namespace`, `JournalEntry`. A tenant always has
-  the namespace `default`, and `restore` refuses a state without it.
+- `src/cell/tenant.rs` → `Tenant`, `Owner`, `Namespace`, `JournalEntry`, `Birth`.
+  The tenant of a person always has the namespace `default`. The plan makes the
+  tenant `paros`, the pinned namespace of the cell and its two journals (no
+  `Birth`), and a record makes each other entry. `restore` refuses a state that
+  breaks one of these.
 - `src/cell/placement.rs` → `Booking`, `Seats`, `Fault`, `place`. A booking
   is never withdrawn. It grows, always at the addresses of its birth:
   `check_birth` has the counts of a new one, `check` the ones that hold for ever. The ids of the tasks come from one counter
@@ -34,7 +37,7 @@ paros-journal for `JournalConfig` and its types, never for a task.
   builds a `JournalConfig`.
 - `src/cell/plan.rs` → `Plan`, `CellIds`, `WriteLimits`. The plan holds the
   bookings of the control journal and of the journal of the election. `src/cell/id.rs` → the names
-  and the ids. `src/cell/bytes.rs` → the bytes, version 2, by hand: a pure
+  and the ids. `src/cell/bytes.rs` → the bytes, version 3, by hand: a pure
   crate has no serde. A reader is total.
 - `examples/cell.rs` → the one example, run by the `checks` job.
 - `src/cell/tests.rs` → the rules that need more shapes than

@@ -426,6 +426,23 @@ async fn two_clients(ctx: &SimContext, client: &Client<SimProviders>) -> Simulat
     };
     let listed = client.tenant(acme()).list().await.map_err(failed)?;
     assert_eq!(listed, [(orders(), id)]);
+    nothing_in_paros(ctx, client).await
+}
+
+/// A client gets no name of Paros, and nothing in the tenant `paros`.
+async fn nothing_in_paros(ctx: &SimContext, client: &Client<SimProviders>) -> SimulationResult<()> {
+    let paros = TenantName::paros();
+    let id = request(ctx);
+    let tenant = settled(ctx, || client.create_tenant_as(&paros, id)).await?;
+    assert!(
+        matches!(tenant, Err(ClientError::ReservedName)),
+        "{tenant:?}"
+    );
+    let (of, name) = (client.tenant(paros), JournalName::control());
+    let journal = settled(ctx, || of.create_as(&name, id)).await?;
+    assert!(matches!(journal, Err(ClientError::OfParos)), "{journal:?}");
+    let opened = settled(ctx, || of.describe(&name)).await?;
+    assert!(matches!(opened, Err(ClientError::OfParos)), "{opened:?}");
     Ok(())
 }
 

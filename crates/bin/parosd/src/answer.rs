@@ -200,6 +200,16 @@ pub fn current(cell: Option<&Cell>, position: Option<u64>) -> Option<&Cell> {
     cell.filter(|cell| position.is_none_or(|position| cell.read(Seq(position))))
 }
 
+/// The namespace of `tenant` that a call reads. No call names one yet, so each
+/// call is about `default`, and none reads the tenant `paros`.
+fn read_by_a_person(cell: &Cell, tenant: TenantName) -> Result<NamespacePath, Refusal> {
+    let known = cell.tenants().get(&tenant);
+    match known.ok_or(Refusal::UnknownTenant)?.owner {
+        Owner::Paros => Err(Refusal::OfParos),
+        Owner::Person => Ok(NamespacePath::default_of(tenant)),
+    }
+}
+
 /// The answer to `open`.
 #[must_use]
 pub fn open(cell: Option<&Cell>, request: &OpenRequest) -> OpenReply {
@@ -217,7 +227,7 @@ pub fn open(cell: Option<&Cell>, request: &OpenRequest) -> OpenReply {
     let Some(cell) = current(cell, request.position) else {
         return refused(Status::NotReady);
     };
-    match cell.open(&NamespacePath::default_of(tenant), &name) {
+    match read_by_a_person(cell, tenant).and_then(|path| cell.open(&path, &name)) {
         Err(refusal) => refused(status(refusal)),
         Ok(None) => refused(Status::NotFound),
         Ok(Some(description)) => OpenReply {
@@ -240,7 +250,8 @@ pub fn list(cell: Option<&Cell>, request: &ListRequest) -> ListReply {
     let Some(cell) = current(cell, request.position) else {
         return refused(Status::NotReady);
     };
-    let namespace = match cell.namespace(&NamespacePath::default_of(tenant)) {
+    let path = read_by_a_person(cell, tenant);
+    let namespace = match path.and_then(|path| cell.namespace(&path)) {
         Ok(namespace) => namespace,
         Err(refusal) => return refused(status(refusal)),
     };
@@ -373,9 +384,7 @@ fn status(refusal: Refusal) -> Status {
     match refusal {
         Refusal::NameTaken => Status::NameTaken,
         Refusal::ReservedName => Status::ReservedName,
-        // No call names a namespace yet: each one is about `default`. Only the
-        // tenant `paros` has none.
-        Refusal::OfParos | Refusal::UnknownNamespace => Status::OfParos,
+        Refusal::OfParos => Status::OfParos,
         Refusal::UnknownTenant => Status::UnknownTenant,
         Refusal::Moved => Status::Moved,
         Refusal::Replaced => Status::Replaced,
@@ -385,6 +394,8 @@ fn status(refusal: Refusal) -> Status {
         | Refusal::UnknownMachine(_)
         | Refusal::Stale
         | Refusal::UnknownJournal
+        // No call names a namespace yet: each one is about `default`.
+        | Refusal::UnknownNamespace
         | Refusal::Seated
         | Refusal::UsedId
         | Refusal::TooFewMachines => Status::NotReady,

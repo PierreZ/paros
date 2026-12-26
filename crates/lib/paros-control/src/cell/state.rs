@@ -208,13 +208,15 @@ impl Cell {
         &entry.expect("a cell has its election journal").booking
     }
 
-    /// Every booking, the ones of the tenant `paros` first. The control journal is
-    /// the first one, then the journal of the election.
+    /// Every booking: the control journal, then the journal of the election, then
+    /// the others by name. A lost machine is replaced in this order
+    /// ([`Cell::missing`]).
     pub fn bookings(&self) -> impl Iterator<Item = &Booking> + Clone {
-        let tenants = self.tenants_of(Owner::Paros);
-        let tenants = tenants.chain(self.tenants_of(Owner::Person));
-        let journals = tenants.flat_map(|(_, tenant)| tenant.journals());
-        journals.map(|(_, _, entry)| &entry.booking)
+        let first = [self.control(), self.election()];
+        let journals = self.tenants.values().flat_map(Tenant::journals);
+        let others = journals.map(|(_, _, entry)| &entry.booking);
+        let others = others.filter(move |one| first.iter().all(|own| own.journal != one.journal));
+        first.into_iter().chain(others)
     }
 
     /// The booking of `journal` of `tenant`.

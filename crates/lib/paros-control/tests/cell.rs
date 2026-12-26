@@ -548,6 +548,43 @@ fn a_person_gets_no_name_of_paros() {
     }
 }
 
+/// The fold takes a record that creates in the tenant `paros`: the controller
+/// decides who may ask for one. The two journals of the cell stay the first ones,
+/// so their lost seats are given first.
+#[test]
+fn a_record_creates_in_the_tenant_paros() {
+    let mut cell = formed(&plan(5));
+    let own = NamespacePath::of_cell(IDS.cell);
+    let universe = Command::CreateNamespace {
+        name: NamespaceName::new("universe").expect("a name"),
+        request: RequestId(1),
+        tenant: CELL,
+    };
+    assert!(apply(&mut cell, universe).is_ok());
+    // Its name is before `control`.
+    let mut catalog = creation(&cell, "catalog", 1);
+    let Command::Create {
+        namespace, booking, ..
+    } = &mut catalog
+    else {
+        panic!("a creation");
+    };
+    *namespace = own.namespace.clone();
+    booking.tenant = CELL;
+    assert!(apply(&mut cell, catalog).is_ok());
+    let opened = cell.open(&own, &name("catalog")).expect("a namespace");
+    assert!(opened.is_some());
+    let universe = NamespaceName::new("universe").expect("a name");
+    let universe = &cell.tenants()[&own.tenant].namespaces[&universe];
+    assert!(!universe.pinned && universe.born.is_some());
+    assert_eq!(Cell::restore(&cell.checkpoint()), Some(cell.clone()));
+    let journals = [cell.control(), cell.election()].map(|one| one.journal);
+    assert!(register(&mut cell, 50, 5).is_ok());
+    let missing: Vec<JournalId> = cell.missing().iter().map(|one| one.journal).collect();
+    assert_eq!(missing[..2], journals);
+    assert_eq!(cell.bookings().count(), 3);
+}
+
 /// The controller refuses before it writes, for a name that is there too.
 #[test]
 fn a_person_creates_nothing_in_the_tenant_paros() {

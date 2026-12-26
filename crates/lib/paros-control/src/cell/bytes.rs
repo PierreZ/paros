@@ -1,5 +1,5 @@
 //! The bytes of every value of a cell that leaves a machine: a version,
-//! then little-endian fields. The format is version 2: it is not frozen.
+//! then little-endian fields. The format is version 3: it is not frozen.
 //!
 //! A reader is total: bytes that hold no value give `None`, never a panic.
 
