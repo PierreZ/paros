@@ -91,14 +91,21 @@ impl LearnedStorage for NodeDisk {
         max_bytes: u64,
     ) -> impl Future<Output = io::Result<Records>> {
         let store = self.store.borrow();
-        let mut weight = 0;
-        let read = slots.iter().map_while(|slot| {
-            let record = store.as_ref()?.learned(*slot)?;
-            let first = weight == 0;
-            weight += record.1.weight().max(1);
-            (first || weight <= max_bytes).then_some((*slot, record))
-        });
-        std::future::ready(Ok(read.collect()))
+        let read = || {
+            let mut records = Records::new();
+            let mut weight = 0;
+            for slot in slots {
+                let record = store.as_ref().and_then(|disk| disk.learned(*slot));
+                let record = record.ok_or_else(|| io::Error::other("a record is damaged"))?;
+                weight += record.1.weight();
+                if !records.is_empty() && weight > max_bytes {
+                    break;
+                }
+                records.insert(*slot, record);
+            }
+            Ok(records)
+        };
+        std::future::ready(read())
     }
 }
 

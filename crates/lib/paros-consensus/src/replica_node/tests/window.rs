@@ -607,5 +607,38 @@ fn a_read_takes_a_healed_record_from_memory() {
     let LogRead::OnDisk(slots) = page else {
         panic!("the first records are on disk: {page:?}");
     };
-    assert!(!slots.contains(&Slot(4)), "{slots:?}");
+    assert_eq!(slots, [1, 2, 3].map(Slot), "up to the record in memory");
+    // The driver already has slot 2, and the first record is still to read.
+    let recalled = small.records(&[Slot(2)]);
+    let page = small.replica.read_log_with(&recalled, Seq(0), 100, 1 << 20);
+    assert_eq!(page, LogRead::OnDisk(vec![Slot(1)]), "slot 2 is there");
+}
+
+/// The same for a truncation that waits: its range holds the record that was
+/// learned again, which is in memory, so the disk is asked for the slots
+/// before it, and then for the ones after it.
+#[test]
+fn a_truncation_takes_a_healed_record_from_memory() {
+    let mut small = stopped_at_a_damaged_slot();
+    let write = Command::single(Request::anonymous(write_at(3, 0)));
+    small.replica.step(commit(4, &write));
+    let give = |small: &mut OnDisk| {
+        let records = small.records(&small.replica.recalls());
+        small.replica.recalled(records);
+    };
+    while !small.replica.recalls().is_empty() {
+        give(&mut small);
+    }
+    let cut = Command::single(Request::anonymous(truncate(6)));
+    small.replica.step(commit(9, &cut));
+    small
+        .replica
+        .step(heartbeat(0, 1, Some(Slot(9)), None, None));
+    assert_eq!(small.replica.healed().len(), 1, "no fsync covers it yet");
+    assert_eq!(small.replica.recalls(), [0, 1, 2, 3].map(Slot));
+    give(&mut small);
+    assert_eq!(small.replica.recalls(), [5, 6].map(Slot));
+    give(&mut small);
+    assert_eq!(small.replica.recalls(), [], "the truncation is done");
+    assert_eq!(small.replica.first_slot(), Slot(7));
 }

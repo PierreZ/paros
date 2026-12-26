@@ -133,7 +133,7 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
     truncation is its place: the position and the slot in the core, and the key in the index of
     moonpool-journal, about 0.2 kB in a node and 0.2 kB in a replica.
     Two cases keep more in memory. A record stays until it is folded, reported durable and
-    below the acceptor floor. And a load that finds the sealed state damaged keeps every record,
+    below the acceptor floor. And a load that finds no sealed state that it can read keeps every record,
     until the node has a base again. After a restart the fold reads the older records from the
     disk one time more, one by one.
 - **L29. The scope of the journal library, stage 1** (the plan of the stage 1 close-out, agreed

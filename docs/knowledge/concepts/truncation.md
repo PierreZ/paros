@@ -77,11 +77,13 @@ sequenceDiagram
 
 A node keeps the learned records from its **window** up in memory. It raises the window when they
 take more than `Limits::window_bytes` (no limit by default; `Command::footprint` counts the fixed
-part of a record too). `floor <= window <= folded`. A record below
+part of a record too). `floor <= window <= folded`, except after a
+restart, while the fold is still below the window. A record below
 the window is only in the durable learned log (#2208 (memory of a journal)). The window is no
 floor: the node still holds the slot, serves it and folds it again. The core reads no disk, so a
 step that needs an old record waits. The node names the slots (`ColocatedNode::recalls`), and the
-driver steps the records in (`ColocatedNode::recalled`). Three things can wait:
+driver steps the records in (`ColocatedNode::recalled`). It never names a slot whose record it knows
+damaged, or one that it learned again and whose write is not durable yet. Three things can wait:
 
 - the walk, at a retry of a write that it compares with the record at the same position;
 - a truncation, because the client table at the new floor comes from the slots that it drops;

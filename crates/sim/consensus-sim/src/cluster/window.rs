@@ -72,6 +72,20 @@ enum Recall {
     Damaged,
 }
 
+/// The judge of a wait: a party that knows the slots `chosen`, less the ones
+/// that it knows damaged, and has `healed` in memory asks its disk for `slots`.
+///
+/// # Panics
+///
+/// If it names a slot that it knows damaged, or learned again.
+fn judge_readable(chosen: &BTreeSet<Slot>, healed: &BTreeSet<Slot>, slots: &[Slot]) {
+    let readable = |slot: &Slot| chosen.contains(slot) && !healed.contains(slot);
+    assert!(
+        slots.iter().all(readable),
+        "a party asks its disk only for records that it can read: {slots:?}"
+    );
+}
+
 /// The driver's answer to a party with `replica` that waits for `slots`, all
 /// retained, and has `healed` in memory. Until the walk settles, the disk is late half the time, and a read ends after any slot: a
 /// slow disk is no fault.
@@ -94,12 +108,7 @@ fn recall(
         slots.iter().all(|slot| *slot >= disk.learned_first()),
         "a party waits only for retained records"
     );
-    assert!(
-        slots
-            .iter()
-            .all(|slot| replica.chosen().contains(slot) && !healed.contains(slot)),
-        "a party asks its disk only for records that it can read: {slots:?}"
-    );
+    judge_readable(replica.chosen(), healed, slots);
     let slow = cx.phase() != Phase::Settle;
     if slow && cx.rng().chance(1, 2) {
         sometimes!(true, reach::RECALL_LATE);
@@ -177,5 +186,36 @@ impl Cluster {
             }
             Recall::Damaged => unreachable!("no fault damages a record of a replica"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::{Slot, judge_readable};
+
+    fn judge(slots: &[u64]) {
+        let chosen = BTreeSet::from([0, 1, 3].map(Slot));
+        let healed = BTreeSet::from([Slot(3)]);
+        let slots: Vec<Slot> = slots.iter().copied().map(Slot).collect();
+        judge_readable(&chosen, &healed, &slots);
+    }
+
+    #[test]
+    fn a_wait_for_durable_records_is_green() {
+        judge(&[0, 1]);
+    }
+
+    #[test]
+    #[should_panic(expected = "only for records that it can read")]
+    fn a_wait_for_a_damaged_record_turns_red() {
+        judge(&[1, 2]);
+    }
+
+    #[test]
+    #[should_panic(expected = "only for records that it can read")]
+    fn a_wait_for_a_record_learned_again_turns_red() {
+        judge(&[1, 3]);
     }
 }
