@@ -15,7 +15,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use journal_sim::event::Registry as JournalRegistry;
+use journal_sim::event::{CallId, Registry as JournalRegistry};
 use journal_sim::judge;
 use journal_sim::operation::{Answer, Block, Digest, LeaderUuid, Operation, Seq, Writers};
 use journal_sim::system::{Connection, JournalClient, System};
@@ -85,6 +85,7 @@ impl MembersWorkload {
                 ctx,
                 journal: client.as_ref(),
                 writers: self.writers,
+                calls: 0,
             };
             let system: &dyn System = &self.journal;
             settle(
@@ -183,11 +184,18 @@ struct OneBlock<'a> {
     ctx: &'a SimContext,
     journal: &'a dyn JournalClient,
     writers: Writers,
+    /// The calls that it sent. It sends none again.
+    calls: u64,
 }
 
 impl OneBlock<'_> {
+    async fn call(&mut self, op: &Operation, timeout: Duration) -> Answer {
+        self.calls += 1;
+        self.journal.call(CallId(self.calls), op, timeout).await
+    }
+
     /// Writes one block at `seq` as `leader`.
-    async fn write(&self, leader: LeaderUuid, seq: Seq, timeout: Duration) {
+    async fn write(&mut self, leader: LeaderUuid, seq: Seq, timeout: Duration) {
         let block = Block {
             n: seq.0 + 1,
             prev: Digest::EMPTY,
@@ -199,7 +207,7 @@ impl OneBlock<'_> {
             seq,
             blocks: vec![block],
         };
-        self.journal.call(&write, timeout).await;
+        self.call(&write, timeout).await;
     }
 }
 
@@ -220,7 +228,7 @@ impl OneWrite for OneBlock<'_> {
                 new: Some(new),
                 old,
             };
-            match self.journal.call(&lead, timeout).await {
+            match self.call(&lead, timeout).await {
                 Answer::LeaderRefused(view) => old = view.leader,
                 Answer::Leader(view) => {
                     return self.write(new, view.next_seq, timeout).await;
