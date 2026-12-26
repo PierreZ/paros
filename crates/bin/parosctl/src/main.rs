@@ -14,7 +14,7 @@ use moonpool_core::TokioProviders;
 use paros_client::{WriteLimits, variables};
 use parosctl::program::{self, Error, USAGE};
 use parosctl::terminal::Terminal;
-use parosctl::{Cli, Command, CommandError, JournalCommand};
+use parosctl::{Cli, Command, CommandError, JournalCommand, misplaced};
 
 /// The most lines of the input that wait for their write.
 const WAITING: usize = 4096;
@@ -155,8 +155,9 @@ fn main() -> ExitCode {
     let mut cli = match cli {
         Ok(cli) => cli,
         Err(error) => {
-            if json && error.use_stderr() {
-                say(&program::wrong_line(&error));
+            // The parser prints its own text with colours, and answers `--help`.
+            if error.use_stderr() && (json || misplaced(&error).is_some()) {
+                say(&program::wrong_line(&error, json));
             } else {
                 let _ = error.print();
             }
@@ -164,7 +165,12 @@ fn main() -> ExitCode {
         }
     };
     if cli.reach.listen.is_none() {
-        cli.reach.listen = cli.reach.machines.iter().copied().find_map(this_host);
+        cli.reach.listen = cli
+            .nodes()
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .find_map(this_host);
     }
     let types = matches!(&cli.command, Command::Journal(JournalCommand::Write { records, .. }) if records.is_empty());
     if types && !cli.json && io::stdin().is_terminal() {

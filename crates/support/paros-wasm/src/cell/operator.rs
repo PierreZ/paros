@@ -11,7 +11,7 @@ use futures::future::{AbortHandle, Abortable, Aborted};
 use futures::stream::FuturesUnordered;
 use moonpool_sim::{SimContext, SimulationError, SimulationResult, TimeProvider as _, Workload};
 use parosctl::terminal::Terminal;
-use parosctl::{Cli, program};
+use parosctl::{CellCommand, Cli, Command, program};
 
 use super::{Exit, From, NODES, Shared, TICK, socket};
 
@@ -64,6 +64,12 @@ const STOPPED: u8 = 130;
 async fn run(shared: &Shared, ctx: &SimContext, command: u32, mut cli: Cli) -> u8 {
     if cli.reach.machines.is_empty() {
         cli.reach.machines = (1..=NODES).map(socket).collect();
+    }
+    // A new cell names each of its nodes.
+    if let Command::Cell(CellCommand::Init(cell)) = &mut cli.command
+        && cell.machines.is_empty()
+    {
+        cell.machines.clone_from(&cli.reach.machines);
     }
     if cli.reach.listen.is_none() {
         cli.reach.listen = format!("{}:0", ctx.my_ip()).parse().ok();

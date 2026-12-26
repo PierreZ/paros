@@ -412,6 +412,9 @@ fn a_quoted_record_keeps_its_signs_and_a_command_has_an_exit_status() {
     };
     assert_eq!(status(&mut page, "journal read acme/default/orders"), 0);
     assert_eq!(status(&mut page, "journal read acme/default/none"), 1);
+    // The option of a cell at a wrong place gets the hint of the binary.
+    let (_, note) = page.run("journal read acme/default/orders --cell 10.0.1.1:4500");
+    assert!(note.contains("name any node with --universe"), "{note}");
 
     // As in the binary, a command with --json says nothing but JSON.
     for node in 2..=NODES {

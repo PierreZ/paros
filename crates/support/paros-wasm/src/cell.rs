@@ -453,12 +453,10 @@ impl Live {
                 }
                 // A wrong line, or `--help`: the program prints it and ends.
                 Err(said) => {
-                    let (from, text) = if !said.use_stderr() {
-                        (From::Answer, said.to_string())
-                    } else if json {
-                        (From::Note, program::wrong_line(&said))
+                    let (from, text) = if said.use_stderr() {
+                        (From::Note, program::wrong_line(&said, json))
                     } else {
-                        (From::Note, said.to_string())
+                        (From::Answer, said.to_string())
                     };
                     inner.printed.push(Printed {
                         at_ms: millis(now),
