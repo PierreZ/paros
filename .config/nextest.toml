@@ -1,4 +1,19 @@
 # The `ci` profile is what the test jobs of `.github/workflows/rust.yml` and
-# `campaigns.yml` run (`test`, `coverage-shard`, `coverage`, `journal-sim`).
+# `campaigns.yml` run (`test`, `models`, `coverage-shard`, `coverage`, the campaigns).
 [profile.ci]
 fail-fast = false
+
+# A shard of the campaigns lasts as long as its last test. A long test that starts
+# last leaves the other cores idle, so the long ones start first: the levels of
+# parosd-sim, then its controls and the longest controls of journal-sim.
+[[profile.ci.overrides]]
+filter = 'package(parosd-sim) & binary(campaigns) & test(/^(a_cell|two_cells|every_fault|restarts_strike)_/)'
+priority = 100
+
+[[profile.ci.overrides]]
+filter = 'package(parosd-sim) & binary(campaigns)'
+priority = 50
+
+[[profile.ci.overrides]]
+filter = 'package(journal-sim) & test(/^a_wipe_past_the_edge/)'
+priority = 50

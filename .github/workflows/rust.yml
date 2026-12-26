@@ -24,9 +24,12 @@ env:
   CARGO_TERM_COLOR: always
   # The sets of tests that the jobs below split (nextest filter expressions).
   # Every test of the workspace runs in exactly one job: `test` runs the
-  # complement of COVERAGE and CAMPAIGNS, `campaigns` runs CAMPAIGNS in the
+  # complement of COVERAGE, MODELS and CAMPAIGNS, `models` runs MODELS, `campaigns` runs CAMPAIGNS in the
   # `campaigns` profile (`campaigns.yml`), and `coverage-shard` runs COVERAGE (`--test coverage`).
   COVERAGE: package(consensus-sim) & binary(coverage)
+  # The walks that a Quint model follows, and the test that takes each rule out
+  # of a model (`docs/walk-traces.md`).
+  MODELS: package(consensus-sim) & binary(models)
   # The tests of the journal crates: all that the `test` job runs when a pull
   # request changes only journal crates (`consensus` of `scope`). Keep in step
   # with `JOURNAL` of `scripts/ci-plan.py`.
@@ -49,8 +52,8 @@ jobs:
   # to main runs everything, but the coverage gate only once for each state of
   # its inputs. `consensus` is false when every changed
   # path is a file of a journal crate or Markdown: then the jobs of the
-  # consensus core (`coverage-shard`, `coverage`,
-  # `wasm`) do not run, and `test` runs only the journal tests. Those jobs
+  # consensus core (`models`, `coverage-shard`,
+  # `coverage`, `wasm`) do not run, and `test` runs only the journal tests. Those jobs
   # build only crates that depend on no journal crate (the layers forbid it).
   # `coverage` is false too when the coverage gate already passed on the same
   # inputs.
@@ -225,7 +228,7 @@ jobs:
       - name: Package the public crates as crates.io builds them
         run: nix develop --command cargo publish --dry-run --workspace --locked
 
-  # The workspace tests, in debug, without the coverage gate. The job has 30
+  # The workspace tests, in debug, without the coverage gate and the models. The job has 30
   # minutes, and the coverage gate walks every flavor at its full budget: it
   # runs in release, in the `coverage` job.
   # The test sets are the filters of the workflow's `env`.
@@ -247,11 +250,30 @@ jobs:
           CONSENSUS: ${{ needs.scope.outputs.consensus }}
         run: |
           if [ "$CONSENSUS" = true ]; then
-            filter="not (($COVERAGE) | ($CAMPAIGNS))"
+            filter="not (($COVERAGE) | ($MODELS) | ($CAMPAIGNS))"
           else
             filter="($JOURNAL) & not ($CAMPAIGNS)"
           fi
           nix develop --command cargo nextest run --profile ci -E "$filter"
+
+  # The Quint models of `crates/lib/paros-consensus/models/`, in debug: the
+  # walks of consensus-sim that a model follows, and each model with one rule
+  # taken out, which a test must refuse. They take about seven minutes on four
+  # CPUs, so they do not share a runner with the `test` job, which has 30 minutes too.
+  models:
+    needs: scope
+    if: ${{ needs.scope.outputs.consensus == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/nix
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test
+          cache-on-failure: true
+      - name: Follow the walks with the Quint models
+        run: nix develop --command cargo nextest run --profile ci -E "$MODELS"
 
   # The campaigns (`CAMPAIGNS`): one build and ten shards, in
   # `campaigns.yml`. Their inputs are those of `test` (every crate the journal

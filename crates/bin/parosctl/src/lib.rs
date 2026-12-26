@@ -535,18 +535,19 @@ impl CommandError {
                 "{STATUS}\nLook for the records: parosctl journal read {path}"
             )),
             // A second run stops whoever claimed the journal since.
-            Self::Journal(path, JournalError::Busy) => Some(format!(
-                "See who writes it before you try again: parosctl status journal {path}"
-            )),
-            Self::MaybeDone(path) => Some(format!(
-                "See who writes it before you try again: parosctl status journal {path}"
-            )),
+            Self::MaybeDone(path) => Some(look_first(path)),
+            Self::Journal(path, JournalError::Busy) => Some(look_first(path)),
             Self::Claimed(path) => Some(format!(
                 "Open it to everyone, and stop whoever claimed it: parosctl journal release {path}"
             )),
             _ => None,
         }
     }
+}
+
+/// The next step after a claim or a release that is not known to be done.
+fn look_first(path: &JournalPath) -> String {
+    format!("See who writes it before you try again: parosctl status journal {path}")
 }
 
 impl fmt::Display for CommandError {
@@ -627,6 +628,16 @@ pub struct Answer {
     pub text: String,
     /// The same facts for a program.
     pub json: Json,
+}
+
+impl Answer {
+    /// Whether the text says that a fact is not known. Each such line of a `status`
+    /// says "unknown" or "Nobody could", and no name of a journal has a space.
+    #[must_use]
+    pub fn has_unknown(&self) -> bool {
+        let mut words = (self.text).split(|c: char| c.is_whitespace() || "(),:;".contains(c));
+        self.text.contains("Nobody could ") || words.any(|word| word == "unknown")
+    }
 }
 
 /// What a command runs with, beside the cell.
@@ -786,8 +797,20 @@ impl Command {
                 };
                 let limits = status::Limits::within(client.calls().patience().total);
                 let facts = status::gather_about(client, limits, about).await;
-                let (answer, available) = status::view(level, &facts)?;
-                out.say(&answer)?;
+                let viewed = status::view(level, &facts);
+                if let Ok((answer, _)) = &viewed {
+                    out.say(answer)?;
+                }
+                // The note follows what the person sees.
+                let unknown = match &viewed {
+                    Ok((answer, _)) => answer.has_unknown(),
+                    Err(error) => matches!(error.cause(), CommandError::Unknown(_)),
+                };
+                if limits.are_short() && unknown && !out.json {
+                    let more = "This status had little time. Give it more: --timeout SECONDS\n";
+                    out.terminal.note(more);
+                }
+                let (_, available) = viewed?;
                 return if available {
                     Ok(())
                 } else {

@@ -69,7 +69,8 @@ fn view_of_a_cell(
     }
 }
 
-/// The whole answer when no node answered: nothing else is known.
+/// The whole answer when no node answered: nothing else is known. After a time that
+/// was too short, that is no outage.
 fn no_answer(report: &Report) -> Answer {
     let nodes = report.asked.keys();
     let nodes = nodes.filter(|node| !report.others.contains_key(node));
@@ -79,15 +80,21 @@ fn no_answer(report: &Report) -> Answer {
         .map(|node| (node.clone(), vec!["no answer".to_owned()]));
     let cell = report.cell.map(|cell| cell.to_string());
     let name = cell.as_ref().map(|cell| format!(" {cell}"));
-    let why = if nodes.is_empty() {
-        "none of its nodes was asked"
+    let name = name.unwrap_or_default();
+    let (sentence, available, state) = if report.late {
+        let sentence = format!(
+            "Nobody could say if the cell{name} is available: no node answered in the short time."
+        );
+        (sentence, None, "unknown")
     } else {
-        "no node answered"
+        let why = if nodes.is_empty() {
+            "none of its nodes was asked"
+        } else {
+            "no node answered"
+        };
+        let sentence = format!("The cell{name} is unavailable: {why}.");
+        (sentence, Some(false), "no_answer")
     };
-    let sentence = format!(
-        "The cell{} is unavailable: {why}.",
-        name.unwrap_or_default()
-    );
     let issues = in_other_cells(report);
     let mut page = Page::says(&sentence, &issues);
     if !nodes.is_empty() {
@@ -96,8 +103,8 @@ fn no_answer(report: &Report) -> Answer {
     Answer {
         text: page.end(),
         json: json!({
-            "available": false,
-            "state": "no_answer",
+            "available": available,
+            "state": state,
             "cell": cell,
             "asked": nodes,
             "issues": issues,
@@ -336,20 +343,30 @@ fn universe(report: &Report) -> Answer {
     let name = report.cell.map(|id| id.to_string());
     let name = name.unwrap_or_else(|| address.clone());
     let up = up(report);
+    let unknown = report.machines.as_ref().map(|all| {
+        let unknown = |line: &&MachineLine| line.state == MachineState::Unknown;
+        all.iter().filter(unknown).count()
+    });
     let issues = if issues(report).is_empty() && state == JournalState::Healthy {
         Vec::new()
     } else {
         vec![format!("The cell {name} has issues: parosctl status cell")]
     };
-    let details = vec![
+    let mut details = vec![
         word_of_all(state).to_owned(),
         up.map_or_else(
             || "nodes unknown".to_owned(),
-            |(up, of)| format!("{up} of {of} nodes up"),
+            |(up, of)| match unknown {
+                None | Some(0) => format!("{up} of {of} nodes up"),
+                Some(unknown) => format!("{up} of {of} nodes up, {unknown} unknown"),
+            },
         ),
         can_lose(report.tolerance),
         format!("at {address}"),
     ];
+    if report.controller == Controller::Unknown {
+        details.push("controller unknown".to_owned());
+    }
     let page = Page::says(&cell_verdict("universe", report, &issues), &issues)
         .section(
             "Universe",
@@ -373,6 +390,7 @@ fn universe(report: &Report) -> Answer {
             "state": word_of_all(state),
             "nodes": up.map(|up| up.1),
             "nodes_up": up.map(|up| up.0),
+            "nodes_unknown": unknown,
             "tenants": report.tenants,
             "journals": report.count,
             "can_lose_nodes": report.tolerance,

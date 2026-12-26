@@ -51,6 +51,15 @@ is in `docs/design/paper-departures.md`.
   `skip_all` and a few cheap `fields`; entry points at `debug`, per message and per tick at
   `trace`; no `ret` or `err`.
 
+## Models
+
+`models/` holds the Quint model of a role: `Decree.qnt` for `decree` and `acceptor`, `Batcher.qnt`
+for `batcher`. A walk of
+`consensus-sim` gives each step of the code to it (`docs/walk-traces.md`). `Log.qnt` has the log of
+many slots, the matchmakers and the move of a leader; the walks of the cell follow it, all
+but the ones with a faulty record. `Handover.qnt` has the handover of the matchmaker set. A change of
+a rule of the role changes the model in the same PR, from the paper. The crate itself never reads the file.
+
 ## Layers
 
 The modules make three layers that point down only:

@@ -54,8 +54,8 @@ parosctl journal read acme/default/orders --follow # every record, until Ctrl-C
 ```
 
 Everyone writes a new journal: two `journal write` from two terminals both land. A
-program can claim the journal to be its only writer. `journal claim` does the same by
-hand:
+program can claim the journal to be its only writer. `journal claim` stops the writes by
+hand: `journal write` is refused until a release.
 
 ```sh
 parosctl journal claim acme/default/orders    # Journal acme/default/orders claimed

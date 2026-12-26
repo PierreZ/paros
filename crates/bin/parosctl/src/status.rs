@@ -83,6 +83,8 @@ pub struct Facts {
 pub enum Asked {
     /// Nothing.
     Silent,
+    /// Nothing, in a time too short to say that no machine is there.
+    Late,
     /// A machine that did not say its id.
     Answers,
     /// This machine.
@@ -94,7 +96,7 @@ pub enum Asked {
 impl Asked {
     /// Whether no machine of this cell answered.
     fn is_silent(self) -> bool {
-        matches!(self, Self::Silent | Self::OtherCell(_))
+        matches!(self, Self::Silent | Self::Late | Self::OtherCell(_))
     }
 }
 
@@ -125,9 +127,9 @@ pub struct JournalFact {
     pub description: Option<Description>,
     /// Its members in force, or `None` when no node said them.
     pub members: Option<Members>,
-    /// It got one call for each of its nodes, and no leader answered. While
-    /// this is `false` and a fact is absent, nobody knows whether the journal
-    /// answers: no call said its machines, or the time of the command was over.
+    /// Each of its nodes was asked, with the time to answer, and no leader answered.
+    /// While this is `false` and a fact is absent, nobody knows whether the journal
+    /// answers: no call said its machines, or the command had too little time.
     pub silent: bool,
     /// Its first position and its next one, or `None` when no node said them.
     pub records: Option<(u64, u64)>,
@@ -301,6 +303,8 @@ pub struct Report {
     pub asked: BTreeMap<SocketAddr, bool>,
     /// The addresses where a machine of another cell answered.
     pub others: BTreeMap<SocketAddr, CellId>,
+    /// Whether an address had a time too short to say that no machine is there.
+    pub late: bool,
     /// Every machine, in the order of the addresses. A machine that lost its
     /// disk comes after the one that took its address.
     pub machines: Option<Vec<MachineLine>>,
@@ -369,7 +373,7 @@ pub fn report(facts: &Facts) -> Report {
     let controller = at.map_or(facts.named, Controller::At);
     let other = |(socket, asked): (&SocketAddr, &Asked)| match asked {
         Asked::OtherCell(cell) => Some((*socket, *cell)),
-        Asked::Silent | Asked::Answers | Asked::Is(_) => None,
+        Asked::Silent | Asked::Late | Asked::Answers | Asked::Is(_) => None,
     };
     Report {
         cell: facts.cell,
@@ -378,6 +382,7 @@ pub fn report(facts: &Facts) -> Report {
             .map(|(socket, asked)| (*socket, !asked.is_silent()))
             .collect(),
         others: facts.asked.iter().filter_map(other).collect(),
+        late: facts.asked.values().any(|asked| *asked == Asked::Late),
         machines: facts.machine_lines(known.as_deref()),
         controller,
         tenants: facts.tenants.as_ref().map(BTreeMap::len),
@@ -600,6 +605,7 @@ impl Facts {
             }
             (_, Some(Asked::Is(other))) if *other != id => MachineState::New,
             (Some(Some(Health::Silent)), _) => MachineState::Silent,
+            (None, Some(Asked::Late)) => MachineState::Unknown,
             (None, _) if is_silent => MachineState::Silent,
             (None, Some(Asked::Is(_))) if known.is_some() => MachineState::Answers,
             // The controller sees the death of a machine a little later.
