@@ -44,6 +44,8 @@ recorders and the judges of journal-sim, and the truth of election-sim.
 - `src/neighbour.rs` → a second whole cell in one run, with its own program and
   its own `Record`, and the judge "cell": no machine and no call crosses from one to
   the other.
+- `src/one_universe.rs` → the two cells in one universe, and the judge "place": a machine
+  says "not here", and a client finds the cell of a namespace.
 - `src/numbers.rs` → `Numbers`, the metrics output of one life of a machine and what
   the harness counted by itself, and the judge "numbers".
 - `src/ledger.rs` → what the program wrote, and its judge.

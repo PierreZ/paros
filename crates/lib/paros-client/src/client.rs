@@ -33,7 +33,7 @@ use paros_protocol::{
     ListReply, ListRequest, ListTenantsRequest, Listed, OpenRequest, Status,
 };
 
-use crate::calls::{CallError, Calls, NOT_READY, OTHER_CELL, Patience};
+use crate::calls::{CallError, Calls, NOT_HERE, NOT_READY, OTHER_CELL, Patience};
 use crate::init::{Formed, InitError, init};
 use crate::journal::{Journal, Receiving};
 
@@ -82,6 +82,11 @@ pub enum ClientError {
     /// Every machine that the client asks is in another cell than the client. This
     /// is the cell of one of them. The call has no effect.
     OtherCell(CellId),
+    /// The namespace is in another cell of the universe, says the map of a machine. This
+    /// is the version of that map. As for [`CallError::NotHere`], the last try has no
+    /// effect. [`Universe`](crate::Universe)
+    /// finds the right cell.
+    NotHere(u64),
     /// Another request took this name.
     NameTaken,
     /// The name is for Paros alone: `paros`, or one that starts with `paros-`.
@@ -111,6 +116,7 @@ impl fmt::Display for ClientError {
             Self::NoAnswer => f.write_str("no node of the cell answered in time"),
             Self::NotReady => f.write_str(NOT_READY),
             Self::OtherCell(cell) => write!(f, "{OTHER_CELL} {cell}"),
+            Self::NotHere(_) => f.write_str(NOT_HERE),
             Self::NameTaken => f.write_str("another request took this name"),
             Self::ReservedName => f.write_str(
                 "the name `paros' and the names that start with `paros-' are for paros itself",
@@ -148,6 +154,7 @@ impl From<CallError> for ClientError {
             CallError::NoAnswer => Self::NoAnswer,
             CallError::NotReady => Self::NotReady,
             CallError::OtherCell(cell) | CallError::NoneOfCell(cell) => Self::OtherCell(cell),
+            CallError::NotHere(map) => Self::NotHere(map),
             CallError::Refused(Status::NameTaken) => Self::NameTaken,
             CallError::Refused(Status::ReservedName) => Self::ReservedName,
             CallError::Refused(Status::OfParos) => Self::OfParos,

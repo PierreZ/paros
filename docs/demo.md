@@ -210,8 +210,12 @@ with the addresses of all of them:
 
 ```
 parosd --listen 127.0.0.1:4501 --data ./cell/1
-parosctl --cell 127.0.0.1:4501,127.0.0.1:4502,127.0.0.1:4503,127.0.0.1:4504 cell init
+parosctl cell init --cell 127.0.0.1:4501,127.0.0.1:4502,127.0.0.1:4503,127.0.0.1:4504
+export PAROS_UNIVERSE=127.0.0.1:4501,127.0.0.1:4502
 ```
+
+Every other command of `parosctl` asks the nodes of `PAROS_UNIVERSE`. One that answers is
+enough: it says where the other nodes are.
 
 A `parosd` ends with code 75 when its disk or its network failed, and whoever runs it then
 starts it again. `parosctl cell init` is needed one time only. The README of `parosd`

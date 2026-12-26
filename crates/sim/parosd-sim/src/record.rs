@@ -461,7 +461,8 @@ impl Record {
         registry
     }
 
-    /// The faults stopped.
+    /// The faults stopped. With a second cell, the programs of both say so for the
+    /// journals of both, because they end together, and only the first one counts.
     pub fn quiet(&self, ctx: &SimContext) {
         self.lock().phase = Phase::Quiet;
         Registry::faults_stopped(ctx.state(), now_ms(ctx));
