@@ -70,6 +70,16 @@ pub trait Storage {
     /// `None` when it holds no record.
     fn learned_last(&self) -> Option<Slot>;
 
+    /// The first slot whose learned record this image holds. A retained
+    /// record below it is only on the disk: the boot scan read it whole and
+    /// let it go, and the core asks the driver for it
+    /// ([`ColocatedNode::recalls`](crate::ColocatedNode::recalls)). It is at or
+    /// below the first slot that is not chosen, and on a node at or below
+    /// [`Storage::first_slot`] when it is above the replica's floor. Each
+    /// slot below it is readable, or in [`Storage::learned_faulty`]. An image
+    /// that holds every record answers [`Storage::learned_first`].
+    fn learned_window(&self) -> Slot;
+
     /// The learned records whose value a boot scan found lost: the replica
     /// pulls them again from a peer. A storage that cannot rot has none.
     fn learned_faulty(&self) -> Vec<Slot>;

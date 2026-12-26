@@ -123,7 +123,7 @@
 
 pub mod ready;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::belief::{Belief, Judgement};
 use crate::contract::config::Config;
@@ -131,7 +131,7 @@ use crate::contract::limits::{CATCHUP_BATCH, Limits, READ_BATCH, READ_TTL_TICKS,
 use crate::contract::message::{Audience, Message, Party, ReadAt};
 use crate::contract::reply::ResultBatch;
 use crate::contract::storage::Storage;
-use crate::contract::write::WriteOp;
+use crate::contract::write::{MustSync, WriteOp};
 use crate::journal::state::JournalState;
 use crate::journal::{ClientId, Command, Seq};
 use crate::membership::{AcceptorConfig, MAX_ROLE_COUNT, ReaderId, ReplicaId};
@@ -255,11 +255,11 @@ impl ReplicaNode {
         assert_replica_config_shape(&config);
         let chosen_index = hard_state.chosen_index;
         let first_unchosen = chosen_index.map_or(Slot(0), |ci| Slot(ci.0 + 1));
-        let LearnedBoot { log, above } =
+        let LearnedBoot { log, window, above } =
             LearnedLog::boot(storage, format_args!("replica {}", id.0), first_unchosen);
         let floor = log.floor();
         let mut replica =
-            Replica::from_boot(chosen_index, floor, storage.sealed_state(), log.records());
+            Replica::from_boot(chosen_index, floor, storage.sealed_state(), &log, window);
         replica.set_apply_page(limits.apply_page);
         let belief = Belief::new(config.bootstrap(), config.has_matchmakers());
         let mut node = Self {
@@ -877,7 +877,7 @@ impl ReplicaNode {
         if slot < self.log.floor() {
             return;
         }
-        if slot < self.replica.window() {
+        if slot < self.replica.window() && !self.log.faulty().contains(&slot) {
             // Learned before, and only on disk.
             self.counters.relearned += 1;
             self.advance();
@@ -895,8 +895,9 @@ impl ReplicaNode {
             self.advance();
             return;
         }
+        let window = self.replica.window();
         self.log
-            .learn(slot, ballot, command, &mut self.pending_writes);
+            .learn(window, slot, ballot, command, &mut self.pending_writes);
         self.replica.learn(&self.log, slot, command);
         self.counters.learned += 1;
         self.advance();
@@ -1062,7 +1063,7 @@ impl ReplicaNode {
         );
         self.replica.assert_invariants(self.log.floor());
         self.old_pulls.assert_invariants(self.log.floor());
-        let retained = self.replica.chosen_in_memory();
+        let retained = self.replica.chosen_in_memory(self.log.faulty());
         // The records are exactly the slots the replica knows chosen, from its
         // window up: one
         // copy of the retained log. Compared at both ends, so the check
@@ -1148,7 +1149,7 @@ impl ReplicaNode {
     #[must_use]
     pub fn replica(&self) -> &Replica {
         assert_eq!(
-            self.replica.chosen_in_memory().count,
+            self.replica.chosen_in_memory(self.log.faulty()).count,
             self.log.records().len(),
             "a replica holds one record per chosen slot"
         );
@@ -1282,6 +1283,13 @@ impl ReplicaNode {
         self.old_pulls.recalls(&self.replica, &self.log)
     }
 
+    /// The slots below the window learned again whose record no fsync covers
+    /// yet: memory holds these records too.
+    #[must_use]
+    pub fn healed(&self) -> &BTreeSet<Slot> {
+        self.log.healed()
+    }
+
     /// Take the learned `records` that the driver read for
     /// [`ReplicaNode::recalls`], as [`crate::ColocatedNode::recalled`].
     ///
@@ -1355,6 +1363,9 @@ impl ReplicaNode {
     }
 
     fn clear_pending(&mut self) {
+        if MustSync::for_batch(&self.pending_writes) == MustSync::Sync {
+            self.log.note_synced();
+        }
         self.pending_writes.clear();
         self.pending_messages.clear();
         self.pending_results.clear();

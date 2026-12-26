@@ -383,6 +383,10 @@ impl Storage for Disk {
         self.learned_first
     }
 
+    fn learned_window(&self) -> Slot {
+        self.learned_first()
+    }
+
     fn learned_last(&self) -> Option<Slot> {
         self.learned
             .keys()

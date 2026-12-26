@@ -2,7 +2,7 @@
 //! (`Limits::window_bytes`): the driver reads them when the core asks for
 //! them, and the oracles read them there.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use moonpool_walk::{Cx, Phase, sometimes};
 use paros_consensus::contract::mem_storage::MemStorage;
@@ -12,10 +12,11 @@ use paros_consensus::{Ballot, NodeId, Slot, Storage};
 
 use super::{Cluster, Party, reach};
 
-/// The records of `slots` that a driver reads before the first damaged one.
-fn read(disk: &MemStorage, slots: &[Slot]) -> BTreeMap<Slot, (Ballot, Command)> {
+/// The records of `slots`, or `None` when one of them is damaged: a store
+/// fails the whole read then.
+fn read(disk: &MemStorage, slots: &[Slot]) -> Option<BTreeMap<Slot, (Ballot, Command)>> {
     let records = slots.iter().map(|slot| Some((*slot, disk.learned(*slot)?)));
-    records.map_while(|record| record).collect()
+    records.collect()
 }
 
 /// The records from the floor of `replica` up to its window, on its `disk`.
@@ -39,16 +40,21 @@ pub(super) fn old_records(replica: &Replica, disk: &MemStorage) -> Vec<(Slot, Co
 }
 
 /// Judge the records of `replica` below its window: each is `durable`, or its
-/// `disk` knows it as damaged. A relaxed write can still be in a buffer of the
+/// `disk` knows it as damaged, or it is one of `healed`, which are in memory. A relaxed write can still be in a buffer of the
 /// store, where a crash loses it.
 ///
 /// # Panics
 ///
 /// If one of them is not.
-pub(super) fn judge_durable(replica: &Replica, disk: &MemStorage, durable: impl Fn(Slot) -> bool) {
+pub(super) fn judge_durable(
+    replica: &Replica,
+    healed: &BTreeSet<Slot>,
+    disk: &MemStorage,
+    durable: impl Fn(Slot) -> bool,
+) {
     for slot in replica.chosen().range(..replica.window()) {
         assert!(
-            durable(*slot) || disk.learned_faulty().contains(slot),
+            durable(*slot) || disk.learned_faulty().contains(slot) || healed.contains(slot),
             "an old record is durable: slot {} is not",
             slot.0
         );
@@ -61,19 +67,40 @@ enum Recall {
     Later,
     /// The first of the records that it named.
     Records(BTreeMap<Slot, (Ballot, Command)>),
-    /// The first record is damaged: the party stops, and its next boot
+    /// One of the records is damaged: the party stops, and its next boot
     /// reports the slot faulty.
     Damaged,
 }
 
-/// The driver's answer to a party that waits for `slots`, all retained. Until the walk
-/// settles, the disk is late half the time, and a read ends after any slot: a
+/// The judge of a wait: a party that knows the slots `chosen`, less the ones
+/// that it knows damaged, and has `healed` in memory asks its disk for `slots`.
+///
+/// # Panics
+///
+/// If it names a slot that it knows damaged, or learned again.
+fn judge_readable(chosen: &BTreeSet<Slot>, healed: &BTreeSet<Slot>, slots: &[Slot]) {
+    let readable = |slot: &Slot| chosen.contains(slot) && !healed.contains(slot);
+    assert!(
+        slots.iter().all(readable),
+        "a party asks its disk only for records that it can read: {slots:?}"
+    );
+}
+
+/// The driver's answer to a party with `replica` that waits for `slots`, all
+/// retained, and has `healed` in memory. Until the walk settles, the disk is late half the time, and a read ends after any slot: a
 /// slow disk is no fault.
 ///
 /// # Panics
 ///
-/// If the party names a slot that its disk dropped, or lost with no damage.
-fn recall(disk: &MemStorage, slots: &[Slot], cx: &mut Cx<'_, Cluster>) -> Recall {
+/// If the party names a slot that its disk dropped, or lost with no damage. Or
+/// if it names one that it knows damaged, or learned again and not durable yet:
+/// the store fails that read, and the process stops for nothing.
+fn recall(
+    (replica, healed): (&Replica, &BTreeSet<Slot>),
+    disk: &MemStorage,
+    slots: &[Slot],
+    cx: &mut Cx<'_, Cluster>,
+) -> Recall {
     if slots.is_empty() {
         return Recall::Later;
     }
@@ -81,6 +108,7 @@ fn recall(disk: &MemStorage, slots: &[Slot], cx: &mut Cx<'_, Cluster>) -> Recall
         slots.iter().all(|slot| *slot >= disk.learned_first()),
         "a party waits only for retained records"
     );
+    judge_readable(replica.chosen(), healed, slots);
     let slow = cx.phase() != Phase::Settle;
     if slow && cx.rng().chance(1, 2) {
         sometimes!(true, reach::RECALL_LATE);
@@ -92,15 +120,18 @@ fn recall(disk: &MemStorage, slots: &[Slot], cx: &mut Cx<'_, Cluster>) -> Recall
         slots.len() as u64
     };
     let count = usize::try_from(count).expect("a small page");
-    let records = read(disk, &slots[..count]);
-    if records.is_empty() {
+    let Some(records) = read(disk, &slots[..count]) else {
+        let faulty = disk.learned_faulty();
+        let mut lost = slots[..count]
+            .iter()
+            .filter(|s| disk.learned(**s).is_none());
         assert!(
-            disk.learned_faulty().contains(&slots[0]),
+            lost.all(|slot| faulty.contains(slot)),
             "a record that the disk does not have is damaged"
         );
         sometimes!(true, reach::RECALL_DAMAGED);
         return Recall::Damaged;
-    }
+    };
     sometimes!(true, reach::RECALLED);
     Recall::Records(records)
 }
@@ -112,7 +143,12 @@ impl Cluster {
         let Some(node) = &site.live else {
             return;
         };
-        match recall(&site.disk, &node.recalls(), cx) {
+        match recall(
+            (node.replica(), node.healed()),
+            &site.disk,
+            &node.recalls(),
+            cx,
+        ) {
             Recall::Later => {}
             Recall::Records(records) => {
                 let node = site.live.as_mut();
@@ -137,7 +173,12 @@ impl Cluster {
         let Some(replica) = &site.live else {
             return;
         };
-        match recall(&site.disk, &replica.recalls(), cx) {
+        match recall(
+            (replica.replica(), replica.healed()),
+            &site.disk,
+            &replica.recalls(),
+            cx,
+        ) {
             Recall::Later => {}
             Recall::Records(records) => {
                 let replica = site.live.as_mut();
@@ -145,5 +186,36 @@ impl Cluster {
             }
             Recall::Damaged => unreachable!("no fault damages a record of a replica"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::{Slot, judge_readable};
+
+    fn judge(slots: &[u64]) {
+        let chosen = BTreeSet::from([0, 1, 3].map(Slot));
+        let healed = BTreeSet::from([Slot(3)]);
+        let slots: Vec<Slot> = slots.iter().copied().map(Slot).collect();
+        judge_readable(&chosen, &healed, &slots);
+    }
+
+    #[test]
+    fn a_wait_for_durable_records_is_green() {
+        judge(&[0, 1]);
+    }
+
+    #[test]
+    #[should_panic(expected = "only for records that it can read")]
+    fn a_wait_for_a_damaged_record_turns_red() {
+        judge(&[1, 2]);
+    }
+
+    #[test]
+    #[should_panic(expected = "only for records that it can read")]
+    fn a_wait_for_a_record_learned_again_turns_red() {
+        judge(&[1, 3]);
     }
 }

@@ -6,10 +6,11 @@ use std::future::Future;
 use std::io;
 use std::rc::Rc;
 
-use paros_consensus::WriteOp;
 use paros_consensus::contract::MemStorage;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry};
-use paros_journal::ports::{Scrub, Storage};
+use paros_consensus::types::Weigh;
+use paros_consensus::{Slot, Storage as _, WriteOp};
+use paros_journal::ports::{LearnedStorage, Records, Scrub, Storage};
 
 /// The disk of a node: the reference store of paros-consensus, formatted
 /// with the node's identity (its `Config`) when the program creates the
@@ -74,6 +75,37 @@ impl Storage for NodeDisk {
     }
     fn scrub(&mut self, _soon: bool) -> impl Future<Output = io::Result<Scrub>> {
         std::future::ready(Ok(Scrub::UNCHECKED))
+    }
+}
+
+impl LearnedStorage for NodeDisk {
+    fn keep_recent(&mut self, bytes: u64) {
+        if let Some(disk) = self.store.borrow_mut().as_mut() {
+            disk.keep_recent(bytes);
+        }
+    }
+
+    fn recall(
+        &mut self,
+        slots: &[Slot],
+        max_bytes: u64,
+    ) -> impl Future<Output = io::Result<Records>> {
+        let store = self.store.borrow();
+        let read = || {
+            let mut records = Records::new();
+            let mut weight = 0;
+            for slot in slots {
+                let record = store.as_ref().and_then(|disk| disk.learned(*slot));
+                let record = record.ok_or_else(|| io::Error::other("a record is damaged"))?;
+                weight += record.1.weight();
+                if !records.is_empty() && weight > max_bytes {
+                    break;
+                }
+                records.insert(*slot, record);
+            }
+            Ok(records)
+        };
+        std::future::ready(read())
     }
 }
 

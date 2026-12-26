@@ -300,6 +300,16 @@ node).
 | mark | `paros-journal: a node rests after a whole scrub` | a node whose store a pass found whole waits before the next pass (`Tunables::scrub_pass_rest`) |
 | mark | `paros-journal: a replica rests from its scrub` | a replica leaves its disk to the journal after a scrub (`Tunables::scrub_rest`) |
 | mark | `paros-journal: a replica rests after a whole scrub` | a replica whose store a pass found whole waits before the next pass (`Tunables::scrub_pass_rest`) |
+| mark | `paros-journal: a node reads old records from its disk` | the core of a node waits for records below its window (`Limits::window_bytes`) |
+| mark | `paros-journal: a replica reads old records from its disk` | the core of a replica waits for records below its window |
+| mark | `paros-journal: a page needs records on disk` | a reader asks for records that left the memory of its learner |
+| mark | `window: a fold waits for an old record` | a client writes again at an old position, and the verdict needs the record that is there |
+| mark | `window: a truncation waits for old records` | a truncation keeps slots below the window, so the client table at its floor comes from the disk |
+| mark | `window: a catch-up answer waits for old records` | a peer that is behind asks for slots below the window |
+| mark | `window: a fold reads its own slots from disk` | a restart folds the slots that its load left on the disk |
+| mark | `window: a learn heals an old record` | a damaged record below the window is learned again from a peer |
+| mark | `journal-sim: a boot leaves old records on the disk` | a node restarts with more records than its window holds (`Storage::learned_window`) |
+| mark | `journal-sim: an old record does not read` | a node asks for an old record that the disk damaged after the load |
 | mark | `paros-journal: a leader repeats its beat during a disk wait` | a call of the storage of a leader outlasts a tick (`Tunables::repeated_beats`) |
 | mark | `paros-journal: a follower repeats its answer in a disk wait` | a call of the storage of a follower outlasts a tick (`Tunables::repeated_beats`) |
 

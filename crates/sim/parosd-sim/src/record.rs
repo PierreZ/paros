@@ -462,15 +462,10 @@ impl Record {
     }
 
     /// The faults stopped. With a second cell, the programs of both say so for the
-    /// journals of both, because they end together. Only the first one counts: a task
-    /// reports one time after it, and then on a change only.
+    /// journals of both, because they end together, and only the first one counts.
     pub fn quiet(&self, ctx: &SimContext) {
         self.lock().phase = Phase::Quiet;
-        for registry in Registry::all(ctx.state()).values() {
-            if !registry.quiet() {
-                registry.record(now_ms(ctx), Event::Quiet);
-            }
-        }
+        Registry::faults_stopped(ctx.state(), now_ms(ctx));
     }
 
     /// What somebody wrote to `journal`.

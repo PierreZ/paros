@@ -1035,6 +1035,7 @@ impl Model for Cluster {
                     let limits = self.flavor.limits;
                     let admitted: Vec<NodeId> = self.admitted(id).into_iter().collect();
                     let site = self.replica_mut(id);
+                    site.keep_recent(limits.window_bytes);
                     let mut replica = ReplicaNode::new(replica_rank(id), &site.disk, limits);
                     // The registry is durable: a replica that boots admits
                     // again the late nodes it admitted.
@@ -1132,7 +1133,9 @@ impl Model for Cluster {
     fn check(&mut self) {
         for site in &self.nodes {
             let Some(node) = &site.live else { continue };
-            window::judge_durable(node.replica(), &site.disk, |s| site.durable_learned(s));
+            window::judge_durable(node.replica(), node.healed(), &site.disk, |s| {
+                site.durable_learned(s)
+            });
             for (slot, command) in window::old_records(node.replica(), &site.disk) {
                 self.ledger
                     .learned(&format!("node {}", site.id.0), slot, &command);
@@ -1154,7 +1157,9 @@ impl Model for Cluster {
         }
         for site in &self.replicas {
             let Some(replica) = &site.live else { continue };
-            window::judge_durable(replica.replica(), &site.disk, |s| site.durable_learned(s));
+            window::judge_durable(replica.replica(), replica.healed(), &site.disk, |s| {
+                site.durable_learned(s)
+            });
             for (slot, command) in window::old_records(replica.replica(), &site.disk) {
                 self.ledger
                     .learned(&format!("replica {}", site.id.0), slot, &command);
@@ -1690,6 +1695,7 @@ impl Cluster {
             site.disk.hard_state().max_promised_ballot != paros_consensus::Ballot::zero(),
             reach::REBOOT
         );
+        site.keep_recent(limits.window_bytes);
         let mut node = ColocatedNode::new(&site.disk, limits);
         node.set_election_timeout(timeout + cx.rng().below(TIMEOUT_SPREAD));
         let admitted: Vec<NodeId> = self.admitted(id).into_iter().collect();

@@ -8,8 +8,9 @@ use paros_consensus::journal::{
     Command, Entry, JournalId as ParosJournal, LeaderUuid, Op, Request, Seq,
 };
 use paros_consensus::{Ballot, Config, NodeId, Slot, Storage as CoreStorage, Value, WriteOp};
-use paros_journal::ports::{Scrub, Scrubbed, Storage};
+use paros_journal::ports::{LearnedStorage, Records, Scrub, Scrubbed, Storage};
 
+use super::recent::Recent;
 use super::{NodeImage, NodeRecord, NodeStore, ballot_id, id_ballot, learned_key};
 use crate::storage::{MERGE_BUDGET, SCRUB_BUDGET, SCRUB_EVERY, StoreKind, journal_id};
 
@@ -344,6 +345,161 @@ fn a_damaged_learned_record_reads_as_faulty_until_a_learn_repairs_it() {
         reference.apply(&first);
         reference.apply(&repair);
         same_as(&image, &reference);
+    });
+}
+
+/// The core reads an old learned record back from the store, and a budget of
+/// bytes ends the answer after one record at least. A record that rotted since
+/// the load fails the read, and does not refuse the store: the next load finds
+/// the damage, so the core pulls the slot from a peer.
+#[test]
+fn an_old_record_is_read_back_and_its_damage_is_found() {
+    let dir = Dir::new("node-recall");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        store.load().await.expect("load");
+        let at = ballot(1, 2);
+        let command = |slot: u64| write(slot, format!("old-record-{slot}").as_bytes());
+        let batch = [0, 1, 2].map(|slot| learn(slot, at, command(slot)));
+        store.persist(&batch).await.expect("persist");
+        let slots = [0, 1, 2].map(Slot);
+        let records = |slots: &[u64]| -> Records {
+            let record = |slot: &u64| (Slot(*slot), (at, command(*slot)));
+            slots.iter().map(record).collect()
+        };
+        let all = store.recall(&slots, u64::MAX).await.expect("it reads");
+        assert_eq!(all, records(&[0, 1, 2]));
+        let one = store.recall(&slots, 0).await.expect("it reads");
+        assert_eq!(one, records(&[0]));
+
+        damage(&dir, b"old-record-1");
+        let failed = store.recall(&slots, u64::MAX).await.expect_err("damage");
+        assert!(!crate::storage::refuses(&failed), "{failed}");
+        let image = store.load().await.expect("load").expect("a store");
+        assert_eq!(image.learned_faulty(), [Slot(1)]);
+        assert_eq!(image.learned(Slot(2)), Some((at, command(2))));
+    });
+}
+
+/// A load with a limit leaves the oldest learned records on the disk, up to
+/// the same slot as the reference store does, and still finds the damage of
+/// each. It leaves no slot there whose vote is kept or that is not chosen.
+#[test]
+fn a_load_leaves_old_records_on_the_disk() {
+    const SLOTS: u64 = 5000;
+    let dir = Dir::new("node-recent");
+    run(async {
+        let at = ballot(1, 1);
+        let command = |slot: u64| write(slot, format!("old-record-{slot}.").as_bytes());
+        let node = config().with_peers([NodeId(1)]);
+        let provider = TokioStorageProvider::new();
+        let files = JournalConfig::small();
+        NodeStore::format(
+            provider.clone(),
+            dir.path(),
+            ID,
+            files.clone(),
+            node.clone(),
+        )
+        .await
+        .expect("format");
+        let mut store = NodeStore::new(provider, dir.path(), ID, files);
+        let mut reference = MemStorage::new(node);
+        store.load().await.expect("load");
+        let slots: Vec<u64> = (0..SLOTS).collect();
+        let learned = slots.chunks(500).map(|part| {
+            let learned = part.iter().map(|slot| learn(*slot, at, command(*slot)));
+            learned.collect::<Vec<_>>()
+        });
+        let scalars = [
+            WriteOp::SetChosenIndex(Slot(SLOTS - 3)),
+            WriteOp::AcceptorFloor(Slot(SLOTS - 10)),
+        ];
+        for batch in learned.chain([scalars.to_vec()]) {
+            store.persist(&batch).await.expect("persist");
+            reference.apply(&batch);
+        }
+        damage(&dir, b"old-record-77.");
+        reference.rot_learned(Slot(77));
+
+        let size = command(SLOTS - 1).footprint();
+        let mut windows = Vec::new();
+        for limit in [u64::MAX, 100 * size, 0] {
+            store.keep_recent(limit);
+            reference.keep_recent(limit);
+            let image = store.load().await.expect("load").expect("a mark");
+            let window = image.learned_window();
+            assert_eq!(window, reference.learned_window(), "limit {limit}");
+            assert_eq!(image.learned_faulty(), [Slot(77)], "limit {limit}");
+            assert_eq!(image.learned_last(), Some(Slot(SLOTS - 1)));
+            for slot in slots.iter().copied().map(Slot) {
+                let kept = reference.learned(slot).filter(|_| slot >= window);
+                assert_eq!(image.learned(slot), kept, "slot {slot}");
+            }
+            if window > Slot(0) {
+                let old = [Slot(0), Slot(window.0 - 1)];
+                let records = store.recall(&old, u64::MAX).await.expect("they read");
+                let held = old.map(|slot| (slot, reference.learned(slot).expect("held")));
+                assert_eq!(records, Records::from(held));
+            }
+            windows.push(window.0);
+        }
+        assert_eq!(windows, [0, SLOTS - 100, SLOTS - 10]);
+    });
+}
+
+/// A load gives the same in parts of any size, also with a damaged record on
+/// each side of the end of a part.
+#[test]
+fn a_load_in_parts_misses_no_record() {
+    const SLOTS: u64 = 20;
+    let dir = Dir::new("node-recent-parts");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        store.load().await.expect("load");
+        let command = |slot: u64| write(slot, format!("part-record-{slot}.").as_bytes());
+        let learned = (0..SLOTS).map(|slot| learn(slot, ballot(1, 1), command(slot)));
+        let mut batch: Vec<WriteOp> = learned.collect();
+        batch.push(WriteOp::SetChosenIndex(Slot(SLOTS - 1)));
+        store.persist(&batch).await.expect("persist");
+        damage(&dir, b"part-record-9.");
+        damage(&dir, b"part-record-10.");
+        store.load().await.expect("load").expect("a mark");
+        let (journal, _) = store.open.as_mut().expect("the load opened it");
+        let size = command(0).footprint();
+        for limit in [u64::MAX, 3 * size, 0] {
+            let end = (Slot(0), Slot(SLOTS));
+            let mut whole = None;
+            // A part of one byte holds one entry.
+            for part in [u64::MAX, 1, 250, 1000] {
+                let recent = Recent::load(journal, end, limit, part)
+                    .await
+                    .expect("they read");
+                assert_eq!(recent.faulty, [Slot(9), Slot(10)]);
+                assert_eq!(recent.records.contains_key(&Slot(SLOTS - 1)), limit > 0);
+                let whole = whole.get_or_insert_with(|| recent.clone());
+                assert_eq!(recent, *whole, "limit {limit}, part {part}");
+            }
+        }
+    });
+}
+
+/// A slot that the log misses below the chosen index is no damage of a
+/// record: the window stays at it, so the core sees the hole at its boot.
+#[test]
+fn a_load_keeps_a_hole_in_memory() {
+    let dir = Dir::new("node-recent-hole");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        store.load().await.expect("load");
+        let learned = [0, 1, 3, 4].map(|slot| learn(slot, ballot(1, 1), write(slot, b"it")));
+        let mut batch = learned.to_vec();
+        batch.push(WriteOp::SetChosenIndex(Slot(4)));
+        store.persist(&batch).await.expect("persist");
+        store.keep_recent(0);
+        let image = store.load().await.expect("load").expect("a mark");
+        assert_eq!(image.learned_window(), Slot(2));
+        assert!(image.learned(Slot(3)).is_some());
     });
 }
 

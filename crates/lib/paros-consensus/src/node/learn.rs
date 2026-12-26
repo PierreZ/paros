@@ -67,8 +67,9 @@ impl ColocatedNode {
         if slot < self.learned.floor() {
             return;
         }
-        if slot < self.replica.window() {
-            // Learned, folded and only on disk: no round is open there (the
+        let window = self.replica.window();
+        if slot < window && !self.learned.faulty().contains(&slot) {
+            // Learned and only on disk: no round is open there (the
             // window stays at or below the acceptor floor). The slot still
             // ends a campaign below its ballot and drives the walk, as every
             // known slot does.
@@ -137,7 +138,7 @@ impl ColocatedNode {
         // The replica learns: the record goes to its learned log, a relaxed
         // write apart from the votes.
         self.learned
-            .learn(slot, ballot, command, &mut self.pending_writes);
+            .learn(window, slot, ballot, command, &mut self.pending_writes);
         self.replica.learn(&self.learned, slot, command);
         self.close_chosen_round(slot, ballot, command);
         assert!(

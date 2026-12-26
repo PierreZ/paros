@@ -200,6 +200,32 @@ impl Weigh for Command {
     }
 }
 
+impl Command {
+    /// The memory that one learned record takes, about: its bytes
+    /// ([`Weigh`]) and a fixed part for the slot, for each request and for each
+    /// client record. A small record takes most of its memory in the fixed
+    /// part, and a `Noop` all of it. [`Limits::window_bytes`] counts in this
+    /// measure, so it bounds a log of small records too.
+    ///
+    /// The fixed parts are constants, the same on each target, so two nodes
+    /// with one log and one limit keep the same records.
+    ///
+    /// [`Limits::window_bytes`]: crate::contract::limits::Limits::window_bytes
+    #[must_use]
+    pub fn footprint(&self) -> u64 {
+        const SLOT: u64 = 80;
+        const REQUEST: u64 = 144;
+        const RECORD: u64 = 48;
+        let requests = self.requests();
+        let records: u64 = requests
+            .iter()
+            .filter_map(Request::write)
+            .map(Entry::count)
+            .sum();
+        SLOT + REQUEST * requests.len() as u64 + RECORD * records + self.weight()
+    }
+}
+
 impl Entry {
     /// Its records' bytes.
     fn bytes(&self) -> u64 {

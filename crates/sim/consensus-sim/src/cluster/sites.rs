@@ -65,6 +65,18 @@ impl NodeSite {
         self.synced = self.history.len();
     }
 
+    /// The next boot reads only the newest learned records into memory, about
+    /// `bytes` of them. A boot that leaves older ones on the disk leaves only
+    /// durable ones there (`Storage::learned_window`): it syncs the disk
+    /// first, as the open of the real store does.
+    pub(super) fn keep_recent(&mut self, bytes: u64) {
+        use paros_consensus::Storage;
+        self.disk.keep_recent(bytes);
+        if self.disk.learned_window() > self.disk.learned_first() {
+            self.sync();
+        }
+    }
+
     /// How many writes no fsync covers yet.
     pub(super) fn unsynced(&self) -> usize {
         self.history.len() - self.synced
@@ -279,6 +291,18 @@ impl ReplicaSite {
     /// An fsync: every write so far survives a crash.
     pub(super) fn sync(&mut self) {
         self.synced = self.history.len();
+    }
+
+    /// The next boot reads only the newest learned records into memory, about
+    /// `bytes` of them. A boot that leaves older ones on the disk leaves only
+    /// durable ones there (`Storage::learned_window`): it syncs the disk
+    /// first, as the open of the real store does.
+    pub(super) fn keep_recent(&mut self, bytes: u64) {
+        use paros_consensus::Storage;
+        self.disk.keep_recent(bytes);
+        if self.disk.learned_window() > self.disk.learned_first() {
+            self.sync();
+        }
     }
 
     /// How many writes no fsync covers yet.

@@ -49,7 +49,7 @@ use crate::contract::limits::Limits;
 use crate::contract::message::{Audience, Message, Party};
 use crate::contract::reply::ResultBatch;
 use crate::contract::storage::Storage;
-use crate::contract::write::{RetireMark, StoredConfig, WriteOp};
+use crate::contract::write::{MustSync, RetireMark, StoredConfig, WriteOp};
 use crate::journal::{Command, Request, Seq, command_fingerprint};
 use crate::matchmaker::{GcRequest, MatchRequest};
 use crate::matchmaking::Matchmaking;
@@ -1337,6 +1337,9 @@ impl ColocatedNode {
     }
 
     pub(crate) fn clear_pending(&mut self) {
+        if MustSync::for_batch(&self.pending_writes) == MustSync::Sync {
+            self.learned.note_synced();
+        }
         self.pending_writes.clear();
         self.pending_messages.clear();
         self.pending_results.clear();

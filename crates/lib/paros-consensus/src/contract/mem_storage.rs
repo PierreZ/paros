@@ -57,6 +57,9 @@ pub struct MemStorage {
     /// The stored configuration (#1777 (campaign with the stored
     /// configuration)).
     pub(crate) stored_config: Option<StoredConfig>,
+    /// The bytes of learned records that a boot reads into memory
+    /// ([`MemStorage::keep_recent`]).
+    pub(crate) recent_bytes: u64,
 }
 
 impl MemStorage {
@@ -78,7 +81,15 @@ impl MemStorage {
             phase2_opened: Ballot::zero(),
             retire_mark: RetireMark::default(),
             stored_config: None,
+            recent_bytes: u64::MAX,
         }
+    }
+
+    /// From now on a boot from this store reads only the newest learned
+    /// records into memory, about `bytes` of them, and the core asks its driver
+    /// for the older ones ([`Storage::learned_window`]).
+    pub fn keep_recent(&mut self, bytes: u64) {
+        self.recent_bytes = bytes;
     }
 
     /// Persists one `Ready`'s writes, in order.
@@ -259,6 +270,29 @@ impl Storage for MemStorage {
         let readable = self.learned.keys().next_back().copied();
         readable.max(self.learned_faulty.iter().max().copied())
     }
+    fn learned_window(&self) -> Slot {
+        let mut end = self
+            .hard_state
+            .chosen_index
+            .map_or(Slot(0), |ci| Slot(ci.0 + 1));
+        if self.config.pool().contains(&self.config.id) {
+            end = end.min(self.first_slot);
+        }
+        let commands = self.learned.values().map(|(_, command)| command);
+        let mut held: u64 = commands.map(Command::footprint).sum();
+        let mut window = self.learned_first;
+        while held > self.recent_bytes && window < end {
+            if let Some((_, command)) = self.learned.get(&window) {
+                held -= command.footprint();
+            } else if !self.learned_faulty.contains(&window) {
+                // A hole that no damage explains: the core judges it.
+                break;
+            }
+            window = Slot(window.0 + 1);
+        }
+        window
+    }
+
     fn learned_faulty(&self) -> Vec<Slot> {
         self.learned_faulty.clone()
     }

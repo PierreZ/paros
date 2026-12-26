@@ -372,6 +372,29 @@ fn each_journal_has_a_registry_of_its_own() {
     );
 }
 
+/// Two programs in one run both say that the faults stopped. A task reports
+/// once after that: one that reports between the two still reported.
+#[test]
+fn the_faults_of_a_run_stop_once() {
+    let state = StateHandle::new();
+    let one = Registry::of(&state, JournalRef(1));
+    one.record(1, Event::Poll);
+    Registry::faults_stopped(&state, 2);
+    one.record(2, Event::Poll);
+    let two = Registry::of(&state, JournalRef(2));
+    Registry::faults_stopped(&state, 2);
+    let events = |registry: &Registry| {
+        let stamped = registry.since(0);
+        stamped.into_iter().map(|one| one.event).collect::<Vec<_>>()
+    };
+    assert_eq!(events(&one), [Event::Poll, Event::Quiet, Event::Poll]);
+    assert_eq!(
+        events(&two),
+        [Event::Quiet],
+        "a journal that is new at the second call hears it"
+    );
+}
+
 #[test]
 fn a_hole_breaks_the_chain() {
     let [b1, _, b3] = chain();

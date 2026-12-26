@@ -76,13 +76,17 @@ sequenceDiagram
 ### The window: old records are only on disk
 
 A node keeps the learned records from its **window** up in memory. It raises the window when they
-weigh more than `Limits::window_bytes` (no limit by default). `floor <= window <= folded`. A record below
+take more than `Limits::window_bytes` (no limit by default; `Command::footprint` counts the fixed
+part of a record too). `floor <= window <= folded`, except after a
+restart, while the fold is still below the window. A record below
 the window is only in the durable learned log (#2208 (memory of a journal)). The window is no
 floor: the node still holds the slot, serves it and folds it again. The core reads no disk, so a
 step that needs an old record waits. The node names the slots (`ColocatedNode::recalls`), and the
-driver steps the records in (`ColocatedNode::recalled`). Three things can wait:
+driver steps the records in (`ColocatedNode::recalled`). It never names a slot whose record it knows
+damaged, or one that it learned again and whose write is not durable yet. Three things can wait:
 
-- the walk, at a retry of a write that it compares with the record at the same position;
+- the walk, at a retry of a write that it compares with the record at the same position, or, after
+  a restart, at its own slots below the window;
 - a truncation, because the client table at the new floor comes from the slots that it drops;
 - a catch-up answer ([catch-up](catch-up.md) §5).
 
@@ -90,6 +94,12 @@ A wait changes when a verdict comes, never the verdict: it depends on the log al
 the memory only when it is folded, reported durable and, on an acceptor, below the acceptor floor.
 So a Phase 1 or a repair finds each vote that it needs in memory. Until then a record stays, so the
 memory can pass the limit.
+
+A restart keeps the same window (`Storage::learned_window`). The load reads every learned record, a
+part at a time, because it is the one place that finds a damaged one: it reports the slot
+(`Storage::learned_faulty`), also below the window, and the node learns it again from a peer. That
+record stays in memory until an fsync covers it. The fold starts from the sealed state at the floor, so
+it asks for the old records like any other step.
 
 ## 5. Recovery flow
 

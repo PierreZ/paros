@@ -125,10 +125,12 @@ use moonpool_sim::{
     assert_sometimes,
 };
 use paros_consensus::contract::Limits;
-use paros_consensus::journal::{JournalId, LeaderUuid, Seq as CoreSeq};
+use paros_consensus::journal::{
+    Command, Entry, JournalId, LeaderUuid, Op, Request, Seq as CoreSeq,
+};
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, QuorumSystem};
 use paros_consensus::{NodeId, Value};
-use paros_journal::config::{Address, JournalConfig};
+use paros_journal::config::{Address, JournalConfig, WINDOW_BYTES};
 use paros_journal::handle::{CallError, Handle, Ticket};
 use paros_journal::numbers::NoMetrics;
 use paros_journal::task::{
@@ -226,7 +228,7 @@ const CONTROLLER_POLICY: Policy = Policy {
 };
 
 /// The key of the pages of the core of a seed in its state.
-const PAGES: &str = "journal-sim core pages";
+const LIMITS: &str = "journal-sim core limits";
 
 /// The pages of the core of this seed, drawn on the first call: half of
 /// the seeds run the default pages (each at its ceiling, but the registry
@@ -238,44 +240,43 @@ const PAGES: &str = "journal-sim core pages";
 /// registry page is drawn alone, one, two or the default, so that a
 /// matchmaker answer, a stop answer and a bootstrap come in many pages,
 /// and a leader feedback leaves out its older prior configurations.
-fn core_pages(ctx: &SimContext) -> Limits {
-    let (recovery_page, promise_page, apply_page, table_page, registry_page) = if let Some(pages) =
-        ctx.state()
-            .get::<(usize, usize, usize, usize, usize)>(PAGES)
-    {
-        pages
-    } else {
-        let random = ctx.random();
-        let d = Limits::DEFAULT;
-        let registry_page = [1, 2, d.registry_page][random.random_range(0..3usize)];
-        let pages = if random.random_bool(0.5) {
-            (
-                d.recovery_page,
-                d.promise_page,
-                d.apply_page,
-                d.table_page,
-                registry_page,
-            )
-        } else {
-            (
-                random.random_range(1..9usize),
-                random.random_range(1..9usize),
-                random.random_range(1..9usize),
-                random.random_range(1..9usize),
-                registry_page,
-            )
-        };
-        ctx.state().publish(PAGES, pages);
-        pages
-    };
-    Limits {
-        recovery_page,
-        promise_page,
-        apply_page,
-        table_page,
-        registry_page,
-        ..Limits::DEFAULT
+///
+/// The window is drawn alone too: a third of the seeds keep the default, which
+/// no run fills, and the others keep at most 16 blocks in memory, or none. So
+/// readers, peers and the core itself read old records from the disk.
+fn core_limits(ctx: &SimContext) -> Limits {
+    if let Some(limits) = ctx.state().get::<Limits>(LIMITS) {
+        return limits;
     }
+    let block = WriteLimits::of(ctx).block;
+    let random = ctx.random();
+    let default = Limits::DEFAULT;
+    let one_block = Command::single(Request::anonymous(Op::Write(Entry {
+        leader: LeaderUuid::UNSET,
+        seq: CoreSeq(0),
+        records: vec![Value::from(vec![
+            0;
+            usize::try_from(block)
+                .expect("a small block")
+        ])],
+    })));
+    let mut limits = Limits {
+        registry_page: [1, 2, default.registry_page][random.random_range(0..3usize)],
+        window_bytes: match random.random_range(0..3u32) {
+            0 => WINDOW_BYTES,
+            // Room for up to 16 writes of one block.
+            _ => one_block.footprint() * random.random_range(0..17u64),
+        },
+        ..default
+    };
+    if random.random_bool(0.5) {
+        limits.recovery_page = random.random_range(1..9usize);
+        limits.promise_page = random.random_range(1..9usize);
+        limits.apply_page = random.random_range(1..9usize);
+        limits.table_page = random.random_range(1..9usize);
+    }
+    ctx.state().publish(LIMITS, limits);
+    limits
 }
 
 /// The key of the handover stall of a seed in its state.
@@ -1298,7 +1299,7 @@ fn journal_config(ctx: &SimContext, journal: JournalId, topology: &Topology) -> 
     config.tunables.held_calls = held_calls(ctx, config.tunables.held_calls);
     config.tunables.batch_delay =
         batch_delay(ctx, config.tunables.batch_delay, config.tunables.tick);
-    config.limits = core_pages(ctx);
+    config.limits = core_limits(ctx);
     config
 }
 
@@ -2078,6 +2079,7 @@ impl ParosJournal {
             held: Learners::of(ctx.state(), self.journal).judge(task.id),
             sealed_damaged: false,
             base: LostBase::default(),
+            damaged: BTreeSet::new(),
         })
     }
 

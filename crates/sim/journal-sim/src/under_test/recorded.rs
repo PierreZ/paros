@@ -41,7 +41,7 @@ use paros_consensus::matchmaker::{
 use paros_consensus::membership::MatchmakerId;
 use paros_consensus::{Message, NodeId, Slot, Storage as _, WriteOp};
 use paros_journal::config::Address;
-use paros_journal::ports::{Network, Scrub, Storage};
+use paros_journal::ports::{LearnedStorage, Network, Records, Scrub, Storage};
 use paros_journal::wire::{ClientAnswer, ClientCall, Feedback, Packet};
 use paros_journal_moonpool::PacketTooLarge;
 use paros_journal_moonpool::storage::{NodeImage, NodeRecord};
@@ -163,6 +163,9 @@ fn trims(state: &JournalState) -> usize {
         .count()
 }
 
+/// The bytes of old records that the judge of a load reads at once.
+const OLD_BYTES: u64 = 1024 * 1024;
+
 /// The storage of a node, recorded.
 pub struct RecordedStorage<S> {
     /// The storage of the node.
@@ -181,11 +184,14 @@ pub struct RecordedStorage<S> {
     pub sealed_damaged: bool,
     /// The base that damage took from the node.
     pub base: LostBase,
+    /// The learned slots that the last load reported damaged, and that no write
+    /// healed since.
+    pub damaged: BTreeSet<Slot>,
 }
 
 impl<S> Storage for RecordedStorage<S>
 where
-    S: Storage<Image = Option<NodeImage>, Write = WriteOp>,
+    S: LearnedStorage<Image = Option<NodeImage>>,
 {
     type Image = Option<NodeImage>;
     type Write = WriteOp;
@@ -196,9 +202,24 @@ where
         let Some(image) = self.agreement.judge(self.inner.load().await)? else {
             return Ok(None);
         };
-        let read = translate::node_image(&image);
+        // The judges of the store read the whole log.
+        let mut left = translate::left_on_disk(&image);
+        let mut old = Records::new();
+        while !left.is_empty() {
+            let part = self.inner.recall(&left, OLD_BYTES).await;
+            let part = self.agreement.judge(part)?;
+            assert!(!part.is_empty(), "a store reads one old record at least");
+            left.drain(..part.len());
+            old.extend(part);
+        }
+        assert_sometimes!(
+            !old.is_empty(),
+            "journal-sim: a boot leaves old records on the disk"
+        );
+        let read = translate::node_image(&image, &old);
         self.recorder.read_store(read.clone());
         self.held.opened(&image);
+        self.damaged = image.learned_faulty().into_iter().collect();
         let (votes, damaged) = (read.votes, read.damaged_votes);
         let lost: BTreeSet<u64> = damaged
             .iter()
@@ -286,6 +307,7 @@ where
                         .voted(slot.0, ballot(*at), command_fingerprint(value));
                 }
                 WriteOp::Learned { slot, command, .. } => {
+                    self.damaged.remove(slot);
                     self.recorder.learned(slot.0, command_fingerprint(command));
                 }
                 WriteOp::Truncate { sealed: state, .. } | WriteOp::TrimmedTo { state, .. } => {
@@ -316,6 +338,25 @@ where
         let scrubbed = self.agreement.judge(scrubbed)?;
         self.whole.scrubbed(scrubbed.found);
         Ok(scrubbed)
+    }
+}
+
+impl<S> LearnedStorage for RecordedStorage<S>
+where
+    S: LearnedStorage<Image = Option<NodeImage>>,
+{
+    fn keep_recent(&mut self, bytes: u64) {
+        self.inner.keep_recent(bytes);
+    }
+
+    async fn recall(&mut self, slots: &[Slot], max_bytes: u64) -> io::Result<Records> {
+        assert!(
+            slots.iter().all(|slot| !self.damaged.contains(slot)),
+            "a node reads no old record that its load reported damaged: {slots:?}"
+        );
+        let records = self.inner.recall(slots, max_bytes).await;
+        assert_sometimes!(records.is_err(), "journal-sim: an old record does not read");
+        self.agreement.judge(records)
     }
 }
 

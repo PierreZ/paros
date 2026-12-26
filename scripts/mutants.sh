@@ -82,6 +82,7 @@ case "$rc" in
   0 | 2 | 3) ;;
   *) exit "$rc" ;;
 esac
+scripts/mutants-times.py
 # A mutant that ran into the time limit counts as caught. The list shows which
 # ones no test judged.
 if [ -s mutants.out/timeout.txt ]; then
