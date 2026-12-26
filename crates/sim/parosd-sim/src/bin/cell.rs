@@ -31,10 +31,12 @@
 //!   `status-mistakes-the-writer`,
 //!   `status-has-no-limit`, `registers-unasked`, `chain-keeps-its-end`,
 //!   `chain-trusts-silence`, `never-truncates`, `truncates-at-once`,
-//!   `stops-with-no-fault`, `never-seats`, `never-books`, `few-spares`,
+//!   `stops-with-no-fault`, `never-seats`, `never-books`, `few-spares`, `books-lost`,
 //!   `opens-old`,
 //!   `opens-by-name-alone`, `lists-an-old-state`, `stores-another-value`,
-//!   `forgets-a-record`, `init-changes-the-plan`.
+//!   `forgets-a-record`, `init-changes-the-plan`,
+//!   `takes-again-at-once`, `never-settles`, `never-resigns`, `two-records`,
+//!   `shares-names`, `places-too-early`, `leaves-declared`.
 
 use std::process::ExitCode;
 
@@ -76,9 +78,10 @@ fn main() -> ExitCode {
              |status-mistakes-the-writer|status-has-no-limit\
              |registers-unasked|chain-keeps-its-end|chain-trusts-silence\
              |never-truncates|truncates-at-once|stops-with-no-fault\
-             |never-seats|never-books|few-spares|opens-old\
+             |never-seats|never-books|few-spares|books-lost|opens-old\
              |opens-by-name-alone|lists-an-old-state|stores-another-value|forgets-a-record\
-             |init-changes-the-plan \
+             |init-changes-the-plan|takes-again-at-once|never-settles\
+             |never-resigns|two-records|shares-names|places-too-early|leaves-declared \
              <level> <seeds> [<machines>] \
              | cell replay|replay-waves|replay-aimed|replay-replaces <level> <seed> [<machines>] \
              | cell judge <report>..."
@@ -192,7 +195,15 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "never-books" => Break::NeverBooks,
                 "never-seats" => Break::NeverSeats,
                 "few-spares" => Break::FewSpares,
+                "books-lost" => Break::BooksLost,
                 "opens-old" => Break::OpensOld,
+                "takes-again-at-once" => Break::TakesAgainAtOnce,
+                "never-settles" => Break::NeverSettles,
+                "never-resigns" => Break::NeverResigns,
+                "two-records" => Break::TwoRecords,
+                "shares-names" => Break::SharesNames,
+                "places-too-early" => Break::PlacesTooEarly,
+                "leaves-declared" => Break::LeavesDeclared,
                 "never-truncates" => Break::NeverTruncates,
                 "truncates-at-once" => Break::TruncatesAtOnce,
                 "stops-with-no-fault" => Break::StopsWithNoFault,
