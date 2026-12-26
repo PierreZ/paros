@@ -190,7 +190,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         // `status` said it already.
         Err(Error::Command(CommandError::NotAvailable)) => ExitCode::FAILURE,
-        // A reader that left, as in `parosctl journal read acme/orders | head`, is
+        // A reader that left, as in `parosctl journal read acme/default/orders | head`, is
         // not a bug. A write that ends early is: records are not written.
         Err(Error::Command(CommandError::Terminal(error)))
             if error.kind() == io::ErrorKind::BrokenPipe

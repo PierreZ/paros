@@ -62,7 +62,7 @@ wrote() {
 read_all() {
   local held
   local wrong="the journal does not give its records"
-  held=$(parosctl journal read acme/orders) || fail "$wrong"
+  held=$(parosctl journal read acme/default/orders) || fail "$wrong"
   [ "$held" = "$(printf '%s\n' "${written[@]}")" ] || fail "$wrong, but: $held"
   echo "the journal holds its ${#written[@]} records"
 }
@@ -97,39 +97,39 @@ step_first_record() {
   echo "== a tenant, a journal, a record"
   began=$(now)
   parosctl tenant create acme
-  parosctl journal create acme/orders
-  wrote parosctl journal write acme/orders hello
+  parosctl journal create acme/default/orders
+  wrote parosctl journal write acme/default/orders hello
   read_all
   echo "the first record is back $(since "$began") after the creation of the tenant"
   # The input, and a reader that ends when it has every record.
-  seq 1 3 | parosctl journal write acme/orders || fail "the write of the input failed"
+  seq 1 3 | parosctl journal write acme/default/orders || fail "the write of the input failed"
   written+=(1 2 3)
-  followed=$(parosctl journal read acme/orders --follow --limit 4) || fail "the reader failed"
+  followed=$(parosctl journal read acme/default/orders --follow --limit 4) || fail "the reader failed"
   [ "$followed" = "$(printf '%s\n' "${written[@]}")" ] || fail "the reader has: $followed"
   says "^acme$" parosctl tenant list
-  says "^acme/orders$" parosctl journal list acme
+  says "^acme/default/orders$" parosctl journal list acme
   says "$AVAILABLE" parosctl status cell
   # The code of each level is 0 when what it asks about works.
   parosctl status universe || fail "\`status universe' ends with code $?"
   parosctl status cell || fail "\`status cell' ends with code $?"
   parosctl status node "$(socket_of 1)" || fail "\`status node' ends with code $?"
   parosctl status tenant acme || fail "\`status tenant' ends with code $?"
-  parosctl status journal acme/orders || fail "\`status journal' ends with code $?"
+  parosctl status journal acme/default/orders || fail "\`status journal' ends with code $?"
 }
 
 # `journal write' is refused from a `journal claim' to the next `release'.
 step_claim() {
   local refusal
   echo "== a claimed journal takes no write until its release"
-  parosctl journal claim acme/orders
-  says "^  Writer  *- only the program that claimed it$" parosctl status journal acme/orders
-  if refusal=$(parosctl journal write acme/orders no 2>&1); then
+  parosctl journal claim acme/default/orders
+  says "^  Writer  *- only the program that claimed it$" parosctl status journal acme/default/orders
+  if refusal=$(parosctl journal write acme/default/orders no 2>&1); then
     fail "a write to a claimed journal ended with code 0: $refusal"
   fi
   grep -q "is claimed: these records are not in it" <<<"$refusal" ||
     fail "a claimed journal said: $refusal"
-  parosctl journal release acme/orders
-  says "^  Writer  *- everyone$" parosctl status journal acme/orders
+  parosctl journal release acme/default/orders
+  says "^  Writer  *- everyone$" parosctl status journal acme/default/orders
   read_all
 }
 
@@ -146,7 +146,7 @@ step_forget() {
   says "$HEALTHY" parosctl status cell
   # The first acceptor of each row: one whole column of the grid, and no row is
   # left.
-  nodes=$(parosctl status journal acme/orders |
+  nodes=$(parosctl status journal acme/default/orders |
     sed -n 's/^  Acceptors, grid row [0-9]* *- \([0-9.:]*\), .*/\1/p')
   lost=
   for n in $MACHINES; do
@@ -170,8 +170,8 @@ step_a_machine_dies() {
   kill_machines "$other"
   says "^  $(socket_of "$other")  *(DOWN;" parosctl status cell
   # A role of the journal is on it, or its spare.
-  says "$(socket_of "$other") (DOWN)" parosctl status journal acme/orders
-  wrote parosctl journal write acme/orders "one node is dead"
+  says "$(socket_of "$other") (DOWN)" parosctl status journal acme/default/orders
+  wrote parosctl journal write acme/default/orders "one node is dead"
   read_all
   start_machine "$other"
   says "$AVAILABLE" parosctl status cell
@@ -186,8 +186,8 @@ step_the_controller_dies() {
   began=$(now)
   controller_is_not "$leads"
   echo "another machine is the controller $(since "$began") after it died"
-  parosctl journal create acme/bills
-  wrote parosctl journal write acme/orders "the controller is dead"
+  parosctl journal create acme/default/bills
+  wrote parosctl journal write acme/default/orders "the controller is dead"
   read_all
   start_machine "$leads"
   says "$AVAILABLE" parosctl status cell
@@ -211,10 +211,10 @@ step_three_disks_are_lost() {
     says "$HEALTHY" parosctl status cell
     echo "\`status cell' says healthy $(since "$began") after the start of the wipe"
     says "$AVAILABLE" parosctl status cell
-    wrote parosctl journal write acme/orders "disk $n is lost"
+    wrote parosctl journal write acme/default/orders "disk $n is lost"
     read_all
   done
-  parosctl journal create acme/refunds
-  parosctl journal write acme/refunds "on a new disk"
-  [ "$(parosctl journal read acme/refunds)" = "on a new disk" ] || fail "the new journal lost its record"
+  parosctl journal create acme/default/refunds
+  parosctl journal write acme/default/refunds "on a new disk"
+  [ "$(parosctl journal read acme/default/refunds)" = "on a new disk" ] || fail "the new journal lost its record"
 }

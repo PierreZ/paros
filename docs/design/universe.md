@@ -87,9 +87,7 @@ One kind of journal of Paros is not in this tenant: the catalog of a namespace i
 because it must move with it.
 
 Today the state of each cell has this tenant, with `paros/cell-<cell id>` as its one namespace, and
-the calls read it by name. `parosctl` names no namespace yet, so `status` still prints the two
-journals as `(cell)/control` and `(cell)/election`. The rest of
-[#2135](https://github.com/PierreZ/paros/issues/2135) (namespaces and reserved names) changes that.
+the calls and `parosctl` read it by name, as in `parosctl journal read paros/cell-<cell id>/control`.
 
 ## The names and the ids
 
