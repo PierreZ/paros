@@ -3,7 +3,7 @@
 //! ```text
 //! WhereIs         fixed endpoint, on every machine   -> three references
 //! Catalog         on every machine                   open, list, list_namespaces, list_tenants,
-//!                                                    plan, report, machines
+//!                                                    plan, report, machines, map
 //! Formation       on every machine                   identify, form
 //! CellController  on the machine of the controller   create, create_namespace, create_tenant,
 //!                                                    register, health
@@ -26,7 +26,8 @@
 //! safe to repeat, so the caller repeats it.
 //!
 //! Each call to a machine of a cell carries the id of that cell ([`ToCell`]).
-//! [`WhereIs`] and [`Formation`] do not: a new machine is in no cell.
+//! [`WhereIs`] and [`Formation`] do not: a new machine is in no cell. `map` does
+//! not either: a caller reads there which cell it needs.
 //!
 //! A caller sends the names of a tenant, a namespace and a journal. An id in an answer
 //! is an address, never a right.
@@ -75,6 +76,9 @@ pub enum Status {
     OfParos = 10,
     /// The tenant has no namespace with this name.
     UnknownNamespace = 11,
+    /// The namespace is in another cell, says the map of the machine. The answer has
+    /// the version of that map. The machine did nothing.
+    NotHere = 12,
 }
 
 /// Asks a machine where the calls of the cell are.
@@ -192,6 +196,9 @@ pub struct OpenReply {
     /// With `Done`: whether the journal belongs to Paros. A person only reads it.
     #[prost(bool, tag = "3")]
     pub of_paros: bool,
+    /// With `NotHere`: the version of the map of the machine.
+    #[prost(uint64, tag = "4")]
+    pub map: u64,
 }
 
 /// Asks for a page of the journals of a namespace, in the order of their names.
@@ -282,6 +289,9 @@ pub struct ListReply {
     /// Whether names come after this page.
     #[prost(bool, tag = "3")]
     pub more: bool,
+    /// As in [`OpenReply`].
+    #[prost(uint64, tag = "4")]
+    pub map: u64,
 }
 
 /// Asks to create a tenant.
@@ -357,6 +367,9 @@ pub struct CreateReply {
     /// With `Done`: the position of its record in the control journal.
     #[prost(uint64, tag = "3")]
     pub position: u64,
+    /// As in [`OpenReply`].
+    #[prost(uint64, tag = "4")]
+    pub map: u64,
 }
 
 /// Asks to bring a machine in the cell.
@@ -583,6 +596,23 @@ pub struct MachinesReply {
     pub machines: Vec<MachineOf>,
 }
 
+/// Asks for the map of the universe. It names no cell, so a machine of any cell
+/// answers.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct MapRequest {}
+
+/// The answer to [`MapRequest`].
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct MapReply {
+    /// `Done`, or `NotReady` from a machine that has no plan.
+    #[prost(enumeration = "Status", tag = "1")]
+    pub status: i32,
+    /// With `Done`: the bytes of the newest `paros_control::universe::Map` that the
+    /// machine knows.
+    #[prost(bytes = "vec", tag = "2")]
+    pub map: Vec<u8>,
+}
+
 /// What every machine answers from its own copy of the cell.
 #[moonpool_rpc::service(id = 0x7063_0001, version = 1)]
 pub trait Catalog {
@@ -612,6 +642,9 @@ pub trait Catalog {
     /// The namespaces of a tenant, one page at a time.
     #[method(id = 7, schema = 1)]
     async fn list_namespaces(&self, request: ListNamespacesRequest) -> ListReply;
+    /// Which cell has each namespace of the universe.
+    #[method(id = 8, schema = 1)]
+    async fn map(&self, request: MapRequest) -> MapReply;
 }
 
 /// What every machine answers to `cell init`, which forms a cell.

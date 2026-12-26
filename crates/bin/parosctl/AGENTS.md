@@ -3,12 +3,12 @@
 The commands of a cell. Layer 8 of `scripts/layers.sh`: it stands on
 paros-client and the crates below it, never on parosd.
 
-- `src/lib.rs` → the grammar (`Cli`, `Reach`, `Command` and the commands of each
+- `src/lib.rs` → the grammar (`Cli`, `Reach`, `CellReach`, `Command` and the commands of each
   thing), `Command::run`, the errors with their code and next step, and `Answer`:
   the text for a person and the JSON for a program.
-- `src/program.rs` → `program::run`: the network runtime, the client and one
-  command, on any providers. `src/main.rs` → tokio, the two outputs and the
-  exit code, and nothing else. What only it needs is
+- `src/program.rs` → `program::run`: the network runtime, a `Client` of the nodes
+  that a person names, a `Universe` and one command, on any providers. `src/main.rs` →
+  tokio, the two outputs and the exit code, and nothing else. What only it needs is
   in the feature `program`: the library also builds for the browser.
 - `src/data.rs` → `journal write`, `claim`, `release` and `read`: the calls and their text.
 - `src/status.rs` → what `status` knows: `Facts` and `report`. It is pure: a call
@@ -33,6 +33,7 @@ Rules of the command line:
   id is it.
 - Each command has its answer in JSON (`--json`) with the same facts, and each error
   has a code. A person can change the text, a program reads the JSON.
+- A command on a name takes `--universe`. `--cell` is only for a command on nodes.
 - An error says the next step when there is one.
 - A fact that a command could not read prints as `unknown`, and `null` in JSON.
 - The text says "node" for a machine of the cell, and "acceptor" for a node of a

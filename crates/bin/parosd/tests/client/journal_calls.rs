@@ -35,7 +35,7 @@ use parosctl::{Cli, CommandError, data, program};
 
 use crate::cell::{
     self, HEALS, Machines, POLL, Person, cut, failed, heal, on_journal, parosctl, types, types_to,
-    untimed, with_client,
+    untimed, with_client, with_runtime,
 };
 
 /// The journal of every test.
@@ -560,7 +560,7 @@ impl Workload for Second {
 /// Forms the cell, and creates [`ORDERS`], which is empty.
 async fn form(ctx: &SimContext) -> SimulationResult<()> {
     for words in [
-        &["cell", "init"][..],
+        &["cell", "init", "--cell", &cell::nodes()][..],
         &["tenant", "create", TENANT],
         &["journal", "create", ORDERS],
     ] {
@@ -1035,12 +1035,15 @@ async fn command_without_answer(ctx: &SimContext, run: &Run) -> SimulationResult
 
     for n in 0..CUT_COMMANDS {
         let records: Vec<String> = (0..2).map(|k| format!("cut-{n}-{k}")).collect();
-        let command = with_client(ctx, once, async |client| {
+        let command = with_runtime(ctx, once, async |client, universe, _| {
             let words = write_words(&records);
-            let cli =
-                Cli::try_parse_from(["parosctl", "--cell", "10.0.1.1:4500"].iter().chain(&words));
+            let cli = Cli::try_parse_from(
+                ["parosctl", "--universe", "10.0.1.1:4500"]
+                    .iter()
+                    .chain(&words),
+            );
             let (cli, person) = (cli.map_err(failed)?, Person::default());
-            let ended = cli.command.run(client, &person, cli.json).await;
+            let ended = cli.command.run(client, universe, &person, cli.json).await;
             Ok(ended.map(|()| person.printed()))
         });
         let wait = whole.mul_f64(ctx.random().random_range(0.0..1.0));
@@ -1405,7 +1408,7 @@ async fn short_status(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     let whole = |shown: &str| shown.contains("Configuration:") && !shown.contains("if node");
     late_answers(ctx, run, &["status", "cell"], whole).await?;
     // It also waits for the nodes of another cell.
-    let words = ["--cell-id", "0000000000000001", "status", "cell"];
+    let words = ["status", "cell", "--cell-id", "0000000000000001"];
     late_answers(ctx, run, &words, |shown| shown.contains("another cell")).await?;
 
     // Only the controller gives no answer: it can be slow, so it is not gone.
