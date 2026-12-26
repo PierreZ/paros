@@ -184,7 +184,7 @@ impl Stranger {
             }
         }
         if !neighbour::others(&self.ctx).is_empty() {
-            self.record.count(neighbour::MUST[4]);
+            self.record.count(neighbour::CLIENT_AMONG_BOTH);
         }
         self.record.count("every machine keeps the tenants apart");
         Ok(())

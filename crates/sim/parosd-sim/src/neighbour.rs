@@ -70,7 +70,7 @@ pub const MUST: [&str; 13] = [
     "`create` for another cell refused",
     AFTER,
     EMPTY_AMONG_BOTH,
-    "client with the machines of two cells found its own",
+    CLIENT_AMONG_BOTH,
 ];
 
 /// The count of a machine that refuses a call when the faults are over.
@@ -78,6 +78,9 @@ const AFTER: &str = "call for another cell refused after the faults";
 
 /// The count of a machine that starts with an empty disk and the mixed list.
 pub(crate) const EMPTY_AMONG_BOTH: &str = "empty machine starts with the machines of two cells";
+
+/// The count of a client that has the machines of both cells and finds its own.
+pub(crate) const CLIENT_AMONG_BOTH: &str = "client with the machines of two cells found its own";
 
 /// The group of the machines of the cell of `ctx`, a machine or a program.
 pub(crate) fn group(ctx: &SimContext) -> &'static str {
