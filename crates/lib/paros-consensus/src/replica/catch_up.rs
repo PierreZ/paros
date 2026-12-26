@@ -45,6 +45,8 @@ pub(crate) struct CatchUp {
     /// way: another page of its answer, or the answer to the request that its
     /// end sent.
     coming: bool,
+    /// Whether the learner asked in the batch that runs ([`CatchUp::end_batch`]).
+    asked_in_batch: bool,
 }
 
 /// The pages of the client table of one trim point that a learner holds.
@@ -184,9 +186,28 @@ impl CatchUp {
     /// When the rest is lost, no page comes, and the second beat after the last
     /// page pulls. A link that takes longer than a beat for one page still
     /// gets a pull for each beat with no page.
+    ///
+    /// A learner pulls at most once in one batch. Beats that queued while its
+    /// disk was slow all reach it in one batch, and each pull would bring the
+    /// same page again: the sender serves each copy, and on a slow disk the
+    /// copies hold the catch-up back. The first beat of the next batch is the
+    /// retry.
     pub(crate) fn heard_beat(&mut self, commit: Option<Slot>) -> bool {
         self.heard = self.heard.max(commit);
-        !std::mem::take(&mut self.coming)
+        let coming = std::mem::take(&mut self.coming);
+        let pulls = !coming && !self.asked_in_batch;
+        if !coming && self.asked_in_batch {
+            probe!(
+                reachable,
+                "catch-up: a beat of the batch that asked pulls nothing"
+            );
+        }
+        pulls
+    }
+
+    /// The batch of the learner ended: its next beat may pull again.
+    pub(crate) fn end_batch(&mut self) {
+        self.asked_in_batch = false;
     }
 
     /// Whether the learner asks for the next slots at once, after a page
@@ -230,6 +251,7 @@ impl CatchUp {
     /// Record a request from `from_slot`: the open request now asks from
     /// the lower of the two, and the newest one from the higher.
     pub(crate) fn ask(&mut self, need: Slot, from_slot: Slot) {
+        self.asked_in_batch = true;
         let open = self.open(need);
         self.asked = Some(open.map_or(from_slot, |asked| asked.min(from_slot)));
         self.newest = self.newest.max(Some(from_slot));

@@ -81,6 +81,8 @@ const _: () = assert!(REPAIR_TIMEOUT_ELECTIONS > 0);
 /// at an address the follower never learned, #349) while the leader's beats
 /// still arrive: the election clock never fires its own broadcast probe, so
 /// a pull stalled for one election timeout asks the pool as that probe does.
+/// At most one beat of a batch pulls, so on a slow disk the count is of
+/// batches that pull, and the fallback comes later than one election timeout.
 /// A slow pull that crosses the count costs a pool-wide page, never safety.
 const PULL_FALLBACK_BEATS: u64 = 3;
 
@@ -412,7 +414,8 @@ pub struct ColocatedNode {
     /// with a full Phase 1 (`tick`).
     move_elapsed: u64,
     /// The chosen index of this node's last beat-triggered pull, and how
-    /// many beats in a row pulled from it with no progress
+    /// many beats in a row pulled from it with no progress (at most one beat
+    /// of a batch pulls)
     /// ([`PULL_FALLBACK_BEATS`]). `0` beats is a fresh pull.
     pull_index: Option<Slot>,
     pull_beats: u64,
@@ -1337,6 +1340,7 @@ impl ColocatedNode {
     }
 
     pub(crate) fn clear_pending(&mut self) {
+        self.catch_up.end_batch();
         self.pending_writes.clear();
         self.pending_messages.clear();
         self.pending_results.clear();

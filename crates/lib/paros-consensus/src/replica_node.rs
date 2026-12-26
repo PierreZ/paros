@@ -1355,6 +1355,7 @@ impl ReplicaNode {
     }
 
     fn clear_pending(&mut self) {
+        self.catch_up.end_batch();
         self.pending_writes.clear();
         self.pending_messages.clear();
         self.pending_results.clear();
