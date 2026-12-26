@@ -579,6 +579,27 @@ fn a_node_that_loses_its_learned_records_turns_red() {
     a_loss_of_a_store_turns_red(Loss::Learned, Level::Reboot);
 }
 
+/// The planted break of a store that gives old records back with other bytes: a
+/// reader of the chain gets them. The seeds with a small window read them.
+#[test]
+fn a_store_that_gives_old_records_back_with_other_bytes_turns_red() {
+    let red = red_until(
+        ParosJournal::losing(Loss::OldBytes),
+        Level::Calm,
+        (LOSS_SEEDS, BATCH),
+        "judge chain:",
+    );
+    assert!(!red.is_empty(), "no seed turned red on wrong old records");
+    for red in &red {
+        assert!(
+            red.cause.contains("judge chain:"),
+            "red without the judge of the chain, seed {}: {}",
+            red.seed,
+            red.cause
+        );
+    }
+}
+
 /// The planted break of a node store that loses the chosen index.
 #[test]
 fn a_node_that_loses_its_chosen_index_turns_red() {

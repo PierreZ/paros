@@ -212,6 +212,21 @@ impl<S: Storage<Write = WriteOp>> Storage for HeldBack<S> {
 
 impl<S: LearnedStorage> LearnedStorage for HeldBack<S> {
     async fn recall(&mut self, slots: &[Slot], max_bytes: u64) -> io::Result<Records> {
+        // The task does not know that a slot it learned is late.
+        let late = |slot: &Slot| {
+            self.late.iter().find_map(|write| match write {
+                WriteOp::Learned {
+                    slot: at,
+                    ballot,
+                    command,
+                } if at == slot => Some((*slot, (*ballot, command.clone()))),
+                _ => None,
+            })
+        };
+        let late: Records = slots.iter().map_while(late).collect();
+        if !late.is_empty() {
+            return Ok(late);
+        }
         self.inner.recall(slots, max_bytes).await
     }
 }

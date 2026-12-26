@@ -325,6 +325,7 @@ where
 {
     async fn recall(&mut self, slots: &[Slot], max_bytes: u64) -> io::Result<Records> {
         let records = self.inner.recall(slots, max_bytes).await;
+        assert_sometimes!(records.is_err(), "journal-sim: an old record does not read");
         self.agreement.judge(records)
     }
 }
