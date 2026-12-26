@@ -1105,7 +1105,7 @@ async fn failed_read(
 
 /// Sends `$request` to `$service.$call()` until `$times` answers came, each with
 /// `$status`. Gives how many answers the machine must count, and how many it can.
-/// [`Calls`] cannot say it: it takes a call that the network refused for "not ready".
+/// [`Calls`] cannot say it: it also says "not ready" when the network loses the call.
 macro_rules! answers {
     ($ctx:ident, $service:ident . $call:ident, $request:expr, $status:expr, $times:expr) => {{
         let request = $request;
@@ -1130,7 +1130,7 @@ macro_rules! answers {
 }
 
 /// `machine`, which cannot read the control journal, counts each answer that it gives,
-/// with its outcome, and no other one. No other client makes these two calls.
+/// with its outcome, and no other one. No other client makes the calls of its loop.
 async fn counts_its_answers(
     ctx: &SimContext,
     rpc: &RpcHandle<SimProviders>,
@@ -1151,37 +1151,37 @@ async fn counts_its_answers(
         cell,
         ..ListRequest::default()
     };
-    let refused = answers!(ctx, catalog.list, request, Status::BadRequest, 10);
+    let listed = answers!(ctx, catalog.list, request, Status::BadRequest, 10);
+    let request = OpenRequest {
+        cell,
+        ..OpenRequest::default()
+    };
+    let opened = answers!(ctx, catalog.open, request, Status::BadRequest, 10);
+    let ended = |call, outcome| metrics.value(CALLS.definition(), &[call, outcome]);
     for (call, outcome, answers) in [
         ("Catalog.list_namespaces", "again", again),
-        ("Catalog.list", "refused", refused),
+        ("Catalog.list", "refused", listed),
+        ("Catalog.open", "refused", opened),
     ] {
-        let ended = |outcome| metrics.value(CALLS.definition(), &[call, outcome]);
-        let counted = ended(outcome).expect("a series");
-        assert!(
-            answers.contains(&counted),
-            "{call}: {counted}, not {answers:?}"
-        );
-        // The end of a caller that left can have another name.
-        let all = ["ok", "refused", "again", "dropped"].map(|one| ended(one).expect("a series"));
-        assert!(
-            all.iter().sum::<i128>() <= *answers.end(),
-            "{call}: {all:?}"
-        );
-        assert_eq!(ended("ok"), Some(0), "{call}");
+        for one in ["ok", "refused", "again", "dropped"] {
+            let counted = ended(call, one).expect("a series");
+            let right = if one == outcome {
+                answers.contains(&counted)
+            } else {
+                counted == 0
+            };
+            assert!(right, "{call}: {counted} {one}, {answers:?} {outcome}");
+        }
     }
-    // Other clients made these calls too, so only the least number is known. One had an
-    // answer from a whole read, and one was refused.
+    // The clients of before listed the tenants too, one of them from a whole read.
     let request = ListTenantsRequest {
         cell,
         ..ListTenantsRequest::default()
     };
     let again = answers!(ctx, catalog.list_tenants, request, Status::NotReady, 1);
-    let ended = |call, outcome| metrics.value(CALLS.definition(), &[call, outcome]);
     assert!(ended("Catalog.list_tenants", "again") >= Some(*again.start()));
     assert!(ended("Catalog.list_tenants", "ok") >= Some(1));
     assert_eq!(ended("Catalog.list_tenants", "refused"), Some(0));
-    assert!(ended("Catalog.open", "refused") >= Some(1));
     Ok(())
 }
 
@@ -1231,11 +1231,13 @@ async fn no_majority(
         let answered = ctx.time().now() < asked + once.call;
         assert!(answered, "the call ended with no answer");
     }
-    // This answer needs no read.
-    let bad = calls.catalog(|at| at.open(), &OpenRequest::default()).await;
-    assert_eq!(bad.err(), Some(CallError::Refused(Status::BadRequest)));
     let metrics = machines.with(&up.ip().to_string(), |one| Arc::clone(&one.metrics));
     counts_its_answers(ctx, rpc, up, &metrics).await?;
+    // These answers need no read.
+    let bad = calls.catalog(|at| at.open(), &OpenRequest::default()).await;
+    assert_eq!(bad.err(), Some(CallError::Refused(Status::BadRequest)));
+    let bad = calls.catalog(|at| at.list(), &ListRequest::default()).await;
+    assert_eq!(bad.err(), Some(CallError::Refused(Status::BadRequest)));
     for node in &nodes {
         machines.start(ctx, *node, FIRST).await?;
     }
