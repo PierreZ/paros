@@ -49,6 +49,8 @@ run "module style" scripts/check-module-style.sh
 run "paros-consensus layers" bash -c 'scripts/check-core-layers.sh && scripts/check-core-layers.sh --self-test'
 # docs/design/layers.md: no runtime, I/O or storage dependency in the pure crates.
 run "pure crates' dependencies" dev scripts/check-core-deps.sh
+# parosd runs on compio: no runtime of tokio in its build.
+run "runtime of parosd" dev scripts/check-runtime.sh
 # The layer table (scripts/layers.sh): no dependency up or sideways, no name of a higher
 # crate, no fault switch in a pure crate. `cargo metadata --no-deps`, no build.
 run "crate layers" dev scripts/check-layers.sh

@@ -153,6 +153,9 @@ parosctl status                          # The cell is available.
   `PAROSD_LOG=debug docker compose up -d` gives more lines. It starts every
   machine again and ends the open shells.
 - `docker stats`: the CPU and the memory of each machine.
+  The memory grows with each write, and a restart does not free it: a write of one short
+  record costs a machine about 1 kB. Many records in one command cost far less for each
+  record, because they share their writes.
 - `docker compose stop`: the cell stops, and the records stay.
 - `docker compose down -v`: the cell and its records are deleted.
 
@@ -216,6 +219,13 @@ the controller of paros.
 - **Unbatcher**: it gives each writer its own answer.
 - **Controller**: the one of the cell, in `status`, gives machines to journals. The
   ones of a journal, in `show`, move that journal from a lost machine to a spare.
+
+## What the machines need from the host
+
+`parosd` runs on `io_uring`, and on nothing else on Linux. The default seccomp profile
+of Docker blocks its three calls, so `compose.yaml` gives each machine the profile
+`compose.seccomp.json`: the default one, and these calls. Where `io_uring` is not
+allowed, `parosd` ends at once with code 70 and says what to allow.
 
 ## Limits
 

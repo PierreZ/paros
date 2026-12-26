@@ -17,7 +17,8 @@ exclude = ["AGENTS.md", "CLAUDE.md"]
 
 # Layer 9 of `scripts/layers.sh`: the server stands on paros-client, because a
 # machine finds the controller as a client does. Its example runs parosctl.
-# The program runs it on the tokio providers.
+# The program runs it on the compio providers. The tokio crate is in the build
+# for the `select!` macro of moonpool-core only (`scripts/check-runtime.sh`).
 [dependencies]
 paros-consensus.workspace = true
 paros-client = { path = "../../lib/paros-client" }
@@ -27,7 +28,7 @@ paros-journal-moonpool = { path = "../../lib/paros-journal-moonpool" }
 paros-protocol = { path = "../../lib/paros-protocol" }
 paros-replicated-state-machine = { path = "../../lib/paros-replicated-state-machine" }
 moonpool-buggify = "0.9.0"
-moonpool-core = { version = "0.9.0", features = ["tokio-providers"] }
+moonpool-core = { version = "0.9.0", default-features = false, features = ["compio-providers"] }
 moonpool-rpc = "0.9.0"
 clap = { version = "4", features = ["derive", "env"] }
 futures = "0.3"
@@ -35,12 +36,16 @@ prost = "0.14"
 rlimit = "0.12"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
-tokio = { version = "1", features = ["rt", "signal"] }
+compio = { version = "0.19", default-features = false, features = ["runtime", "signal"] }
+libc = "0.2"
 
 [dev-dependencies]
 parosctl = { path = "../parosctl" }
 moonpool-sim = "0.9.0"
 async-trait = "0.1"
+# The example cell_journals is a client, on tokio as parosctl is.
+moonpool-core = { version = "0.9.0", default-features = false, features = ["tokio-providers"] }
+tokio = { version = "1", features = ["rt"] }
 
 [lints]
 workspace = true
