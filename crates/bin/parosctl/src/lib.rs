@@ -29,8 +29,8 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use futures::future::join;
 use moonpool_rpc::RpcProviders;
 use paros_client::{
-    CellId, Client, ClientError, Formed, InitError, JournalError, JournalName, TenantName,
-    WriteLimits,
+    CellId, Client, ClientError, Formed, InitError, JournalError, JournalName, ListedTenant,
+    NamespacePath, Owner, TenantName, WriteLimits,
 };
 use paros_control::cell::Shape;
 
@@ -437,20 +437,23 @@ impl Command {
             }
             Self::Tenant(TenantCommand::List) => {
                 let tenants = client.tenants().await?;
-                let names = numbered(tenants.iter().map(|(name, _)| name));
+                let names = numbered(of_people(&tenants));
                 names.unwrap_or_else(|| {
                     terminal.note("The cell has no tenants\n");
                     String::new()
                 })
             }
             Self::Create { journal } => {
-                let tenant = client.tenant(journal.tenant.clone());
+                let tenant = client.namespace(NamespacePath::default_of(journal.tenant.clone()));
                 let created = tenant.create(&journal.journal).await;
                 created.map_err(|error| CommandError::of(error, journal))?;
                 format!("The journal `{journal}' has been created\n")
             }
             Self::List { tenant } => {
-                let journals = client.tenant(tenant.clone()).list().await;
+                let journals = client
+                    .namespace(NamespacePath::default_of(tenant.clone()))
+                    .list()
+                    .await;
                 let journals = journals.map_err(|error| CommandError::of_tenant(error, tenant))?;
                 let names = journals.iter().map(|(name, _)| format!("{tenant}/{name}"));
                 numbered(names).unwrap_or_else(|| {
@@ -472,7 +475,7 @@ impl Command {
                 };
             }
             Self::Show { journal } => {
-                let tenant = client.tenant(journal.tenant.clone());
+                let tenant = client.namespace(NamespacePath::default_of(journal.tenant.clone()));
                 let described = tenant.describe(&journal.journal).await;
                 let described = described.map_err(|error| CommandError::of(error, journal))?;
                 let machines = described.machines().values().copied();
@@ -494,6 +497,12 @@ impl Command {
         };
         terminal.print(&text).map_err(CommandError::Terminal)
     }
+}
+
+/// The tenants of the persons, by name.
+fn of_people(tenants: &[ListedTenant]) -> impl Iterator<Item = &TenantName> {
+    let tenants = tenants.iter().filter(|one| one.owner == Owner::Person);
+    tenants.map(|one| &one.name)
 }
 
 /// What [`Command::Init`] prints.

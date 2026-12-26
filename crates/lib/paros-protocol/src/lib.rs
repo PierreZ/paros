@@ -69,9 +69,10 @@ pub enum Status {
     OtherCell = 8,
     /// The name is for Paros alone: `paros`, or one that starts with `paros-`.
     ReservedName = 9,
-    /// The tenant belongs to Paros: a person creates nothing in it, and no call
-    /// reads it by name yet.
+    /// The tenant belongs to Paros: a person creates nothing in it.
     OfParos = 10,
+    /// The tenant has no namespace with this name.
+    UnknownNamespace = 11,
 }
 
 /// Asks a machine where the calls of the cell are.
@@ -114,7 +115,7 @@ pub struct OpenRequest {
     /// The id of the cell that the call is for ([`ToCell`]).
     #[prost(uint64, tag = "15")]
     pub cell: u64,
-    /// The name of the journal in its tenant.
+    /// The name of the journal in its namespace.
     #[prost(string, tag = "1")]
     pub name: String,
     /// The name of the tenant.
@@ -125,6 +126,9 @@ pub struct OpenRequest {
     /// answers `NotReady`.
     #[prost(uint64, optional, tag = "3")]
     pub position: Option<u64>,
+    /// The name of the namespace in its tenant.
+    #[prost(string, tag = "4")]
+    pub namespace: String,
 }
 
 /// A request that only the machines of one cell serve.
@@ -161,8 +165,10 @@ macro_rules! to_cell {
 to_cell!(
     OpenRequest,
     ListRequest,
+    ListNamespacesRequest,
     ListTenantsRequest,
     CreateTenantRequest,
+    CreateNamespaceRequest,
     CreateRequest,
     RegisterRequest,
     PlanRequest,
@@ -174,15 +180,19 @@ to_cell!(
 /// The answer to [`OpenRequest`].
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct OpenReply {
-    /// `Done`, `UnknownTenant`, `OfParos`, `NotFound`, `BadRequest` or `NotReady`.
+    /// `Done`, `UnknownTenant`, `UnknownNamespace`, `NotFound`, `BadRequest` or
+    /// `NotReady`.
     #[prost(enumeration = "Status", tag = "1")]
     pub status: i32,
     /// With `Done`: the bytes of a `paros_control::cell::Description`.
     #[prost(bytes = "vec", tag = "2")]
     pub description: Vec<u8>,
+    /// With `Done`: whether the journal belongs to Paros. A person only reads it.
+    #[prost(bool, tag = "3")]
+    pub of_paros: bool,
 }
 
-/// Asks for a page of the journals of a tenant, in the order of their names.
+/// Asks for a page of the journals of a namespace, in the order of their names.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct ListRequest {
     /// The id of the cell that the call is for ([`ToCell`]).
@@ -198,6 +208,27 @@ pub struct ListRequest {
     /// The machine must have read the record at this position: the highest
     /// one of a [`CreateReply`] that the caller got. A machine that did not
     /// answers `NotReady`.
+    #[prost(uint64, optional, tag = "3")]
+    pub position: Option<u64>,
+    /// The name of the namespace in its tenant.
+    #[prost(string, tag = "4")]
+    pub namespace: String,
+}
+
+/// Asks for a page of the namespaces of a tenant, in the order of their names.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct ListNamespacesRequest {
+    /// The id of the cell that the call is for ([`ToCell`]).
+    #[prost(uint64, tag = "15")]
+    pub cell: u64,
+    /// The page starts after this name. The first page starts after the
+    /// empty text.
+    #[prost(string, tag = "1")]
+    pub after: String,
+    /// The name of the tenant.
+    #[prost(string, tag = "2")]
+    pub tenant: String,
+    /// As in [`ListRequest`].
     #[prost(uint64, optional, tag = "3")]
     pub position: Option<u64>,
 }
@@ -219,21 +250,28 @@ pub struct ListTenantsRequest {
     pub position: Option<u64>,
 }
 
-/// One tenant or one journal of a page.
+/// One tenant, one namespace or one journal of a page.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct Listed {
     /// Its name.
     #[prost(string, tag = "1")]
     pub name: String,
-    /// Its id.
+    /// Its id. A namespace has none: it is zero.
     #[prost(uint64, tag = "2")]
     pub id: u64,
+    /// Of a tenant: whether it belongs to Paros.
+    #[prost(bool, tag = "3")]
+    pub of_paros: bool,
+    /// Of a namespace: whether it stays in its cell for ever.
+    #[prost(bool, tag = "4")]
+    pub pinned: bool,
 }
 
-/// The answer to [`ListRequest`] and to [`ListTenantsRequest`].
+/// The answer to [`ListRequest`], to [`ListNamespacesRequest`] and to
+/// [`ListTenantsRequest`].
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct ListReply {
-    /// `Done`, `UnknownTenant`, `OfParos`, `BadRequest` or `NotReady`.
+    /// `Done`, `UnknownTenant`, `UnknownNamespace`, `BadRequest` or `NotReady`.
     #[prost(enumeration = "Status", tag = "1")]
     pub status: i32,
     /// The page.
@@ -258,13 +296,33 @@ pub struct CreateTenantRequest {
     pub request: Vec<u8>,
 }
 
+/// Asks to create a namespace.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct CreateNamespaceRequest {
+    /// The id of the cell that the call is for ([`ToCell`]).
+    #[prost(uint64, tag = "15")]
+    pub cell: u64,
+    /// The name of the namespace in its tenant.
+    #[prost(string, tag = "1")]
+    pub name: String,
+    /// The 16 bytes of the request id. A repeat carries the same ones.
+    #[prost(bytes = "vec", tag = "2")]
+    pub request: Vec<u8>,
+    /// The name of the tenant.
+    #[prost(string, tag = "3")]
+    pub tenant: String,
+    /// As in [`CreateRequest`].
+    #[prost(uint64, optional, tag = "4")]
+    pub position: Option<u64>,
+}
+
 /// Asks to create a journal.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct CreateRequest {
     /// The id of the cell that the call is for ([`ToCell`]).
     #[prost(uint64, tag = "15")]
     pub cell: u64,
-    /// The name of the journal in its tenant.
+    /// The name of the journal in its namespace.
     #[prost(string, tag = "1")]
     pub name: String,
     /// The 16 bytes of the request id. A repeat carries the same ones.
@@ -277,16 +335,21 @@ pub struct CreateRequest {
     /// know it yet, never says that a new tenant is unknown.
     #[prost(uint64, optional, tag = "4")]
     pub position: Option<u64>,
+    /// The name of the namespace in its tenant.
+    #[prost(string, tag = "5")]
+    pub namespace: String,
 }
 
-/// The answer to [`CreateRequest`] and to [`CreateTenantRequest`].
+/// The answer to [`CreateRequest`], to [`CreateNamespaceRequest`] and to
+/// [`CreateTenantRequest`].
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct CreateReply {
-    /// `Done`, `NameTaken`, `UnknownTenant`, `ReservedName`, `OfParos`,
-    /// `BadRequest` or `NotReady`.
+    /// `Done`, `NameTaken`, `UnknownTenant`, `UnknownNamespace`, `ReservedName`,
+    /// `OfParos`, `BadRequest` or `NotReady`.
     #[prost(enumeration = "Status", tag = "1")]
     pub status: i32,
-    /// With `Done`: the id of the tenant or of the journal.
+    /// With `Done`: the id of the tenant or of the journal. A namespace has none:
+    /// it is zero.
     #[prost(uint64, tag = "2")]
     pub id: u64,
     /// With `Done`: the position of its record in the control journal.
@@ -524,7 +587,7 @@ pub trait Catalog {
     /// How to reach the journal of a name.
     #[method(id = 1, schema = 1)]
     async fn open(&self, request: OpenRequest) -> OpenReply;
-    /// The journals of a tenant, one page at a time.
+    /// The journals of a namespace, one page at a time.
     #[method(id = 2, schema = 1)]
     async fn list(&self, request: ListRequest) -> ListReply;
     /// The tenants of the cell, one page at a time.
@@ -544,6 +607,9 @@ pub trait Catalog {
     /// the newest machine can be missing.
     #[method(id = 6, schema = 1)]
     async fn machines(&self, request: MachinesRequest) -> MachinesReply;
+    /// The namespaces of a tenant, one page at a time.
+    #[method(id = 7, schema = 1)]
+    async fn list_namespaces(&self, request: ListNamespacesRequest) -> ListReply;
 }
 
 /// What every machine answers to `cell init`, which forms a cell.
@@ -558,7 +624,7 @@ pub trait Formation {
     async fn form(&self, request: FormRequest) -> FormReply;
 }
 
-/// What only the controller answers. It answers `create`,
+/// What only the controller answers. It answers `create`, `create_namespace`,
 /// `create_tenant` and `register` once the control journal holds the record.
 #[moonpool_rpc::service(id = 0x7063_0002, version = 1)]
 pub trait CellController {
@@ -575,4 +641,7 @@ pub trait CellController {
     /// Creates a tenant, or answers the one that the same request created.
     #[method(id = 4, schema = 1)]
     async fn create_tenant(&self, request: CreateTenantRequest) -> CreateReply;
+    /// Creates a namespace, or answers the one that the same request created.
+    #[method(id = 5, schema = 1)]
+    async fn create_namespace(&self, request: CreateNamespaceRequest) -> CreateReply;
 }

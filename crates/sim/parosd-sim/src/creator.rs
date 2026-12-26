@@ -26,7 +26,7 @@ use moonpool_sim::{
 };
 use paros_client::{CallError, Calls};
 use paros_consensus::journal::Seq;
-use paros_control::cell::{Cell, JournalEntry, JournalName, Owner, RequestId, TenantName};
+use paros_control::cell::{Cell, JournalEntry, JournalName, NamespacePath, Owner, RequestId};
 use paros_protocol::{CreateReply, CreateRequest, CreateTenantRequest};
 
 use crate::failed;
@@ -69,10 +69,11 @@ pub(crate) fn journal_name() -> JournalName {
     JournalName::new("orders").expect("a good name")
 }
 
-/// A journal of a tenant.
+/// A journal of a person.
 #[derive(Clone, Debug)]
 pub(crate) struct Created {
-    pub(crate) tenant: TenantName,
+    /// Its namespace.
+    pub(crate) path: NamespacePath,
     pub(crate) entry: JournalEntry,
     /// The position of the record that created it.
     pub(crate) at: Seq,
@@ -81,8 +82,11 @@ pub(crate) struct Created {
 /// Every journal that a person created in `cell`.
 pub(crate) fn journals(cell: &Cell) -> impl Iterator<Item = Created> {
     cell.tenants_of(Owner::Person).flat_map(|(name, tenant)| {
-        tenant.journals().map(move |(_, _, entry)| Created {
-            tenant: name.clone(),
+        tenant.journals().map(move |(namespace, _, entry)| Created {
+            path: NamespacePath {
+                tenant: name.clone(),
+                namespace: namespace.clone(),
+            },
             entry: entry.clone(),
             at: entry.born.expect("a record created it").at,
         })
@@ -99,7 +103,7 @@ struct State {
     /// How many tenants the program named.
     tenants: usize,
     /// The journal that it asked for.
-    journal: Option<(TenantName, RequestId)>,
+    journal: Option<(NamespacePath, RequestId)>,
 }
 
 impl Asks {
@@ -219,14 +223,15 @@ impl Creator {
             let cell = self.cell();
             let mut tenants = cell.tenants_of(Owner::Person);
             let (name, _) = tenants.find(|(_, tenant)| tenant.journals().next().is_none())?;
-            Some((name.clone(), self.request()))
+            Some((NamespacePath::default_of(name.clone()), self.request()))
         });
-        let Some((tenant, request)) = asked else {
+        let Some((path, request)) = asked else {
             return Ok(None);
         };
-        asks.with(|state| state.journal = Some((tenant.clone(), request)));
+        asks.with(|state| state.journal = Some((path.clone(), request)));
         let ask = Ask::Journal(CreateRequest {
-            tenant: tenant.to_string(),
+            tenant: path.tenant.to_string(),
+            namespace: path.namespace.to_string(),
             name: journal_name().to_string(),
             request: request.0.to_le_bytes().to_vec(),
             position: None,
@@ -239,19 +244,17 @@ impl Creator {
         let cell = self.cell();
         let created = journals(&cell).find(|one| {
             let entry = &one.entry;
-            entry.booking.journal.0 == reply.id
-                && one.at.0 == reply.position
-                && one.tenant == tenant
+            entry.booking.journal.0 == reply.id && one.at.0 == reply.position && one.path == path
         });
         let Some(created) = created else {
-            let why = format!("create: no journal of {tenant} at its place: {reply:?}");
+            let why = format!("create: no journal of {path} at its place: {reply:?}");
             return Err(failed(why));
         };
         self.record.count("journal created");
         if self.record.has_faults() {
             self.record.count("journal created while the faults run");
         }
-        let what = format_args!("creates {:x} of {tenant}", reply.id);
+        let what = format_args!("creates {:x} of {path}", reply.id);
         self.record.note(&self.ctx, what);
         Ok(Some(created))
     }

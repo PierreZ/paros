@@ -19,7 +19,7 @@ use moonpool_sim::{
     SimulationBuilder, SimulationError, SimulationResult, TimeProvider,
 };
 use paros_client::{
-    Client, JournalError, JournalName, LeaderUuid, Patience, Seq, Tenant, Value, WriteLimits,
+    Client, JournalError, JournalName, LeaderUuid, Namespace, Patience, Seq, Value, WriteLimits,
     rpc_config,
 };
 use paros_consensus::WriteOp;
@@ -414,7 +414,7 @@ pub async fn with_runtime<T>(
 
 /// Runs `work` on the journal `name` of `tenant`.
 pub async fn on_journal<T>(
-    tenant: &Tenant<'_, SimProviders>,
+    tenant: &Namespace<'_, SimProviders>,
     name: &JournalName,
     work: impl AsyncFnOnce(&mut paros_client::Journal<'_, SimProviders>) -> SimulationResult<T>,
 ) -> SimulationResult<T> {

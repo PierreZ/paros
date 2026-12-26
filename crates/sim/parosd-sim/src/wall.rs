@@ -20,7 +20,7 @@ use moonpool_sim::{
 };
 use paros_client::{CallError, Calls};
 use paros_consensus::journal::JournalId;
-use paros_control::cell::{Cell, Description, Owner, TenantName};
+use paros_control::cell::{Cell, Description, NamespaceName, Owner, TenantName};
 use paros_protocol::{ListRequest, OpenRequest, Status};
 
 use crate::creator::{journal_name, journals};
@@ -47,7 +47,7 @@ pub(crate) struct Stranger {
 
 /// The journals of `tenant` in `cell`.
 fn of(cell: &Cell, tenant: &TenantName) -> Vec<JournalId> {
-    let own = journals(cell).filter(|one| one.tenant == *tenant);
+    let own = journals(cell).filter(|one| one.path.tenant == *tenant);
     own.map(|one| one.entry.booking.journal).collect()
 }
 
@@ -111,10 +111,11 @@ impl Stranger {
     ) -> SimulationResult<bool> {
         // The planted break looks the journal up by its name alone: it is the one
         // of the first tenant that has this name.
-        let first = journals(&self.cell()).next().map(|one| one.tenant);
+        let first = journals(&self.cell()).next().map(|one| one.path.tenant);
         let asked = first.filter(|_| self.planted == Some(Break::OpensByNameAlone));
         let request = OpenRequest {
             tenant: asked.as_ref().unwrap_or(tenant).to_string(),
+            namespace: NamespaceName::default().to_string(),
             name: journal_name().to_string(),
             position: None,
             ..OpenRequest::default()
@@ -133,6 +134,7 @@ impl Stranger {
         let request = ListRequest {
             after: String::new(),
             tenant: tenant.to_string(),
+            namespace: NamespaceName::default().to_string(),
             position: None,
             ..ListRequest::default()
         };

@@ -176,6 +176,9 @@ fn refuse(request: CellControllerRequest) {
         CellControllerRequest::Create(asked) => {
             let _ = asked.reply.send(&CreateReply::default());
         }
+        CellControllerRequest::CreateNamespace(asked) => {
+            let _ = asked.reply.send(&CreateReply::default());
+        }
         CellControllerRequest::CreateTenant(asked) => {
             let _ = asked.reply.send(&CreateReply::default());
         }
@@ -486,6 +489,7 @@ impl<'a, P: RpcProviders, W: Watch, J: Journal> Reigning<'a, P, W, J> {
         };
         let asked = match request {
             CellControllerRequest::Create(asked) => Asked::journal(asked),
+            CellControllerRequest::CreateNamespace(asked) => Asked::namespace(asked),
             CellControllerRequest::CreateTenant(asked) => Asked::tenant(asked),
             CellControllerRequest::Register(asked) => Asked::machine(asked),
             CellControllerRequest::Health(asked) => {

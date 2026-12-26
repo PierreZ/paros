@@ -86,10 +86,10 @@ tenant, but `create` cannot ask for it yet.
 One kind of journal of Paros is not in this tenant: the catalog of a namespace is in that namespace,
 because it must move with it.
 
-Today the state of each cell has this tenant, with `paros/cell-<cell id>` as its one namespace. No
-call names a namespace yet, so `status` still prints the two journals as `(cell)/control` and
-`(cell)/election`. The rest of [#2135](https://github.com/PierreZ/paros/issues/2135) (namespaces and
-reserved names) makes them readable by name.
+Today the state of each cell has this tenant, with `paros/cell-<cell id>` as its one namespace, and
+the calls read it by name. `parosctl` names no namespace yet, so `status` still prints the two
+journals as `(cell)/control` and `(cell)/election`. The rest of
+[#2135](https://github.com/PierreZ/paros/issues/2135) (namespaces and reserved names) changes that.
 
 ## The names and the ids
 

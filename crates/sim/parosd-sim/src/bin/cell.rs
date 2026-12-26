@@ -77,7 +77,8 @@ fn main() -> ExitCode {
              |never-truncates|truncates-at-once|stops-with-no-fault\
              |never-seats|never-books|few-spares|opens-old\
              |opens-by-name-alone|lists-an-old-state|stores-another-value|forgets-a-record\
-             |init-changes-the-plan|serves-any-cell|names-no-cell \
+             |init-changes-the-plan|serves-any-cell|names-no-cell\
+             |serves-any-owner|writes-to-any-owner \
              <level> <seeds> [<machines>] \
              | cell replay|replay-beside|replay-waves|replay-aimed|replay-replaces <level> <seed> [<machines>] \
              | cell judge <report>..."
@@ -204,6 +205,8 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "stops-with-no-fault" => Break::StopsWithNoFault,
                 "init-changes-the-plan" => Break::InitChangesThePlan,
                 "lists-an-old-state" => Break::ListsAnOldState,
+                "serves-any-owner" => Break::ServesAnyOwner,
+                "writes-to-any-owner" => Break::WritesToAnyOwner,
                 "opens-by-name-alone" => Break::OpensByNameAlone,
                 "stores-another-value" => Break::StoresAnotherValue,
                 "forgets-a-record" => Break::ForgetsARecord,

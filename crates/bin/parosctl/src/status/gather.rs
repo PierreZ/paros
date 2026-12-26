@@ -18,8 +18,8 @@ use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::RpcProviders;
 use paros_client::known::known;
 use paros_client::{
-    Client, ClientError, Description, JournalName, MachineId, Named, Patience, TenantName,
-    UniverseId, Who,
+    Client, ClientError, Description, JournalName, MachineId, Named, NamespacePath, Owner,
+    Patience, TenantName, UniverseId, Who,
 };
 use paros_journal::wire::Members;
 use paros_protocol::{Health, MachinesRequest};
@@ -215,9 +215,12 @@ async fn tenants<P: RpcProviders>(near: &Until<P>) -> Option<Tenants> {
         .await?
         .ok()?
         .into_iter()
-        .map(|(name, _)| name);
+        .filter(|one| one.owner == Owner::Person)
+        .map(|one| one.name);
     let lists = every(tenants.map(|name| async move {
-        let of = near.client.tenant(name.clone());
+        let of = near
+            .client
+            .namespace(NamespacePath::default_of(name.clone()));
         let journals = near.get(of.list()).await;
         (name, journals.and_then(Result::ok))
     }));
@@ -228,7 +231,9 @@ async fn tenants<P: RpcProviders>(near: &Until<P>) -> Option<Tenants> {
         journals.map(move |(name, _)| (tenant.clone(), name.clone()))
     });
     let facts = every(named.map(|(tenant, name)| async move {
-        let of = near.client.tenant(tenant.clone());
+        let of = near
+            .client
+            .namespace(NamespacePath::default_of(tenant.clone()));
         let fact = match near.get(of.describe(&name)).await {
             Some(Ok(description)) => journal(near, description).await,
             Some(Err(_)) | None => JournalFact::default(),

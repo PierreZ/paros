@@ -2,7 +2,7 @@
 //! which call goes again after no answer.
 //!
 //! ```text
-//! let (mut journal, receiving) = client.tenant(acme).journal(&orders).await?;
+//! let (mut journal, receiving) = client.namespace(acme).journal(&orders).await?;
 //! // run `receiving.run()` beside the calls of `journal`
 //! let at = journal.append(vec![record]).await?;
 //! let records = journal.read(at, Seq(at.0 + 1)).await?;
@@ -52,10 +52,10 @@ use moonpool_core::RandomProvider;
 use moonpool_rpc::RpcProviders;
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
-use paros_control::cell::JournalName;
+use paros_control::cell::{JournalName, Owner};
 use paros_journal::handle::CallError;
 
-use crate::client::{ClientError, JournalHandle, JournalReceiver, JournalTicket, Tenant};
+use crate::client::{ClientError, JournalHandle, JournalReceiver, JournalTicket, Namespace};
 
 /// How many times [`Journal::take_over`] tries against other programs that
 /// take over at the same time.
@@ -70,6 +70,8 @@ pub enum JournalError {
     /// Other programs took the journal at each try of
     /// [`Journal::take_over`].
     Busy,
+    /// The journal belongs to Paros: a person only reads it. Nothing was sent.
+    OfParos,
     /// Only the writer writes: call [`Journal::take_over`] first.
     NotWriter,
     /// Another program took the journal, or released it to everyone. The
@@ -101,6 +103,7 @@ impl fmt::Display for JournalError {
         match self {
             Self::NoAnswer => f.write_str("the journal did not answer in time"),
             Self::Busy => f.write_str("other programs take the journal at the same time"),
+            Self::OfParos => f.write_str("this journal belongs to paros itself: you only read it"),
             Self::NotWriter => f.write_str("this program did not take the journal"),
             Self::Deposed => {
                 f.write_str("another program took the journal: the records are not in it")
@@ -136,10 +139,11 @@ struct Writer {
     next: Seq,
 }
 
-/// An open journal ([`Tenant::journal`]).
+/// An open journal ([`Namespace::journal`]).
 pub struct Journal<'a, P: RpcProviders> {
-    tenant: Tenant<'a, P>,
+    namespace: Namespace<'a, P>,
     name: JournalName,
+    owner: Owner,
     handle: JournalHandle<P>,
     /// Gives [`Receiving`] the receiver of each new handle.
     receivers: UnboundedSender<JournalReceiver<P>>,
@@ -153,14 +157,15 @@ pub struct Journal<'a, P: RpcProviders> {
 
 impl<'a, P: RpcProviders> Journal<'a, P> {
     pub(crate) async fn open(
-        tenant: Tenant<'a, P>,
+        namespace: Namespace<'a, P>,
         name: JournalName,
     ) -> Result<(Self, Receiving<P>), ClientError> {
-        let (handle, current) = tenant.open(&name).await?;
+        let ((handle, current), owner) = namespace.open_any(&name).await?;
         let (receivers, next) = unbounded();
         let journal = Self {
-            tenant,
+            namespace,
             name,
+            owner,
             handle,
             receivers,
             writer: None,
@@ -173,9 +178,27 @@ impl<'a, P: RpcProviders> Journal<'a, P> {
     /// replace it, and a clone of the old one then gets no more answers. The
     /// program never writes and never sets a leader through it while it
     /// writes with [`Journal::write`].
+    ///
+    /// # Errors
+    ///
+    /// [`JournalError::OfParos`], because the handle also writes.
+    pub fn handle(&self) -> Result<&JournalHandle<P>, JournalError> {
+        self.of_a_person().map(|()| &self.handle)
+    }
+
+    /// Whom the journal belongs to. A person only reads one of Paros.
     #[must_use]
-    pub fn handle(&self) -> &JournalHandle<P> {
-        &self.handle
+    pub fn owner(&self) -> Owner {
+        self.owner
+    }
+
+    /// The owner of a journal never changes, so this program knows it since it
+    /// opened the journal.
+    fn of_a_person(&self) -> Result<(), JournalError> {
+        match self.owner {
+            Owner::Person => Ok(()),
+            Owner::Paros => Err(JournalError::OfParos),
+        }
     }
 
     /// The id that this program writes under, while it is the writer. A
@@ -205,9 +228,10 @@ impl<'a, P: RpcProviders> Journal<'a, P> {
     ///
     /// # Errors
     ///
-    /// [`JournalError::Busy`], [`JournalError::NoAnswer`] or
-    /// [`JournalError::Open`].
+    /// [`JournalError::Busy`], [`JournalError::OfParos`],
+    /// [`JournalError::NoAnswer`] or [`JournalError::Open`].
     pub async fn take_over(&mut self) -> Result<JournalView, JournalError> {
+        self.of_a_person()?;
         self.writer = None;
         let mut opened_again = false;
         let mut refused = 0;
@@ -254,9 +278,10 @@ impl<'a, P: RpcProviders> Journal<'a, P> {
     ///
     /// # Errors
     ///
-    /// [`JournalError::NoAnswer`] or [`JournalError::Open`]. The journal can
-    /// still be released, now or later.
+    /// [`JournalError::OfParos`]. After [`JournalError::NoAnswer`] or
+    /// [`JournalError::Open`] the journal can still be released, now or later.
     pub async fn release(&mut self, writer: LeaderUuid) -> Result<JournalView, JournalError> {
+        self.of_a_person()?;
         if self.writer.is_some_and(|me| me.uuid == writer) {
             self.writer = None;
         }
@@ -275,8 +300,8 @@ impl<'a, P: RpcProviders> Journal<'a, P> {
     ///
     /// # Errors
     ///
-    /// [`JournalError::Claimed`], [`JournalError::TooLarge`] or
-    /// [`JournalError::Unsettled`]: the records are not in the journal. After
+    /// [`JournalError::Claimed`], [`JournalError::TooLarge`],
+    /// [`JournalError::OfParos`] or [`JournalError::Unsettled`]: the records are not in the journal. After
     /// [`JournalError::NoAnswer`], or when the program drops the future,
     /// [`Journal::settle`] gives the outcome.
     ///
@@ -285,6 +310,7 @@ impl<'a, P: RpcProviders> Journal<'a, P> {
     /// When there is no record: a programmer error.
     pub async fn append(&mut self, records: Vec<Value>) -> Result<Seq, JournalError> {
         assert!(!records.is_empty(), "an append carries a record");
+        self.of_a_person()?;
         if self.append.is_some() {
             return Err(JournalError::Unsettled);
         }
@@ -340,6 +366,7 @@ impl<'a, P: RpcProviders> Journal<'a, P> {
     /// When there is no record: a programmer error.
     pub async fn write(&mut self, records: Vec<Value>) -> Result<Seq, JournalError> {
         assert!(!records.is_empty(), "a write carries a record");
+        self.of_a_person()?;
         // It comes back only with a certain outcome. Else the next write
         // could take a position that a late copy of this one also names.
         let mut writer = self.writer.take().ok_or(JournalError::NotWriter)?;
@@ -428,7 +455,7 @@ impl<'a, P: RpcProviders> Journal<'a, P> {
     where
         F: Future<Output = Result<T, CallError>>,
     {
-        let calls = self.tenant.calls();
+        let calls = self.namespace.calls();
         let end = calls.end();
         loop {
             match call(self.handle.clone()).await {
@@ -446,8 +473,8 @@ impl<'a, P: RpcProviders> Journal<'a, P> {
             // A new handle never hears the outcome of the append.
             return Err(JournalError::NoAnswer);
         }
-        let opened = self.tenant.open(&self.name).await;
-        let (handle, receiver) = opened.map_err(|error| match error {
+        let opened = self.namespace.open_any(&self.name).await;
+        let ((handle, receiver), _) = opened.map_err(|error| match error {
             ClientError::NoAnswer => JournalError::NoAnswer,
             error => JournalError::Open(error),
         })?;
@@ -458,7 +485,7 @@ impl<'a, P: RpcProviders> Journal<'a, P> {
     }
 
     fn draw(&self) -> LeaderUuid {
-        let random = self.tenant.calls().providers().random();
+        let random = self.namespace.calls().providers().random();
         loop {
             let drawn = LeaderUuid(random.random());
             if drawn != LeaderUuid::UNSET {

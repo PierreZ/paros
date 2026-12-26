@@ -29,11 +29,12 @@ use moonpool_rpc::{AccessClass, BootstrapAddress, RpcHandle, WellKnownRef};
 use moonpool_sim::{
     RandomProvider, SimContext, SimProviders, SimulationResult, TimeProvider, WorkloadTopology,
 };
-use paros_control::cell::{Cell, CellId};
+use paros_control::cell::{Cell, CellId, NamespaceName};
 use paros_protocol::{
-    CatalogClient, CellControllerClient, CreateRequest, CreateTenantRequest, HealthRequest,
-    ListRequest, ListTenantsRequest, MachinesRequest, OpenRequest, PlanRequest, RegisterRequest,
-    ReportRequest, Status, WHERE_IS, WhereIs, WhereReply, WhereRequest,
+    CatalogClient, CellControllerClient, CreateNamespaceRequest, CreateRequest,
+    CreateTenantRequest, HealthRequest, ListNamespacesRequest, ListRequest, ListTenantsRequest,
+    MachinesRequest, OpenRequest, PlanRequest, RegisterRequest, ReportRequest, Status, WHERE_IS,
+    WhereIs, WhereReply, WhereRequest,
 };
 
 use crate::creator::{journal_name, journals};
@@ -57,16 +58,18 @@ const PAUSE: Duration = Duration::from_secs(4);
 const CALL: Duration = Duration::from_secs(3);
 
 /// What the runs with two cells must do.
-pub const MUST: [&str; 13] = [
+pub const MUST: [&str; 15] = [
     "`plan` for another cell refused",
     "`report` for another cell refused",
     "`machines` for another cell refused",
     "`open` for another cell refused",
     "`list` for another cell refused",
+    "`list_namespaces` for another cell refused",
     "`list_tenants` for another cell refused",
     "`health` for another cell refused",
     "`register` for another cell refused",
     "`create_tenant` for another cell refused",
+    "`create_namespace` for another cell refused",
     "`create` for another cell refused",
     AFTER,
     EMPTY_AMONG_BOTH,
@@ -279,6 +282,7 @@ impl LostCaller {
             OpenRequest {
                 cell,
                 tenant: tenant.clone(),
+                namespace: NamespaceName::default().to_string(),
                 name: journal_name().to_string(),
                 position: None,
             }
@@ -290,8 +294,20 @@ impl LostCaller {
             list,
             ListRequest {
                 cell,
-                tenant,
+                tenant: tenant.clone(),
+                namespace: NamespaceName::default().to_string(),
                 ..ListRequest::default()
+            }
+        );
+        ask!(
+            self,
+            heard,
+            catalog,
+            list_namespaces,
+            ListNamespacesRequest {
+                cell,
+                tenant,
+                ..ListNamespacesRequest::default()
             }
         );
         ask!(
@@ -356,10 +372,24 @@ impl LostCaller {
             self,
             heard,
             controller,
+            create_namespace,
+            CreateNamespaceRequest {
+                cell,
+                tenant: self.tenant(),
+                name: "lost".to_owned(),
+                request: request(),
+                position: None,
+            }
+        );
+        ask!(
+            self,
+            heard,
+            controller,
             create,
             CreateRequest {
                 cell,
                 tenant: self.tenant(),
+                namespace: NamespaceName::default().to_string(),
                 name: "lost".to_owned(),
                 request: request(),
                 position: None,
@@ -372,6 +402,6 @@ impl LostCaller {
     fn tenant(&self) -> String {
         let cell = self.record.reigns().cell();
         let first = cell.and_then(|cell| journals(&cell).next());
-        first.map_or_else(|| "lost".to_owned(), |one| one.tenant.to_string())
+        first.map_or_else(|| "lost".to_owned(), |one| one.path.tenant.to_string())
     }
 }

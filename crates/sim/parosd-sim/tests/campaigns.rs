@@ -532,6 +532,24 @@ fn a_machine_that_opens_by_the_name_alone_turns_red() {
 }
 
 #[test]
+fn a_controller_that_ignores_the_owner_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::ServesAnyOwner,
+        &["paros: a person creates a namespace of paros"],
+    );
+}
+
+#[test]
+fn a_client_that_ignores_the_owner_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::WritesToAnyOwner,
+        &["paros: a person writes, and it is sent"],
+    );
+}
+
+#[test]
 fn an_init_that_changes_the_plan_turns_red() {
     turns_red(Level::Calm, Break::InitChangesThePlan, &["one plan:"]);
 }

@@ -10,7 +10,9 @@ use futures::FutureExt as _;
 use futures::future::{Either, select};
 use moonpool_core::LocalTimeProvider as _;
 use moonpool_rpc::RpcProviders;
-use paros_client::{Client, Description, Journal, JournalError, Seq, Value, WriteLimits};
+use paros_client::{
+    Client, Description, Journal, JournalError, NamespacePath, Seq, Value, WriteLimits,
+};
 use paros_journal::handle::CallError;
 
 use crate::program::SILENCE;
@@ -259,7 +261,7 @@ async fn on_journal<P: RpcProviders, T>(
     path: &JournalPath,
     work: impl AsyncFnOnce(&mut Journal<'_, P>) -> Result<T, CommandError>,
 ) -> Result<T, CommandError> {
-    let tenant = client.tenant(path.tenant.clone());
+    let tenant = client.namespace(NamespacePath::default_of(path.tenant.clone()));
     let opened = tenant.journal(&path.journal).await;
     let (mut journal, receiving) = opened.map_err(|error| CommandError::of(error, path))?;
     match select(pin!(work(&mut journal)), pin!(receiving.run())).await {

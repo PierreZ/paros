@@ -33,7 +33,7 @@ test them.
   cell books this journal, and the journal of the election, on the first
   machines.
 - **One controller at a time.** The writer of the control journal is the
-  controller. It answers `create_tenant`, `create`, `register` and `health`.
+  controller. It answers `create_tenant`, `create_namespace`, `create`, `register` and `health`.
   Every machine that has the plan is a candidate of the election ("The election"
   below). The
   machine that has the turn takes the control journal, reads it to its end, and
@@ -48,8 +48,9 @@ test them.
   tries again after a pause (`Settings::truncate_again`).
 - **Tenants and namespaces.** Each journal belongs to one namespace of one tenant,
   and its name is unique in that namespace. A tenant is born with the namespace
-  `default`. The state holds more namespaces, but no call names one yet: each
-  call is about `default` ([#2135](https://github.com/PierreZ/paros/issues/2135)).
+  `default`, and `create_namespace` adds more. `parosctl` has no command for a
+  namespace yet, and each of its commands is about `default`
+  ([#2135](https://github.com/PierreZ/paros/issues/2135)).
   A tenant and a journal have a name, a string, and an id, a `u64`. A namespace has
   a name only. The two journals of the cell are `control` and `election` of
   the namespace `paros/cell-<cell id>` ("The tenant of Paros" in
@@ -58,8 +59,9 @@ test them.
 - **The tenant `paros` belongs to Paros.** The state says it: a tenant has an owner,
   and a namespace says if it is pinned to its cell. A person gets no tenant with the
   name `paros` or with a name that starts with `paros-`, and the controller refuses to
-  create something for a person in the tenant `paros`. No call reads this tenant by
-  name yet: `list_tenants` leaves it out.
+  create something for a person in the tenant `paros`. Everyone reads this tenant by
+  name, as any other: the answers carry the owner and the pin. The client library
+  gives a person no writer on a journal of Paros.
 - **`cell init` forms it.** The operator runs it one time and names every
   machine. It draws one plan and gives it to each of them. The plan names the
   first machines by their random ids, and only `cell init` makes a machine
@@ -162,8 +164,9 @@ test them.
    when another one is there by then.
 5. **Journals share copysets.** See the next section.
 6. **Two services and one fixed call.** Every machine serves `open`, `list`,
-   `list_tenants`, `plan`, `report` and `machines`. Only the controller serves `create_tenant`,
-   `create`, `register` and `health`. The fixed call `WhereIs` gives a
+   `list_namespaces`, `list_tenants`, `plan`, `report` and `machines`. Only the
+   controller serves `create_tenant`, `create_namespace`, `create`, `register` and
+   `health`. The fixed call `WhereIs` gives a
    reference to both. The reference of the controller dies when its machine
    stops being the controller, or restarts.
 7. **The plan holds the place of the two journals of the cell.** The machines
