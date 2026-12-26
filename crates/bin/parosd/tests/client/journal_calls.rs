@@ -39,7 +39,7 @@ use crate::cell::{
 };
 
 /// The journal of every test.
-const ORDERS: &str = "acme/orders";
+const ORDERS: &str = "acme/default/orders";
 
 /// Its tenant.
 const TENANT: &str = "acme";
@@ -798,7 +798,7 @@ async fn input_and_follow(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
         }
         Ok::<_, SimulationError>(())
     };
-    let (followed, late) = join(types(ctx, &reader, &words), late).await;
+    let (followed, late) = Box::pin(join(types(ctx, &reader, &words), late)).await;
     late?;
     assert_eq!(followed?, Ok(()));
     assert_eq!(reader.printed(), records.join("\n") + "\n");
@@ -1184,15 +1184,15 @@ async fn claimed_command(ctx: &SimContext) -> SimulationResult<()> {
     writer("everyone").await?;
     says(
         "release",
-        "Journal acme/orders was not claimed, everyone can write it\n",
+        "Journal acme/default/orders was not claimed, everyone can write it\n",
     )
     .await?;
     // The second one claims it from the first one.
     for n in 0..2 {
         says(
             "claim",
-            "Journal acme/orders claimed\n\
-             Writes are refused until: parosctl journal release acme/orders\n",
+            "Journal acme/default/orders claimed\n\
+             Writes are refused until: parosctl journal release acme/default/orders\n",
         )
         .await?;
         writer("only the program that claimed it").await?;
@@ -1203,7 +1203,7 @@ async fn claimed_command(ctx: &SimContext) -> SimulationResult<()> {
     }
     says(
         "release",
-        "Journal acme/orders released, everyone can write it\n",
+        "Journal acme/default/orders released, everyone can write it\n",
     )
     .await?;
     writer("everyone").await?;
@@ -1343,7 +1343,10 @@ async fn silent_machine(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     for _ in 0..5 {
         let began = ctx.time().now();
         let printed = parosctl(ctx, &["tenant", "list"]).await?;
-        assert_eq!(printed, Ok(format!("TENANT\n{TENANT}\n")));
+        assert_eq!(
+            printed,
+            Ok(format!("TENANT  NOTE\n{TENANT}\nparos   used by paros\n"))
+        );
         let took = ctx.time().now().saturating_sub(began);
         if took >= Patience::DEFAULT.call {
             return Err(failed(format!("silent: the command took {took:?}")));
@@ -1452,7 +1455,7 @@ async fn silent_status(ctx: &SimContext) -> SimulationResult<()> {
 async fn one_node_status(ctx: &SimContext) -> SimulationResult<()> {
     for (seconds, says) in [
         (3, "  Writer                 - unknown\n"),
-        (14, "The journal acme/orders does not answer."),
+        (14, "The journal acme/default/orders does not answer."),
     ] {
         let person = Person::default();
         let limit = seconds.to_string();

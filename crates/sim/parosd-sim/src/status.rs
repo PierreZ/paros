@@ -503,25 +503,27 @@ fn lies(
     lies
 }
 
+/// The journals of `cell`, each with its whole name: the ones of paros first, as
+/// `status` gives them.
+pub(crate) fn named(cell: &Cell) -> impl Iterator<Item = (String, &Booking)> {
+    let tenants = [Owner::Paros, Owner::Person].into_iter();
+    let tenants = tenants.flat_map(|owner| cell.tenants_of(owner));
+    tenants.flat_map(|(tenant, one)| {
+        one.journals().map(move |(namespace, journal, entry)| {
+            (format!("{tenant}/{namespace}/{journal}"), &entry.booking)
+        })
+    })
+}
+
 /// The booking of the journal that `status` calls `name`.
 fn booked<'a>(cell: &'a Cell, name: &str) -> Option<&'a Booking> {
-    match name {
-        "(cell)/control" => Some(cell.control()),
-        "(cell)/election" => Some(cell.election()),
-        _ => {
-            let mut of = cell.tenants_of(Owner::Person).flat_map(|(tenant, one)| {
-                let journals = one.journals();
-                journals.map(move |(_, journal, entry)| (format!("{tenant}/{journal}"), entry))
-            });
-            of.find_map(|(one, entry)| (one == name).then_some(&entry.booking))
-        }
-    }
+    named(cell).find_map(|(one, booking)| (one == name).then_some(booking))
 }
 
 /// The members of one journal in force, and its spares, as the harness sees
 /// them. A machine is there one time for each task.
 pub(crate) struct InForce {
-    /// The name of the journal, with the one of its tenant.
+    /// The whole name of the journal.
     pub(crate) name: String,
     /// The machines of its nodes in force.
     pub(crate) nodes: Vec<MachineId>,

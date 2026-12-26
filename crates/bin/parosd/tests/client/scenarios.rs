@@ -317,15 +317,27 @@ async fn two_tenants(
     }
     // What a person sees.
     for (words, text) in [
-        (&["tenant", "list"][..], "TENANT\nacme\nbeta\n"),
+        (
+            &["tenant", "list"][..],
+            "TENANT  NOTE\nacme\nbeta\nparos   used by paros\n",
+        ),
+        (
+            &["tenant", "list", "--json"],
+            "{\"tenants\":[{\"tenant\":\"acme\",\"used_by_paros\":false},\
+             {\"tenant\":\"beta\",\"used_by_paros\":false},\
+             {\"tenant\":\"paros\",\"used_by_paros\":true}]}\n",
+        ),
         (
             &["journal", "list", "acme"],
-            "JOURNAL\nacme/bills\nacme/orders\n",
+            "JOURNAL\nacme/default/bills\nacme/default/orders\n",
         ),
-        (&["journal", "list", "beta"], "JOURNAL\nbeta/orders\n"),
-        (&["journal", "read", "beta/orders"], "beta\n"),
         (
-            &["journal", "read", "beta/orders", "--json"],
+            &["journal", "list", "beta"],
+            "JOURNAL\nbeta/default/orders\n",
+        ),
+        (&["journal", "read", "beta/default/orders"], "beta\n"),
+        (
+            &["journal", "read", "beta/default/orders", "--json"],
             "{\"position\":0,\"record\":\"beta\"}\n",
         ),
     ] {
@@ -334,17 +346,17 @@ async fn two_tenants(
     // Another program asks for a name under a request id of its own.
     for (words, error) in [
         (
-            &["journal", "create", "acme/orders"][..],
-            "journal acme/orders exists already",
+            &["journal", "create", "acme/default/orders"][..],
+            "journal acme/default/orders exists already",
         ),
         (&["tenant", "create", "acme"], "tenant acme exists already"),
         (
-            &["status", "journal", "beta/bills"],
-            "journal beta/bills does not exist",
+            &["status", "journal", "beta/default/bills"],
+            "journal beta/default/bills does not exist",
         ),
         (
-            &["journal", "read", "beta/bills"],
-            "journal beta/bills does not exist",
+            &["journal", "read", "beta/default/bills"],
+            "journal beta/default/bills does not exist",
         ),
         (
             &["journal", "list", "nobody"],
@@ -356,8 +368,8 @@ async fn two_tenants(
     for (words, text) in [
         (&["tenant", "create", "zeta"][..], "Tenant zeta created\n"),
         (
-            &["journal", "create", "zeta/orders"],
-            "Journal zeta/orders created on 5 nodes, survives the loss of 1\n",
+            &["journal", "create", "zeta/default/orders"],
+            "Journal zeta/default/orders created on 5 nodes, survives the loss of 1\n",
         ),
     ] {
         let printed = parosctl(ctx, words).await?.map(|text| untimed(&text));
@@ -449,6 +461,16 @@ async fn two_namespaces(
         assert_eq!(write(&of, &orders(), record).await?, [value(record)]);
         let listed = settled(ctx, || of.list()).await?.map_err(failed)?;
         assert_eq!(listed, [(orders(), id)], "{path}");
+    }
+    for (words, text) in [
+        (
+            ["journal", "list", "acme"],
+            "JOURNAL\nacme/default/orders\nacme/eu/orders\n",
+        ),
+        (["journal", "read", "acme/default/orders"], "born\n"),
+        (["journal", "read", "acme/eu/orders"], "eu\n"),
+    ] {
+        assert_eq!(parosctl(ctx, &words).await?, Ok(text.to_owned()));
     }
     Ok(())
 }
@@ -563,7 +585,55 @@ async fn nothing_in_paros(ctx: &SimContext, client: &Client<SimProviders>) -> Si
     assert!(listed.eq([&name, &JournalName::election()]));
     let opened = of.open(&name).await.map(|_| ());
     assert!(matches!(opened, Err(ClientError::OfParos)), "{opened:?}");
-    on_journal(&of, &name, async |journal| only_read(journal).await).await
+    on_journal(&of, &name, async |journal| only_read(journal).await).await?;
+    person_in_paros(ctx, own.name.as_str()).await
+}
+
+/// What a person sees of the namespace `own` of Paros with `parosctl`.
+async fn person_in_paros(ctx: &SimContext, own: &str) -> SimulationResult<()> {
+    let of = format!("paros/{own}");
+    let (control, election) = (format!("{of}/control"), format!("{of}/election"));
+    let listed = parosctl(ctx, &["journal", "list", "paros"]).await?;
+    assert_eq!(listed, Ok(format!("JOURNAL\n{control}\n{election}\n")));
+    let read = parosctl(ctx, &["journal", "read", &control, "--limit", "1"]).await?;
+    assert!(read.as_ref().is_ok_and(|text| !text.is_empty()), "{read:?}");
+    for words in [
+        ["status", "journal", &control],
+        ["status", "tenant", "paros"],
+    ] {
+        let status = parosctl(ctx, &words).await?;
+        assert!(status.is_ok(), "{words:?}: {status:?}");
+    }
+    let mine = format!("{of}/mine");
+    let nowhere = "acme/nowhere/orders";
+    let unknown = "namespace acme/nowhere does not exist";
+    for (words, error) in [
+        (
+            &["journal", "create", &mine][..],
+            "this tenant belongs to paros itself",
+        ),
+        (
+            &["journal", "write", &control, "foreign"],
+            "this journal belongs to paros itself: you only read it",
+        ),
+        (
+            &["journal", "claim", &election],
+            "this journal belongs to paros itself: you only read it",
+        ),
+        (
+            &["journal", "release", &election],
+            "this journal belongs to paros itself: you only read it",
+        ),
+        (&["journal", "create", nowhere], unknown),
+        (&["journal", "read", nowhere], unknown),
+    ] {
+        let refused = parosctl(ctx, words).await?;
+        assert!(
+            refused.as_ref().is_err_and(|text| text.contains(error)),
+            "{words:?}: {refused:?}"
+        );
+    }
+    Ok(())
 }
 
 /// A person reads a journal of Paros, and each call that changes it is refused
