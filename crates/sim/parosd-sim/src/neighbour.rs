@@ -17,7 +17,9 @@
 //!   the machines of both cells in `--cell`, and with `--cell-id`. A machine that lost
 //!   its disk must find its own cell among them.
 //! - **The mixed client.** It has the machines of both cells and the id of its own
-//!   one, and asks the questions of the judge "wall" ([`crate::wall`]).
+//!   one, and asks the questions of the judge "wall" ([`crate::wall`]). Each
+//!   `parosctl status` has the same list and the same id, and must say which machines
+//!   are of the other cell ([`crate::status`]).
 //!
 //! Every created journal has the same name in both cells, and the first tenants too,
 //! so an answer of the wrong cell looks like a right one.
@@ -57,7 +59,7 @@ const PAUSE: Duration = Duration::from_secs(4);
 const CALL: Duration = Duration::from_secs(3);
 
 /// What the runs with two cells must do.
-pub const MUST: [&str; 13] = [
+pub const MUST: [&str; 14] = [
     "`plan` for another cell refused",
     "`report` for another cell refused",
     "`machines` for another cell refused",
@@ -71,6 +73,7 @@ pub const MUST: [&str; 13] = [
     AFTER,
     EMPTY_AMONG_BOTH,
     CLIENT_AMONG_BOTH,
+    STATUS_AMONG_BOTH,
 ];
 
 /// The count of a machine that refuses a call when the faults are over.
@@ -81,6 +84,9 @@ pub(crate) const EMPTY_AMONG_BOTH: &str = "empty machine starts with the machine
 
 /// The count of a client that has the machines of both cells and finds its own.
 pub(crate) const CLIENT_AMONG_BOTH: &str = "client with the machines of two cells found its own";
+
+/// The count of a `status` that names a machine of the other cell.
+pub(crate) const STATUS_AMONG_BOTH: &str = "status named a machine of the other cell";
 
 /// The group of the machines of the cell of `ctx`, a machine or a program.
 pub(crate) fn group(ctx: &SimContext) -> &'static str {
@@ -109,6 +115,12 @@ pub(crate) fn own(ctx: &SimContext) -> Vec<SocketAddr> {
 /// The machines of the other cell. A run with one cell has none.
 pub(crate) fn others(ctx: &SimContext) -> Vec<SocketAddr> {
     sockets(ctx.topology(), other(group(ctx)))
+}
+
+/// The id of the other cell, once its program knows it.
+pub(crate) fn other_cell(ctx: &SimContext) -> Option<CellId> {
+    let record = Record::known(ctx.state(), other(group(ctx)))?;
+    record.plan().map(|plan| plan.cell())
 }
 
 fn sockets(topology: &WorkloadTopology, group: &str) -> Vec<SocketAddr> {

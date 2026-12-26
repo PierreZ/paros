@@ -12,6 +12,10 @@
 //! calls and after them, and it says who writes: one program that claimed the
 //! journal, or everyone ([`miscounted`]).
 //!
+//! It never says another id than the one of the cell, and of its universe. In a run
+//! with two cells the person names the machines of both, and `status` says of a machine
+//! of the other one that it is there, with the id of that cell ([`Looker::apart`]).
+//!
 //! A `status` never takes longer than [`LONGEST`].
 //!
 //! **In the quiet tail**, `status` must come to the truth: each machine that
@@ -27,7 +31,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use moonpool_sim::{LocalTimeProvider, RandomProvider, SimContext, SimProviders};
-use paros_client::{Client, MachineId};
+use paros_client::{CellId, Client, MachineId};
 use paros_consensus::journal::JournalId;
 use paros_consensus::membership::QuorumSystem;
 use paros_control::cell::{Booking, Cell, IndexRole, Machine, Plan, Shape};
@@ -37,6 +41,7 @@ use parosctl::status::{
     LONGEST, MachineLine, MachineState, Report, RoleLine, cell, gather, report,
 };
 
+use crate::neighbour;
 use crate::planted::Break;
 use crate::record::{Presence, Record};
 
@@ -52,6 +57,9 @@ pub(crate) struct Looker {
     /// The planted [`Break::StatusMiscountsRecords`] forgets the records. Else
     /// it counts one too many.
     forgets: bool,
+    /// The planted [`Break::StatusMistakesTheCell`] says a wrong id of the cell. Else
+    /// it says the id of the cell for a machine of the other one.
+    mistakes_its_own: bool,
     /// The first controller that a planted break saw.
     first: Mutex<Option<ControllerFact>>,
     /// The first answer of the journal of the election that it saw.
@@ -68,6 +76,8 @@ impl Looker {
             planted,
             names_only: planted == Some(Break::StatusForgetsRoles) && ctx.random().random_bool(0.5),
             forgets: planted == Some(Break::StatusMiscountsRecords)
+                && ctx.random().random_bool(0.5),
+            mistakes_its_own: planted == Some(Break::StatusMistakesTheCell)
                 && ctx.random().random_bool(0.5),
             first: Mutex::default(),
             election: Mutex::default(),
@@ -106,6 +116,7 @@ impl Looker {
             }
             said.tolerance = said.journals.iter().filter_map(|line| line.tolerance).min();
         }
+        self.apart(&mut said);
         self.record.count("status");
         for (id, Seen { first, next, .. }) in journals(&facts).filter_map(positions) {
             let last = written.get(&id).copied().flatten();
@@ -173,6 +184,43 @@ impl Looker {
         (said, self::journals(&facts).filter_map(positions).collect())
     }
 
+    /// Judges the ids that `said` gives, and takes the machines of the other cell out of
+    /// it: what is left must be true of the own cell.
+    fn apart(&self, said: &mut Report) {
+        let red = |why: String| self.record.red(format!("status: {why}"));
+        if let Some(plan) = self.record.plan() {
+            let cell = said.cell.filter(|cell| *cell != plan.cell());
+            if let Some(cell) = cell {
+                red(format!(
+                    "it says the cell {cell}, and it is {}",
+                    plan.cell()
+                ));
+            }
+            let universe = said.universe.filter(|one| *one != plan.universe());
+            if let Some(universe) = universe {
+                let is = plan.universe();
+                red(format!("it says the universe {universe}, and it is {is}"));
+            }
+        }
+        let theirs = neighbour::others(&self.ctx);
+        let known = neighbour::other_cell(&self.ctx);
+        for (at, cell) in std::mem::take(&mut said.others) {
+            // The other program can still wait for the end of its `cell init`.
+            if !theirs.contains(&at) || known.is_some_and(|known| known != cell) {
+                let known = known.map_or_else(|| "no other one".to_owned(), |id| id.to_string());
+                red(format!(
+                    "it says that {at} is in the cell {cell}, not in {known}"
+                ));
+            }
+            self.record.count(neighbour::STATUS_AMONG_BOTH);
+        }
+        for at in theirs {
+            if said.asked.remove(&at) == Some(true) {
+                red(format!("it says that {at} of the other cell is its own"));
+            }
+        }
+    }
+
     /// Changes the answer to `health` as a wrong controller would give it.
     pub(crate) fn change_health(&self, machines: &mut [MachineHealth]) {
         if self.planted == Some(Break::HealthHidesTask) {
@@ -226,6 +274,18 @@ impl Looker {
                 let mut first = self.election.lock().unwrap_or_else(PoisonError::into_inner);
                 if facts.election.members.is_some() {
                     facts.election = first.get_or_insert(facts.election.clone()).clone();
+                }
+            }
+            Some(Break::StatusMistakesTheCell) => {
+                if self.mistakes_its_own {
+                    facts.cell = facts.cell.map(|cell| CellId(!cell.0));
+                } else {
+                    let own = self.record.plan().map(|plan| plan.cell());
+                    for asked in facts.asked.values_mut() {
+                        if let (Asked::OtherCell(cell), Some(own)) = (asked, own) {
+                            *cell = own;
+                        }
+                    }
                 }
             }
             Some(Break::StatusMistakesTheWriter) => {

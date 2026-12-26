@@ -239,6 +239,16 @@ fn an_empty_machine_with_no_cell_id_that_enters_the_other_cell_turns_red() {
 }
 
 #[test]
+fn a_status_that_mistakes_a_cell_turns_red() {
+    // The id of its own cell, and the one of a machine of the other cell.
+    turn_red(
+        || Campaign::new(Level::Calm, 2).beside(),
+        Break::StatusMistakesTheCell,
+        &["it says the cell", "is in the cell"],
+    );
+}
+
+#[test]
 fn a_seed_in_waves_replays() {
     let report = Campaign::new(Level::Top, 2)
         .in_waves()

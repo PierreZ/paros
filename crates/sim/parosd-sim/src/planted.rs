@@ -9,7 +9,7 @@
 //! outside. [`Break::StoresAnotherValue`] changes what a store writes,
 //! [`Break::ForgetsARecord`] what a node answers (`journals.rs`), and
 //! [`Break::OpensByNameAlone`] what a client asks (`wall.rs`).
-//! [`Break::ServesAnyCell`] and [`Break::NamesNoCell`] need a second cell (`neighbour.rs`).
+//! [`Break::ServesAnyCell`], [`Break::NamesNoCell`] and [`Break::StatusMistakesTheCell`] need a second cell (`neighbour.rs`).
 //! [`Break::PastTheEdge`] stops more machines than a journal can lose, and
 //! [`Break::InitTrustsMachines`] takes their disks (`program.rs`). [`Break::MatchmakersStay`] loses what the controllers of a
 //! journal send, and [`Break::RetiresNodes`] adds a call to it (`watch.rs`).
@@ -125,6 +125,9 @@ pub enum Break {
     /// `parosctl status` says that a journal which one program claimed is open
     /// to everyone, and the other way round.
     StatusMistakesTheWriter,
+    /// `parosctl status` says a wrong id: of its cell, or of the cell of a machine that
+    /// is in another one.
+    StatusMistakesTheCell,
     /// `parosctl status` has no time limit for its facts.
     StatusHasNoLimit,
     /// A client of a created journal that takes the place again links to the
@@ -221,6 +224,7 @@ impl Break {
             | Self::StatusKeepsRecords
             | Self::StatusMiscountsRecords
             | Self::StatusMistakesTheWriter
+            | Self::StatusMistakesTheCell
             | Self::StatusHasNoLimit
             | Self::ChainKeepsItsEnd
             | Self::ChainTrustsSilence

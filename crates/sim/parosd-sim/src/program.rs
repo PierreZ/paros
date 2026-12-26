@@ -882,6 +882,23 @@ impl Runtime {
         Ok(())
     }
 
+    /// One `parosctl status`. With two cells in the run, the person names the machines
+    /// of both, and the id of their own cell.
+    async fn look(&self) -> (Report, status::Positions) {
+        let near = neighbour::others(&self.ctx);
+        let Some(plan) = self.record.plan().filter(|_| !near.is_empty()) else {
+            return self.looker.look(&self.client).await;
+        };
+        let machines = [near, neighbour::own(&self.ctx)].concat();
+        let calls = self.client.calls();
+        let client = self.client.reaching(machines, calls.patience());
+        if let Err(cell) = client.calls().keep_to(plan.cell()) {
+            let why = format!("cell: a client of {} is in the cell {cell}", plan.cell());
+            self.record.red(why);
+        }
+        self.looker.look(&client).await
+    }
+
     /// Runs `parosctl status` at random moments until `end`, and at the start
     /// of a long move.
     async fn look_often(&self, end: Duration) -> SimulationResult<()> {
@@ -891,7 +908,7 @@ impl Runtime {
             while !self.over(next) && !self.record.sees_long_move() {
                 self.sleep_up_to(POLL).await?;
             }
-            self.looker.look(&self.client).await;
+            self.look().await;
         }
         Ok(())
     }
@@ -1036,7 +1053,7 @@ impl Runtime {
         let end = self.ctx.time().now() + HEALTH_FOR;
         loop {
             let before = self.positions(cell).await?;
-            let (said, counted) = self.looker.look(&self.client).await;
+            let (said, counted) = self.look().await;
             let after = self.positions(cell).await?;
             let truth = self.truth(cell, &states);
             let why = status::untrue(&said, &truth)
@@ -2240,7 +2257,7 @@ impl Runtime {
     /// Its journals often heal at that moment.
     async fn look_until_silent(&self, at: SocketAddr, end: Duration) -> SimulationResult<()> {
         loop {
-            let (said, _) = self.looker.look(&self.client).await;
+            let (said, _) = self.look().await;
             if said.asked.get(&at) == Some(&false) {
                 return Ok(());
             }

@@ -37,7 +37,7 @@
 //!   `opens-old`,
 //!   `opens-by-name-alone`, `lists-an-old-state`, `stores-another-value`,
 //!   `forgets-a-record`, `init-changes-the-plan`, `serves-any-cell`,
-//!   `names-no-cell`.
+//!   `names-no-cell`, `status-mistakes-the-cell`.
 
 use std::process::ExitCode;
 
@@ -81,7 +81,8 @@ fn main() -> ExitCode {
              |never-truncates|truncates-at-once|stops-with-no-fault\
              |never-seats|never-books|few-spares|opens-old\
              |opens-by-name-alone|lists-an-old-state|stores-another-value|forgets-a-record\
-             |init-changes-the-plan|serves-any-cell|names-no-cell \
+             |init-changes-the-plan|serves-any-cell|names-no-cell\
+             |status-mistakes-the-cell \
              <level> <seeds> [<machines>] \
              | cell replay|replay-beside|replay-waves|replay-aimed|replay-replaces <level> <seed> [<machines>] \
              | cell judge <report>..."
@@ -180,12 +181,12 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                     let campaign = Campaign::new(level, seeds).replaces();
                     return Some(campaign.plant(Break::HealthTrustsAddress));
                 }
-                // Only a run with two cells shows these two.
-                "serves-any-cell" | "names-no-cell" => {
-                    let planted = if command == "names-no-cell" {
-                        Break::NamesNoCell
-                    } else {
-                        Break::ServesAnyCell
+                // Only a run with two cells shows these.
+                "serves-any-cell" | "names-no-cell" | "status-mistakes-the-cell" => {
+                    let planted = match command {
+                        "names-no-cell" => Break::NamesNoCell,
+                        "serves-any-cell" => Break::ServesAnyCell,
+                        _ => Break::StatusMistakesTheCell,
                     };
                     return Some(Campaign::new(level, seeds).beside().plant(planted));
                 }
