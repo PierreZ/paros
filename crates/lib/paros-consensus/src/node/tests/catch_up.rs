@@ -182,7 +182,7 @@ fn truncate_control_command_raises_the_floor_cluster_wide_on_apply() {
     let mut nodes = cluster::<3>();
     make_leader(&mut nodes, 0);
     let _ = nodes[0].propose_anonymous_control(Control::SetLeader {
-        new: LeaderUuid(1),
+        new: Some(LeaderUuid(1)),
         old: None,
     });
     pump(&mut nodes, 0);
@@ -967,7 +967,7 @@ fn a_compaction_during_a_campaign_keeps_its_slot_out_of_the_repair_probe() {
     c.step(promise(1, b).faulty(BTreeMap::from([(Slot(1), low)])));
     let commands = [
         crate::test_support::control_command(Control::SetLeader {
-            new: LeaderUuid(1),
+            new: Some(LeaderUuid(1)),
             old: None,
         }),
         crate::test_support::write_command(Entry {

@@ -23,7 +23,7 @@ executed a batch of `n` sends `n` replies.
   request id (`Request`). A request is a write or a control (`Op`).
 - The replica judges each request of a slot alone, in batch order
   (`JournalState::apply`), so a batch changes nothing a client can observe beside the order.
-  Any journal, of either writer mode, and any request can be batched.
+  Any request of any journal can be batched, with one writer or many.
 - A **client table** at each replica keeps, per client, its last request that ran and its
   outcome (frankenpaxos `Replica`): a copy of the last request gets that outcome again
   (`Outcome::Repeat`), an older request runs nothing (`Outcome::Stale`). So a request runs once,
@@ -183,7 +183,7 @@ control `table_none`, a replica without the table runs a write two times) and th
 
 - [Proxy leaders](proxy-leaders.md): the other half of the leader's load.
 - [Replica tier](replica-tier.md): the replica that answers a slot.
-- [Writer fence](writer-fence.md): how the journal judges a single-writer write.
+- [Writer fence](writer-fence.md): how the journal judges a write under a leader.
 
 ## 12. Sources
 

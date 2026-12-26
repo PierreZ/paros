@@ -35,7 +35,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use paros_consensus::NodeId;
-use paros_consensus::journal::{JournalId, WriterMode};
+use paros_consensus::journal::JournalId;
 use paros_consensus::membership::{MatchmakerId, QuorumSystem};
 use paros_journal::config::Role;
 use paros_journal::wire::Members;
@@ -75,8 +75,6 @@ pub struct Booking {
     pub tenant: TenantId,
     /// The id of the journal, a random value.
     pub journal: JournalId,
-    /// Who may write the journal, for ever.
-    pub writers: WriterMode,
     /// The quorum system and the count of each role, for ever.
     pub shape: Shape,
     /// The nodes.
@@ -102,8 +100,6 @@ pub enum Fault {
     /// The shape is not valid, or the tasks are not the ones that the shape
     /// asks for.
     WrongCount,
-    /// A journal of the cell itself has the wrong writer mode.
-    WrongWriters,
     /// Two tasks of one role share a machine.
     SharedMachine,
     /// A machine is not in service in the cell.
@@ -115,7 +111,6 @@ impl fmt::Display for Fault {
         match self {
             Self::UsedId => f.write_str("an id is not new"),
             Self::WrongCount => f.write_str("the number of tasks is wrong"),
-            Self::WrongWriters => f.write_str("a journal of the cell has the wrong writers"),
             Self::SharedMachine => f.write_str("two tasks of one role share a machine"),
             Self::NotInService(machine) => write!(f, "{machine} is not in service"),
         }
@@ -253,7 +248,6 @@ pub(super) fn free_after(ids: impl Iterator<Item = u64>, next: u64) -> Result<u6
 pub(super) struct Wanted {
     pub(super) tenant: TenantId,
     pub(super) journal: JournalId,
-    pub(super) writers: WriterMode,
     pub(super) shape: Shape,
 }
 
@@ -313,7 +307,6 @@ pub(super) fn place<'a>(
     Some(Booking {
         tenant: wanted.tenant,
         journal: wanted.journal,
-        writers: wanted.writers,
         shape: wanted.shape,
         nodes,
         matchmakers,

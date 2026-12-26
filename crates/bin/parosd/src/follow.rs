@@ -18,16 +18,15 @@ use futures::future::{self, Either, FusedFuture, FutureExt};
 use futures::stream::StreamExt;
 use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::RpcProviders;
-use paros_consensus::journal::WriterMode;
 use paros_control::cell::{Cell, Description};
 use paros_protocol::CatalogRequest;
-use paros_replicated_state_machine::{Member, Tunables};
+use paros_replicated_state_machine::{Member, Tunables, WriterMode};
 
 use crate::answer;
 use crate::controller::Machinery;
 use crate::journal;
 use crate::machine::MachineError;
-use crate::watch::Watch;
+use crate::watch::{CellJournal, Watch};
 
 /// Follows the control journal of `cell`, a cell that read nothing yet, from
 /// `control`, the newest description that this machine has. It ends only when
@@ -44,7 +43,7 @@ pub(crate) async fn follow<P: RpcProviders, W: Watch>(
     mut asked: UnboundedReceiver<CatalogRequest>,
 ) -> MachineError {
     let (providers, settings) = (on.providers, on.settings);
-    let opened = journal::open(on, &control, "reader");
+    let opened = journal::open(on, CellJournal::Control, &control, "reader");
     let (handle, receiver) = match opened {
         Ok(opened) => opened,
         Err(error) => return MachineError::Failed(error),

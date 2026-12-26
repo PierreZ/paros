@@ -25,7 +25,7 @@ use paros_control::cell::{
     Description, JournalName, RequestId, Shape, TenantId, TenantName, WriteLimits,
 };
 use paros_journal::config::JournalConfig;
-use paros_journal::handle::{Handle, Receiver};
+use paros_journal::handle::{Handle, Receiver, Ticket};
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, RpcNetwork, address};
 use paros_protocol::{
     CreateReply, CreateRequest, CreateTenantRequest, ListReply, ListRequest, ListTenantsRequest,
@@ -41,6 +41,10 @@ pub type JournalHandle<P> = Handle<RpcNetwork<P>, MoonpoolClock<<P as LocalProvi
 
 /// What the program runs beside the calls of a [`JournalHandle`].
 pub type JournalReceiver<P> = Receiver<RpcNetwork<P>, MoonpoolClock<<P as LocalProviders>::Time>>;
+
+/// One append of a [`JournalHandle`], which the program can wait for again.
+pub(crate) type JournalTicket<P> =
+    Ticket<RpcNetwork<P>, MoonpoolClock<<P as LocalProviders>::Time>>;
 
 /// `base`, made able to carry every journal of a cell with `limits`. Each
 /// runtime of the cell and of its clients runs with it.
@@ -93,7 +97,7 @@ pub enum ClientError {
 impl fmt::Display for ClientError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoAnswer => f.write_str("no machine of the cell answered in time"),
+            Self::NoAnswer => f.write_str("no node of the cell answered in time"),
             Self::NotReady => f.write_str(NOT_READY),
             Self::NameTaken => f.write_str("another request took this name"),
             Self::UnknownTenant => f.write_str("no tenant has this name"),

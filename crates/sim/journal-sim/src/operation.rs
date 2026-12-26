@@ -8,25 +8,28 @@
 //!
 //! A journal is a durable, ordered, fenced log. Each record has a position
 //! ([`Seq`]). Positions are dense: the next accepted record takes
-//! [`View::next_seq`]. One leader writes at a time, named by its
-//! [`LeaderUuid`]; `SetLeader` moves it by a compare-and-set. `Truncate`
-//! raises [`View::first_seq`], and the records below it may go.
+//! [`View::next_seq`]. A journal has one leader value: a [`LeaderUuid`], and
+//! then only that leader writes, or none, and then anyone writes under
+//! [`LeaderUuid`] zero: such a write names no position, takes the next one,
+//! and its answer names it. `SetLeader` moves the leader value by a
+//! compare-and-set: it claims the journal, takes it over, or releases it.
+//! `Truncate` raises [`View::first_seq`], and the records below it may go.
 //!
-//! A journal has one of two writer modes ([`Writers`]), fixed when it is
-//! created. With many writers there is no leader uuid: a write names
-//! [`LeaderUuid`] zero and no position, takes the next one, and its answer
-//! names it.
+//! The clients of a seed use a journal in one of two ways ([`Writers`]).
 
-/// Who may write the journal of a seed.
+/// How the clients of a seed write its journal.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Writers {
     /// One leader writes at a time, fenced by its uuid, at the position it
-    /// names.
+    /// names. Clients take the journal from one another, and nobody
+    /// releases it: once it had a leader, it always has one. The writes
+    /// build one hash chain.
     #[default]
     One,
-    /// Many writers at once, under the unset uuid: each write takes the
-    /// next position. No `SetLeader`, no fence, no deduplication in the
-    /// log: only the client table runs a request once.
+    /// Many writers at once while the journal has no leader: each write
+    /// takes the next position, and only the client table runs a request
+    /// once. At times a client claims the journal, writes alone, and a
+    /// client releases it.
     Many,
 }
 
@@ -35,8 +38,8 @@ pub enum Writers {
 pub struct Seq(pub u64);
 
 /// The writer fence: the uuid of the leader that may write. The workload
-/// draws a fresh one before each `SetLeader`. Zero is the unset uuid: a
-/// careful client never sends it, and the workload sends it on purpose.
+/// draws a fresh one before each claim. Zero is the unset uuid: a call under
+/// it is a call under no leader, and it never leads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LeaderUuid(pub u128);
 
@@ -157,7 +160,7 @@ impl Block {
 /// What a client learns of a journal with each answer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct View {
-    /// The current leader, `None` while the journal never had one.
+    /// The current leader, `None` while anyone may write.
     pub leader: Option<LeaderUuid>,
     /// The position the next accepted record takes.
     pub next_seq: Seq,
@@ -201,11 +204,18 @@ pub enum Operation {
     },
     /// Make `new` the leader, if `old` is the current one.
     SetLeader {
-        /// The leader from the next term.
-        new: LeaderUuid,
+        /// The leader from the next term, `None` to release the journal.
+        new: Option<LeaderUuid>,
         /// The leader the client believes current, `None` for none.
         old: Option<LeaderUuid>,
     },
+}
+
+/// The leader value that a call under `leader` needs: none for the unset
+/// uuid.
+#[must_use]
+pub fn under(leader: LeaderUuid) -> Option<LeaderUuid> {
+    (leader.0 != 0).then_some(leader)
 }
 
 impl Operation {
@@ -270,11 +280,6 @@ pub enum Answer {
     /// The write carries more blocks or more bytes than the write limits
     /// of the journal: nothing happened.
     TooLarge,
-    /// The call is shaped for the other writer mode, and nothing moved: on
-    /// a journal with one writer, a write or a truncate under the unset
-    /// uuid (zero); on a journal with many writers, a `SetLeader`, or a
-    /// write or a truncate under a leader uuid.
-    WrongMode(View),
     /// No answer came before the client gave up. The call may be applied
     /// later, or never.
     Unknown,
@@ -291,7 +296,6 @@ impl Answer {
             | Answer::LeaderRefused(view)
             | Answer::Trimmed(view)
             | Answer::TruncateRefused(view)
-            | Answer::WrongMode(view)
             | Answer::Records { view, .. } => Some(*view),
             Answer::Written { .. }
             | Answer::Duplicate { .. }
@@ -314,7 +318,6 @@ impl Answer {
             Answer::Trimmed(_) => "trimmed",
             Answer::TruncateRefused(_) => "truncate refused",
             Answer::TooLarge => "too large",
-            Answer::WrongMode(_) => "wrong mode",
             Answer::Unknown => "unknown",
         }
     }

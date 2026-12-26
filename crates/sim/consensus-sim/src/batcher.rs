@@ -4,7 +4,7 @@
 //! Each party is a [`Machine`], and `moonpool-walk` owns the messages and the
 //! crashes. Writers are the clients ([`WriterRole`]): each has one write in
 //! flight (a closed-loop client of the paper), with a new request id for each
-//! new write. They send writes of two multi-writer journals to one [`Batcher`]
+//! new write. They send writes of two journals with no leader to one [`Batcher`]
 //! ([`BatcherRole`]). Its batches go to the node the batcher thinks leads. The
 //! leader lands a batch whole at its journal: the replica runs each request
 //! alone, through the client table, and sends one [`ResultBatch`] to the
@@ -700,7 +700,7 @@ impl LogRole {
                         seq,
                         records: entry.records.iter().map(|record| record.to_vec()).collect(),
                     });
-                    // A multi-writer journal refuses an empty write, at the
+                    // The journal refuses an empty write, at the
                     // position it would have taken.
                     sometimes!(count == 0 && batch.requests.len() > 1, reach::EMPTY_MERGED);
                     let outcome = if count == 0 {

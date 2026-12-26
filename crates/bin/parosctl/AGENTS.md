@@ -3,25 +3,37 @@
 The commands of a cell. Layer 8 of `scripts/layers.sh`: it stands on
 paros-client and the crates below it, never on parosd.
 
-- `src/lib.rs` → `Cli`, `Reach`, `Command`, `Command::run`. `run` answers the
-  text and prints nothing, so a simulation reads it.
+- `src/lib.rs` → the grammar (`Cli`, `Reach`, `Command` and the commands of each
+  thing), `Command::run`, the errors with their code and next step, and `Answer`:
+  the text for a person and the JSON for a program.
 - `src/program.rs` → `program::run`: the network runtime, the client and one
   command, on any providers. `src/main.rs` → tokio, the two outputs and the
   exit code, and nothing else.
-- `src/data.rs` → `write` and `read`: the calls and their text.
-- `src/show.rs` → `show`: the machines of each role of a journal, from its
-  booking, and which machines answer as the booked ones. It is pure.
-- `src/status.rs` → what `status` says: `Facts`, `report`, `print`,
-  `print_details`. It is pure: a call never goes in this file.
-- `src/status/gather.rs` → the calls of `status`, which fill `Facts`, and `who`,
-  which `show` takes too. A call with no answer leaves its fact unknown. `crates/sim/parosd-sim` judges it.
-- `tests/status.rs` → each rule of `status` from facts made by hand, and its
-  two texts.
+- `src/data.rs` → `journal write`, `claim`, `release` and `read`: the calls and their text.
+- `src/status.rs` → what `status` knows: `Facts` and `report`. It is pure: a call
+  never goes in this file.
+- `src/status/views.rs` → what each level of `status` prints: `view` and `cell`. It
+  is pure too.
+- `src/status/layout.rs` → `Page`: the one layout of all the levels, the one of
+  `fdbcli status`.
+- `src/status/gather.rs` → the calls of `status`, which fill `Facts`. A call with no
+  answer leaves its fact unknown. `crates/sim/parosd-sim` judges it.
+- `tests/status.rs` → each rule of `status` from facts made by hand, and the text
+  and the JSON of each level.
 - `tests/commands.rs` → the grammar and the text of each command.
   `crates/bin/parosd/tests/client/` runs the commands on machines.
 
-The output has the style of `fdbcli`: short sections, one `name - value` on
-each line, addresses and names in place of ids. A fact that a command could
-not read prints as unknown.
+Rules of the command line:
+
+- A command is a thing and an action (`journal create`), or `status` and a level.
+  A new command goes below its thing.
+- Each line of the output, and each error, names the thing that it is about, by its
+  name or address and never by an id.
+- Each command has its answer in JSON (`--json`) with the same facts, and each error
+  has a code. A person can change the text, a program reads the JSON.
+- An error says the next step when there is one.
+- A fact that a command could not read prints as `unknown`, and `null` in JSON.
+- The text says "node" for a machine of the cell, and "acceptor" for a node of a
+  journal.
 
 Rules: the root `AGENTS.md`.

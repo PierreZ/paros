@@ -355,7 +355,7 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   every batcher is silent, the handle draws among all of them. Why: with one machine of a cell
   down, one batcher in three is down, and each request that draws it waits for a re-send period, for as
   long as the machine is away. With the rule, only the requests that draw it when its silence ends wait. A
-  handle that sends one request and ends (one `parosctl write`) remembers no silence, and
+  handle that sends one request and ends (one `parosctl journal write`) remembers no silence, and
   a caller that drops each call before half a period teaches the handle none. The choice
   changes no safety rule: a batcher orders nothing, and the client table runs each request once
   (D9). Check: the judge `silent batchers` of journal-sim, red with the control
@@ -547,13 +547,18 @@ configuration"). A node also takes a configuration from a matchmaker's `Released
   it: both take stable storage that keeps what it wrote. MMP reuses a node that left (M3). paros: a
   node reports in its feedback that its store is whole (`Feedback::Node::whole`) once a scrub read
   all of it, with no damage found, in a pass that began after the store opened and after the node
-  last left its configuration (`Storage::scrub`), and each entry that the store knows to be damaged
+  last left its configuration (`Storage::scrub`), also when it joined and left between two scrubs,
+  and each entry that the store knows to be damaged
   is written again: a vote, a learned record, also one above the chosen prefix, and the sealed
   state. Damage that only a merge of the files removes also keeps the store from being whole until
   the merge is done. A store that learns of damage after that pass takes its report back: a new
   pass with no known damage in any of its steps must end first (`Scrubbed::Damage`). The journal
-  controller offers only such a node as a spare (`spare_nodes` in
-  `task/controller.rs`), and the operator of journal-sim names only such a node in a move. Why: rot
+  controller offers only such a node as a spare (`spares` in `task/controller.rs`), and it counts
+  only a report that the node made outside the configuration that it believes: a node that left
+  reports as a member until a beat of the leader tells it, and that report covers no damage that
+  struck since. It asks again before the call of a move leaves (`send_proven`): an answer that takes
+  the report back stops the move. A report can still be older than a stay in a configuration that
+  the controller never heard of, for as long as the policy takes it for fresh. The operator of journal-sim names only such a node in a move. Why: rot
   can strike the store of a node while it is out of every configuration, and nothing reads that
   store until a move names it again. The move then counts the damaged record as a copy, and a
   learned record can be left with 1 clean copy of 3. A member's scrub finds rot while its peers
@@ -562,7 +567,9 @@ configuration"). A node also takes a configuration from a matchmaker's `Released
   that the simulated disk surely reads wrong (`under_test/whole.rs`), and a scrub that hides
   damage turns it red (`a_node_whose_scrub_hides_damage_turns_red`). A report is false too while
   the node misses a slot below the floor that damage took with its sealed state
-  (`a_node_that_hides_its_lost_floor_turns_red`). Settle rule 5 asks every
+  (`a_node_that_hides_its_lost_floor_turns_red`). `under_test/offers.rs` judges each move that a
+  controller sends against the reports that it took, and a controller that counts the report of a
+  member turns it red (`a_member_taken_for_a_spare_turns_red`). Settle rule 5 asks every
   spare to report a whole store. A spare that still owes this pass scrubs at every beat with a
   larger budget (`SCRUB_EVERY` in `paros-journal-moonpool`), since it serves no traffic: at the
   pace of a member, a pass over a busy store took longer than the quiet tail of journal-sim. After

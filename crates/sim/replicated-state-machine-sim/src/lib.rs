@@ -37,12 +37,23 @@ use journal_sim::campaign::Report;
 use journal_sim::level::Level;
 use journal_sim::operation::Writers;
 
+/// A member learned that its transfer applied before the faults stopped.
+const APPLIED_UNDER_FAULTS: &str = "applied while the faults run";
+
+/// A call of a member wrote a checkpoint, or found one that the fold took.
+const CHECKPOINT: &str = "checkpoint";
+
+/// The members did all the work of the run before the faults stopped.
+const DONE_UNDER_FAULTS: &str = "all of the work done while the faults run";
+
 /// What the members must do on some seed of a campaign, at every level and
 /// in both writer modes.
-const MOVES: [&str; 13] = [
+const MOVES: [&str; 15] = [
+    APPLIED_UNDER_FAULTS,
+    DONE_UNDER_FAULTS,
     "applied",
     "refused by the ledger",
-    "checkpoint",
+    CHECKPOINT,
     "truncate",
     "truncate found by a read",
     "truncate with no answer",

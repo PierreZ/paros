@@ -12,10 +12,14 @@ use std::collections::BTreeSet;
 use journal_sim::level::Level;
 
 use crate::MACHINES;
+use crate::creator::TENANT_UNDER_FAULTS;
+use crate::line::{BEFORE_IT_SERVES, IN_A_ROW, WHILE_IT_SERVES};
+use crate::program::DONE_UNDER_FAULTS;
 use crate::whole::Part;
 
 /// What every level must do.
-const ALWAYS: [&str; 40] = [
+const ALWAYS: [&str; 43] = [
+    "journal created after the faults",
     "chain: a client lost its place",
     "chain: a client left in a write",
     "chain: a write with no answer was there",
@@ -45,6 +49,8 @@ const ALWAYS: [&str; 40] = [
     "status showed a whole cell",
     "status with no controller",
     "status of a journal short of a role after the faults",
+    "status of a claimed journal",
+    "status of a journal that everyone writes",
     "late register of a lost machine",
     "control journal truncated",
     "read starts at a checkpoint",
@@ -100,6 +106,7 @@ const WANTED: [Wanted; 11] = [
         level: Level::Reboot,
         machines: MACHINES,
         counts: &[
+            DONE_UNDER_FAULTS,
             "whole cell restarted",
             "controller stopped before its answer",
             "controller stopped before it wrote a new journal",
@@ -132,6 +139,7 @@ const WANTED: [Wanted; 11] = [
         level: Level::LongDown,
         machines: MACHINES,
         counts: &[
+            DONE_UNDER_FAULTS,
             "init gave up",
             "init on a formed cell gave up",
             "status in a move",
@@ -258,6 +266,7 @@ pub fn of(level: Level, machines: usize) -> Vec<&'static str> {
     let mut must = [&ALWAYS[..], &[after]].concat();
     if level != Level::Calm {
         must.extend([under_faults, "chain: write while the faults run"]);
+        must.push(TENANT_UNDER_FAULTS);
     }
     let own = WANTED
         .iter()
@@ -267,8 +276,12 @@ pub fn of(level: Level, machines: usize) -> Vec<&'static str> {
 }
 
 /// What a night must do at some level. One seed in eight has every attack of
-/// `src/line.rs`, and a truncate while faults run needs a checkpoint.
-const NIGHT: [&str; 2] = [
+/// `src/line.rs`, and a truncate while faults run needs a checkpoint. The three
+/// counts of `src/line.rs` say that its attacks strike at each moment.
+const NIGHT: [&str; 5] = [
+    BEFORE_IT_SERVES,
+    WHILE_IT_SERVES,
+    IN_A_ROW,
     "seed with every attack on the controller",
     "truncate with no answer while faults ran",
 ];

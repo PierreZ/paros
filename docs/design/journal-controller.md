@@ -435,8 +435,9 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   the configuration that a fresh node believes at a ballot above that leader's, or at that
   ballot and bound no lower than the leader's configuration), that no
   matchmaker holds
-  retired or checked, whose store is not lost, whose last feedback says that its store is whole
-  (a scrub read all of it, departure M12; Pierre's option C on 2026-12-20), and that is no
+  retired or checked, whose store is not lost, whose last feedback says, from outside
+  the configuration that it believes, that its store is whole (a scrub read all of it, departure
+  M12; Pierre's option C on 2026-12-20), and that is no
   suspect of a reconfiguration refused as retired: the refusal does not name the retired node, so
   the suspects are a smallest set of nodes that explains every refusal. A node below the leader's ballot believes a configuration that no campaign of its
   ballot can put in force; a node that left names itself in the configuration it left until it

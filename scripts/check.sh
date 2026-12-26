@@ -49,6 +49,8 @@ run "module style" scripts/check-module-style.sh
 run "paros-consensus layers" bash -c 'scripts/check-core-layers.sh && scripts/check-core-layers.sh --self-test'
 # docs/design/layers.md: no runtime, I/O or storage dependency in the pure crates.
 run "pure crates' dependencies" dev scripts/check-core-deps.sh
+# parosd runs on compio: no runtime of tokio in its build.
+run "runtime of parosd" dev scripts/check-runtime.sh
 # The layer table (scripts/layers.sh): no dependency up or sideways, no name of a higher
 # crate, no fault switch in a pure crate. `cargo metadata --no-deps`, no build.
 run "crate layers" dev scripts/check-layers.sh
@@ -73,10 +75,13 @@ run "cargo clippy" dev cargo clippy --all-targets -- --deny warnings
 # A link to a private or missing item is an error.
 run "rustdoc links" dev env RUSTDOCFLAGS="-D warnings" cargo doc --no-deps \
   -p paros-consensus -p paros-controller -p paros-journal -p paros-journal-moonpool \
-  -p paros-control -p paros-protocol -p paros-client -p parosctl -p parosd
+  -p paros-control -p paros-protocol -p paros-client -p parosctl -p parosd -p paros-metrics \
+  -p paros-metrics-prometheus
 run "unit tests of the pure crates" dev cargo nextest run -p paros-consensus -p paros-controller --lib \
   --features paros-consensus/serde
 run "tests of the rules of a cell" dev cargo nextest run -p paros-control
+run "contract of the metrics" dev cargo nextest run -p paros-metrics -p paros-metrics-prometheus \
+  -E 'not test(does_harm)'
 
 echo
 if [ ${#failed[@]} -eq 0 ]; then

@@ -6,6 +6,7 @@ Design, research and notes behind paros. No code here.
   - `goals.md`: the long-term goals of paros (the website reads its table).
   - `layers.md`: the layers of the crates and how CI holds them.
   - `cell.md`: the design of a parosd cell: its crates, the controller, tenants, copysets, limits.
+  - `universe.md`: the levels above and below the cell, prepared for many cells: the directory, the namespaces, the lookup.
   - `consensus-overview.md`: how the roles of the core fit, and the matchmaker set handover.
   - `consensus-rules.md`: matchmaking, reconfiguration, GC, retirement, generations.
   - `failure-contract.md`: what a journal owes when a role stops answering: degraded, moved or healed.

@@ -5,7 +5,7 @@
 //! cell_journals --cell 127.0.0.1:4501,127.0.0.1:4502,127.0.0.1:4503,127.0.0.1:4504
 //! ```
 //!
-//! `parosctl init` only says that the machines hold the plan of the cell. A
+//! `parosctl cell init` only says that the machines hold the plan of the cell. A
 //! journal works only when a quorum of its nodes and a majority of its
 //! matchmakers run, on different machines. This program fails when one of
 //! the two journals does not work. `scripts/demo-cell.sh` runs it.
@@ -92,7 +92,7 @@ async fn run(reach: Reach) -> Result<(), Box<dyn Error>> {
         journals: JournalRpc::register(&rpc, &config)?,
         me: rpc.address().ok_or("the runtime has no address")?,
     };
-    let calls = Calls::new(providers, rpc, reach.machines, Patience::DEFAULT);
+    let calls = Calls::new(providers, rpc, reach.nodes()?, Patience::DEFAULT);
     let work = async {
         let plan = parosd::join::plan(&calls).await?;
         let cell = Cell::formed(&plan);

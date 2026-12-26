@@ -9,7 +9,7 @@ use consensus_sim::cluster::{
     REPLIER, ROW_SERVES, STEADY_GRID, STEADY_LEADER, WRITER_ANSWERED, WRITES_ADVANCE,
 };
 use consensus_sim::oracle::healed::{HEALED, NO_FALSE_SILENCE};
-use consensus_sim::oracle::journal::{JOURNAL_FOLD, ONCE_IN_JOURNAL};
+use consensus_sim::oracle::journal::{JOURNAL_FOLD, LEADS_ONCE, ONCE_IN_JOURNAL};
 use consensus_sim::oracle::ledger::{
     COMMIT_BACKED, FLOOR_HELD, GC_HELD, LEARNED_CHOSEN, ONE_PROPOSAL, ONE_VALUE,
     PERSIST_BEFORE_SEND, PREFIX_SHRINKS, REPLY_RAN,
@@ -290,6 +290,11 @@ fn a_leader_that_does_not_pull_is_caught_by_the_liveness_judge() {
 #[test]
 fn a_resend_under_a_new_id_is_caught_by_once_in_journal() {
     caught(Flavor::many_writers(), Mutant::ResendNewId, ONCE_IN_JOURNAL);
+}
+
+#[test]
+fn a_claim_again_under_a_new_id_is_caught_by_leads_once() {
+    caught(Flavor::many_writers(), Mutant::ReclaimNewId, LEADS_ONCE);
 }
 
 /// A stale request gets no reply, so the writer that pipelines waits for

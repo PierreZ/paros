@@ -58,7 +58,7 @@ impl Patience {
 
 /// The text of [`CallError::NotReady`].
 pub(crate) const NOT_READY: &str =
-    "the machines answer, but the cell is not ready: it may have no controller now";
+    "the nodes answer, but the cell is not ready: it may have no controller now";
 
 /// The controller that a machine names ([`Calls::health`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -246,7 +246,8 @@ impl<P: RpcProviders> Calls<P> {
     }
 
     /// How long the calls go on.
-    pub(crate) fn patience(&self) -> Patience {
+    #[must_use]
+    pub fn patience(&self) -> Patience {
         self.patience
     }
 

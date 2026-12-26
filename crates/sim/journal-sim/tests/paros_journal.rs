@@ -186,7 +186,7 @@ fn the_journal_is_green_when_messages_fail() {
         report.answers
     );
     for kind in [
-        "wrong mode",
+        "truncate refused",
         "truncated",
         "leader refused",
         "change refused: stale",
@@ -856,20 +856,82 @@ fn a_move_waits_for_members_that_lag() {
     }
 }
 
+/// The planted break of a controller that takes the whole store that a node
+/// reports as a member for the one of a spare (departure M12). The strike
+/// makes the journal need a spare while a node that left does not know it yet
+/// (`slow_leaver`). The judge of the moves (`offers`) turns red: 1 seed of 4
+/// when measured. Its twin without the break is
+/// [`a_controller_passes_over_a_node_that_does_not_know_that_it_left`].
+#[test]
+fn a_member_taken_for_a_spare_turns_red() {
+    let cause = "moves the journal only onto a node that said";
+    let red = red_until(
+        ParosJournal::planted(Break::MemberIsSpare).of_five(Aim::SlowLeaver),
+        Level::Wipe,
+        (LEARNER_SEEDS, LEARNER_BATCH),
+        cause,
+    );
+    assert!(!red.is_empty(), "no seed turned red");
+    for red in &red {
+        assert!(
+            red.cause.contains(cause),
+            "red for another reason, seed {}: {}",
+            red.seed,
+            red.cause
+        );
+    }
+}
+
+/// The journal under the strike of its control
+/// [`a_member_taken_for_a_spare_turns_red`], without the break: the
+/// controller waits for the node that left, or takes another spare.
+#[test]
+fn a_controller_passes_over_a_node_that_does_not_know_that_it_left() {
+    let report = Campaign::new(
+        ParosJournal::default().of_five(Aim::SlowLeaver),
+        Level::Wipe,
+    )
+    .seeds(LEARNER_SEEDS)
+    .run();
+    assert!(report.red.is_empty(), "{:?}", report.red);
+    let mark = "journal-sim: a node unaware that it left is not taken back";
+    assert!(report.reached(mark), "no seed reached {mark:?}");
+}
+
 /// The seeds of each planted break of a writer rule. Every seed has many
 /// writers.
 const WRITER_SEEDS: usize = 40;
 
+/// The cause of the red seed `seed` names the chain only for blocks missing
+/// from the last reads of a seed that stalled, or for `effect`, what the
+/// break does to the chain.
+fn assert_chain_red_only_by(effect: Option<&str>, seed: u64, cause: &str) {
+    let stalled = cause.contains("liveness:");
+    for line in cause
+        .split("; journal ")
+        .filter(|line| line.contains("chain:"))
+    {
+        assert!(
+            effect.is_some_and(|effect| line.contains(effect))
+                || (stalled && line.contains("is missing from the last reads")),
+            "red in the judge chain, seed {seed}: {cause}"
+        );
+    }
+}
+
 /// The planted break of a re-send under a new id: the handle's network
-/// sends each copy of a request after the first under a new client of the
-/// table, so the journal runs it again (`301b57d:specs/tla/many-writers/`, control
+/// sends each copy of a write or a truncate after the first under a new
+/// client of the table, so the journal runs it again (`301b57d:specs/tla/many-writers/`, control
 /// `retry_new`). The message level makes the handle send copies. The judge
 /// of the writers turns red. The break also costs liveness: a batcher moves
 /// on from a node that does not answer only when a client sends the same
 /// request again (#1844), so a seed may stall too. A stalled seed fails
 /// its last reads, and the chain then misses the blocks acknowledged in the
 /// quiet tail from those reads: that red comes only with the liveness
-/// error of the stall. No other judge of safety turns red.
+/// error of the stall. A truncate runs twice too: the first copy trims the
+/// journal, another writer takes the lead, and the second copy is refused. The
+/// caller hears only the refusal, and the chain then sees a `first_seq` that no
+/// accepted truncate explains. No other judge of safety turns red.
 #[test]
 fn a_write_sent_again_under_a_new_id_turns_red() {
     let report = Campaign::new(
@@ -886,21 +948,49 @@ fn a_write_sent_again_under_a_new_id_turns_red() {
         "no seed turned red on a write that lands twice: {:?}",
         report.red
     );
+    let twice = "and no truncate up to it was sent";
     for red in &report.red {
-        let stalled = red.cause.contains("liveness:");
-        for line in red
-            .cause
-            .split("; journal ")
-            .filter(|line| line.contains("chain:"))
-        {
+        assert_chain_red_only_by(Some(twice), red.seed, &red.cause);
+        for judge in ["fence", "fresh reads", "inputs", "votes", "once"] {
             assert!(
-                stalled && line.contains("is missing from the last reads"),
-                "red in the judge chain, seed {}: {}",
+                !red.cause.contains(&format!("judge {judge}:")),
+                "red in the judge {judge}, seed {}: {}",
                 red.seed,
                 red.cause
             );
         }
-        for judge in ["fence", "fresh reads", "inputs", "votes", "once"] {
+    }
+}
+
+/// The planted break of a claim sent again under a new id: the handle's
+/// network sends each copy of a `SetLeader` after the first under a new
+/// client of the table, so a late copy of a claim wins again after a
+/// release. The judges of the leader turn red: a leader that ended leads
+/// again. Every red seed names that, or stalled as in
+/// [`a_write_sent_again_under_a_new_id_turns_red`], and no write lands twice.
+#[test]
+fn a_claim_sent_again_under_a_new_id_turns_red() {
+    let report = Campaign::new(
+        ParosJournal::writer_break(WriterBreak::ReclaimNewId),
+        Level::Messages,
+    )
+    .seeds(WRITER_SEEDS)
+    .run();
+    let rule = "was replaced";
+    assert!(
+        report.red.iter().any(|red| red.cause.contains(rule)),
+        "no seed turned red on a leader that leads again: {:?}",
+        report.red
+    );
+    for red in &report.red {
+        assert!(
+            red.cause.contains(rule) || red.cause.contains("liveness:"),
+            "red for another reason, seed {}: {}",
+            red.seed,
+            red.cause
+        );
+        assert_chain_red_only_by(None, red.seed, &red.cause);
+        for judge in ["writers", "votes", "once"] {
             assert!(
                 !red.cause.contains(&format!("judge {judge}:")),
                 "red in the judge {judge}, seed {}: {}",

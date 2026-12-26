@@ -2,8 +2,8 @@
 //! of journal-sim, through [`Journal`]: the client that a user of a cell has.
 //!
 //! One to three clients share each journal, so they take the place of the
-//! writer from each other. A client makes random moves, and each journal turns
-//! some of them on:
+//! writer from each other, until the last fault. A client makes random moves, and
+//! each journal turns some of them on:
 //!
 //! - it takes the place, reads the last block, and writes the next blocks of
 //!   the chain ([`Block`]), one to four at a time;
@@ -130,7 +130,10 @@ impl Chain {
         }
     }
 
-    /// Runs the clients of the journal until `end`.
+    /// Runs the clients of the journal until `end`. Until the last fault they take
+    /// the place of the writer from each other. Rivals that never stop can keep a
+    /// journal from every write, and [`Journal`] leaves it to the program to stop.
+    /// So after the last fault one client goes on alone, with all of its moves.
     pub(crate) async fn work(
         &self,
         client: &Client<SimProviders>,
@@ -142,7 +145,8 @@ impl Chain {
         let mut moves: Vec<Move> = on.filter(|_| self.ctx.random().random_bool(0.6)).collect();
         moves.extend([Move::Write; 4]);
         let moves = &moves;
-        let runs = (0..clients).map(|_| async move {
+        let runs = (0..clients).map(|number| async move {
+            let is_rival = number > 0;
             // About half of the clients have no patience, so more of their
             // writes end with no answer.
             let client = if self.ctx.random().random_bool(0.5) {
@@ -150,10 +154,11 @@ impl Chain {
             } else {
                 client
             };
-            while self.ctx.time().now() < end {
+            while self.ctx.time().now() < end && !(is_rival && self.record.is_over()) {
                 // A client that left comes back as a new one.
-                let life =
-                    self.on_journal(client, async |mut writer| writer.live(moves, clients).await);
+                let life = self.on_journal(client, async |mut writer| {
+                    writer.live(moves, clients, is_rival).await
+                });
                 self.until(end, life).await?;
             }
             Ok(())
@@ -206,14 +211,23 @@ impl Chain {
 }
 
 impl Writer<'_> {
-    /// Makes random moves of `moves` until this client leaves.
-    async fn live(&mut self, moves: &[Move], clients: usize) -> SimulationResult<()> {
+    /// Makes random moves of `moves` until this client leaves. A rival leaves
+    /// after the last fault.
+    async fn live(
+        &mut self,
+        moves: &[Move],
+        clients: usize,
+        is_rival: bool,
+    ) -> SimulationResult<()> {
         let random = self.chain.ctx.random().clone();
         loop {
             // More clients do not make more moves.
             let pause = self.chain.record.between_writes() * u32::try_from(clients).unwrap_or(1);
             let pause = pause.mul_f64(random.random_ratio());
             self.chain.ctx.time().sleep(pause).await.map_err(failed)?;
+            if is_rival && self.chain.record.is_over() {
+                return Ok(());
+            }
             match moves[random.random_range(0..moves.len())] {
                 Move::Write => self.write().await?,
                 Move::Leave => {

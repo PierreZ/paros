@@ -31,16 +31,35 @@ pub struct Belief {
     pub seen: BTreeSet<LeaderUuid>,
     /// The write limits of the run.
     pub limits: WriteLimits,
-    /// The journal has many writers.
+    /// The clients write as many writers ([`crate::operation::Writers::Many`]).
     pub many: bool,
 }
 
 /// The classes of `op`, a call made with `belief`.
 #[must_use]
 pub fn of_call(op: &Operation, belief: &Belief) -> Vec<&'static str> {
-    if belief.many {
+    if belief.many
+        && let Operation::Write { leader, .. } | Operation::Truncate { leader, .. } = op
+        && leader.0 == 0
+    {
         return of_many(op, belief);
     }
+    let mut classes = of_one(op, belief);
+    // A call under a uuid while nobody leads, as far as the client knows: on
+    // a journal of many writers, a writer that lost its place or that never
+    // had one.
+    if belief.many && belief.view.leader.is_none() {
+        match op {
+            Operation::Write { .. } => classes.push(pick("many write", "a leader uuid")),
+            Operation::Truncate { .. } => classes.push(pick("many truncate", "a leader uuid")),
+            Operation::Read { .. } | Operation::SetLeader { .. } => {}
+        }
+    }
+    classes
+}
+
+/// The classes of `op` that do not depend on how the clients write.
+fn of_one(op: &Operation, belief: &Belief) -> Vec<&'static str> {
     let view = belief.view;
     match op {
         Operation::Write {
@@ -83,14 +102,13 @@ pub fn of_call(op: &Operation, belief: &Belief) -> Vec<&'static str> {
             ),
         ],
         Operation::SetLeader { new, old } => vec![
-            if new.0 == 0 {
-                "set leader: new unset"
-            } else if Some(*new) == view.leader {
-                "set leader: new is the current leader"
-            } else if belief.seen.contains(new) {
-                "set leader: new led before"
-            } else {
-                "set leader: new fresh"
+            match new {
+                None if view.leader.is_none() => "set leader: new none, no leader",
+                None => "set leader: new none, a leader",
+                Some(LeaderUuid(0)) => "set leader: new unset",
+                Some(_) if *new == view.leader => "set leader: new is the current leader",
+                Some(uuid) if belief.seen.contains(uuid) => "set leader: new led before",
+                Some(_) => "set leader: new fresh",
             },
             match old {
                 None if view.leader.is_none() => "set leader: old none, no leader",
@@ -103,29 +121,23 @@ pub fn of_call(op: &Operation, belief: &Belief) -> Vec<&'static str> {
     }
 }
 
-/// The classes of `op`, a call to a many-writer journal made with
-/// `belief`. The unset uuid is the careful input there, and a leader uuid
-/// or any `SetLeader` the wrong mode. A read has the classes of a read of
-/// a single-writer journal: it does not depend on the mode.
+/// The classes of `op`, a write or a truncate under the unset uuid of one of
+/// many writers, made with `belief`: the careful call while nobody leads.
 fn of_many(op: &Operation, belief: &Belief) -> Vec<&'static str> {
     let view = belief.view;
-    let leader = |call, leader: LeaderUuid| {
+    let leader = |call| {
         pick(
             call,
-            if leader.0 == 0 {
-                "unset leader"
+            if view.leader.is_some() {
+                "a writer leads"
             } else {
-                "a leader uuid"
+                "nobody leads"
             },
         )
     };
     match op {
-        Operation::Write {
-            leader: uuid,
-            seq,
-            blocks,
-        } => vec![
-            leader("many write", *uuid),
+        Operation::Write { seq, blocks, .. } => vec![
+            leader("many write"),
             pick(
                 "many write",
                 if seq.0 == 0 {
@@ -136,19 +148,8 @@ fn of_many(op: &Operation, belief: &Belief) -> Vec<&'static str> {
             ),
             size("many write", blocks, belief.limits),
         ],
-        Operation::Read { .. } => of_call(
-            op,
-            &Belief {
-                many: false,
-                ..belief.clone()
-            },
-        ),
-        Operation::Truncate {
-            leader: uuid,
-            up_to,
-            seen,
-        } => vec![
-            leader("many truncate", *uuid),
+        Operation::Truncate { up_to, seen, .. } => vec![
+            leader("many truncate"),
             pick(
                 "many truncate",
                 if view.next_seq <= view.first_seq {
@@ -168,7 +169,9 @@ fn of_many(op: &Operation, belief: &Belief) -> Vec<&'static str> {
                 },
             ),
         ],
-        Operation::SetLeader { .. } => vec!["many set leader: any"],
+        Operation::Read { .. } | Operation::SetLeader { .. } => {
+            unreachable!("a read and a set leader name no uuid to write under")
+        }
     }
 }
 
@@ -377,7 +380,8 @@ pub const CLASSES: &[&str] = &[
     "write: records above the limit",
     "write: bytes above the limit",
     "write: one record above the byte limit",
-    "many write: unset leader",
+    "many write: nobody leads",
+    "many write: a writer leads",
     "many write: a leader uuid",
     "many write: no position",
     "many write: names a position",
@@ -413,6 +417,8 @@ pub const CLASSES: &[&str] = &[
     "truncate: seen below next_seq",
     "truncate: seen at next_seq",
     "truncate: seen past next_seq",
+    "set leader: new none, no leader",
+    "set leader: new none, a leader",
     "set leader: new unset",
     "set leader: new is the current leader",
     "set leader: new fresh",
@@ -422,7 +428,8 @@ pub const CLASSES: &[&str] = &[
     "set leader: old current",
     "set leader: old stale",
     "set leader: old never led",
-    "many truncate: unset leader",
+    "many truncate: nobody leads",
+    "many truncate: a writer leads",
     "many truncate: a leader uuid",
     "many truncate: on an empty journal",
     "many truncate: below next_seq",
@@ -430,7 +437,6 @@ pub const CLASSES: &[&str] = &[
     "many truncate: seen below next_seq",
     "many truncate: seen at next_seq",
     "many truncate: seen past next_seq",
-    "many set leader: any",
     "members: read",
     "move: since read",
     "move: since stale",

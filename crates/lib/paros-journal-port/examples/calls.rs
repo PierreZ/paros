@@ -1,6 +1,7 @@
 //! The four calls of a journal, through the trait that the libraries above
 //! a journal use: a writer takes the journal, writes, a second writer takes
-//! it over, and the first one can no longer write or truncate.
+//! it over, and the first one can no longer write or truncate. Then the
+//! second writer releases the journal, and anyone writes.
 //!
 //! The journal is a `MemJournal`, in memory; a program gives the handle of
 //! paros-journal (or any other client) in its place. Run it with
@@ -13,16 +14,16 @@ use std::task::{Context, Poll, Waker};
 use paros_consensus::Value;
 use paros_consensus::journal::{LeaderUuid, Seq};
 use paros_journal_port::mem::MemJournal;
-use paros_journal_port::{CallError, Journal, WriterMode};
+use paros_journal_port::{CallError, Journal};
 
 /// The calls of the program, generic over the journal.
 async fn show(journal: &impl Journal) {
     let first = LeaderUuid(0x11);
     let second = LeaderUuid(0x22);
 
-    // The first writer takes a journal that never had one, and writes.
+    // The first writer claims a new journal, and writes.
     let view = journal
-        .set_leader(first, None)
+        .set_leader(Some(first), None)
         .await
         .expect("a new journal takes a writer");
     let written = journal
@@ -53,7 +54,7 @@ async fn show(journal: &impl Journal) {
 
     // A second writer takes over, by a compare-and-set on the first one.
     let view = journal
-        .set_leader(second, Some(first))
+        .set_leader(Some(second), Some(first))
         .await
         .expect("the takeover wins");
     assert_eq!(view.leader, Some(second));
@@ -81,10 +82,29 @@ async fn show(journal: &impl Journal) {
         "after the truncate, the journal holds positions {}..{}",
         view.first_seq.0, view.next_seq.0
     );
+
+    // The second writer releases the journal: now anyone writes, under the
+    // unset uuid, at the next position.
+    let view = journal
+        .set_leader(None, Some(second))
+        .await
+        .expect("the writer releases the journal");
+    assert_eq!(view.leader, None);
+    for text in [b"one", b"two"] {
+        let written = journal
+            .write(LeaderUuid::UNSET, Seq(0), vec![Value::from(text)])
+            .await
+            .expect("anyone writes");
+        println!("anyone wrote at position {}", written.seq.0);
+    }
+    let late = journal
+        .write(second, Seq(4), vec![Value::from(b"late")])
+        .await;
+    assert!(matches!(late, Err(CallError::Refused(_))));
 }
 
 fn main() {
-    let journal = MemJournal::new(WriterMode::Single);
+    let journal = MemJournal::new();
     // Every call of a MemJournal is ready at its first poll.
     match pin!(show(&journal)).poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Ready(()) => {}

@@ -1,5 +1,6 @@
-//! `parosctl write`, `parosctl read` and [`paros_client::Journal`] against
-//! five real machines, on the simulated network and disks of moonpool-sim.
+//! `parosctl journal write`, `claim`, `release` and `read`, and
+//! [`paros_client::Journal`], against five real machines, on the simulated
+//! network and disks of moonpool-sim.
 //!
 //! `parosctl` creates one tenant and one journal first, through the controller
 //! that the machines elected.
@@ -33,7 +34,7 @@ use paros_journal::handle::CallError;
 use parosctl::{Cli, CommandError, data, program};
 
 use crate::cell::{
-    self, HEALS, Machines, POLL, Person, cut, failed, heal, on_journal, parosctl, types,
+    self, HEALS, Machines, POLL, Person, cut, failed, heal, on_journal, parosctl, types, untimed,
     with_client,
 };
 
@@ -50,8 +51,12 @@ const COMMANDS: usize = 8;
 /// first one that a cut hits after its write left.
 const CUT_COMMANDS: usize = 300;
 
-/// The most commands that [`Case::DeposedCommand`] runs.
-const DEPOSED_COMMANDS: usize = 1000;
+/// The most take overs that [`Case::ReleasedClaim`] cuts. It stops at the
+/// first one whose claim won and lost its answer.
+const CUT_CLAIMS: usize = 300;
+
+/// The most commands that [`Case::ClaimedCommand`] runs.
+const CLAIMED_COMMANDS: usize = 200;
 
 fn acme() -> TenantName {
     TenantName::new(TENANT).expect("a name")
@@ -70,10 +75,8 @@ fn value(record: &str) -> Value {
 enum Said {
     /// "Committed", from this position.
     Committed(u64),
-    /// "The records are not in it".
-    Deposed,
-    /// "Other programs take the journal at the same time".
-    Busy,
+    /// "These records are not in it", because of another program.
+    Refused,
     /// It failed before the records were sent.
     NotSent,
     /// "They can be in it, now or later".
@@ -108,12 +111,12 @@ impl Typed {
                         ));
                     }
                 }
-                Said::Deposed => {
+                Said::Refused => {
                     if let Some(found) = records.iter().find(|record| read.contains(record)) {
-                        return Err(format!("deposed: {found:?} is in the journal"));
+                        return Err(format!("refused: {found:?} is in the journal"));
                     }
                 }
-                Said::Busy | Said::NotSent => {
+                Said::NotSent => {
                     if let Some(found) = records.iter().find(|record| read.contains(record)) {
                         return Err(format!("unsent: {found:?} is in the journal"));
                     }
@@ -132,14 +135,19 @@ impl Typed {
     }
 }
 
-/// How a client writes. Every one but the first two breaks a rule.
+/// How a client writes. Every one but the first three breaks a rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pen {
-    /// `parosctl write`.
+    /// `parosctl journal write`.
     Parosctl,
     /// [`Journal::take_over`] and [`Journal::write`], with cuts that aim at
     /// the write, as for the pens below.
     Library,
+    /// [`Journal::append`], and [`Journal::settle`] after no answer. The
+    /// patience of the client is short, so that some appends need it.
+    Append,
+    /// After no answer, it appends the records again.
+    AppendsAgain,
     /// No answer counts as written.
     NoAnswerIsWritten,
     /// After no answer, it writes again at the end that the journal has then.
@@ -159,6 +167,9 @@ struct Shared {
     /// How many clients have no more commands to run.
     ended: usize,
     typed: Typed,
+    /// The last writer that the second client of [`Case::ReleasedClaim`]
+    /// released.
+    released: Option<LeaderUuid>,
 }
 
 #[derive(Clone, Default)]
@@ -187,52 +198,60 @@ impl Run {
 /// The time that a reader is at the end of the journal before more comes.
 const LATE: Duration = Duration::from_secs(20);
 
-/// The whole journal, as `parosctl read` prints it.
+/// The whole journal, as `parosctl journal read` prints it.
 async fn read_all(ctx: &SimContext) -> SimulationResult<Vec<String>> {
-    let printed = parosctl(ctx, &["read", ORDERS]).await?.map_err(failed)?;
+    let printed = parosctl(ctx, &["journal", "read", ORDERS])
+        .await?
+        .map_err(failed)?;
     Ok(printed.lines().map(str::to_owned).collect())
 }
 
-/// The words of `parosctl write` with `records`.
+/// What `parosctl journal write` prints for `count` records from the position
+/// `at`, without its time.
+fn committed(at: u64, count: u64) -> String {
+    let path = ORDERS.parse().expect("a path");
+    untimed(&data::committed(&path, Seq(at), count, 0).text)
+}
+
+/// The words of `parosctl journal write` with `records`.
 fn write_words(records: &[String]) -> Vec<&str> {
-    let words = ["write", ORDERS].into_iter();
+    let words = ["journal", "write", ORDERS].into_iter();
     words.chain(records.iter().map(String::as_str)).collect()
 }
 
-/// Writes `records` with `parosctl write`, on the command line or in the
+/// Writes `records` with `parosctl journal write`, on the command line or in the
 /// input, and answers what it said.
 async fn type_records(ctx: &SimContext, records: &[String]) -> SimulationResult<Said> {
     if ctx.random().random_ratio() < 0.5 {
         return what_it_said(records, parosctl(ctx, &write_words(records)).await?);
     }
     let person = Person::with(records);
-    let ended = types(ctx, &person, &["write", ORDERS]).await?;
+    let ended = types(ctx, &person, &["journal", "write", ORDERS]).await?;
     what_it_said(records, ended.map(|()| person.printed()))
 }
 
-/// Reads what `parosctl write` printed for `records`.
+/// Reads what `parosctl journal write` printed for `records`.
 fn what_it_said(records: &[String], printed: Result<String, String>) -> SimulationResult<Said> {
     let error = match printed {
         Ok(printed) => {
             let count = records.len() as u64;
-            let digits = printed.split(|c: char| !c.is_ascii_digit());
+            let (_, place) = printed.split_once(" written, position").expect("a place");
+            let digits = place.split(|c: char| !c.is_ascii_digit());
             let mut numbers = digits.filter(|word| !word.is_empty()).map(str::parse);
             let at = numbers.next().expect("a position").map_err(failed)?;
-            assert_eq!(printed, data::committed(Seq(at), count));
+            assert_eq!(untimed(&printed), committed(at, count));
             return Ok(Said::Committed(at));
         }
         Err(error) => error,
     };
+    let path = || ORDERS.parse().expect("a path");
     let not_sent = [
-        JournalError::NoAnswer.to_string(),
         ClientError::NoAnswer.to_string(),
         ClientError::NotReady.to_string(),
     ];
-    if error == JournalError::Deposed.to_string() {
-        Ok(Said::Deposed)
-    } else if error == JournalError::Busy.to_string() {
-        Ok(Said::Busy)
-    } else if error == CommandError::MaybeWritten.to_string() {
+    if error == CommandError::Claimed(path()).to_string() {
+        Ok(Said::Refused)
+    } else if error == CommandError::MaybeWritten(path()).to_string() {
         Ok(Said::MaybeWritten)
     } else if not_sent.contains(&error) {
         Ok(Said::NotSent)
@@ -250,6 +269,9 @@ async fn write_with(
     records: &[String],
 ) -> SimulationResult<Said> {
     let values: Vec<Value> = records.iter().map(|record| value(record)).collect();
+    if matches!(pen, Pen::Append | Pen::AppendsAgain) {
+        return append_with(ctx, run, pen, values).await;
+    }
     with_client(ctx, Patience::DEFAULT, async |client| {
         on_journal(&client.tenant(acme()), &orders(), async |journal| {
             let view = journal.view().await.map_err(failed)?;
@@ -264,7 +286,7 @@ async fn write_with(
                 if pen == Pen::Library {
                     return match journal.write(values).await {
                         Ok(at) => Ok(Said::Committed(at.0)),
-                        Err(JournalError::Deposed) => Ok(Said::Deposed),
+                        Err(JournalError::Deposed) => Ok(Said::Refused),
                         Err(error) => Err(failed(error)),
                     };
                 }
@@ -277,6 +299,67 @@ async fn write_with(
         .await
     })
     .await
+}
+
+/// Appends `records` as `pen` does, with cuts as for [`write_with`].
+async fn append_with(
+    ctx: &SimContext,
+    run: &Run,
+    pen: Pen,
+    records: Vec<Value>,
+) -> SimulationResult<Said> {
+    let once = Patience {
+        total: Duration::ZERO,
+        ..Patience::DEFAULT
+    };
+    with_client(ctx, Patience::DEFAULT, async |opens| {
+        // The machines can need a moment before the first open.
+        opens
+            .tenant(acme())
+            .describe(&orders())
+            .await
+            .map_err(failed)
+    })
+    .await?;
+    with_client(ctx, once, async |client| {
+        on_journal(&client.tenant(acme()), &orders(), async |journal| {
+            let append = async {
+                let mut answer = if pen == Pen::Append {
+                    journal.append(records.clone()).await
+                } else {
+                    append_new(journal, &records).await
+                };
+                while let Err(JournalError::NoAnswer) = answer {
+                    answer = if pen == Pen::Append {
+                        let next = journal.append(records.clone()).await;
+                        assert!(matches!(next, Err(JournalError::Unsettled)), "{next:?}");
+                        let settled = journal.settle().await;
+                        settled.map(|at| at.expect("its outcome was not known"))
+                    } else {
+                        append_new(journal, &records).await
+                    };
+                }
+                answer.map(|at| Said::Committed(at.0)).map_err(failed)
+            };
+            let (said, cuts) = join(append, cut_at_random(ctx, run, 0.5, 8)).await;
+            cuts?;
+            said
+        })
+        .await
+    })
+    .await
+}
+
+/// A new append of `records`, whatever became of the one before.
+async fn append_new(
+    journal: &Journal<'_, SimProviders>,
+    records: &[Value],
+) -> Result<Seq, JournalError> {
+    match journal.handle().append(records.to_vec()).await {
+        Ok(written) => Ok(written.seq),
+        Err(CallError::Unknown) => Err(JournalError::NoAnswer),
+        Err(error) => Err(JournalError::Unexpected(error)),
+    }
 }
 
 /// Writes `records` at `place` with the calls of the handle, and breaks the
@@ -300,7 +383,7 @@ async fn break_a_rule(
             Err(CallError::Refused(_)) if pen == Pen::TakesNoPlace => {
                 return Ok(Said::Committed(at.0));
             }
-            Err(CallError::Refused(_)) => return Ok(Said::Deposed),
+            Err(CallError::Refused(_)) => return Ok(Said::Refused),
             Err(error) => return Err(failed(format!("{error:?}"))),
         }
     }
@@ -351,9 +434,10 @@ async fn type_commands(ctx: &SimContext, run: &Run, pen: Pen, who: &str) -> Simu
             write_with(ctx, run, pen, &records).await
         };
         let said = said?;
-        // Each cut ends before the patience of a client does, and the other
-        // client takes over one time for each of its commands.
-        if !matches!(said, Said::Committed(_) | Said::Deposed) {
+        // Each cut ends before the patience of a client does. A client that
+        // claims the journal for each of its commands can stop the other one.
+        let claims = !matches!(pen, Pen::Parosctl | Pen::Append | Pen::AppendsAgain);
+        if !(matches!(said, Said::Committed(_)) || claims && said == Said::Refused) {
             return Err(failed(format!("said: {records:?}: {said:?}")));
         }
         run.lock().typed.0.push((records, said));
@@ -373,11 +457,13 @@ enum Case {
     OneMachineDies,
     NoAnswer,
     CommandWithoutAnswer,
-    DeposedCommand,
+    ClaimedCommand,
+    UnsettledAppend,
     SilentMachine,
     TimeLimit,
     /// The first client fails before the journal exists.
     NoJournal,
+    ReleasedClaim,
 }
 
 /// The first client. It forms the cell, and judges at the end.
@@ -418,16 +504,19 @@ impl First {
             Case::OneMachineDies => one_machine_dies(ctx, run).await,
             Case::NoAnswer => no_answer(ctx, run).await,
             Case::CommandWithoutAnswer => command_without_answer(ctx, run).await,
-            Case::DeposedCommand => deposed_command(ctx).await,
+            Case::ClaimedCommand => claimed_command(ctx).await,
+            Case::UnsettledAppend => unsettled_append(ctx, run).await,
             Case::SilentMachine => silent_machine(ctx, run).await,
             Case::TimeLimit => time_limit(ctx, run).await,
             Case::NoJournal => unreachable!("it ended before the journal"),
+            Case::ReleasedClaim => released_claim(ctx, run).await,
         }
     }
 }
 
-/// The second client of [`Case::TwoClients`], with an address of its own. In
-/// every case it waits for the journal, or for the end of the first one.
+/// The second client of [`Case::TwoClients`] and [`Case::ReleasedClaim`],
+/// with an address of its own. In every case it waits for the journal, or for
+/// the end of the first one.
 struct Second(Run, Case);
 
 #[async_trait]
@@ -445,6 +534,9 @@ impl Workload for Second {
         {
             type_all(ctx, run, pen, "second").await?;
         }
+        if matches!(case, Case::ReleasedClaim) && created {
+            release_all(ctx, run).await?;
+        }
         Ok(())
     }
 }
@@ -452,17 +544,20 @@ impl Workload for Second {
 /// Forms the cell, and creates [`ORDERS`], which is empty.
 async fn form(ctx: &SimContext) -> SimulationResult<()> {
     for words in [
-        &["init"][..],
+        &["cell", "init"][..],
         &["tenant", "create", TENANT],
-        &["create", ORDERS],
+        &["journal", "create", ORDERS],
     ] {
         parosctl(ctx, words).await?.map_err(failed)?;
     }
     // What is no record is no part of the answer.
     let person = Person::default();
-    assert_eq!(types(ctx, &person, &["read", ORDERS]).await?, Ok(()));
+    assert_eq!(
+        types(ctx, &person, &["journal", "read", ORDERS]).await?,
+        Ok(())
+    );
     assert_eq!(person.printed(), "");
-    let empty = format!("The journal `{ORDERS}' has no records\n");
+    let empty = format!("Journal {ORDERS} has no records\n");
     assert!(person.notes().ends_with(&empty), "{}", person.notes());
     Ok(())
 }
@@ -496,18 +591,24 @@ async fn many_pages(ctx: &SimContext) -> SimulationResult<()> {
 
     // `--from`, inside the journal and at its end.
     let last = 3 * (limit / 2 + 1) - 1;
-    let from = parosctl(ctx, &["read", ORDERS, "--from", &last.to_string()]).await?;
+    let from = parosctl(
+        ctx,
+        &["journal", "read", ORDERS, "--from", &last.to_string()],
+    )
+    .await?;
     assert_eq!(from, Ok(format!("2-{}\n", limit / 2)));
     let person = Person::default();
     let end = (last + 1).to_string();
-    let words = ["read", ORDERS, "--from", &end];
+    let words = ["journal", "read", ORDERS, "--from", &end];
     assert_eq!(types(ctx, &person, &words).await?, Ok(()));
-    let none = format!("The journal `{ORDERS}' has no records from position {end}\n");
+    let none = format!("Journal {ORDERS} has no records from position {end} on\n");
     assert!(person.notes().ends_with(&none), "{}", person.notes());
     // `--limit`, over the end of a page.
     let many = (limit + 2).to_string();
-    let some = parosctl(ctx, &["read", ORDERS, "--limit", &many]).await?;
-    let every = parosctl(ctx, &["read", ORDERS]).await?.map_err(failed)?;
+    let some = parosctl(ctx, &["journal", "read", ORDERS, "--limit", &many]).await?;
+    let every = parosctl(ctx, &["journal", "read", ORDERS])
+        .await?
+        .map_err(failed)?;
     let first: Vec<&str> = every.lines().take(limit + 2).collect();
     assert_eq!(some, Ok(first.join("\n") + "\n"));
 
@@ -545,17 +646,37 @@ async fn many_pages(ctx: &SimContext) -> SimulationResult<()> {
         .await
     })
     .await?;
-    let gone = parosctl(ctx, &["read", ORDERS, "--from", "0"]).await?;
-    let text = format!("the records below position {} are gone", last + 1);
+    let gone = parosctl(ctx, &["journal", "read", ORDERS, "--from", "0"]).await?;
+    let text = format!(
+        "journal {ORDERS}: the records below position {} are gone",
+        last + 1
+    );
     assert_eq!(gone, Err(text));
     Ok(())
+}
+
+/// Waits until `reader` printed `count` records, for [`HEALS`] at most.
+async fn prints(ctx: &SimContext, reader: &Person, count: u64) -> SimulationResult<()> {
+    let end = ctx.time().now() + HEALS;
+    loop {
+        let printed = reader.printed().lines().count() as u64;
+        if printed >= count {
+            return Ok(());
+        }
+        let more = ctx.time().now() < end;
+        assert!(more, "the reader never prints {count} records: {printed}");
+        ctx.time().sleep(POLL).await.map_err(failed)?;
+    }
 }
 
 /// `write` takes its records from the input, and `read --follow` prints each
 /// record one time, also when the network was away for some time.
 async fn input_and_follow(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     let nobody = Person::default();
-    assert_eq!(types(ctx, &nobody, &["write", ORDERS]).await?, Ok(()));
+    assert_eq!(
+        types(ctx, &nobody, &["journal", "write", ORDERS]).await?,
+        Ok(())
+    );
     assert_eq!(nobody.printed(), "");
     let nothing = "No record came: nothing is written\n";
     assert_eq!(nobody.notes(), nothing);
@@ -565,10 +686,13 @@ async fn input_and_follow(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     let count = 2 * limit + 10;
     let mut records: Vec<String> = (0..count).map(|n| format!("line {n}")).collect();
     let typist = Person::with(&records);
-    assert_eq!(types(ctx, &typist, &["write", ORDERS]).await?, Ok(()));
+    assert_eq!(
+        types(ctx, &typist, &["journal", "write", ORDERS]).await?,
+        Ok(())
+    );
     let writes = [(0, limit), (limit, limit), (2 * limit, 10)];
-    let writes = writes.map(|(at, count)| data::committed(Seq(at), count));
-    assert_eq!(typist.printed(), writes.concat());
+    let writes = writes.map(|(at, count)| committed(at, count));
+    assert_eq!(untimed(&typist.printed()), writes.concat());
 
     // Two records fill one write, the third one waits for the next. A moment
     // with no record ends a write too. Then the input fails.
@@ -582,19 +706,19 @@ async fn input_and_follow(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
         input.push_back(Poll::Pending);
         input.push_back(Poll::Ready(Err(io::Error::other("the disk of the input"))));
     }
-    let ended = types(ctx, &typist, &["write", ORDERS]).await?;
+    let ended = types(ctx, &typist, &["journal", "write", ORDERS]).await?;
     let error = ended.expect_err("the input failed");
     assert!(error.contains("the disk of the input"), "{error}");
     let writes = [(count, 2), (count + 2, 1), (count + 3, 1)];
-    let writes = writes.map(|(at, count)| data::committed(Seq(at), count));
-    assert_eq!(typist.printed(), writes.concat());
+    let writes = writes.map(|(at, count)| committed(at, count));
+    assert_eq!(untimed(&typist.printed()), writes.concat());
     records.extend(larger);
     records.push("after".to_owned());
 
     // Two pages of the journal: each one is printed when it is there.
     let reader = Person::default();
     let from = count.to_string();
-    let read = types(ctx, &reader, &["read", ORDERS, "--from", &from]).await?;
+    let read = types(ctx, &reader, &["journal", "read", ORDERS, "--from", &from]).await?;
     assert_eq!(read, Ok(()));
     let largest = &records[usize::try_from(count).expect("few")..];
     assert_eq!(reader.printed(), largest.join("\n") + "\n");
@@ -602,21 +726,21 @@ async fn input_and_follow(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
 
     // One line that no write carries.
     let typist = Person::with(["small".to_owned(), "x".repeat(large * 3), "lost".to_owned()]);
-    let ended = types(ctx, &typist, &["write", ORDERS]).await?;
+    let ended = types(ctx, &typist, &["journal", "write", ORDERS]).await?;
     assert_eq!(ended, Err(CommandError::LineTooLarge(2).to_string()));
     records.push("small".to_owned());
     let count = records.len() as u64;
-    assert_eq!(typist.printed(), data::committed(Seq(count - 1), 1));
+    assert_eq!(untimed(&typist.printed()), committed(count - 1, 1));
 
     // A person who stops typing for longer than the time of the cell.
     let typist = Person::with(["first"]).and_more();
     let types_on = async {
         ctx.time().sleep(6 * LATE).await.map_err(failed)?;
-        assert_eq!(typist.printed(), data::committed(Seq(count), 1));
+        assert_eq!(untimed(&typist.printed()), committed(count, 1));
         typist.types_last("last");
         Ok::<_, SimulationError>(())
     };
-    let (ended, typed) = join(types(ctx, &typist, &["write", ORDERS]), types_on).await;
+    let (ended, typed) = join(types(ctx, &typist, &["journal", "write", ORDERS]), types_on).await;
     typed?;
     assert_eq!(ended?, Ok(()));
     assert_eq!(typist.notes(), "");
@@ -625,21 +749,11 @@ async fn input_and_follow(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
 
     let reader = Person::default();
     let every = (count + 2).to_string();
-    let words = ["read", ORDERS, "--follow", "--limit", &every];
+    let words = ["journal", "read", ORDERS, "--follow", "--limit", &every];
     let late = async {
-        let printed = || reader.printed().lines().count() as u64;
-        let end = ctx.time().now() + HEALS;
-        while printed() < count {
-            let more = ctx.time().now() < end;
-            assert!(
-                more,
-                "the reader never prints {count} records: {}",
-                printed()
-            );
-            ctx.time().sleep(POLL).await.map_err(failed)?;
-        }
+        prints(ctx, &reader, count).await?;
         ctx.time().sleep(LATE).await.map_err(failed)?;
-        assert_eq!(printed(), count);
+        assert_eq!(reader.printed().lines().count() as u64, count);
         cut(ctx, &run.machines, Duration::from_hours(1)).await?;
         // Longer than the patience of the reader.
         ctx.time().sleep(6 * LATE).await.map_err(failed)?;
@@ -657,8 +771,8 @@ async fn input_and_follow(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     assert_eq!(followed?, Ok(()));
     assert_eq!(reader.printed(), records.join("\n") + "\n");
     let away = format!(
-        "The journal `{ORDERS}' does not answer: the command waits for it\n\
-         The journal `{ORDERS}' answers again\n"
+        "Journal {ORDERS} does not answer: the command waits for it\n\
+         Journal {ORDERS} answers again\n"
     );
     assert_eq!(reader.notes(), away);
     Ok(())
@@ -677,14 +791,26 @@ async fn deposed(ctx: &SimContext, again: bool) -> SimulationResult<()> {
             let at = journal.write(vec![value("a-0")]).await.map_err(failed)?;
             typed.0.push((record("a-0"), Said::Committed(at.0)));
 
+            // Nobody appends beside the writer.
             let other = record("b-0");
             let said = type_records(ctx, &other).await?;
-            assert_eq!(said, Said::Committed(1));
+            assert_eq!(said, Said::Refused);
             typed.0.push((other, said));
+
+            let other = with_client(ctx, Patience::DEFAULT, async |client| {
+                on_journal(&client.tenant(acme()), &orders(), async |journal| {
+                    journal.take_over().await.map_err(failed)?;
+                    journal.write(vec![value("b-1")]).await.map_err(failed)
+                })
+                .await
+            });
+            let at = other.await?;
+            assert_eq!(at, Seq(1));
+            typed.0.push((record("b-1"), Said::Committed(at.0)));
 
             let late = journal.write(vec![value("a-1")]).await;
             assert!(matches!(late, Err(JournalError::Deposed)), "{late:?}");
-            typed.0.push((record("a-1"), Said::Deposed));
+            typed.0.push((record("a-1"), Said::Refused));
             if again {
                 journal.take_over().await.map_err(failed)?;
                 journal.write(vec![value("a-1")]).await.map_err(failed)?;
@@ -839,7 +965,7 @@ async fn no_answer(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     .await
 }
 
-/// `parosctl write` with no network from a moment of its run until its end.
+/// `parosctl journal write` with no network from a moment of its run until its end.
 async fn command_without_answer(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     // Short, so that a command gives up soon.
     let once = Patience {
@@ -866,7 +992,7 @@ async fn command_without_answer(ctx: &SimContext, run: &Run) -> SimulationResult
             let cli =
                 Cli::try_parse_from(["parosctl", "--cell", "10.0.1.1:4500"].iter().chain(&words));
             let (cli, person) = (cli.map_err(failed)?, Person::default());
-            let ended = cli.command.run(client, &person).await;
+            let ended = cli.command.run(client, &person, cli.json).await;
             Ok(ended.map(|()| person.printed()))
         });
         let wait = whole.mul_f64(ctx.random().random_range(0.0..1.0));
@@ -881,8 +1007,6 @@ async fn command_without_answer(ctx: &SimContext, run: &Run) -> SimulationResult
         let said = what_it_said(&records, printed)?;
         typed.0.push((records, said));
 
-        // The next writer ends the doubt: a write from before it is there
-        // now, or never.
         let next = vec![format!("next-{n}")];
         let after = type_records(ctx, &next).await?;
         assert!(matches!(after, Said::Committed(_)), "{after:?}");
@@ -895,19 +1019,151 @@ async fn command_without_answer(ctx: &SimContext, run: &Run) -> SimulationResult
     Err(failed(format!("no cut hit a write: {typed:?}")))
 }
 
-/// `parosctl write`, again and again, while another program takes the journal
-/// over without a pause, until a command loses its place before its write.
-async fn deposed_command(ctx: &SimContext) -> SimulationResult<()> {
+/// A take over whose claim won and lost its answer, and that another program
+/// released: the take over goes on under a new id. A claim of the old id can
+/// still be on its way, and it must not name the writer.
+async fn released_claim(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
+    let once = Patience {
+        call: Duration::from_secs(1),
+        total: Duration::ZERO,
+        ..Patience::DEFAULT
+    };
+    let handle_waits = WriteLimits::DEFAULT.tunables().call_timeout;
+    with_client(ctx, once, async |client| {
+        on_journal(&client.tenant(acme()), &orders(), async |journal| {
+            for _ in 0..CUT_CLAIMS {
+                let before = match journal.view().await {
+                    Ok(view) => view.leader,
+                    Err(JournalError::NoAnswer) => continue,
+                    Err(error) => return Err(failed(error)),
+                };
+                run.lock().released = None;
+                let began = ctx.time().now();
+                let cuts = async {
+                    let wait = Duration::from_micros(ctx.random().random_range(0..100_000));
+                    ctx.time().sleep(wait).await.map_err(failed)?;
+                    cut(ctx, &run.machines, handle_waits + once.pause * 3).await
+                };
+                let (taken, cuts) = join(journal.take_over(), cuts).await;
+                cuts?;
+                let took = ctx.time().now().saturating_sub(began);
+                let released = run.lock().released;
+                heal(ctx, &run.machines).await?;
+                let end = match taken {
+                    Ok(view) => view.next_seq,
+                    Err(JournalError::NoAnswer | JournalError::Busy) => continue,
+                    Err(error) => return Err(failed(error)),
+                };
+                // A take over that ended in time had its answer. A release
+                // of the writer from before says nothing of the claim.
+                if took < handle_waits || released.is_none() || released == before {
+                    continue;
+                }
+                match journal.write(vec![value("one")]).await {
+                    Ok(at) => assert_eq!(at, end),
+                    // The other program released this claim too.
+                    Err(JournalError::Deposed) => continue,
+                    Err(error) => return Err(failed(error)),
+                }
+                if journal.writer() == released {
+                    return Err(failed("leads again: a released writer"));
+                }
+                return Ok(());
+            }
+            Err(failed("no cut hit the answer of a claim"))
+        })
+        .await
+    })
+    .await
+}
+
+/// Releases each writer that it sees while the first client is cut, until
+/// that client ended.
+async fn release_all(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
+    with_client(ctx, Patience::DEFAULT, async |client| {
+        on_journal(&client.tenant(acme()), &orders(), async |journal| {
+            while !run.lock().over {
+                ctx.time().sleep(POLL).await.map_err(failed)?;
+                if !run.machines.is_cut() {
+                    continue;
+                }
+                let Some(leader) = journal.view().await.map_err(failed)?.leader else {
+                    continue;
+                };
+                let ended = journal.handle().set_leader(None, Some(leader)).await;
+                if ended.is_ok() {
+                    run.lock().released = Some(leader);
+                }
+            }
+            Ok(())
+        })
+        .await
+    })
+    .await
+}
+
+/// `claim`, `release` and `write` one after the other. Then `write`, again
+/// and again, while another program claims and releases the journal without a
+/// pause, until one command met a claim and one did not.
+async fn claimed_command(ctx: &SimContext) -> SimulationResult<()> {
     let mut typed = Typed::default();
-    for n in 0..DEPOSED_COMMANDS {
+    let writer = async |who: &str| {
+        let shown = parosctl(ctx, &["status", "journal", ORDERS])
+            .await?
+            .map_err(failed)?;
+        let line = format!("  Writer                 - {who}\n");
+        assert!(shown.contains(&line), "{shown}");
+        Ok::<_, SimulationError>(())
+    };
+    let says = async |command: &str, text: &str| {
+        let printed = parosctl(ctx, &["journal", command, ORDERS]).await?;
+        let printed = printed.map(|text| untimed(&text));
+        assert_eq!(printed.as_deref(), Ok(text), "{command}");
+        Ok::<_, SimulationError>(())
+    };
+    writer("everyone").await?;
+    says(
+        "release",
+        "Journal acme/orders was not claimed, everyone can write it\n",
+    )
+    .await?;
+    // The second one claims it from the first one.
+    for n in 0..2 {
+        says(
+            "claim",
+            "Journal acme/orders claimed\n\
+             Writes are refused until: parosctl journal release acme/orders\n",
+        )
+        .await?;
+        writer("only the program that claimed it").await?;
+        let records = vec![format!("claimed-{n}")];
+        let said = type_records(ctx, &records).await?;
+        assert_eq!(said, Said::Refused);
+        typed.0.push((records, said));
+    }
+    says(
+        "release",
+        "Journal acme/orders released, everyone can write it\n",
+    )
+    .await?;
+    writer("everyone").await?;
+
+    for n in 0..CLAIMED_COMMANDS {
         let records = vec![format!("a-{n}")];
-        let command = type_records(ctx, &records);
+        let command = async {
+            // The other program opens the journal in this time.
+            let wait = Duration::from_millis(ctx.random().random_range(0..200));
+            ctx.time().sleep(wait).await.map_err(failed)?;
+            type_records(ctx, &records).await
+        };
         let other = with_client(ctx, Patience::DEFAULT, async |client| {
             on_journal(&client.tenant(acme()), &orders(), async |journal| {
                 loop {
-                    match journal.take_over().await {
-                        Ok(_) | Err(JournalError::Busy) => {}
-                        Err(error) => return Err::<(), _>(failed(error)),
+                    let me = journal.take_over().await.map_err(failed)?.leader;
+                    let me = me.expect("this program claimed it");
+                    let view = journal.release(me).await.map_err(failed)?;
+                    if view.leader.is_some() {
+                        return Err::<(), _>(failed("nobody else claims it"));
                     }
                 }
             })
@@ -918,14 +1174,96 @@ async fn deposed_command(ctx: &SimContext) -> SimulationResult<()> {
             Either::Right((other, _)) => return other,
         };
         typed.0.push((records, said));
+        // The other program can have left while the journal was its own.
+        while let Err(error) = parosctl(ctx, &["journal", "release", ORDERS]).await? {
+            // Its last claim landed in the middle of this command.
+            let path = Box::new(ORDERS.parse().expect("a path"));
+            let busy = CommandError::Journal(path, JournalError::Busy);
+            assert_eq!(error, busy.to_string());
+        }
         typed.judge(&read_all(ctx).await?).map_err(failed)?;
-        match said {
-            Said::Deposed => return Ok(()),
-            Said::Committed(_) | Said::Busy => {}
-            _ => return Err(failed(format!("said: {typed:?}"))),
+        let met = |wanted: fn(&Said) -> bool| typed.0[2..].iter().any(|(_, said)| wanted(said));
+        if met(|said| *said == Said::Refused) && met(|said| matches!(said, Said::Committed(_))) {
+            return Ok(());
         }
     }
-    Err(failed(format!("no command was deposed: {typed:?}")))
+    Err(failed(format!("each command met the same: {typed:?}")))
+}
+
+/// Appends whose answer does not come, and what [`Journal::settle`] says of
+/// each one. Then a release whose answer does not come.
+async fn unsettled_append(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
+    let once = Patience {
+        call: Duration::from_secs(1),
+        total: Duration::ZERO,
+        ..Patience::DEFAULT
+    };
+    with_client(ctx, once, async |client| {
+        on_journal(&client.tenant(acme()), &orders(), async |journal| {
+            assert!(matches!(journal.settle().await, Ok(None)));
+            let at = journal.append(vec![value("one")]).await.map_err(failed)?;
+            assert_eq!(at, Seq(0));
+
+            // The program drops an append that left.
+            let dropped = journal.append(vec![value("two")]).now_or_never();
+            assert!(dropped.is_none(), "{dropped:?}");
+            let next = journal.append(vec![value("no")]).await;
+            assert!(matches!(next, Err(JournalError::Unsettled)), "{next:?}");
+            assert_eq!(journal.settle().await.map_err(failed)?, Some(Seq(1)));
+            assert!(matches!(journal.settle().await, Ok(None)));
+
+            // An append with no answer, and the journal is open.
+            unanswered(ctx, run, journal, "three").await?;
+            assert_eq!(journal.settle().await.map_err(failed)?, Some(Seq(2)));
+
+            // The same, on a journal that another program claimed.
+            let claimed = parosctl(ctx, &["journal", "claim", ORDERS]).await?;
+            claimed.map_err(failed)?;
+            unanswered(ctx, run, journal, "four").await?;
+            let settled = journal.settle().await;
+            assert!(matches!(settled, Err(JournalError::Claimed)), "{settled:?}");
+            assert!(matches!(journal.settle().await, Ok(None)));
+
+            // The one round of the release ends before the cut does. The
+            // journal opens again, and the release goes again.
+            let writer = journal.view().await.map_err(failed)?.leader;
+            let writer = writer.expect("it is claimed");
+            let old = journal.handle().clone();
+            let handle_waits = WriteLimits::DEFAULT.tunables().call_timeout;
+            cut(ctx, &run.machines, handle_waits + once.pause * 3).await?;
+            let released = journal.release(writer).await.map_err(failed)?;
+            assert_eq!(released.leader, None);
+            let answer = old.read(Seq(0), 1).await;
+            assert_eq!(answer, Err(CallError::Unknown), "it did not open again");
+            let at = journal.append(vec![value("five")]).await.map_err(failed)?;
+            assert_eq!(at, Seq(3));
+            Ok(())
+        })
+        .await
+    })
+    .await?;
+    let read = read_all(ctx).await?;
+    assert_eq!(read, ["one", "two", "three", "five"]);
+    Ok(())
+}
+
+/// Appends `record` while the network cuts this client.
+async fn unanswered(
+    ctx: &SimContext,
+    run: &Run,
+    journal: &mut Journal<'_, SimProviders>,
+    record: &str,
+) -> SimulationResult<()> {
+    cut(ctx, &run.machines, Duration::from_hours(1)).await?;
+    let unknown = journal.append(vec![value(record)]).await;
+    assert!(
+        matches!(unknown, Err(JournalError::NoAnswer)),
+        "{unknown:?}"
+    );
+    // The journal does not open again: nobody would hear the append.
+    let view = journal.view().await;
+    assert!(matches!(view, Err(JournalError::NoAnswer)), "{view:?}");
+    heal(ctx, &run.machines).await
 }
 
 /// A command does not wait for the first machine that it names when that one is
@@ -937,7 +1275,7 @@ async fn silent_machine(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     for _ in 0..5 {
         let began = ctx.time().now();
         let printed = parosctl(ctx, &["tenant", "list"]).await?;
-        assert_eq!(printed, Ok(format!("  1. {TENANT}\n")));
+        assert_eq!(printed, Ok(format!("TENANT\n{TENANT}\n")));
         let took = ctx.time().now().saturating_sub(began);
         if took >= Patience::DEFAULT.call {
             return Err(failed(format!("silent: the command took {took:?}")));
@@ -966,14 +1304,17 @@ async fn time_limit(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     cut(ctx, &run.machines, Duration::from_hours(1)).await?;
     let silent = Err(ClientError::NoAnswer.to_string());
     assert_eq!(timed(LIMIT, &["tenant", "create", "beta"]).await?, silent);
-    assert_eq!(timed(LIMIT, &["read", ORDERS]).await?, silent);
-    assert_eq!(timed(LIMIT, &["write", ORDERS, "one"]).await?, silent);
+    assert_eq!(timed(LIMIT, &["journal", "read", ORDERS]).await?, silent);
+    assert_eq!(
+        timed(LIMIT, &["journal", "write", ORDERS, "one"]).await?,
+        silent
+    );
     // The person knows that the command still waits, and the input has the
     // same limit.
     let began = ctx.time().now();
     let person = Person::with(["one"]);
     let limit = LIMIT.as_secs().to_string();
-    let words = ["--timeout", &limit, "write", ORDERS];
+    let words = ["--timeout", &limit, "journal", "write", ORDERS];
     assert!(types(ctx, &person, &words).await?.is_err());
     assert!(ctx.time().now().saturating_sub(began) <= LIMIT + POLL);
     let waits = "No answer yet. The command waits ";
@@ -986,9 +1327,19 @@ async fn time_limit(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     };
     let create = timed(short, &["tenant", "create", "beta"]).await?;
     assert_eq!(create, ended(true));
-    assert_eq!(timed(short, &["read", ORDERS]).await?, ended(false));
-    let maybe = Err(CommandError::MaybeWritten.to_string());
-    assert_eq!(timed(short, &["write", ORDERS, "one"]).await?, maybe);
+    assert_eq!(
+        timed(short, &["journal", "read", ORDERS]).await?,
+        ended(false)
+    );
+    let maybe = Err(CommandError::MaybeWritten(ORDERS.parse().expect("a path")).to_string());
+    assert_eq!(
+        timed(short, &["journal", "write", ORDERS, "one"]).await?,
+        maybe
+    );
+    let maybe = Err(CommandError::MaybeDone(ORDERS.parse().expect("a path")).to_string());
+    for command in ["claim", "release"] {
+        assert_eq!(timed(short, &["journal", command, ORDERS]).await?, maybe);
+    }
     heal(ctx, &run.machines).await?;
 
     // Four machines with a node of the journal are down, and the other one
@@ -1004,18 +1355,32 @@ async fn time_limit(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
         run.machines.lock().down.insert(machine);
     }
     ctx.time().sleep(LIMIT).await.map_err(failed)?;
-    let read = timed(LIMIT, &["read", ORDERS]).await?;
+    let read = timed(LIMIT, &["journal", "read", ORDERS]).await?;
     assert!(read.is_err(), "{read:?}");
+    // Also in a short time, `status` prints what the machine knows.
+    let person = Person::default();
+    let words = ["--timeout", "3", "status", "journal", ORDERS];
+    let began = ctx.time().now();
+    let ended = types(ctx, &person, &words).await?;
+    let took = ctx.time().now().saturating_sub(began);
+    assert!(took <= Duration::from_secs(3) + POLL, "{took:?}");
+    let shown = person.printed();
+    assert!(ended.is_err(), "{shown}");
+    assert!(
+        shown.contains("  Writer                 - unknown\n"),
+        "{ended:?}: {shown}"
+    );
     // A machine answers, and no controller can lead without the others.
     let create = timed(LIMIT, &["tenant", "create", "beta"]).await?;
     assert_eq!(create, Err(ClientError::NotReady.to_string()));
     run.machines.lock().down.clear();
     // The journal answers again.
     let end = ctx.time().now() + HEALS;
-    while let Err(error) = timed(LIMIT, &["read", ORDERS]).await? {
+    while let Err(error) = timed(LIMIT, &["journal", "read", ORDERS]).await? {
         let again = [ClientError::NoAnswer, ClientError::NotReady].map(|one| one.to_string());
         let after = LIMIT;
-        let silent = JournalError::NoAnswer.to_string();
+        let path = Box::new(ORDERS.parse().expect("a path"));
+        let silent = CommandError::Journal(path, JournalError::NoAnswer).to_string();
         let late = program::Error::TimedOut {
             after,
             changes: false,
@@ -1025,8 +1390,8 @@ async fn time_limit(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
         assert!(again, "{error}");
         assert!(ctx.time().now() < end, "the journal never heals: {error}");
     }
-    let wrote = timed(LIMIT, &["write", ORDERS, "one"]).await?;
-    assert_eq!(wrote, Ok(data::committed(Seq(0), 1)));
+    let wrote = timed(LIMIT, &["journal", "write", ORDERS, "one"]).await?;
+    assert_eq!(wrote.map(|text| untimed(&text)), Ok(committed(0, 1)));
     Ok(())
 }
 
@@ -1061,6 +1426,16 @@ fn two_programs_write_what_they_say() {
 }
 
 #[test]
+fn two_programs_append_what_they_say() {
+    holds(Case::TwoClients(Pen::Append), 4);
+}
+
+#[test]
+fn a_client_that_appends_again_after_no_answer_turns_red() {
+    turns_red(Case::TwoClients(Pen::AppendsAgain), "once:", &[]);
+}
+
+#[test]
 fn a_client_that_counts_no_answer_as_written_turns_red() {
     turns_red(Case::TwoClients(Pen::NoAnswerIsWritten), "committed:", &[]);
 }
@@ -1070,7 +1445,7 @@ fn a_client_that_writes_again_at_a_new_position_turns_red() {
     turns_red(
         Case::TwoClients(Pen::WritesAtANewPosition),
         "once:",
-        &["deposed:"],
+        &["refused:"],
     );
 }
 
@@ -1096,7 +1471,7 @@ fn a_deposed_program_writes_nothing_more() {
 
 #[test]
 fn a_deposed_program_that_takes_over_by_itself_turns_red() {
-    turns_red(Case::Deposed { again: true }, "deposed:", &[]);
+    turns_red(Case::Deposed { again: true }, "refused:", &[]);
 }
 
 #[test]
@@ -1125,8 +1500,13 @@ fn a_command_ends_in_its_time_limit() {
 }
 
 #[test]
-fn a_command_that_loses_its_place_says_that_it_was_deposed() {
-    holds(Case::DeposedCommand, 4);
+fn a_command_writes_only_a_journal_that_nobody_claimed() {
+    holds(Case::ClaimedCommand, 4);
+}
+
+#[test]
+fn an_append_with_no_answer_settles() {
+    holds(Case::UnsettledAppend, 4);
 }
 
 /// A first client that fails also ends the second one, so the run names the
@@ -1135,4 +1515,9 @@ fn a_command_that_loses_its_place_says_that_it_was_deposed() {
 fn a_run_whose_first_client_fails_names_the_cause() {
     let (seed, cause) = red(Case::NoJournal).expect("the first client fails");
     assert!(cause.contains("setup: no journal"), "{seed}: {cause}");
+}
+
+#[test]
+fn a_claim_that_lost_its_answer_and_its_place_never_leads_again() {
+    holds(Case::ReleasedClaim, 2);
 }

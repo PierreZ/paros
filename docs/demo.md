@@ -23,52 +23,67 @@ commands in a second terminal, in the clone.
 ## Write and read a journal
 
 ```sh
-parosctl tenant create acme              # The tenant `acme' has been created
-parosctl create acme/orders              # The journal `acme/orders' has been created
-parosctl write acme/orders hello         # Committed (position 0)
-parosctl read acme/orders                # hello
-parosctl show acme/orders                # the machines of each role
-parosctl status                          # The cell is available.
+parosctl tenant create acme              # Tenant acme created
+parosctl journal create acme/orders      # Journal acme/orders created on 5 nodes
+parosctl journal write acme/orders hello # Journal acme/orders: 1 record written, position 0
+parosctl journal read acme/orders        # hello
+parosctl status journal acme/orders      # its health, and the nodes of each role
+parosctl status cell                     # The cell is available.
 ```
 
-`status` names the machine that is the controller of the cell, and `show` gives
-the machines of the journal. Machine 2 is the container `parosd2`, at the address
+A command is a thing and what to do with it: `parosctl journal create`. `status`
+is a question on the health, at five levels: `universe`, `cell`, `node`, `tenant` and
+`journal`, with the layout of `status` in `fdbcli`. `parosctl` alone lists the things, and `parosctl journal` the commands of
+one. With `--json`, each command prints JSON for a script, its errors too.
+
+A machine of the cell is a node. `status cell` lists the nodes and names the
+controller of the cell. Node 2 is the container `parosd2`, at the address
 10.213.45.12.
 
-`write` also takes each line of its input as a record. For a file of your host:
+`journal write` also takes each line of its input as a record. For a file of your host:
 
 ```sh
-docker compose exec -T shell parosctl write acme/orders < README.md
+docker compose exec -T shell parosctl journal write acme/orders < README.md
 ```
 
-`read --follow` prints each new record. Open one more shell and leave this one
+`journal read --follow` prints each new record. Open one more shell and leave this one
 running while you do the next steps:
 
 ```sh
-parosctl read acme/orders --follow       # every record, until Ctrl-C
+parosctl journal read acme/orders --follow   # every record, until Ctrl-C
 ```
 
-## Kill one machine
+Everyone writes a new journal: two `journal write` from two terminals both land. A
+program can claim the journal to be its only writer. `journal claim` does the same by
+hand:
+
+```sh
+parosctl journal claim acme/orders       # Journal acme/orders claimed
+parosctl journal write acme/orders no    # Error: journal acme/orders is claimed
+parosctl journal release acme/orders     # Journal acme/orders released, everyone can write it
+```
+
+## Kill one node
 
 ```sh
 docker compose kill parosd2
 ```
 
 ```sh
-parosctl status                          # 10.213.45.12:4500 does not answer
-parosctl show acme/orders                # 10.213.45.12 does not answer, and its roles
-parosctl write acme/orders "one machine is dead"
-parosctl read acme/orders
+parosctl status cell                     # 10.213.45.12:4500 is DOWN
+parosctl status journal acme/orders      # the roles that are on it
+parosctl journal write acme/orders "one node is dead"
+parosctl journal read acme/orders
 ```
 
-The write and the read work: the four nodes of the journal are a grid of two
+The write and the read work: the four acceptors of the journal are a grid of two
 rows and two columns, and it goes on without any one of them. `status`
-needs two to four seconds when one machine is silent, and up to ten with more. Then the journal can be
-`Short`: a replica, a proxy leader, a batcher or an unbatcher was on that machine,
-and it has no spare. `parosctl status details` names the roles. While a replica or
-an unbatcher is down, each `parosctl write` can take a second or more, and none is
+needs two to four seconds when one node is silent, and up to ten with more. Then the
+journal can be `SHORT`: a replica, a proxy leader, a batcher or an unbatcher was on
+that node, and it has no spare. While a replica or an unbatcher is down, about every
+second `parosctl journal write` takes half a second more, or one second, and none is
 lost ([#2090](https://github.com/PierreZ/paros/issues/2090)).
-`docker compose start parosd2` brings the machine back, and `status` says
+`docker compose start parosd2` brings the node back, and `status cell` says
 `Healthy` again.
 
 ## Break it in other ways
@@ -76,32 +91,32 @@ lost ([#2090](https://github.com/PierreZ/paros/issues/2090)).
 | Fault | Command | Its end |
 |---|---|---|
 | a crash | `docker compose kill parosd2` | `docker compose start parosd2` |
-| a frozen machine | `docker compose pause parosd2` | `docker compose unpause parosd2` |
+| a frozen node | `docker compose pause parosd2` | `docker compose unpause parosd2` |
 | a cut of the network | `docker compose exec parosd2 ip link set eth0 down` | the same with `up` |
 
-`status` can say of a frozen machine "it is not known if … answers": it asked the
-machine, and the time was over first.
+`status cell` can say of a frozen node that its state is `unknown`: it asked the
+node, and the time was over first.
 
-Break one machine at a time to see the cell heal. With two broken at once, a
+Break one node at a time to see the cell heal. With two broken at once, a
 journal can stop until one is back, and it loses no record.
 
 ## Kill the controller
 
-`parosctl status` names it. Kill its container, then:
+`parosctl status cell` names it. Kill its container, then:
 
 ```sh
-parosctl create acme/bills               # The journal `acme/bills' has been created
-parosctl status                          # another controller
-parosctl write acme/orders "the controller is dead"
+parosctl journal create acme/bills       # Journal acme/bills created
+parosctl status cell                     # another controller
+parosctl journal write acme/orders "the controller is dead"
 ```
 
-Another machine takes its place in about twenty seconds. `create` waits for it, and
-says how long it still waits at most. Until then `status` names the dead one, or none. Writes and reads do not need
-the controller. Start the machine again with `docker compose start` and its name.
+Another node takes its place in about twenty seconds. `journal create` waits for it, and
+says how long it still waits at most. Until then `status cell` names the dead one, or none. Writes and reads do not need
+the controller. Start the node again with `docker compose start` and its name.
 
 ## Lose a disk
 
-A machine whose disk is empty joins again as a new machine. In the second
+A node whose disk is empty joins again as a new node. In the second
 terminal, then in the shell:
 
 ```sh
@@ -109,24 +124,24 @@ nix run .#compose -- wipe 4
 ```
 
 ```sh
-parosctl status                          # Healing or Short, then Healthy
-parosctl create acme/refunds             # The journal `acme/refunds' has been created
-parosctl write acme/refunds "on a new disk"
-parosctl read acme/orders                # every record
+parosctl status cell                     # HEALING or SHORT, then Healthy
+parosctl journal create acme/refunds     # Journal acme/refunds created
+parosctl journal write acme/refunds "on a new disk"
+parosctl journal read acme/orders        # every record
 ```
 
-Just after the wipe, `status` can also say for some seconds that the state of a
-journal is unknown. The controller takes the new machine in a few seconds, and new journals can use
-it. The journals that the machine had move to their spares, and the new machine
+Just after the wipe, `status cell` can also say for some seconds that the state of a
+journal is unknown. The controller takes the new node in a few seconds, and new journals can use
+it. The journals that the node had move to their spares, and the new node
 becomes a spare of them. It also takes the replicas, the proxy leaders, the
-batchers and the unbatchers of the lost one, and `Short` ends with that. When the
-machine was the controller, all this takes about twenty seconds more.
+batchers and the unbatchers of the lost one, and `SHORT` ends with that. When the
+node was the controller, all this takes about twenty seconds more.
 
-So you can wipe every machine, one after the other. **Wipe one machine at a
-time, and only when `parosctl status` says `Healthy`.** Two at once can delete the
+So you can wipe every node, one after the other. **Wipe one node at a
+time, and only when `parosctl status cell` says `Healthy`.** Two at once can delete the
 records of a journal for ever, so `wipe` refuses
-before that (`--force` does it anyway). In a cell of five machines a journal has one
-spare node, and `status` shows it.
+before that (`--force` does it anyway). In a cell of five nodes a journal has one
+spare acceptor, and `status journal` shows it.
 
 ## Kill all five
 
@@ -134,22 +149,25 @@ spare node, and `status` shows it.
 `nix run .#compose` starts them again on the same disks, in about twenty-five seconds:
 
 ```sh
-parosctl read acme/orders                # every record
-parosctl status                          # The cell is available.
+parosctl journal read acme/orders        # every record
+parosctl status cell                     # The cell is available.
 ```
 
 ## Look, stop, delete
 
-- `docker compose logs -f parosd1`: the log of machine 1.
+- `docker compose logs -f parosd1`: the log of node 1.
   `PAROSD_LOG=debug docker compose up -d` gives more lines. It starts every
-  machine again and ends the open shells.
-- `docker stats`: the CPU and the memory of each machine.
+  node again and ends the open shells.
+- `docker stats`: the CPU and the memory of each node.
+  The memory grows with each write, and a restart does not free it: a write of one short
+  record costs a node about 1 kB. Many records in one command cost far less for each
+  record, because they share their writes.
 - `docker compose stop`: the cell stops, and the records stay.
 - `docker compose down -v`: the cell and its records are deleted.
 
 ## With no Docker
 
-`nix run .#cell` runs the five machines as processes of your host, at 127.0.0.1,
+`nix run .#cell` runs the five nodes as processes of your host, at 127.0.0.1,
 with ports 4501 to 4505. It builds with cargo, so a small change of the code runs
 sooner, and it is the one for work on paros itself. Its shell has `parosctl` and
 `cell`:
@@ -167,57 +185,64 @@ cell clean                               # the records are deleted
 `CELL_PORT` give a second cell beside the first
 (`CELL_DIR=/tmp/other CELL_PORT=4600`).
 
-A machine is one process, and a cell needs neither of these scripts. `cargo build
+A node is one process, and a cell needs neither of these scripts. `cargo build
 --release` puts the programs in `target/release`: add it to your
 `PATH`. Start one `parosd` for each
-machine, at least four, each with its own port and directory, then form the cell
+node, at least four, each with its own port and directory, then form the cell
 with the addresses of all of them:
 
 ```
 parosd --listen 127.0.0.1:4501 --data ./cell/1
-parosctl --cell 127.0.0.1:4501,127.0.0.1:4502,127.0.0.1:4503,127.0.0.1:4504 init
+parosctl --cell 127.0.0.1:4501,127.0.0.1:4502,127.0.0.1:4503,127.0.0.1:4504 cell init
 ```
 
 A `parosd` ends with code 75 when its disk or its network failed, and whoever runs it then
-starts it again. `parosctl init` is needed one time only. The README of `parosd`
+starts it again. `parosctl cell init` is needed one time only. The README of `parosd`
 (`crates/bin/parosd/README.md`) has the flags and the codes.
 
 `scripts/demo-compose.sh` does this tour by itself, on a cell of its own that it
 deletes at the end. `scripts/demo-cell.sh` does it on processes, with no frozen
-machine and no cut of the network, and CI runs that one. Both run each `parosctl` command of this page and check what it prints.
+node and no cut of the network, and CI runs that one. Both run each `parosctl` command of this page and check what it prints.
 
 ## Use a journal from Rust
 
 The crate `paros-client` is what `parosctl` uses: a program creates, lists, writes
 and reads journals with it. `crates/bin/parosd/examples/cell.rs` is a program that
-uses a cell of five machines, on a simulated network.
+uses a cell of five nodes, on a simulated network.
 
-## The roles in `show` and `status`
+## The roles in `status journal`
 
 These are the roles of the Compartmentalized Paxos and Matchmaker Paxos papers, and
 the controller of paros.
 
-- **Node** (acceptor): it votes, keeps the records and serves the reads. The
-  nodes are the grid.
-- **Matchmaker**: it remembers which nodes a journal has used, so nodes can change.
+- **Acceptor**: it votes, keeps the records and serves the reads. The
+  acceptors are the grid.
+- **Matchmaker**: it remembers which acceptors a journal has used, so they can
+  change.
 - **Batcher**: it puts several writes in one round of votes.
-- **Proxy leader**: it sends the rounds of the leader to the nodes and counts
+- **Proxy leader**: it sends the rounds of the leader to the acceptors and counts
   their votes.
 - **Replica**: it applies the records in order, and gives the result of each write.
 - **Unbatcher**: it gives each writer its own answer.
-- **Controller**: the one of the cell, in `status`, gives machines to journals. The
-  ones of a journal, in `show`, move that journal from a lost machine to a spare.
+- **Controller**: the one of the cell, in `status cell`, gives nodes to journals. The
+  ones of a journal, in `status journal`, move that journal from a lost node to a spare.
+
+## What the machines need from the host
+
+`parosd` runs on `io_uring`, and on nothing else on Linux. The default seccomp profile
+of Docker blocks its three calls, so `compose.yaml` gives each machine the profile
+`compose.seccomp.json`: the default one, and these calls. Where `io_uring` is not
+allowed, `parosd` ends at once with code 70 and says what to allow.
 
 ## Limits
 
 - No command deletes a journal, a tenant or old records.
-- There is no TLS and no credential: who reaches a machine can do everything.
+- There is no TLS and no credential: who reaches a node can do everything.
 - Linux x86_64 is tested. `nix run .#cell` can work on macOS, which is not tested.
   The image builds on Linux only.
 - Another version of paros can need an empty cell: `docker compose down -v`, or
   `cell clean`.
-- `parosctl write` takes the writer place of the journal: a program that wrote
-  it before is refused at its next write.
+- Everyone who reaches the cell can claim and release each journal.
 - When nobody calls it, a `parosd` holds 35 to 60 open files, uses up to 8 %
   of one core, and writes 100 to 300 kB/s to its disk
   ([#2086](https://github.com/PierreZ/paros/issues/2086)).

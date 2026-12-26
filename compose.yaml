@@ -34,6 +34,9 @@ x-machine: &machine
     - parosd
   # For `ip link set eth0 down' in the container: the network cut.
   cap_add: [NET_ADMIN]
+  # parosd runs on io_uring only, and the default profile of Docker blocks it.
+  # This is a copy of that profile, with the three calls of io_uring.
+  security_opt: ["seccomp=compose.seccomp.json"]
 
 services:
   parosd1:
@@ -63,7 +66,7 @@ services:
     networks: {cell: {ipv4_address: 10.213.45.15}}
 
   # The host of the operator. It forms the cell, then waits for commands:
-  # `docker compose exec shell parosctl status'.
+  # `docker compose exec shell parosctl status cell'.
   shell:
     image: paros:local
     pull_policy: never
@@ -71,7 +74,7 @@ services:
     networks: [cell]
     init: true
     entrypoint: [/bin/bash, -c]
-    command: ["until parosctl init; do sleep 1; done; exec sleep infinity"]
+    command: ["until parosctl cell init; do sleep 1; done; exec sleep infinity"]
     depends_on: [parosd1, parosd2, parosd3, parosd4, parosd5]
 
 # One disk for each machine. `docker compose down' keeps them, and `down -v'

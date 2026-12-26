@@ -117,10 +117,10 @@ impl crate::replica::Replica {
     pub(crate) fn only_outcome_at(
         &self,
         slot: crate::types::Slot,
-    ) -> Option<&crate::journal::Outcome> {
-        self.outcomes_at(slot).map(|outcomes| {
+    ) -> Option<crate::journal::Outcome> {
+        self.outcomes_at(slot).map(|mut outcomes| {
             assert_eq!(outcomes.len(), 1, "a slot of one request");
-            &outcomes[0]
+            outcomes.remove(0)
         })
     }
 }

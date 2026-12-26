@@ -72,14 +72,15 @@ impl FreshReads {
                     ),
                 ));
             }
-            if let Some(leader) = view.leader
-                && let Some(by) = self.leaders.replaced(leader).filter(|by| *by < sent)
-            {
+            if let Some(by) = self.leaders.replaced(view.leader).filter(|by| *by < sent) {
+                let leader = view.leader.map_or("no leader".to_owned(), |uuid| {
+                    format!("leader {:#x}", uuid.0)
+                });
                 return Some(red(
                     at,
                     format!(
-                        "read {} sees leader {:#x}, which event {by} showed was replaced",
-                        call.0, leader.0
+                        "read {} sees {leader}, which event {by} showed was replaced",
+                        call.0
                     ),
                 ));
             }

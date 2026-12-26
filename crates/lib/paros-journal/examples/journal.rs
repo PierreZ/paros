@@ -29,6 +29,7 @@ use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId};
 use paros_consensus::{NodeId, Value};
 use paros_journal::config::{Address, JournalConfig, Replication};
 use paros_journal::handle::{CallError, Handle};
+use paros_journal::measured::{NETWORK_PACKETS, STORE_WRITES};
 use paros_journal::ports::Clock;
 use paros_journal::task::{Policy, TaskError};
 use paros_journal::wire::{ChangeRefusal, RetireWait};
@@ -92,6 +93,40 @@ fn main() {
         machines.clock.now().as_millis(),
         machines.sent()
     );
+    numbers(&machines);
+}
+
+/// What the tasks counted. A real program gives the same numbers to an output
+/// that an operator reads, for example `paros-metrics-prometheus`.
+fn numbers(machines: &Machines) {
+    println!("== the numbers of the tasks");
+    let writes = |role, outcome| {
+        let value = machines
+            .metrics
+            .value(STORE_WRITES.definition(), &[role, outcome]);
+        value.expect("a task of this role ran")
+    };
+    for role in ["node", "matchmaker"] {
+        let durable = writes(role, "ok");
+        println!("   writes of a {role}: {durable} durable");
+        assert!(durable > 0, "a {role} wrote to its disk");
+        assert_eq!(writes(role, "failed"), 0, "no disk of a {role} failed");
+    }
+    let packets = |role, way| {
+        let value = machines
+            .metrics
+            .value(NETWORK_PACKETS.definition(), &[role, way, "ok"]);
+        value.expect("a task of this role ran")
+    };
+    let mut sent = 0;
+    for role in ["node", "matchmaker", "controller", "batcher", "unbatcher"] {
+        let (out, back) = (packets(role, "sent"), packets(role, "received"));
+        println!("   packets of a {role}: {out} sent, {back} received");
+        assert!(out > 0 && back > 0, "a {role} speaks with the others");
+        sent += out;
+    }
+    // The wire of a machine that stopped takes a packet and drops it.
+    println!("   {sent} packets in all, some to a machine that stopped");
 }
 
 /// The four calls of the handle, each with what it shows.
@@ -103,7 +138,7 @@ async fn four_calls(handle: &Handle<Wire, VirtualClock>) {
     // `Unknown` and never sends it again. The program sends it again: a set
     // leader that was applied is refused with this writer as the leader.
     let view = loop {
-        match handle.set_leader(writer, None).await {
+        match handle.set_leader(Some(writer), None).await {
             Ok(view) => break view,
             Err(CallError::LeaderRefused(view)) if view.leader == Some(writer) => break view,
             Err(CallError::Unknown) => println!("   no answer: ask again"),
@@ -165,7 +200,7 @@ async fn four_calls(handle: &Handle<Wire, VirtualClock>) {
     println!("== a new writer fences the old one");
     let next = LeaderUuid(42);
     handle
-        .set_leader(next, Some(writer))
+        .set_leader(Some(next), Some(writer))
         .await
         .expect("the new writer names the current one");
     let stale = handle

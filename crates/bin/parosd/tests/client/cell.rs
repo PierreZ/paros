@@ -23,7 +23,7 @@ use paros_client::{
     rpc_config,
 };
 use paros_consensus::WriteOp;
-use paros_consensus::journal::{JournalView, WriterMode};
+use paros_consensus::journal::JournalView;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, RegistryStorage};
 use paros_control::cell::{Cell, Command, Description, MachineId, Step, Task, View};
 use paros_journal::ports::{Network, Storage};
@@ -33,7 +33,7 @@ use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written}
 use paros_replicated_state_machine::{StateMachine, record::Record};
 use parosctl::terminal::Terminal;
 use parosctl::{Cli, CommandError, program};
-use parosd::{Found, Settings, Watch};
+use parosd::{CellJournal, Found, Settings, Watch};
 
 /// The machines of the cell: the processes `10.0.1.1` to `10.0.1.5`.
 pub const MACHINES: u8 = 5;
@@ -90,6 +90,11 @@ pub struct Machines(Arc<Mutex<Faults>>);
 impl Machines {
     pub fn lock(&self) -> MutexGuard<'_, Faults> {
         self.0.lock().expect("no test thread panicked")
+    }
+
+    /// Whether a cut that a test asked for is still in force.
+    pub fn is_cut(&self) -> bool {
+        !self.lock().cuts.is_empty()
     }
 
     /// Waits until `holds`.
@@ -260,10 +265,14 @@ impl<'a> Watch for Watched<'a> {
         network
     }
 
-    fn journal<J: Journal>(&self, journal: &Description, inner: J) -> Watching<'a, J> {
+    fn journal<J: Journal>(
+        &self,
+        journal: CellJournal,
+        _: &Description,
+        inner: J,
+    ) -> Watching<'a, J> {
         Watching {
-            // The other journal of the cell, the election, has many writers.
-            control: journal.booking().writers == WriterMode::Single,
+            control: journal == CellJournal::Control,
             inner,
             time: self.time.clone(),
             machines: self.machines,
@@ -349,7 +358,7 @@ impl<J: Journal> Journal for Watching<'_, J> {
 
     async fn set_leader(
         &self,
-        new: LeaderUuid,
+        new: Option<LeaderUuid>,
         old: Option<LeaderUuid>,
     ) -> Result<JournalView, CallError> {
         self.inner.set_leader(new, old).await
@@ -512,7 +521,7 @@ pub async fn types(
     let line = line.iter().chain(words);
     let cli = Cli::try_parse_from(line).map_err(failed)?;
     let ended = program::run(ctx.providers().clone(), &cli, person).await;
-    if let Err(program::Error::Command(CommandError::Journal(JournalError::Unexpected(error)))) =
+    if let Err(program::Error::Command(CommandError::Journal(_, JournalError::Unexpected(error)))) =
         &ended
     {
         return Err(failed(format!("parosctl {words:?}: {error:?}")));
@@ -528,6 +537,22 @@ pub async fn parosctl(
     let person = Person::default();
     let ended = types(ctx, &person, words).await?;
     Ok(ended.map(|()| person.printed()))
+}
+
+/// `text` with no ` (N ms)`: how long a command took.
+pub fn untimed(text: &str) -> String {
+    let mut parts = text.split(" (");
+    let mut untimed = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let time = part.split_once(" ms)");
+        if let Some((_, rest)) = time.filter(|(time, _)| time.parse::<u64>().is_ok()) {
+            untimed.push_str(rest);
+        } else {
+            untimed.push_str(" (");
+            untimed.push_str(part);
+        }
+    }
+    untimed
 }
 
 /// Runs one new seed of `machines` with the workloads that `clients` adds.

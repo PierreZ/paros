@@ -29,4 +29,4 @@ pub mod watch;
 
 pub use controller::{Machinery, run_cell_controller};
 pub use machine::{MachineError, Settings, run};
-pub use watch::{Found, Reports, Watch};
+pub use watch::{CellJournal, Found, Reports, Watch};

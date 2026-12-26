@@ -7,8 +7,10 @@ The goal now: make the consensus core as faithful as possible to the Matchmaker 
 Compartmentalized Paxos papers, and make the journal better (fault tolerance, no excuse in
 simulation, many writers). Beside it, build the parosd MVP: one cell that heals itself, in
 simulation first (<https://github.com/PierreZ/paros/milestone/1>). The milestone is its whole
-scope. It includes the election and tenants, only as its issues describe them. The frontend and
-the universe are parked: do not extend them unless Pierre asks.
+scope. It includes the election and tenants, only as its issues describe them. After it, paros
+stays one cell in one universe, and is prepared for many cells (`docs/design/universe.md`), in
+the order of <https://github.com/PierreZ/paros/issues/1409>. The frontend, a second cell in one
+universe and the move of a namespace are parked: do not start them unless Pierre asks.
 
 ## ABSOLUTE RULE: no exception in simulation
 
@@ -47,7 +49,8 @@ If you think that a case needs an exception, stop and ask Pierre. Do not add the
 - **Finish the work.** Work through ordinary obstacles (an error, a timeout, a failing tool).
   Stop only when the task needs Pierre, or the blocker is deliberate. Then say what you found.
 - **Never merge on red.** A PR merges on green CI and after an okay review. Fix the red in
-  the PR or in its own PR. A force-push or a delete on a branch you did not create needs
+  the PR or in its own PR. On `main` one set of campaigns runs at a time: a `campaigns`
+  job that GitHub cancelled there before its `build` started is normal and is not a red. A force-push or a delete on a branch you did not create needs
   Pierre's go-ahead.
 - **The builder never grades its own code.** An independent reviewer (a fresh agent or a
   person) gets the diff, the PR description and `main`, never the builder's chat. It follows
@@ -102,7 +105,7 @@ manager; a missing tool goes in `flake.nix`. On Claude Code on the web, set Nix 
 - `cargo clippy --all-targets -- -D warnings`: pedantic is on for the workspace. Never
   `#[allow]`; a wrong lint on one item gets `#[expect(clippy::<lint>, reason = "..")]`.
 
-CI runs more (examples, doc tests, wasm, layers, coverage gate, the trace harness,
+CI runs more (examples, doc tests, wasm, layers, the Quint models, coverage gate, the trace harness,
 mutants of the changed lines, journal campaigns): read `.github/workflows/rust.yml` and
 `scripts/ci-plan.py`. A PR that changes only Markdown, `docs/` or `website/site/` starts no
 job of `rust.yml` (its `paths-ignore`); the site workflow runs when its paths match. Other

@@ -42,4 +42,4 @@ pub use paros_journal_port as journal;
 
 pub use fold::{Fold, FoldError, Folded};
 pub use machine::StateMachine;
-pub use member::{Applied, Error, Member, Settled, Tunables};
+pub use member::{Applied, Error, Member, Settled, Tunables, WriterMode};

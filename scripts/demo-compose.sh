@@ -64,8 +64,11 @@ export PAROS_TIMEOUT=$LIMIT
 
 echo "== the image, and five containers"
 scripts/compose.sh up
+drivers=$(docker compose logs --no-log-prefix | grep -c "the runtime is compio on IoUring") || true
+[ "$drivers" -eq 5 ] || fail "$drivers machines of 5 say that they run on io_uring"
 
 step_first_record
+step_claim
 [ "${DEMO_BREAK:-}" != forget ] || step_forget
 step_a_machine_dies
 
@@ -74,17 +77,18 @@ step_a_machine_dies
 breaks_and_heals() {
   local node n
   echo "== $1: the journal goes on"
-  # The journal is on its members, and status says which ones.
-  says "^  Health  *- Healthy$" parosctl status
-  node=$(status details | sed -n 's|^  acme/orders  *healthy  *members \([^,]*\),.*|\1|p')
+  # The journal is on its acceptors, and `status journal' says which ones.
+  says "$HEALTHY" parosctl status cell
+  node=$(parosctl status journal acme/orders |
+    sed -n 's/^  Acceptors, grid row 1  *- \([0-9.:]*\), .*/\1/p')
   n=$(for n in $MACHINES; do [ "$(socket_of "$n")" != "$node" ] || echo "$n"; done)
-  [ -n "$n" ] || fail "\`status details' names no node of the journal"
+  [ -n "$n" ] || fail "\`status journal' names no acceptor of the journal"
   ${2//@/parosd$n}
-  says "$node does not answer" parosctl status
-  wrote parosctl write acme/orders "$1"
+  says "^  $node  *(DOWN;" parosctl status cell
+  wrote parosctl journal write acme/orders "$1"
   read_all
   ${3//@/parosd$n}
-  says "^The cell is available\.$" parosctl status
+  says "$AVAILABLE" parosctl status cell
 }
 breaks_and_heals "a frozen machine" "docker compose pause @" "docker compose unpause @"
 breaks_and_heals "a cut of the network" \
@@ -101,7 +105,7 @@ docker compose kill
 began=$(now)
 scripts/compose.sh up
 read_all
-says "^The cell is available\.$" parosctl status
+says "$AVAILABLE" parosctl status cell
 echo "all five are back after $(since "$began")"
 
 # ends CODE TEXT ARGS..: a container of machine 1, which must end with CODE and
@@ -133,5 +137,12 @@ ends 1 "ends with 1" "${fake[@]}"
 
 echo "== a variable with a typing error ends the machine"
 ends 70 "unknown variable PAROS_CEL" -e PAROS_CEL=x parosd1
+
+echo "== the default profile of Docker blocks io_uring, and the machine says so"
+code=0
+printed=$(timeout "$LIMIT" docker run --rm --entrypoint parosd paros:local --listen 127.0.0.1:4500 --data /data 2>&1) || code=$?
+[ "$code" -eq 70 ] || fail "parosd ended with $code, not 70: $printed"
+[[ "$printed" == *"must allow io_uring_setup, io_uring_enter and io_uring_register"* ]] ||
+  fail "parosd did not name the calls: $printed"
 
 echo "demo-compose: every step passed"

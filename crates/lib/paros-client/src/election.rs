@@ -45,7 +45,9 @@
 //! [`Config::timeout`].
 //!
 //! **Precondition: only the election writes to its journal and truncates
-//! it.** A foreign record is void. A foreign truncate can take the
+//! it, and nobody claims it.** While a claim holds, the journal refuses every
+//! command of every candidate, until somebody releases it. A foreign record
+//! is void. A foreign truncate can take the
 //! checkpoint away: then every new candidate gets [`Error::Journal`].
 
 pub mod command;
@@ -61,9 +63,9 @@ use std::time::Duration;
 
 use futures::channel::mpsc::UnboundedSender;
 use moonpool_core::{LocalProviders, LocalTimeProvider, RandomProvider, TimeError};
-use paros_consensus::journal::{Seq, WriterMode};
+use paros_consensus::journal::Seq;
 use paros_replicated_state_machine::journal::{CallError, Journal};
-use paros_replicated_state_machine::{Applied, Error as MemberError, Member, Tunables};
+use paros_replicated_state_machine::{Applied, Error as MemberError, Member, Tunables, WriterMode};
 
 use clock::{Renewals, Silence};
 use command::{CandidateId, Command, Session};
@@ -370,8 +372,8 @@ impl Told {
 }
 
 impl<P: LocalProviders, J: Journal> Election<P, J> {
-    /// A candidate on `journal`, which has many writers and belongs to this
-    /// election alone. The others learn `data` when it leads: its address,
+    /// A candidate on `journal`, which nobody claims and which belongs to
+    /// this election alone. The others learn `data` when it leads: its address,
     /// for example. It makes no call and is in no session yet.
     ///
     /// # Panics

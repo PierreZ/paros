@@ -42,7 +42,7 @@ mod address_book;
 pub use address_book::{AddressBook, address_of, endpoint_of};
 
 use paros_consensus::Config;
-use paros_consensus::journal::{ClientAddress, JournalId, Op, Request, WriterMode};
+use paros_consensus::journal::{ClientAddress, JournalId, Op, Request};
 use paros_consensus::matchmaker::MatchmakerConfig;
 use paros_consensus::membership::{AcceptorConfig, MatchmakerId, QuorumSystem, ShapeError};
 use paros_consensus::{Limits, NodeId, Value};
@@ -467,8 +467,7 @@ impl Default for Tunables {
 ///
 /// Every journal of this version has matchmakers (Matchmaker Paxos), runs
 /// on the quorum system of [`JournalConfig::quorum`] (a majority or an
-/// acceptor grid), writes with one writer or many
-/// ([`JournalConfig::writer_mode`]), may hand Phase 2 to proxy leaders
+/// acceptor grid), may hand Phase 2 to proxy leaders
 /// ([`JournalConfig::proxy_leaders`]), and has no replica. The nodes of a
 /// configuration are its acceptors.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -538,17 +537,6 @@ pub struct JournalConfig {
     pub limits: Limits,
     /// The tunables of the loops.
     pub tunables: Tunables,
-    /// Who may write the journal ([`WriterMode`]), fixed when it is
-    /// created: [`WriterMode::Single`] by default. A many-writer journal
-    /// takes a write under [`LeaderUuid::UNSET`](paros_consensus::journal::LeaderUuid::UNSET)
-    /// at the next position, has no leader uuid and refuses every
-    /// `SetLeader`. Its writers follow two rules
-    /// (`301b57d:specs/tla/many-writers/`): one request in flight for each client
-    /// of the client table, and a re-send keeps the request id. The
-    /// [`Handle`](crate::handle::Handle) keeps both; a caller never sends a
-    /// write again after [`CallError::Unknown`](crate::handle::CallError::Unknown):
-    /// the journal does not deduplicate, so the write may land two times.
-    pub writer_mode: WriterMode,
 }
 
 /// How many copies of its data a journal keeps. Its first configuration
@@ -605,7 +593,6 @@ impl JournalConfig {
             quorum: QuorumSystem::Majority,
             limits: Limits::DEFAULT,
             tunables: Tunables::DEFAULT,
-            writer_mode: WriterMode::Single,
         };
         assert!(!config.nodes.is_empty(), "a journal has a node");
         assert!(!config.matchmakers.is_empty(), "a journal has a matchmaker");
@@ -813,13 +800,6 @@ impl JournalConfig {
         })
     }
 
-    /// The same journal, with the writer mode `mode`.
-    #[must_use]
-    pub fn with_writer_mode(mut self, mode: WriterMode) -> Self {
-        self.writer_mode = mode;
-        self
-    }
-
     /// The matchmakers that are not in the first set.
     #[must_use]
     pub fn spare_matchmakers(&self) -> Vec<MatchmakerId> {
@@ -926,7 +906,6 @@ impl JournalConfig {
         config.proxy_count = self.proxy_leaders.len();
         config.replica_count = self.replicas.len();
         config.quorum_system = self.quorum;
-        config.writer_mode = self.writer_mode;
         assert!(
             self.configuration(self.members.clone()).is_ok(),
             "the first configuration is a configuration of the journal: its quorum system \

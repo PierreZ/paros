@@ -3,7 +3,8 @@
 The simulation of one paros journal under moonpool-sim: clients make the
 four calls, an operator and journal controllers change the nodes and the
 matchmakers, faults stay on while they run, and judges read one event
-stream. A seed in three of eight runs a journal with many writers. `AGENTS.md` is the map of the code.
+stream. In three seeds of eight, many writers write the
+journal at once, and one of them claims it and releases it at times. `AGENTS.md` is the map of the code.
 
 ## The judges
 
@@ -23,9 +24,11 @@ rule.
   may lead again), no write or truncate of that writer sent after that
   event is accepted. A write is
   accepted only under a leader that a set leader that may have applied
-  named, or that a view showed.
-- **inputs**: each input that the journal must refuse (the unset leader
-  uuid, an empty write, a change outside the pool, a forged tag, and more)
+  named, or that a view showed. The same holds for "no leader": a claim ends
+  it, a release starts it again, and a write under no leader sent after its
+  last lead ended is not accepted.
+- **inputs**: each input that the journal must refuse (a set leader to
+  the unset uuid, an empty write, a change outside the pool, a forged tag, and more)
   gets exactly the refusal that the journal promises.
 - **votes**: an acceptor never takes back what it promised or voted, and
   never writes a vote below its promise, except a rewrite of the vote that
@@ -43,6 +46,10 @@ rule.
   (departure M12): a record under a misdirected, torn or lost write is not
   among them. It judges inside the process of the node, at each report
   (`src/under_test/whole.rs`).
+- **offers**: a journal controller moves the journal only onto a node whose
+  newest report says, as a spare, that its store is whole (departure M12). It
+  judges inside the process of the controller, at each move that leaves
+  (`src/under_test/offers.rs`).
 - **held**: a node or a replica reports its watermark only when each slot
   below it is on its disk: the garbage collection counts on that report. It
   judges inside the process of the learner, at each batch with a report (a
@@ -53,8 +60,9 @@ rule.
   left no copy of the last periods with no reply (departure D20).
 - **writers**: on a journal with many writers, each write lands once and
   whole, at the position that its answer names, and after every write that
-  was acknowledged before it was sent; a refused write never shows; no
-  answer is `Duplicate` or `Truncated`. In every writer mode, a client of
+  was acknowledged before it was sent; a refused write never shows; a
+  write under no leader is never answered `Duplicate` or `Truncated`. With one
+  writer or many, a client of
   the table never sends a request while an earlier one waits for its
   reply: the table would drop one, and nobody would answer it ([`specs/tla/many-writers/` at 301b57d](https://github.com/PierreZ/paros/tree/301b57dbd930b000b39a4a16ed1a508bac905e5c/specs/tla/many-writers/)). In the quiet
   tail, three writers write at once, and each one must see its writes
@@ -125,8 +133,8 @@ the failures that the grid tolerates.
 A judge says that nothing wrong happened. It cannot say that the hard paths
 ran. So the workflow `.github/workflows/journal-sim-nightly.yml` runs the
 binary `nightly` every night: many new seeds at each level (calm, reboot,
-messages, cuts, long down, wipe, torn write, rot, top). A second job of each
-level runs what is built on the journal. The night fails when a seed is red
+messages, cuts, long down, wipe, torn write, rot, top). Four more jobs of each
+level run what is built on the journal. The night fails when a seed is red
 or stalled, and when an entry of the list below held on no seed of any
 level. Each level also runs 20 seeds twice under moonpool's determinism
 canary (`nightly canary`): a seed that draws differently the second time
@@ -182,7 +190,6 @@ node).
 | count | `trimmed` | a truncate of the leader applies |
 | count | `truncate refused` | a truncate of another leader is refused |
 | count | `too large` | a write above the limits is refused whole (#1708 (10 MB payloads)) |
-| count | `wrong mode` | a call with the unset leader uuid is refused |
 | count | `unknown` | a call with no answer is judged both ways |
 
 ### The four calls, as a client hears them
@@ -197,7 +204,10 @@ node).
 | mark | `paros-journal: a client hears a set leader refused` | a set leader is a compare and set that loses |
 | mark | `paros-journal: a client hears a truncate applied` | a truncate is decided by Paxos |
 | mark | `paros-journal: a client hears a truncate refused` | a truncate is fenced like a write |
-| mark | `paros-journal: a client hears a call of the wrong mode` | a call of a journal of many writers is refused |
+| mark | `paros-journal: a client hears a release won` | a release of the journal is decided by Paxos |
+| mark | `journal-sim: a claim shuts out a write under no leader` | many writers write until one claims the journal, and then the others are refused |
+| mark | `journal-sim: one of many writers writes under its claim` | a writer that claims a journal of many writers writes alone |
+| mark | `journal-sim: anyone writes again after a release` | a release opens the journal to every writer again |
 | mark | `paros-journal: a node answers a read with records` | a read at its linearizable point returns a page |
 | mark | `paros-journal: a node answers a read truncated` | a read below the first position is refused |
 | mark | `paros-journal: a node answers not leader` | a node that does not lead names the leader it knows |
@@ -339,6 +349,7 @@ node).
 | mark | `paros-journal: controller: declares the move it orders` | a controller's target keeps its quorum (`keep_of`) before its leader declares it |
 | mark | `paros-journal: controller: drops a late feedback` | a late answer never replaces what its sender said since |
 | mark | `paros-journal: controller: a quorum of the target answers` | a controller calls a move only once all but the failures that its target tolerates answered |
+| mark | `paros-journal: controller: a chosen spare takes its report back` | an answer that proves a move takes back the report that chose its spare, and the move waits (departure M12) |
 | mark | `paros-journal: a lost node answers it is lost` | a node whose store is lost answers the controller that it is lost |
 | mark | `paros-journal: a floor ends the shard of a registration` | the protection of a registration ends once a floor passes its ballot |
 | mark | `paros-journal: handover: a node learns the set it is told` | a node learns a set that no refusal named to it, a steady leader too (#1762) |
@@ -382,8 +393,9 @@ node).
 | mark | `journal-sim: the only two learners of a slot lose their disks` | a configuration that outlives two failures keeps a slot that two lost nodes alone learned (#1968 (the floor point uses f = 1)) |
 | mark | `journal-sim: a move waits for members that lag` | a move does not end while too few of its members learned the log (#1962 (GC forgets the learners of the prefix)) |
 | mark | `journal-sim: the nodes that did not lag lose their disks` | after a move onto nodes that lagged, the nodes that did not lag lose their disks, and the journal keeps every slot |
+| mark | `journal-sim: a node unaware that it left is not taken back` | a member loses its disk, and the journal moves off it onto another node than one that left and still says that it is a member (departure M12) |
 | mark | `journal-sim: a call is sent again` | a client sends a call again |
-| mark | `journal-sim: a many-writer write waits on its ticket again` | a many-writer write sent again after Unknown under its ticket lands once |
+| mark | `journal-sim: an unfenced write waits on its ticket again` | a write under no leader sent again after Unknown under its ticket lands once |
 | mark | `journal-sim: every writer of the quiet tail is answered` | many writers write at once after the faults stop, and each one sees its writes acknowledged |
 | mark | `journal-sim: the journal healed after a wipe` | the controller heals a wiped member onto a spare |
 | mark | `journal-sim: no spare is left after a wipe` | a wiped seed uses its last spare, and the journal still serves |

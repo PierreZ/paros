@@ -13,7 +13,7 @@
 //! - the member is blind for a while: its writes land, and no read gets an
 //!   answer.
 //!
-//! In the quiet tail it passes every call on. It also keeps every record that
+//! Once the attacks stop ([`Event::Finish`]) it passes every call on. It also keeps every record that
 //! a read shows, for the judges, and it holds the planted breaks of the
 //! journal ([`Break`]).
 
@@ -179,7 +179,7 @@ impl<J: Journal> Line<J> {
 
     /// Does a fault that ends at `until` hold now?
     fn holds(&self, until: &AtomicU64) -> bool {
-        self.registry.now() < until.load(Ordering::Relaxed) && !self.registry.quiet()
+        self.registry.now() < until.load(Ordering::Relaxed) && !self.registry.calm()
     }
 
     /// The wait of a call that gets no answer.
@@ -197,7 +197,7 @@ impl<J: Journal> Line<J> {
     }
 
     fn strikes(&self, odds: f64) -> bool {
-        !self.registry.quiet() && self.random.random_bool(odds)
+        !self.registry.calm() && self.random.random_bool(odds)
     }
 
     fn waiting(&self) -> MutexGuard<'_, Vec<Vec<Value>>> {
@@ -211,7 +211,7 @@ impl<J: Journal> Line<J> {
             return Err(self.no_answer().await);
         }
         let lands =
-            !self.waiting().is_empty() && (self.registry.quiet() || self.random.random_bool(LANDS));
+            !self.waiting().is_empty() && (self.registry.calm() || self.random.random_bool(LANDS));
         if lands {
             let records = self.waiting().remove(0);
             // Nobody waits for the answer of this write.
@@ -364,7 +364,7 @@ impl<J: Journal> Journal for Line<J> {
 
     async fn set_leader(
         &self,
-        new: LeaderUuid,
+        new: Option<LeaderUuid>,
         old: Option<LeaderUuid>,
     ) -> Result<JournalView, CallError> {
         self.pass().await?;

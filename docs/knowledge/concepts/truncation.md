@@ -4,7 +4,7 @@ Group: Storage. Status: verified 2026-10-31.
 
 A log that only grows needs unbounded disk and unbounded recovery time ([PML §5.5]). paros keeps
 it finite in three steps. **Truncation** is a Paxos-decided control command, `Truncate`, judged
-at apply and, on a single-writer journal, fenced by the leader uuid like a `Write`: it raises
+at apply and fenced by the leader of the journal like a `Write`: it raises
 the journal's `first_seq`. Each
 node then **compacts** lazily when its apply walk reaches that slot, and raises its **compaction
 floor**. A node whose catch-up asks below a peer's floor gets a **trim-point jump**
@@ -43,10 +43,10 @@ floor**. A node whose catch-up asks below a peer's floor gets a **trim-point jum
 1. The writer (or a checkpoint owner, #230) sends `Truncate(leader_uuid, up_to_seq, seen)`,
    where `seen` is the `next_seq` of the latest view it saw.
 2. The leader proposes it in a slot, like any command.
-3. When the apply walk reaches that slot, the journal state machine judges it. On a
-   single-writer journal it is accepted iff the uuid is the current leader; a stale or foreign
-   caller is refused in place (`Outcome::TruncateRefused`). On a multi-writer journal it carries
-   the unset uuid, and anyone may send it (`WriterMode::Multi`). Accepted, `first_seq` rises to
+3. When the apply walk reaches that slot, the journal state machine judges it. It is
+   accepted iff the uuid is the current leader; a stale or foreign caller is refused in place
+   (`Outcome::TruncateRefused`). While the journal has no leader, the unset uuid is the current
+   one, so anyone may send it. Accepted, `first_seq` rises to
    `up_to_seq`, clamped to `seen` and to `next_seq`, and never goes down (`Outcome::Trimmed`).
    The clamp to `seen` makes a copy of the call harmless: a handle that hears no answer sends
    it again, and a copy decided after more writes trims none of them (#1731 (repeated client call),
@@ -104,9 +104,10 @@ sequenceDiagram
 - **One decision for every node.** Because truncation is a decided command judged at apply, every
   node computes the same `first_seq` at the same slot. The floor itself may lag per node; the
   journal's view does not.
-- **The fence.** On a single-writer journal, a truncate under a superseded leader uuid is
+- **The fence.** While a journal has a leader, a truncate under a superseded leader uuid is
   refused, so nobody who holds the tenant can truncate to a position that is not the current
-  writer's checkpoint (#228). A multi-writer journal has no fence: anyone may truncate it.
+  writer's checkpoint (#228). A journal with no leader has no fence: anyone
+  may truncate it.
 
 The compaction floor is per node and says "these slots are gone here"; the GC watermark is per
 matchmaker and says "these configurations are gone". A compaction
