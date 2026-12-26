@@ -15,6 +15,16 @@ categories.workspace = true
 # Agent notes stay in the repository, out of a packaged crate.
 exclude = ["AGENTS.md", "CLAUDE.md"]
 
+[features]
+default = ["program"]
+# What only `main.rs` needs: the tokio runtime. The library alone builds for the
+# browser (`scripts/check-layers.sh --wasm`).
+program = ["moonpool-core/tokio-providers", "dep:tokio"]
+
+[[bin]]
+name = "parosctl"
+required-features = ["program"]
+
 # Layer 8 of `scripts/layers.sh`: a program on top of paros-client. The
 # library holds the commands, and the program runs them on the tokio
 # providers. The rules of `status` read the types of the crates below
@@ -26,13 +36,13 @@ paros-journal = { path = "../../lib/paros-journal" }
 paros-client = { path = "../../lib/paros-client" }
 paros-journal-moonpool = { path = "../../lib/paros-journal-moonpool" }
 paros-protocol = { path = "../../lib/paros-protocol" }
-moonpool-core = { version = "0.9.0", features = ["tokio-providers"] }
+moonpool-core = { version = "0.9.0", default-features = false, features = ["select"] }
 moonpool-rpc = "0.9.0"
 clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4"
 futures = "0.3"
 serde_json = "1"
-tokio = { version = "1", features = ["rt"] }
+tokio = { version = "1", features = ["rt"], optional = true }
 
 [dev-dependencies]
 paros-replicated-state-machine = { path = "../../lib/paros-replicated-state-machine" }

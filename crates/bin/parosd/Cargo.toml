@@ -15,6 +15,22 @@ categories.workspace = true
 # Agent notes stay in the repository, out of a packaged crate.
 exclude = ["AGENTS.md", "CLAUDE.md"]
 
+[features]
+default = ["program"]
+# What only `main.rs` needs: the runtime, the signals, the log lines. The library
+# alone builds for the browser (`scripts/check-layers.sh --wasm`).
+program = [
+  "moonpool-core/compio-providers",
+  "dep:compio",
+  "dep:libc",
+  "dep:rlimit",
+  "dep:tracing-subscriber",
+]
+
+[[bin]]
+name = "parosd"
+required-features = ["program"]
+
 # Layer 9 of `scripts/layers.sh`: the server stands on paros-client, because a
 # machine finds the controller as a client does. Its example runs parosctl.
 # The program runs it on the compio providers. The tokio crate is in the build
@@ -28,16 +44,16 @@ paros-journal-moonpool = { path = "../../lib/paros-journal-moonpool" }
 paros-protocol = { path = "../../lib/paros-protocol" }
 paros-replicated-state-machine = { path = "../../lib/paros-replicated-state-machine" }
 moonpool-buggify = "0.9.0"
-moonpool-core = { version = "0.9.0", default-features = false, features = ["compio-providers"] }
+moonpool-core = { version = "0.9.0", default-features = false, features = ["select"] }
 moonpool-rpc = "0.9.0"
 clap = { version = "4", features = ["derive", "env"] }
 futures = "0.3"
 prost = "0.14"
-rlimit = "0.12"
+rlimit = { version = "0.12", optional = true }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
-compio = { version = "0.19", default-features = false, features = ["runtime", "signal"] }
-libc = "0.2"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"], optional = true }
+compio = { version = "0.19", default-features = false, features = ["runtime", "signal"], optional = true }
+libc = { version = "0.2", optional = true }
 
 [dev-dependencies]
 parosctl = { path = "../parosctl" }

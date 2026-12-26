@@ -44,3 +44,9 @@ the workspace with no feature on (a crate of `FAULT_MARKS` also on `moonpool-bug
 only on observation crates with every feature on.
 `scripts/check-layers.sh --wasm` builds each of them for `wasm32-unknown-unknown`. A new crate
 gets its row in the pull request that creates it.
+
+The same command builds the crates of `BROWSER` in `scripts/layers.sh`, which are above the pure
+ones: the facade, and the libraries that a cell in the browser runs. It builds each one alone,
+with no default feature. What only the program of `parosd` or `parosctl` needs (a runtime, the
+signals, the log lines) is in its feature `program`, which is on by default. A dependency of
+the library must build for the browser, or go in that feature.
