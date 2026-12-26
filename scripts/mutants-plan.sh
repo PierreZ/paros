@@ -16,8 +16,9 @@
 # the tests on the code as it is (`scripts/mutants.sh`). Then a mutant costs
 # its build and, when a unit test catches it, a few seconds of tests; a mutant
 # that no unit test catches runs the walks too, and one that makes a test wait
-# costs the whole time limit. When a shard nears the 30 minutes of the job,
-# measure again and change the number here.
+# costs the whole time limit. A shard takes 18 to 29 minutes, and its step has
+# 40. When a shard nears 40 minutes, measure again and change the number here
+# (`scripts/mutants-times.py` prints what each mutant cost).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

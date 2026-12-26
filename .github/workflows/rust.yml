@@ -301,12 +301,16 @@ jobs:
   # lines of `crates/lib/paros-consensus/src` that the pull request changes,
   # and the fast tests judge each mutant (`scripts/mutants.sh`,
   # `.cargo/mutants.toml`). A surviving mutant fails the job: add the test
-  # that sees it. A push to main runs none: its pull request ran them.
+  # that sees it. A push to main runs none: its pull request ran them. The
+  # step that runs the mutants has 40 minutes of the 45 of the job
+  # (`scripts/mutants-plan.sh` holds the measure): a step that runs out of its
+  # time fails and the next step shows what the shard ended, and a job that
+  # runs out of time is only cancelled.
   mutants:
     needs: scope
     if: ${{ needs.scope.outputs.mutants == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.scope.outputs.mutants-matrix) }}
@@ -331,6 +335,7 @@ jobs:
       # The checkout is the merge of the pull request into main: its first
       # parent is main, so the diff holds what the pull request brings.
       - name: Run the mutants of the lines the pull request changes
+        timeout-minutes: 40
         env:
           SHARD: ${{ matrix.shard }}/${{ matrix.of }}
         run: |
@@ -343,6 +348,7 @@ jobs:
         run: |
           echo "== processes that earlyoom stopped"; grep -i 'sending SIG' earlyoom.log || true
           cat survivors.txt 2>/dev/null || true
+          scripts/mutants-times.py 2>/dev/null || true
 
   # Coverage-driven simulation with real branch coverage (#1199): the coverage
   # gate of consensus-sim, with `paros-consensus` alone instrumented by
@@ -354,7 +360,7 @@ jobs:
   # gate out. The two jobs do not run when the gate already passed on the same
   # inputs (`coverage` of the `scope` job names them).
   #
-  # Each job has 30 minutes (Pierre, 2026-11-20), so the walks are split over
+  # Each of the two jobs has 30 minutes, so the walks are split over
   # three shards (with two, a shard took 14 to 30 minutes). A shard
   # walks every third walk and saves what each reached (`COVERAGE_SHARD`,
   # `COVERAGE_SAVE`). The `coverage` job judges the union of the three shards
