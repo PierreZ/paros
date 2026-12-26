@@ -159,6 +159,9 @@ parosctl status cell                     # The cell is available.
   `PAROSD_LOG=debug docker compose up -d` gives more lines. It starts every
   node again and ends the open shells.
 - `docker stats`: the CPU and the memory of each node.
+  The memory grows with each write, and a restart does not free it: a write of one short
+  record costs a node about 1 kB. Many records in one command cost far less for each
+  record, because they share their writes.
 - `docker compose stop`: the cell stops, and the records stay.
 - `docker compose down -v`: the cell and its records are deleted.
 
