@@ -10,7 +10,7 @@ use moonpool_core::TokioTimeProvider;
 use paros_client::{CellId, Named};
 
 use super::super::Asked;
-use super::{ANSWER, Controller, Limits, every, in_rounds, named, until_one};
+use super::{ANSWER, Controller, LONGEST, Limits, every, in_rounds, named, until_one};
 
 /// 100 calls have no answer, and the last one still runs.
 #[test]
@@ -66,6 +66,29 @@ async fn heard(total: u64, mut says: impl FnMut(SocketAddr) -> (u64, Asked)) -> 
     let nodes = [at(1), at(2)].into_iter();
     let asked = until_one(&TokioTimeProvider::new(), nodes, limits, ask).await;
     asked.into_values().collect()
+}
+
+/// Each step takes its whole time, and its timer wakes late. The command ends in its
+/// limit, and the last step still has the time that makes a silent machine a lost one.
+#[test]
+fn late_timers_do_not_pass_the_limit() {
+    let started = Duration::from_secs(100);
+    for total in [Duration::from_secs(1), Duration::from_secs(6), LONGEST] {
+        let limits = Limits::within(total);
+        for late in [Duration::ZERO, Duration::from_micros(49), limits.late()] {
+            let now = started + limits.answer + late;
+            let now = (now + limits.facts).min(limits.end_of_facts(started)) + late;
+            let last = limits.last(started, now);
+            assert_eq!(last, limits.answer, "{total:?}, {late:?} late");
+            assert!(
+                now + last + late <= started + total,
+                "{total:?}, {late:?} late"
+            );
+        }
+        // A timer that is later still takes the time of the last step.
+        let now = started + limits.answer + limits.facts + limits.answer / 2;
+        assert!(now + limits.last(started, now) < started + total);
+    }
 }
 
 /// A slow node is heard with each limit that gives it the time. More time never makes

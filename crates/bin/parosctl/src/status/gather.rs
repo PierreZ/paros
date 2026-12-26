@@ -4,8 +4,8 @@
 //! who answers -> machines, plan, controller, tenants -> journals -> members -> positions
 //! ```
 //!
-//! A status ends in [`LONGEST`], whatever the cell does: the calls for the
-//! facts share one time limit. A call with no answer leaves its fact unknown.
+//! A status ends in [`LONGEST`], whatever the cell does: the steps share one time
+//! limit (`Limits`). A call with no answer leaves its fact unknown.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
@@ -61,6 +61,24 @@ impl Limits {
             answer: part,
             facts: part * 4,
         }
+    }
+
+    /// How late the timer of a step can wake, at the most. The steps keep this time
+    /// free, so a late one takes nothing from the next one, and the last one ends in time.
+    fn late(self) -> Duration {
+        self.answer / 40
+    }
+
+    /// When the calls for the facts end, at the latest. The first step began at `started`.
+    fn end_of_facts(self, started: Duration) -> Duration {
+        let end = (started + self.answer).saturating_add(self.facts);
+        end.saturating_sub(self.late() * 2)
+    }
+
+    /// How long the last step can take when it begins at `now`: `answer`, or what is left.
+    fn last(self, started: Duration, now: Duration) -> Duration {
+        let end = (started + self.answer * 2).saturating_add(self.facts);
+        end.saturating_sub(now + self.late()).min(self.answer)
     }
 
     /// Whether a step has less than its usual time.
@@ -165,8 +183,7 @@ pub(crate) async fn gather_about<P: RpcProviders>(
         let slow = asked.iter().filter(|(_, asked)| **asked == Asked::Late);
         let slow: BTreeSet<SocketAddr> = slow.map(|(socket, _)| *socket).collect();
         let near = Until {
-            end: (time.timer().saturating_add(limits.facts))
-                .min(started.saturating_add(limits.answer + limits.facts)),
+            end: (time.timer().saturating_add(limits.facts)).min(limits.end_of_facts(started)),
             client: client.reaching(up, TRY),
         };
         let (machines, (controller, named), (universe, journals), tenants) = Box::pin(join4(
@@ -204,11 +221,13 @@ pub(crate) async fn gather_about<P: RpcProviders>(
             };
             can_answer.then_some((*id, at))
         });
+        let now = time.timer();
+        let wait = limits.last(started, now);
         let last = Until {
-            end: time.timer().saturating_add(limits.answer),
+            end: now + wait,
             client: client.reaching(Vec::new(), TRY),
         };
-        let (more, still) = join(who(client, more, limits.answer), heard(&last, silent)).await;
+        let (more, still) = join(who(client, more, wait), heard(&last, silent)).await;
         asked.extend(more);
         facts.heard = still;
         (facts.machines, facts.controller, facts.tenants) = (machines, controller, tenants);
