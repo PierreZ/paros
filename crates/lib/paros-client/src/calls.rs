@@ -517,8 +517,8 @@ impl<P: RpcProviders> Calls<P> {
     /// with that cell is an answer, so a machine of another universe gives none.
     ///
     /// With `above`, the map that the caller has, a map of another universe is no answer
-    /// either, and a round goes on until a machine gives a newer one. When every machine of a round has an older map or the
-    /// same one, the answer is the newest of them.
+    /// either, and a round goes on until a machine gives a newer one. When every machine of a
+    /// round has an older map or the same one, the answer is the newest of them.
     ///
     /// # Errors
     ///

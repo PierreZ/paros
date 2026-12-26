@@ -62,6 +62,14 @@ impl<P: RpcProviders> Universe<P> {
         }
     }
 
+    /// The same client, which starts with `map`: one that the program kept from before. It
+    /// can be old.
+    #[must_use]
+    pub fn with_map(self, map: Map) -> Self {
+        self.held().map = Some(Arc::new(map));
+        self
+    }
+
     fn held(&self) -> MutexGuard<'_, Held<P>> {
         self.held
             .lock()

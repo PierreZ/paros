@@ -207,6 +207,8 @@ pub enum Break {
     /// A controller that creates something in a namespace of the other cell. It needs a
     /// second cell.
     CreatesForAnyCell,
+    /// A client of a universe that never reads the map again. It needs a second cell.
+    KeepsItsMap,
     /// The controller does not look at the owner of a tenant, so a person creates in
     /// the tenant `paros`. The harness changes the tenant of the question: it shows
     /// that the judge sees such an answer. The check itself has its tests in
@@ -310,6 +312,7 @@ impl Break {
             | Self::ForgetsTheNamespace
             | Self::ForgetsTheMap
             | Self::CreatesForAnyCell
+            | Self::KeepsItsMap
             | Self::ServesAnyOwner
             | Self::WritesToAnyOwner
             | Self::NamesNoCell

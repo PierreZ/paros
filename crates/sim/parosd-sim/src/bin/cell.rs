@@ -170,6 +170,7 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 | Break::ServesAnyCell
                 | Break::ForgetsTheMap
                 | Break::CreatesForAnyCell
+                | Break::KeepsItsMap
                 | Break::StatusMistakesTheCell
                 | Break::StatusForgetsAnotherCell => campaign.beside(),
                 _ => campaign,
@@ -242,6 +243,7 @@ fn planted(name: &str) -> Option<Break> {
         "forgets-the-namespace" => Break::ForgetsTheNamespace,
         "forgets-the-map" => Break::ForgetsTheMap,
         "creates-for-any-cell" => Break::CreatesForAnyCell,
+        "keeps-its-map" => Break::KeepsItsMap,
         "serves-any-owner" => Break::ServesAnyOwner,
         "writes-to-any-owner" => Break::WritesToAnyOwner,
         "opens-by-name-alone" => Break::OpensByNameAlone,

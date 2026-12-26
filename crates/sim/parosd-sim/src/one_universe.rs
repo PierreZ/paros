@@ -13,12 +13,13 @@
 //! the first map, disagree.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use moonpool_sim::{
     RandomProvider, SimContext, SimProviders, SimulationResult, TimeProvider, swarm_op_enabled,
 };
-use paros_client::{CallError, Calls, ClientError, Universe};
+use paros_client::{CallError, Calls, Client, ClientError, Universe};
 use paros_control::cell::NamespacePath;
 use paros_control::universe::{Bucket, Map};
 use paros_protocol::{
@@ -86,12 +87,15 @@ pub(crate) fn name_here<T>(
     found.expect("half of the names are of each cell")
 }
 
-/// The map of the two cells, once both are formed.
+/// The map of the two cells for the machine or the program of `ctx`, once both cells are
+/// formed. No cell can join a universe yet, so each one drew the id of a universe: the map has
+/// the one of the cell of `ctx`.
 fn map(ctx: &SimContext) -> Option<Map> {
     let plan = |group| Record::known(ctx.state(), group)?.plan();
     let (first, second) = (plan(GROUP)?, plan(NEIGHBOUR)?);
     let at = first.machines().values().copied();
-    let map = Map::of_one(first.universe(), first.cell(), at);
+    let near = plan(neighbour::group(ctx))?;
+    let map = Map::of_one(near.universe(), first.cell(), at);
     let map = map.with_cell(second.cell(), second.machines().values().copied())?;
     let half = Bucket::new(HALF)?;
     let last = Bucket::new(Bucket::COUNT - 1)?;
@@ -171,6 +175,17 @@ impl Traveller {
             universe,
             planted,
         }
+    }
+
+    /// The same client with the first map of its cell, which has one cell: a program that did
+    /// not run since then has it.
+    pub(crate) fn with_the_first_map(mut self) -> Self {
+        if let Some(plan) = self.record.plan() {
+            let at = plan.machines().values().copied();
+            let map = Map::of_one(plan.universe(), plan.cell(), at);
+            self.universe = self.universe.with_map(map);
+        }
+        self
     }
 
     /// A journal of a person in the other cell, once there is one.
@@ -280,11 +295,19 @@ impl Traveller {
         // A machine that gets the map after the call began can still answer without it.
         let knows = self.all_have_the_map();
         let path = &journal.path;
-        let found = self.universe.call(path, |cell| async move {
+        let describe = |cell: Arc<Client<SimProviders>>| async move {
             let there = cell.namespace(path.clone());
             there.describe(&journal_name()).await
-        });
-        let found = match found.await {
+        };
+        let found = if self.planted == Some(Break::KeepsItsMap) {
+            match self.universe.client_of(path).await {
+                Ok(cell) => describe(cell).await,
+                Err(error) => Err(error),
+            }
+        } else {
+            self.universe.call(path, describe).await
+        };
+        let found = match found {
             Ok(found) => found.booking().journal,
             Err(ClientError::NoAnswer | ClientError::NotReady) => return Ok(false),
             // The machine of its own cell has only its first map: it knows no other cell, as
@@ -329,7 +352,8 @@ impl Traveller {
     }
 
     /// Each machine of its own cell, and its controller, says that a namespace of the other cell
-    /// is not here, and the client finds its journal.
+    /// is not here, and the client finds its journal. It must start with the first map
+    /// ([`Self::with_the_first_map`]).
     pub(crate) async fn after(&self, end: Duration) -> SimulationResult<()> {
         if !is_one(&self.ctx) {
             return Ok(());

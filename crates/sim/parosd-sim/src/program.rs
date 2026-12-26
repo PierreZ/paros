@@ -1625,7 +1625,7 @@ impl Runtime {
         LostCaller::new(&self.ctx, &self.rpc, self.planted)
             .after()
             .await?;
-        let traveller = self.traveller();
+        let traveller = self.traveller().with_the_first_map();
         self.step(
             State,
             "a client finds the cell of a namespace",
