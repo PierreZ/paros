@@ -566,14 +566,12 @@ fn the_controller_gives_the_state_of_a_machine() {
     assert_eq!(states, ["up", "up", "DOWN", "unknown", "unknown"]);
 }
 
-/// The answer of a node to the tool is a fact. The word of the controller says only that
-/// it heard none.
 #[test]
 fn a_load_is_old_when_the_controller_does_not_hear_the_node() {
     const TITLE: &str = "\nLoad:\n";
     const OLD: &str = "\nLoad, when the controller last heard the node:\n";
     let page = |facts: &Facts| {
-        let level = Level::Node { node: socket(2) };
+        let level = of_node(2);
         view(&level, facts).expect("an answer").0
     };
     let is_old = |facts: &Facts| page(facts).json["load"]["is_old"].clone();
@@ -592,6 +590,8 @@ fn a_load_is_old_when_the_controller_does_not_hear_the_node() {
     assert_eq!(is_old(&facts), true);
 }
 
+/// The answer of a node to the tool is a fact. The word of the controller says only that
+/// it heard none.
 #[test]
 fn a_node_that_answers_is_up_when_the_controller_does_not_hear_it() {
     let mut facts = well();
@@ -1875,7 +1875,7 @@ fn a_journal_says_who_writes_it() {
 #[test]
 fn a_node_says_only_the_load_that_it_measured() {
     let node = |facts: &Facts, n| {
-        let (answer, _) = view(&Level::Node { node: socket(n) }, facts).expect("an answer");
+        let (answer, _) = view(&of_node(n), facts).expect("an answer");
         answer
     };
     // It is up, and it measured nothing: no longer time gives more.
