@@ -16,12 +16,17 @@
 //! a matchmaker whose store refuses on damage never runs again under its
 //! id, and the journal heals without it.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::Duration;
 
+use async_trait::async_trait;
 use journal_sim::campaign::{Campaign, RedSeed, Report};
+use journal_sim::event::{CallId, Event, Registry};
 use journal_sim::inputs::{CLASSES, OUTSIDE_THE_CONTRACT};
 use journal_sim::level::Level;
-use journal_sim::system::System as _;
+use journal_sim::operation::{Answer, LeaderUuid, Operation, Seq, Writers};
+use journal_sim::system::{Connection, JournalClient, System};
 use journal_sim::under_test::held::Late;
 use journal_sim::under_test::journals::ParosJournals;
 use journal_sim::under_test::lossy::Loss;
@@ -29,6 +34,7 @@ use journal_sim::under_test::planted::Break;
 use journal_sim::under_test::writers::WriterBreak;
 use journal_sim::under_test::{Aim, ParosJournal};
 use journal_sim::workload::JournalWorkload;
+use moonpool_sim::{SimContext, SimulationError, SimulationResult, Workload, select};
 
 /// The seeds of the calm level and of the cuts. The rarest answer is
 /// "retired": about one seed in four has one at both (122 of 464 when
@@ -1190,4 +1196,65 @@ fn a_journal_that_no_workload_judges_turns_red() {
             red.cause
         );
     }
+}
+
+/// Two calls with equal operations: the first one gets no answer in time, and
+/// the workload can still send it again.
+struct EqualWrites(Arc<dyn System>);
+
+impl EqualWrites {
+    async fn calls(&self, ctx: &SimContext, client: &dyn JournalClient) {
+        let empty = Operation::Write {
+            leader: LeaderUuid(0),
+            seq: Seq(0),
+            blocks: Vec::new(),
+        };
+        let first = client
+            .call(CallId(1), &empty, Duration::from_micros(1))
+            .await;
+        assert_eq!(first, Answer::Unknown, "no journal answers so fast");
+        // The second call is a new request, and the first one stays the same.
+        for call in [CallId(2), CallId(1)] {
+            while client.call(call, &empty, Duration::from_secs(5)).await == Answer::Unknown {}
+            assert_eq!(self.requests(ctx), 2, "one request for each call");
+        }
+    }
+
+    /// How many requests the client sent.
+    fn requests(&self, ctx: &SimContext) -> usize {
+        let events = Registry::of(ctx.state(), self.0.journal()).since(0);
+        let sent = events.iter().filter_map(|event| match event.event {
+            Event::Sent { handle, .. } => Some(handle),
+            _ => None,
+        });
+        sent.collect::<BTreeSet<_>>().len()
+    }
+}
+
+#[async_trait]
+impl Workload for EqualWrites {
+    fn name(&self) -> &'static str {
+        "equal writes"
+    }
+
+    async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
+        let Connection { client, driver } = self.0.connect(ctx).await?;
+        select! {
+            () = driver => Err(SimulationError::IoError("the network runtime stopped".into())),
+            () = self.calls(ctx, client.as_ref()) => Ok(()),
+        }
+    }
+}
+
+/// The client of the simulation sends a call again as the same request, and
+/// another call as another one, also when both write nothing. Else the second
+/// call hears the outcome of the first one, which can name a leader that was
+/// replaced before the second call was sent.
+#[test]
+fn two_calls_with_equal_writes_are_two_requests() {
+    let report = Campaign::new(ParosJournal::of_program(Writers::Many, 1), Level::Calm)
+        .workload(|system, _, _| Box::new(EqualWrites(system)))
+        .seeds(CERTAIN_SEEDS)
+        .run();
+    assert!(report.red.is_empty(), "{:?}", report.red);
 }
