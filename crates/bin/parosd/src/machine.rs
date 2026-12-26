@@ -41,7 +41,9 @@
 //! **The controller.** Every machine that has the plan is a candidate for the
 //! controller of the cell ([`crate::controller`]). The machine tells its
 //! callers where the controller is, as its candidate read it in the journal
-//! of the election.
+//! of the election. The candidate runs beside the loop that owns the manifest
+//! (`candidate`), because that loop waits for the disk: a slow check of the
+//! manifest or a slow new store must not cost the candidate its lease.
 //!
 //! **Nothing stops a task.** A read of the control journal that fails changes
 //! nothing: the machine keeps the state that it has, and reads again
@@ -58,7 +60,8 @@ use std::time::Duration;
 
 use futures::FutureExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use futures::future::Fuse;
+use futures::channel::oneshot;
+use futures::future::{Fuse, pending};
 use futures::stream::{FuturesUnordered, StreamExt};
 use moonpool_buggify::buggify_named;
 use moonpool_core::{LocalStorageProvider, LocalTimeProvider, RandomProvider};
@@ -314,7 +317,15 @@ async fn life<P: RpcProviders, W: Watch>(
         settings,
         watch,
     };
-    let served = pin!(machine.serve(&on, ended_tasks).fuse());
+    let (begin, formed) = oneshot::channel();
+    let (lead, leaders) = unbounded();
+    let inputs = Inputs {
+        ended_tasks,
+        begin,
+        leaders,
+    };
+    let candidate = pin!(candidate(&on, formed, lead).fuse());
+    let served = pin!(machine.serve(&on, inputs).fuse());
     let sampled = pin!(
         metrics::sample(
             &providers,
@@ -325,13 +336,44 @@ async fn life<P: RpcProviders, W: Watch>(
         )
         .fuse()
     );
-    let (mut driver, mut tasks, mut served, mut sampled) = (driver, tasks, served, sampled);
+    let (mut driver, mut tasks, mut candidate) = (driver, tasks, candidate);
+    let (mut served, mut sampled) = (served, sampled);
     futures::select_biased! {
         error = driver => Err(MachineError::Failed(error)),
         error = tasks => Err(error),
+        error = candidate => Err(error),
         ended = served => ended,
         never = sampled => match never {},
     }
+}
+
+/// What a candidate starts from: the cell of the plan, which read nothing yet,
+/// and the newest descriptions of the two journals of the cell.
+type Formed = (Cell, [Description; 2]);
+
+/// The candidate of the machine, from the moment that the machine has a plan and
+/// started the tasks that it knew then. After that it awaits nothing of the disk of
+/// the machine.
+async fn candidate<P: RpcProviders, W: Watch>(
+    on: &Machinery<'_, P, W>,
+    formed: oneshot::Receiver<Formed>,
+    leaders: UnboundedSender<Option<Leader>>,
+) -> MachineError {
+    let Ok((cell, journals)) = formed.await else {
+        // The loop of the machine ended, and says why.
+        return pending().await;
+    };
+    run_cell_controller(on, cell, journals, leaders).await
+}
+
+/// How the loop of a machine meets what runs beside it.
+struct Inputs {
+    /// The tasks that ended, and why.
+    ended_tasks: UnboundedReceiver<(Task, Ended)>,
+    /// Starts the candidate.
+    begin: oneshot::Sender<Formed>,
+    /// Each change of the leader that the candidate learns.
+    leaders: UnboundedReceiver<Option<Leader>>,
 }
 
 /// New calls to the other machines of `settings`, which know no cell yet.
@@ -373,9 +415,14 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
     async fn serve<P: RpcProviders, W: Watch>(
         mut self,
         on: &Machinery<'_, P, W>,
-        mut ended_tasks: UnboundedReceiver<(Task, Ended)>,
+        inputs: Inputs,
     ) -> Result<Infallible, MachineError> {
         let (providers, rpc, numbers) = (on.providers, on.rpc, on.watch.metrics());
+        let Inputs {
+            mut ended_tasks,
+            begin,
+            mut leaders,
+        } = inputs;
         metrics::starts(numbers);
         self.start().await?;
         let public = AccessClass::Public;
@@ -397,16 +444,14 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
         let (tell, mut read) = unbounded();
         // The requests that wait for a new read. The reader takes them.
         let (ask, requests) = unbounded();
-        let mut to_reader = Some(requests);
+        let mut waits_for_plan = Some((requests, begin));
         let mut following = Fuse::terminated();
-        let mut controlling = Fuse::terminated();
-        let (lead, mut leaders) = unbounded();
         loop {
             BEATS.add(numbers, [], 1);
             let manifest = self.disk.manifest();
-            if to_reader.is_some()
+            if waits_for_plan.is_some()
                 && let (Some(plan), Some(journals)) = (manifest.plan(), manifest.cell_journals())
-                && let Some(requests) = to_reader.take()
+                && let Some((requests, begin)) = waits_for_plan.take()
             {
                 here.cell = Some(plan.cell().0);
                 on.calls
@@ -422,8 +467,8 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                     requests,
                 );
                 following = Box::pin(follow).fuse();
-                let control = run_cell_controller(on, cell, journals, lead.clone());
-                controlling = Box::pin(control).fuse();
+                // The candidate runs as long as the machine.
+                let _ = begin.send((cell, journals));
             }
             if self.disk.manifest().plan().is_none() && learning.is_empty() {
                 learning.push(learn(self.new_calls(on), self.ticket));
@@ -465,7 +510,6 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                     }
                 }
                 error = following => return Err(error),
-                error = controlling => return Err(error),
                 _ = checked => {
                     let next = self.check(providers).await?;
                     checked.set(providers.time().sleep(next).fuse());

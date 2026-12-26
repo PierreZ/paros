@@ -35,6 +35,8 @@ use parosctl::terminal::Terminal;
 use parosctl::{Cli, CommandError, program};
 use parosd::{CellJournal, Found, Settings, Watch};
 
+use crate::slow_disk::SlowDisk;
+
 /// The machines of the cell: the processes `10.0.1.1` to `10.0.1.5`.
 pub const MACHINES: u8 = 5;
 
@@ -81,6 +83,19 @@ pub struct Faults {
     /// A planted break: this machine takes a control journal that does not
     /// answer for one with nothing new.
     pub trusts_silence: Option<String>,
+    /// The machine whose disk is slow to make a store ([`SLOW`]).
+    ///
+    /// [`SLOW`]: crate::slow_disk::SLOW
+    pub slow: Option<String>,
+    /// The slow machine waits for its disk now.
+    pub waits_for_disk: bool,
+    /// How many times it waited to the end.
+    pub waited: usize,
+    /// A planted break: the candidate of the slow machine calls the journal of
+    /// the election only while the machine does not wait for its disk.
+    pub candidate_waits: bool,
+    /// The machine of each step that asked for the control journal, in order.
+    pub led: Vec<String>,
 }
 
 /// What a record of the control journal creates.
@@ -199,7 +214,8 @@ impl Process for Machine {
         let lives = async {
             loop {
                 self.0.until(ctx, |run| !run.down.contains(me)).await?;
-                let life = parosd::run(ctx.providers().clone(), &settings, &watched);
+                let providers = SlowDisk::new(ctx.providers().clone(), self.0.clone(), me);
+                let life = parosd::run(providers, &settings, &watched);
                 let killed = self.0.until(ctx, |run| run.down.contains(me));
                 match select(pin!(life), pin!(killed)).await {
                     Either::Left((error, _)) => return Err(failed(error)),
@@ -293,7 +309,11 @@ impl<'a> Watch for Watched<'a> {
         }
     }
 
-    fn step(&self, _: Step) {}
+    fn step(&self, step: Step) {
+        if let Step::Lead(_) = step {
+            self.machines.lock().led.push(self.me.to_owned());
+        }
+    }
 
     fn late(&self, _: MachineId) {}
 
@@ -312,6 +332,23 @@ struct Watching<'a, J> {
     last: Mutex<Option<JournalView>>,
 }
 
+impl<J> Watching<'_, J> {
+    /// The planted break [`Faults::candidate_waits`].
+    async fn waits_for_disk(&self) {
+        let waits = || {
+            let faults = self.machines.lock();
+            faults.candidate_waits
+                && faults.waits_for_disk
+                && !self.control
+                && faults.slow.as_ref() == Some(&self.me)
+        };
+        while waits() {
+            // It fails only when the run ends.
+            let _ = self.time.sleep(POLL).await;
+        }
+    }
+}
+
 impl<J: Journal> Journal for Watching<'_, J> {
     async fn write(
         &self,
@@ -319,6 +356,7 @@ impl<J: Journal> Journal for Watching<'_, J> {
         seq: Seq,
         records: Vec<Value>,
     ) -> Result<Written, CallError> {
+        self.waits_for_disk().await;
         let creates: Vec<_> = records.iter().filter_map(creates).collect();
         let written = self.inner.write(leader, seq, records).await?;
         let dies = {
@@ -339,6 +377,7 @@ impl<J: Journal> Journal for Watching<'_, J> {
     }
 
     async fn read(&self, from: Seq, max: usize) -> Result<Page, CallError> {
+        self.waits_for_disk().await;
         let last = || self.last.lock().expect("no test thread panicked");
         let read = self.inner.read(from, max);
         let trusts = self.control && self.machines.lock().trusts_silence.as_ref() == Some(&self.me);
