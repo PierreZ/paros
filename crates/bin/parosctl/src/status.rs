@@ -11,7 +11,9 @@
 //! value.
 //!
 //! - **A machine** answers when the controller says so and it did not leave
-//!   a call of the tool with no answer. With no controller, the call of the
+//!   a call of the tool with no answer. When the controller says that it is silent
+//!   and it still answers the tool after that, it answers, and the text says that the
+//!   controller does not hear it ([`Facts::heard`]). With no controller, the call of the
 //!   tool alone decides, and the answer must give the id of the machine: one
 //!   that lost its disk comes back at the same address as a new machine.
 //! - **A journal** is judged from its members in force, the nodes and the
@@ -38,20 +40,21 @@ mod views;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 
-use paros_client::{CellId, Description, JournalName, MachineId, TenantName, UniverseId};
+use paros_client::{
+    CellId, Description, JournalName, MachineId, NamespacePath, TenantName, UniverseId,
+};
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
 use paros_control::cell::{IndexRole, Task};
 use paros_journal::config::Role;
 use paros_journal::wire::Members;
 use paros_protocol::Health;
 
+use crate::JournalPath;
+
 pub use gather::{FACTS, LONGEST, gather};
 pub(crate) use gather::{Limits, gather_about};
 pub(crate) use views::in_other_cell;
 pub use views::{cell, view};
-
-/// What stands for the tenant of the two journals of the cell.
-const OF_CELL: &str = "(cell)";
 
 /// What the calls answered.
 #[derive(Clone, Debug)]
@@ -68,13 +71,17 @@ pub struct Facts {
     pub controller: Option<ControllerFact>,
     /// With no [`Facts::controller`]: what the machines say of it.
     pub named: Controller,
+    /// The machines that answered the tool after [`Facts::controller`] called them
+    /// silent. Each one has the tasks whose store is gone, by its own word: what the
+    /// controller knows of them is old.
+    pub heard: BTreeMap<MachineId, BTreeSet<String>>,
     /// The control journal.
     pub control: JournalFact,
     /// The journal of the election.
     pub election: JournalFact,
-    /// The tenants, each with its journals. `None` is a list that no machine
-    /// gave.
-    pub tenants: Option<BTreeMap<TenantName, Option<BTreeMap<JournalName, JournalFact>>>>,
+    /// The tenants of the persons, each with its journals. `None` is a list that no
+    /// machine gave.
+    pub tenants: Option<BTreeMap<TenantName, Option<BTreeMap<JournalPath, JournalFact>>>>,
 }
 
 /// What answered the tool at an address.
@@ -200,6 +207,8 @@ pub struct MachineLine {
     pub socket: SocketAddr,
     /// Its state.
     pub state: MachineState,
+    /// Whether the controller hears it, or `None` when nobody could say.
+    pub heard: Option<bool>,
     /// The journals where it holds a member in force, and those where it
     /// holds a spare and no member. `None` when one journal is not known. A
     /// machine that lost its disk holds nothing. Only
@@ -210,11 +219,18 @@ pub struct MachineLine {
     pub controller: bool,
 }
 
+impl MachineLine {
+    /// Whether it answered the tool, and the controller got no answer from it: the
+    /// network between these two has a problem, or the controller is slow.
+    fn is_unheard(&self) -> bool {
+        self.state == MachineState::Answers && self.heard == Some(false)
+    }
+}
+
 /// One journal of a [`Report`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JournalLine {
-    /// Its name with the one of its tenant. The tenant of the two journals
-    /// of the cell is `(cell)`.
+    /// Its whole name, `tenant/namespace/journal`.
     pub name: String,
     /// Its state.
     pub state: JournalState,
@@ -563,16 +579,27 @@ fn worst(config: &AcceptorConfig<u64>, up: &BTreeSet<u64>) -> Option<usize> {
 impl Facts {
     /// Each journal with its name, those of the cell first.
     fn named(&self) -> Vec<(String, &JournalFact)> {
-        let mut named = vec![
-            (format!("{OF_CELL}/control"), &self.control),
-            (format!("{OF_CELL}/election"), &self.election),
-        ];
-        for (tenant, journals) in self.tenants.iter().flatten() {
-            for (name, fact) in journals.iter().flatten() {
-                named.push((format!("{tenant}/{name}"), fact));
+        let mut named = self.own().to_vec();
+        for journals in self.tenants.iter().flat_map(BTreeMap::values) {
+            for (path, fact) in journals.iter().flatten() {
+                named.push((path.to_string(), fact));
             }
         }
         named
+    }
+
+    /// The two journals of the cell itself, in a namespace of the tenant of paros. No
+    /// call of a tenant gives them, because they answer also with no control journal.
+    fn own(&self) -> [(String, &JournalFact); 2] {
+        let of = self.cell.map_or_else(
+            || format!("{}/cell-unknown", TenantName::paros()),
+            |cell| NamespacePath::of_cell(cell).to_string(),
+        );
+        let own = [
+            (JournalName::control(), &self.control),
+            (JournalName::election(), &self.election),
+        ];
+        own.map(|(name, fact)| (format!("{of}/{name}"), fact))
     }
 
     /// The state of the machine `id` at `socket`.
@@ -593,6 +620,9 @@ impl Facts {
                 MachineState::Unknown
             }
             (_, Some(Asked::Is(other))) if *other != id => MachineState::New,
+            (Some(Some(Health::Silent)), _) if self.heard.contains_key(&id) => {
+                MachineState::Answers
+            }
             (Some(Some(Health::Silent)), _) => MachineState::Silent,
             (None, Some(Asked::Late)) => MachineState::Unknown,
             (None, _) if is_silent => MachineState::Silent,
@@ -613,10 +643,20 @@ impl Facts {
                 journal: booking.journal,
                 role,
             };
-            let lost = self.controller.as_ref().map(|one| &one.lost);
+            // A lost store never comes back, so the older word stays true.
+            let mut lost = (self.controller.iter().map(|one| &one.lost)).chain(self.heard.get(&on));
             self.machine(on, sockets[&on]) == MachineState::Answers
-                && lost.is_some_and(|lost| lost.contains(&task.name()))
+                && lost.any(|lost| lost.contains(&task.name()))
         })
+    }
+
+    /// Whether the controller hears the machine `id`.
+    fn is_heard(&self, id: MachineId) -> Option<bool> {
+        match self.controller.as_ref()?.health.get(&id)? {
+            Health::Answers => Some(true),
+            Health::Silent => Some(false),
+            Health::Unknown => None,
+        }
     }
 
     fn controller_knows(&self, id: MachineId) -> bool {
@@ -641,6 +681,7 @@ impl Facts {
                 id: *id,
                 socket: machine.socket,
                 state,
+                heard: self.is_heard(*id).filter(|_| state != MachineState::Lost),
                 journals: seats.map(count),
                 controller: machine.in_service && at == Some(machine.socket),
             }

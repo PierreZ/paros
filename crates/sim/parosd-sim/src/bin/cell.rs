@@ -35,10 +35,11 @@
 //!   `status-mistakes-the-writer`,
 //!   `status-has-no-limit`, `registers-unasked`, `chain-keeps-its-end`,
 //!   `chain-trusts-silence`, `never-truncates`, `truncates-at-once`,
-//!   `stops-with-no-fault`, `never-seats`, `never-books`, `stops-after-the-faults`, `few-spares`, `books-lost`,
+//!   `stops-with-no-fault`, `never-seats`, `never-books`, `few-spares`, `books-lost`,
 //!   `opens-old`,
 //!   `opens-by-name-alone`, `lists-an-old-state`, `stores-another-value`,
 //!   `forgets-a-record`, `init-changes-the-plan`, `serves-any-cell`,
+//!   `forgets-the-namespace`, `serves-any-owner`, `writes-to-any-owner`,
 //!   `names-no-cell`, `status-mistakes-the-cell`,
 //!   `status-forgets-another-cell`,
 //!   `takes-again-at-once`, `never-settles`, `never-resigns`, `two-records`,
@@ -95,7 +96,7 @@ fn main() -> ExitCode {
              |never-seats|never-books|stops-after-the-faults|few-spares|books-lost|opens-old\
              |opens-by-name-alone|lists-an-old-state|stores-another-value|forgets-a-record\
              |init-changes-the-plan|serves-any-cell|names-no-cell\
-             |serves-any-owner|writes-to-any-owner\
+             |forgets-the-namespace|serves-any-owner|writes-to-any-owner\
              |status-mistakes-the-cell|status-forgets-another-cell\
              |takes-again-at-once|never-settles\
              |never-resigns|two-records|shares-names|places-too-early|leaves-declared\
@@ -184,91 +185,55 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
         "replay" => Some(Campaign::new(level, 1).replay(number)),
         "replay-waves" => Some(Campaign::new(level, 1).in_waves().replay(number)),
         _ => {
-            let planted = match command {
-                "format-again" => Break::FormatAgain,
-                "older-manifest" => Break::OlderManifest,
-                "loses-manifest" => Break::LosesManifest,
-                "loses-store" => Break::LosesStore,
-                "no-diskless" => Break::NoDiskless,
-                "waits-for-seat" => Break::WaitsForSeat,
-                "two-proxy-leaders" => Break::TwoProxyLeaders,
-                "replica-formats-again" => Break::ReplicaFormatsAgain,
-                "two-replicas" => Break::TwoReplicas,
-                "past-the-edge" => Break::PastTheEdge,
-                "init-trusts-machines" => Break::InitTrustsMachines,
-                "init-trusts-plan" => {
-                    // Only a cell that lost all its first machines shows it.
-                    let campaign = Campaign::new(level, seeds).replaces();
-                    return Some(campaign.plant(Break::InitTrustsPlan));
-                }
-                "matchmakers-stay" => Break::MatchmakersStay,
-                "retires-nodes" => Break::RetiresNodes,
-                "stops-reading" => Break::StopsReading,
-                "leads-without-term" => Break::LeadsWithoutTerm,
-                "leads-late" => Break::LeadsLate,
-                "stops-on-refusal" => Break::StopsOnRefusal,
-                "new-id-on-repeat" => Break::NewIdOnRepeat,
-                "never-silent" => Break::NeverSilent,
-                "health-hides-task" => Break::HealthHidesTask,
-                "health-trusts-address" => {
-                    // A controller must serve while a machine is back on a new
-                    // disk and did not register.
-                    let campaign = Campaign::new(level, seeds).replaces();
-                    return Some(campaign.plant(Break::HealthTrustsAddress));
-                }
-                // Only a run with two cells shows these.
-                "serves-any-cell"
-                | "names-no-cell"
-                | "status-mistakes-the-cell"
-                | "status-forgets-another-cell" => {
-                    let planted = match command {
-                        "names-no-cell" => Break::NamesNoCell,
-                        "serves-any-cell" => Break::ServesAnyCell,
-                        "status-mistakes-the-cell" => Break::StatusMistakesTheCell,
-                        _ => Break::StatusForgetsAnotherCell,
-                    };
-                    return Some(Campaign::new(level, seeds).beside().plant(planted));
-                }
-                "registers-unasked" => Break::RegistersUnasked,
-                "chain-keeps-its-end" => Break::ChainKeepsItsEnd,
-                "chain-trusts-silence" => Break::ChainTrustsSilence,
-                "never-books" => Break::NeverBooks,
-                "stops-after-the-faults" => {
-                    // The work of a run in waves has its limit from the last window.
-                    let campaign = Campaign::new(level, seeds).in_waves();
-                    return Some(campaign.plant(Break::StopsAfterTheFaults));
-                }
-                "never-seats" => Break::NeverSeats,
-                "few-spares" => Break::FewSpares,
-                "books-lost" => Break::BooksLost,
-                "opens-old" => Break::OpensOld,
-                "takes-again-at-once" => Break::TakesAgainAtOnce,
-                "never-settles" => Break::NeverSettles,
-                "never-resigns" => Break::NeverResigns,
-                "two-records" => Break::TwoRecords,
-                "shares-names" => Break::SharesNames,
-                "places-too-early" => Break::PlacesTooEarly,
-                "leaves-declared" => Break::LeavesDeclared,
-                "never-truncates" => Break::NeverTruncates,
-                "truncates-at-once" => Break::TruncatesAtOnce,
-                "stops-with-no-fault" => Break::StopsWithNoFault,
-                "init-changes-the-plan" => Break::InitChangesThePlan,
-                "lists-an-old-state" => Break::ListsAnOldState,
-                "serves-any-owner" => Break::ServesAnyOwner,
-                "writes-to-any-owner" => Break::WritesToAnyOwner,
-                "opens-by-name-alone" => Break::OpensByNameAlone,
-                "stores-another-value" => Break::StoresAnotherValue,
-                "forgets-a-record" => Break::ForgetsARecord,
-                _ => wrong_status(command).or_else(|| wrong_numbers(command))?,
+            let planted = planted(command)?;
+            let campaign = Campaign::new(level, seeds);
+            let campaign = match planted {
+                // Only a cell that lost all its first machines shows the first one. For
+                // the second one, a controller must serve while a machine is back on a new
+                // disk and did not register.
+                Break::InitTrustsPlan | Break::HealthTrustsAddress => campaign.replaces(),
+                Break::NamesNoCell
+                | Break::ServesAnyCell
+                | Break::StatusMistakesTheCell
+                | Break::StatusForgetsAnotherCell => campaign.beside(),
+                // The work of a run in waves has its limit from the last window.
+                Break::StopsAfterTheFaults => campaign.in_waves(),
+                _ => campaign,
             };
-            Some(Campaign::new(level, seeds).plant(planted))
+            Some(campaign.plant(planted))
         }
     }
 }
 
-/// The break of `parosctl status` that `command` names.
-fn wrong_status(command: &str) -> Option<Break> {
-    Some(match command {
+/// The break that `name` names.
+fn planted(name: &str) -> Option<Break> {
+    Some(match name {
+        "format-again" => Break::FormatAgain,
+        "older-manifest" => Break::OlderManifest,
+        "loses-manifest" => Break::LosesManifest,
+        "loses-store" => Break::LosesStore,
+        "no-diskless" => Break::NoDiskless,
+        "waits-for-seat" => Break::WaitsForSeat,
+        "two-proxy-leaders" => Break::TwoProxyLeaders,
+        "replica-formats-again" => Break::ReplicaFormatsAgain,
+        "two-replicas" => Break::TwoReplicas,
+        "past-the-edge" => Break::PastTheEdge,
+        "init-trusts-machines" => Break::InitTrustsMachines,
+        "init-trusts-plan" => Break::InitTrustsPlan,
+        "matchmakers-stay" => Break::MatchmakersStay,
+        "retires-nodes" => Break::RetiresNodes,
+        "stops-reading" => Break::StopsReading,
+        "leads-without-term" => Break::LeadsWithoutTerm,
+        "leads-late" => Break::LeadsLate,
+        "stops-on-refusal" => Break::StopsOnRefusal,
+        "new-id-on-repeat" => Break::NewIdOnRepeat,
+        "never-silent" => Break::NeverSilent,
+        "health-hides-task" => Break::HealthHidesTask,
+        "health-trusts-address" => Break::HealthTrustsAddress,
+        "names-no-cell" => Break::NamesNoCell,
+        "serves-any-cell" => Break::ServesAnyCell,
+        "status-mistakes-the-cell" => Break::StatusMistakesTheCell,
+        "status-forgets-another-cell" => Break::StatusForgetsAnotherCell,
         "status-trusts-silence" => Break::StatusTrustsSilence,
         "status-trusts-address" => Break::StatusTrustsAddress,
         "status-keeps-controller" => Break::StatusKeepsController,
@@ -280,13 +245,40 @@ fn wrong_status(command: &str) -> Option<Break> {
         "status-miscounts-records" => Break::StatusMiscountsRecords,
         "status-mistakes-the-writer" => Break::StatusMistakesTheWriter,
         "status-has-no-limit" => Break::StatusHasNoLimit,
-        _ => return None,
+        "registers-unasked" => Break::RegistersUnasked,
+        "chain-keeps-its-end" => Break::ChainKeepsItsEnd,
+        "chain-trusts-silence" => Break::ChainTrustsSilence,
+        "never-books" => Break::NeverBooks,
+        "stops-after-the-faults" => Break::StopsAfterTheFaults,
+        "never-seats" => Break::NeverSeats,
+        "few-spares" => Break::FewSpares,
+        "books-lost" => Break::BooksLost,
+        "opens-old" => Break::OpensOld,
+        "takes-again-at-once" => Break::TakesAgainAtOnce,
+        "never-settles" => Break::NeverSettles,
+        "never-resigns" => Break::NeverResigns,
+        "two-records" => Break::TwoRecords,
+        "shares-names" => Break::SharesNames,
+        "places-too-early" => Break::PlacesTooEarly,
+        "leaves-declared" => Break::LeavesDeclared,
+        "never-truncates" => Break::NeverTruncates,
+        "truncates-at-once" => Break::TruncatesAtOnce,
+        "stops-with-no-fault" => Break::StopsWithNoFault,
+        "init-changes-the-plan" => Break::InitChangesThePlan,
+        "lists-an-old-state" => Break::ListsAnOldState,
+        "forgets-the-namespace" => Break::ForgetsTheNamespace,
+        "serves-any-owner" => Break::ServesAnyOwner,
+        "writes-to-any-owner" => Break::WritesToAnyOwner,
+        "opens-by-name-alone" => Break::OpensByNameAlone,
+        "stores-another-value" => Break::StoresAnotherValue,
+        "forgets-a-record" => Break::ForgetsARecord,
+        _ => return wrong_numbers(name),
     })
 }
 
-/// The break of the numbers that a machine records, that `command` names.
-fn wrong_numbers(command: &str) -> Option<Break> {
-    match command {
+/// The break of the numbers that a machine records, that `name` names.
+fn wrong_numbers(name: &str) -> Option<Break> {
+    match name {
         "forgets-a-store" => Some(Break::ForgetsAStore),
         "hides-the-controller" => Some(Break::HidesTheController),
         "hides-a-wait" => Some(Break::HidesAWait),

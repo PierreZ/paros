@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
-use paros_client::Description;
+use paros_client::{Description, TenantName};
 use paros_consensus::membership::QuorumSystem;
 use paros_control::cell::{CellId, IndexRole, Shape};
 use serde_json::{Value as Json, json};
@@ -52,6 +52,9 @@ fn view_of_a_cell(
         Level::Universe => Ok((universe(report), report.is_available())),
         Level::Cell => Ok((cell(report, records(facts)), report.is_available())),
         Level::Node { node } => self::node(*node, report),
+        Level::Tenant { tenant } if *tenant == TenantName::paros() => {
+            Ok(self::tenant(tenant, facts, report))
+        }
         Level::Tenant { tenant } => {
             let tenants = facts.tenants.as_ref();
             let tenants = tenants.ok_or(CommandError::Unknown("which tenants the cell has"))?;
@@ -60,7 +63,7 @@ fn view_of_a_cell(
             if journals.is_none() {
                 return Err(CommandError::Unknown("which journals the tenant has"));
             }
-            Ok(self::tenant(&tenant.to_string(), facts, report))
+            Ok(self::tenant(tenant, facts, report))
         }
         Level::Journal { journal } => self::journal(journal, facts, report),
     }
@@ -285,6 +288,11 @@ fn can_lose(tolerance: Option<usize>) -> String {
     format!("fault tolerance {}", nodes(tolerance))
 }
 
+/// How many tenants the persons have. `tenant list` shows the one of paros too.
+fn tenants(report: &Report) -> String {
+    number(report.tenants.map(|count| format!("{count}, and paros")))
+}
+
 fn number(value: Option<impl ToString>) -> String {
     value.map_or_else(|| "unknown".to_owned(), |value| value.to_string())
 }
@@ -366,7 +374,7 @@ fn universe(report: &Report) -> Answer {
                 ("Id", number(report.universe)),
                 ("Cells", "1".to_owned()),
                 ("Nodes", number(up.map(|(_, of)| of))),
-                ("Tenants", number(report.tenants)),
+                ("Tenants", tenants(report)),
                 ("Journals", number(report.count)),
                 ("Fault tolerance", nodes(report.tolerance)),
             ],
@@ -443,6 +451,9 @@ pub fn cell(report: &Report, records: Option<u64>) -> Answer {
         if line.controller {
             facts.push("controller".to_owned());
         }
+        if line.is_unheard() {
+            facts.push("not heard by the controller".to_owned());
+        }
         (line.socket.to_string(), facts)
     });
     let details = report.machines.is_some().then(|| details.collect());
@@ -453,8 +464,8 @@ pub fn cell(report: &Report, records: Option<u64>) -> Answer {
         Controller::Unknown => "unknown".to_owned(),
     };
     let journals = report.count.map(|count| {
-        let of_cell = report.journals.len() - count;
-        format!("{count}, and {of_cell} of the cell")
+        let own = report.journals.len() - count;
+        format!("{count}, and {own} of paros")
     });
     let page = Page::says(&cell_verdict("cell", report, &issues), &issues)
         .section("Configuration", configuration())
@@ -472,7 +483,7 @@ pub fn cell(report: &Report, records: Option<u64>) -> Answer {
             "Data",
             [
                 ("Journal health", cell_health(report)),
-                ("Tenants", number(report.tenants)),
+                ("Tenants", tenants(report)),
                 ("Journals", number(journals)),
                 ("Records", number(records)),
                 ("Fewest spares left", number(report.spares)),
@@ -484,6 +495,7 @@ pub fn cell(report: &Report, records: Option<u64>) -> Answer {
         json!({
             "node": line.socket.to_string(),
             "state": node_word(line.state),
+            "heard_by_controller": line.heard,
             "journals": held(report, line).map(|held| held.len()),
         })
     });
@@ -599,7 +611,7 @@ fn issues(report: &Report) -> Vec<String> {
             MachineState::New => Some(format!("Node {node} is new. The cell did not take it yet.")),
             MachineState::Unknown => Some(format!("Nobody could say if node {node} is up.")),
             MachineState::Lost => Some(format!("Node {node} lost its disk.")),
-            MachineState::Answers => None,
+            MachineState::Answers => unheard(line),
         });
     }
     if report.machines.is_none() {
@@ -626,10 +638,17 @@ fn issues(report: &Report) -> Vec<String> {
     }
     let machines = report.machines.as_deref().unwrap_or_default();
     let of = |state| machines.iter().filter(|line| line.state == state).count();
-    let (up, needed) = (of(MachineState::Answers), Shape::CELL.least_machines());
+    // The controller puts a journal only on the nodes that it hears.
+    let unheard = machines.iter().filter(|line| line.is_unheard()).count();
+    let up = of(MachineState::Answers) - unheard;
+    let needed = Shape::CELL.least_machines();
     // A node whose state is unknown can be up.
     if report.machines.is_some() && up + of(MachineState::Unknown) < needed {
-        let up = count(up, "node is up", "nodes are up");
+        let up = if unheard > 0 {
+            format!("the controller hears {}", count(up, "node", "nodes"))
+        } else {
+            count(up, "node is up", "nodes are up")
+        };
         issues.push(format!(
             "A create waits: {up}, and a new journal needs {needed}."
         ));
@@ -655,6 +674,18 @@ fn issues(report: &Report) -> Vec<String> {
     let others = report.others.iter().filter(|(at, _)| !is_down(at));
     issues.extend(others.map(|(at, cell)| in_other_cell(*at, *cell)));
     issues
+}
+
+/// The line of a node that answers here, and that the controller does not hear.
+fn unheard(line: &MachineLine) -> Option<String> {
+    let node = line.socket;
+    let why = if line.controller {
+        "It is the controller, so it can be slow."
+    } else {
+        "If this stays, look at the network between them."
+    };
+    let says = || format!("Node {node} is up, but the controller does not hear it. {why}");
+    line.is_unheard().then(says)
 }
 
 /// The line of a node that does not answer. When a node of another cell has its
@@ -766,7 +797,7 @@ fn node(node: SocketAddr, report: &Report) -> Result<(Answer, bool), CommandErro
         MachineState::Lost => format!("The node {node} lost its disk."),
         MachineState::Unknown => format!("Nobody could say if the node {node} is up."),
     };
-    let mut issues = Vec::new();
+    let mut issues: Vec<String> = unheard(line).into_iter().collect();
     if !unknown.is_empty() {
         let unknown = unknown.join(", ");
         issues.push(format!("Nobody could say its roles in: {unknown}."));
@@ -812,6 +843,7 @@ fn node(node: SocketAddr, report: &Report) -> Result<(Answer, bool), CommandErro
     let json = json!({
         "node": node.to_string(),
         "state": node_word(line.state),
+        "heard_by_controller": line.heard,
         "address_in_cell": report.others.get(&node).map(ToString::to_string),
         "controller": controls,
         "controller_state": controller_word(report.controller),
@@ -827,7 +859,7 @@ fn node(node: SocketAddr, report: &Report) -> Result<(Answer, bool), CommandErro
     Ok((Answer { text, json }, line.state == MachineState::Answers))
 }
 
-fn tenant(tenant: &str, facts: &Facts, report: &Report) -> (Answer, bool) {
+fn tenant(tenant: &TenantName, facts: &Facts, report: &Report) -> (Answer, bool) {
     let start = format!("{tenant}/");
     let facts = facts.named().into_iter();
     let facts: BTreeMap<String, &JournalFact> =
@@ -878,19 +910,20 @@ fn tenant(tenant: &str, facts: &Facts, report: &Report) -> (Answer, bool) {
     let mut issues = sick(&of);
     issues.extend(in_other_cells(report));
     let sentence = verdict(&format!("tenant {tenant}"), lines, true, &issues);
+    let is_own = *tenant == TenantName::paros();
+    let note = is_own.then(|| ("Note", "used by paros".to_owned()));
+    let values = [
+        ("Journal health", health_of_all),
+        ("Journals", lines.len().to_string()),
+        ("Records", number(records)),
+        ("Fault tolerance", tolerance),
+    ];
     let page = Page::says(&sentence, &issues)
-        .section(
-            "Tenant",
-            [
-                ("Journal health", health_of_all),
-                ("Journals", lines.len().to_string()),
-                ("Records", number(records)),
-                ("Fault tolerance", tolerance),
-            ],
-        )
+        .section("Tenant", note.into_iter().chain(values))
         .details("Journal details", Some(details.collect()));
     let json = json!({
-        "tenant": tenant,
+        "tenant": tenant.to_string(),
+        "used_by_paros": is_own,
         "available": works(lines, true),
         "state": worst.map(|_| word_of_all(state)),
         "reason": worst.and_then(reason),
@@ -940,23 +973,32 @@ fn away(roles: &[RoleLine]) -> Vec<String> {
     nodes.iter().map(line).collect()
 }
 
+/// What the calls answered for the journal `path`.
+fn find<'a>(path: &JournalPath, facts: &'a Facts) -> Result<&'a JournalFact, CommandError> {
+    const WHERE: CommandError = CommandError::Unknown("whether the cell has this journal");
+    let tenant = &path.of.tenant;
+    let fact = if path.is_own() {
+        facts.cell.ok_or(WHERE)?;
+        let name = path.to_string();
+        let mut own = facts.own().into_iter();
+        own.find_map(|(one, fact)| (one == name).then_some(fact))
+    } else {
+        let journals = facts.tenants.as_ref().ok_or(WHERE)?.get(tenant);
+        let journals = journals.ok_or_else(|| CommandError::NoTenant(tenant.clone()))?;
+        journals.as_ref().ok_or(WHERE)?.get(path)
+    };
+    fact.ok_or_else(|| CommandError::NoJournal {
+        path: path.clone(),
+        near: None,
+    })
+}
+
 fn journal(
     path: &JournalPath,
     facts: &Facts,
     report: &Report,
 ) -> Result<(Answer, bool), CommandError> {
-    const WHERE: &str = "whether the cell has this journal";
-    let tenants = facts.tenants.as_ref();
-    let tenants = tenants.ok_or(CommandError::Unknown(WHERE))?;
-    let journals = tenants.get(&path.tenant);
-    let journals = journals.ok_or_else(|| CommandError::NoTenant(path.tenant.clone()))?;
-    let journals = journals.as_ref();
-    let journals = journals.ok_or(CommandError::Unknown(WHERE))?;
-    let fact = journals.get(&path.journal);
-    let fact = fact.ok_or_else(|| CommandError::NoJournal {
-        path: path.clone(),
-        near: None,
-    })?;
+    let fact = find(path, facts)?;
     let name = path.to_string();
     let line = report.journals.iter().find(|line| line.name == name);
     let line = line.ok_or(CommandError::Unknown("the state of the journal"))?;
@@ -967,6 +1009,7 @@ fn journal(
         _ => number(fact.len()),
     };
     let writer = match fact.claimed {
+        _ if path.is_own() => "only paros itself",
         Some(true) => "only the program that claimed it",
         Some(false) => "everyone",
         None => "unknown",
@@ -1026,7 +1069,7 @@ fn journal(
         "state": word(line.state),
         "reason": reason(line),
         "issues": issues,
-        "writer": fact.claimed.map(crate::data::writer),
+        "writer": if path.is_own() { Some("paros") } else { fact.claimed.map(crate::data::writer) },
         "can_lose_nodes": line.tolerance,
         "spares": line.spares,
         "first_position": fact.records.map(|records| records.0),
