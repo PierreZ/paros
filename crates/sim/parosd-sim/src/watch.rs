@@ -27,6 +27,7 @@ use parosd::{CellJournal, Found, Watch};
 
 use crate::journals::{Voted, forgets};
 use crate::line::Line;
+use crate::load;
 use crate::neighbour;
 use crate::numbers::{Counted, Numbers, OF_A_LIFE};
 use crate::planted::Break;
@@ -161,6 +162,7 @@ impl Watch for Watched {
         let what = format_args!("is {:x}, found {found:?}", machine.0);
         self.record.note(&self.ctx, what);
         self.record.finds(&self.ctx, machine, found);
+        self.record.with_lives(|lives| lives.begins(&self.ctx));
         if matches!(found, Found::New { .. }) {
             if self.record.plan().is_some() && !neighbour::others(&self.ctx).is_empty() {
                 self.record.count(neighbour::EMPTY_AMONG_BOTH);
@@ -290,6 +292,7 @@ impl Watch for Watched {
     fn round(&self, view: &View) {
         let trusts = self.planted == Some(Break::HealthTrustsAddress);
         self.record.round(self.ctx.my_ip(), view, trusts);
+        load::judge(&self.ctx, &self.record, view, self.planted);
     }
 
     fn network<N: Network>(&self, task: Task, network: N) -> Seen<Counted<N>> {

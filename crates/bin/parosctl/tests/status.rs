@@ -15,8 +15,8 @@ use paros_consensus::journal::JournalId;
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_consensus::{Ballot, NodeId};
 use paros_control::cell::{
-    Booking, Cell, CellId, CellIds, Command, IndexRole, IndexSeat, Plan, Seats, Shape, Task,
-    UniverseId,
+    Booking, Cell, CellId, CellIds, Command, IndexRole, IndexSeat, Load, Plan, Room, Seats, Shape,
+    Task, UniverseId,
 };
 use paros_journal::config::Role;
 use paros_journal::wire::Members;
@@ -123,6 +123,29 @@ fn path(name: &str) -> JournalPath {
     name.parse().expect("a name")
 }
 
+/// The load of machine `n`. Machine 3 knows nothing.
+fn load(n: u8) -> Load {
+    if n == 3 {
+        return Load::default();
+    }
+    Load {
+        process_cpu: Some(40 + u32::from(n)),
+        run_loop: Some(30),
+        machine_cpu: Some(105),
+        disk_busy: Some(3),
+        disk_active: Some(1),
+        disk: Some(Room {
+            free: 28_991_029_248,
+            total: 270_553_174_016,
+        }),
+        process_memory: Some(81_000_000),
+        memory: Some(Room {
+            free: 15_100_000_000,
+            total: 16_800_000_000,
+        }),
+    }
+}
+
 /// Everything answers.
 fn well() -> Facts {
     let acme = BTreeMap::from([
@@ -146,6 +169,7 @@ fn well() -> Facts {
             socket: socket(2),
             health: (1..=5).map(|n| (id(n), Health::Answers)).collect(),
             lost: BTreeSet::new(),
+            load: (1..=5).map(|n| (id(n), load(n))).collect(),
         }),
         named: Controller::None,
         heard: BTreeMap::new(),
@@ -301,11 +325,11 @@ Data:
   Fewest spares left     - 0
 
 Node details:
-  10.0.0.1:4500          (up; 5 journals)
-  10.0.0.2:4500          (up; 5 journals; controller)
+  10.0.0.1:4500          (up; 5 journals; cpu 4%; disk <1%; 28.9 GB free)
+  10.0.0.2:4500          (up; 5 journals; controller; cpu 4%; disk <1%; 28.9 GB free)
   10.0.0.3:4500          (up; 5 journals)
   10.0.0.4:4500          (DOWN; 5 journals)
-  10.0.0.5:4500          (up; 5 journals)
+  10.0.0.5:4500          (up; 5 journals; cpu 4%; disk <1%; 28.9 GB free)
 ";
     assert_eq!(text, expected);
     assert_eq!(json["state"], "healing");
@@ -313,8 +337,23 @@ Node details:
     assert_eq!(json["universe"], "0000000000000a11");
     assert_eq!(json["can_lose_nodes"], 0);
     assert_eq!(json["controller"], "10.0.0.2:4500");
-    let four = json!({"node": "10.0.0.4:4500", "state": "down", "heard_by_controller": false, "journals": 5});
+    let four = json!({
+        "node": "10.0.0.4:4500", "state": "down", "heard_by_controller": false, "journals": 5,
+        "load": {
+            "is_old": true, "parosd_cpu_percent": 4.4, "parosd_run_loop_percent": 3.0,
+            "machine_cpu_percent": 10.5, "disk_busy_percent": 0.3, "disk_operations": 1,
+            "disk": {"free_bytes": 28_991_029_248_u64, "total_bytes": 270_553_174_016_u64},
+            "parosd_memory_bytes": 81_000_000,
+            "memory": {"free_bytes": 15_100_000_000_u64, "total_bytes": 16_800_000_000_u64},
+        },
+    });
     assert_eq!(json["nodes"][3], four);
+    // Node 3 measured nothing, and that is no zero.
+    let three = &json["nodes"][2]["load"];
+    assert_eq!(three["is_old"], false);
+    for name in ["parosd_cpu_percent", "disk_busy_percent", "disk", "memory"] {
+        assert!(three[name].is_null(), "{three}");
+    }
     let users = json!({
         "journal": "acme/default/users", "state": "healing", "can_lose_nodes": 0, "spares": 1,
         "reason": "a spare takes the place of a member that is down or lost its disk",
@@ -360,6 +399,16 @@ Node:
   State                  - DOWN
   Controls the cell      - no
   Journals               - 5
+
+Load, when the controller last heard the node:
+  CPU of parosd          - 4% of one core
+  Run loop of parosd     - 3%
+  CPU of the machine     - 10%
+  Disk busy              - <1%
+  Disk operations        - 1 at this time
+  Disk space             - 28.9 GB free of 270 GB
+  Memory of parosd       - 81.0 MB
+  Memory of the machine  - 15.1 GB free of 16.8 GB
 
 Role details:
   paros/cell-00000000000000ce/control  (spare acceptor; spare matchmaker)
@@ -517,6 +566,30 @@ fn the_controller_gives_the_state_of_a_machine() {
     assert_eq!(states, ["up", "up", "DOWN", "unknown", "unknown"]);
 }
 
+#[test]
+fn a_load_is_old_when_the_controller_does_not_hear_the_node() {
+    const TITLE: &str = "\nLoad:\n";
+    const OLD: &str = "\nLoad, when the controller last heard the node:\n";
+    let page = |facts: &Facts| {
+        let level = of_node(2);
+        view(&level, facts).expect("an answer").0
+    };
+    let is_old = |facts: &Facts| page(facts).json["load"]["is_old"].clone();
+    let mut facts = well();
+    assert!(page(&facts).text.contains(TITLE));
+    assert_eq!(is_old(&facts), false);
+    // The tool does not reach the node, and the controller does.
+    facts.asked.insert(socket(2), Asked::Silent);
+    assert!(page(&facts).text.contains(TITLE), "{}", page(&facts).text);
+    assert_eq!(is_old(&facts), false);
+    // The other way round.
+    let mut facts = well();
+    set_health(&mut facts, 2, Health::Silent);
+    facts.heard.insert(id(2), BTreeSet::new());
+    assert!(page(&facts).text.contains(OLD), "{}", page(&facts).text);
+    assert_eq!(is_old(&facts), true);
+}
+
 /// The answer of a node to the tool is a fact. The word of the controller says only that
 /// it heard none.
 #[test]
@@ -533,11 +606,18 @@ fn a_node_that_answers_is_up_when_the_controller_does_not_hear_it() {
     let issue = "Node 10.0.0.3:4500 is up, but the controller does not hear it.";
     assert!(text.contains(issue), "{text}");
     assert!(!text.contains("DOWN"), "{text}");
-    let row = row(&facts, "10.0.0.3:4500");
+    let row = self::row(&facts, "10.0.0.3:4500");
     assert!(row.contains("(up; "), "{row}");
     assert!(row.contains("not heard by the controller"), "{row}");
     let heard = |facts: &Facts| answer(facts).1["nodes"][2]["heard_by_controller"].clone();
     assert_eq!(heard(&facts), false);
+    // The controller gives the load, so the one of a node that it does not hear is old.
+    let mut loaded = facts.clone();
+    let controller = loaded.controller.as_mut().expect("a controller");
+    controller.load.insert(id(3), load(4));
+    assert_eq!(answer(&loaded).1["nodes"][2]["load"]["is_old"], true);
+    let loaded = self::row(&loaded, "10.0.0.3:4500");
+    assert!(!loaded.contains("cpu"), "{loaded}");
     let mut alone = facts.clone();
     alone.controller = None;
     assert_eq!(heard(&alone), json!(null));
@@ -1149,7 +1229,7 @@ fn a_list_that_no_machine_gave_is_never_an_available_cell() {
         assert_eq!(issues(&facts), [unknown]);
         let (text, json) = answer(&facts);
         assert!(
-            text.contains("10.0.0.1:4500          (up; journals unknown)"),
+            text.contains("10.0.0.1:4500          (up; journals unknown; cpu 4%;"),
             "{text}"
         );
         assert_eq!(json["every_journal_is_known"], false);
@@ -1790,4 +1870,29 @@ fn a_journal_says_who_writes_it() {
         assert!(of.text.contains(&line), "{}", of.text);
         assert_eq!(of.json["writer"], json);
     }
+}
+
+#[test]
+fn a_node_says_only_the_load_that_it_measured() {
+    let node = |facts: &Facts, n| {
+        let (answer, _) = view(&of_node(n), facts).expect("an answer");
+        answer
+    };
+    // It is up, and it measured nothing: no longer time gives more.
+    let mut facts = well();
+    let three = node(&facts, 3);
+    assert!(three.text.contains("\nLoad:\n"), "{}", three.text);
+    let absent = three.text.matches("- not measured\n").count();
+    assert_eq!(absent, 8, "{}", three.text);
+    assert!(!three.has_unknown());
+    // No controller gave its load.
+    facts
+        .controller
+        .as_mut()
+        .expect("a controller")
+        .load
+        .clear();
+    let one = node(&facts, 1);
+    assert!(!one.text.contains("Load"), "{}", one.text);
+    assert!(one.json["load"].is_null());
 }
