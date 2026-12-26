@@ -7,7 +7,7 @@ fail-fast = false
 # last leaves the other cores idle, so the long ones start first: the levels of
 # parosd-sim, then its controls and the longest controls of journal-sim.
 [[profile.ci.overrides]]
-filter = 'package(parosd-sim) & binary(campaigns) & test(/^(a_cell|every_fault|restarts_strike)_/)'
+filter = 'package(parosd-sim) & binary(campaigns) & test(/^(a_cell|two_cells|every_fault|restarts_strike)_/)'
 priority = 100
 
 [[profile.ci.overrides]]
