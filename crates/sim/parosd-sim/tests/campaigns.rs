@@ -269,14 +269,11 @@ fn a_machine_that_formats_a_replica_again_turns_red() {
     turns_red(Level::Reboot, Break::ReplicaFormatsAgain, &[rule]);
 }
 
-/// With one replica left of two, the move off the dead machine never ends.
+/// With one replica left of two, the move off the dead machine never ends:
+/// `status` says so, with the state `Healing::Moving`.
 #[test]
 fn a_journal_with_two_replicas_turns_red_when_it_loses_one() {
-    turns_red(
-        Level::Calm,
-        Break::TwoReplicas,
-        &["status:", "changes its members"],
-    );
+    turns_red(Level::Calm, Break::TwoReplicas, &["status:", "Moving,"]);
 }
 
 #[test]
