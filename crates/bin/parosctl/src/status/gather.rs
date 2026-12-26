@@ -44,6 +44,15 @@ pub const FACTS: Duration = Duration::from_secs(8);
 /// caller, the facts, and the addresses that only the cell knows.
 pub const LONGEST: Duration = FACTS.saturating_add(ANSWER.saturating_mul(2));
 
+/// The time that a [`gather()`] with [`LONGEST`] leaves free at its end, for a timer that
+/// wakes late and a clock that runs ahead. Floor: above the two together in moonpool,
+/// 150 ms each.
+const LATE: Duration = Duration::from_millis(300);
+
+/// As [`LATE`], and between the calls for the facts and the last step. A timer later than
+/// this takes time from the last step, and a silent machine is then not known to be down.
+const GAP: Duration = Duration::from_millis(100);
+
 /// The time limits of one [`gather()`].
 #[derive(Clone, Copy)]
 pub(crate) struct Limits {
@@ -64,22 +73,27 @@ impl Limits {
         }
     }
 
-    /// How late the timer of a step can wake, at the most. The steps keep this time
-    /// free, so a late one takes nothing from the next one, and the last one ends in time.
-    fn late(self) -> Duration {
-        self.answer / 40
+    /// When the last step ends, at the latest. The first one began at `started`. A
+    /// command with less time leaves less of it free.
+    fn end(self, started: Duration) -> Duration {
+        let end = (started + self.answer * 2).saturating_add(self.facts);
+        end.saturating_sub(LATE.mul_f64(self.part()))
     }
 
-    /// When the calls for the facts end, at the latest. The first step began at `started`.
+    /// When the calls for the facts end, at the latest.
     fn end_of_facts(self, started: Duration) -> Duration {
-        let end = (started + self.answer).saturating_add(self.facts);
-        end.saturating_sub(self.late() * 2)
+        let gap = GAP.mul_f64(self.part());
+        self.end(started).saturating_sub(self.answer + gap)
     }
 
     /// How long the last step can take when it begins at `now`: `answer`, or what is left.
     fn last(self, started: Duration, now: Duration) -> Duration {
-        let end = (started + self.answer * 2).saturating_add(self.facts);
-        end.saturating_sub(now + self.late()).min(self.answer)
+        self.end(started).saturating_sub(now).min(self.answer)
+    }
+
+    /// The part of its usual time that a step has.
+    fn part(self) -> f64 {
+        self.answer.div_duration_f64(ANSWER)
     }
 
     /// Whether a step has less than its usual time.
