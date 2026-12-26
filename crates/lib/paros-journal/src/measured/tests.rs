@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
 use paros_consensus::NodeId;
+use paros_consensus::membership::MatchmakerId;
 use paros_metrics::{MemoryMetrics, check_definitions};
 
 use super::*;
@@ -135,6 +136,31 @@ fn a_write_is_counted_by_its_outcome_and_its_time() {
         assert_eq!((answer.read, answer.found), (soon, Scrubbed::Damage));
     }
     assert_eq!(seen(), [2, 1, 40_000_001, 2]);
+}
+
+/// The names of the series: a dashboard holds them, so a new name for a role
+/// in a report must not change them unseen.
+#[test]
+fn the_name_of_a_role_is_a_label() {
+    let roles = [
+        Role::Node(NodeId(1)),
+        Role::Matchmaker(MatchmakerId(1)),
+        Role::Controller(NodeId(1)),
+        Role::Batcher(1),
+        Role::Unbatcher(1),
+        Role::ProxyLeader(1),
+        Role::Replica(1),
+    ];
+    let names = [
+        "node",
+        "matchmaker",
+        "controller",
+        "batcher",
+        "unbatcher",
+        "proxy leader",
+        "replica",
+    ];
+    assert_eq!(roles.map(Role::name), names);
 }
 
 /// A network that gives back what it sent, and fails at an address.

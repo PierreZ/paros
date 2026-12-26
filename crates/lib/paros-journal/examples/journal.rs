@@ -29,7 +29,7 @@ use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId};
 use paros_consensus::{NodeId, Value};
 use paros_journal::config::{Address, JournalConfig, Replication};
 use paros_journal::handle::{CallError, Handle};
-use paros_journal::measured::STORE_WRITES;
+use paros_journal::measured::{NETWORK_PACKETS, STORE_WRITES};
 use paros_journal::ports::Clock;
 use paros_journal::task::{Policy, TaskError};
 use paros_journal::wire::{ChangeRefusal, RetireWait};
@@ -112,6 +112,21 @@ fn numbers(machines: &Machines) {
         assert!(durable > 0, "a {role} wrote to its disk");
         assert_eq!(writes(role, "failed"), 0, "no disk of a {role} failed");
     }
+    let packets = |role, way| {
+        let value = machines
+            .metrics
+            .value(NETWORK_PACKETS.definition(), &[role, way, "ok"]);
+        value.expect("a task of this role ran")
+    };
+    let mut sent = 0;
+    for role in ["node", "matchmaker", "controller", "batcher", "unbatcher"] {
+        let (out, back) = (packets(role, "sent"), packets(role, "received"));
+        println!("   packets of a {role}: {out} sent, {back} received");
+        assert!(out > 0 && back > 0, "a {role} speaks with the others");
+        sent += out;
+    }
+    // The wire of a machine that stopped takes a packet and drops it.
+    println!("   {sent} packets in all, some to a machine that stopped");
 }
 
 /// The four calls of the handle, each with what it shows.

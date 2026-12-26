@@ -2,8 +2,8 @@
 //!
 //! [`MeasuredStorage`] and [`MeasuredNetwork`] wrap what a program gives to a
 //! task, and record into any [`Metrics`]: Prometheus, a map in memory, or
-//! nothing. Each one gives every call and every answer through as it is, so a
-//! task does the same work with and without it.
+//! nothing. Each one gives every call and every answer through as it is. The
+//! storage also reads its clock two times for each write.
 //!
 //! No label names a journal or a machine: a program with a thousand journals
 //! has as many series as a program with one.
@@ -42,9 +42,17 @@ pub static STORE_SLOW_WRITES: Counter<1> = Counter::new(
 );
 
 /// `paros.network.packets`
+///
+/// To see a machine that is cut off, look at the packets it received: they
+/// stop. A `failed` one says something else. A packet that failed to leave had
+/// a bad address or did not fit, and a `receive` that failed is the end of the
+/// network of the task, and of the task.
+///
+/// The packets of a [`Handle`](crate::handle::Handle) are not here: it is a
+/// client, not a task.
 pub static NETWORK_PACKETS: Counter<3> = Counter::new(
     "paros.network.packets",
-    "Packets of the journals. One that was sent may still be lost on its way.",
+    "Packets of the tasks of the journals. Sent means given to the network, so a task that is cut off still sends, and receives nothing.",
     Unit::Count,
     &["role", "direction", "outcome"],
 );
@@ -69,6 +77,8 @@ fn outcome<T>(result: &io::Result<T>) -> &'static str {
 
 /// A [`Storage`] that records each write once its outcome is known. A write
 /// that is dropped before its end, because its task stopped, is not recorded.
+/// A write that hangs shows in no number until the limit of the storage ends it
+/// ([`Tunables::storage_timeout`](crate::config::Tunables::storage_timeout)).
 #[derive(Debug)]
 pub struct MeasuredStorage<S, C, M> {
     storage: S,
@@ -81,6 +91,10 @@ pub struct MeasuredStorage<S, C, M> {
 impl<S: Storage, C: Clock, M: Metrics> MeasuredStorage<S, C, M> {
     /// Counts the writes of `storage`, the store of a `role`. A write that
     /// takes longer than `slow` is a slow one.
+    ///
+    /// `clock` measures the writes. A simulated clock that drifts moves at each
+    /// read, so the times hold its drift, and the run is not the same as one
+    /// with no wrapper. A clock with no drift avoids both.
     pub fn new(storage: S, clock: C, metrics: M, role: Role, slow: Duration) -> Self {
         let store = role.name();
         // A series that starts at zero shows its first failure to an alert.
