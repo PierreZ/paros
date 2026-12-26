@@ -441,6 +441,8 @@ pub(crate) struct InForce {
     pub(crate) index: Vec<(IndexRole, MachineId, bool)>,
     /// The machine of each controller.
     pub(crate) controllers: Vec<MachineId>,
+    /// The machine of the node that leads, when one leads.
+    pub(crate) leader: Option<MachineId>,
 }
 
 impl InForce {

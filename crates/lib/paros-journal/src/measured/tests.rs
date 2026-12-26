@@ -6,7 +6,9 @@ use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
 use paros_consensus::contract::reply::Reply;
-use paros_consensus::journal::{ClientId, JournalState, RequestId, Seq};
+use paros_consensus::journal::{
+    ClientId, Entry, JournalState, LeaderUuid, Op, Request, RequestId, Seq,
+};
 use paros_consensus::membership::MatchmakerId;
 use paros_consensus::{NodeId, Slot};
 use paros_metrics::{MemoryMetrics, check_definitions};
@@ -202,7 +204,7 @@ fn an_answer_to_a_client_is_counted_by_its_outcome() {
     let counts = || ANSWERS.map(|one| metrics.value(CALLS.definition(), &[one]));
     assert_eq!(
         counts(),
-        [Some(0); 5],
+        [Some(0); 3],
         "each series is there from the start"
     );
     let answer = |answer| Packet::Answer { id: 1, answer };
@@ -226,11 +228,22 @@ fn an_answer_to_a_client_is_counted_by_its_outcome() {
         ends(accepted),
         ends(Outcome::Refused(view)),
         ends(Outcome::TruncateRefused(view)),
+        answer(ClientAnswer::Truncated(view)),
         answer(ClientAnswer::SteppedDown),
         answer(ClientAnswer::NotLeader(None, None)),
         answer(ClientAnswer::Busy),
         answer(ClientAnswer::NotServed),
-        // Between two tasks.
+        // Between two tasks: a batcher sends the requests again.
+        Packet::NotLeader {
+            from: NodeId(1),
+            hint: None,
+            at: None,
+            requests: vec![Request::anonymous(Op::Write(Entry {
+                leader: LeaderUuid(1),
+                seq: Seq(0),
+                records: Vec::new(),
+            }))],
+        },
         Packet::AskFeedback {
             reply_to: client.clone(),
             ask: 1,
@@ -238,11 +251,11 @@ fn an_answer_to_a_client_is_counted_by_its_outcome() {
     ] {
         send(packet).expect("sent");
     }
-    assert_eq!(counts(), [2, 2, 1, 1, 1].map(Some));
+    assert_eq!(counts(), [1, 3, 1].map(Some));
     // A client that is gone got no answer.
     let gone = Address::from("gone");
-    now(network.send(&gone, answer(ClientAnswer::Busy))).expect_err("nobody is there");
-    assert_eq!(counts(), [2, 2, 1, 1, 1].map(Some));
+    now(network.send(&gone, answer(ClientAnswer::NotServed))).expect_err("nobody is there");
+    assert_eq!(counts(), [1, 3, 1].map(Some));
 }
 
 #[test]

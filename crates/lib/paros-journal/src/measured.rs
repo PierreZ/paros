@@ -60,12 +60,14 @@ pub static NETWORK_PACKETS: Counter<3> = Counter::new(
 
 /// `paros.journal.calls`
 ///
-/// The result of a write comes from the task that sends it to its client: a
-/// node, a replica or an unbatcher. `not_held` is a page or a retirement that
-/// must be asked again. A call that gets no answer is in no number here.
+/// What a client asks of a journal: a write, a truncate, a new writer, and each
+/// page of a read. The answer to a change comes from the task that sends it to the
+/// client: a node, a replica or an unbatcher. `not_held` is a page that the client
+/// asks of another node. The calls of an operator and of the journal controllers
+/// are not here, nor what a node gives back to a batcher: the client sees neither.
 pub static CALLS: Counter<1> = Counter::new(
     "paros.journal.calls",
-    "Calls of the clients of the journals that the tasks answered, and how.",
+    "Writes, truncates, claims and pages of reads that the tasks answered to clients, and how. One with no answer is in no number here.",
     Unit::Count,
     &["outcome"],
 );
@@ -85,47 +87,34 @@ const FAILED: &str = "failed";
 const SENT: &str = "sent";
 const RECEIVED: &str = "received";
 
-const ANSWERS: [&str; 5] = [OK, "refused", "not_leader", "busy", "not_held"];
+const REFUSED: &str = "refused";
+const NOT_HELD: &str = "not_held";
+const ANSWERS: [&str; 3] = [OK, REFUSED, NOT_HELD];
 
-/// How a write or a truncate of a client ended.
-fn result(outcome: &Outcome) -> &'static str {
-    match outcome {
-        Outcome::Accepted { .. }
-        | Outcome::Duplicate { .. }
-        | Outcome::Leader(_)
-        | Outcome::Trimmed(_) => OK,
-        Outcome::Repeat(first) => result(first),
-        Outcome::Refused(_)
-        | Outcome::Truncated(_)
-        | Outcome::LeaderRefused(_)
-        | Outcome::TruncateRefused(_)
-        | Outcome::Stale => ANSWERS[1],
-    }
-}
-
-/// How `packet` answers calls, and how many: `None` for a packet between tasks.
-fn answers(packet: &Packet) -> Option<(&'static str, usize)> {
-    let [_, refused, not_leader, busy, not_held] = ANSWERS;
-    let answer = match packet {
-        Packet::NotLeader { requests, .. } => return Some((not_leader, requests.len())),
-        Packet::Reply(reply) => result(&reply.outcome),
+/// How `packet` answers what a client asked of the journal: `None` when it does not.
+fn answers(packet: &Packet) -> Option<&'static str> {
+    match packet {
+        Packet::Reply(reply) => Some(match &reply.outcome {
+            Outcome::Accepted { .. }
+            | Outcome::Duplicate { .. }
+            | Outcome::Leader(_)
+            | Outcome::Trimmed(_) => OK,
+            // No reply has one of the last two (`Reply::outcome`).
+            Outcome::Refused(_)
+            | Outcome::Truncated(_)
+            | Outcome::LeaderRefused(_)
+            | Outcome::TruncateRefused(_)
+            | Outcome::Repeat(_)
+            | Outcome::Stale => REFUSED,
+        }),
         Packet::Answer { answer, .. } => match answer {
-            ClientAnswer::Records { .. }
-            | ClientAnswer::Truncated(_)
-            | ClientAnswer::Members(_)
-            | ClientAnswer::Reconfiguring(_)
-            | ClientAnswer::HandingOver(_)
-            | ClientAnswer::Retired
-            | ClientAnswer::SteppedDown
-            | ClientAnswer::Adopted => OK,
-            ClientAnswer::ChangeRefused(_) => refused,
-            ClientAnswer::NotLeader(..) => not_leader,
-            ClientAnswer::Busy => busy,
-            ClientAnswer::NotServed | ClientAnswer::RetireWaits(_) => not_held,
+            ClientAnswer::Records { .. } => Some(OK),
+            ClientAnswer::Truncated(_) => Some(REFUSED),
+            ClientAnswer::NotServed => Some(NOT_HELD),
+            _ => None,
         },
-        _ => return None,
-    };
-    Some((answer, 1))
+        _ => None,
+    }
 }
 
 fn outcome<T>(result: &io::Result<T>) -> &'static str {
@@ -230,8 +219,8 @@ impl<N: Network, M: Metrics> Network for MeasuredNetwork<N, M> {
         let answered = answers(&packet);
         let sent = self.network.send(to, packet).await;
         self.count(SENT, &sent);
-        if let (Some((outcome, calls)), Ok(())) = (answered, &sent) {
-            CALLS.add(&self.metrics, [outcome], calls as u64);
+        if let (Some(outcome), Ok(())) = (answered, &sent) {
+            CALLS.add(&self.metrics, [outcome], 1);
         }
         sent
     }

@@ -37,7 +37,7 @@
 //!   `opens-old`,
 //!   `opens-by-name-alone`, `lists-an-old-state`, `stores-another-value`,
 //!   `forgets-a-record`, `init-changes-the-plan`, `serves-any-cell`,
-//!   `names-no-cell`, `forgets-a-store`, `keeps-a-call`,
+//!   `names-no-cell`, `forgets-a-store`, `keeps-a-call`, `keeps-a-lead`, `hides-a-wait`,
 //!   `hides-the-controller`.
 
 use std::process::ExitCode;
@@ -82,7 +82,7 @@ fn main() -> ExitCode {
              |never-truncates|truncates-at-once|stops-with-no-fault\
              |never-seats|never-books|few-spares|opens-old\
              |opens-by-name-alone|lists-an-old-state|stores-another-value|forgets-a-record\
-             |init-changes-the-plan|serves-any-cell|names-no-cell|forgets-a-store|keeps-a-call|hides-the-controller \
+             |init-changes-the-plan|serves-any-cell|names-no-cell|forgets-a-store|keeps-a-call|keeps-a-lead|hides-a-wait|hides-the-controller \
              <level> <seeds> [<machines>] \
              | cell replay|replay-beside|replay-waves|replay-aimed|replay-replaces <level> <seed> [<machines>] \
              | cell judge <report>..."

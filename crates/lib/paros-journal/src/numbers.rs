@@ -21,7 +21,7 @@ use paros_metrics::{Counter, Definition, Held, Metrics, Unit, UpDown};
 /// `paros.journal.writes`
 pub static WRITES: Counter<1> = Counter::new(
     "paros.journal.writes",
-    "Batches that a leader proposed: chosen, or dropped when it stopped to wait for them. A dropped one can still be chosen later.",
+    "Batches that a leader proposed: chosen, when it applied them, or dropped, when it stopped to wait. A dropped one can still be chosen later.",
     Unit::Count,
     &["outcome"],
 );
@@ -29,7 +29,7 @@ pub static WRITES: Counter<1> = Counter::new(
 /// `paros.journal.write.time`
 pub static WRITE_TIME: Counter = Counter::new(
     "paros.journal.write.time",
-    "Time from the arrival of each chosen batch at its leader until the leader knew that it was chosen.",
+    "Time from the arrival of each chosen batch at its leader until the leader applied it. The leader applies in order, so one late batch delays the ones after it.",
     Unit::Nanoseconds,
     &[],
 );
@@ -37,7 +37,7 @@ pub static WRITE_TIME: Counter = Counter::new(
 /// `paros.journal.writes.waiting`
 pub static WRITES_WAITING: UpDown = UpDown::new(
     "paros.journal.writes.waiting",
-    "Batches that a leader proposed and that are not chosen yet.",
+    "Batches that a leader proposed and did not apply yet. A node that lost its place keeps them for a moment.",
     Unit::Count,
     &[],
 );
@@ -77,7 +77,7 @@ pub static CALLS_HELD_LIMIT: UpDown<1> = UpDown::new(
 /// `paros.journal.campaigns`
 pub static CAMPAIGNS: Counter = Counter::new(
     "paros.journal.campaigns",
-    "Times that a node tried to become the leader of its journal.",
+    "Rounds that a node opened to become the leader of its journal, or, as the leader, to move it.",
     Unit::Count,
     &[],
 );

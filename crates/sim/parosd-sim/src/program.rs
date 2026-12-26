@@ -929,6 +929,7 @@ impl Runtime {
                 .map(|(id, on)| (u64::from(matchmaker_task(id).0), on))
                 .collect();
             let settle = self.settle(cell, booking);
+            let leader = settle.leads().and_then(|id| nodes.get(&id.0).copied());
             let now: BTreeSet<u64> = settle.members().iter().map(|id| id.0).collect();
             let set: BTreeSet<u64> = settle.matchmakers().iter().map(|id| id.0).collect();
             let split = |all: BTreeMap<u64, MachineId>, now: &BTreeSet<u64>| {
@@ -963,6 +964,7 @@ impl Runtime {
                 lost_nodes,
                 lost_matchmakers,
                 controllers: booking.controllers.values().copied().collect(),
+                leader,
             }
         };
         let mut all = vec![

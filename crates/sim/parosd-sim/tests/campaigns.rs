@@ -592,7 +592,6 @@ fn numbers_with_no_controller_turn_red() {
 
 #[test]
 fn a_node_that_leads_for_ever_in_the_numbers_turns_red() {
-    // Every seed shows it: the first leader of a journal rarely leads to the end.
     let campaign = || Campaign::new(Level::Calm, 2);
     turn_red(campaign, Break::KeepsALead, &["numbers:", "nodes lead"]);
 }

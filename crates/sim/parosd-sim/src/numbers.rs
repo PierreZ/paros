@@ -12,7 +12,8 @@
 //!   controller, and each one says the tenants, the journals and the tasks that
 //!   there are, and how far it read.
 //!
-//! - **A wait shows, and its reason.** One node leads each journal. A controller of a
+//! - **A wait shows, and its reason.** Each machine says how many
+//!   journals a node of it leads. A controller of a
 //!   journal waits while a member is down and no spare can take its place, and
 //!   for nothing else.
 //!
@@ -243,11 +244,23 @@ pub(crate) fn false_wait(
     journals: &[InForce],
     machines: &BTreeMap<String, Arc<Numbers>>,
 ) -> Option<String> {
-    let mut leads = 0;
+    if let Some(one) = journals.iter().find(|one| one.leader.is_none()) {
+        return Some(format!("no node leads {}", one.name));
+    }
     for (ip, numbers) in machines {
         let kept = numbers.kept.as_ref()?;
-        leads += kept.total(LEADS.definition());
-        let here = |on: &&MachineId| cell.machines()[on].socket.ip().to_string() == *ip;
+        // The seats of a lost machine stay in the booking, at the address of the
+        // machine that took its place.
+        let here = |on: &&MachineId| {
+            let machine = &cell.machines()[on];
+            machine.in_service && machine.socket.ip().to_string() == *ip
+        };
+        let leaders = journals.iter().filter_map(|one| one.leader.as_ref());
+        let leads = leaders.filter(here).count() as i128;
+        let says = kept.total(LEADS.definition());
+        if says != leads {
+            return Some(format!("{ip}: {says} nodes lead, and it is {leads}"));
+        }
         let waits = |reason| -> i128 {
             let waits = journals
                 .iter()
@@ -255,23 +268,17 @@ pub(crate) fn false_wait(
                 .map(|one| one.controllers.iter().filter(here).count() as i128);
             waits.sum()
         };
-        let (nodes, matchmakers) = (waits(NO_SPARE), waits(NO_SPARE_MATCHMAKER));
+        let there = [waits(NO_SPARE), waits(NO_SPARE_MATCHMAKER)];
         let says = |reason| kept.value(HOLDING.definition(), &[reason]).unwrap_or(0);
         let said = [says(NO_SPARE), says(NO_SPARE_MATCHMAKER)];
         let all = kept.total(HOLDING.definition());
-        if said != [nodes, matchmakers] || all != nodes + matchmakers {
+        if said != there || all != there.iter().sum() {
             return Some(format!(
-                "{ip}: {all} controllers wait, {said:?} for a spare (node, matchmaker), and it is {:?}",
-                [nodes, matchmakers]
+                "{ip}: {all} controllers wait, {said:?} for a spare (node, matchmaker), and it is {there:?}"
             ));
         }
     }
-    (leads != journals.len() as i128).then(|| {
-        format!(
-            "{leads} nodes lead, and there are {} journals",
-            journals.len()
-        )
-    })
+    None
 }
 
 /// It records as [`MemoryMetrics`] does, unless a break changes it.

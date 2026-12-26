@@ -236,6 +236,8 @@ struct Node<'a, S, N, C, M: Metrics> {
     /// ([`Node::drain_and_open_page`]): the core may have one more.
     drained: bool,
     numbers: NodeNumbers<M>,
+    /// The round of the last campaign in `numbers`.
+    counted: u64,
 }
 
 /// What the loop does after an input.
@@ -340,6 +342,7 @@ where
     drop(image);
     shard::boot_node(config, id, core.acceptor().promised());
     let spare = !core.is_acceptor();
+    let started = core.ballot().round;
     let patience = Patience::new(
         config.tunables.election_ticks,
         config.tunables.election_doublings,
@@ -373,6 +376,7 @@ where
         drawn: None,
         gc_hold: None,
         drained: false,
+        counted: started,
         numbers: NodeNumbers::new(metrics, config.tunables.held_calls),
     };
     // The configurations that the node stores name the nodes that joined
@@ -657,8 +661,9 @@ where
     /// long as that range.
     fn election_range(&mut self) -> Option<(u64, u64)> {
         let ballot = self.core.ballot();
-        if ballot.node == self.id && self.patience.campaigned(ballot) {
-            self.numbers.campaigned();
+        self.count_campaign();
+        if ballot.node == self.id {
+            self.patience.campaigned(ballot);
         }
         if self.core.is_leader() {
             self.lasts |= self.patience.led(ballot, self.core.ticks());
@@ -682,6 +687,16 @@ where
             self.drawn = Some(place);
             self.patience.range(place == Place::Spare)
         })
+    }
+
+    /// Counts the campaign that this node opened, if it is a new one: a round
+    /// of its own.
+    fn count_campaign(&mut self) {
+        let ballot = self.core.ballot();
+        if ballot.node == self.id && ballot.round > self.counted {
+            self.counted = ballot.round;
+            self.numbers.campaigned();
+        }
     }
 
     /// Declares to a simulation the configurations in force, when this
@@ -1250,6 +1265,8 @@ where
         self.core.resend_gc();
         self.last_beat.age(&self.core);
         self.core.tick();
+        // Before a packet of a rival can end the campaign.
+        self.count_campaign();
         let now = self.core.ticks();
         let keep = self.config.tunables.pending_ticks;
         let fresh = |since: u64| now.saturating_sub(since) <= keep;

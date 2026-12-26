@@ -61,13 +61,21 @@ groups:
           action: "The journal heals by itself when it has a spare, and `parosctl status cell` says when it did. If it stays, add a machine. A second time on the same machine is a bad disk."
 
       # One alert for the cell: each controller of the journal says the same.
-      # Only the reasons that a person can end: a journal passes the others while it heals.
       - alert: ParosJournalCannotHeal
         expr: max by (reason) (paros_journal_holding{reason=~"no_spare|no_spare_matchmaker"}) > 0
         for: 5m
         annotations:
           summary: "A journal lost a member, and no machine can take its place ({{ $labels.reason }})"
           action: "`parosctl status cell` names the journals and the machines. Start a machine that is down, or add a new one: the journal then heals by itself."
+
+      # The journal cannot heal by itself from these, and it can be down. A machine
+      # that is cut off from the others says the same.
+      - alert: ParosJournalTooFewNodes
+        expr: max by (reason) (paros_journal_holding{reason=~"no_leader|phase1_lost|matchmakers"}) > 0
+        for: 5m
+        annotations:
+          summary: "Too few members of a journal answer its controller ({{ $labels.reason }}): it cannot heal, and it may take no write"
+          action: "Start the machines that are down, on their disks. `parosctl status cell` names them. If all of them run, look at the network between them."
 
       - alert: ParosDiskAlmostFull
         expr: paros_disk_free_bytes < 0.1 * paros_disk_size_bytes

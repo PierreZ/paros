@@ -153,6 +153,31 @@ tests:
       - expr: count by (reason) (ALERTS{alertname="ParosJournalCannotHeal", alertstate="firing"})
         eval_time: 10m
         exp_samples: [{labels: '{reason="no_spare"}', value: 1}]
+      - expr: count(ALERTS{alertname="ParosJournalCannotHeal", alertstate="firing"})
+        eval_time: 5m
+        exp_samples: []
+
+  - name: journals with too few members for five minutes, and one that settles
+    interval: 15s
+    input_series:
+      - {series: 'paros_journal_holding{instance="1", reason="phase1_lost"}', values: "0x4 1x60"}
+      - {series: 'paros_journal_holding{instance="2", reason="phase1_lost"}', values: "0x4 1x60"}
+      - {series: 'paros_journal_holding{instance="3", reason="matchmakers"}', values: "0x4 1x60"}
+      - {series: 'paros_journal_holding{instance="4", reason="no_leader"}', values: "0x4 1x60"}
+      - {series: 'paros_journal_holding{instance="2", reason="unsettled"}', values: "1x60"}
+    promql_expr_test:
+      - expr: count by (reason) (ALERTS{alertname="ParosJournalTooFewNodes", alertstate="firing"})
+        eval_time: 10m
+        exp_samples:
+          - {labels: '{reason="phase1_lost"}', value: 1}
+          - {labels: '{reason="matchmakers"}', value: 1}
+          - {labels: '{reason="no_leader"}', value: 1}
+      - expr: count(ALERTS{alertname="ParosJournalTooFewNodes", alertstate="firing"})
+        eval_time: 5m
+        exp_samples: []
+      - expr: count(ALERTS{alertname=~"ParosJournalCannotHeal"})
+        eval_time: 10m
+        exp_samples: []
 
   - name: a disk that is almost full
     interval: 15s
@@ -173,3 +198,6 @@ tests:
       - expr: count(ALERTS{alertname="ParosMemoryAlmostFull", alertstate="firing"})
         eval_time: 10m
         exp_samples: [{labels: "{}", value: 1}]
+      - expr: count(ALERTS{alertname="ParosMemoryAlmostFull", alertstate="firing"})
+        eval_time: 4m
+        exp_samples: []
