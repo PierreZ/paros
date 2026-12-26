@@ -117,7 +117,9 @@
 //!   target may lose its store before it takes the bootstrap, and a
 //!   holder past a quorum of holders may lose it too (#1841 (a later
 //!   owner cannot bootstrap a chosen set again), `Keep = "booking"` of
-//!   `301b57d:specs/tla/handover-rebuild/`). Once every member of a
+//!   `301b57d:specs/tla/handover-rebuild/`). When the owner restarts, its
+//!   next run keeps each target of the last one that the old set can still
+//!   choose (`book_owner`). Once every member of a
 //!   later set serves it, every controller ends the bookings of the
 //!   generations below, and ends them again for each replaced generation
 //!   that a matchmaker reported since: a controller that restarted with a
@@ -166,10 +168,10 @@
 //! not to the task that declared them (`Ledger`): a node that restarted,
 //! retired or lost its disk leaves its registrations, and a floor that any
 //! node knows ends every registration below it, whoever declared it. A
-//! caller ends the bookings of its earlier runs at the same address; a
-//! booking of a caller that never calls again stays until the node of its
-//! fence promises a ballot above the fence (`docs/design/known-limits.md`,
-//! L30).
+//! caller of a move of the nodes ends the bookings of its earlier runs at
+//! the same address; a booking of a caller that never calls again stays
+//! until the node of its fence promises a ballot above the fence
+//! (`docs/design/known-limits.md`, L30).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -219,7 +221,8 @@ pub(crate) struct Ledger {
     served: Option<(u64, Vec<MatchmakerId>)>,
     /// The booking of each matchmaker owner whose shards stand: the owner
     /// and the generation that it replaces. It stays when the owner goes
-    /// down: its next run at the same address adds its targets to it.
+    /// down: its next run at the same address adds its targets to it
+    /// ([`book_owner`]).
     owners: BTreeMap<(Address, MatchmakerGeneration), OwnerBooking>,
     /// Each booking whose shard stands: the caller, the fence and the
     /// target, with the nodes of the target on their hosts.
@@ -1964,6 +1967,17 @@ pub(crate) struct BookedTarget {
     pub(crate) holders: BTreeSet<MatchmakerId>,
     /// The size of the smallest quorum of the target.
     pub(crate) quorum: usize,
+    /// Whether the owner knows that the old set chose the target.
+    pub(crate) chosen: bool,
+}
+
+impl BookedTarget {
+    /// Whether the old set can choose the target after the run that booked
+    /// it went down: an owner opens the decree only once a quorum of the
+    /// target took its bootstrap.
+    fn outlives_its_run(&self) -> bool {
+        self.chosen || self.holders.len() >= self.quorum
+    }
 }
 
 /// What an owner books for the handovers of one generation that it drives
@@ -1982,9 +1996,8 @@ pub(crate) struct OwnerBooking {
 }
 
 impl OwnerBooking {
-    /// Adds `target`, or lowers the slack of the target with the same
-    /// members and adds the holders of `target` to it. Whether the booking
-    /// changed.
+    /// Adds `target`, or joins it with the target of the same members: the
+    /// smaller slack and all the holders. Whether the booking changed.
     fn add(&mut self, target: BookedTarget) -> bool {
         assert!(
             target.holders.is_subset(&target.members),
@@ -1997,6 +2010,7 @@ impl OwnerBooking {
         };
         let before = (booked.slack, booked.holders.len());
         booked.slack = booked.slack.min(target.slack);
+        booked.chosen |= target.chosen;
         booked.holders.extend(target.holders);
         before != (booked.slack, booked.holders.len())
     }
@@ -2043,15 +2057,15 @@ impl OwnerBooking {
 
 /// Adds `target` to the booking of the owner at `by` for the handovers from
 /// the set of `generation` ([`OwnerBooking`]), and declares the booking when
-/// it changed: the shard of its targets, from
-/// which the faults take at most the smallest slack, and the shard of the
-/// holders of their bootstraps, from which they take at most as many as
-/// leaves a quorum of each target among its holders. Returns whether the
-/// booking changed.
+/// it changed: the shard of its targets, from which the faults take at most
+/// the smallest slack, and the shard of the holders of their bootstraps, from
+/// which they take at most as many as leaves a quorum of each target among
+/// its holders. Returns whether the booking changed.
 ///
-/// The booking holds the targets of every run of the owner until
-/// [`end_matchmaker_owner_booking`]: the old set can still choose the
-/// target of a run that went down.
+/// The booking stays when the owner goes down, until
+/// [`end_matchmaker_owner_booking`]. The first booking of a `new_run` drops
+/// only the targets of earlier runs that the old set can never choose
+/// ([`BookedTarget::outlives_its_run`]).
 ///
 /// A holder can lose its store after its ack and before this declaration
 /// (past a quorum of holders). The engine reads each named copy when a
@@ -2063,11 +2077,17 @@ pub(crate) fn book_owner(
     by: &Address,
     generation: MatchmakerGeneration,
     target: BookedTarget,
+    new_run: bool,
     host: &impl Fn(&Address) -> String,
 ) -> bool {
     let changed = with_ledger(config.journal, |ledger| {
         let booking = ledger.owners.entry((by.clone(), generation)).or_default();
-        booking.add(target).then(|| booking.clone())
+        let before = booking.targets.len();
+        if new_run {
+            booking.targets.retain(BookedTarget::outlives_its_run);
+        }
+        let dropped = booking.targets.len() < before;
+        (booking.add(target) || dropped).then(|| booking.clone())
     });
     let Some(booking) = changed.flatten() else {
         return false;
@@ -2331,7 +2351,47 @@ pub(crate) mod tests {
             slack,
             holders: ids(holders),
             quorum,
+            chosen: false,
         }
+    }
+
+    /// The next run of an owner keeps a target of its last run only when the
+    /// old set can still choose it.
+    #[test]
+    fn a_new_run_keeps_only_the_targets_that_can_be_chosen() {
+        let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _clear = ClearSink::install(Box::new(Whole(std::rc::Rc::clone(&calls))));
+        let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmakers = [1, 2, 3, 4, 5].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let config = JournalConfig::new(JournalId(1), nodes, matchmakers);
+        let host = |address: &Address| address.0.clone();
+        let by = Address::from("controller");
+        let first = MatchmakerGeneration(0);
+        let book = |target, new_run| book_owner(&config, &by, first, target, new_run, &host);
+        let targets = || {
+            let booked = with_ledger(config.journal, |ledger| {
+                ledger.owners[&(by.clone(), first)].targets.clone()
+            });
+            booked.expect("a simulation runs")
+        };
+        let own = target(&[1, 2, 3], 1, 2, &[]);
+        let below = target(&[1, 2, 4], 1, 2, &[4]);
+        let proposed = target(&[1, 2, 5], 1, 2, &[1, 5]);
+        let chosen = BookedTarget {
+            chosen: true,
+            ..target(&[2, 4, 5], 0, 2, &[])
+        };
+        assert!(book(below.clone(), true));
+        assert!(book(proposed.clone(), false));
+        assert!(book(chosen.clone(), false));
+        assert_eq!(targets(), [below, proposed.clone(), chosen.clone()]);
+        assert!(book(own.clone(), true));
+        assert_eq!(targets(), [proposed.clone(), chosen.clone(), own.clone()]);
+        // A run that books only what stands declares the shards again when
+        // it dropped a target.
+        assert!(book(proposed.clone(), true));
+        assert_eq!(targets(), [proposed.clone(), chosen]);
+        assert!(!book(proposed, true), "nothing changed");
     }
 
     #[test]
@@ -3897,7 +3957,7 @@ pub(crate) mod tests {
         let by = Address::from("controller");
         let first = MatchmakerGeneration(0);
         let booked = target(&[0, 1, 2], 1, 2, &[0, 1]);
-        assert!(book_owner(&config, &by, first, booked, &host));
+        assert!(book_owner(&config, &by, first, booked, true, &host));
         take();
 
         lose_matchmaker(&config, MatchmakerId(0));
@@ -4004,6 +4064,7 @@ pub(crate) mod tests {
             &by,
             MatchmakerGeneration(0),
             booked,
+            true,
             &host
         ));
         // The handover booking of an operator.

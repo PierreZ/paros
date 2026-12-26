@@ -422,6 +422,8 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     when the owner goes down before it declares the set (#1841 (a later owner cannot bootstrap a
     chosen set again); `rebuild`, `rebuild_owners` and `rebuild_two` pass with that booking, and
     the control `knower_two`, which books a frozen quorum of the set before instead, fails).
+    The next run of the owner keeps that booking for each target that took a quorum of its
+    bootstraps: the old set can still choose it.
     Every controller declares the set in force once each of its members serves it, and then
     ends the bookings and the set shards
     below it: when a decree adopted the vote of another owner, no owner knows the holders until

@@ -648,13 +648,37 @@ fn a_restarted_controller_keeps_the_target_of_its_last_run() {
         let mut world = start();
         world.deliver_some(cut, 0);
         world.stop(100);
+        let told = |world: &World| {
+            let mut successors = world.matchmakers.values().filter_map(Matchmaker::successor);
+            successors.any(|set| set.contains(MatchmakerId(5)))
+        };
+        let before = told(&world);
         world.boot(100, 7_000);
         world.run(100, &first, [0, 1, 2, 3, 4]);
         world.settle(0);
-        let mut successors = world.matchmakers.values().filter_map(Matchmaker::successor);
-        adopted += usize::from(successors.any(|set| set.contains(MatchmakerId(5))));
+        adopted += usize::from(!before && told(&world));
     }
     assert!(adopted > 0, "a next run adopts the target of the last one");
+}
+
+/// The booking of two runs of one controller, with a target each, ends
+/// once the chosen set serves.
+#[test]
+fn a_booking_of_two_runs_ends() {
+    let config = journal_of_five();
+    let first = MatchmakerSet::new(MatchmakerGeneration(0), (0..5).map(MatchmakerId).collect());
+    for cut in 0..=2 * steps_of_one_handover() {
+        let mut world = World::recorded(&config);
+        world.boot(100, 1);
+        world.run(100, &first, [0, 2, 3, 4, 5]);
+        world.deliver_some(cut, 0);
+        world.stop(100);
+        world.boot(100, 7_000);
+        world.run(100, &first, [0, 1, 2, 3, 4]);
+        world.settle(0);
+        let chosen = world.chosen();
+        world.assert_shards_settled(&chosen);
+    }
 }
 
 #[test]

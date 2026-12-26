@@ -563,9 +563,10 @@ impl<N: Network> Controller<'_, N> {
     /// they keep the state of the chosen set until a later owner declares
     /// it, also when this run goes down before it learns the choice.
     ///
-    /// The booking of one generation keeps every target that a run of this
-    /// controller booked for it, and the chosen set when a run publishes it
-    /// or meets it: it never shrinks, also when the controller restarts. A chosen set met
+    /// The booking of one generation keeps every target that this run
+    /// booked for it, and the chosen set when this run publishes it or
+    /// meets it: it never shrinks while the run lives. A restart keeps each
+    /// target that the old set can still choose. A chosen set met
     /// through `Superseded` (a set past the next generation, or a quorum
     /// that already serves the chosen set) is booked with no set before,
     /// so it keeps every member. The booking ends once every
@@ -625,9 +626,8 @@ impl<N: Network> Controller<'_, N> {
                 0,
             )
         };
-        if let Some(booked) = self.target_booked.replace(generation)
-            && booked != generation
-        {
+        let last = self.target_booked.replace(generation);
+        if let Some(booked) = last.filter(|booked| *booked != generation) {
             // A booking of an earlier generation: a later set was chosen,
             // so its handover ended or never chooses.
             shard::end_matchmaker_owner_booking(self.config, &self.me, booked);
@@ -637,9 +637,14 @@ impl<N: Network> Controller<'_, N> {
             slack,
             holders,
             quorum,
+            chosen: matches!(
+                self.handover.phase(),
+                ReconfigurerPhase::Publishing { .. } | ReconfigurerPhase::Idle
+            ),
         };
+        let new_run = last.is_none();
         let host = |address: &Address| self.network.host(address);
-        if shard::book_owner(self.config, &self.me, generation, target, &host) {
+        if shard::book_owner(self.config, &self.me, generation, target, new_run, &host) {
             self.own_ended = None;
             probe!(
                 reachable,
