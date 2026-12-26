@@ -16,6 +16,7 @@
 //!   [`ports::Random`]. The library does no I/O and starts no runtime.
 //! - [`measured`]: a storage and a network that count what a task does, for
 //!   any output of `paros-metrics`.
+//! - [`numbers`]: what a node and a controller count of themselves.
 //! - [`wire`]: the calls of the protocol between the tasks and the
 //!   handles.
 //! - [`shard`]: what the journal declares to a simulation with `shard!`:
@@ -46,6 +47,7 @@ mod probe;
 pub mod config;
 pub mod handle;
 pub mod measured;
+pub mod numbers;
 pub mod ports;
 mod race;
 pub mod shard;

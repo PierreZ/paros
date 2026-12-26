@@ -7,6 +7,7 @@
 //! seed is red for its reason, most of them rounds of [`CONTROL_ROUND`].
 
 use std::collections::BTreeMap;
+use std::hash::{BuildHasher, RandomState};
 use std::panic::resume_unwind;
 use std::thread::{self, ScopedJoinHandle};
 
@@ -675,6 +676,82 @@ fn a_journal_that_forgets_a_record_turns_red() {
         Break::ForgetsARecord,
         &["whole: every record: the journal acknowledged"],
     );
+}
+
+#[test]
+fn a_machine_that_does_not_count_a_store_turns_red() {
+    // Every seed shows it.
+    let campaign = || Campaign::new(Level::Calm, 2);
+    let rules = &["paros.store.writes", "and the harness saw"];
+    turn_red(campaign, Break::ForgetsAStore, rules);
+}
+
+#[test]
+fn a_call_that_stays_in_the_numbers_turns_red() {
+    // Every seed shows it.
+    let campaign = || Campaign::new(Level::Calm, 2);
+    let rules = &["paros.cell.calls.active", "after the end of the machine"];
+    turn_red(campaign, Break::KeepsACall, rules);
+}
+
+#[test]
+fn numbers_with_no_controller_turn_red() {
+    let campaign = || Campaign::new(Level::Calm, 2);
+    let rules = &["numbers: 0 machines say that they are the controller"];
+    turn_red(campaign, Break::HidesTheController, rules);
+}
+
+#[test]
+fn a_node_that_leads_for_ever_in_the_numbers_turns_red() {
+    let campaign = || Campaign::new(Level::Calm, 2);
+    turn_red(campaign, Break::KeepsALead, &["numbers:", "nodes lead"]);
+}
+
+#[test]
+fn a_wait_that_the_numbers_hide_turns_red() {
+    // Four machines: no journal has a spare, and one machine stops.
+    let campaign = || Campaign::new(Level::Calm, 2).machines(4);
+    let rules = &["numbers:", "0 controllers wait"];
+    turn_red(campaign, Break::HidesAWait, rules);
+}
+
+/// Runs new seeds at `level` with the numbers and without them. Gives, for each
+/// seed, whether both runs went the same way up to their quiet end.
+fn goes_the_same_way(level: Level, planted: Option<Break>) -> Vec<bool> {
+    let same = |n: usize| {
+        let seed = RandomState::new().hash_one(n);
+        let campaign = || {
+            let campaign = Campaign::new(level, 1).replay(seed);
+            planted.into_iter().fold(campaign, Campaign::plant)
+        };
+        let (with, without) = (campaign().run(), campaign().without_numbers().run());
+        for report in [&with, &without] {
+            assert!(report.is_green(), "{}", report.text());
+            assert_eq!(report.seals.len(), 1, "{level:?} {seed} came to its end");
+        }
+        with.seals == without.seals
+    };
+    thread::scope(|scope| {
+        let runs = (0..2).map(|n| scope.spawn(move || same(n)));
+        let runs: Vec<_> = runs.collect();
+        let runs = runs.into_iter().map(ScopedJoinHandle::join);
+        runs.map(|run| run.unwrap_or_else(|panic| resume_unwind(panic)))
+            .collect()
+    })
+}
+
+#[test]
+fn a_machine_does_the_same_with_its_numbers_and_without() {
+    for level in [Level::Calm, Level::Top] {
+        let same = goes_the_same_way(level, None);
+        assert!(same.iter().all(|same| *same), "{level:?}: {same:?}");
+    }
+}
+
+#[test]
+fn numbers_that_draw_change_the_run() {
+    let same = goes_the_same_way(Level::Calm, Some(Break::RecordingDraws));
+    assert!(same.iter().all(|same| !same), "{same:?}");
 }
 
 /// The judges of one journal turn red, and the ones of the other journals of the

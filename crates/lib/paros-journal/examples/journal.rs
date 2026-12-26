@@ -29,7 +29,8 @@ use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId};
 use paros_consensus::{NodeId, Value};
 use paros_journal::config::{Address, JournalConfig, Replication};
 use paros_journal::handle::{CallError, Handle};
-use paros_journal::measured::{NETWORK_PACKETS, STORE_WRITES};
+use paros_journal::measured::{CALLS, NETWORK_PACKETS, STORE_WRITES};
+use paros_journal::numbers::{HOLDING, LEADS, RECORDS, WRITES_WAITING};
 use paros_journal::ports::Clock;
 use paros_journal::task::{Policy, TaskError};
 use paros_journal::wire::{ChangeRefusal, RetireWait};
@@ -87,6 +88,8 @@ fn main() {
         hand_over_matchmakers(&handle, &machines).await;
         retire(&handle, &machines).await;
         heal(&handle, &machines).await;
+        // One node leads, and nothing waits.
+        assert_eq!(levels(&machines), [1, 0, 0]);
     });
     println!(
         "== done at {} ms of the program's clock, {} packets sent",
@@ -94,6 +97,17 @@ fn main() {
         machines.sent()
     );
     numbers(&machines);
+}
+
+/// How many nodes lead, how many batches a leader waits for, and how many
+/// controllers wait, now.
+fn levels(machines: &Machines) -> [i128; 3] {
+    let levels = [
+        LEADS.definition(),
+        WRITES_WAITING.definition(),
+        HOLDING.definition(),
+    ];
+    levels.map(|level| machines.metrics.total(level))
 }
 
 /// What the tasks counted. A real program gives the same numbers to an output
@@ -125,6 +139,17 @@ fn numbers(machines: &Machines) {
         assert!(out > 0 && back > 0, "a {role} speaks with the others");
         sent += out;
     }
+    let records = machines.metrics.total(RECORDS.definition());
+    println!("   {records} records in the batches that the leaders saw chosen");
+    // Four that the journal took, a copy of one, and one of a writer that lost
+    // its place: the journal refuses it after the leader saw it chosen.
+    assert_eq!(records, 6);
+    // The clients saw two refusals: the read below the first position, and the
+    // write of the old writer.
+    let refused = machines.metrics.value(CALLS.definition(), &["refused"]);
+    assert_eq!(refused, Some(2));
+    // The tasks ended with the program, and gave back what they held.
+    assert_eq!(levels(machines), [0, 0, 0]);
     // The wire of a machine that stopped takes a packet and drops it.
     println!("   {sent} packets in all, some to a machine that stopped");
 }

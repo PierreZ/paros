@@ -5,6 +5,7 @@ use paros_consensus::matchmaker::{MatchmakerWriteOp, RegistryStorage};
 use paros_control::cell::{Description, MachineId, Step, Task, View};
 use paros_journal::ports::{Network, Storage};
 use paros_journal_moonpool::storage::NodeImage;
+use paros_metrics::Metrics;
 use paros_replicated_state_machine::journal::Journal;
 
 /// One of the two journals that a cell keeps for itself.
@@ -64,6 +65,13 @@ pub trait Watch {
     /// A journal of the cell that the machine itself calls.
     type Journal<J: Journal>: Journal;
 
+    /// Where the numbers of the machine go.
+    type Metrics: Metrics;
+
+    /// Where the numbers of the machine go. The machine records and never reads
+    /// them.
+    fn metrics(&self) -> &Self::Metrics;
+
     /// `task` runs from its `store`. The machine calls it before
     /// [`Watch::network`].
     fn node<S>(&self, task: Task, store: S) -> Self::Node<S>
@@ -110,12 +118,14 @@ pub trait Watch {
     fn round(&self, view: &View);
 }
 
-/// Calls a function with what the machine found on its disk, and watches
-/// nothing else.
+/// Calls a function with what the machine found on its disk, gives the numbers of
+/// the machine to `M`, and watches nothing else.
 #[derive(Clone, Copy, Debug)]
-pub struct Reports<F: Fn(MachineId, Found)>(pub F);
+pub struct Reports<F: Fn(MachineId, Found), M: Metrics>(pub F, pub M);
 
-impl<F: Fn(MachineId, Found)> Watch for Reports<F> {
+impl<F: Fn(MachineId, Found), M: Metrics> Watch for Reports<F, M> {
+    type Metrics = M;
+
     type Node<S>
         = S
     where
@@ -135,6 +145,11 @@ impl<F: Fn(MachineId, Found)> Watch for Reports<F> {
     type Network<N: Network> = N;
 
     type Journal<J: Journal> = J;
+
+    fn metrics(&self) -> &M {
+        &self.1
+    }
+
     fn opened(&self, machine: MachineId, found: Found) {
         (self.0)(machine, found);
     }

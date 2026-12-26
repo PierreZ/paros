@@ -47,6 +47,7 @@ use paros_consensus::membership::MatchmakerId;
 use paros_consensus::{Ballot, NodeId, Value};
 use paros_journal::config::{Address, JournalConfig, Tunables};
 use paros_journal::handle::{CallError, Handle};
+use paros_journal::numbers::NoMetrics;
 use paros_journal::ports::Network;
 use paros_journal::task::{run_matchmaker, run_node};
 use paros_journal::wire::Packet;
@@ -240,6 +241,7 @@ impl Machine {
             },
             clock(),
             MoonpoolRandom(ctx.random().clone()),
+            NoMetrics,
         );
         let id = journal_id(JOURNAL, StoreKind::Matchmaker, n);
         MatchmakerStore::format(disk.clone(), "matchmaker", id, store.clone()).await?;
