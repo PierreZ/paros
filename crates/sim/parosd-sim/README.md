@@ -84,6 +84,11 @@ the cell its id, each machine starts with that id and the addresses of both cell
 random order. A lost caller sends each call of a cell, with the id of its own cell, to
 machines of the other one. A client gets the addresses of both cells and one id.
 
+In half of these runs the two cells are in one universe (`src/one_universe.rs`): each cell has
+half of the buckets, and its program takes names of that half. No directory exists yet, so the
+harness gives the map of the two cells to each machine, at a moment of its own after both
+cells are formed. In the other half the two cells are two universes that use the same names.
+
 moonpool's fault engine chooses the faults. It takes down and wipes as many
 machines as the journals can lose, never more. After the faults stop, `cell init` must say that it is ready, also when a
 journal moved away from all of its first members. Each journal must settle, take a write and give back
@@ -192,6 +197,10 @@ state.
 - **Cell** (`src/neighbour.rs`): a machine or a controller does a call that names
   another cell, or answers it with anything else than the refusal. Or a machine of one
   cell is in the state of the other one.
+- **Place** (`src/one_universe.rs`): a machine that has the map of the two cells answers for a
+  namespace of the other cell with anything else than "not here", or its controller does so for
+  a creation there, or a client that has only the first map of its own cell does not find a
+  journal of the other cell after the faults stop.
 - **Ledger**: a journal gives a record more times than it was sent, gives one
   that nobody sent, or loses an acknowledged one.
 - **Chain**: a block of a created journal does not carry its position, or does
@@ -335,7 +344,10 @@ machine (`StatusMistakesTheCell`), says that a machine of another cell is silent
 `OpensByNameAlone` is a machine that opens a journal by its
 name, whatever the namespace. `ForgetsTheNamespace` is a state that gives the journal of
 `default` for the one of another namespace: the harness changes the question. `ServesAnyCell` is a machine that serves a call for another cell:
-the harness changes the id of the call, because `parosd` always checks it. `ServesAnyOwner` is a controller that creates for a person in the tenant `paros`:
+the harness changes the id of the call, because `parosd` always checks it. `ForgetsTheMap` is a machine
+that never takes the map of the two cells. `CreatesForAnyCell` is a controller that creates in a
+namespace of the other cell: the harness changes the names of the question. `KeepsItsMap` is a client of a universe that never
+reads the map again. `ServesAnyOwner` is a controller that creates for a person in the tenant `paros`:
 the harness changes the tenant of the question. `WritesToAnyOwner` is a client that
 does not look at the owner of a journal. `NamesNoCell` is an empty machine that starts with no cell id and the
 addresses of two cells: it enters the first one that answers. `StoresAnotherValue` is a node of the control journal

@@ -48,7 +48,7 @@ pub const LONGEST: Duration = FACTS.saturating_add(ANSWER.saturating_mul(2));
 #[derive(Clone, Copy)]
 pub(crate) struct Limits {
     /// How long a machine is asked who it is, and the controller for the health.
-    answer: Duration,
+    pub(crate) answer: Duration,
     /// How long the calls for the facts take, all together.
     facts: Duration,
 }

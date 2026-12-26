@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -14,7 +15,7 @@ use moonpool_sim::{
 };
 use paros_client::{
     Client, ClientError, Journal, JournalError, JournalId, JournalName, Namespace, NamespaceName,
-    NamespacePath, Owner, Patience, RequestId, Seq, TenantName, Value, WriteLimits,
+    NamespacePath, Owner, Patience, RequestId, Seq, TenantName, Universe, Value, WriteLimits,
 };
 use paros_control::cell::{Description, MachineId, Task};
 use paros_protocol::{CatalogPlan, CatalogRef, PlanRequest, WHERE_IS, WhereIs, WhereRequest};
@@ -99,6 +100,8 @@ enum Case {
     NoController,
     /// `status_keeps_the_members_when_its_time_ends`
     StatusTime,
+    /// `a_map_that_no_machine_has_ends_the_call_in_time`
+    LostMap,
 }
 
 /// The one client process of a run.
@@ -112,7 +115,7 @@ impl Workload for Program {
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let Self(machines, case) = self;
-        with_runtime(ctx, Patience::DEFAULT, async |client, rpc| {
+        with_runtime(ctx, Patience::DEFAULT, async |client, universe, rpc| {
             client.init(WriteLimits::DEFAULT).await.map_err(failed)?;
             create_tenant(ctx, client, &acme()).await?;
             let done = match *case {
@@ -133,6 +136,7 @@ impl Workload for Program {
                 Case::Heals => heals(ctx, machines, client).await,
                 Case::NoController => no_controller(ctx, machines, client).await,
                 Case::StatusTime => status_time(ctx, client).await,
+                Case::LostMap => lost_map(ctx, universe).await,
             };
             done?;
             quiet(ctx, machines, client).await
@@ -886,6 +890,31 @@ async fn status_time(ctx: &SimContext, client: &Client<SimProviders>) -> Simulat
     Err(failed("status time: no status has members and no records"))
 }
 
+/// A machine names a map newer than the one that each machine gives: the one that had it is
+/// gone. A call of the universe ends in its patience, and does not ask without a pause.
+async fn lost_map(ctx: &SimContext, universe: &Universe<SimProviders>) -> SimulationResult<()> {
+    let map = universe.map().await.map_err(failed)?;
+    let newer = map.version() + 1;
+    let runs = AtomicUsize::new(0);
+    let began = ctx.time().now();
+    let path = NamespacePath::default_of(acme());
+    let ended = universe.call(&path, async |_| {
+        runs.fetch_add(1, Ordering::Relaxed);
+        Err::<(), _>(ClientError::NotHere(newer))
+    });
+    let ended = ended.await;
+    let took = ctx.time().now().saturating_sub(began);
+    let Patience { total, pause, .. } = Patience::DEFAULT;
+    let most = total.as_nanos() / pause.as_nanos() + 1;
+    let runs = runs.into_inner();
+    if !matches!(ended, Err(ClientError::NotReady)) || took > total * 2 || runs as u128 > most {
+        return Err(failed(format!(
+            "lost map: {ended:?} after {runs} runs and {took:?}"
+        )));
+    }
+    Ok(())
+}
+
 fn red(case: Case) -> Option<(u64, String)> {
     let machines = Machines::default();
     let program = Program(machines.clone(), case);
@@ -989,4 +1018,9 @@ fn journal_goes_on_with_no_controller() {
 #[test]
 fn status_keeps_the_members_when_its_time_ends() {
     holds(Case::StatusTime);
+}
+
+#[test]
+fn a_map_that_no_machine_has_ends_the_call_in_time() {
+    holds(Case::LostMap);
 }

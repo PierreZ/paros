@@ -89,6 +89,7 @@ use crate::follow::{Asked, follow};
 use crate::join::{JoinError, Known};
 use crate::load::Window;
 use crate::metrics::{self, BEATS};
+use crate::place::Maps;
 use crate::tasks::{Job, Runner};
 use crate::watch::Watch;
 use crate::{answer, copies, join};
@@ -152,6 +153,9 @@ pub struct Settings {
     /// A machine is silent after this many rounds with no answer. Floor:
     /// above zero.
     pub silent_after: u32,
+    /// The newest map of the universe that the machine has. It starts with the one of its
+    /// plan. Who learns a newer one in this process puts it here.
+    pub maps: Maps,
 }
 
 impl Settings {
@@ -182,6 +186,7 @@ impl Settings {
             truncate_again: election::Config::DEFAULT.lease,
             health: Duration::from_secs(1),
             silent_after: SILENT_AFTER,
+            maps: Maps::default(),
         }
     }
 }
@@ -305,6 +310,7 @@ async fn life<P: RpcProviders, W: Watch>(
         rpc: &rpc,
         journals: &journals,
         calls: &calls,
+        maps: &settings.maps,
         settings,
         watch,
     };
@@ -406,6 +412,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                 on.calls
                     .keep_to(plan.cell())
                     .expect("the first cell of these calls");
+                on.maps.begin(plan);
                 let cell = Cell::formed(plan);
                 let follow = follow(
                     on,
@@ -434,7 +441,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                 }
                 request = catalog.next().fuse() => {
                     let request = request.ok_or_else(gone)?;
-                    self.answer((on.caller_of(&request), request), &ask);
+                    self.answer((on.caller_of(&request), request), on.maps, &ask);
                 }
                 (ticket, known) = learning.select_next_some() => {
                     match known {
@@ -446,7 +453,7 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                 done = registering.select_next_some() => is_registered = is_taken(done)?,
                 cell = read.select_next_some() => {
                     metrics::read(numbers, &cell);
-                    self.take(cell).await?;
+                    self.take(cell, on.maps).await?;
                 }
                 leader = leaders.select_next_some() => {
                     here.controller = leader.as_ref().and_then(controller);
@@ -472,9 +479,12 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
     fn answer<'c, T: LocalTimeProvider, M: Metrics>(
         &self,
         (caller, request): Asked<'c, T, M>,
+        maps: &Maps,
         ask: &UnboundedSender<Asked<'c, T, M>>,
     ) {
-        let Some((caller, request)) = answer::catalog_of(self.cell_id(), request, caller) else {
+        let newest = maps.newest();
+        let served = answer::catalog_of(self.cell_id(), newest.as_deref(), request, caller);
+        let Some((caller, request)) = served else {
             return;
         };
         match (self.cell.as_ref(), request) {
@@ -484,6 +494,9 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
                     reply,
                     &answer::report(machine, cell, &self.running, &self.load.load()),
                 );
+            }
+            (_, CatalogRequest::Map(IncomingRequest { reply, .. })) => {
+                caller.gets(reply, &answer::map(newest.as_deref()));
             }
             // The reader runs as long as the machine.
             (Some(cell), request) if !answer::is_enough(cell, &request) => {
@@ -589,7 +602,10 @@ impl<S: LocalStorageProvider> Machine<'_, S> {
 
     /// The control journal says `cell`. A machine that was replaced starts
     /// nothing more.
-    async fn take(&mut self, cell: Cell) -> Result<(), MachineError> {
+    async fn take(&mut self, cell: Cell, maps: &Maps) -> Result<(), MachineError> {
+        if let Some(id) = self.cell_id() {
+            maps.moved(id, cell.machines());
+        }
         let news = self.disk.manifest().news(&cell);
         self.cell = Some(cell);
         self.is_new()?;

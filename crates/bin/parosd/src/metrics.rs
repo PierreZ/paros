@@ -21,8 +21,8 @@ use paros_journal_moonpool::Traffic;
 use paros_metrics::{Counter, Definition, Gauge, Held, Metrics, Unit, UpDown};
 use paros_protocol::{
     CatalogRequest, CellControllerRequest, CreateReply, FormReply, FormationRequest, HealthReply,
-    IdentifyReply, ListReply, MachinesReply, OpenReply, PlanReply, RegisterReply, ReportReply,
-    Status, WhereReply,
+    IdentifyReply, ListReply, MachinesReply, MapReply, OpenReply, PlanReply, RegisterReply,
+    ReportReply, Status, WhereReply,
 };
 
 use crate::events::Ended;
@@ -297,7 +297,8 @@ fn outcome(status: Status) -> &'static str {
         | Status::UnknownNamespace
         | Status::ReservedName
         | Status::OfParos
-        | Status::OtherCell => REFUSED,
+        | Status::OtherCell
+        | Status::NotHere => REFUSED,
     }
 }
 
@@ -322,6 +323,7 @@ ends_with_its_status!(
     HealthReply,
     ListReply,
     MachinesReply,
+    MapReply,
     OpenReply,
     PlanReply,
     RegisterReply,
@@ -363,6 +365,7 @@ impl Called for CatalogRequest {
             Self::Plan(request) => request.call(),
             Self::Report(request) => request.call(),
             Self::Machines(request) => request.call(),
+            Self::Map(request) => request.call(),
         }
     }
 }

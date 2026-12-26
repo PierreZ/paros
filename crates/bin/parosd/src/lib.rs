@@ -8,6 +8,7 @@
 //! - [`controller`]: the controller of the cell, which one elected machine
 //!   runs.
 //! - [`metrics`]: the numbers of a machine.
+//! - [`place`]: which namespaces the cell of the machine has.
 //! - `follow`: the reader of the control journal.
 //! - [`watch`]: what a program sees of the disk and of the tasks of its
 //!   machine.
@@ -27,6 +28,7 @@ mod journal;
 pub mod load;
 pub mod machine;
 pub mod metrics;
+pub mod place;
 mod tasks;
 pub mod watch;
 

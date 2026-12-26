@@ -51,8 +51,8 @@ fn view_of_a_cell(
 ) -> Result<(Answer, bool), CommandError> {
     match level {
         Level::Universe => Ok((universe(report), report.is_available())),
-        Level::Cell => Ok((cell(report, records(facts)), report.is_available())),
-        Level::Node { node } => self::node(*node, report),
+        Level::Cell(_) => Ok((cell(report, records(facts)), report.is_available())),
+        Level::Node { node, .. } => self::node(*node, report),
         Level::Tenant { tenant } if *tenant == TenantName::paros() => {
             Ok(self::tenant(tenant, facts, report))
         }

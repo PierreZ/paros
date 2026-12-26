@@ -22,6 +22,8 @@
 //! - `journals`: the judges of journal-sim on each journal of the cell.
 //! - [`neighbour`]: a second cell in the same run, and the judge that no machine serves
 //!   a call for another cell.
+//! - `one_universe`: the two cells in one universe, and the judge that a client finds the
+//!   cell of a namespace.
 //! - [`numbers`]: the judge of the numbers that a machine records.
 //! - `wall`: the judge of what a tenant sees of the other ones.
 //! - [`ledger`]: what somebody wrote to a journal, and its judge.
@@ -45,6 +47,7 @@ pub mod machine;
 pub mod must_reach;
 pub mod neighbour;
 pub mod numbers;
+mod one_universe;
 pub mod planted;
 pub mod program;
 pub mod record;

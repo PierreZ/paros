@@ -12,7 +12,10 @@ x-machine: &machine
   # Only nix builds the image: `nix run .#compose'.
   pull_policy: never
   environment: &cell
-    PAROS_CELL: 10.213.45.11:4500,10.213.45.12:4500,10.213.45.13:4500,10.213.45.14:4500,10.213.45.15:4500
+    # The first one is for parosd and `parosctl cell init', the second one for every
+    # other command.
+    PAROS_CELL: &nodes 10.213.45.11:4500,10.213.45.12:4500,10.213.45.13:4500,10.213.45.14:4500,10.213.45.15:4500
+    PAROS_UNIVERSE: *nodes
     PAROSD_LOG: ${PAROSD_LOG:-info}
     # The numbers of each machine, at http://10.213.45.11:5500/metrics and so on.
     PAROSD_METRICS: 0.0.0.0:5500

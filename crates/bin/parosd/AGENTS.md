@@ -44,6 +44,8 @@ paros-client, because a machine finds the controller as a client does.
   copy below the position of the request, is `NotReady`, never `NotFound`.
   `is_enough` names the only answers that an old state may give.
   `where_is` takes the controller from its caller: the election knows it.
+- `src/place.rs` → `Maps`, the newest map of the universe that the machine has, and
+  `refusal`: "not here" for a namespace of another cell, never "no such tenant".
 - `src/join.rs` → `known`, `plan`, `register`, `Known`, `JoinError`.
 - `examples/cell.rs` → a program that uses a cell of five machines under
   moonpool-sim. The `checks` job runs it.
