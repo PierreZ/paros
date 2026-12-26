@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use moonpool_sim::shard::Replica;
 use moonpool_sim::{FaultContext, SimulationResult, StateHandle};
-use paros_consensus::journal::{Command, Control, JournalId, Op, Request};
+use paros_consensus::journal::{Command, Control, JournalId, Op, Request, Seq};
 use paros_consensus::membership::QuorumSystem;
 use paros_consensus::{Message, NodeId, Slot};
 use paros_journal::config::Address;
@@ -51,33 +51,44 @@ pub(super) enum Appetite {
     Nothing,
     /// Each slot below the first truncate after slot `after` that is on its
     /// way to the node. A message that teaches the truncate is lost whole, with
-    /// the slots below it: the node learns them from another one. `held` is the
-    /// slot of that truncate, once a message carried it.
+    /// the slots below it: the node learns them from another one. With `cuts`,
+    /// a page of a peer ends below the truncate instead, as a shorter page of
+    /// that peer does. `held` is the slot of that
+    /// truncate, once a message carried it, with the end of the journal that
+    /// its client saw: every record below that end has a slot below the
+    /// truncate.
     UntilTruncate {
         after: Option<Slot>,
-        held: Option<Slot>,
+        held: Option<(Slot, Seq)>,
+        cuts: bool,
     },
     /// No slot, only the trim point of a peer.
     Trims,
+    /// No slot, only the trim point of this peer.
+    TrimsOf(NodeId),
     /// What the catch-up of this node teaches, and nothing else.
     From(NodeId),
 }
 
 impl Appetite {
-    /// Does the node learn from `message`, which teaches a slot?
-    fn takes(&mut self, message: &Message) -> bool {
+    /// Does the node learn from `message`, which teaches a slot? A page can
+    /// lose its end ([`Self::UntilTruncate`]).
+    fn takes(&mut self, message: &mut Message) -> bool {
         match self {
             Self::All => true,
             Self::Nothing => false,
             Self::Trims => matches!(message, Message::TrimmedTo { .. }),
+            Self::TrimsOf(peer) => {
+                matches!(message, Message::TrimmedTo { from, .. } if from == peer)
+            }
             Self::From(peer) => match message {
                 Message::CatchUpResponse { from, .. } | Message::TrimmedTo { from, .. } => {
                     from == peer
                 }
                 _ => false,
             },
-            Self::UntilTruncate { after, held } => {
-                let taught: Vec<(Slot, &Command)> = match message {
+            Self::UntilTruncate { after, held, cuts } => {
+                let taught: Vec<(Slot, &Command)> = match &*message {
                     Message::Commit { slot, command, .. } => vec![(*slot, command)],
                     Message::CatchUpResponse { entries, .. } => entries
                         .iter()
@@ -88,22 +99,36 @@ impl Appetite {
                 };
                 let truncate = taught
                     .iter()
-                    .find(|(slot, command)| Some(*slot) > *after && truncates(command))
-                    .map(|(slot, _)| *slot);
+                    .filter(|(slot, _)| Some(*slot) > *after)
+                    .find_map(|(slot, command)| Some((*slot, truncates(command)?)));
                 *held = match (*held, truncate) {
-                    (Some(held), Some(slot)) => Some(held.min(slot)),
-                    (held, slot) => held.or(slot),
+                    (Some(held), Some(other)) => Some(held.min(other)),
+                    (held, other) => held.or(other),
                 };
-                held.is_none_or(|held| taught.iter().all(|(slot, _)| *slot < held))
+                let Some((held, _)) = *held else {
+                    return true;
+                };
+                let below = taught.iter().all(|(slot, _)| *slot < held);
+                match message {
+                    Message::CatchUpResponse { entries, .. } if *cuts => {
+                        entries.retain(|slot, _| *slot < held);
+                        !entries.is_empty()
+                    }
+                    _ => below,
+                }
             }
         }
     }
 }
 
-/// Does `command` hold a truncate?
-fn truncates(command: &Command) -> bool {
-    let truncate = |request: &Request| matches!(request.op, Op::Control(Control::Truncate { .. }));
-    command.requests().iter().any(truncate)
+/// The end of the journal that the client of the first truncate in `command`
+/// saw, if `command` holds one.
+fn truncates(command: &Command) -> Option<Seq> {
+    let seen = |request: &Request| match request.op {
+        Op::Control(Control::Truncate { seen, .. }) => Some(seen),
+        _ => None,
+    };
+    command.requests().iter().find_map(seen)
 }
 
 /// What a strike does to the messages of a journal now.
@@ -140,14 +165,15 @@ impl<N> Starving<N> {
         }
     }
 
-    fn loses(&self, packet: &Packet) -> bool {
+    fn loses(&self, packet: &mut Packet) -> bool {
         let mut diet = self.diet.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(diet) = diet.as_mut() else {
             return false;
         };
+        let teaches = teaches(packet);
         match packet {
             Packet::Propose { .. } => diet.quiet,
-            Packet::Peer { message, .. } | Packet::FromProxy { message, .. } if teaches(packet) => {
+            Packet::Peer { message, .. } | Packet::FromProxy { message, .. } if teaches => {
                 let appetite = diet.fed.get_mut(&self.task);
                 !appetite.is_some_and(|appetite| appetite.takes(message))
             }
@@ -180,8 +206,8 @@ impl<N: Network> Network for Starving<N> {
 
     async fn receive(&self) -> io::Result<Packet> {
         loop {
-            let packet = self.inner.receive().await?;
-            if !self.loses(&packet) {
+            let mut packet = self.inner.receive().await?;
+            if !self.loses(&mut packet) {
                 return Ok(packet);
             }
         }
@@ -232,8 +258,8 @@ impl Hunger {
     }
 
     /// The slot of the truncate that waits on its way to `task`
-    /// ([`Appetite::UntilTruncate`]).
-    pub fn held(&self, task: TaskId) -> Option<Slot> {
+    /// ([`Appetite::UntilTruncate`]), and the end that its client saw.
+    pub fn held(&self, task: TaskId) -> Option<(Slot, Seq)> {
         let now = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         match now.as_ref()?.fed.get(&task)? {
             Appetite::UntilTruncate { held, .. } => *held,

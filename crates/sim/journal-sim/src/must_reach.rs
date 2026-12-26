@@ -699,6 +699,10 @@ pub const MUST_REACH: &[Must] = &[
         "rule 1: item M2 runs with no leader, which a stuck member can be the cause of",
     ),
     mark(
+        "paros-journal: controller: heal the matchmakers for a campaign",
+        "rule 2: item M2 runs under a campaign above the leader, which can wait for a stuck member",
+    ),
+    mark(
         "paros-journal: controller: publish the set to a matchmaker",
         "item M3: a matchmaker that missed the publication is told the set (#1727)",
     ),
@@ -978,6 +982,10 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "journal-sim: a node boots from a base that lost its metainfo",
         "a node learned every slot below the floor of its damaged state, and a crash stopped the scrub that wrote the base again after the entry and before the metainfo: the node boots from that base, with the slots above it (#2104 (an old base above cleared slots))",
+    ),
+    mark(
+        "journal-sim: an old base reads well again above cleared slots",
+        "a node went on from an interim state while its base read damaged, and it cleared slots; then the base reads well again, and the node still boots from the interim state (#2104 (an old base above cleared slots)). Only the runs that aim at it get there",
     ),
     mark(
         "journal-sim: the journal healed after a damage",
