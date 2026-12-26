@@ -65,6 +65,7 @@ compio = { version = "0.19", default-features = false, features = ["runtime", "s
 libc = { version = "0.2", optional = true }
 
 [dev-dependencies]
+paros-bench = { path = "../paros-bench" }
 parosctl = { path = "../parosctl" }
 # A test holds the names of the metrics to the ones that Prometheus takes.
 paros-metrics-prometheus = { path = "../../lib/paros-metrics-prometheus" }

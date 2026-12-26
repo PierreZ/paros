@@ -61,7 +61,7 @@ NOT_RUST = re.compile(r"^(website/|docs/|scripts/build-wasm\.sh$)|\.md$")
 # A crate's `Cargo.toml` is not one: a manifest can turn on a feature of a
 # shared dependency, and Cargo merges features across the workspace build, so
 # the consensus code would build differently.
-JOURNAL = re.compile(r"^crates/(sim/election-sim|sim/journal-sim|sim/parosd-sim|sim/replicated-state-machine-sim|bin/parosctl|bin/parosd|lib/paros-client|lib/paros-control|lib/paros-journal|lib/paros-journal-moonpool|lib/paros-journal-port|lib/paros-metrics|lib/paros-metrics-prometheus|lib/paros-protocol|lib/paros-replicated-state-machine)/(?!Cargo\.toml$)")
+JOURNAL = re.compile(r"^crates/(sim/election-sim|sim/journal-sim|sim/parosd-sim|sim/replicated-state-machine-sim|bin/paros-bench|bin/parosctl|bin/parosd|lib/paros-client|lib/paros-control|lib/paros-journal|lib/paros-journal-moonpool|lib/paros-journal-port|lib/paros-metrics|lib/paros-metrics-prometheus|lib/paros-protocol|lib/paros-replicated-state-machine)/(?!Cargo\.toml$)")
 
 
 def changed_files(base: str | None, root: Path = ROOT) -> list[str] | None:
