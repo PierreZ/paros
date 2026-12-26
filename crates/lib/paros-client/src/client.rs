@@ -97,7 +97,7 @@ pub enum ClientError {
 impl fmt::Display for ClientError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoAnswer => f.write_str("no machine of the cell answered in time"),
+            Self::NoAnswer => f.write_str("no node of the cell answered in time"),
             Self::NotReady => f.write_str(NOT_READY),
             Self::NameTaken => f.write_str("another request took this name"),
             Self::UnknownTenant => f.write_str("no tenant has this name"),

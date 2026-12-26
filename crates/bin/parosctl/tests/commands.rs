@@ -2,20 +2,20 @@
 //! line refuses. The commands run against a cell in `tests/client/` of
 //! parosd.
 
-use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::time::Duration;
 
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
-use paros_client::{Formed, MachineId, Seq, TenantId, TenantName, Value, WriteLimits};
-use paros_consensus::journal::JournalId;
-use paros_consensus::membership::QuorumSystem;
-use paros_control::cell::{Cell, CellIds, IndexRole, Plan, Shape};
-use parosctl::data::{committed, escaped, lines};
-use parosctl::show::{Writer, show};
-use parosctl::status::Asked;
-use parosctl::{Cli, Command, Details, JournalPath, Range, Reach, TenantCommand, formed, numbered};
+use clap_complete::Shell;
+use paros_client::{Formed, Seq, TenantName, Value};
+use parosctl::data::{committed, escaped, lines, numbered, objects};
+use parosctl::program::Error;
+use parosctl::{
+    CellCommand, Cli, Command, CommandError, JournalCommand, JournalPath, Level, NoCell, Range,
+    Reach, TenantCommand, completion, formed,
+};
+use serde_json::json;
 
 fn parse(line: &str) -> Result<Cli, ErrorKind> {
     Cli::try_parse_from(line.split(' ')).map_err(|error| error.kind())
@@ -29,37 +29,6 @@ fn path(text: &str) -> JournalPath {
     text.parse().expect("a path")
 }
 
-/// A cell of `count` machines.
-fn cell(count: u8) -> Cell {
-    let machines = (1..=count).map(|n| (MachineId(u64::from(n)), socket(n)));
-    let ids = CellIds {
-        tenant: TenantId(1),
-        control: JournalId(2),
-        election: JournalId(3),
-    };
-    let plan = Plan::new(ids, machines, WriteLimits::DEFAULT);
-    Cell::formed(&plan.expect("a plan"))
-}
-
-/// Each machine of `cell` answers, and says its id.
-fn all_answer(cell: &Cell) -> BTreeMap<SocketAddr, Asked> {
-    let machines = cell.machines().iter();
-    let asked = machines.map(|(id, machine)| (machine.socket, Asked::Is(*id)));
-    asked.collect()
-}
-
-/// What `show acme/orders` prints for the first journal of a cell of
-/// `count` machines.
-fn shown(count: u8) -> String {
-    let cell = cell(count);
-    show(
-        &path("acme/orders"),
-        &cell.describe(cell.control()),
-        Writer::Everyone,
-        &all_answer(&cell),
-    )
-}
-
 #[test]
 fn the_definition_is_sound() {
     Cli::command().debug_assert();
@@ -69,69 +38,75 @@ fn the_definition_is_sound() {
 fn a_person_types_a_command() {
     let acme = || TenantName::new("acme").expect("a name");
     let journal = || path("acme/orders");
+    let read = |range| {
+        Command::Journal(JournalCommand::Read {
+            journal: journal(),
+            range,
+        })
+    };
+    let write = |records: &[&str]| {
+        Command::Journal(JournalCommand::Write {
+            journal: journal(),
+            records: records.iter().map(ToString::to_string).collect(),
+        })
+    };
     for (line, command) in [
+        ("cell init", Command::Cell(CellCommand::Init)),
         (
             "tenant create acme",
             Command::Tenant(TenantCommand::Create { name: acme() }),
         ),
-        ("init", Command::Init),
         ("tenant list", Command::Tenant(TenantCommand::List)),
-        ("create acme/orders", Command::Create { journal: journal() }),
-        ("list acme", Command::List { tenant: acme() }),
-        ("show acme/orders", Command::Show { journal: journal() }),
         (
-            "write acme/orders one -- -two",
-            Command::Write {
-                journal: journal(),
-                records: vec!["one".to_owned(), "-two".to_owned()],
-            },
-        ),
-        ("claim acme/orders", Command::Claim { journal: journal() }),
-        (
-            "release acme/orders",
-            Command::Release { journal: journal() },
+            "journal claim acme/orders",
+            Command::Journal(JournalCommand::Claim { journal: journal() }),
         ),
         (
-            "read acme/orders",
-            Command::Read {
-                journal: journal(),
-                range: Range::default(),
-            },
+            "journal release acme/orders",
+            Command::Journal(JournalCommand::Release { journal: journal() }),
         ),
         (
-            "read acme/orders --from 4",
-            Command::Read {
-                journal: journal(),
-                range: Range {
-                    from: Some(4),
-                    ..Range::default()
-                },
-            },
+            "journal create acme/orders",
+            Command::Journal(JournalCommand::Create { journal: journal() }),
         ),
         (
-            "read acme/orders --limit 2 --follow",
-            Command::Read {
-                journal: journal(),
-                range: Range {
-                    from: None,
-                    limit: Some(2),
-                    follow: true,
-                },
-            },
+            "journal list acme",
+            Command::Journal(JournalCommand::List { tenant: acme() }),
         ),
         (
-            "write acme/orders",
-            Command::Write {
-                journal: journal(),
-                records: Vec::new(),
-            },
+            "journal write acme/orders one -- -two",
+            write(&["one", "-two"]),
         ),
-        ("status", Command::Status { details: None }),
+        ("journal write acme/orders", write(&[])),
+        ("journal read acme/orders", read(Range::default())),
         (
-            "status details",
-            Command::Status {
-                details: Some(Details::Details),
-            },
+            "journal read acme/orders --from 4",
+            read(Range {
+                from: Some(4),
+                ..Range::default()
+            }),
+        ),
+        (
+            "journal read acme/orders --limit 2 --follow",
+            read(Range {
+                from: None,
+                limit: Some(2),
+                follow: true,
+            }),
+        ),
+        ("status universe", Command::Status(Level::Universe)),
+        ("status cell", Command::Status(Level::Cell)),
+        (
+            "status node 10.0.1.2:4500",
+            Command::Status(Level::Node { node: socket(2) }),
+        ),
+        (
+            "status tenant acme",
+            Command::Status(Level::Tenant { tenant: acme() }),
+        ),
+        (
+            "status journal acme/orders",
+            Command::Status(Level::Journal { journal: journal() }),
         ),
     ] {
         let line = format!("parosctl --cell 10.0.1.1:4500,10.0.1.2:4500 {line}");
@@ -141,6 +116,7 @@ fn a_person_types_a_command() {
         let cli = Cli {
             reach,
             timeout: Duration::from_secs(30),
+            json: false,
             command,
         };
         assert_eq!(parse(&line), Ok(cli), "{line}");
@@ -148,21 +124,26 @@ fn a_person_types_a_command() {
 }
 
 #[test]
-fn the_time_limit_can_come_after_the_command() {
+fn an_option_can_come_after_the_command() {
     for line in [
-        "parosctl --cell 10.0.1.1:4500 --timeout 7 list acme",
-        "parosctl --cell 10.0.1.1:4500 list acme --timeout 7",
+        "parosctl --cell 10.0.1.1:4500 --timeout 7 journal list acme",
+        "parosctl --cell 10.0.1.1:4500 journal list acme --timeout 7",
         "parosctl --cell 10.0.1.1:4500 tenant list --timeout 7",
     ] {
         let limit = parse(line).map(|cli| cli.timeout);
         assert_eq!(limit, Ok(Duration::from_secs(7)), "{line}");
+    }
+    let after = parse("parosctl tenant list --cell 10.0.1.1:4500");
+    assert_eq!(after.map(|cli| cli.reach.machines), Ok(vec![socket(1)]));
+    for line in ["parosctl --json tenant list", "parosctl tenant list --json"] {
+        assert_eq!(parse(line).map(|cli| cli.json), Ok(true), "{line}");
     }
 }
 
 #[test]
 fn a_person_gives_a_time_limit() {
     let limit = |text: &str| {
-        let line = format!("parosctl --cell 10.0.1.1:4500 --timeout {text} init");
+        let line = format!("parosctl --cell 10.0.1.1:4500 --timeout {text} cell init");
         parse(&line).map(|cli| cli.timeout)
     };
     assert_eq!(limit("5"), Ok(Duration::from_secs(5)));
@@ -176,26 +157,33 @@ fn a_bad_line_is_refused() {
     for (line, kind) in [
         ("--cell machine-1 tenant list", ErrorKind::ValueValidation),
         (
-            "--cell 10.0.1.1:4500 create",
+            "--cell 10.0.1.1:4500 journal create",
             ErrorKind::MissingRequiredArgument,
         ),
         (
-            "--cell 10.0.1.1:4500 create orders",
+            "--cell 10.0.1.1:4500 journal create orders",
             ErrorKind::ValueValidation,
         ),
         (
-            "--cell 10.0.1.1:4500 create a/b/c",
+            "--cell 10.0.1.1:4500 journal create a/b/c",
             ErrorKind::ValueValidation,
         ),
         (
-            "--cell 10.0.1.1:4500 read acme/orders --limit 0",
+            "--cell 10.0.1.1:4500 journal read acme/orders --limit 0",
             ErrorKind::ValueValidation,
         ),
-        ("status", ErrorKind::MissingRequiredArgument),
+        (
+            "status",
+            ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand,
+        ),
+        // The commands with no thing.
+        ("init", ErrorKind::InvalidSubcommand),
+        ("status details", ErrorKind::InvalidSubcommand),
+        ("completion", ErrorKind::MissingRequiredArgument),
         ("--version", ErrorKind::DisplayVersion),
-        ("help write", ErrorKind::DisplayHelp),
+        ("help journal write", ErrorKind::DisplayHelp),
         (
-            "--cell 10.0.1.1:4500 read acme/orders --from -1",
+            "--cell 10.0.1.1:4500 journal read acme/orders --from -1",
             ErrorKind::UnknownArgument,
         ),
         (
@@ -212,136 +200,84 @@ fn a_bad_line_is_refused() {
 }
 
 #[test]
-fn init_prints_one_line_for_each_machine() {
-    let machines = [(socket(1), Formed::Ready), (socket(2), Formed::LostItsDisk)];
-    let expected = "Machines:
-  10.0.1.1:4500          - ready
-  10.0.1.2:4500          - a new machine since it lost its disk
-
-The cell is ready
-";
-    assert_eq!(formed(&machines), expected);
+fn a_command_with_no_cell_says_how_to_name_one() {
+    let cli = parse("parosctl tenant list").expect("a right line");
+    assert_eq!(cli.reach.nodes(), Err(NoCell));
+    let error = Error::NoCell(NoCell);
+    assert_eq!(error.to_string(), "which cell? No node of it is named");
+    let hint = error.hint(&cli).expect("a hint");
+    assert!(hint.contains("--cell ") && hint.contains("PAROS_CELL="));
 }
 
 #[test]
-fn a_list_numbers_its_names() {
-    assert_eq!(numbered(std::iter::empty::<&str>()), None);
-    let names = ["acme/bills", "acme/orders"].map(path);
-    let text = numbered(names.iter());
-    assert_eq!(text.as_deref(), Some("  1. acme/bills\n  2. acme/orders\n"));
-}
-
-#[test]
-fn show_prints_the_machines() {
-    let expected = "Journal `acme/orders':
-  Writer                 - everyone
-  Tolerates              - 1 lost machine
-  Acceptor grid (2 x 2)  - row 1: 10.0.1.1:4500, 10.0.1.2:4500
-                           row 2: 10.0.1.3:4500, 10.0.1.4:4500
-  Spare nodes            - none
-  Matchmakers            - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
-  Spare matchmakers      - 10.0.1.4:4500
-  Controllers            - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
-  Replicas               - 10.0.1.4:4500, 10.0.1.3:4500, 10.0.1.2:4500
-  Proxy leaders          - 10.0.1.1:4500, 10.0.1.4:4500, 10.0.1.2:4500
-  Batchers               - 10.0.1.1:4500, 10.0.1.3:4500, 10.0.1.4:4500
-  Unbatchers             - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
-
-By machine:
-  10.0.1.1:4500          - node, matchmaker, controller, proxy leader, batcher, unbatcher
-  10.0.1.2:4500          - node, matchmaker, controller, replica, proxy leader, unbatcher
-  10.0.1.3:4500          - node, matchmaker, controller, replica, batcher, unbatcher
-  10.0.1.4:4500          - node, spare matchmaker, replica, proxy leader, batcher
-
-The grid and the matchmakers are the first ones of the journal. A machine that lost its
-disk and joined again is also a spare here. `parosctl status details' prints the nodes
-that are its members now.
-";
-    assert_eq!(shown(4), expected);
-    let text = shown(6);
-    let spares = text.lines().filter(|line| line.starts_with("  Spare"));
-    for line in spares {
-        assert_eq!(line.matches(":4500").count(), 2, "{line}");
+fn the_completion_of_each_shell_knows_the_commands() {
+    for shell in [Shell::Bash, Shell::Zsh, Shell::Fish] {
+        let text = completion(shell);
+        for word in ["parosctl", "journal", "universe", "timeout"] {
+            assert!(text.contains(word), "{shell}: {word}");
+        }
     }
 }
 
 #[test]
-fn show_prints_a_grid_by_row_and_every_role() {
-    let cell = cell(5);
-    let mut booking = cell.control().clone();
-    let shape = Shape::new(QuorumSystem::grid(2, 2));
-    let shape = shape.with(IndexRole::Batcher, 2);
-    booking.shape = shape.with(IndexRole::Unbatcher, 2);
-    let on = [4, 5, 5, 1].map(|n| vec![MachineId(n)]);
-    booking.places = booking.shape.index_seats().zip(on).collect();
-    let expected = "Journal `acme/orders':
-  Writer                 - whoever claimed it
-  Tolerates              - 1 lost machine
-  Acceptor grid (2 x 2)  - row 1: 10.0.1.1:4500, 10.0.1.2:4500
-                           row 2: 10.0.1.3:4500, 10.0.1.4:4500
-  Spare nodes            - 10.0.1.5:4500
-  Matchmakers            - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
-  Spare matchmakers      - 10.0.1.4:4500, 10.0.1.5:4500
-  Controllers            - 10.0.1.1:4500, 10.0.1.2:4500, 10.0.1.3:4500
-  Batchers               - 10.0.1.4:4500, 10.0.1.5:4500
-  Unbatchers             - 10.0.1.5:4500, 10.0.1.1:4500
+fn cell_init_prints_one_line_for_each_node() {
+    let nodes = [(socket(1), Formed::Ready), (socket(2), Formed::LostItsDisk)];
+    let expected = "\
+Cell formed with 2 nodes
 
-By machine:
-  10.0.1.1:4500          - node, matchmaker, controller, unbatcher
-  10.0.1.2:4500          - node, matchmaker, controller
-  10.0.1.3:4500          - node, matchmaker, controller
-  10.0.1.4:4500          - node, spare matchmaker, batcher
-  10.0.1.5:4500          - spare node, spare matchmaker, batcher, unbatcher
-
-The grid and the matchmakers are the first ones of the journal. A machine that lost its
-disk and joined again is also a spare here. `parosctl status details' prints the nodes
-that are its members now.
+NODE           STATE
+10.0.1.1:4500  ready
+10.0.1.2:4500  new, because it lost its disk
 ";
-    assert_eq!(
-        show(
-            &path("acme/orders"),
-            &cell.describe(&booking),
-            Writer::One,
-            &all_answer(&cell)
-        ),
-        expected
-    );
-}
-
-#[test]
-fn show_marks_each_machine_that_does_not_answer_as_itself() {
-    let cell = cell(5);
-    let asked = [
-        (socket(1), Asked::Silent),
-        (socket(2), Asked::Is(MachineId(2))),
-        (socket(3), Asked::Is(MachineId(9))),
-        (socket(4), Asked::Answers),
-    ];
-    let journal = cell.describe(cell.control());
-    let text = show(
-        &path("acme/orders"),
-        &journal,
-        Writer::Unknown,
-        &asked.into(),
-    );
-    let says = |n: u8| {
-        let start = format!("  {}          - ", socket(n));
-        let line = text.lines().find_map(|line| line.strip_prefix(&start));
-        line.expect("a line for each machine").to_owned()
-    };
-    assert!(says(1).ends_with(" (does not answer)"), "{text}");
-    assert!(!says(2).contains('('), "{text}");
-    let new = " (new machine, not registered)";
-    assert!(says(3).ends_with(new), "{text}");
-    // A machine that said no id can be a new one, and nobody asked machine 5.
-    assert!(says(4).ends_with(" (unknown)"), "{text}");
-    assert!(says(5).ends_with(" (unknown)"), "{text}");
+    let answer = formed(&nodes);
+    assert_eq!(answer.text, expected);
+    let two = json!({"node": "10.0.1.2:4500", "lost_its_disk": true});
+    assert_eq!(answer.json["nodes"][1], two);
 }
 
 #[test]
 fn write_prints_where_the_records_are() {
-    assert_eq!(committed(Seq(0), 1), "Committed (position 0)\n");
-    assert_eq!(committed(Seq(4), 3), "Committed (positions 4 to 6)\n");
+    let one = committed(&path("acme/orders"), Seq(0), 1, 12);
+    let text = "Journal acme/orders: 1 record written, position 0 (12 ms)\n";
+    assert_eq!(one.text, text);
+    let three = committed(&path("acme/orders"), Seq(4), 3, 12);
+    let text = "Journal acme/orders: 3 records written, positions 4 to 6 (12 ms)\n";
+    assert_eq!(three.text, text);
+    let json = json!({
+        "journal": "acme/orders", "records": 3, "first_position": 4, "last_position": 6, "millis": 12,
+    });
+    assert_eq!(three.json, json);
+}
+
+#[test]
+fn an_error_names_the_thing_and_the_next_step() {
+    let cli = parse("parosctl tenant list").expect("a right line");
+    let error = Error::Command(CommandError::NoJournal {
+        path: path("acme/ordres"),
+        near: Some(path("acme/orders")),
+    });
+    let json = json!({"error": {
+        "code": "journal_not_found",
+        "message": "journal acme/ordres does not exist",
+        "hint": "Did you mean acme/orders?\nSee all: parosctl journal list acme",
+        "did_you_mean": "acme/orders",
+    }});
+    assert_eq!(error.json(&cli), json);
+}
+
+#[test]
+fn a_person_and_a_program_read_positions_too() {
+    let records = [&b"one"[..], b"a\nb", b"\xff\x01"].map(Value::from);
+    let person = "9         one\n10        a\\x0ab\n11        \\xff\\x01\n";
+    assert_eq!(numbered(Seq(9), &records), person);
+    let program = objects(Seq(9), &records);
+    let program = program.lines().map(|line| line.parse().expect("JSON"));
+    let expected = [
+        json!({"position": 9, "record": "one"}),
+        json!({"position": 10, "record": "a\nb"}),
+        json!({"position": 11, "record_hex": "ff01"}),
+    ];
+    assert_eq!(program.collect::<Vec<serde_json::Value>>(), expected);
 }
 
 #[test]
