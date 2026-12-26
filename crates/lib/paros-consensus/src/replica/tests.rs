@@ -870,3 +870,35 @@ fn a_truncation_frees_the_rows_of_the_index() {
     assert_eq!(r.accepted.len(), 10);
     assert!(r.accepted.capacity() < 100, "the dropped rows are freed");
 }
+
+/// A window past the fold names records that no fold judged.
+#[test]
+#[should_panic(expected = "the window lies between the floor and the fold")]
+fn a_window_past_the_fold_fails_the_check() {
+    let mut r = replica(&[Command::Noop]);
+    r.replica.window = Slot(99);
+    r.replica.assert_window_invariants();
+}
+
+/// Only a retry of a held position reads an old record. An append carries
+/// position 0 and compares with nothing, and so does a write that the journal
+/// answers as truncated, while its record is not dropped yet.
+#[test]
+fn only_a_retry_of_a_held_position_reads_an_old_record() {
+    let commands = [
+        claim(),
+        write(0, &[b"a"]),
+        write(1, &[b"b"]),
+        write(2, &[b"c"]),
+    ];
+    let mut r = replica(&commands);
+    r.replica.window = Slot(4);
+    let reads = |r: &Held, command: &Command| -> Vec<Slot> {
+        r.replica.reads_of(command).into_iter().collect()
+    };
+    assert_eq!(reads(&r, &commands[1]), [Slot(1)]);
+    assert_eq!(reads(&r, &append(&[b"a"])), []);
+    r.replica.state.first_seq = Seq(1);
+    assert_eq!(reads(&r, &commands[1]), []);
+    assert_eq!(reads(&r, &commands[2]), [Slot(2)]);
+}

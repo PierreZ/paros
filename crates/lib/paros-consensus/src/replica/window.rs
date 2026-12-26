@@ -105,10 +105,15 @@ impl Replica {
     }
 
     /// The slots below the window whose records the fold of `command`, at the
-    /// fold's head, compares with.
-    fn reads_of(&self, command: &Command) -> BTreeSet<Slot> {
+    /// fold's head, compares with. An append names no position, and a write
+    /// below the first position is answered with no record
+    /// ([`JournalState::apply`](crate::journal::JournalState::apply)): neither
+    /// waits, because a truncation can drop what it would wait for.
+    pub(super) fn reads_of(&self, command: &Command) -> BTreeSet<Slot> {
+        let held = self.state.first_seq..self.state.next_seq;
         let writes = command.requests().iter().filter_map(Request::write);
         writes
+            .filter(|entry| entry.leader.is_set() && held.contains(&entry.seq))
             .filter_map(|entry| {
                 let row = self.accepted.binary_search_by_key(&entry.seq, |w| w.seq);
                 row.ok().map(|at| self.accepted[at].slot)
@@ -277,12 +282,13 @@ impl Replica {
             clients: self.base.clients.clone(),
         });
         cut.first = first;
-        while cut.rolled < first
-            && let Some((_, command)) = log.record(cut.rolled)
-        {
-            let outcomes = self.outcomes_at(cut.rolled).unwrap_or_default();
+        for slot in (cut.rolled.0..first.0).map(Slot) {
+            let Some((_, command)) = log.record(slot) else {
+                break;
+            };
+            let outcomes = self.outcomes_at(slot).unwrap_or_default();
             roll_clients(&mut cut.clients, command, outcomes);
-            cut.rolled = Slot(cut.rolled.0 + 1);
+            cut.rolled = Slot(slot.0 + 1);
         }
         let done = cut.rolled == first;
         probe!(
