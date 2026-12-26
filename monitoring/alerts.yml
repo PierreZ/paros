@@ -1,0 +1,63 @@
+# The alerts of a cell. Each one says what a person must do. alerts.test.yml
+# runs each one: `promtool test rules monitoring/alerts.test.yml'.
+groups:
+  - name: paros
+    rules:
+      - alert: ParosMachineDown
+        expr: up{job="paros"} == 0
+        for: 1m
+        annotations:
+          summary: "{{ $labels.instance }} gives no numbers: it is down, frozen or cut off"
+          action: "Start it again on its disk. When the disk is lost, start it on an empty one, and the cell replaces it."
+
+      # `absent` too: with no machine that answers, there is no sum.
+      - alert: ParosNoController
+        expr: sum(paros_cell_controller) == 0 or absent(paros_cell_controller)
+        for: 1m
+        annotations:
+          summary: "No machine is the controller of the cell"
+          action: "Nobody can create a journal or replace a machine now. `parosctl status` says which machines do not answer: the cell needs most of them."
+
+      # A process that stands still can still answer Prometheus.
+      - alert: ParosMachineStuck
+        expr: rate(paros_machine_beats_total[2m]) == 0
+        for: 1m
+        annotations:
+          summary: "{{ $labels.instance }} answers, but its main loop stands still"
+          action: "Keep its log for a bug report, then start it again."
+
+      # The rate, because an average of the time hides some slow writes.
+      - alert: ParosSlowDisk
+        expr: |
+          sum by (instance) (rate(paros_store_slow_writes_total[5m]))
+            > 0.01 * sum by (instance) (rate(paros_store_writes_total[5m]))
+        for: 5m
+        annotations:
+          summary: "More than 1 % of the disk writes of {{ $labels.instance }} are slower than 100 ms"
+          action: "Look at what else uses this disk. A disk that stays slow must be replaced."
+
+      # A machine whose disk or network fails ends, and whoever runs it starts it
+      # again. Its counters are gone then, so only its start date shows it.
+      - alert: ParosMachineRestarts
+        expr: changes(paros_machine_started_seconds[10m]) > 2
+        annotations:
+          summary: "{{ $labels.instance }} started again more than two times in ten minutes"
+          action: "Its log says why it ended. A write that the disk refused is a reason to plan a new disk."
+
+      # A machine finds a lost store mostly at its start, before the first
+      # reading: no increase shows that one.
+      - alert: ParosStoreLost
+        expr: |
+          sum by (instance, reason) (increase(paros_tasks_ended_total{reason=~"lost|damaged"}[10m])) > 0
+            or sum by (instance, reason) (paros_tasks_ended_total{reason=~"lost|damaged"}) > 0
+              and on (instance) time() - paros_machine_started_seconds < 600
+        annotations:
+          summary: "{{ $labels.instance }} found a store that is {{ $labels.reason }}"
+          action: "The journal heals by itself on a spare node. `parosctl status` says when it did. A second time on the same machine is a bad disk."
+
+      - alert: ParosDiskAlmostFull
+        expr: paros_disk_free_bytes < 0.1 * paros_disk_size_bytes
+        for: 5m
+        annotations:
+          summary: "The disk of {{ $labels.instance }} has less than 10 % free"
+          action: "Truncate the journals that you do not need, or give the machine a larger disk."

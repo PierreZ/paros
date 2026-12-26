@@ -11,6 +11,21 @@ fn the_definitions_are_sound() {
     assert_eq!(check_definitions(&all), Ok(()));
 }
 
+/// promtool cannot see an alert that waits for a number which no machine has.
+#[test]
+fn the_alerts_read_the_numbers_of_a_machine() {
+    let known: Vec<_> = definitions().map(paros_metrics_prometheus::name).collect();
+    let alerts = include_str!("../../../../../monitoring/alerts.yml");
+    let read: Vec<_> = alerts
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|word| word.starts_with("paros_"))
+        .collect();
+    assert_ne!(read.len(), 0);
+    for name in read {
+        assert!(known.iter().any(|one| one == name), "{name}");
+    }
+}
+
 /// A clock that a test moves.
 #[derive(Clone, Default)]
 struct Hand(std::rc::Rc<Cell<Duration>>);

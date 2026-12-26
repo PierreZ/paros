@@ -17,6 +17,7 @@ use moonpool_rpc::{IncomingRequest, ReplyHandle, RpcMethod};
 use paros_control::cell::{Cell, Health, View};
 use paros_journal::measured;
 use paros_journal::ports::Clock;
+use paros_journal_moonpool::Traffic;
 use paros_metrics::{Counter, Definition, Gauge, Held, Metrics, Unit, UpDown};
 use paros_protocol::{
     CatalogRequest, CellControllerRequest, CreateReply, FormReply, FormationRequest, HealthReply,
@@ -158,6 +159,14 @@ pub static DISK_ACTIVE: Gauge = Gauge::new(
     &[],
 );
 
+/// `paros.network.traffic`
+pub static NETWORK_TRAFFIC: Counter<1> = Counter::new(
+    "paros.network.traffic",
+    "Bytes of the packets of the journals that this machine sent and that came in.",
+    Unit::Bytes,
+    &["direction"],
+);
+
 /// `paros.process.cpu.time`
 pub static PROCESS_CPU: Counter = Counter::new(
     "paros.process.cpu.time",
@@ -209,6 +218,7 @@ pub fn definitions() -> impl Iterator<Item = &'static Definition> {
         DISK_FREE.definition(),
         DISK_BUSY.definition(),
         DISK_ACTIVE.definition(),
+        NETWORK_TRAFFIC.definition(),
         PROCESS_CPU.definition(),
         RUN_LOOP_BUSY.definition(),
         MACHINE_CPU.definition(),
@@ -411,6 +421,14 @@ pub(crate) fn read(metrics: &impl Metrics, cell: &Cell) {
     POSITION.set(metrics, [], cell.position().0);
 }
 
+/// A task of `role` starts: the ends that an alert looks for are there from now
+/// on, because an alert does not see the first value of a series.
+pub(crate) fn can_end(metrics: &impl Metrics, role: &'static str) {
+    for reason in ["retired", "lost", "damaged"] {
+        TASKS_ENDED.add(metrics, [role, reason], 0);
+    }
+}
+
 /// A task of `role` ended, and its machine goes on.
 pub(crate) fn ended(metrics: &impl Metrics, role: &'static str, why: Ended) {
     let reason = match why {
@@ -454,19 +472,25 @@ fn sees(metrics: &impl Metrics, machines: impl Fn(Health) -> u64) {
 /// The time between two readings of the counters of the host.
 const SAMPLE: Duration = Duration::from_secs(5);
 
-/// Records what the host says of its disk and its CPU, again and again. `dir`
-/// is on the disk that counts.
+/// Records what the host says of its disk and its CPU, and the traffic of the
+/// journals, again and again. `dir` is on the disk that counts.
 ///
 /// The call blocks the thread, and it asks the filesystem for its size. A disk of
 /// the host answers from memory. A dead network filesystem can never answer.
 pub(crate) async fn sample<P: LocalProviders>(
     providers: &P,
     dir: &str,
+    traffic: impl Fn() -> Traffic,
     metrics: &impl Metrics,
 ) -> Infallible {
     let mut host = Host::default();
     let mut warned = false;
+    let mut last = Traffic::default();
     loop {
+        let now = traffic();
+        NETWORK_TRAFFIC.add(metrics, ["sent"], now.sent - last.sent);
+        NETWORK_TRAFFIC.add(metrics, ["received"], now.received - last.received);
+        last = now;
         match providers.system().sample(dir) {
             Ok(now) => host.says(metrics, &now),
             Err(error) if !warned => {

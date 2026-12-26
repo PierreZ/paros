@@ -1,0 +1,111 @@
+# One case for each alert of alerts.yml, and a cell in good health that has none.
+rule_files: [alerts.yml]
+evaluation_interval: 15s
+tests:
+  - name: a healthy cell has no alert
+    interval: 15s
+    input_series:
+      - {series: 'up{job="paros", instance="1"}', values: "1x60"}
+      - {series: 'paros_cell_controller{instance="1"}', values: "0x60"}
+      - {series: 'paros_cell_controller{instance="2"}', values: "1x60"}
+      - {series: 'paros_machine_beats_total{instance="1"}', values: "0+1x60"}
+      - {series: 'paros_store_writes_total{instance="1", store="node", outcome="ok"}', values: "0+100x60"}
+      - {series: 'paros_machine_started_seconds{instance="1"}', values: "1x60"}
+      - {series: 'paros_store_slow_writes_total{instance="1", store="node"}', values: "0+0.5x60"}
+      - {series: 'paros_tasks_ended_total{instance="1", role="node", reason="retired"}', values: "0+1x60"}
+      - {series: 'paros_disk_free_bytes{instance="1"}', values: "50x60"}
+      - {series: 'paros_disk_size_bytes{instance="1"}', values: "100x60"}
+    alert_rule_test:
+      - {eval_time: 14m, alertname: ParosMachineDown}
+      - {eval_time: 14m, alertname: ParosNoController}
+      - {eval_time: 14m, alertname: ParosMachineStuck}
+      - {eval_time: 14m, alertname: ParosSlowDisk}
+      - {eval_time: 14m, alertname: ParosMachineRestarts}
+      - {eval_time: 14m, alertname: ParosStoreLost}
+      - {eval_time: 14m, alertname: ParosDiskAlmostFull}
+
+  - name: a controller moves to another machine with no alert
+    interval: 15s
+    input_series:
+      - {series: 'paros_cell_controller{instance="1"}', values: "1x10 _x30"}
+      - {series: 'paros_cell_controller{instance="2"}', values: "0x12 1x30"}
+    alert_rule_test:
+      - {eval_time: 3m, alertname: ParosNoController}
+      - {eval_time: 8m, alertname: ParosNoController}
+
+  - name: a machine is down
+    interval: 15s
+    input_series:
+      - {series: 'up{job="paros", instance="1"}', values: "1x4 0x20"}
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="ParosMachineDown", alertstate="firing"})
+        eval_time: 5m
+        exp_samples: [{labels: "{}", value: 1}]
+
+  - name: no controller, on machines that answer and with no machine at all
+    interval: 15s
+    input_series:
+      - {series: 'paros_cell_controller{instance="1"}', values: "0x20 _x60"}
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="ParosNoController", alertstate="firing"})
+        eval_time: 4m
+        exp_samples: [{labels: "{}", value: 1}]
+      - expr: count(ALERTS{alertname="ParosNoController", alertstate="firing"})
+        eval_time: 14m
+        exp_samples: [{labels: "{}", value: 1}]
+
+  - name: a main loop that stands still
+    interval: 15s
+    input_series:
+      - {series: 'paros_machine_beats_total{instance="1"}', values: "0+1x8 8x30"}
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="ParosMachineStuck", alertstate="firing"})
+        eval_time: 7m
+        exp_samples: [{labels: "{}", value: 1}]
+
+  - name: a slow disk
+    interval: 15s
+    input_series:
+      - {series: 'paros_store_writes_total{instance="1", store="node", outcome="ok"}', values: "0+100x60"}
+      - {series: 'paros_store_slow_writes_total{instance="1", store="node"}', values: "0+2x60"}
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="ParosSlowDisk", alertstate="firing"})
+        eval_time: 12m
+        exp_samples: [{labels: "{}", value: 1}]
+
+  - name: a machine that ends again and again
+    interval: 15s
+    input_series:
+      - {series: 'paros_machine_started_seconds{instance="1"}', values: "1x4 20x4 40x4 60x8"}
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="ParosMachineRestarts", alertstate="firing"})
+        eval_time: 4m
+        exp_samples: [{labels: "{}", value: 1}]
+
+  - name: a store that is damaged while the machine runs, and one that it finds lost at its start
+    interval: 15s
+    input_series:
+      - {series: 'paros_tasks_ended_total{instance="1", role="node", reason="damaged"}', values: "0x8 1x100"}
+      - {series: 'paros_tasks_ended_total{instance="2", role="node", reason="lost"}', values: "_x8 1x100"}
+      - {series: 'paros_machine_started_seconds{instance="1"}', values: "-9999x108"}
+      - {series: 'paros_machine_started_seconds{instance="2"}', values: "_x8 120x100"}
+    promql_expr_test:
+      - expr: count by (instance, reason) (ALERTS{alertname="ParosStoreLost", alertstate="firing"})
+        eval_time: 4m
+        exp_samples:
+          - {labels: '{instance="1", reason="damaged"}', value: 1}
+          - {labels: '{instance="2", reason="lost"}', value: 1}
+      # Each alert ends by itself.
+      - expr: count(ALERTS{alertname="ParosStoreLost"})
+        eval_time: 20m
+        exp_samples: []
+
+  - name: a disk that is almost full
+    interval: 15s
+    input_series:
+      - {series: 'paros_disk_free_bytes{instance="1"}', values: "9x60"}
+      - {series: 'paros_disk_size_bytes{instance="1"}', values: "100x60"}
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="ParosDiskAlmostFull", alertstate="firing"})
+        eval_time: 10m
+        exp_samples: [{labels: "{}", value: 1}]

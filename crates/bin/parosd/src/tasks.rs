@@ -82,6 +82,7 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
             let network = self.journals.network(&journal.config(), me)?;
             Ok::<_, std::io::Error>(self.watch.network(task, self.counts(task, network)))
         };
+        metrics::can_end(self.watch.metrics(), task.role.name());
         let runs = || TASKS.hold(self.watch.metrics(), [task.role.name()], 1);
         let clock = MoonpoolClock(self.providers.time().clone());
         let random = MoonpoolRandom(self.providers.random().clone());

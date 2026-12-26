@@ -306,7 +306,15 @@ async fn life<P: RpcProviders, W: Watch>(
         watch,
     };
     let served = pin!(machine.serve(&on, ended_tasks).fuse());
-    let sampled = pin!(metrics::sample(&providers, &settings.dir, watch.metrics()).fuse());
+    let sampled = pin!(
+        metrics::sample(
+            &providers,
+            &settings.dir,
+            || journals.traffic(),
+            watch.metrics()
+        )
+        .fuse()
+    );
     let (mut driver, mut tasks, mut served, mut sampled) = (driver, tasks, served, sampled);
     futures::select_biased! {
         error = driver => Err(MachineError::Failed(error)),

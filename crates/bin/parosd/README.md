@@ -22,7 +22,8 @@ parosd --listen 127.0.0.1:4501 --data ./cell/1 --cell 127.0.0.1:4501,127.0.0.1:4
   `http://IP:PORT/metrics`, for a Prometheus server. Without it, no such port is
   open. The port has no credential, so give it an address that only your own
   network reaches. When another program has the port, the machine
-  runs, logs a warning and tries again.
+  runs, logs a warning and tries again. `monitoring/alerts.yml`, at the root of
+  this repository, holds the alerts of a cell, each with what to do.
 
 The program logs on stderr, one line for each fact: what it found on its disk,
 which journals it runs tasks for, a task that ended, when it becomes the
