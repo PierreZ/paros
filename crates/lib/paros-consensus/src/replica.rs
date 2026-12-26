@@ -76,6 +76,14 @@ pub trait ChosenLog {
     /// learned at, and its command. At a slot the replica knows chosen, the
     /// command is the chosen one.
     fn record(&self, slot: Slot) -> Option<(Ballot, &Command)>;
+
+    /// Whether a driver can read the record of `slot`, a retained slot below
+    /// the window, from its disk. Not one that this store holds: a record
+    /// learned again can be there before its write is durable. And not one that
+    /// the store knows damaged.
+    fn on_disk(&self, slot: Slot) -> bool {
+        self.record(slot).is_none()
+    }
 }
 
 impl ChosenLog for BTreeMap<Slot, (Ballot, Command)> {
@@ -94,6 +102,10 @@ impl<L: ChosenLog + ?Sized> ChosenLog for WithRecalled<'_, L> {
     fn record(&self, slot: Slot) -> Option<(Ballot, &Command)> {
         let held = self.log.record(slot);
         held.or_else(|| self.recalled.record(slot))
+    }
+
+    fn on_disk(&self, slot: Slot) -> bool {
+        self.log.on_disk(slot) && self.recalled.on_disk(slot)
     }
 }
 
@@ -1226,7 +1238,7 @@ impl Replica {
                     write.slot < self.window,
                     "a record that is not in memory lies below the window"
                 );
-                let mut slots = window::old_slots(write.slot, self.window);
+                let mut slots = window::slots_on_disk(log, write.slot, self.window);
                 // Each write holds a record at least.
                 slots.truncate(left);
                 return LogRead::OnDisk(slots);

@@ -603,10 +603,9 @@ mod tests {
             _max_bytes: u64,
         ) -> impl Future<Output = io::Result<Records>> {
             let disk = self.0.borrow();
-            let read = slots
-                .iter()
-                .filter_map(|slot| Some((*slot, disk.learned(*slot)?)));
-            std::future::ready(Ok(read.collect()))
+            let read = slots.iter().map(|slot| Some((*slot, disk.learned(*slot)?)));
+            let read: Option<Records> = read.collect();
+            std::future::ready(read.ok_or_else(|| io::Error::other("a damaged record")))
         }
     }
 

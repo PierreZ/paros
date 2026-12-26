@@ -2079,6 +2079,7 @@ impl ParosJournal {
             held: Learners::of(ctx.state(), self.journal).judge(task.id),
             sealed_damaged: false,
             base: LostBase::default(),
+            damaged: BTreeSet::new(),
         })
     }
 

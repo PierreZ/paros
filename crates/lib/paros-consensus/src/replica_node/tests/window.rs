@@ -556,3 +556,56 @@ fn a_replica_learns_a_slot_below_the_window_again() {
     assert_eq!(small.replica.replica().window(), window);
     assert_eq!(small.replica.recalls(), waits);
 }
+
+/// A replica with no memory for old records, after a restart on a disk where
+/// the record of slot 4 of 8 is damaged. Its fold stops there.
+fn stopped_at_a_damaged_slot() -> OnDisk {
+    let mut small = OnDisk::new(SMALL);
+    small.step(commit(0, &claim()));
+    for slot in 1..=8 {
+        let write = Command::single(Request::anonymous(write_at(slot - 1, 0)));
+        small.step(commit(slot, &write));
+        small.step(heartbeat(0, 1, Some(Slot(slot)), None, None));
+    }
+    small.disk.rot_learned(Slot(4));
+    small.reboot(SMALL);
+    small.recall_all(64);
+    assert!(small.replica.log.faulty().contains(&Slot(4)));
+    small
+}
+
+/// No step asks the disk for a record that the replica knows damaged: the
+/// store would fail the read, and stop the process each time a peer asks.
+#[test]
+fn a_peer_makes_no_replica_read_a_damaged_record() {
+    let pull = |slot| Message::CatchUpRequest {
+        from: NodeId(1),
+        from_slot: Slot(slot),
+        table_from: None,
+    };
+    let mut small = stopped_at_a_damaged_slot();
+    small.step(pull(2));
+    assert_eq!(small.replica.recalls(), [Slot(2), Slot(3)]);
+    small.recall_all(64);
+    small.step(pull(4));
+    assert_eq!(small.replica.recalls(), [], "a peer has the record");
+}
+
+/// A record learned again is in memory until its write is durable, so no
+/// journal read asks the disk for it.
+#[test]
+fn a_read_takes_a_healed_record_from_memory() {
+    let mut small = stopped_at_a_damaged_slot();
+    let write = Command::single(Request::anonymous(write_at(3, 0)));
+    small.replica.step(commit(4, &write));
+    assert_eq!(small.replica.healed().len(), 1, "no fsync covers it yet");
+    while !small.replica.recalls().is_empty() {
+        let records = small.records(&small.replica.recalls());
+        small.replica.recalled(records);
+    }
+    let page = small.replica.read_log(Seq(0), 100, 1 << 20);
+    let LogRead::OnDisk(slots) = page else {
+        panic!("the first records are on disk: {page:?}");
+    };
+    assert!(!slots.contains(&Slot(4)), "{slots:?}");
+}

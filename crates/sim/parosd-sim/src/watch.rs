@@ -191,6 +191,7 @@ impl Watch for Watched {
             agreement,
             sealed_damaged: false,
             base: LostBase::default(),
+            damaged: std::collections::BTreeSet::new(),
         };
         let store = Voted {
             inner: store,

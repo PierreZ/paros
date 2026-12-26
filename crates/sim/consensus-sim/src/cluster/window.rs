@@ -12,10 +12,11 @@ use paros_consensus::{Ballot, NodeId, Slot, Storage};
 
 use super::{Cluster, Party, reach};
 
-/// The records of `slots` that a driver reads before the first damaged one.
-fn read(disk: &MemStorage, slots: &[Slot]) -> BTreeMap<Slot, (Ballot, Command)> {
+/// The records of `slots`, or `None` when one of them is damaged: a store
+/// fails the whole read then.
+fn read(disk: &MemStorage, slots: &[Slot]) -> Option<BTreeMap<Slot, (Ballot, Command)>> {
     let records = slots.iter().map(|slot| Some((*slot, disk.learned(*slot)?)));
-    records.map_while(|record| record).collect()
+    records.collect()
 }
 
 /// The records from the floor of `replica` up to its window, on its `disk`.
@@ -66,25 +67,38 @@ enum Recall {
     Later,
     /// The first of the records that it named.
     Records(BTreeMap<Slot, (Ballot, Command)>),
-    /// The first record is damaged: the party stops, and its next boot
+    /// One of the records is damaged: the party stops, and its next boot
     /// reports the slot faulty.
     Damaged,
 }
 
-/// The driver's answer to a party that waits for `slots`, all retained. Until the walk
-/// settles, the disk is late half the time, and a read ends after any slot: a
+/// The driver's answer to a party with `replica` that waits for `slots`, all
+/// retained, and has `healed` in memory. Until the walk settles, the disk is late half the time, and a read ends after any slot: a
 /// slow disk is no fault.
 ///
 /// # Panics
 ///
-/// If the party names a slot that its disk dropped, or lost with no damage.
-fn recall(disk: &MemStorage, slots: &[Slot], cx: &mut Cx<'_, Cluster>) -> Recall {
+/// If the party names a slot that its disk dropped, or lost with no damage. Or
+/// if it names one that it knows damaged, or learned again and not durable yet:
+/// the store fails that read, and the process stops for nothing.
+fn recall(
+    (replica, healed): (&Replica, &BTreeSet<Slot>),
+    disk: &MemStorage,
+    slots: &[Slot],
+    cx: &mut Cx<'_, Cluster>,
+) -> Recall {
     if slots.is_empty() {
         return Recall::Later;
     }
     assert!(
         slots.iter().all(|slot| *slot >= disk.learned_first()),
         "a party waits only for retained records"
+    );
+    assert!(
+        slots
+            .iter()
+            .all(|slot| replica.chosen().contains(slot) && !healed.contains(slot)),
+        "a party asks its disk only for records that it can read: {slots:?}"
     );
     let slow = cx.phase() != Phase::Settle;
     if slow && cx.rng().chance(1, 2) {
@@ -97,15 +111,18 @@ fn recall(disk: &MemStorage, slots: &[Slot], cx: &mut Cx<'_, Cluster>) -> Recall
         slots.len() as u64
     };
     let count = usize::try_from(count).expect("a small page");
-    let records = read(disk, &slots[..count]);
-    if records.is_empty() {
+    let Some(records) = read(disk, &slots[..count]) else {
+        let faulty = disk.learned_faulty();
+        let mut lost = slots[..count]
+            .iter()
+            .filter(|s| disk.learned(**s).is_none());
         assert!(
-            disk.learned_faulty().contains(&slots[0]),
+            lost.all(|slot| faulty.contains(slot)),
             "a record that the disk does not have is damaged"
         );
         sometimes!(true, reach::RECALL_DAMAGED);
         return Recall::Damaged;
-    }
+    };
     sometimes!(true, reach::RECALLED);
     Recall::Records(records)
 }
@@ -117,7 +134,12 @@ impl Cluster {
         let Some(node) = &site.live else {
             return;
         };
-        match recall(&site.disk, &node.recalls(), cx) {
+        match recall(
+            (node.replica(), node.healed()),
+            &site.disk,
+            &node.recalls(),
+            cx,
+        ) {
             Recall::Later => {}
             Recall::Records(records) => {
                 let node = site.live.as_mut();
@@ -142,7 +164,12 @@ impl Cluster {
         let Some(replica) = &site.live else {
             return;
         };
-        match recall(&site.disk, &replica.recalls(), cx) {
+        match recall(
+            (replica.replica(), replica.healed()),
+            &site.disk,
+            &replica.recalls(),
+            cx,
+        ) {
             Recall::Later => {}
             Recall::Records(records) => {
                 let replica = site.live.as_mut();

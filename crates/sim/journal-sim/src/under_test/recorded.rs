@@ -184,6 +184,9 @@ pub struct RecordedStorage<S> {
     pub sealed_damaged: bool,
     /// The base that damage took from the node.
     pub base: LostBase,
+    /// The learned slots that the last load reported damaged, and that no write
+    /// healed since.
+    pub damaged: BTreeSet<Slot>,
 }
 
 impl<S> Storage for RecordedStorage<S>
@@ -216,6 +219,7 @@ where
         let read = translate::node_image(&image, &old);
         self.recorder.read_store(read.clone());
         self.held.opened(&image);
+        self.damaged = image.learned_faulty().into_iter().collect();
         let (votes, damaged) = (read.votes, read.damaged_votes);
         let lost: BTreeSet<u64> = damaged
             .iter()
@@ -303,6 +307,7 @@ where
                         .voted(slot.0, ballot(*at), command_fingerprint(value));
                 }
                 WriteOp::Learned { slot, command, .. } => {
+                    self.damaged.remove(slot);
                     self.recorder.learned(slot.0, command_fingerprint(command));
                 }
                 WriteOp::Truncate { sealed: state, .. } | WriteOp::TrimmedTo { state, .. } => {
@@ -345,6 +350,10 @@ where
     }
 
     async fn recall(&mut self, slots: &[Slot], max_bytes: u64) -> io::Result<Records> {
+        assert!(
+            slots.iter().all(|slot| !self.damaged.contains(slot)),
+            "a node reads no old record that its load reported damaged: {slots:?}"
+        );
         let records = self.inner.recall(slots, max_bytes).await;
         assert_sometimes!(records.is_err(), "journal-sim: an old record does not read");
         self.agreement.judge(records)

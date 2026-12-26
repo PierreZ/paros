@@ -65,6 +65,10 @@ impl ChosenLog for LearnedLog {
         let held = self.records.record(slot);
         held.or_else(|| self.recalled.record(slot))
     }
+
+    fn on_disk(&self, slot: Slot) -> bool {
+        self.record(slot).is_none() && !self.faulty.contains(&slot)
+    }
 }
 
 impl LearnedLog {

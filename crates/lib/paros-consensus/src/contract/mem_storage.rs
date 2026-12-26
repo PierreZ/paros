@@ -278,16 +278,19 @@ impl Storage for MemStorage {
         if self.config.pool().contains(&self.config.id) {
             end = end.min(self.first_slot);
         }
-        let mut window = self.learned_last().map_or(Slot(0), |last| Slot(last.0 + 1));
-        let mut left = self.recent_bytes;
-        for (slot, (_, command)) in self.learned.iter().rev() {
-            let Some(rest) = left.checked_sub(command.footprint()) else {
+        let commands = self.learned.values().map(|(_, command)| command);
+        let mut held: u64 = commands.map(Command::footprint).sum();
+        let mut window = self.learned_first;
+        while held > self.recent_bytes && window < end {
+            if let Some((_, command)) = self.learned.get(&window) {
+                held -= command.footprint();
+            } else if !self.learned_faulty.contains(&window) {
+                // A hole that no damage explains: the core judges it.
                 break;
-            };
-            left = rest;
-            window = *slot;
+            }
+            window = Slot(window.0 + 1);
         }
-        window.min(end).max(self.learned_first)
+        window
     }
 
     fn learned_faulty(&self) -> Vec<Slot> {
