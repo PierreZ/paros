@@ -429,7 +429,8 @@ jobs:
   # reply must be the same. It is built from every library that parosd and parosctl
   # stand on, so each change of Rust code can move it. Every tool comes from the
   # flake, but Playwright, which website/site/package.json pins: pages.yml runs its
-  # own Playwright test for each change of the site.
+  # own Playwright test for each change of the site. The playground of the site reads
+  # the JSON of parosctl and of the engine, so its tests run here too.
   wasm:
     needs: scope
     if: ${{ needs.scope.outputs.consensus == 'true' || needs.scope.outputs.rust == 'true' }}
@@ -443,10 +444,15 @@ jobs:
           nix develop --command cargo test -p paros-wasm --no-default-features --features paxos --test paxos_traces
           git diff --exit-code -- website/site/src/traces
       - name: Build the wasm tools
-        run: nix develop --command scripts/build-wasm.sh --wasm-only
+        run: nix develop --command scripts/build-wasm.sh
       - name: Play the tour of the live cell in Chromium, and compare it with the native build
         if: ${{ needs.scope.outputs.rust == 'true' }}
         run: |
           nix develop --command cargo test --profile campaigns -p paros-wasm --no-default-features --features cell --test cell -- --exact the_same_seed_and_the_same_clicks_give_the_same_text
           nix develop --command bash -c 'cd website/site && npm ci --no-audit --no-fund'
           nix develop .#site --command node scripts/cell-in-chromium.mjs
+      - name: Use the playground of the site in Chromium
+        if: ${{ needs.scope.outputs.rust == 'true' }}
+        run: |
+          nix develop --command bash -c 'cd website/site && npm run build'
+          nix develop .#site --command bash -c 'cd website/site && npx playwright test --grep "/playground/: "'
