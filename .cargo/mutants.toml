@@ -40,15 +40,16 @@ test_tool = "nextest"
 # The workspace builds paros-consensus with `serde` on (paros-wasm asks for
 # it), so the serde code is mutated too: its tests must run.
 features = ["paros-consensus/serde"]
-additional_cargo_test_args = ["-E", "not binary(coverage) & not (binary(models) & (test(/^(cluster|log|handover)::/) | test(each_rule_of_the_model_has_a_script)))"]
+# `--profile mutants` (`.config/nextest.toml`) runs the unit tests first.
+additional_cargo_test_args = ["--profile", "mutants", "-E", "not binary(coverage) & not (binary(models) & (test(/^(cluster|log|handover)::/) | test(each_rule_of_the_model_has_a_script)))"]
 
 # The `mutants` profile of the workspace `Cargo.toml`: release code with an
 # incremental build, so a mutant builds in seconds and the walks run fast.
 profile = "mutants"
 
-# The baseline builds and tests paros-consensus alone, not consensus-sim, so
-# the timeout that cargo-mutants derives from it (a few seconds) is too short
-# for the walks. A test run above this bound is a timeout, and a timeout counts
-# as caught: the mutant made a test loop for ever. A mutant that survives runs
-# every test, about 85 s on two CPUs, and must end before this bound.
-minimum_test_timeout = 240
+# The time limit of a mutant is not here: the baseline of cargo-mutants tests
+# paros-consensus alone, so the limit that it derives is too short for the
+# walks, and a fixed number gets too short when the tests grow. A run above the
+# limit counts as caught, so a short limit hides every survivor.
+# `scripts/mutants.sh` measures these tests on the code as it is and gives
+# `--timeout` three times that.
