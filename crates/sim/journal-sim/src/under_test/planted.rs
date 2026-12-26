@@ -18,10 +18,11 @@ use std::time::Duration;
 use moonpool_sim::{Keep, SimContext, TimeProvider, shard};
 use paros_consensus::journal::JournalId;
 use paros_consensus::matchmaker::{MatchPurpose, ReconfigurePurpose, ToMatchmaker};
+use paros_consensus::membership::AcceptorConfig;
 use paros_consensus::{Ballot, Message, NodeId, Slot};
 use paros_journal::config::Address;
 use paros_journal::ports::Network;
-use paros_journal::wire::Packet;
+use paros_journal::wire::{Feedback, Packet};
 
 use super::starvation::teaches;
 
@@ -58,6 +59,35 @@ pub enum Break {
     /// the learners of the prefix)): a move onto nodes that lag ends, and the
     /// old nodes leave with the only copies of the prefix.
     FloorIsLearned,
+    /// A controller takes the report of a node that left and does not know it
+    /// yet for the report of a spare: it counts a whole store that the node
+    /// reported as a member (departure M12).
+    MemberIsSpare,
+}
+
+/// The latest configuration that the reports to a controller named
+/// ([`Break::MemberIsSpare`]).
+#[derive(Debug, Default)]
+pub struct Latest(Option<(Ballot, AcceptorConfig)>);
+
+impl Latest {
+    /// Writes the latest configuration in a report that names an older one.
+    pub fn tell(&mut self, packet: &mut Packet) {
+        let Packet::Feedback {
+            feedback: Feedback::Node { node, .. },
+            ..
+        } = packet
+        else {
+            return;
+        };
+        match &self.0 {
+            Some((since, config)) if *since > node.since => {
+                node.acceptors = config.clone();
+                node.since = *since;
+            }
+            _ => self.0 = Some((node.since, node.acceptors.clone())),
+        }
+    }
 }
 
 impl Break {

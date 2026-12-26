@@ -92,12 +92,14 @@ pub mod held;
 pub mod journals;
 pub mod late_move;
 pub mod lossy;
+mod offers;
 pub mod older_state;
 pub mod owners;
 pub mod planted;
 pub mod record_rot;
 pub mod recorded;
 pub mod replica;
+pub mod slow_leaver;
 pub mod stale;
 pub mod starvation;
 mod translate;
@@ -154,6 +156,7 @@ use lossy::{Loss, Lossy, LostBase};
 use planted::{Break, Edge, Planted};
 use recorded::{Framed, Ordered, RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage};
 use replica::{Borrowed, Relearned};
+use slow_leaver::Slowed;
 use stale::{SharedStorage, StaleAccepts};
 use starvation::Starving;
 use whole::WholeReports;
@@ -490,7 +493,15 @@ impl ParosJournal {
             };
             // The controller holds the reconfigurer of the matchmaker set:
             // its future lives on the heap.
-            return Box::pin(controller(ctx, config, task, &network, clock, self.level)).await;
+            return Box::pin(controller(
+                ctx,
+                config,
+                task,
+                &network,
+                clock,
+                (self.level, self.planted),
+            ))
+            .await;
         }
         let index = stateless_index(topology, task);
         let _serving = recorder.serves();
@@ -515,12 +526,14 @@ impl ParosJournal {
         config: &JournalConfig,
         recorder: Recorder,
         retiring: Arc<dyn Fn() + Send + Sync>,
-    ) -> RecordedNetwork<Declared<Planted<Starving<N>>>> {
+    ) -> RecordedNetwork<Declared<Planted<Starving<Slowed<N>>>>> {
+        let (state, task) = (ctx.state(), node_task(id));
+        let slowed = Slowed::new(network, state, self.journal, task);
         RecordedNetwork::new(
             Declared {
                 recorder: recorder.clone(),
                 inner: Planted::new(
-                    Starving::new(network, ctx.state(), self.journal, node_task(id)),
+                    Starving::new(slowed, state, self.journal, task),
                     self.planted
                         .filter(|planted| *planted != Break::Lag || id == LAGS),
                 ),
@@ -1081,10 +1094,17 @@ struct Watched<'a, N> {
     registry: Registry,
     time: SimTimeProvider,
     beat: u64,
+    /// The judge of the nodes that this run moves the journal onto.
+    offers: offers::Offers,
+    /// The latest configuration that a report named, for the planted break
+    /// of a controller that takes the report of a member for the one of a
+    /// spare ([`Break::MemberIsSpare`]).
+    believes: Option<Mutex<planted::Latest>>,
 }
 
 impl<N: paros_journal::ports::Network> paros_journal::ports::Network for Watched<'_, N> {
     async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
+        self.offers.sends(&packet);
         if let Packet::Call {
             call: ClientCall::Reconfigure { members, .. },
             ..
@@ -1103,7 +1123,13 @@ impl<N: paros_journal::ports::Network> paros_journal::ports::Network for Watched
     }
 
     async fn receive(&self) -> io::Result<Packet> {
-        self.inner.receive().await
+        let mut packet = self.inner.receive().await?;
+        self.offers.received(&packet);
+        if let Some(latest) = &self.believes {
+            let mut latest = latest.lock().unwrap_or_else(PoisonError::into_inner);
+            latest.tell(&mut packet);
+        }
+        Ok(packet)
     }
 
     fn host(&self, address: &Address) -> String {
@@ -1125,7 +1151,7 @@ async fn controller<N: paros_journal::ports::Network>(
     task: &Task,
     network: &N,
     clock: MoonpoolClock<SimTimeProvider>,
-    level: Level,
+    (level, planted): (Level, Option<Break>),
 ) -> Result<(), paros_journal::task::TaskError> {
     let (policy, tick) = controller_pace(ctx, config.tunables.controller_tick);
     let mut config = config.clone();
@@ -1158,6 +1184,10 @@ async fn controller<N: paros_journal::ports::Network>(
             registry: registry.clone(),
             time: ctx.time().clone(),
             beat,
+            offers: offers::Offers::default(),
+            believes: planted
+                .filter(|planted| *planted == Break::MemberIsSpare)
+                .map(|_| Mutex::default()),
         };
         let run = run_controller(
             &config,
@@ -1545,6 +1575,9 @@ pub enum Aim {
     /// The nodes of one column of the grid lose their disks at one instant
     /// ([`column_wipe`]). It strikes on a grid only.
     Column,
+    /// The journal needs a spare while a node that left does not know it yet
+    /// ([`slow_leaver`]).
+    SlowLeaver,
 }
 
 /// The first configuration of the seeds of a campaign.
@@ -2271,9 +2304,11 @@ fn refused_blank(ran: Result<(), TaskError>, id: NodeId, task: &Task) -> Result<
 /// wipe level on, two strikes aim at the learners of the journal, in each of
 /// `journals`: one wipes the few members that alone learned new slots
 /// (`aimed_loss`), and one makes the journal move onto nodes that lag
-/// (`late_move`). Each is in half of the seeds that wipe disks. A run with an
-/// `aim` makes that strike in every seed: it has the late move only as its
-/// aim, and no aimed loss beside the late move. From the
+/// (`late_move`). Each is in half of the seeds that wipe disks. A third one, in
+/// a quarter of them, makes the journal need a spare while a node that left does
+/// not know it yet (`slow_leaver`). A run with an `aim` makes that strike in
+/// every seed: it has the late move and the slow leaver only as its aim, and no
+/// aimed loss beside them. From the
 /// torn-write level on, a disk also fills for a while (`full_disk`). The
 /// rot levels also rot every location of one record of a node (the case
 /// where a node store refuses on damage), and aim rot at the records of a
@@ -2291,7 +2326,7 @@ fn nemeses(
         for &journal in journals {
             // Each strike needs the spares, so a run that aims has no other
             // one, but for the aimed loss beside a column wipe.
-            if aim != Some(Aim::LateMove) {
+            if !matches!(aim, Some(Aim::LateMove | Aim::SlowLeaver)) {
                 let always = aim == Some(Aim::Learners);
                 builder = builder
                     .fault_factory(move || Box::new(aimed_loss::AimedLoss { journal, always }));
@@ -2300,6 +2335,11 @@ fn nemeses(
                 let always = aim.is_some();
                 builder = builder
                     .fault_factory(move || Box::new(late_move::LateMove { journal, always }));
+            }
+            if aim.is_none_or(|aim| aim == Aim::SlowLeaver) {
+                let always = aim.is_some();
+                builder = builder
+                    .fault_factory(move || Box::new(slow_leaver::SlowLeaver { journal, always }));
             }
             if aim == Some(Aim::Column) {
                 builder =
