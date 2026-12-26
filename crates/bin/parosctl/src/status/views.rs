@@ -281,6 +281,11 @@ fn can_lose(tolerance: Option<usize>) -> String {
     format!("fault tolerance {}", nodes(tolerance))
 }
 
+/// How many tenants the persons have. `tenant list` shows the one of paros too.
+fn tenants(report: &Report) -> String {
+    number(report.tenants.map(|count| format!("{count}, and paros")))
+}
+
 fn number(value: Option<impl ToString>) -> String {
     value.map_or_else(|| "unknown".to_owned(), |value| value.to_string())
 }
@@ -352,7 +357,7 @@ fn universe(report: &Report) -> Answer {
                 ("Id", number(report.universe)),
                 ("Cells", "1".to_owned()),
                 ("Nodes", number(up.map(|(_, of)| of))),
-                ("Tenants", number(report.tenants)),
+                ("Tenants", tenants(report)),
                 ("Journals", number(report.count)),
                 ("Fault tolerance", nodes(report.tolerance)),
             ],
@@ -441,8 +446,6 @@ pub fn cell(report: &Report, records: Option<u64>) -> Answer {
         let own = report.journals.len() - count;
         format!("{count}, and {own} of paros")
     });
-    // `tenant list` shows the tenant of paros too.
-    let tenants = report.tenants.map(|count| format!("{count}, and paros"));
     let page = Page::says(&cell_verdict("cell", report, &issues), &issues)
         .section("Configuration", configuration())
         .section(
@@ -459,7 +462,7 @@ pub fn cell(report: &Report, records: Option<u64>) -> Answer {
             "Data",
             [
                 ("Journal health", cell_health(report)),
-                ("Tenants", number(tenants)),
+                ("Tenants", tenants(report)),
                 ("Journals", number(journals)),
                 ("Records", number(records)),
                 ("Fewest spares left", number(report.spares)),

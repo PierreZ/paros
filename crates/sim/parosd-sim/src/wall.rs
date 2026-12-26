@@ -136,16 +136,17 @@ impl Stranger {
         path: &NamespacePath,
     ) -> SimulationResult<bool> {
         let first = || journals(&self.cell()).next().map(|one| one.path);
-        let asked = match self.planted {
+        // One break changes the question of `open`, and the other one the one of `list`.
+        let (opens, lists) = match self.planted {
             // It looks the journal up by its name alone: it is the one of the first
             // namespace that has this name.
-            Some(Break::OpensByNameAlone) => first(),
+            Some(Break::OpensByNameAlone) => (first(), None),
             Some(Break::ForgetsTheNamespace) => {
-                Some(NamespacePath::default_of(path.tenant.clone()))
+                (None, Some(NamespacePath::default_of(path.tenant.clone())))
             }
-            _ => None,
+            _ => (None, None),
         };
-        let asked = asked.as_ref().unwrap_or(path);
+        let asked = opens.as_ref().unwrap_or(path);
         let request = OpenRequest {
             tenant: asked.tenant.to_string(),
             namespace: asked.namespace.to_string(),
@@ -164,10 +165,11 @@ impl Stranger {
                 self.judge(path, opened.booking().journal)?;
             }
         }
+        let asked = lists.as_ref().unwrap_or(path);
         let request = ListRequest {
             after: String::new(),
-            tenant: path.tenant.to_string(),
-            namespace: path.namespace.to_string(),
+            tenant: asked.tenant.to_string(),
+            namespace: asked.namespace.to_string(),
             position: None,
             ..ListRequest::default()
         };

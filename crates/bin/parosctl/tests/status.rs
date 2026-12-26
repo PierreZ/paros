@@ -326,7 +326,7 @@ Universe:
   Id                     - 0000000000000a11
   Cells                  - 1
   Nodes                  - 5
-  Tenants                - 2
+  Tenants                - 2, and paros
   Journals               - 3
   Fault tolerance        - 0 nodes
 

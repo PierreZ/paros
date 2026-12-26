@@ -9,7 +9,7 @@ use futures::FutureExt as _;
 use futures::future::{Either, select};
 use moonpool_core::LocalTimeProvider as _;
 use moonpool_rpc::RpcProviders;
-use paros_client::{Client, Journal, JournalError, Seq, Value, WriteLimits};
+use paros_client::{Client, Journal, JournalError, Owner, Seq, Value, WriteLimits};
 use serde_json::json;
 
 use crate::program::SILENCE;
@@ -146,12 +146,12 @@ pub(crate) async fn release<P: RpcProviders, T: Terminal>(
     out: &Out<'_, T>,
     path: &JournalPath,
 ) -> Result<(), CommandError> {
-    // The one of an election has no leader, and still nobody but paros writes it.
-    if path.is_own() {
-        return Err(failed(path, JournalError::OfParos));
-    }
     let start = out.clock();
     on_journal(client, path, async |journal| {
+        // The one of an election has no leader, and still nobody but paros writes it.
+        if journal.owner() == Owner::Paros {
+            return Err(failed(path, JournalError::OfParos));
+        }
         let view = journal.view().await;
         let leader = view.map_err(|error| failed(path, error))?.leader;
         if let Some(leader) = leader {

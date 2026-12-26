@@ -366,8 +366,8 @@ impl Creator {
         let Some((path, request)) = self.place_for_a_journal(end).await? else {
             return Ok(None);
         };
-        // Only now, and not with its namespace: the program ends an open request before the
-        // next faults, and a journal that waits for a loss must still wait.
+        // Only now, and not with its namespace: this request can be at the controller from
+        // here on, and the quiet tail ends each request that is open.
         let asks = self.record.asks();
         asks.with(|state| state.journal = Some((path.clone(), request)));
         let ask = Ask::Journal(CreateRequest {

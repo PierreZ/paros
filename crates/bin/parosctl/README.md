@@ -110,7 +110,8 @@ worst journal:
 prints one object on each line: none when it has no record to print. A record that is
 no UTF-8 has `record_hex` in place of `record`. In `status`, `available` is `true`,
 `false`, or `null` when nobody could say. `tenant list` gives for each tenant its name
-(`tenant`) and `used_by_paros`, which is `true` for the tenant of paros itself. An error is one object on stderr, with `code`, `message` and `hint`:
+(`tenant`) and `used_by_paros`, which is `true` for the tenant of paros itself. `writer` of `status journal` is `everyone`,
+`claimed`, or `paros` for a journal that only paros writes. An error is one object on stderr, with `code`, `message` and `hint`:
 
 ```
 $ parosctl journal read acme/default/orders --json
