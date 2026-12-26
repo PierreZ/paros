@@ -126,7 +126,7 @@ pub trait System: Send + Sync + 'static {
         None
     }
 
-    /// The writer mode of the journal of this seed. A system with one
+    /// How the clients write the journal of this seed. A system with one
     /// writer gives [`Writers::One`].
     fn writers(&self, ctx: &SimContext) -> Writers {
         let _ = ctx;

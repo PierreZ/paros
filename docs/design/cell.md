@@ -1,10 +1,14 @@
 # The cell
 
-A **cell** is a group of machines that serves journals by name: a client
-creates the journal `orders` of the tenant `acme`, opens it, and then reads and
-writes it with no help from the cell. This page is the design of the whole
-cell. `nix run .#compose` runs a cell of five containers on one host
-(`docs/demo.md`). The order in which to read the code is in `crates/lib/paros-control/README.md`.
+A **cell** is a group of machines that serves journals by name: a client creates
+the journal `orders` of the tenant `acme`, opens it, and then reads and writes
+it with no help from the cell. This page is the design of the whole cell.
+[`universe.md`](universe.md) is the design of the levels around it. When they
+are built, the tenants move from the control journal to the directory of the
+universe, and the names of the journals to the catalog of their namespace. The
+machines and the bookings stay here. `nix run .#compose` runs a cell of five
+containers on one host (`docs/demo.md`). The order in which to read the code is
+in `crates/lib/paros-control/README.md`.
 
 ## The crates
 
@@ -45,7 +49,9 @@ test them.
 - **Tenants.** Each journal belongs to one tenant, and its name is unique in
   that tenant. A tenant and a journal have a name, a string, and an id, a
   `u64`. The two journals of the cell belong to the **cell tenant**, which has
-  no name: no client reaches them.
+  no name today: no client reaches them. It becomes the tenant `paros`, and the two
+  journals go in its namespace `paros/cell-<cell id>` ("The tenant of Paros" in
+  [`universe.md`](universe.md)).
 - **`cell init` forms it.** The operator runs it one time and names every
   machine. It draws one plan and gives it to each of them. The plan names the
   first machines by their random ids, and only `cell init` makes a machine
@@ -171,6 +177,10 @@ test them.
    heals because of it. Only machines that answer are members. A machine that does not answer is a
    spare when no other one is left. With fewer than four that answer, `create`
    says "not ready".
+10. **The leader value of a journal says who writes it.** A new journal has no
+   leader, and everyone appends. A program claims it, and is then the only
+   writer, until somebody releases the journal. The cell holds no mode and
+   takes no part in this: `set_leader` goes to the journal.
 
 ## The placement of a journal
 
@@ -373,8 +383,7 @@ library in its own machine, and the journal of the election is the only server.
   read the last seats yet. Then `status` shows an older cell, and `init` can
   refuse a cell that healed.
 - While the machine of one replica is down, a client waits for its own re-send,
-  0.5 s or more, on about every second write, and on each write when it takes the
-  lead every time, as `parosctl write` does. No write is lost
+  0.5 s or more, on about every second write. No write is lost
   (#2090 (a silent replica slows writes)). `parosctl status` says that some
   writes are slow.
 - A new machine runs the proxy leaders, the batchers and the unbatchers of the

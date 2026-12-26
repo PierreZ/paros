@@ -11,13 +11,16 @@
 //! answer ([`Answer::Unknown`]) is never red here: liveness is judged in
 //! the quiet tail, and a campaign asks that each refusal is seen.
 //!
-//! - A write or a truncate under the unset uuid (zero) is refused as the
-//!   wrong mode (or too large, before any node judges it). An answer
-//!   `WrongMode` to any other call is red.
+//! - A write under the unset uuid (zero) is never answered `Duplicate` or
+//!   `Truncated`: it names no position.
+//! - With one writer ([`Event::Writers`]) nobody releases the journal: a
+//!   write or a truncate under the unset uuid, sent after an answer showed a
+//!   leader, is refused. With many writers the fence judges it
+//!   ([`crate::judge::fence`]).
 //! - A `SetLeader` to the unset uuid, or whose `new` is its `old`, or
 //!   whose `old` no `SetLeader` sent before it named as `new`, is refused.
-//! - A `SetLeader` with no `old`, sent after an answer showed a leader, is
-//!   refused: a journal never goes back to no leader.
+//! - With one writer, a `SetLeader` with no `old`, sent after an answer
+//!   showed a leader, is refused: nobody releases the journal.
 //! - A `SetLeader` sent after the stream proved that every lead of its
 //!   `old` ended ([`Leaders`]) is refused: a uuid leads again only through
 //!   a call that names it as `new`, and the judge counts every such call
@@ -47,12 +50,6 @@
 //!   configuration.)
 //! - A retirement of a node outside the pool is refused "unknown member",
 //!   never unanswered: the handle refuses it before it leaves.
-//! - With many writers ([`Event::Writers`]) the unset uuid is the careful
-//!   input: a write or a truncate under any other uuid, and every
-//!   `SetLeader`, is refused as the wrong mode, and no other call is; a
-//!   write with no block is refused, and every other write and truncate
-//!   under the unset uuid is taken. The rules of the leader uuid above do
-//!   not apply: no uuid ever leads.
 //! - No change is refused "round exhausted": only a leader whose round
 //!   counter reached its last value meets it, and no run opens that many
 //!   rounds.
@@ -126,7 +123,7 @@ impl Inputs {
     fn judge_event(&mut self, event: &Stamped) -> Option<Verdict> {
         let at = event.seq;
         if let Event::Call {
-            op: Operation::SetLeader { new, .. },
+            op: Operation::SetLeader { new: Some(new), .. },
             ..
         } = &event.event
         {
@@ -158,18 +155,6 @@ impl Inputs {
                 }
                 let (op, sent) = self.calls.get(*call)?;
                 let op = op.clone();
-                if self.many {
-                    return many_rule(&op, answer).map(|rule| {
-                        red(
-                            at,
-                            format!(
-                                "call {} ({op:?}) was answered {}: {rule}",
-                                call.0,
-                                answer.kind()
-                            ),
-                        )
-                    });
-                }
                 if let Some(rule) = self.set_leader_rule(&op, sent, answer) {
                     return Some(red(
                         at,
@@ -195,7 +180,8 @@ impl Inputs {
                         ),
                     ));
                 }
-                call_rule(op, answer).map(|rule| {
+                let closed = !self.many && self.led.is_some_and(|led| led < sent);
+                call_rule(op, answer, closed).map(|rule| {
                     red(
                         at,
                         format!(
@@ -228,13 +214,12 @@ impl Inputs {
         };
         let refused = matches!(answer, Answer::LeaderRefused(_) | Answer::Unknown);
         match old {
-            None if self.led.is_some_and(|led| led < sent) && !refused => {
+            None if !self.many && self.led.is_some_and(|led| led < sent) && !refused => {
                 Some("a set leader with no old leader, after a leader was shown, is refused")
             }
-            Some(old)
-                if old != new
-                    && self.leaders.replaced(*old).is_some_and(|by| by < sent)
-                    && !refused =>
+            _ if old != new
+                && self.leaders.replaced(*old).is_some_and(|by| by < sent)
+                && !refused =>
             {
                 Some("a set leader whose old leader was replaced before it was sent is refused")
             }
@@ -395,23 +380,34 @@ impl Inputs {
     }
 }
 
-/// The rule that `answer` to `op` breaks, if any.
-fn call_rule(op: &Operation, answer: &Answer) -> Option<&'static str> {
-    let wrong_mode = matches!(answer, Answer::WrongMode(_));
+/// The rule that `answer` to `op` breaks, if any. The journal is `closed`
+/// when a leader led before the call was sent and nobody releases it.
+fn call_rule(op: &Operation, answer: &Answer, closed: bool) -> Option<&'static str> {
     match op {
-        Operation::Write { leader, .. } | Operation::Truncate { leader, .. } if leader.0 == 0 => {
-            (!matches!(
-                answer,
-                Answer::WrongMode(_) | Answer::TooLarge | Answer::Unknown
-            ))
-            .then_some("a call under the unset leader uuid is refused as the wrong mode")
+        Operation::Write { leader, .. } | Operation::Truncate { leader, .. }
+            if leader.0 == 0
+                && closed
+                && !matches!(
+                    answer,
+                    Answer::Refused(_)
+                        | Answer::TruncateRefused(_)
+                        | Answer::TooLarge
+                        | Answer::Unknown
+                ) =>
+        {
+            Some("a call under the unset leader uuid is refused while a leader leads")
         }
-        _ if wrong_mode => Some("only a call under the unset leader uuid is the wrong mode"),
-        Operation::SetLeader { new, .. } if new.0 == 0 => {
+        Operation::Write { leader, .. }
+            if leader.0 == 0
+                && matches!(answer, Answer::Duplicate { .. } | Answer::Truncated(_)) =>
+        {
+            Some("a write under the unset leader uuid names no position")
+        }
+        Operation::SetLeader { new, .. } if *new == Some(LeaderUuid(0)) => {
             (!matches!(answer, Answer::LeaderRefused(_) | Answer::Unknown))
                 .then_some("a set leader to the unset uuid is refused")
         }
-        Operation::SetLeader { new, old } if Some(*new) == *old => {
+        Operation::SetLeader { new, old } if new == old => {
             (!matches!(answer, Answer::LeaderRefused(_) | Answer::Unknown))
                 .then_some("a set leader whose new leader is its old one is refused")
         }
@@ -420,46 +416,12 @@ fn call_rule(op: &Operation, answer: &Answer) -> Option<&'static str> {
             Answer::Refused(_) | Answer::Truncated(_) | Answer::Unknown
         ))
         .then_some("a write with no block is refused"),
-        Operation::Write { seq, .. } if seq.0 == u64::MAX => (!matches!(
+        Operation::Write { leader, seq, .. } if leader.0 != 0 && seq.0 == u64::MAX => (!matches!(
             answer,
             Answer::Refused(_) | Answer::TooLarge | Answer::Unknown
         ))
         .then_some("a write at position u64::MAX is refused: no journal reaches it"),
         _ => None,
-    }
-}
-
-/// The rule that `answer` to `op` breaks on a journal with many writers,
-/// if any.
-fn many_rule(op: &Operation, answer: &Answer) -> Option<&'static str> {
-    let wrong_mode = matches!(answer, Answer::WrongMode(_));
-    match op {
-        Operation::SetLeader { .. } => (!matches!(answer, Answer::WrongMode(_) | Answer::Unknown))
-            .then_some("a set leader on a journal with many writers is refused as the wrong mode"),
-        Operation::Write { leader, .. } | Operation::Truncate { leader, .. } if leader.0 != 0 => {
-            (!matches!(
-                answer,
-                Answer::WrongMode(_) | Answer::TooLarge | Answer::Unknown
-            ))
-            .then_some(
-                "a call under a leader uuid on a journal with many writers is refused as the \
-                 wrong mode",
-            )
-        }
-        _ if wrong_mode => Some(
-            "on a journal with many writers, only a call under a leader uuid or a set leader \
-             is the wrong mode",
-        ),
-        Operation::Write { blocks, .. } if blocks.is_empty() => {
-            (!matches!(answer, Answer::Refused(_) | Answer::Unknown))
-                .then_some("a write with no block is refused")
-        }
-        Operation::Write { .. } => matches!(answer, Answer::Refused(_)).then_some(
-            "a journal with many writers takes every write with a block under the unset uuid",
-        ),
-        Operation::Truncate { .. } => (!matches!(answer, Answer::Trimmed(_) | Answer::Unknown))
-            .then_some("a journal with many writers applies every truncate under the unset uuid"),
-        Operation::Read { .. } => None,
     }
 }
 

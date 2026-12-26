@@ -6,10 +6,12 @@
 //! rounds. A red seed of any round fails the test.
 
 use std::collections::BTreeMap;
+use std::panic::resume_unwind;
+use std::thread::{self, ScopedJoinHandle};
 
 use journal_sim::level::Level;
 use parosd_sim::MACHINES;
-use parosd_sim::campaign::Campaign;
+use parosd_sim::campaign::{Campaign, Report};
 use parosd_sim::must_reach;
 use parosd_sim::neighbour;
 use parosd_sim::planted::Break;
@@ -34,26 +36,19 @@ fn holds(level: Level) {
 
 /// [`holds`], in a cell of `machines` machines.
 fn holds_with(machines: usize, level: Level) {
-    let must = must_reach::of(level, machines);
-    let mut seen = BTreeMap::new();
-    for _ in 0..ROUNDS {
+    let round = || {
         let seeds = |count| Campaign::new(level, count).machines(machines);
-        let waves = (level != Level::Calm).then(|| seeds(2).in_waves());
+        let mut campaigns = vec![seeds(ROUND)];
+        if level != Level::Calm {
+            campaigns.push(seeds(2).in_waves());
+        }
         // The timed restarts of this level leave few creations and checkpoints.
-        let aimed = (level == Level::Reboot).then(|| seeds(2).aimed());
-        for round in [seeds(ROUND)].into_iter().chain(waves).chain(aimed) {
-            let report = round.run();
-            println!("{}", report.text());
-            assert!(report.is_green(), "{}", report.text());
-            for (what, count) in report.counts {
-                *seen.entry(what).or_insert(0) += count;
-            }
+        if level == Level::Reboot {
+            campaigns.push(seeds(2).aimed());
         }
-        if must.iter().all(|w| seen.contains_key(w)) {
-            return;
-        }
-    }
-    panic!("{level:?}: the runs did not do all of {must:?}: {seen:?}");
+        campaigns
+    };
+    reaches(round, &must_reach::of(level, machines));
 }
 
 /// Runs green rounds at `level` with the faults in waves, until a wave took the
@@ -61,7 +56,7 @@ fn holds_with(machines: usize, level: Level) {
 /// another seed, answered a creation in a later wave, and what
 /// [`must_reach::waves`] asks of the level.
 fn holds_in_waves(level: Level) {
-    // One seed for each core: such a seed is long. The aimed ones come on top.
+    // A seed in waves is long, so a round has few of them.
     let wanted = must_reach::waves(level);
     let round = || {
         vec![
@@ -72,13 +67,23 @@ fn holds_in_waves(level: Level) {
     reaches(round, &wanted);
 }
 
-/// Runs green rounds of `campaigns` until each of `wanted` happened.
+/// Runs green rounds of `campaigns` until each of `wanted` happened. The campaigns
+/// of a round run side by side: two seeds alone leave half of the cores idle.
 fn reaches(campaigns: impl Fn() -> Vec<Campaign>, wanted: &[&str]) {
     let mut seen = BTreeMap::new();
     for _ in 0..ROUNDS {
-        for campaign in campaigns() {
-            let report = campaign.run();
+        let ended: Vec<thread::Result<Report>> = thread::scope(|scope| {
+            let running = campaigns().into_iter();
+            let running = running.map(|campaign| scope.spawn(move || campaign.run()));
+            let running: Vec<_> = running.collect();
+            running.into_iter().map(ScopedJoinHandle::join).collect()
+        });
+        // Every red seed of the round, before the first one ends the test.
+        for report in ended.iter().flatten() {
             println!("{}", report.text());
+        }
+        for report in ended {
+            let report = report.unwrap_or_else(|panic| resume_unwind(panic));
             assert!(report.is_green(), "{}", report.text());
             for (what, count) in report.counts {
                 *seen.entry(what).or_insert(0) += count;

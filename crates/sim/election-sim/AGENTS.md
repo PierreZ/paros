@@ -21,7 +21,9 @@ seed is a finding.
   breaks of the journal. It keeps every record that a read shows.
 - `src/planted.rs`: the planted breaks. A new judge needs one, with its test in
   `tests/campaigns.rs`.
-- `src/workload.rs`: the phases. The quiet tail uses
+- `src/workload.rs`: the phases. The run ends 15 s after the faults, or later when
+  work that the seed drew (`Work`) is left then
+  (`journal_sim::workload::work::until_done`). The quiet tail uses
   `journal_sim::workload::settle`.
 - `src/system.rs`: the journal and the group of the members as one `System` of
   `journal-sim`; `campaign` makes the campaign of a level.

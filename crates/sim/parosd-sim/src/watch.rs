@@ -16,7 +16,6 @@ use journal_sim::under_test::recorded::{
 use journal_sim::under_test::whole::WholeReports;
 use moonpool_sim::SimContext;
 use paros_consensus::WriteOp;
-use paros_consensus::journal::WriterMode;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry, RegistryStorage, ToMatchmaker};
 use paros_control::cell::{Description, MachineId, Step, Task, View};
 use paros_journal::config::{Address, Role};
@@ -24,7 +23,7 @@ use paros_journal::ports::{Network, ReplicaImage, Scrub, Storage};
 use paros_journal::wire::{ClientCall, Packet};
 use paros_journal_moonpool::storage::{self, NodeImage};
 use paros_replicated_state_machine::journal::Journal;
-use parosd::{Found, Watch};
+use parosd::{CellJournal, Found, Watch};
 
 use crate::journals::{Voted, forgets};
 use crate::line::Line;
@@ -209,14 +208,19 @@ impl Watch for Watched {
         self.losing(task, store, |_| false, |_| false)
     }
 
-    fn journal<J: Journal>(&self, journal: &Description, handle: J) -> Line<J> {
+    fn journal<J: Journal>(
+        &self,
+        journal: CellJournal,
+        description: &Description,
+        handle: J,
+    ) -> Line<J> {
         Line {
             inner: handle,
             ctx: self.ctx.clone(),
             record: self.record.clone(),
-            ledger: self.record.ledger(journal.booking().journal),
+            ledger: self.record.ledger(description.booking().journal),
             life: self.life,
-            is_control: journal.config().writer_mode == WriterMode::Single,
+            is_control: journal == CellJournal::Control,
             has_reboots: self.level >= Level::Reboot,
             planted: self.planted,
         }

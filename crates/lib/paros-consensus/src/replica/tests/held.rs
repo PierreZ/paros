@@ -8,7 +8,7 @@ use std::ops::{Deref, DerefMut};
 
 use super::super::{LogRead, Replica};
 use crate::contract::write::WriteOp;
-use crate::journal::state::{JournalState, WriterMode};
+use crate::journal::state::JournalState;
 use crate::journal::{Command, Entry, Seq};
 use crate::types::{Ballot, NodeId, Slot};
 
@@ -52,14 +52,13 @@ impl Held {
 
     /// [`Replica::from_boot`] over `records`, which the replica keeps.
     pub(super) fn boot(
-        mode: WriterMode,
         chosen_index: Option<Slot>,
         floor: Slot,
         sealed: JournalState,
         records: &BTreeMap<Slot, (Ballot, Command)>,
     ) -> Self {
         Self {
-            replica: Replica::from_boot(mode, chosen_index, floor, sealed, records),
+            replica: Replica::from_boot(chosen_index, floor, sealed, records),
             log: records.clone(),
         }
     }

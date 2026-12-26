@@ -5,7 +5,8 @@
 //! [`Journal`]: [`CallError::Unknown`] says nothing about the call, and no
 //! call has a time limit for its caller. The line makes them frequent, so
 //! each seed meets the writes that wait, and the outcomes that a checkpoint
-//! of another writer passes. In the quiet tail it passes every call on, but
+//! of another writer passes. Once the attacks stop ([`Event::Finish`]) it passes
+//! every call on, but in the quiet tail
 //! some members get no answer to any transfer, any truncate or any checkpoint
 //! write of their turn, as when the journal answers more slowly than the
 //! member waits. With many writers, such a checkpoint write can also land only
@@ -350,7 +351,7 @@ impl<J: Journal> Line<J> {
     /// the line of the others works then: one of them can take over.
     fn strikes(&self, odds: f64) -> bool {
         let phase = self.registry.phase();
-        !phase.quiet && phase.stopped.is_none() && self.random.random_bool(odds)
+        !phase.finishes && phase.stopped.is_none() && self.random.random_bool(odds)
     }
 }
 
@@ -488,10 +489,10 @@ impl<J: Journal> Journal for Line<J> {
 
     async fn set_leader(
         &self,
-        new: LeaderUuid,
+        new: Option<LeaderUuid>,
         old: Option<LeaderUuid>,
     ) -> Result<JournalView, CallError> {
-        if self.seen().wrote.contains(&new) {
+        if new.is_some_and(|new| self.seen().wrote.contains(&new)) {
             let why = format!("a program leads again with {new:?}, which wrote before");
             self.registry.record(Event::Broken(self.me, why));
         }
@@ -502,7 +503,7 @@ impl<J: Journal> Journal for Line<J> {
         let answer = self.or_lost(answer, LOSE_LEADER);
         if won {
             let mut seen = self.seen();
-            seen.won = answer.is_err().then_some(new);
+            seen.won = new.filter(|_| answer.is_err());
             seen.just_won = answer.is_ok();
         }
         answer

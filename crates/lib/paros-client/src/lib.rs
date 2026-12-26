@@ -2,8 +2,8 @@
 //!
 //! - [`client`]: [`Client`], with the tenants of a cell, and [`Tenant`], with
 //!   `create`, `list`, `describe`, `journal` and `open` for its journals.
-//! - [`journal`]: [`Journal`], one open journal: it takes the place of the
-//!   writer, writes, and reads.
+//! - [`journal`]: [`Journal`], one open journal: it appends beside other
+//!   programs, or claims the journal and writes alone, and reads.
 //! - [`calls`]: [`Calls`], the calls of a cell, repeated until a machine
 //!   answers.
 //! - [`election`]: [`Election`], one leader among many candidates, on a

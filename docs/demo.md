@@ -48,6 +48,15 @@ running while you do the next steps:
 parosctl read acme/orders --follow       # every record, until Ctrl-C
 ```
 
+Everyone writes a new journal: two `write` from two terminals both land. A
+program can claim the journal to be its only writer. `claim` does the same by hand:
+
+```sh
+parosctl claim acme/orders               # `write' is refused until `release'
+parosctl write acme/orders no            # ERROR: the journal `acme/orders' is claimed
+parosctl release acme/orders             # Everyone can write the journal `acme/orders'
+```
+
 ## Kill one machine
 
 ```sh
@@ -66,8 +75,8 @@ rows and two columns, and it goes on without any one of them. `status`
 needs two to four seconds when one machine is silent, and up to ten with more. Then the journal can be
 `Short`: a replica, a proxy leader, a batcher or an unbatcher was on that machine,
 and it has no spare. `parosctl status details` names the roles. While a replica or
-an unbatcher is down, each `parosctl write` can take a second or more, and none is
-lost ([#2090](https://github.com/PierreZ/paros/issues/2090)).
+an unbatcher is down, about every second `parosctl write` takes half a second more,
+or one second, and none is lost ([#2090](https://github.com/PierreZ/paros/issues/2090)).
 `docker compose start parosd2` brings the machine back, and `status` says
 `Healthy` again.
 
@@ -223,8 +232,7 @@ allowed, `parosd` ends at once with code 70 and says what to allow.
   The image builds on Linux only.
 - Another version of paros can need an empty cell: `docker compose down -v`, or
   `cell clean`.
-- `parosctl write` takes the writer place of the journal: a program that wrote
-  it before is refused at its next write.
+- Everyone who reaches the cell can claim and release each journal.
 - When nobody calls it, a `parosd` holds 35 to 60 open files, uses up to 8 %
   of one core, and writes 100 to 300 kB/s to its disk
   ([#2086](https://github.com/PierreZ/paros/issues/2086)).

@@ -194,8 +194,8 @@ pub enum Feedback {
     Node {
         /// The feedback of its core (boxed: it carries two configurations).
         node: Box<NodeFeedback>,
-        /// Its store is whole: a scrub read all of it since the store
-        /// opened, and the store knows of no damage since that pass began
+        /// Its store is whole: a scrub read all of it since the store opened
+        /// and since the node last joined or left its configuration, and the store knows of no damage since that pass began
         /// ([`Scrubbed`](crate::ports::Scrubbed)). A controller offers only
         /// a node with a whole store as a spare.
         whole: bool,

@@ -1,4 +1,5 @@
-//! What `write` and `read` do to a journal, and the text that they print.
+//! What `write`, `claim`, `release` and `read` do to a journal, and the text
+//! that they print.
 
 use std::fmt::Write as _;
 use std::future::poll_fn;
@@ -9,17 +10,22 @@ use futures::FutureExt as _;
 use futures::future::{Either, select};
 use moonpool_core::LocalTimeProvider as _;
 use moonpool_rpc::RpcProviders;
-use paros_client::{Client, Journal, JournalError, Seq, Value, WriteLimits};
+use paros_client::{Client, Description, Journal, JournalError, Seq, Value, WriteLimits};
+use paros_journal::handle::CallError;
 
 use crate::program::SILENCE;
+use crate::show::Writer;
 use crate::terminal::Terminal;
 use crate::{CommandError, JournalPath, Range};
 
 /// How often `read --follow` looks for new records at the end of a journal.
 const LOOK: Duration = Duration::from_millis(250);
 
-/// Takes the place of the writer of `path`, and writes `records` in one
-/// write.
+/// The longest that `show` waits for the journal, so that it still prints the
+/// machines of a journal that does not answer.
+const WRITER: Duration = Duration::from_secs(3);
+
+/// Writes `records` at the end of `path`, in one write.
 pub(crate) async fn write<P: RpcProviders>(
     client: &Client<P>,
     terminal: &impl Terminal,
@@ -29,15 +35,13 @@ pub(crate) async fn write<P: RpcProviders>(
     let values = records.iter().map(|record| Value::from(record.as_bytes()));
     let values: Vec<Value> = values.collect();
     on_journal(client, path, async |journal| {
-        journal.take_over().await?;
-        write_one(terminal, journal, values).await
+        write_one(terminal, journal, path, values).await
     })
     .await
 }
 
 /// Writes each record of the input of `terminal`, until its end. The records
-/// that are there at the same time go in one write. It takes the place of the
-/// writer when the first one is there.
+/// that are there at the same time go in one write.
 pub(crate) async fn write_input<P: RpcProviders>(
     client: &Client<P>,
     terminal: &impl Terminal,
@@ -79,12 +83,9 @@ pub(crate) async fn write_input<P: RpcProviders>(
                 values.push(Value::from(next));
             }
             lines += values.len() as u64 - 1;
-            if journal.writer().is_none() {
-                journal.take_over().await?;
-            }
-            write_one(terminal, journal, values).await?;
+            write_one(terminal, journal, path, values).await?;
         }
-        if journal.writer().is_none() {
+        if lines == 0 {
             terminal.note("No record came: nothing is written\n");
         }
         Ok(())
@@ -92,21 +93,87 @@ pub(crate) async fn write_input<P: RpcProviders>(
     .await
 }
 
-/// One write of the writer, and what it prints.
+/// One write, and what it prints.
 async fn write_one<P: RpcProviders>(
     terminal: &impl Terminal,
     journal: &mut Journal<'_, P>,
+    path: &JournalPath,
     values: Vec<Value>,
 ) -> Result<(), CommandError> {
     let count = values.len() as u64;
-    let at = journal.write(values).await.map_err(|error| match error {
-        JournalError::NoAnswer | JournalError::Open(_) | JournalError::Trimmed(_) => {
-            CommandError::MaybeWritten
-        }
+    let at = journal.append(values).await.map_err(|error| match error {
+        JournalError::NoAnswer => CommandError::MaybeWritten,
+        JournalError::Claimed => CommandError::Claimed(path.clone()),
         error => error.into(),
     })?;
     let printed = terminal.print(&committed(at, count));
     printed.map_err(CommandError::Terminal)
+}
+
+/// Claims `path`, whoever writes it now.
+pub(crate) async fn claim<P: RpcProviders>(
+    client: &Client<P>,
+    path: &JournalPath,
+) -> Result<String, CommandError> {
+    on_journal(client, path, async |journal| {
+        journal.take_over().await.map_err(maybe_done)?;
+        Ok(format!(
+            "The journal `{path}' is claimed. `parosctl release {path}' opens it to everyone\n"
+        ))
+    })
+    .await
+}
+
+/// Opens `path` to everyone, whoever claimed it.
+pub(crate) async fn release<P: RpcProviders>(
+    client: &Client<P>,
+    path: &JournalPath,
+) -> Result<String, CommandError> {
+    on_journal(client, path, async |journal| {
+        let Some(writer) = journal.view().await?.leader else {
+            return Ok(format!("Nobody claimed the journal `{path}'\n"));
+        };
+        match journal.release(writer).await.map_err(maybe_done)?.leader {
+            None => Ok(format!("Everyone can write the journal `{path}'\n")),
+            Some(_) => Err(JournalError::Busy.into()),
+        }
+    })
+    .await
+}
+
+fn maybe_done(error: JournalError) -> CommandError {
+    match error {
+        JournalError::NoAnswer | JournalError::Open(_) => CommandError::MaybeDone,
+        error => error.into(),
+    }
+}
+
+/// Who writes `journal`. It asks one node after the other, for at most
+/// [`WRITER`] and half of the patience of `client`: the time of the command
+/// is longer than that patience.
+pub(crate) async fn writer<P: RpcProviders>(client: &Client<P>, journal: &Description) -> Writer {
+    let mut config = journal.config();
+    let wait = WRITER.min(client.calls().patience().total / 2);
+    config.tunables.call_timeout = WRITER / 3;
+    let Ok((handle, receiver)) = client.handle(config) else {
+        return Writer::Unknown;
+    };
+    let asks = async {
+        loop {
+            match handle.read(Seq(0), 1).await {
+                Ok(page) => return Writer::of(&page.view),
+                Err(CallError::Truncated(view)) => return Writer::of(&view),
+                Err(CallError::Unknown) => {}
+                Err(_) => return Writer::Unknown,
+            }
+        }
+    };
+    let time = client.calls().providers().time();
+    let asks = time.timeout(wait, asks);
+    match select(pin!(asks), pin!(receiver.run())).await {
+        Either::Left((Ok(writer), _)) => writer,
+        Either::Left((Err(_), _)) | Either::Right(_) => Writer::Unknown,
+    }
 }
 
 /// Prints the records of `path` that `range` names. Without

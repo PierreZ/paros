@@ -1,16 +1,36 @@
-//! What `show` prints: the machines of each role of a journal, then the roles
-//! of each machine, and whether the booked machine answers.
+//! What `show` prints: who writes a journal, the machines of each role, then
+//! the roles of each machine, and whether the booked machine answers.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 
-use paros_client::{Description, MachineId};
+use paros_client::{Description, JournalView, MachineId};
 use paros_consensus::membership::QuorumSystem;
 use paros_control::cell::{Booking, IndexRole};
 
 use crate::JournalPath;
 use crate::status::{Asked, NEW, title};
+
+/// Who writes a journal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Writer {
+    /// Nobody claimed it.
+    Everyone,
+    /// It is claimed.
+    One,
+    /// The journal did not answer.
+    Unknown,
+}
+
+impl Writer {
+    pub(crate) fn of(view: &JournalView) -> Self {
+        match view.leader {
+            None => Self::Everyone,
+            Some(_) => Self::One,
+        }
+    }
+}
 
 /// One role of a journal, with its machines.
 struct Row {
@@ -27,6 +47,7 @@ struct Row {
 pub fn show(
     name: &JournalPath,
     journal: &Description,
+    writer: Writer,
     asked: &BTreeMap<SocketAddr, Asked>,
 ) -> String {
     let booking = journal.booking();
@@ -35,6 +56,14 @@ pub fn show(
     let mut line = |title: &str, value: &str| {
         writeln!(text, "  {title:<22} {value}").expect("a String takes every text");
     };
+    line(
+        "Writer",
+        match writer {
+            Writer::Everyone => "- everyone",
+            Writer::One => "- whoever claimed it",
+            Writer::Unknown => "- unknown: the journal does not answer",
+        },
+    );
     let machines = match booking.shape.tolerates() {
         1 => "1 lost machine".to_owned(),
         more => format!("{more} lost machines"),

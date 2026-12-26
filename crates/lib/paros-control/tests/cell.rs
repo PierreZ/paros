@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
 
-use paros_consensus::journal::{JournalId, Seq, WriterMode};
+use paros_consensus::journal::{JournalId, Seq};
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_consensus::{Ballot, NodeId};
 use paros_control::cell::health::{Report, TaskHealth};
@@ -186,10 +186,6 @@ fn a_plan_books_the_two_journals_of_the_cell() {
         (IDS.control, IDS.election)
     );
     assert_eq!((control.tenant, election.tenant), (CELL, CELL));
-    let cell = Cell::formed(&plan);
-    let writers = |booking| cell.describe(booking).config().writer_mode;
-    assert_eq!(writers(cell.control()), WriterMode::Single);
-    assert_eq!(writers(cell.election()), WriterMode::Multi);
     let zero = JournalId(0);
     for ids in [
         CellIds {

@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 use std::ops::RangeInclusive;
 
 use paros_client::{Description, JournalName, MachineId, TenantId, TenantName, WriteLimits};
-use paros_consensus::journal::{JournalId, WriterMode};
+use paros_consensus::journal::JournalId;
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_consensus::{Ballot, NodeId};
 use paros_control::cell::{
@@ -63,7 +63,6 @@ fn journal(members: [u8; 4], spare: u8) -> JournalFact {
     let booking = Booking {
         tenant: TenantId(1),
         journal: JournalId(9),
-        writers: WriterMode::Single,
         shape: Shape::CELL,
         nodes: Seats {
             members: members.map(node).into(),

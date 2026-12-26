@@ -460,6 +460,9 @@ where
 
     /// Steps one packet into the node.
     async fn take(&mut self, packet: Packet) -> Result<Flow, TaskError> {
+        // One packet can take the node into its configuration and the next one
+        // out of it, before the next scrub.
+        self.passes.stands(!self.core.is_acceptor());
         match packet {
             Packet::Peer { message, .. } | Packet::FromProxy { message, .. } => {
                 if let Some(config) = message.config() {
@@ -568,7 +571,8 @@ where
     /// an idle journal has a small store, and would read all of it at each
     /// scrub, for ever. A node that owes a pass does not wait.
     async fn scrub(&mut self) -> Result<(), TaskError> {
-        let soon = self.passes.begin(!self.core.is_acceptor());
+        self.passes.stands(!self.core.is_acceptor());
+        let soon = self.passes.soon();
         let start = self.clock.now();
         if (!soon || self.waits) && self.rests.scrub_rest_at(start) {
             probe!(reachable, "paros-journal: a node rests from its scrub");
@@ -596,14 +600,14 @@ where
     }
 
     /// The store of this node is whole: a scrub read all of it since the
-    /// load, and the store knows of no damage since that pass began
+    /// load and since the node last joined or left its configuration, and the store knows of no damage since that pass began
     /// ([`crate::ports::Scrubbed`]). The core agrees: it holds no faulty
     /// accepted record and no hole under its chosen prefix, which a storage
     /// that checks nothing cannot know. A controller offers only a node
     /// with a whole store as a spare, so a move never makes a node a member
     /// while damage that it never read sits in its store.
     fn whole(&self) -> bool {
-        self.passes.done(!self.core.is_acceptor())
+        !self.passes.owes()
             && self.core.acceptor().faulty().is_empty()
             && self.core.replica().fold_hole().is_none()
     }
@@ -2970,6 +2974,78 @@ mod tests {
                 assert!(whole.iter().any(|(_, whole)| *whole == whole_or_not));
             }
         }
+    }
+
+    /// The network of node 1, a spare. When its first pass ended, one `Prepare`
+    /// makes it a member and the next one a spare again, with no scrub in
+    /// between. A controller asks it for its feedback before that and after it.
+    struct JoinsAndLeaves<'a> {
+        scrubs: &'a Mutex<Vec<bool>>,
+        inbox: Mutex<VecDeque<Packet>>,
+        /// For each answer, the scrubs done before it and what it says.
+        whole: Mutex<Vec<(usize, bool)>>,
+    }
+
+    impl Network for &JoinsAndLeaves<'_> {
+        fn send(&self, _to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
+            if let Packet::Feedback {
+                feedback: Feedback::Node { whole, .. },
+                ..
+            } = packet
+            {
+                let scrubs = self.scrubs.lock().unwrap().len();
+                self.whole.lock().unwrap().push((scrubs, whole));
+            }
+            std::future::ready(Ok(()))
+        }
+
+        async fn receive(&self) -> io::Result<Packet> {
+            std::future::poll_fn(|_| {
+                let passed = self.scrubs.lock().unwrap().len() >= 3;
+                let packet = passed.then(|| self.inbox.lock().unwrap().pop_front());
+                packet
+                    .flatten()
+                    .map_or(Poll::Pending, |one| Poll::Ready(Ok(one)))
+            })
+            .await
+        }
+
+        fn host(&self, address: &Address) -> String {
+            address.0.clone()
+        }
+    }
+
+    /// A spare that joins its configuration and leaves it between two scrubs
+    /// reports a whole store only after a pass that began since.
+    #[test]
+    fn a_node_that_joins_and_leaves_between_two_scrubs_owes_a_new_pass() {
+        let mut config = journal(1).with_members([2, 3].map(NodeId));
+        config.tunables.scrub_pass_rest = Duration::ZERO;
+        let scrubs = Mutex::default();
+        let storage = Passes {
+            image: Some(MemStorage::new(config.node_config(NodeId(1)))),
+            soon: &scrubs,
+            damage: None,
+        };
+        let ask = || Packet::AskFeedback {
+            reply_to: Address::from("controller"),
+            ask: 0,
+        };
+        let joins = prepare_on(&[1, 2, 3], 5);
+        let leaves = prepare_on(&[2, 3], 6);
+        let network = JoinsAndLeaves {
+            scrubs: &scrubs,
+            inbox: Mutex::new([ask(), joins, leaves, ask()].into()),
+            whole: Mutex::default(),
+        };
+        let run = run_node(&config, NodeId(1), storage, &network, NextPoll, Unused);
+        let mut run = pin!(run);
+        poll_until(run.as_mut(), || network.whole.lock().unwrap().len() >= 2);
+        let whole = network.whole.lock().unwrap().clone();
+        let [(before, true), (after, false)] = whole[..] else {
+            panic!("a whole store, then one that owes a pass: {whole:?}");
+        };
+        assert_eq!(before, after, "no scrub between the two answers");
     }
 
     /// A time that the scrub and the clock of one node share. Each wait passes

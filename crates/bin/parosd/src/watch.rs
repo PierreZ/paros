@@ -7,6 +7,15 @@ use paros_journal::ports::{Network, Storage};
 use paros_journal_moonpool::storage::NodeImage;
 use paros_replicated_state_machine::journal::Journal;
 
+/// One of the two journals that a cell keeps for itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CellJournal {
+    /// The one that holds the state of the cell. The controller leads it.
+    Control,
+    /// The one that elects the controller. Nobody leads it.
+    Election,
+}
+
 /// What a machine found on its disk when it started.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Found {
@@ -79,9 +88,15 @@ pub trait Watch {
     /// before it only answers that its store is lost.
     fn network<N: Network>(&self, task: Task, network: N) -> Self::Network<N>;
 
-    /// The machine calls `journal` through `handle`: its reader of the control
-    /// journal, its candidate or its controller.
-    fn journal<J: Journal>(&self, journal: &Description, handle: J) -> Self::Journal<J>;
+    /// The machine calls `journal`, which `description` describes, through
+    /// `handle`: its reader of the control journal, its candidate or its
+    /// controller.
+    fn journal<J: Journal>(
+        &self,
+        journal: CellJournal,
+        description: &Description,
+        handle: J,
+    ) -> Self::Journal<J>;
 
     /// The controller of this machine is about to do `step`.
     fn step(&self, step: Step);
@@ -150,7 +165,7 @@ impl<F: Fn(MachineId, Found)> Watch for Reports<F> {
         network
     }
 
-    fn journal<J: Journal>(&self, _: &Description, handle: J) -> J {
+    fn journal<J: Journal>(&self, _: CellJournal, _: &Description, handle: J) -> J {
         handle
     }
 

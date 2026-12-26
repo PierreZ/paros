@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 
 use paros_consensus::NodeId;
-use paros_consensus::journal::{JournalId, Seq, WriterMode};
+use paros_consensus::journal::{JournalId, Seq};
 use paros_consensus::membership::QuorumSystem;
 use paros_journal::config::{Address, Role};
 use paros_replicated_state_machine::StateMachine;
@@ -48,7 +48,6 @@ fn placed_from(
     let wanted = Wanted {
         tenant: ACME,
         journal: JournalId(next),
-        writers: WriterMode::Single,
         shape,
     };
     let machines = (1..=machines).map(|n| (MachineId(n), !silent.contains(&n)));

@@ -33,13 +33,23 @@ use std::future::poll_fn;
 use std::task::Poll;
 
 use paros_consensus::Value;
-use paros_consensus::journal::{JournalView, LeaderUuid, Seq, WriterMode};
+use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
 use paros_journal_port::{CallError, Journal, Page, Written};
 
 use crate::fold::{Fold, FoldError, Folded};
 use crate::machine::StateMachine;
 use crate::pieces::Pieces;
 use crate::record::{self, Record};
+
+/// How a member writes its journal. The program of a journal chooses it once,
+/// for every member: a journal that all of them write is never claimed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriterMode {
+    /// Only while it leads: under the uuid of its [`Member::lead`].
+    Single,
+    /// While nobody leads, as every other member: under the unset uuid.
+    Multi,
+}
 
 /// The tunables of a member.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,7 +140,7 @@ pub enum Error {
     /// before it ended, or another program wrote other bytes under its
     /// position.
     NotTaken,
-    /// [`Member::lead`] on a journal with many writers.
+    /// [`Member::lead`] in the mode with many writers.
     ManyWriters,
 }
 
@@ -379,7 +389,7 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
         let view = match seen {
             // The journal already names `new`: a win whose answer was lost.
             Some(view) if old == Some(new) => view,
-            _ => match self.journal.set_leader(new, old).await {
+            _ => match self.journal.set_leader(Some(new), old).await {
                 Ok(view) => view,
                 Err(CallError::LeaderRefused(view)) if view.leader == Some(new) => view,
                 Err(error) => return Err(self.refusal(error)),
@@ -682,7 +692,7 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
                 Ok(Page { view, .. }) | Err(CallError::Truncated(view)) => {
                     if view.first_seq >= up_to {
                         Ok(view)
-                    } else if self.mode == WriterMode::Single && view.leader != Some(leader) {
+                    } else if view.leader.unwrap_or(LeaderUuid::UNSET) != leader {
                         Err(CallError::TruncateRefused(view))
                     } else {
                         answer
@@ -925,8 +935,7 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
             CallError::Refused(view)
             | CallError::Truncated(view)
             | CallError::LeaderRefused(view)
-            | CallError::TruncateRefused(view)
-            | CallError::WrongMode(view) => self.learn(*view),
+            | CallError::TruncateRefused(view) => self.learn(*view),
             CallError::TooLarge | CallError::Unknown | CallError::Unexpected => {}
         }
     }

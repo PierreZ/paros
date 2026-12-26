@@ -8,26 +8,30 @@
 //!   truncate asked for (the lowest of its `up_to`, the end that its caller
 //!   saw, and the end of the journal), and with one writer it names the
 //!   leader of the caller;
-//! - a refusal names a reason. With one writer, a write is refused only when
-//!   its leader or its position is not the one of the view, a truncate only
-//!   when its leader is not, and a `SetLeader` only when its `old` is not the
+//! - a refusal names a reason. A write is refused only when its leader or its
+//!   position is not the one of the view (a write under no leader names no
+//!   position), a truncate only when its leader is not, and a `SetLeader` only when its `old` is not the
 //!   leader of the view. A `SetLeader` that asks for nothing (its `new` is
 //!   its `old`, or the unset uuid) is refused in any view;
+//! - a refusal names a leader that may have led while its call was in flight,
+//!   because the journal judges a call when it applies it: never a uuid that
+//!   no `SetLeader` named, and never a leader whose every lead the stream
+//!   proved ended before the call was sent ([`Leaders`]);
 //! - with one writer, a refused write never lands: no read, before or after
-//!   the refusal, holds one of its blocks. A write that is too large or
-//!   shaped for the other writer mode never lands. A write that another
+//!   the refusal, holds one of its blocks. A write that is too large never
+//!   lands. A write that another
 //!   answer refuses never lands when it was sent once, or when the view of a
 //!   `Refused` already ends past its position (a send that landed would
 //!   answer `Duplicate`); else another send of it may land.
 //!   [`writers`](super::writers) holds this rule with many writers;
-//! - a journal that had a leader has one for ever: the view of a call sent
+//! - with one writer, a journal that had a leader has one for ever: the view of a call sent
 //!   after an answer that named a leader names one too.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::event::{CallId, Event, Stamped};
-use crate::judge::{Calls, Judge, Verdict, red};
-use crate::operation::{Answer, LeaderUuid, Operation, Writers};
+use crate::judge::{Calls, Judge, Leaders, Verdict, red};
+use crate::operation::{Answer, LeaderUuid, Operation, Writers, under};
 
 /// Turns red when an answer and its view do not agree.
 #[derive(Debug, Default)]
@@ -44,20 +48,36 @@ pub struct Views {
     shown: BTreeMap<u64, u64>,
     /// The place of the first answer that named a leader.
     led: Option<u64>,
+    /// Each uuid that a `SetLeader` named as `new`.
+    claimed: BTreeSet<LeaderUuid>,
+    /// What the stream proves about the leaders.
+    leaders: Leaders,
     verdict: Option<Verdict>,
 }
 
 impl Views {
     fn judge(&mut self, event: &Stamped) -> Option<String> {
         self.calls.observe(event);
+        let why = self.judge_event(event);
+        self.leaders.observe(event, &self.calls);
+        why
+    }
+
+    fn judge_event(&mut self, event: &Stamped) -> Option<String> {
         match &event.event {
             Event::Writers(writers) => self.many = *writers == Writers::Many,
-            Event::Call { call, .. } => *self.sends.entry(*call).or_default() += 1,
+            Event::Call { call, op, .. } => {
+                *self.sends.entry(*call).or_default() += 1;
+                if let Operation::SetLeader { new: Some(new), .. } = op {
+                    self.claimed.insert(*new);
+                }
+            }
             Event::Answer { call, answer, .. } => {
                 let why = self
                     .applied(*call, answer)
                     .or_else(|| self.leaderless(*call, answer))
                     .or_else(|| self.baseless(*call, answer))
+                    .or_else(|| self.outdated(*call, answer))
                     .or_else(|| self.lands(event.seq, *call, answer));
                 if answer.view().is_some_and(|view| view.leader.is_some()) {
                     self.led.get_or_insert(event.seq);
@@ -73,16 +93,14 @@ impl Views {
     fn applied(&self, call: CallId, answer: &Answer) -> Option<String> {
         let (op, _) = self.calls.get(call)?;
         match (op, answer) {
-            (Operation::SetLeader { new, .. }, Answer::Leader(view))
-                if view.leader != Some(*new) =>
-            {
+            (Operation::SetLeader { new, .. }, Answer::Leader(view)) if view.leader != *new => {
                 Some(format!(
                     "set leader {} won, and its view names another leader: {op:?}, {view:?}",
                     call.0
                 ))
             }
             (Operation::Truncate { leader, .. }, Answer::Trimmed(view))
-                if !self.many && view.leader != Some(*leader) =>
+                if view.leader != under(*leader) =>
             {
                 Some(format!(
                     "truncate {} is answered trimmed under another leader: {op:?}, {view:?}",
@@ -103,8 +121,12 @@ impl Views {
         }
     }
 
-    /// Once there is a leader, every later view names one.
+    /// With one writer nobody releases the journal: once there is a leader,
+    /// every later view names one.
     fn leaderless(&self, call: CallId, answer: &Answer) -> Option<String> {
+        if self.many {
+            return None;
+        }
         let (_, sent) = self.calls.get(call)?;
         let by = self.led.filter(|by| *by < sent)?;
         let view = answer.view()?;
@@ -116,11 +138,8 @@ impl Views {
         })
     }
 
-    /// With one writer, a refusal names a reason.
+    /// A refusal names a reason.
     fn baseless(&self, call: CallId, answer: &Answer) -> Option<String> {
-        if self.many {
-            return None;
-        }
         let (op, _) = self.calls.get(call)?;
         let baseless = match (op, answer) {
             // An empty write is refused in any view (`judge::inputs`).
@@ -131,12 +150,18 @@ impl Views {
                     blocks,
                 },
                 Answer::Refused(view),
-            ) => !blocks.is_empty() && view.leader == Some(*leader) && view.next_seq == *seq,
+            ) => {
+                // A write under no leader names no position.
+                let lead = under(*leader);
+                !blocks.is_empty()
+                    && view.leader == lead
+                    && (lead.is_none() || view.next_seq == *seq)
+            }
             (Operation::Truncate { leader, .. }, Answer::TruncateRefused(view)) => {
-                view.leader == Some(*leader)
+                view.leader == under(*leader)
             }
             (Operation::SetLeader { new, old }, Answer::LeaderRefused(view)) => {
-                view.leader == *old && Some(*new) != *old && *new != LeaderUuid(0)
+                view.leader == *old && new != old && *new != Some(LeaderUuid(0))
             }
             _ => false,
         };
@@ -146,6 +171,31 @@ impl Views {
                 call.0
             )
         })
+    }
+
+    /// A refusal names a leader that may have led while its call was in
+    /// flight.
+    fn outdated(&self, call: CallId, answer: &Answer) -> Option<String> {
+        let (Answer::Refused(view) | Answer::TruncateRefused(view) | Answer::LeaderRefused(view)) =
+            answer
+        else {
+            return None;
+        };
+        let (_, sent) = self.calls.get(call)?;
+        if let Some(leader) = view.leader
+            && !self.claimed.contains(&leader)
+        {
+            return Some(format!(
+                "call {} is refused under leader {:#x}, which no SetLeader named",
+                call.0, leader.0
+            ));
+        }
+        let by = self.leaders.replaced(view.leader).filter(|by| *by < sent)?;
+        Some(format!(
+            "call {} is refused with the view {view:?}, whose leader event {by} showed was \
+             replaced before the call was sent",
+            call.0
+        ))
     }
 
     /// With one writer, no read holds a block of a write that never lands.
@@ -167,12 +217,22 @@ impl Views {
                     )
                 });
         }
-        let (Operation::Write { seq, blocks, .. }, _) = self.calls.get(call)? else {
+        let (
+            Operation::Write {
+                leader,
+                seq,
+                blocks,
+            },
+            _,
+        ) = self.calls.get(call)?
+        else {
             return None;
         };
-        let once = self.sends.get(&call) == Some(&1);
+        // A write under no leader is sent again as the same request of the
+        // client table: its outcome is final.
+        let once = leader.0 == 0 || self.sends.get(&call) == Some(&1);
         let never = match answer {
-            Answer::TooLarge | Answer::WrongMode(_) => true,
+            Answer::TooLarge => true,
             Answer::Refused(view) => once || view.next_seq > *seq,
             Answer::Truncated(_) => once,
             _ => false,

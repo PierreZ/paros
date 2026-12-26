@@ -8,7 +8,7 @@
 //! The library holds the commands and runs them on a [`Client`]. [`program`]
 //! makes that client and runs one command. The output has the style of
 //! `fdbcli`: short sections, one `name - value` on each line, and addresses
-//! and names in place of ids. [`data`] writes a journal and reads it.
+//! and names in place of ids. [`data`] writes a journal, claims it and reads it.
 //! [`show`] prints the roles of a journal. [`status`] holds the calls, the
 //! rules and the text of `status`. [`terminal`] is what a command reads and
 //! where it prints.
@@ -26,6 +26,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use futures::future::join;
 use moonpool_rpc::RpcProviders;
 use paros_client::{
     CellId, Client, ClientError, Formed, InitError, JournalError, JournalName, TenantName,
@@ -131,8 +132,8 @@ pub enum Command {
         #[arg(value_parser = tenant_name)]
         tenant: TenantName,
     },
-    /// Print the roles of a journal, the machines that the cell booked for
-    /// each one, and which of these machines do not answer.
+    /// Print who writes a journal, its roles, the machines that the cell
+    /// booked for each one, and which of these machines do not answer.
     Show {
         /// The journal, as in `acme/orders`.
         #[arg(value_name = "TENANT/JOURNAL")]
@@ -145,8 +146,7 @@ pub enum Command {
     /// `parosctl write acme/orders < FILE`: the lines that are there at the
     /// same time go in one write.
     ///
-    /// The command takes the place of the writer of the journal: a program
-    /// that wrote it before is refused at its next write.
+    /// The command fails while the journal is claimed.
     Write {
         /// The journal, as in `acme/orders`.
         #[arg(value_name = "TENANT/JOURNAL")]
@@ -154,6 +154,25 @@ pub enum Command {
         /// The records, in order. Put `--` before one that starts with `-`.
         #[arg(value_name = "RECORD")]
         records: Vec<String>,
+    },
+    /// Claim a journal: `write` is refused, until `release`.
+    ///
+    /// The command takes the journal also from a program that claimed it, and
+    /// that program is refused at its next write. A program that claims the
+    /// journal after this command can write it.
+    Claim {
+        /// The journal, as in `acme/orders`.
+        #[arg(value_name = "TENANT/JOURNAL")]
+        journal: JournalPath,
+    },
+    /// Open a claimed journal to everyone.
+    ///
+    /// A program that claimed the journal and still runs is refused at its
+    /// next write.
+    Release {
+        /// The journal, as in `acme/orders`.
+        #[arg(value_name = "TENANT/JOURNAL")]
+        journal: JournalPath,
     },
     /// Print the records of a journal, one on each line.
     ///
@@ -230,6 +249,10 @@ pub enum CommandError {
     MaybeWritten,
     /// This line of the input is larger than one write.
     LineTooLarge(u64),
+    /// [`Command::Claim`] or [`Command::Release`] has no answer.
+    MaybeDone,
+    /// [`Command::Write`] on a journal that is claimed.
+    Claimed(JournalPath),
     /// The network of the program failed.
     Network(io::Error),
     /// The output takes no more text, or the input failed.
@@ -294,6 +317,14 @@ impl CommandError {
             Self::MaybeWritten => Some(format!(
                 "{STATUS} A `parosctl read' that shows the records ends the doubt."
             )),
+            Self::MaybeDone => Some(
+                "Look at `parosctl show' first: a second run stops whoever claimed the journal \
+                 since."
+                    .to_owned(),
+            ),
+            Self::Claimed(path) => Some(format!(
+                "`parosctl release {path}' opens it to everyone, and stops whoever claimed it."
+            )),
             _ => None,
         }
     }
@@ -317,6 +348,13 @@ impl fmt::Display for CommandError {
                  it is not written, and no line after it",
                 WriteLimits::DEFAULT.bytes
             ),
+            Self::MaybeDone => f.write_str(
+                "the journal did not answer: it can still do what the command asked, or have done it",
+            ),
+            Self::Claimed(path) => write!(
+                f,
+                "the journal `{path}' is claimed: the records are not in it"
+            ),
             Self::Network(error) => write!(f, "the network failed: {error}"),
             Self::Terminal(error) => write!(f, "the input or the output failed: {error}"),
             Self::NotAvailable => f.write_str("the cell is not available"),
@@ -335,6 +373,8 @@ impl std::error::Error for CommandError {
             | Self::NoJournal(_)
             | Self::LineTooLarge(_)
             | Self::MaybeWritten
+            | Self::MaybeDone
+            | Self::Claimed(_)
             | Self::NotAvailable => None,
             Self::Network(error) | Self::Terminal(error) => Some(error),
         }
@@ -367,7 +407,9 @@ impl Command {
             Self::Init
             | Self::Tenant(TenantCommand::Create { .. })
             | Self::Create { .. }
-            | Self::Write { .. } => true,
+            | Self::Write { .. }
+            | Self::Claim { .. }
+            | Self::Release { .. } => true,
             Self::Tenant(TenantCommand::List)
             | Self::List { .. }
             | Self::Status { .. }
@@ -434,8 +476,9 @@ impl Command {
                 let described = tenant.describe(&journal.journal).await;
                 let described = described.map_err(|error| CommandError::of(error, journal))?;
                 let machines = described.machines().values().copied();
-                let asked = status::who(client, machines).await;
-                show::show(journal, &described, &asked)
+                let asked = status::who(client, machines);
+                let (asked, writer) = join(asked, data::writer(client, &described)).await;
+                show::show(journal, &described, writer, &asked)
             }
             Self::Write { journal, records } if records.is_empty() => {
                 return data::write_input(client, terminal, journal).await;
@@ -443,6 +486,8 @@ impl Command {
             Self::Write { journal, records } => {
                 return data::write(client, terminal, journal, records).await;
             }
+            Self::Claim { journal } => data::claim(client, journal).await?,
+            Self::Release { journal } => data::release(client, journal).await?,
             Self::Read { journal, range } => {
                 return data::read(client, terminal, journal, range).await;
             }

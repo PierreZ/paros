@@ -16,9 +16,9 @@ use paros_control::cell::{
     Cell, CellId, CellIds, Creation, Done, JournalName, MachineId, Manifest, Plan, Refusal,
     RequestId, Start, TenantId, TenantName, UniverseId, WriteLimits, work,
 };
+use paros_replicated_state_machine::journal::Journal;
 use paros_replicated_state_machine::journal::mem::MemJournal;
-use paros_replicated_state_machine::journal::{Journal, WriterMode};
-use paros_replicated_state_machine::{Error, Member, Tunables};
+use paros_replicated_state_machine::{Error, Member, Tunables, WriterMode};
 
 /// The address of machine `n`.
 fn socket(n: u8) -> SocketAddr {
@@ -189,7 +189,7 @@ async fn run<J: Journal + Copy>(journal: J) {
 }
 
 fn main() {
-    let journal = MemJournal::new(WriterMode::Single);
+    let journal = MemJournal::new();
     // Every call of a MemJournal is ready at its first poll.
     match pin!(run(&journal)).poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Ready(()) => {}

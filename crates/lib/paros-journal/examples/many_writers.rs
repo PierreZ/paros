@@ -1,8 +1,7 @@
 //! A journal of many writers: three nodes, three matchmakers, a batcher,
 //! an unbatcher and two handles that append at once.
 //!
-//! On a journal of many writers
-//! ([`WriterMode::Multi`](paros_consensus::journal::WriterMode::Multi)) a
+//! Nobody leads a new journal, so anyone writes it. Such a
 //! write names no position: the journal gives it the next one, and the
 //! answer names it. The log does not deduplicate, so a write that a caller
 //! sends again in a new call can land two times. A caller that must not
@@ -11,6 +10,9 @@
 //! request of the client table, and the journal runs it once, however many
 //! times the caller waits. After `CallError::Unknown`, the caller waits on
 //! the ticket again.
+//!
+//! Then one writer claims the journal with `set_leader`, and shuts the other
+//! out until it releases the journal.
 //!
 //! The module `common` is the one of the example `journal`: disks and a
 //! network in memory, a clock that the program moves, and a small executor.
@@ -23,7 +25,7 @@
 )]
 mod common;
 
-use paros_consensus::journal::{JournalId, Seq, WriterMode};
+use paros_consensus::journal::{JournalId, LeaderUuid, Seq};
 use paros_consensus::membership::MatchmakerId;
 use paros_consensus::{NodeId, Value};
 use paros_journal::config::{Address, JournalConfig};
@@ -40,8 +42,7 @@ fn main() {
     let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("matchmaker-{m}"))));
     let config = JournalConfig::new(JournalId(8), nodes, matchmakers)
         .with_controllers([(NodeId(100), Address::from("controller"))])
-        .with_batchers([Address::from("batcher-0")], [Address::from("unbatcher-0")])
-        .with_writer_mode(WriterMode::Multi);
+        .with_batchers([Address::from("batcher-0")], [Address::from("unbatcher-0")]);
 
     println!("== the tasks of the journal");
     let machines = Machines::new(config);
@@ -59,6 +60,7 @@ fn main() {
         append_at_once(&first, &second).await;
         wait_twice(&first).await;
         read_all(&first).await;
+        claim_and_release(&first, &second).await;
     });
 }
 
@@ -103,6 +105,37 @@ async fn wait_twice(handle: &Handle<Wire, VirtualClock>) {
         "   \"charlie\" at {} both times: the journal ran it once",
         once.seq.0
     );
+}
+
+/// The first writer claims the journal: only it writes. It releases the
+/// journal: the second writer writes again.
+async fn claim_and_release(
+    first: &Handle<Wire, VirtualClock>,
+    second: &Handle<Wire, VirtualClock>,
+) {
+    println!("== one writer claims the journal, then releases it");
+    let me = LeaderUuid(0xA);
+    let view = first
+        .set_leader(Some(me), None)
+        .await
+        .expect("nobody leads: the claim wins");
+    let record = |text: &str| vec![Value::from(text.as_bytes().to_vec())];
+    let shut = second.append(record("shut out")).await;
+    assert!(
+        matches!(shut, Err(CallError::Refused(view)) if view.leader == Some(me)),
+        "a writer leads: {shut:?}"
+    );
+    let written = first
+        .write(me, view.next_seq, record("delta"))
+        .await
+        .expect("the leader writes at the next position");
+    first
+        .set_leader(None, Some(me))
+        .await
+        .expect("the leader releases the journal");
+    let echo = append(second, "echo").await;
+    assert!(echo > written.seq);
+    println!("   \"delta\" at {}, \"echo\" at {}", written.seq.0, echo.0);
 }
 
 /// The whole journal: each record once.

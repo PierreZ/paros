@@ -13,7 +13,7 @@ use paros_consensus::journal::JournalId;
 use paros_consensus::membership::QuorumSystem;
 use paros_control::cell::{Cell, CellId, CellIds, IndexRole, Plan, Shape, UniverseId};
 use parosctl::data::{committed, escaped, lines};
-use parosctl::show::show;
+use parosctl::show::{Writer, show};
 use parosctl::status::Asked;
 use parosctl::{Cli, Command, Details, JournalPath, Range, Reach, TenantCommand, formed, numbered};
 
@@ -57,6 +57,7 @@ fn shown(count: u8) -> String {
     show(
         &path("acme/orders"),
         &cell.describe(cell.control()),
+        Writer::Everyone,
         &all_answer(&cell),
     )
 }
@@ -86,6 +87,11 @@ fn a_person_types_a_command() {
                 journal: journal(),
                 records: vec!["one".to_owned(), "-two".to_owned()],
             },
+        ),
+        ("claim acme/orders", Command::Claim { journal: journal() }),
+        (
+            "release acme/orders",
+            Command::Release { journal: journal() },
         ),
         (
             "read acme/orders",
@@ -234,6 +240,7 @@ fn a_list_numbers_its_names() {
 #[test]
 fn show_prints_the_machines() {
     let expected = "Journal `acme/orders':
+  Writer                 - everyone
   Tolerates              - 1 lost machine
   Acceptor grid (2 x 2)  - row 1: 10.0.1.1:4500, 10.0.1.2:4500
                            row 2: 10.0.1.3:4500, 10.0.1.4:4500
@@ -274,6 +281,7 @@ fn show_prints_a_grid_by_row_and_every_role() {
     let on = [4, 5, 5, 1].map(|n| vec![MachineId(n)]);
     booking.places = booking.shape.index_seats().zip(on).collect();
     let expected = "Journal `acme/orders':
+  Writer                 - whoever claimed it
   Tolerates              - 1 lost machine
   Acceptor grid (2 x 2)  - row 1: 10.0.1.1:4500, 10.0.1.2:4500
                            row 2: 10.0.1.3:4500, 10.0.1.4:4500
@@ -299,6 +307,7 @@ that are its members now.
         show(
             &path("acme/orders"),
             &cell.describe(&booking),
+            Writer::One,
             &all_answer(&cell)
         ),
         expected
@@ -315,7 +324,12 @@ fn show_marks_each_machine_that_does_not_answer_as_itself() {
         (socket(4), Asked::Answers),
     ];
     let journal = cell.describe(cell.control());
-    let text = show(&path("acme/orders"), &journal, &asked.into());
+    let text = show(
+        &path("acme/orders"),
+        &journal,
+        Writer::Unknown,
+        &asked.into(),
+    );
     let says = |n: u8| {
         let start = format!("  {}          - ", socket(n));
         let line = text.lines().find_map(|line| line.strip_prefix(&start));
