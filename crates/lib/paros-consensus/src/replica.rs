@@ -54,13 +54,14 @@
 pub(crate) mod catch_up;
 pub(crate) mod learned;
 pub(crate) mod report;
+pub(crate) mod window;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::contract::reply::{Reply, ResultBatch};
 use crate::contract::write::WriteOp;
 use crate::journal::state::{Executed, JournalState, JournalView, Outcome};
-use crate::journal::{Command, Entry, Request, Seq};
+use crate::journal::{ClientId, Command, Entry, Request, Seq};
 use crate::membership::UnbatcherId;
 use crate::types::{Ballot, Slot, Value};
 
@@ -80,6 +81,19 @@ pub trait ChosenLog {
 impl ChosenLog for BTreeMap<Slot, (Ballot, Command)> {
     fn record(&self, slot: Slot) -> Option<(Ballot, &Command)> {
         self.get(&slot).map(|(ballot, command)| (*ballot, command))
+    }
+}
+
+/// A log beside the records that a driver read from disk for one journal read.
+pub(crate) struct WithRecalled<'a, L: ?Sized> {
+    pub(crate) log: &'a L,
+    pub(crate) recalled: &'a BTreeMap<Slot, (Ballot, Command)>,
+}
+
+impl<L: ChosenLog + ?Sized> ChosenLog for WithRecalled<'_, L> {
+    fn record(&self, slot: Slot) -> Option<(Ballot, &Command)> {
+        let held = self.log.record(slot);
+        held.or_else(|| self.recalled.record(slot))
     }
 }
 
@@ -112,6 +126,10 @@ pub enum LogRead {
     /// driver answers it unserved, never `Truncated` (the journal still has
     /// the record) and never a page (this replica cannot produce it).
     NotHeld,
+    /// The page starts with a record below the window, which is only on disk.
+    /// The driver reads these slots in order, one at least, and asks again
+    /// with their records (`read_log_with`).
+    OnDisk(Vec<Slot>),
 }
 
 /// One page of a journal read (`Replica::read`): the records at
@@ -273,6 +291,23 @@ struct Accepted {
     place: usize,
 }
 
+/// The lowest position that a retry in `command` reads, where `before` is the
+/// journal state before its slot. `None` when the slot holds no retry.
+///
+/// A write at or past the journal's position then (accepted, or refused
+/// ahead) is held at its own slot or above, never below it. `before` has the
+/// lowest first position of the batch, so a write that a `Truncate` earlier in
+/// the batch ruled out still counts: a compaction only keeps more. A write
+/// under the unset uuid is never compared with a retained record.
+fn lowest_retry(command: &Command, before: &JournalState) -> Option<Seq> {
+    let writes = command.requests().iter().filter_map(Request::write);
+    writes
+        .filter(|entry| entry.leader.is_set())
+        .map(|entry| entry.seq)
+        .filter(|seq| (before.first_seq..before.next_seq).contains(seq))
+        .min()
+}
+
 /// The replica: chosen log, applied prefix, journal fold. See the module doc.
 #[derive(Clone, Debug)]
 pub struct Replica {
@@ -311,6 +346,22 @@ pub struct Replica {
     /// where the next one starts, and the last one at the head's `next_seq`.
     /// It has one row for each write, so a row is small.
     accepted: VecDeque<Accepted>,
+    /// The retained slots with a retry: a write under a uuid at a position
+    /// that a slot below may hold, which the fold compares with the record
+    /// there. Each has the lowest position that its retries read, so a
+    /// compaction keeps those records ([`Replica::kept_from`]) and reads no
+    /// command to find them.
+    retries: BTreeMap<Slot, Seq>,
+    /// The first slot whose record is in memory ([`Replica::window`]).
+    window: Slot,
+    /// The client table after every slot below the window, once the window is
+    /// above the floor. At the floor it is the base's.
+    aged: Option<BTreeMap<ClientId, Executed>>,
+    /// The slots below the window that the fold waits for, with those it got
+    /// already. Empty while the fold does not wait.
+    fold_reads: BTreeSet<Slot>,
+    /// The truncation that waits for records below the window.
+    cut: Option<window::Cut>,
     /// A `Truncate` was folded since the last walk: the caller compacts to
     /// [`Replica::compaction_target`] after it.
     truncate_due: bool,
@@ -339,9 +390,9 @@ impl Replica {
     /// The fold starts from the sealed state at the floor and replays the
     /// retained chosen records in slot order, stopping at the first one the
     /// scan could not read (a faulty record): a restarted node reaches
-    /// exactly the state a node that never restarted holds. A truncation the
-    /// replay passes is not re-applied to the log: the store's floor is what
-    /// it is, and a lower floor only retains more.
+    /// exactly the state a node that never restarted holds. When the replay
+    /// passes a truncation whose cut the crash lost, the first walk cuts the
+    /// log.
     ///
     /// # Panics
     ///
@@ -369,6 +420,11 @@ impl Replica {
             state: sealed,
             history: BTreeMap::new(),
             outcomes: BTreeMap::new(),
+            retries: BTreeMap::new(),
+            window: floor,
+            aged: None,
+            fold_reads: BTreeSet::new(),
+            cut: None,
             accepted: VecDeque::new(),
             truncate_due: false,
             compaction_due: false,
@@ -376,7 +432,12 @@ impl Replica {
             apply_page: APPLY_BATCH,
         };
         replica.refold(records);
-        replica.truncate_due = false;
+        // A truncation that waited for old records did not land before the
+        // restart: the next walk cuts the log.
+        replica.compaction_due = std::mem::take(&mut replica.truncate_due)
+            && replica
+                .compaction_target(records)
+                .is_some_and(|target| target >= floor);
         // The boot read-back of the walk's durable writes: everything the
         // chosen index covers is chosen, and the fold lands between the
         // sealed floor and the first unchosen slot.
@@ -414,17 +475,18 @@ impl Replica {
             "an apply page never exceeds its ceiling"
         );
         // A chosen first-unchosen slot is legal only as the explicit bounded
-        // continuation left by the walk — an iff, split into its two
-        // directions so a violation names the side that broke.
-        if self.chosen.contains(&self.first_unchosen()) {
-            assert!(
-                self.advance_pending,
-                "a chosen first-unchosen slot has a deferred prefix continuation"
-            );
-        }
+        // continuation left by the walk, or while the fold waits for an old
+        // record — an iff, split into its two directions so a violation names
+        // the side that broke.
+        assert!(
+            self.advance_pending
+                || self.fold_waits()
+                || !self.chosen.contains(&self.first_unchosen()),
+            "a chosen first-unchosen slot has a deferred prefix continuation"
+        );
         if self.advance_pending {
             assert!(
-                self.chosen.contains(&self.first_unchosen()),
+                !self.fold_waits() && self.chosen.contains(&self.first_unchosen()),
                 "a deferred prefix continuation names a chosen first-unchosen slot"
             );
         }
@@ -444,12 +506,13 @@ impl Replica {
             self.folded <= self.first_unchosen(),
             "the journal fold lies at or below the first unchosen slot"
         );
-        if self.folded < self.first_unchosen() {
-            assert!(
-                !self.chosen.contains(&self.folded),
-                "the journal fold stops only at a slot it does not hold"
-            );
-        }
+        self.assert_window_invariants();
+        assert!(
+            self.folded == self.first_unchosen()
+                || self.fold_waits()
+                || !self.chosen.contains(&self.folded),
+            "the journal fold stops only at a slot it does not hold"
+        );
         assert!(
             self.outcomes.keys().next().is_none_or(|s| *s >= floor),
             "no folded outcome survives below the floor"
@@ -626,6 +689,10 @@ impl Replica {
             return None;
         }
         assert!(slot >= self.floor, "a held chosen slot is retained");
+        assert!(
+            slot >= self.window || log.record(slot).is_some(),
+            "a record below the window is recalled before it is read"
+        );
         Some(chosen_command(log, slot))
     }
 
@@ -703,9 +770,9 @@ impl Replica {
         self.folded
     }
 
-    /// The slot the fold is stopped at, when it is stopped below the first
-    /// unchosen slot: a slot of the prefix whose value this node does not
-    /// hold, that a catch-up must bring back before anything past it applies.
+    /// The first slot below the first unchosen one whose value this node does
+    /// not hold: a catch-up must bring it back before anything past it
+    /// applies. The fold is stopped at it, or waits for an old record below it.
     ///
     /// # Panics
     ///
@@ -713,7 +780,16 @@ impl Replica {
     /// fails: a programmer error, never an operating condition.
     #[must_use]
     pub fn fold_hole(&self) -> Option<Slot> {
-        let hole = (self.folded < self.first_unchosen()).then_some(self.folded);
+        let mut hole = self.folded;
+        // A fold that waits for an old record holds its slot, and may hold
+        // more slots before the hole.
+        for held in self.chosen.range(self.folded..self.first_unchosen()) {
+            if *held != hole {
+                break;
+            }
+            hole = Slot(hole.0 + 1);
+        }
+        let hole = (hole < self.first_unchosen()).then_some(hole);
         if let Some(hole) = hole {
             // The fold stops only at a slot of the prefix it does not hold.
             assert!(
@@ -912,27 +988,7 @@ impl Replica {
     /// slots, so a caller asks before it drops them.
     fn base_at<L: ChosenLog + ?Sized>(&self, log: &L, slot: Slot) -> JournalState {
         let mut state = self.state_at(slot);
-        state.clients = self.base.clients.clone();
-        for at in self.chosen.range(..slot) {
-            let requests = chosen_command(log, *at).1.requests();
-            let outcomes = self.outcomes_at(*at).unwrap_or_default();
-            assert!(
-                outcomes.len() == requests.len(),
-                "each request of a folded slot has one verdict"
-            );
-            for (request, outcome) in requests.iter().zip(outcomes) {
-                // The table answered a copy or dropped an old request: it
-                // kept its row (`JournalState::apply`).
-                let ran = !matches!(outcome, Outcome::Repeat(_) | Outcome::Stale);
-                if ran && request.client.is_set() {
-                    let row = Executed {
-                        id: request.id,
-                        outcome,
-                    };
-                    state.clients.insert(request.client, row);
-                }
-            }
-        }
+        state.clients = self.clients_at(log, slot);
         // The other side of the pair: at the fold's head, the rebuilt state
         // is the one the fold holds.
         assert!(
@@ -1023,31 +1079,12 @@ impl Replica {
     fn kept_from<L: ChosenLog + ?Sized>(&self, log: &L, mut first: Slot) -> Slot {
         let start = first;
         loop {
+            // The index ascends by slot, so the lowest position of a slot's
+            // retries sits in the lowest slot that they read.
             let needed = self
-                .chosen
-                .range(first..self.folded)
-                .flat_map(|slot| {
-                    // A write at or past the journal's position when its
-                    // slot folded (accepted, or refused ahead) is held at
-                    // its own slot or above (`slot_holding`), never below
-                    // `first`: only a retry below that position can pull
-                    // the floor. The state before the slot keeps the
-                    // lowest first position of its batch, so a write that
-                    // a `Truncate` earlier in the batch ruled out still
-                    // counts: the floor only keeps more.
-                    let at = self.state_at(*slot);
-                    chosen_command(log, *slot)
-                        .1
-                        .requests()
-                        .iter()
-                        .filter_map(Request::write)
-                        // A write under the unset uuid is never compared
-                        // with a retained record.
-                        .filter(|entry| entry.leader.is_set())
-                        .filter(move |entry| entry.seq >= at.first_seq)
-                        .map(|entry| self.slot_holding(log, entry.seq))
-                        .collect::<Vec<_>>()
-                })
+                .retries
+                .range(first..)
+                .map(|(_, position)| self.slot_holding(log, *position))
                 .min()
                 .unwrap_or(first);
             if needed >= first {
@@ -1089,18 +1126,20 @@ impl Replica {
             );
             return self.floor;
         };
-        let entry = self
-            .request_at(log, write.slot, write.place)
-            .and_then(Request::write)
-            .expect("an indexed write is a retained chosen write");
         assert!(
             write.seq <= position,
             "a retained record lies at or past its write's start"
         );
-        assert!(
-            position.0 < write.seq.0 + entry.count(),
-            "a retained record lies inside the write indexed below it"
-        );
+        if write.slot >= self.window {
+            let entry = self
+                .request_at(log, write.slot, write.place)
+                .and_then(Request::write)
+                .expect("an indexed write is a retained chosen write");
+            assert!(
+                position.0 < write.seq.0 + entry.count(),
+                "a retained record lies inside the write indexed below it"
+            );
+        }
         assert!(
             write.slot < self.folded,
             "a record's write is a folded slot"
@@ -1168,6 +1207,17 @@ impl Replica {
             let write = self
                 .write_holding(at)
                 .expect("every position below next_seq lies in a retained write");
+            if log.record(write.slot).is_none() {
+                assert!(
+                    write.slot < self.window,
+                    "a record that is not in memory lies below the window"
+                );
+                if page.records.is_empty() && limit > 0 {
+                    return LogRead::OnDisk(window::old_slots(write.slot, self.window));
+                }
+                // The next page starts at the record that is on disk.
+                break;
+            }
             let entry = self
                 .request_at(log, write.slot, write.place)
                 .and_then(Request::write)
@@ -1288,6 +1338,9 @@ impl Replica {
             "the journal fold advances one slot at a time"
         );
         let before = self.state.scalars();
+        if let Some(lowest) = lowest_retry(command, &before) {
+            self.retries.insert(slot, lowest);
+        }
         let mut outcomes = Vec::with_capacity(command.requests().len());
         for (place, request) in command.requests().iter().enumerate() {
             let mut state = std::mem::take(&mut self.state);
@@ -1351,6 +1404,12 @@ impl Replica {
         outcomes
     }
 
+    /// Whether another walk can go on now: the next slot is chosen, and the
+    /// fold waits for no old record.
+    fn walk_continues(&self) -> bool {
+        !self.fold_waits() && self.chosen.contains(&self.first_unchosen())
+    }
+
     /// Resume the fold below the first unchosen slot, through every chosen
     /// slot it now holds.
     fn refold<L: ChosenLog + ?Sized>(&mut self, log: &L) {
@@ -1361,6 +1420,9 @@ impl Replica {
                 break;
             }
             let command = chosen_command(log, slot).1;
+            if !self.may_fold(log, command) {
+                break;
+            }
             self.fold_one(log, slot, command);
         }
         // The loop stops at `end` or at a hole: `assert_invariants` checks
@@ -1410,6 +1472,9 @@ impl Replica {
                 // The chosen/accepted coupling, per applied slot: the log
                 // holds the record of every slot known chosen.
                 let (ballot, command) = chosen_command(log, next);
+                if !self.may_fold(log, command) {
+                    break;
+                }
                 self.chosen_index = Some(next);
                 writes.push(WriteOp::SetChosenIndex(next));
                 let outcomes = self.fold_one(log, next, command);
@@ -1431,11 +1496,13 @@ impl Replica {
             // Postcondition: either the walk consumed the entire contiguous
             // chosen prefix, or exactly one bounded chunk was released.
             assert!(
-                advanced == self.apply_page || !self.chosen.contains(&self.first_unchosen()),
+                advanced == self.apply_page
+                    || self.fold_waits()
+                    || !self.chosen.contains(&self.first_unchosen()),
                 "the walk consumes or bounds the contiguous chosen prefix"
             );
         }
-        self.advance_pending = self.chosen.contains(&self.first_unchosen());
+        self.advance_pending = self.walk_continues();
         // The chosen index only advances, and each advance is one durable
         // write: the walk is its only writer.
         assert!(
@@ -1446,7 +1513,8 @@ impl Replica {
             writes.len() - writes_before <= self.apply_page,
             "one walk writes one bounded batch"
         );
-        self.compaction_due = std::mem::take(&mut self.truncate_due);
+        // A cut that waits for old records stays due.
+        self.compaction_due |= std::mem::take(&mut self.truncate_due);
         if self.compaction_due {
             self.compaction_target(log)
         } else {
@@ -1478,7 +1546,8 @@ impl Replica {
     /// If the compaction dropped a record a retained retry reads, or left an
     /// unneeded slot at the floor.
     pub(crate) fn assert_compacted<L: ChosenLog + ?Sized>(&mut self, log: &L) {
-        if !std::mem::take(&mut self.compaction_due) {
+        // A cut that waits is judged once it lands.
+        if self.cut_waits() || !std::mem::take(&mut self.compaction_due) {
             return;
         }
         assert!(
@@ -1506,7 +1575,16 @@ impl Replica {
         // next one, past the base and past every record the folded floor
         // slot accepted.
         let mut pinned = self.floor == self.folded || at_floor(self.state.first_seq);
-        for slot in self.chosen.range(self.floor..self.folded) {
+        // Below the window the notes of the fold stand for the commands, which
+        // checked them when they left it.
+        for (_, position) in self.retries.range(..self.window) {
+            assert!(
+                *position >= self.base.next_seq,
+                "a compaction keeps every record a retained retry reads"
+            );
+            pinned |= at_floor(*position);
+        }
+        for slot in self.chosen.range(self.window..self.folded) {
             // A write at or past the journal's position when its slot
             // folded reads no earlier record, and its own record is
             // retained (the same test as `kept_from`).
@@ -1551,6 +1629,11 @@ impl Replica {
             self.kept_from(log, first) == first,
             "a truncation keeps every record a retry above it reads"
         );
+        // Checked apart from the fold that noted them: the commands name the
+        // same retries. Those below the window were checked when they left it.
+        for slot in self.chosen.range(first.max(self.window)..self.folded) {
+            self.assert_retry_noted(*slot, chosen_command(log, *slot).1);
+        }
         let base = self.base_at(log, first);
         // Checked apart from `compaction_target` (#269): every record the
         // dropped prefix accepted lies below the journal's first position.
@@ -1560,7 +1643,7 @@ impl Replica {
         );
         let chosen_index = self.chosen_index;
         self.drop_prefix(first, base.clone());
-        self.advance_pending = self.chosen.contains(&self.first_unchosen());
+        self.advance_pending = self.walk_continues();
         assert!(
             self.floor == first,
             "a truncation lands the floor on its slot"
@@ -1598,14 +1681,17 @@ impl Replica {
         } else {
             self.history.clear();
             self.outcomes.clear();
+            self.retries.clear();
+            self.fold_reads.clear();
             self.accepted.clear();
             self.state = sealed.clone();
             self.folded = point;
+            self.window = point;
             sealed
         };
         self.drop_prefix(point, base.clone());
         self.refold(log);
-        self.advance_pending = self.chosen.contains(&self.first_unchosen());
+        self.advance_pending = self.walk_continues();
         // Everything below a trim point is chosen and folded here now.
         assert!(
             self.chosen_index.is_some_and(|ci| ci >= boundary),
@@ -1637,9 +1723,16 @@ impl Replica {
         base.assert_invariants();
         self.base = base;
         self.floor = first;
+        self.window = self.window.max(first);
+        if self.window == first {
+            self.aged = None;
+        }
+        self.fold_reads = self.fold_reads.split_off(&first);
+        self.cut = None;
         self.chosen = self.chosen.split_off(&first);
         self.history = self.history.split_off(&first);
         self.outcomes = self.outcomes.split_off(&first);
+        self.retries = self.retries.split_off(&first);
         let kept = self.accepted.partition_point(|w| w.slot < first);
         self.accepted.drain(..kept);
         // A deque keeps the memory of its longest length.
@@ -1655,6 +1748,10 @@ impl Replica {
         assert!(
             self.outcomes.keys().next().is_none_or(|s| *s >= first),
             "no outcome survives below the floor"
+        );
+        assert!(
+            self.retries.keys().next().is_none_or(|s| *s >= first),
+            "no retry survives below the floor"
         );
     }
 }

@@ -187,6 +187,14 @@ pub struct Limits {
     /// has a frame limit sets it to its largest command; `u64::MAX` cuts
     /// pages by count alone.
     pub page_bytes: u64,
+    /// The bytes of learned records that a node or a replica keeps in memory,
+    /// by the weight of each command, once its driver gave back a durable
+    /// batch. The oldest records leave first, and the replica reads them from
+    /// disk when it needs them ([`crate::ColocatedNode::recalls`]). A record
+    /// that is not folded, not reported durable or not below the acceptor floor
+    /// stays, so the memory can pass this. `u64::MAX` keeps every record, and
+    /// zero keeps only those that must stay.
+    pub window_bytes: u64,
 }
 
 impl Limits {
@@ -200,6 +208,7 @@ impl Limits {
         table_patience: TABLE_PATIENCE,
         bootstrap_transfers: BOOTSTRAP_TRANSFERS,
         page_bytes: u64::MAX,
+        window_bytes: u64::MAX,
     };
 
     /// Checks every page against its range.

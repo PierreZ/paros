@@ -8,7 +8,7 @@ use std::io;
 use moonpool_core::LocalStorageProvider;
 use moonpool_journal::{
     Batch, CommitError, Journal, JournalConfig, JournalId, OpenError, ReadError, Recovery, Scrub,
-    ScrubError, State,
+    ScrubError,
 };
 use paros_consensus::journal::JournalId as ParosJournal;
 
@@ -136,14 +136,17 @@ pub(super) fn open_failed(what: &str, error: OpenError) -> io::Error {
 /// The error of a commit: a failure when the provider failed (the journal
 /// is poisoned, and the next load reads what the disk holds) or the disk is
 /// full (the batch is absent: the task stops as on any failed write, and a
-/// load after space is back goes on), a refusal when the store asked for a
-/// batch that moonpool refuses.
+/// load after space is back goes on), a refusal on evidence of damage when a
+/// live record that the batch needs is lost with its hint (the next open
+/// refuses too), and a refusal when the store asked for a batch that moonpool
+/// refuses.
 pub(super) fn commit_failed(what: &str, error: CommitError) -> io::Error {
     match error {
         CommitError::Io { error: ref io, .. } | CommitError::NoSpace { error: ref io } => {
             device_failed(what, io, &error)
         }
         CommitError::Poisoned | CommitError::CopyChanged { .. } => failed(what, error),
+        CommitError::DoubleFault { .. } => damaged(what, error),
         CommitError::BelowFloor { .. }
         | CommitError::KeyTooLarge { .. }
         | CommitError::MetaTooLarge { .. }
@@ -157,7 +160,9 @@ pub(super) fn commit_failed(what: &str, error: CommitError) -> io::Error {
 pub(super) fn read_failed(what: &str, error: ReadError) -> io::Error {
     match error {
         ReadError::Io(ref io) => device_failed(what, io, &error),
-        ReadError::Damaged { .. } | ReadError::Empty { .. } => damaged(what, error),
+        ReadError::Damaged { .. } | ReadError::DoubleFault { .. } | ReadError::Empty { .. } => {
+            damaged(what, error)
+        }
     }
 }
 
@@ -372,10 +377,8 @@ pub(super) async fn merge<P: LocalStorageProvider>(
 /// The keys of `journal` whose entry is known to be damaged: an open, a
 /// scrub or a merge found it, and no batch wrote or dropped the key since.
 pub(super) fn damaged_keys<P: LocalStorageProvider>(journal: &Journal<P>) -> BTreeSet<u64> {
-    let keys = journal.keys();
-    keys.filter(|(_, state)| matches!(state, State::Corrupt { .. }))
-        .map(|(key, _)| *key)
-        .collect()
+    let damaged = journal.damaged();
+    damaged.into_iter().map(|(key, _)| key).collect()
 }
 
 /// Checks about `budget` bytes of `journal` against the device,
@@ -489,6 +492,8 @@ mod tests {
             open_failed("open", OpenError::LostBatch { batch: 3 }),
             open_failed("open", OpenError::DoubleFault { batch: 3, index: 0 }),
             read_failed("read", ReadError::Empty { key: 7 }),
+            read_failed("read", ReadError::DoubleFault { key: 7 }),
+            commit_failed("merge", CommitError::DoubleFault { key: 7 }),
         ] {
             assert!(is_damage(&error), "{error}");
         }

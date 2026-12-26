@@ -1098,7 +1098,8 @@ impl ColocatedNode {
     ) {
         // A slot below the learned floor is chosen and trimmed here
         // (`Replica::is_chosen` is false there): nothing to heal.
-        let floor = self.learned.floor();
+        // One below the window is held on disk.
+        let floor = self.replica.window();
         let prefix_heals: Vec<(Slot, Ballot, Command)> = recovered
             .range(floor..self.first_unchosen())
             .filter(|(slot, _)| !blocked.contains(slot) && !self.replica.is_chosen(**slot))

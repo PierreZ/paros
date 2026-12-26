@@ -135,7 +135,8 @@ pub(crate) fn page(
             view: page.state,
         },
         LogRead::Truncated(view) => ClientAnswer::Truncated(view),
-        LogRead::NotHeld => ClientAnswer::NotServed,
+        // The journal keeps every record in memory (`Limits::window_bytes`).
+        LogRead::OnDisk(_) | LogRead::NotHeld => ClientAnswer::NotServed,
     }
 }
 

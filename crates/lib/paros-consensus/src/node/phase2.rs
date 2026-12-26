@@ -449,7 +449,7 @@ impl ColocatedNode {
         // Post-decision: the slot now carries exactly the decided command
         // (unless the decision arrived after the slot was chosen elsewhere
         // and compacted away — then `mark_chosen` is a no-op below the floor).
-        if slot >= self.learned.floor() {
+        if slot >= self.replica.window() {
             assert!(
                 self.replica.chosen_at(&self.learned, slot) == Some(&command),
                 "a decided slot is chosen with the decided command"

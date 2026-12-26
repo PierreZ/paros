@@ -14,7 +14,9 @@ const CARRIED: &str = "carried";
 const CROSSED: &str = "crossed";
 const HANDED: &str = "handed";
 
-/// One test for each flavor that the model has: no faulty record.
+/// One test for each flavor that the model has: no faulty record. And one with no
+/// memory for old records ([`Flavor::small_memory`]), which is no step of the model:
+/// it takes those walks too, and they reach the same states.
 macro_rules! follows {
     ($($flavor:ident: $($reach:expr),+;)*) => {
         $(
@@ -23,6 +25,16 @@ macro_rules! follows {
                 LOG.followed(&Flavor::$flavor(), &[$($reach),+]);
             }
         )*
+
+        mod small_memory {
+            use super::*;
+            $(
+                #[test]
+                fn $flavor() {
+                    LOG.followed(&Flavor::$flavor().small_memory(), &[$($reach),+]);
+                }
+            )*
+        }
     };
 }
 

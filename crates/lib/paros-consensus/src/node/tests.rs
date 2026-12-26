@@ -381,4 +381,5 @@ mod retire_fence;
 mod silent;
 mod stored_config;
 mod watermark;
+mod window;
 mod wire_hygiene;
