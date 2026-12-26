@@ -255,6 +255,7 @@ covers the first three of this list, and `every_first_machine_is_replaced`,
 `machine_joins_with_no_controller`, `first_machine_loses_its_disk` and
 `open_while_the_journal_heals`. The machines run the real controller, so it
 also covers `create_answer_is_lost`, `controller_dies_after_its_write`,
+`too_few_machines_answer`,
 `controller_is_slow_not_dead`, `controllers_race_for_the_takeover`,
 `reference_of_a_dead_process` and `late_register_of_a_lost_machine`. A test of
 `parosd` covers `old_disk_comes_back`. `crates/bin/parosd/tests/client/scenarios.rs`
@@ -262,7 +263,7 @@ has one test for each scenario of a client: `two_tenants_use_one_name`,
 `create_answer_is_lost`, `two_clients_create_one_name`,
 `reference_of_a_dead_process`, `machine_reads_an_old_state`,
 `open_while_the_journal_heals`, `client_knows_one_dead_machine` and
-`journal_goes_on_with_no_controller`. No judge covers `too_few_machines_answer` yet.
+`journal_goes_on_with_no_controller`.
 
 | Scenario | What must hold |
 |---|---|

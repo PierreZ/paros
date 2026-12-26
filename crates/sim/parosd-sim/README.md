@@ -28,11 +28,12 @@ each other, read ranges, truncate below the last block, and leave in the middle
 of a write. About half of them have no patience: after one call with
 no answer they open the journal again and make the call one time more.
 
-`src/line.rs` brings five faults more. The call of a controller that takes the
+`src/line.rs` brings more faults. The call of a controller that takes the
 control journal gets no answer, comes late, and lands just before the call of
 the next controller. So a machine that has the turn is refused. A controller
 stops just after a write that it owes an answer for, or just before it writes a
-new journal, which the fault engine already protects. And a controller hears
+new journal, which the fault engine already protects. It gets no answer for a
+creation that landed. And a controller hears
 nothing from the two journals until just after its lease ran out.
 On some seeds, the control journal answers no truncate while faults run, and in
 the quiet tail until a creation landed. On the others, one truncate in two gets
@@ -73,7 +74,9 @@ seeds that draw it, it still stops one just after a write or before a new journa
 and it loses the answers of truncates. The
 fault engine decides whether a machine can lose its disk, so a hard level can
 end before the last first machine is gone. The test at `Calm` requires that it
-gets there (`a_cell_outlives_every_first_machine`).
+gets there (`a_cell_outlives_every_first_machine`). The client asks for the second
+journal just after a machine lost its disk, or 90 seconds later when none did, or
+when the faults stop: the controller must not book a member on that machine.
 
 moonpool's fault engine chooses the faults. It takes down and wipes as many
 machines as the journals can lose, never more. After the faults stop, `cell init` must say that it is ready, also when a
@@ -97,13 +100,26 @@ state.
   `truth.rs` of election-sim. It judges each step, and each call that changes the
   control journal when it leaves: also the lease must hold then. The fence of
   the control journal judges a call that lands late.
+- **Tries** (`src/terms.rs`): a controller that the control journal refused takes it
+  again with no renewal sent after that, serves while a write of a creation or
+  a registration has no answer and is not settled, or tries for longer than its limit and
+  keeps its turn. Only a refused write or takeover counts as a refusal here: not a
+  refused truncate, and not another writer that the controller finds in a read. The
+  renewal is the last one that it sent, also when it did not land.
 - **Create**: one request gets two answers, a request that was served finds its
   name taken, or the control journal does not hold the creation where the
-  answer says.
+  answer says. Or one request has two records, or a second client gets the name of
+  a journal that exists. Or the cell creates a journal while fewer machines answer
+  than it has members, or creates none when they are back.
+- **Declared**: at the end, a new journal still waits for its machines in what the
+  controllers told the fault engine: the controller did not take back a journal
+  that it did not create. A machine that is gone for good can have left before it
+  formatted its stores, so nobody waits for it.
 - **Booked**: a machine runs a task that the control journal does not book
   there.
 - **Seats**: a journal is born with fewer spares than the machines in service can
-  give. Or, after the faults stop, an address that carried a node, a matchmaker,
+  give, or with a member on a machine that lost its disk before the controller
+  looked. Or, after the faults stop, an address that carried a node, a matchmaker,
   a controller or a task with an index of a journal has no machine in service
   that carries one. Or a machine that lost its disk is in the cell, and it never
   ran a proxy leader, a batcher or an unbatcher that the machine before it had in
@@ -264,7 +280,14 @@ start, and then only when a client asks for something that it does not hold.
 `LeadsWithoutTerm` takes the control journal with no turn. `LeadsLate` takes it
 after its lease ran out, in a step that it began before. `StopsOnRefusal` is a
 controller that keeps its turn after a refusal and does nothing more.
-`NewIdOnRepeat` writes another request id than the one of the client.
+`NewIdOnRepeat` writes another request id than the one of the client, and
+`TwoRecords` writes the id of an older request. `NeverResigns` keeps its turn and
+cannot serve. In six breaks the harness does the wrong step itself, so
+they show only that the judge sees it: `TakesAgainAtOnce` (after a refusal),
+`NeverSettles` (serves while a write has no answer), `SharesNames` (a second client gets the
+journal of the first one), `PlacesTooEarly` (a new journal while too few machines
+answer), `BooksLost` (a new journal has a member on a machine that lost its
+disk) and `LeavesDeclared` (a journal that nobody created is declared).
 `NeverSilent` is a controller that never says that a machine is silent.
 `HealthHidesTask` is one that says nothing of one task of each machine.
 `HealthTrustsAddress` is one that takes the answer of a new machine for the one of
