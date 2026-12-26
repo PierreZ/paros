@@ -62,7 +62,7 @@ const PAUSE: Duration = Duration::from_secs(4);
 const CALL: Duration = Duration::from_secs(3);
 
 /// What the runs with two cells must do.
-pub const MUST: [&str; 19] = [
+pub const MUST: [&str; 20] = [
     "`plan` for another cell refused",
     "`report` for another cell refused",
     "`machines` for another cell refused",
@@ -82,6 +82,7 @@ pub const MUST: [&str; 19] = [
     one_universe::MUST[0],
     one_universe::MUST[1],
     one_universe::MUST[2],
+    one_universe::MUST[3],
 ];
 
 /// The count of a machine that refuses a call when the faults are over.

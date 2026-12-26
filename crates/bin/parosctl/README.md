@@ -130,7 +130,8 @@ Three commands are about nodes and not about a name: `cell init`, `status cell` 
 `status node`. They have two more options. `--cell`, or `PAROS_CELL`, names nodes of the cell:
 `cell init` needs it, and `status` asks the nodes of `--universe` without it. `--cell-id`, or
 `PAROS_CELL_ID`, is the id of the cell that `status` prints. It is not needed: with
-it, the command never works with another cell.
+it, the command never works with another cell. A command on a name does not read these
+two variables.
 
 `PAROS_TIMEOUT` stands for `--timeout`. A variable
 `PAROS_*`, `PAROSD_*` or `PAROSCTL_*` that no program of paros reads is an error.

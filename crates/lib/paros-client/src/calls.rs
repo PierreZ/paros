@@ -100,7 +100,8 @@ pub enum CallError {
     /// No machine of the cell answered in time, and one of this other cell did.
     NoneOfCell(CellId),
     /// The namespace of the call is in another cell, says the map of a machine. This is
-    /// the version of that map. The call has no effect.
+    /// the version of that map. This try has no effect, but an earlier one of the same
+    /// call, whose answer was lost, may have one.
     NotHere(u64),
     /// The cell refused the call.
     Refused(Status),
@@ -515,15 +516,15 @@ impl<P: RpcProviders> Calls<P> {
     /// The map of the universe, from any machine. When these calls have a cell, only a map
     /// with that cell is an answer, so a machine of another universe gives none.
     ///
-    /// With `above`, the version of a map that the caller has, a round goes on until a
-    /// machine gives a newer one. When every machine of a round has an older map or the
+    /// With `above`, the map that the caller has, a map of another universe is no answer
+    /// either, and a round goes on until a machine gives a newer one. When every machine of a round has an older map or the
     /// same one, the answer is the newest of them.
     ///
     /// # Errors
     ///
     /// [`CallError::NoAnswer`], or [`CallError::NotReady`] when machines answer and none
     /// is in a cell.
-    pub async fn map(&self, above: Option<u64>) -> Result<Map, CallError> {
+    pub async fn map(&self, above: Option<&Map>) -> Result<Map, CallError> {
         let end = self.end();
         loop {
             let mut newest: Option<Map> = None;
@@ -532,10 +533,11 @@ impl<P: RpcProviders> Calls<P> {
                 self.machines.iter().map(|at| self.map_of(*at)).collect();
             while let Some(said) = asked.next().await {
                 answers |= said.is_some();
-                let Some(map) = said.flatten() else {
+                let is_ours = |map: &Map| above.is_none_or(|one| one.universe() == map.universe());
+                let Some(map) = said.flatten().filter(is_ours) else {
                     continue;
                 };
-                if above.is_none_or(|above| map.version() > above) {
+                if above.is_none_or(|above| map.version() > above.version()) {
                     return Ok(map);
                 }
                 if newest

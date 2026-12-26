@@ -77,7 +77,7 @@ pub enum Status {
     /// The tenant has no namespace with this name.
     UnknownNamespace = 11,
     /// The namespace is in another cell, says the map of the machine. The answer has
-    /// the version of that map. The call has no effect.
+    /// the version of that map. The machine did nothing.
     NotHere = 12,
 }
 

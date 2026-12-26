@@ -249,11 +249,18 @@ it holds does not grow with them. Any machine gives the map. A machine that is a
 namespace of another cell answers "not here", with the version of the map that it knows:
 
 - The client has an older map: it reads the map again, and asks the cell that this one gives.
+  When nobody else has the newer map yet, it waits as below.
 - The client has a newer map: it takes the answer as "not ready", waits, and asks again until its
   patience ends.
 
 An override places each namespace of the tenant `paros`, and nobody creates another one. So every
 cell answers by itself for any other path of a reserved tenant.
+
+A creation is repeated when its answer is lost. So when a namespace gets another cell, the old
+cell must refuse new creations in it before the new cell takes one. Else one creation can land in
+both. That is a rule for whoever writes the map: [#2137](https://github.com/PierreZ/paros/issues/2137)
+(universe controller) and [#1433](https://github.com/PierreZ/paros/issues/1433) (the move of a
+namespace).
 
 Today no machine reads a directory. Its map is the one of its plan, with its own cell in every
 row, and the addresses of the machines in service. The simulation gives machines a map of two

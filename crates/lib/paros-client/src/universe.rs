@@ -77,20 +77,25 @@ impl<P: RpcProviders> Universe<P> {
         let held = self.held().map.clone();
         match held {
             Some(map) => Ok(map),
-            None => self.read_map(None).await,
+            None => self.read_map(None, self.first.patience()).await,
         }
     }
 
     /// Reads the map again, and keeps it when it is newer. It asks the machines that the
-    /// program named and those of the map: all of the first ones can be gone.
-    async fn read_map(&self, above: Option<u64>) -> Result<Arc<Map>, ClientError> {
+    /// program named and those of the map: all of the first ones can be gone. With `above`, it
+    /// takes only a map of the same universe.
+    async fn read_map(
+        &self,
+        above: Option<&Map>,
+        patience: Patience,
+    ) -> Result<Arc<Map>, ClientError> {
         let mut machines = self.first.machines().to_vec();
         if let Some(map) = &self.held().map {
             machines.extend(map.cells().values().flatten());
         }
         machines.sort_unstable();
         machines.dedup();
-        let calls = self.first.reaching(machines, self.first.patience());
+        let calls = self.first.reaching(machines, patience);
         let map = calls.map(above).await?;
         let mut held = self.held();
         let kept = match held.map.take() {
@@ -143,7 +148,11 @@ impl<P: RpcProviders> Universe<P> {
     /// When a machine says that the namespace is not in its cell, one of the two maps is
     /// old. When it is the one of this client, it reads the map and runs `call` again. When
     /// it is the one of the machine, the machine is not ready, and `call` runs again after a
-    /// pause. A call that ends so had no effect.
+    /// pause. No run starts after the end of the patience.
+    ///
+    /// A run that a machine refused so did nothing there. But a creation whose first answer was
+    /// lost can be in the cell that had the namespace before: whoever gives a namespace to
+    /// another cell must rule that out (`docs/design/universe.md`).
     ///
     /// # Errors
     ///
@@ -166,8 +175,19 @@ impl<P: RpcProviders> Universe<P> {
                 done => return done,
             };
             if theirs > map.version() {
-                map = self.read_map(Some(map.version())).await?;
-            } else if !self.first.pause(end).await {
+                let left = end.saturating_sub(self.first.providers().time().now());
+                let patience = Patience {
+                    total: left,
+                    ..self.first.patience()
+                };
+                let read = self.read_map(Some(&map), patience).await?;
+                if read.version() > map.version() {
+                    map = read;
+                    continue;
+                }
+            }
+            // The machine has the old map, or nobody else has its newer one yet.
+            if !self.first.pause(end).await {
                 return Err(ClientError::NotReady);
             }
         }

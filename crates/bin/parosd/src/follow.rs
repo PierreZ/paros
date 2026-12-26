@@ -48,6 +48,7 @@ pub(crate) async fn follow<P: RpcProviders, W: Watch>(
         Ok(opened) => opened,
         Err(error) => return MachineError::Failed(error),
     };
+    let id = cell.id();
     let mut member = Member::new(handle, WriterMode::Single, cell, Tunables::DEFAULT);
     let reads = async {
         let mut given = None;
@@ -88,6 +89,10 @@ pub(crate) async fn follow<P: RpcProviders, W: Watch>(
                 let _ = cells.unbounded_send(cell.clone());
             }
             for request in waiting.drain(..) {
+                // The machine can have a newer map since the request came.
+                let newest = on.maps.newest();
+                let request = answer::catalog_of(Some(id), newest.as_deref(), request);
+                let Some(request) = request else { continue };
                 answer::catalog(cell, None, request);
             }
             if !read {

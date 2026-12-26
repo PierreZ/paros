@@ -129,7 +129,7 @@ impl Error {
                     _ => "--universe or PAROS_UNIVERSE",
                 };
                 Some(format!(
-                    "These nodes were asked: {}\nName others with {others}",
+                    "The command named these nodes: {}\nName others with {others}",
                     nodes.join(", ")
                 ))
             }

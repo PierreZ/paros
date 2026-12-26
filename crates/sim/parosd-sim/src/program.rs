@@ -812,7 +812,7 @@ impl Runtime {
             self.machines(),
             self.record.pace(&self.ctx).patience,
         );
-        Traveller::new(&self.ctx, machines.collect(), universe)
+        Traveller::new(&self.ctx, machines.collect(), universe, self.planted)
     }
 
     fn stranger(&self) -> Stranger {

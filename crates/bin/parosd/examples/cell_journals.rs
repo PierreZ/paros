@@ -80,6 +80,9 @@ impl Network {
 }
 
 async fn run(reach: CellReach) -> Result<(), Box<dyn Error>> {
+    if reach.machines.is_empty() {
+        return Err("--cell or PAROS_CELL names no machine".into());
+    }
     let providers = TokioProviders::new();
     let config = rpc_config(WriteLimits::DEFAULT, RpcConfig::default());
     // A cell of this host: the script gives no other one.

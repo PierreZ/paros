@@ -198,8 +198,8 @@ state.
   another cell, or answers it with anything else than the refusal. Or a machine of one
   cell is in the state of the other one.
 - **Place** (`src/one_universe.rs`): a machine that has the map of the two cells answers for a
-  namespace of the other cell with anything else than "not here", or a client that knows only
-  its own cell does not find a journal of the other cell after the faults stop.
+  namespace of the other cell with anything else than "not here", or its controller does so for
+  a creation there, or a client that knows only its own cell does not find a journal of the other cell after the faults stop.
 - **Ledger**: a journal gives a record more times than it was sent, gives one
   that nobody sent, or loses an acknowledged one.
 - **Chain**: a block of a created journal does not carry its position, or does
@@ -330,7 +330,8 @@ machine (`StatusMistakesTheCell`), says that a machine of another cell is silent
 name, whatever the namespace. `ForgetsTheNamespace` is a state that gives the journal of
 `default` for the one of another namespace: the harness changes the question. `ServesAnyCell` is a machine that serves a call for another cell:
 the harness changes the id of the call, because `parosd` always checks it. `ForgetsTheMap` is a machine
-that never takes the map of the two cells. `ServesAnyOwner` is a controller that creates for a person in the tenant `paros`:
+that never takes the map of the two cells. `CreatesForAnyCell` is a controller that creates in a
+namespace of the other cell: the harness changes the names of the question. `ServesAnyOwner` is a controller that creates for a person in the tenant `paros`:
 the harness changes the tenant of the question. `WritesToAnyOwner` is a client that
 does not look at the owner of a journal. `NamesNoCell` is an empty machine that starts with no cell id and the
 addresses of two cells: it enters the first one that answers. `StoresAnotherValue` is a node of the control journal

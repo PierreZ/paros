@@ -83,7 +83,8 @@ pub enum ClientError {
     /// is the cell of one of them. The call has no effect.
     OtherCell(CellId),
     /// The namespace is in another cell of the universe, says the map of a machine. This
-    /// is the version of that map. The call has no effect. [`Universe`](crate::Universe)
+    /// is the version of that map. As for [`CallError::NotHere`], the last try has no
+    /// effect. [`Universe`](crate::Universe)
     /// finds the right cell.
     NotHere(u64),
     /// Another request took this name.

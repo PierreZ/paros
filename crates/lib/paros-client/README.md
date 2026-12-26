@@ -50,7 +50,7 @@ frame carries the largest write of the cell.
 `Universe` is the client of many cells. It reads the map of the universe from any machine, and
 `Universe::call(path, call)` runs `call` with the `Client` of the cell that has the namespace
 `path`. When a machine says "not here", one of the two maps is old: `Universe` reads the map
-again, or waits for that machine, and runs `call` again. Such a call had no effect.
+again, or waits for that machine, and runs `call` again, until its patience ends.
 
 `Calls` is the layer below: it finds the service, sends the call, and repeats
 it until a machine answers. A machine of the cell uses it too. moonpool-rpc

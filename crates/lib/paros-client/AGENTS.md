@@ -6,7 +6,7 @@ it stands on paros-journal-moonpool (layer 6).
 - `src/client.rs` → `Client`, `Namespace`, `ClientError`, `rpc_config`. Only the calls of a
   user: a call of a machine, such as `register`, lives in parosd.
 - `src/universe.rs` → `Universe`: the client of the cell that has a namespace, by the map. It
-  runs a call again only after "not here", which had no effect.
+  runs a call again only after "not here".
 - `src/journal.rs` → `Journal`, `Receiving`, `JournalError`: an open
   journal, its appends and its one writer. A write whose outcome is not certain
   ends the place of the writer. An append whose outcome is not certain keeps its

@@ -239,6 +239,15 @@ fn a_machine_that_forgets_the_map_of_the_universe_turns_red() {
 }
 
 #[test]
+fn a_controller_that_creates_for_the_other_cell_turns_red() {
+    turn_red(
+        || Campaign::new(Level::Calm, 2).beside(),
+        Break::CreatesForAnyCell,
+        &["place: the controller of "],
+    );
+}
+
+#[test]
 fn an_empty_machine_with_no_cell_id_that_enters_the_other_cell_turns_red() {
     turn_red(
         || Campaign::new(Level::Wipe, 2).beside(),

@@ -201,6 +201,9 @@ pub enum Break {
     /// A machine never takes the map of the two cells, so it says that a namespace of the
     /// other cell does not exist. It needs a second cell.
     ForgetsTheMap,
+    /// A controller that creates something in a namespace of the other cell. It needs a
+    /// second cell.
+    CreatesForAnyCell,
     /// The controller does not look at the owner of a tenant, so a person creates in
     /// the tenant `paros`. The harness changes the tenant of the question: it shows
     /// that the judge sees such an answer. The check itself has its tests in
@@ -290,6 +293,7 @@ impl Break {
             | Self::ServesAnyCell
             | Self::ForgetsTheNamespace
             | Self::ForgetsTheMap
+            | Self::CreatesForAnyCell
             | Self::ServesAnyOwner
             | Self::WritesToAnyOwner
             | Self::NamesNoCell
