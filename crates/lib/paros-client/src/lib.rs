@@ -6,6 +6,7 @@
 //!   programs, or claims the journal and writes alone, and reads.
 //! - [`calls`]: [`Calls`], the calls of a cell, repeated until a machine
 //!   answers.
+//! - [`connect`](mod@connect): how a program reaches a cell.
 //! - [`election`]: [`Election`], one leader among many candidates, on a
 //!   journal with many writers.
 //! - [`init`]: how [`Client::init`] forms a cell.
@@ -15,6 +16,7 @@
 
 pub mod calls;
 pub mod client;
+pub mod connect;
 pub mod election;
 pub mod forming;
 pub mod init;
@@ -27,6 +29,7 @@ pub use client::{
     Client, ClientError, JournalHandle, JournalReceiver, ListedNamespace, ListedTenant, Namespace,
     rpc_config,
 };
+pub use connect::connect;
 pub use election::{Election, Leader, Lease, Lost, Term, TermNumber};
 pub use init::{Formed, InitError};
 pub use journal::{Journal, JournalError, Receiving};

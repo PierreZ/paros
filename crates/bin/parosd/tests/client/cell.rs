@@ -20,7 +20,7 @@ use moonpool_sim::{
 };
 use paros_client::{
     Client, JournalError, JournalName, LeaderUuid, Namespace, Patience, Seq, Value, WriteLimits,
-    rpc_config,
+    connect, rpc_config,
 };
 use paros_consensus::WriteOp;
 use paros_consensus::journal::JournalView;
@@ -404,7 +404,14 @@ pub async fn with_client<T>(
     patience: Patience,
     work: impl AsyncFnOnce(&Client<SimProviders>) -> SimulationResult<T>,
 ) -> SimulationResult<T> {
-    with_runtime(ctx, patience, async |client, _| work(client).await).await
+    let me = format!("{}:0", ctx.my_ip()).parse().map_err(failed)?;
+    let machines = (1..=MACHINES).map(socket).collect();
+    let connected = connect(ctx.providers().clone(), me, machines, patience).await;
+    let (client, driver) = connected.map_err(failed)?;
+    match select(pin!(work(&client)), pin!(driver.run())).await {
+        Either::Left((done, _)) => done,
+        Either::Right((error, _)) => Err(failed(error)),
+    }
 }
 
 /// Runs `work` with a client of the cell and its runtime.

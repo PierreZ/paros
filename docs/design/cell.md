@@ -21,6 +21,7 @@ The crates of a cell have the shape of those of FoundationDB:
 | `paros-client` | the client: tenants, create, list, open, the writer of a journal | `fdbclient` |
 | `parosd` | the machine | `fdbserver` |
 | `parosctl` | the commands and what they print | `fdbcli` |
+| `paros-bench` | the load generator | `mako` |
 
 The rules are a crate of their own because the controller, the machine, the
 client and the simulation all use them, and none of them needs the network to

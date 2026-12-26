@@ -2,7 +2,6 @@
 //! ([`parosctl::program::run`]).
 
 use std::io::{self, BufRead, IsTerminal as _, Read as _, Write as _};
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::process::ExitCode;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::task::{Context, Poll};
@@ -11,6 +10,7 @@ use clap::Parser;
 use futures::channel::mpsc::{Receiver, channel};
 use futures::{SinkExt as _, StreamExt as _};
 use moonpool_core::TokioProviders;
+use paros_client::connect::this_host;
 use paros_client::{WriteLimits, variables};
 use parosctl::program::{self, Error};
 use parosctl::terminal::Terminal;
@@ -121,20 +121,6 @@ fn next_line(input: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
         line.pop();
     }
     Ok(Some(line))
-}
-
-/// The address of this host on the network of `machine`, with a free port. It
-/// sends nothing: the system only chooses the way to `machine`.
-fn this_host(machine: SocketAddr) -> Option<SocketAddr> {
-    let any = match machine {
-        SocketAddr::V4(_) => SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
-        SocketAddr::V6(_) => SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
-    };
-    let socket = UdpSocket::bind(any).ok()?;
-    socket.connect(machine).ok()?;
-    let mut here = socket.local_addr().ok()?;
-    here.set_port(0);
-    Some(here)
 }
 
 fn main() -> ExitCode {
