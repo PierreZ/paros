@@ -3,7 +3,7 @@
 #
 #   scripts/demo-cell.sh [DIR_OF_THE_PROGRAMS]     (default: target/release)
 #
-# It forms the cell with `parosctl init`, kills the five processes with -9,
+# It forms the cell with `parosctl cell init`, kills the five processes with -9,
 # starts them again at once, and waits until the cell is back, three times.
 # "Back" means that each of the two journals of the cell has a leader and
 # answers a read (`crates/bin/parosd/examples/cell_journals.rs`).
@@ -12,8 +12,8 @@
 # journal must hold every record, one time.
 # Each parosd starts with a low limit of open files, which it must raise.
 # It also checks that a parosd which cannot listen starts again, what a
-# parosd refuses, and how it stops. The `checks` job of
-# rust.yml runs it on a debug build.
+# parosd refuses, and how it stops. On Linux it needs strace, which the Nix dev
+# shell has. The `checks` job of rust.yml runs it on a debug build.
 #
 # The steps of the page are in scripts/lib/demo-steps.sh. DEMO_MEASURE=1 also
 # prints the CPU time of one idle parosd, and what it writes to its disk. DEMO_LOGS=DIR keeps the log of each parosd.
@@ -39,6 +39,20 @@ if [ -n "${DEMO_LOGS:-}" ]; then
   mkdir -p "$DEMO_LOGS"
   logs=$(realpath "$DEMO_LOGS")
 fi
+
+# The programs themselves, because a build with other packages can turn on more
+# features than the one that scripts/check-runtime.sh reads. A runtime leaves the
+# paths of its sources in the program. The client is on tokio, so it shows that
+# the search finds them.
+on_tokio() { grep -qaE '/tokio-[0-9.]+/src/runtime/' "$1"; }
+on_tokio "$journals" || {
+  echo "demo-cell: the search for tokio does not find it in $journals" >&2
+  exit 1
+}
+! on_tokio "$parosd" || {
+  echo "demo-cell: $parosd has the runtime of tokio" >&2
+  exit 1
+}
 
 MACHINES="1 2 3 4 5"
 LIMIT=120
@@ -156,11 +170,13 @@ start() {
   loops[$1]=$!
 }
 
-# refused TEXT ARGS..: a parosd that must end with code 70 and TEXT.
+# refused TEXT ARGS..: a parosd that must end with code 70 and TEXT. The array
+# `under` is a command that runs it.
+under=()
 refused() {
   local text=$1 printed code=0
   shift
-  printed=$(timeout "$LIMIT" "$parosd" "$@" 2>&1) || code=$?
+  printed=$(timeout "$LIMIT" ${under[@]+"${under[@]}"} "$parosd" "$@" 2>&1) || code=$?
   [ "$code" -eq 70 ] || fail "parosd $*: code $code, not 70: $printed"
   grep -qF -- "$text" <<<"$printed" || fail "parosd $*: no \`$text' in: $printed"
 }
@@ -168,17 +184,17 @@ refused() {
 echo "== five parosd start on $PAROS_CELL"
 for n in $MACHINES; do start "$n"; done
 
-echo "== parosctl init"
+echo "== parosctl cell init"
 began=$(now)
-first=$(timeout "$LIMIT" parosctl init) || fail "init failed"
+first=$(timeout "$LIMIT" parosctl cell init) || fail "init failed"
 echo "$first"
 echo "init took $(since "$began")"
-grep -qx "The cell is ready" <<<"$first" || fail "init did not say that the cell is ready"
-ready=$(grep -E '^  127\.0\.0\.1:[0-9]+ +- ready$' <<<"$first" | sort -u | wc -l)
+grep -qx "Cell formed with 5 nodes" <<<"$first" || fail "init did not say that the cell is formed"
+ready=$(grep -E '^127\.0\.0\.1:[0-9]+ +ready$' <<<"$first" | sort -u | wc -l)
 [ "$ready" -eq 5 ] || fail "$ready different machines are ready, not 5"
 
-echo "== parosctl init again goes on with the plan"
-again=$(timeout "$LIMIT" parosctl init) || fail "the second init failed"
+echo "== parosctl cell init again goes on with the plan"
+again=$(timeout "$LIMIT" parosctl cell init) || fail "the second init failed"
 [ "$again" = "$first" ] || fail "the second init printed: $again"
 
 # The election of the first leaders can take longer than init.
@@ -215,6 +231,7 @@ if [ "${DEMO_MEASURE:-}" = 1 ]; then
 fi
 
 step_first_record
+step_claim
 [ "${DEMO_BREAK:-}" != forget ] || step_forget
 step_a_machine_dies
 step_the_controller_dies
@@ -225,13 +242,13 @@ for round in 1 2 3; do
   stop KILL $MACHINES
   for n in $MACHINES; do start "$n"; done
   began=$(now)
-  wait_until "parosctl init" "The cell is ready" "$LIMIT"
+  wait_until "parosctl cell init" "^Cell formed with 5 nodes$" "$LIMIT"
   journals_work
   echo "all five are back after $(since "$began")"
   read_all
-  wrote parosctl write acme/orders "restart $round"
+  wrote parosctl journal write acme/orders "restart $round"
 done
-back=$(timeout "$LIMIT" parosctl init) || fail "the last init failed"
+back=$(timeout "$LIMIT" parosctl cell init) || fail "the last init failed"
 [ "$back" = "$first" ] || fail "the cell came back as: $back"
 
 echo "== the cell that came back has a controller"
@@ -239,7 +256,7 @@ began=$(now)
 controller >/dev/null
 echo "a controller is there $(since "$began") after the last start"
 parosctl tenant create later
-says "^The cell is available\.$" parosctl status
+says "$AVAILABLE" parosctl status cell
 
 echo "== a parosd whose port is taken starts again until it is free"
 stop TERM 5
@@ -255,7 +272,7 @@ wait_until "cat holder.out" held "$LIMIT"
 start 5
 wait_until "cat 5.log" "ended with 75" "$LIMIT"
 kill "$holder"
-wait_until "parosctl init" "The cell is ready" "$LIMIT"
+wait_until "parosctl cell init" "^Cell formed with 5 nodes$" "$LIMIT"
 journals_work
 
 echo "== what a parosd refuses"
@@ -269,7 +286,7 @@ stop TERM 1
 rm cell/1/manifest/*.hint
 start 1
 wait_until "cat 1.log" "the manifest is damaged.* that it deletes: [1-9]" "$LIMIT"
-wait_until "parosctl init" "$(socket_of 1) .*lost its disk" "$LIMIT"
+wait_until "parosctl cell init" "$(socket_of 1) .*lost its disk" "$LIMIT"
 journals_work
 read_all
 
@@ -283,6 +300,13 @@ for n in $MACHINES; do
   [ "$(cat "$n.code")" -eq 0 ] || fail "parosd $n ended with $(cat "$n.code")"
 done
 refused "the machine moved" --listen "$(socket_of 1)" --data ./cell/2
+
+if [ "$(uname)" = Linux ]; then
+  echo "== a system that refuses io_uring: parosd says so, and runs on nothing else"
+  under=(strace -f -o /dev/null -e trace=io_uring_setup -e inject=io_uring_setup:error=EPERM)
+  refused "the system refuses io_uring" --listen "$(socket_of 1)" --data ./cell/1
+  under=()
+fi
 
 if grep -n "panicked\|ended with 70" ./*.log; then
   fail "a parosd broke"

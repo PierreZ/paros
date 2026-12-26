@@ -39,7 +39,7 @@ up() {
     ended 3
     sleep 1
   done
-  docker compose exec -T shell parosctl status >&2 || true
+  docker compose exec -T shell parosctl status cell >&2 || true
   ended 1
   fail "the cell is not available: \`docker compose ps' and \`docker compose logs' say why"
 }
@@ -74,8 +74,8 @@ $end"
 
 # Whether the cell answers and has a controller.
 available() {
-  docker compose exec -T shell parosctl status 2>/dev/null |
-    grep '^The cell is available' | grep -qv controller
+  docker compose exec -T shell parosctl status cell --json 2>/dev/null |
+    grep '"available":true' | grep -q '"controller_state":"up"'
 }
 
 wipe() {
@@ -84,8 +84,8 @@ wipe() {
   # A machine that has just lost its disk runs, so only the cell can say that
   # the records of this disk are on the other ones.
   [ "${2:-}" = --force ] ||
-    { docker compose exec -T shell parosctl status || true; } | grep '^  Health  *- Healthy$' >/dev/null ||
-    fail "the cell is not Healthy, so a wipe now can delete records for ever: \`parosctl status' says why.
+    { docker compose exec -T shell parosctl status cell || true; } | grep '^  Journal health  *- Healthy$' >/dev/null ||
+    fail "the cell is not healthy, so a wipe now can delete records for ever: \`parosctl status cell' says why.
 \`nix run .#compose -- wipe $n --force' does it anyway"
   docker compose rm --stop --force "parosd$n"
   docker volume rm "${COMPOSE_PROJECT_NAME:-paros}_disk$n"
@@ -99,9 +99,9 @@ case "${1:-}" in
 
 This shell is on the network of the cell. Try:
   parosctl tenant create acme
-  parosctl create acme/orders
-  parosctl write acme/orders hello
-  parosctl read acme/orders --follow
+  parosctl journal create acme/orders
+  parosctl journal write acme/orders hello
+  parosctl journal read acme/orders --follow
 In another terminal, in the checkout:
   docker compose exec shell bash     one more shell
   docker compose kill parosd2        docker compose start parosd2

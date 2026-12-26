@@ -6,10 +6,12 @@
 //! rounds. A red seed of any round fails the test.
 
 use std::collections::BTreeMap;
+use std::panic::resume_unwind;
+use std::thread::{self, ScopedJoinHandle};
 
 use journal_sim::level::Level;
 use parosd_sim::MACHINES;
-use parosd_sim::campaign::Campaign;
+use parosd_sim::campaign::{Campaign, Report};
 use parosd_sim::must_reach;
 use parosd_sim::planted::Break;
 
@@ -24,7 +26,7 @@ const ROUNDS: usize = 10;
 
 /// Runs green rounds at `level` until each count of [`must_reach::of`] was
 /// reached. Where machines restart, a controller seldom serves under faults that
-/// never pause, so few journals are created before the quiet tail. There, two
+/// never pause, so few of the rare cases come. There, two
 /// more seeds of each round have their faults in waves. At level reboot, two aimed
 /// ones come too.
 fn holds(level: Level) {
@@ -33,26 +35,19 @@ fn holds(level: Level) {
 
 /// [`holds`], in a cell of `machines` machines.
 fn holds_with(machines: usize, level: Level) {
-    let must = must_reach::of(level, machines);
-    let mut seen = BTreeMap::new();
-    for _ in 0..ROUNDS {
+    let round = || {
         let seeds = |count| Campaign::new(level, count).machines(machines);
-        let waves = (level != Level::Calm).then(|| seeds(2).in_waves());
+        let mut campaigns = vec![seeds(ROUND)];
+        if level != Level::Calm {
+            campaigns.push(seeds(2).in_waves());
+        }
         // The timed restarts of this level leave few creations and checkpoints.
-        let aimed = (level == Level::Reboot).then(|| seeds(2).aimed());
-        for round in [seeds(ROUND)].into_iter().chain(waves).chain(aimed) {
-            let report = round.run();
-            println!("{}", report.text());
-            assert!(report.is_green(), "{}", report.text());
-            for (what, count) in report.counts {
-                *seen.entry(what).or_insert(0) += count;
-            }
+        if level == Level::Reboot {
+            campaigns.push(seeds(2).aimed());
         }
-        if must.iter().all(|w| seen.contains_key(w)) {
-            return;
-        }
-    }
-    panic!("{level:?}: the runs did not do all of {must:?}: {seen:?}");
+        campaigns
+    };
+    reaches(round, &must_reach::of(level, machines));
 }
 
 /// Runs green rounds at `level` with the faults in waves, until a wave took the
@@ -60,7 +55,7 @@ fn holds_with(machines: usize, level: Level) {
 /// another seed, answered a creation in a later wave, and what
 /// [`must_reach::waves`] asks of the level.
 fn holds_in_waves(level: Level) {
-    // One seed for each core: such a seed is long. The aimed ones come on top.
+    // A seed in waves is long, so a round has few of them.
     let wanted = must_reach::waves(level);
     let round = || {
         vec![
@@ -71,13 +66,23 @@ fn holds_in_waves(level: Level) {
     reaches(round, &wanted);
 }
 
-/// Runs green rounds of `campaigns` until each of `wanted` happened.
+/// Runs green rounds of `campaigns` until each of `wanted` happened. The campaigns
+/// of a round run side by side: two seeds alone leave half of the cores idle.
 fn reaches(campaigns: impl Fn() -> Vec<Campaign>, wanted: &[&str]) {
     let mut seen = BTreeMap::new();
     for _ in 0..ROUNDS {
-        for campaign in campaigns() {
-            let report = campaign.run();
+        let ended: Vec<thread::Result<Report>> = thread::scope(|scope| {
+            let running = campaigns().into_iter();
+            let running = running.map(|campaign| scope.spawn(move || campaign.run()));
+            let running: Vec<_> = running.collect();
+            running.into_iter().map(ScopedJoinHandle::join).collect()
+        });
+        // Every red seed of the round, before the first one ends the test.
+        for report in ended.iter().flatten() {
             println!("{}", report.text());
+        }
+        for report in ended {
+            let report = report.unwrap_or_else(|panic| resume_unwind(panic));
             assert!(report.is_green(), "{}", report.text());
             for (what, count) in report.counts {
                 *seen.entry(what).or_insert(0) += count;
@@ -264,14 +269,11 @@ fn a_machine_that_formats_a_replica_again_turns_red() {
     turns_red(Level::Reboot, Break::ReplicaFormatsAgain, &[rule]);
 }
 
-/// With one replica left of two, the move off the dead machine never ends.
+/// With one replica left of two, the move off the dead machine never ends:
+/// `status` says so, with the state `Healing::Moving`.
 #[test]
 fn a_journal_with_two_replicas_turns_red_when_it_loses_one() {
-    turns_red(
-        Level::Calm,
-        Break::TwoReplicas,
-        &["status:", "changes its members"],
-    );
+    turns_red(Level::Calm, Break::TwoReplicas, &["status:", "Moving,"]);
 }
 
 #[test]
@@ -374,8 +376,65 @@ fn a_controller_that_books_no_journal_turns_red() {
 }
 
 #[test]
+fn a_controller_that_takes_the_journal_again_at_once_turns_red() {
+    turns_red(Level::Calm, Break::TakesAgainAtOnce, &["on a renewal of"]);
+}
+
+#[test]
+fn a_controller_that_serves_before_it_settles_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::NeverSettles,
+        &["serves before it settles"],
+    );
+}
+
+#[test]
+fn a_controller_that_never_resigns_turns_red() {
+    turns_red(Level::Cuts, Break::NeverResigns, &["and keeps its turn"]);
+}
+
+#[test]
+fn a_request_with_two_records_turns_red() {
+    turns_red(Level::Calm, Break::TwoRecords, &["has a second record"]);
+}
+
+#[test]
+fn a_name_with_two_journals_turns_red() {
+    turns_red(
+        Level::Calm,
+        Break::SharesNames,
+        &["two requests for one name"],
+    );
+}
+
+#[test]
+fn a_journal_on_too_few_machines_turns_red() {
+    turns_red_with(
+        4,
+        Level::Top,
+        Break::PlacesTooEarly,
+        &["a journal on too few machines"],
+    );
+}
+
+#[test]
+fn a_journal_that_stays_declared_turns_red() {
+    turns_red(Level::Calm, Break::LeavesDeclared, &["still wait for"]);
+}
+
+#[test]
 fn a_controller_that_books_no_spares_turns_red() {
     turns_red(Level::Calm, Break::FewSpares, &["spare nodes, and"]);
+}
+
+#[test]
+fn a_controller_that_books_a_lost_machine_turns_red() {
+    turns_red(
+        Level::Wipe,
+        Break::BooksLost,
+        &["lost its disk before the controller looked"],
+    );
 }
 
 #[test]
@@ -408,10 +467,10 @@ fn a_controller_that_hides_a_task_turns_red() {
 
 #[test]
 fn a_controller_that_trusts_an_address_turns_red() {
-    // In waves a controller serves for longer, so it sees such a machine more
-    // often.
+    // A controller must serve while a machine is back on a new disk and did not
+    // register. That is rare, except where every machine loses its disk in turn.
     turn_red(
-        || Campaign::new(Level::Wipe, 4).in_waves(),
+        || Campaign::new(Level::Calm, 2).replaces(),
         Break::HealthTrustsAddress,
         &["and its disk is lost"],
     );
@@ -452,6 +511,30 @@ fn a_status_that_forgets_the_roles_with_an_index_turns_red() {
     // no name: each of the two judges must see its own.
     let rules = ["is healthy, and the machine of its", "status: the truth is"];
     turns_red(Level::Wipe, Break::StatusForgetsRoles, &rules);
+}
+
+#[test]
+fn a_status_that_keeps_the_spares_of_a_lost_disk_turns_red() {
+    let rule = ["status: the truth is"];
+    turns_red(Level::Wipe, Break::StatusKeepsLostSpares, &rule);
+}
+
+#[test]
+fn a_status_that_keeps_an_old_number_of_records_turns_red() {
+    let rule = ["records, and a write at"];
+    turns_red(Level::Calm, Break::StatusKeepsRecords, &rule);
+}
+
+#[test]
+fn a_status_that_miscounts_the_records_turns_red() {
+    let rules = ["status said no records", "status said the positions"];
+    turns_red(Level::Calm, Break::StatusMiscountsRecords, &rules);
+}
+
+#[test]
+fn a_status_that_mistakes_the_writer_turns_red() {
+    let rules = ["status said the wrong writer"];
+    turns_red(Level::Calm, Break::StatusMistakesTheWriter, &rules);
 }
 
 #[test]

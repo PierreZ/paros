@@ -2,9 +2,10 @@
 //! ([`crate::candidate`]); the workload says when the faults stop, and its
 //! end runs the judges.
 //!
-//! The faults of the journal stop first, and the members go on for a while.
-//! Then the quiet tail starts: every candidate only leads when it has the
-//! turn. The tail waits until the journal settled, as journal-sim does
+//! The seed draws the work of the run: some terms and some truncates. The faults
+//! of the journal stop first, and the members go on for a while, and until that
+//! work is done ([`journal_sim::workload::work`]). Then the quiet tail starts:
+//! every candidate only leads when it has the turn. The tail waits until the journal settled, as journal-sim does
 //! ([`journal_sim::workload::settle`]), and starts a new candidate. It ends
 //! when one leader stayed, the journal got shorter and no record is missing
 //! below one that a read showed ([`judge::may_end`]), or at its last second.
@@ -18,10 +19,11 @@ use journal_sim::operation::{Block, Digest, LeaderUuid, Operation, Seq};
 use journal_sim::system::{Connection, JournalClient, System};
 use journal_sim::under_test::{Opened, ParosJournal};
 use journal_sim::workload::{
-    OneWrite, QUIET_FOR, RUN_FOR, Tail, Tally, record_drawn, record_quiet, settle,
+    OneWrite, Tail, Tally, record_drawn, settle,
+    work::{self, ATTACKS_FOR, until_done},
 };
 use moonpool_sim::{
-    RandomProvider, SimContext, SimulationError, SimulationResult, TimeProvider, Workload,
+    RandomProvider, SimContext, SimulationError, SimulationResult, TimeProvider, Workload, in_chaos,
 };
 
 use crate::candidate::{self, GROUP, Pace, call_timeout};
@@ -29,25 +31,49 @@ use crate::event::{Event, Registry};
 use crate::judge::{self, Run};
 use crate::planted::Break;
 use crate::truth::Truth;
+use crate::{CUT_UNDER_FAULTS, DONE_UNDER_FAULTS, WON_UNDER_FAULTS};
 
 /// The time between two looks at the event stream in the quiet tail.
 const POLL: Duration = Duration::from_millis(500);
 
-/// How long the members go on with their moves after the faults of the
-/// journal stop. A journal under the highest fault levels answers few calls,
-/// so the moves that need many of them happen here on every level. It is a
-/// part of [`QUIET_FOR`]: the tail gets no more time for it.
-const BUSY_FOR: Duration = Duration::from_secs(15);
+/// The work of a run, drawn once for each seed.
+#[derive(Clone, Copy, Debug)]
+struct Work {
+    /// How often a candidate wins the turn.
+    terms: u64,
+    /// How often the journal lets records go, after a checkpoint of a leader.
+    cuts: u64,
+}
 
-/// How much longer than [`QUIET_FOR`] the quiet tail runs, so that the last
-/// calls of a journal that did not settle end.
-const LATE: Duration = Duration::from_secs(10);
+impl Work {
+    fn of(ctx: &SimContext) -> Self {
+        let random = ctx.random();
+        // One truncate at most: with slow heartbeats, the records up to the next
+        // checkpoint take about 30 s, and the quiet tail waits for two more.
+        Self {
+            terms: random.random_range(1..5u64),
+            cuts: u64::from(random.random_bool(0.75)),
+        }
+    }
+
+    /// What the members did not do so far, for a person.
+    fn left(self, registry: &Registry) -> Vec<String> {
+        let (won, cuts) = registry.done();
+        [(won, self.terms, "terms"), (cuts, self.cuts, "truncates")]
+            .into_iter()
+            .filter(|(done, asked, _)| done < asked)
+            .map(|(done, asked, name)| format!("{done} of {asked} {name}"))
+            .collect()
+    }
+}
 
 /// The workload of the election.
 pub struct ElectionWorkload {
     journal: ParosJournal,
     planted: Option<Break>,
     tally: Tally,
+    /// Why the run failed: the judges run all the same.
+    early: Option<SimulationError>,
 }
 
 impl ElectionWorkload {
@@ -59,6 +85,7 @@ impl ElectionWorkload {
             journal,
             planted,
             tally,
+            early: None,
         }
     }
 
@@ -179,27 +206,55 @@ impl Workload for ElectionWorkload {
             timeout: millis(pace.timeout),
             checkpoint_every: pace.checkpoint_every,
         });
-        moonpool_sim::select! {
+        let work = Work::of(ctx);
+        registry.ask(work.terms);
+        // Attacks for ever let no truncate land.
+        let attacks = async {
+            let mut under_faults = (0, 0);
+            while in_chaos() {
+                under_faults = registry.done();
+                let _ = ctx.time().sleep(POLL).await;
+            }
+            let (won, cuts) = under_faults;
+            for (count, kind) in [(won, WON_UNDER_FAULTS), (cuts, CUT_UNDER_FAULTS)] {
+                if count > 0 {
+                    registry.record(Event::Count(kind));
+                }
+            }
+            let _ = ctx.time().sleep(ATTACKS_FOR).await;
+            registry.record(Event::Finish);
+            std::future::pending::<()>().await;
+        };
+        let done = moonpool_sim::select! {
+            () = attacks => unreachable!("the attacks end no run"),
             () = driver => Err(SimulationError::IoError(
                 "the network runtime of the workload stopped".into(),
             )),
-            _ = ctx.time().sleep(RUN_FOR) => Ok(()),
+            done = until_done(ctx, &self.journal, || work.left(&registry)) => {
+                done.map_err(|error| SimulationError::InvalidState(format!("judge work: {error}")))
+            }
+        };
+        match done {
+            Ok(true) => registry.record(Event::Count(DONE_UNDER_FAULTS)),
+            Ok(false) => {}
+            // `check` does not run after an error.
+            Err(error) => self.early = Some(error),
         }
+        Ok(())
     }
 
     async fn check(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let registry = Registry::of(ctx.state());
         let below = JournalRegistry::of(ctx.state(), self.journal.journal());
-        record_quiet(ctx, &self.journal);
+        work::quiet(ctx, &self.journal);
         let count = ctx.topology().ips_in_group(GROUP).len();
-        let end = now_ms(ctx) + u64::try_from(QUIET_FOR.as_millis()).unwrap_or(u64::MAX);
-        let _ = ctx.time().sleep(BUSY_FOR).await;
+        let end = work::tail_end(ctx, self.early.is_some());
         registry.record(Event::Quiet);
         let ended = moonpool_sim::select! {
             ended = self.tail(ctx, &registry, count, end) => ended,
             // A settle that fails says why just after its end. The judges
             // `stays` and `short` say what the election did not do.
-            _ = ctx.time().sleep(QUIET_FOR.saturating_sub(BUSY_FOR) + LATE) => Ok(()),
+            _ = ctx.time().sleep(work::tail_for(ctx, end)) => Ok(()),
         };
         let (events, records) = (registry.events(), registry.records());
         let seen = registry.seen();
@@ -247,6 +302,9 @@ impl Workload for ElectionWorkload {
                     "judge {name} of the journal: red at event {at}: {why}"
                 ));
             }
+        }
+        if let Some(error) = self.early.take() {
+            red.push(error.to_string());
         }
         if let Err(error) = ended {
             red.push(error.to_string());

@@ -314,6 +314,19 @@ pub fn unbook_others(held: impl Fn(JournalId) -> bool) {
     booked.into_iter().flatten().for_each(unbook);
 }
 
+/// The new journals whose machines did not all format their stores yet, with the
+/// hosts of these machines. For the judge of a simulation: once a cell is whole,
+/// only a machine that is gone for good can be here.
+#[must_use]
+pub fn waiting() -> BTreeMap<JournalId, BTreeSet<String>> {
+    let booked = moonpool_buggify::run::with(|drafts: &mut Drafts| {
+        let booked = drafts.booked.iter();
+        let waiting = booked.map(|(journal, booked)| (*journal, booked.waiting.clone()));
+        waiting.collect()
+    });
+    booked.unwrap_or_default()
+}
+
 /// The machine at `socket` formatted each store that `journal` books on it.
 pub fn formatted(journal: JournalId, socket: SocketAddr) {
     moonpool_buggify::run::with(|drafts: &mut Drafts| {

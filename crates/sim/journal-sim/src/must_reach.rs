@@ -95,7 +95,6 @@ pub const MUST_REACH: &[Must] = &[
         "too large",
         "a write above the limits is refused whole (#1708 (10 MB payloads))",
     ),
-    count("wrong mode", "a call with the unset leader uuid is refused"),
     count("unknown", "a call with no answer is judged both ways"),
     // The four calls, as a client hears them.
     mark(
@@ -131,8 +130,20 @@ pub const MUST_REACH: &[Must] = &[
         "a truncate is fenced like a write",
     ),
     mark(
-        "paros-journal: a client hears a call of the wrong mode",
-        "a call of a journal of many writers is refused",
+        "paros-journal: a client hears a release won",
+        "a release of the journal is decided by Paxos",
+    ),
+    mark(
+        "journal-sim: a claim shuts out a write under no leader",
+        "many writers write until one claims the journal, and then the others are refused",
+    ),
+    mark(
+        "journal-sim: one of many writers writes under its claim",
+        "a writer that claims a journal of many writers writes alone",
+    ),
+    mark(
+        "journal-sim: anyone writes again after a release",
+        "a release opens the journal to every writer again",
     ),
     mark(
         "paros-journal: a node answers a read with records",
@@ -619,6 +630,10 @@ pub const MUST_REACH: &[Must] = &[
         "a controller calls a move only once all but the failures that its target tolerates answered",
     ),
     mark(
+        "paros-journal: controller: a chosen spare takes its report back",
+        "an answer that proves a move takes back the report that chose its spare, and the move waits (departure M12)",
+    ),
+    mark(
         "paros-journal: a lost node answers it is lost",
         "a node whose store is lost answers the controller that it is lost",
     ),
@@ -753,12 +768,16 @@ pub const MUST_REACH: &[Must] = &[
         "after a move onto nodes that lagged, the nodes that did not lag lose their disks, and the journal keeps every slot",
     ),
     mark(
+        "journal-sim: a node unaware that it left is not taken back",
+        "a member loses its disk, and the journal moves off it onto another node than one that left and still says that it is a member (departure M12)",
+    ),
+    mark(
         "journal-sim: a call is sent again",
         "a client sends a call again",
     ),
     mark(
-        "journal-sim: a many-writer write waits on its ticket again",
-        "a many-writer write sent again after Unknown under its ticket lands once",
+        "journal-sim: an unfenced write waits on its ticket again",
+        "a write under no leader sent again after Unknown under its ticket lands once",
     ),
     mark(
         "journal-sim: every writer of the quiet tail is answered",

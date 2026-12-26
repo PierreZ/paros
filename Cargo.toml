@@ -22,15 +22,15 @@ paros-controller = { path = "crates/lib/paros-controller", version = "0.3.0", de
 # this patch with that version, so a release of paros waits until moonpool
 # publishes the commit (accepted, Pierre 2026-12-11).
 [patch.crates-io]
-moonpool-assertions = { git = "https://github.com/PierreZ/moonpool", rev = "ce81d8d9c16bf19946c82d70a11846514b99765d" }
-moonpool-buggify = { git = "https://github.com/PierreZ/moonpool", rev = "ce81d8d9c16bf19946c82d70a11846514b99765d" }
-moonpool-core = { git = "https://github.com/PierreZ/moonpool", rev = "ce81d8d9c16bf19946c82d70a11846514b99765d" }
-moonpool-explorer = { git = "https://github.com/PierreZ/moonpool", rev = "ce81d8d9c16bf19946c82d70a11846514b99765d" }
-moonpool-journal = { git = "https://github.com/PierreZ/moonpool", rev = "ce81d8d9c16bf19946c82d70a11846514b99765d" }
-moonpool-rpc = { git = "https://github.com/PierreZ/moonpool", rev = "ce81d8d9c16bf19946c82d70a11846514b99765d" }
-moonpool-sim = { git = "https://github.com/PierreZ/moonpool", rev = "ce81d8d9c16bf19946c82d70a11846514b99765d" }
-moonpool-tla = { git = "https://github.com/PierreZ/moonpool", rev = "ce81d8d9c16bf19946c82d70a11846514b99765d" }
-moonpool-walk = { git = "https://github.com/PierreZ/moonpool", rev = "ce81d8d9c16bf19946c82d70a11846514b99765d" }
+moonpool-assertions = { git = "https://github.com/PierreZ/moonpool", rev = "257443d101d28780b21d83c33dbcc366ea97ed81" }
+moonpool-buggify = { git = "https://github.com/PierreZ/moonpool", rev = "257443d101d28780b21d83c33dbcc366ea97ed81" }
+moonpool-core = { git = "https://github.com/PierreZ/moonpool", rev = "257443d101d28780b21d83c33dbcc366ea97ed81" }
+moonpool-explorer = { git = "https://github.com/PierreZ/moonpool", rev = "257443d101d28780b21d83c33dbcc366ea97ed81" }
+moonpool-journal = { git = "https://github.com/PierreZ/moonpool", rev = "257443d101d28780b21d83c33dbcc366ea97ed81" }
+moonpool-rpc = { git = "https://github.com/PierreZ/moonpool", rev = "257443d101d28780b21d83c33dbcc366ea97ed81" }
+moonpool-sim = { git = "https://github.com/PierreZ/moonpool", rev = "257443d101d28780b21d83c33dbcc366ea97ed81" }
+moonpool-tla = { git = "https://github.com/PierreZ/moonpool", rev = "257443d101d28780b21d83c33dbcc366ea97ed81" }
+moonpool-walk = { git = "https://github.com/PierreZ/moonpool", rev = "257443d101d28780b21d83c33dbcc366ea97ed81" }
 
 [workspace.package]
 version = "0.3.0"
@@ -56,8 +56,8 @@ inherits = "release"
 incremental = true
 codegen-units = 256
 
-# The build of the campaigns of journal-sim (the `journal-sim` job of
-# `rust.yml`): release code, so many seeds fit in the 30 minutes of the job,
+# The build of the campaigns of journal-sim (the `journal-sim` jobs of
+# `campaigns.yml`): release code, so that a campaign runs many seeds,
 # with the checks of a debug build kept on (`debug_assert!` of moonpool and an
 # integer overflow are a red seed, as in the `test` job).
 [profile.campaigns]

@@ -165,6 +165,9 @@ pub enum Event {
     Boot(MemberId),
     /// The program of the member stops, and never runs again.
     Gone(MemberId),
+    /// The attacks of the members and of their lines stop. The members do the
+    /// work that is left, and then the quiet tail starts.
+    Finish,
     /// The faults of the journal stopped, and the candidates do nothing now
     /// but lead when they can.
     Quiet,
@@ -189,11 +192,19 @@ struct Stream {
     records: BTreeMap<u64, Act>,
     seen: BTreeMap<u64, u64>,
     quiet: bool,
+    /// The attacks stopped.
+    calm: bool,
     /// The last first and next position of the journal that a read showed.
     journal: (u64, u64),
     next_life: Life,
     /// The highest term that an answer named.
     term: u64,
+    /// How often a candidate won the turn.
+    won: u64,
+    /// How often the run asks a candidate to win it.
+    terms: u64,
+    /// How often a read showed that the journal let records go.
+    cuts: u64,
     /// The clock of a workload: it reads the time of the world.
     world: Option<SimTimeProvider>,
 }
@@ -241,6 +252,8 @@ impl Registry {
     pub fn record(&self, event: Event) {
         let mut stream = self.lock();
         stream.quiet |= event == Event::Quiet;
+        stream.calm |= matches!(event, Event::Finish | Event::Quiet);
+        stream.won += u64::from(matches!(event, Event::Won { .. }));
         if let Event::Won { turn, .. }
         | Event::Leader {
             turn: Some(turn), ..
@@ -267,6 +280,7 @@ impl Registry {
         // An answer that comes late shows an older journal.
         let now = (known_first.max(first), known_next.max(next));
         if now != stream.journal {
+            stream.cuts += u64::from(now.0 > known_first);
             stream.journal = now;
             stream.events.push(Event::Journal {
                 at,
@@ -294,6 +308,12 @@ impl Registry {
         self.lock().quiet
     }
 
+    /// Did the attacks of the members and of their lines stop?
+    #[must_use]
+    pub fn calm(&self) -> bool {
+        self.lock().calm
+    }
+
     /// The next position of the journal that a read showed.
     #[must_use]
     pub fn end(&self) -> u64 {
@@ -310,6 +330,26 @@ impl Registry {
     #[must_use]
     pub fn term(&self) -> u64 {
         self.lock().term
+    }
+
+    /// How often a candidate won the turn, and how often the journal let records
+    /// go.
+    #[must_use]
+    pub fn done(&self) -> (u64, u64) {
+        let stream = self.lock();
+        (stream.won, stream.cuts)
+    }
+
+    /// Asks for `terms` won turns.
+    pub fn ask(&self, terms: u64) {
+        self.lock().terms = terms;
+    }
+
+    /// Did the attacks stop, with terms left in the work of the run?
+    #[must_use]
+    pub fn needs_terms(&self) -> bool {
+        let stream = self.lock();
+        stream.calm && !stream.quiet && stream.won < stream.terms
     }
 
     /// Did the program of `member` stop for good?

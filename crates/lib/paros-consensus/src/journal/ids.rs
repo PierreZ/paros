@@ -33,7 +33,7 @@ const _: () = assert!(!LeaderUuid::UNSET.is_set());
 const _: () = assert!(JournalId(1).is_set());
 const _: () = assert!(!ClientId::UNSET.is_set());
 
-/// A single-writer journal's **leader uuid** (#241, `docs/knowledge/concepts/writer-fence.md`):
+/// The **leader uuid** of a journal's writer (#241, `docs/knowledge/concepts/writer-fence.md`):
 /// the one fence a `Write` and a `Truncate` are judged against. A
 /// 128-bit random value the leader draws for one leadership term, never per
 /// process, so a process that wins again fences its own older in-flight
@@ -46,8 +46,8 @@ const _: () = assert!(!ClientId::UNSET.is_set());
 pub struct LeaderUuid(pub u128);
 
 impl LeaderUuid {
-    /// No leader: what a multi-writer call carries (#241), and what never
-    /// leads a single-writer journal.
+    /// No leader: what a call carries on a journal that nobody leads (#241).
+    /// It never leads.
     pub const UNSET: Self = Self(0);
 
     /// Whether this names a leader: `0` is unset.

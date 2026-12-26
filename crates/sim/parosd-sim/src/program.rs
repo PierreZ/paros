@@ -11,20 +11,22 @@
 //! tenants and journals. Late calls `register` arrive for machines that lost
 //! their disk. The clients of a [`Chain`] open each created
 //! journal by its name and use it. A reader reads each journal. A person runs
-//! `status`, and `cell init` again.
+//! `status`, and `cell init` again. The seed draws how much work the cell does.
+//! `run` tries each operation again until the cell did all of it. The faults run
+//! beside it, up to a cap, so the cell can always end its work. A run that does
+//! not end it is red, and names what is left.
 //!
-//! **The quiet tail.** The program finishes `cell init` when it did not end,
-//! waits until each journal settles (the judge of the quiet tail of
+//! **The quiet tail.** The program waits until each journal settles (the judge of the quiet tail of
 //! journal-sim). Every machine is then in service. It writes to each journal and
 //! reads it whole. A client that has only the name of a created journal reads it
-//! too. It creates journals until there are one or two, as the seed draws. One
+//! too. The program creates the second journal on the seeds where `run` asks for
+//! one, and then a second client asks for the name of a journal. One
 //! controller must then stay, and the control journal must get shorter. Each
 //! machine must then give the same plan and the same journals. After these judges,
 //! one machine stops and starts again, so it reads a control journal that starts at
 //! a checkpoint, and the cell must come back to the same. The health check of the controller must then say which machines
 //! answer, with one machine down on some seeds. When that machine stops, the
-//! program runs `status` until it shows the stop. A plan that the quiet tail itself forms gets
-//! no write before the tail, and the same checks.
+//! program runs `status` until it shows the stop.
 //!
 //! **In waves.** The faults of a run in [`waves`] come in two windows with a
 //! gap between them. The program goes on with `cell init` in the gap, its
@@ -40,7 +42,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
-use futures::future::{self, Either};
+use futures::future::{self, BoxFuture, Either};
 use futures::lock::Mutex;
 use futures::stream::{FuturesUnordered, StreamExt};
 use journal_sim::event::{AcceptorId, Event, MatchmakerRef, Registry, Stamped};
@@ -50,11 +52,11 @@ use journal_sim::under_test::{matchmaker_task, node_task};
 use moonpool_rpc::{RpcConfig, RpcDriver, RpcHandle};
 use moonpool_sim::{
     RandomProvider, SimContext, SimProviders, SimulationError, SimulationResult, TimeProvider,
-    Workload, in_chaos,
+    Workload, chaos_ended_at, in_chaos,
 };
 use paros_client::{
     CallError as CallsError, Calls, Client, ClientError, Formed, InitError, JournalHandle,
-    JournalReceiver, Patience, rpc_config,
+    JournalReceiver, Patience, forming, rpc_config,
 };
 use paros_consensus::NodeId;
 use paros_consensus::journal::{JournalId, JournalView, Seq};
@@ -72,13 +74,13 @@ use parosd::join::{self, JoinError};
 
 use crate::campaign::Tally;
 use crate::chain::{self, Chain, Writer};
-use crate::creator::{Created, Creator, JOURNALS, journal_name, journals};
+use crate::creator::{Created, Creator, JOURNALS, TENANT, asked_journals, journal_name, journals};
 use crate::journals;
 use crate::line;
 use crate::planted::Break;
 use crate::record::{LATE_REGISTER, Record};
 use crate::shape::{self, diskless};
-use crate::status::{self, InForce, Looker};
+use crate::status::{self, InForce, Looker, Positions, Seen};
 use crate::wall::Stranger;
 use crate::whole::Part;
 use crate::{GROUP, LIMITS, failed, socket};
@@ -92,23 +94,34 @@ const REGISTER_FOR: Duration = Duration::from_secs(22);
 /// The longest time between two runs of `cell init` on the formed cell.
 const INIT_AGAIN: Duration = Duration::from_secs(20);
 
-/// How long the program tries to form the cell while the faults run.
-pub const FORM_FOR: Duration = Duration::from_secs(30);
+/// How long the program tries to form the cell before the machines restart. It
+/// is a head start: `run` goes on until the cell is formed.
+const FORM_FOR: Duration = Duration::from_secs(30);
 
-/// The longest time for the first journal, before the machines restart. The first
-/// takeover can come late, and a tenant and a journal need one each.
+/// The longest time for the first journal, before the machines restart: a head
+/// start too. The first takeover can come late, and a tenant and a journal need
+/// one each.
 const CREATE_FOR: Duration = Duration::from_secs(120);
 
 /// How long the clients use the first journal before the machines restart: later,
 /// many of their calls find no machine that serves.
 const USE_FIRST_FOR: Duration = Duration::from_secs(20);
 
-/// How long the program uses a cell that is formed while the faults run. With
+/// The least time that a formed cell is in use while the faults run, also when the
+/// work of the run ([`Work`]) is done: a short run meets few faults. With
 /// no fault, the first controller of a cell serves after about 3 seconds. But
 /// after a controller died, the others wait 14 to 19 seconds before they end
-/// its session. So a shorter time shows the controller almost only after the
-/// faults stopped.
-pub const USE_FOR: Duration = Duration::from_secs(60);
+/// its session.
+const USE_FOR: Duration = Duration::from_secs(60);
+
+/// When the faults of a long run stop, if its work is not done before: the cell
+/// then does the rest with no fault.
+pub const FAULTS_FOR: Duration = Duration::from_secs(100);
+
+/// When the attacks that this crate makes itself stop in such a run, if its work is
+/// not done before. They go on for some time after the last restart: where machines
+/// restart all the time, a controller to attack is rare.
+const ATTACKS_FOR: Duration = Duration::from_secs(160);
 
 /// The windows of faults of a run in waves. The cell forms in the first one.
 /// Then it heals with no fault, and a controller serves: it needs a lease of
@@ -126,8 +139,10 @@ pub mod waves {
     pub const GAP: [Duration; 2] = [Duration::from_secs(45), Duration::from_secs(60)];
 
     /// The most time from the start of a run to the end of its last window.
+    /// moonpool can hold a window back, for one more gap at most, while the first
+    /// records of a new journal are on their way.
     pub(super) fn most() -> Duration {
-        EACH * COUNT + GAP[1] * (COUNT - 1)
+        EACH * COUNT + 2 * GAP[1] * (COUNT - 1)
     }
 
     /// Does the last window run, or did it end?
@@ -136,8 +151,13 @@ pub mod waves {
     }
 }
 
-/// How long the cell has to settle once the faults stopped.
+/// The most time from the last fault until the cell is healthy: it did the rest of
+/// its work, and every judge of [`Runtime::is_healthy`] held.
 const QUIET_FOR: Duration = Duration::from_secs(180);
+
+/// The far limit of one wait after that, where the harness stops a healthy machine.
+/// The health check has several of them in turn.
+const STEP_FOR: Duration = Duration::from_secs(120);
 
 /// The fault point of parosd between the write of a creation and its answer.
 const DIES_BEFORE_ITS_ANSWER: &str =
@@ -165,20 +185,41 @@ const DEAD_FOR: Duration = Duration::from_secs(20);
 /// The time between two looks of the quiet tail.
 const POLL: Duration = Duration::from_millis(500);
 
+/// The count of a cell that did all of its work before the faults stopped.
+pub const DONE_UNDER_FAULTS: &str = "all of the work done while the faults run";
+
 /// The count of a window of faults that struck a controller at work.
 pub const STRIKES: &str = "window of faults opens on a controller that serves";
+
+/// The work of a run. `run` ends when all of it is done, so a cell that does not
+/// heal cannot hide behind a run that did little. What `setup` did before the
+/// machines restart does not count.
+#[derive(Clone, Debug)]
+struct Work {
+    /// How many tenants the controller creates.
+    tenants: u64,
+    /// How many blocks the clients write to each journal, of [`asked_journals`].
+    blocks: usize,
+    /// How many tenants there were before.
+    old_tenants: u64,
+    /// How many blocks each journal had before.
+    old_blocks: BTreeMap<JournalId, usize>,
+}
 
 /// The program.
 pub struct Program {
     pub(crate) tally: Tally,
-    /// Do the faults come in [`waves`]? Else they run as long as `run` does.
+    /// Do the faults come in [`waves`]? Else they come in one long window.
     pub(crate) waves: bool,
     pub(crate) level: Level,
     /// Does each first machine lose its disk in turn?
     pub(crate) replaces: bool,
     pub(crate) planted: Option<Break>,
-    /// The rule that broke before the machines restart.
+    /// The error of the phases before `check`, whose judges still run.
     pub(crate) early: Option<SimulationError>,
+    /// When the attacks of `src/line.rs` stop, in a run where they go on after
+    /// the last fault of moonpool.
+    pub(crate) last_attack: Option<Duration>,
 }
 
 /// One runtime of the program, with what it calls the cell through.
@@ -263,6 +304,20 @@ fn kept_off(
     events.collect()
 }
 
+/// The declared journals that wait for a machine that did not leave for good,
+/// with the hosts of these machines.
+fn still_declared(record: &Record) -> BTreeMap<JournalId, BTreeSet<String>> {
+    let mut waiting = forming::waiting();
+    for hosts in waiting.values_mut() {
+        hosts.retain(|host| {
+            let at: SocketAddr = host.parse().expect("the host of a machine is a socket");
+            !record.has_left(&at.ip().to_string())
+        });
+    }
+    waiting.retain(|_, hosts| !hosts.is_empty());
+    waiting
+}
+
 #[async_trait]
 impl Workload for Program {
     fn name(&self) -> &'static str {
@@ -331,49 +386,75 @@ impl Workload for Program {
         if self.waves {
             Record::of(ctx).comes_in_waves();
         }
-        let use_for = if self.replaces {
+        let faults_for = if self.waves {
+            waves::most()
+        } else if self.replaces {
             Record::of(ctx).replaces();
-            replacements::USE_FOR
+            replacements::FAULTS_FOR
         } else {
-            USE_FOR
+            Record::of(ctx).attacks_go_on(true);
+            ATTACKS_FOR
         };
+        let last_attack = ctx.time().now() + faults_for;
+        self.last_attack = (!self.waves && !self.replaces).then_some(last_attack);
+        let limit = last_attack + QUIET_FOR;
         let (driver, runtime) = Runtime::listen(ctx, self.level, 6001, self.planted).await?;
         let work = async {
             // An operator does not leave a cell half formed: only `cell init`
             // heals a cell that a fault stopped in the middle. So the program
             // goes on with it between two windows.
-            let start = ctx.time().now();
-            let form_for = if self.waves { waves::most() } else { FORM_FOR };
-            runtime.form(Some(start + form_for)).await?;
-            let plan = runtime.record.plan();
-            if !self.waves {
-                if plan.is_none() {
-                    return Ok(());
+            runtime.form(Some(limit)).await?;
+            if runtime.record.plan().is_none() {
+                return Err(failed("liveness: the machines did not form a cell"));
+            }
+            let faults = async {
+                if self.waves {
+                    runtime.sees_the_last_window().await?;
+                    faults_end(ctx).await
+                } else if self.replaces {
+                    runtime.is_replaced().await
+                } else {
+                    let least = ctx.time().now() + USE_FOR;
+                    while !runtime.over(least) && in_chaos() {
+                        ctx.time().sleep(POLL).await.map_err(failed)?;
+                    }
+                    Ok(())
                 }
-                let used = runtime.write_all(ctx.time().now() + use_for);
-                let replaced = runtime.is_replaced();
-                return match future::select(Box::pin(used), pin!(replaced)).await {
-                    Either::Left((used, _)) => used,
-                    Either::Right((replaced, _)) => replaced,
-                };
+            };
+            // The clients go on until the faults did their part and the work
+            // is done. A client that is stopped in a call is one that died.
+            let done = future::try_join(faults, runtime.is_done(runtime.draws_work(), limit));
+            let attacks = async {
+                while !runtime.over(last_attack) {
+                    ctx.time().sleep(POLL).await.map_err(failed)?;
+                }
+                runtime.record.attacks_go_on(false);
+                Ok(())
+            };
+            let used = Box::pin(future::try_join(runtime.write_all(limit), attacks));
+            match future::select(used, pin!(done)).await {
+                // The clients stopped at the limit. It is still the work that
+                // says whether the run did all of it.
+                Either::Left((used, done)) => {
+                    used?;
+                    done.await.map(|_| ())
+                }
+                Either::Right((done, _)) => done.map(|_| ()),
             }
-            if plan.is_some() {
-                let used = runtime.write_all(start + waves::most());
-                future::try_join(Box::pin(used), runtime.sees_the_last_window()).await?;
-            }
-            Ok(())
         };
         let worked = Box::pin(beside(work, driver)).await;
         if !self.waves {
-            return worked;
+            // The judges run in `check`, which a run that fails here does not
+            // reach.
+            self.early = worked.err();
+            return Ok(());
         }
         // With waves the machines do not outlive `run`, so the quiet tail and
         // the judges run here. They run also after an error: a broken rule must
         // not hide behind it.
-        while !waves::is_last() || in_chaos() {
-            ctx.time().sleep(POLL).await.map_err(failed)?;
-        }
-        match (worked, self.settle(ctx).await) {
+        faults_end(ctx).await?;
+        let settled = self.settle(ctx, worked.is_err()).await;
+        match (worked, settled) {
             (Err(work), Err(judged)) => Err(failed(format!("{work}; {judged}"))),
             (worked, judged) => worked.and(judged),
         }
@@ -383,13 +464,14 @@ impl Workload for Program {
         if self.waves {
             return Ok(());
         }
-        self.settle(ctx).await
+        self.settle(ctx, self.early.is_some()).await
     }
 }
 
 impl Program {
-    /// The quiet tail, then the judges. The faults stopped for good.
-    async fn settle(&self, ctx: &SimContext) -> SimulationResult<()> {
+    /// The quiet tail, then the judges. The faults stopped for good. `is_red` when
+    /// the run failed before.
+    async fn settle(&self, ctx: &SimContext, is_red: bool) -> SimulationResult<()> {
         let record = Record::of(ctx);
         record.quiet(ctx);
         record.note(ctx, "the faults stopped");
@@ -400,11 +482,18 @@ impl Program {
         }
         let (driver, runtime) = Runtime::listen(ctx, self.level, 6002, self.planted).await?;
         // A cell that broke a rule is red already: it does not have to settle.
-        let tail = Box::pin(beside(runtime.quiet_tail(), driver));
+        // The end of a run ends its faults too.
+        let now = ctx.time().now();
+        let last_fault = chaos_ended_at().max(self.last_attack);
+        // A run that failed is red already, and its time may be over. Its judges get
+        // new time to name the cause.
+        let last_fault = last_fault.filter(|_| !is_red);
+        let end = last_fault.map_or(now, |at| at.min(now)) + QUIET_FOR;
+        let tail = Box::pin(beside(runtime.quiet_tail(end), driver));
         let ended = match future::select(tail, pin!(runtime.broke_a_rule())).await {
             Either::Left((ended, _)) | Either::Right((ended, _)) => ended,
         };
-        self.tally.add(&record.counts(), record.story());
+        self.tally.add(&record);
         // The judges of safety run also when the cell did not settle: a
         // broken rule must not hide behind it.
         let mut reds = record.reds();
@@ -426,6 +515,14 @@ impl Program {
             Err(SimulationError::InvalidState(reds.join("; ")))
         }
     }
+}
+
+/// Waits until the last window of faults is over.
+async fn faults_end(ctx: &SimContext) -> SimulationResult<()> {
+    while !waves::is_last() || in_chaos() {
+        ctx.time().sleep(POLL).await.map_err(failed)?;
+    }
+    Ok(())
 }
 
 /// Runs `work` on the runtime of `driver`.
@@ -844,6 +941,7 @@ impl Runtime {
                 spare_matchmakers,
                 lost_nodes,
                 lost_matchmakers,
+                controllers: booking.controllers.values().copied().collect(),
             }
         };
         let mut all = vec![
@@ -869,6 +967,29 @@ impl Runtime {
         })
     }
 
+    /// The positions of each journal of `cell` that answers a read now.
+    async fn positions(&self, cell: &Cell) -> SimulationResult<Positions> {
+        let mut all = Positions::new();
+        for booking in cell.bookings() {
+            let config = cell.describe(booking).config();
+            let (journal, receiver) = self.client.handle(config).map_err(failed)?;
+            let read = async { Ok(journal.read(Seq(0), 1).await) };
+            let view = match receiving(read, receiver).await? {
+                Ok(page) => page.view,
+                Err(CallError::Truncated(view)) => view,
+                Err(CallError::Unknown) => continue,
+                Err(error) => return Err(refused(&error)),
+            };
+            let seen = Seen {
+                first: view.first_seq.0,
+                next: view.next_seq.0,
+                claimed: view.leader.is_some(),
+            };
+            all.insert(booking.journal, seen);
+        }
+        Ok(all)
+    }
+
     /// `status` comes to the truth: `health` says of each machine of `cell` in
     /// service whether it answers. One that does not is held down, or gone for good.
     async fn true_status(
@@ -887,11 +1008,28 @@ impl Runtime {
         let states: BTreeMap<MachineId, MachineState> = states.collect();
         let end = self.ctx.time().now() + HEALTH_FOR;
         loop {
-            let said = self.looker.look(&self.client).await;
-            let Some(why) = status::untrue(&said, &self.truth(cell, &states)) else {
+            let before = self.positions(cell).await?;
+            let (said, counted) = self.looker.look(&self.client).await;
+            let after = self.positions(cell).await?;
+            let truth = self.truth(cell, &states);
+            let why = status::untrue(&said, &truth)
+                .or_else(|| status::miscounted(&counted, &before, &after))
+                .or_else(|| {
+                    let count = cell.bookings().count();
+                    let every = before.len() == count && after.len() == count;
+                    (!every).then(|| "a journal gives no positions".to_owned())
+                });
+            let Some(why) = why else {
                 if self.knows_a_lost_store(cell, &states) {
                     self.record
                         .count("status with a lost store on a machine that answers");
+                }
+                for seen in counted.values() {
+                    self.record.count(if seen.claimed {
+                        "status of a claimed journal"
+                    } else {
+                        "status of a journal that everyone writes"
+                    });
                 }
                 let down = states.values().any(|one| *one == MachineState::Silent);
                 self.record.count(match (down, is_whole(cell)) {
@@ -1034,7 +1172,7 @@ impl Runtime {
         // Between two windows, half of the clients wait for the next one, so
         // that faults strike the opening too.
         if self.ctx.random().random_bool(0.5) {
-            while !in_chaos() && !self.over(end) {
+            while self.record.in_a_gap() && !waves::is_last() {
                 self.ctx.time().sleep(POLL).await.map_err(failed)?;
             }
         }
@@ -1055,6 +1193,28 @@ impl Runtime {
             future::try_join(write, self.read_often(&journal, id, end)).await
         };
         receiving(work, receiver).await.map(|_| ())
+    }
+
+    /// Runs `judge`, a piece of `part`, as the step `what` of the quiet tail. The
+    /// report gives the longest time of each step.
+    fn step<'a, T>(
+        &'a self,
+        part: Part,
+        what: &'static str,
+        judge: impl Future<Output = SimulationResult<T>> + Send + 'a,
+    ) -> BoxFuture<'a, SimulationResult<T>> {
+        Box::pin(async move {
+            let start = self.ctx.time().now();
+            let ended = part.piece(judge).await;
+            let took = self.ctx.time().now().saturating_sub(start);
+            self.record.took(what, took);
+            ended
+        })
+    }
+
+    /// The far limit of a step that starts now, once the cell was healthy.
+    fn far(&self) -> Duration {
+        self.ctx.time().now() + STEP_FOR
     }
 
     fn over(&self, end: Duration) -> bool {
@@ -1179,92 +1339,247 @@ impl Runtime {
 
     /// Ends when each first machine lost its disk, the whole cell restarted, and
     /// then a machine that replaced another one lost its disk too: a longer run
-    /// only costs more.
+    /// only costs more. The fault engine can refuse some of it, so it ends also
+    /// when the faults stop.
     async fn is_replaced(&self) -> SimulationResult<()> {
-        while !self.record.was_replaced() {
-            self.ctx.time().sleep(POLL).await.map_err(failed)?;
-        }
-        let end = self.ctx.time().now() + replacements::MORE_FOR;
         let again = || {
-            self.record
-                .reigns()
-                .cell()
-                .is_some_and(|cell| seats::lost_again(&cell))
+            let cell = self.record.reigns().cell();
+            cell.is_some_and(|cell| seats::lost_again(&cell))
         };
-        while !again() && !self.over(end) {
+        while in_chaos() && !(self.record.was_replaced() && again()) {
             self.ctx.time().sleep(POLL).await.map_err(failed)?;
         }
         Ok(())
     }
 
-    async fn quiet_tail(&self) -> SimulationResult<()> {
-        let end = self.ctx.time().now() + QUIET_FOR;
-        while self.record.plan().is_none() {
-            if self.over(end) {
-                return Err(failed("liveness: the machines did not form a cell"));
+    /// Waits until the cell did all of `work`. After `limit` it names what is
+    /// not done.
+    async fn is_done(&self, work: Work, limit: Duration) -> SimulationResult<()> {
+        loop {
+            let left = self.left(&work);
+            if left.is_empty() {
+                // Else the cell did its work only after the last fault.
+                if self.record.has_faults() {
+                    self.record.count(DONE_UNDER_FAULTS);
+                }
+                return Ok(());
             }
-            self.formed(self.client.init(LIMITS).await).await?;
+            if self.over(limit) {
+                let left = left.join(", ");
+                return Err(failed(format!("liveness: the work did not end: {left}")));
+            }
+            self.ctx.time().sleep(POLL).await.map_err(failed)?;
         }
-        let plan = self.record.plan().expect("the cell is formed");
-        Part::Controller.piece(self.all_in_service(end)).await?;
-        let record = &self.record;
-        Part::Journals.piece(self.all_seated(end)).await?;
-        let [control, election] = configs(&self.cell());
-        let creator = self.creator();
-        let cell = async {
-            let settled = self.settles_alone(&control, Pen::Controller(&creator), end, &[]);
-            let settled = Box::pin(settled);
-            Part::Journals.piece(settled).await?;
-            Part::Controller.piece(self.refuses_old_ids(end)).await?;
-            Part::Creation
-                .piece(self.has_journal(&creator, end))
-                .await?;
-            Part::Controller
-                .of(record, self.one_stays(&creator, end))
-                .await?;
-            let shorter = Box::pin(self.gets_shorter(&control, &creator, end));
-            Part::Journals.piece(shorter).await?;
-            Part::Journals.piece(self.reads_cell(&control, end)).await
+    }
+
+    /// Draws the work of the run, on top of what the cell did before.
+    fn draws_work(&self) -> Work {
+        let cell = self.cell();
+        let ids = journals(&cell).map(|one| one.entry.booking.journal);
+        Work {
+            tenants: self.ctx.random().random_range(3..13),
+            blocks: self.ctx.random().random_range(20..61),
+            old_tenants: self.tenants(),
+            old_blocks: ids.map(|id| (id, self.blocks(id))).collect(),
+        }
+    }
+
+    /// How many tenants the controller answered for.
+    fn tenants(&self) -> u64 {
+        self.record.counts().get(TENANT).copied().unwrap_or(0)
+    }
+
+    /// How many blocks of `journal` its clients got an answer for.
+    fn blocks(&self, journal: JournalId) -> usize {
+        self.record.ledger(journal).acknowledged().len()
+    }
+
+    /// What the cell did not do of `work`.
+    fn left(&self, work: &Work) -> Vec<String> {
+        let mut left = Vec::new();
+        let tenants = self.tenants() - work.old_tenants;
+        if tenants < work.tenants {
+            left.push(format!("{tenants} of {} tenants", work.tenants));
+        }
+        let ids: Vec<_> = journals(&self.cell())
+            .map(|one| one.entry.booking.journal)
+            .collect();
+        let wanted = asked_journals(&self.record);
+        if ids.len() < wanted {
+            left.push(format!("{} of {wanted} journals", ids.len()));
+        }
+        for id in ids {
+            let old = work.old_blocks.get(&id).copied().unwrap_or(0);
+            let blocks = self.blocks(id) - old;
+            if blocks < work.blocks {
+                left.push(format!("{blocks} of {} blocks in {:x}", work.blocks, id.0));
+            }
+        }
+        left
+    }
+
+    /// The cell is healthy before `end`. Then one machine starts again, and the
+    /// harness stops one for the health check: each wait of that has its own limit.
+    async fn quiet_tail(&self, end: Duration) -> SimulationResult<()> {
+        let Some(plan) = self.record.plan() else {
+            return Err(failed("liveness: the machines did not form a cell"));
         };
-        let settled = self.settles_alone(&election, Pen::Candidates, end, &[]);
-        let settled = Box::pin(Part::Journals.piece(settled));
-        let (cell, ()) = future::try_join(Box::pin(cell), settled).await?;
-        let created = journals(&cell).map(|one| (cell.describe(&one.entry.booking), one));
-        let created = created.map(|(journal, one)| async move {
-            Part::Journals
-                .piece(self.lose_old_ids(&journal, end))
+        let creator = self.creator();
+        Box::pin(self.is_healthy(&plan, &creator, end)).await?;
+        let since = end.saturating_sub(QUIET_FOR);
+        let took = self.ctx.time().now().saturating_sub(since);
+        self.record
+            .took("from the last fault to a healthy cell", took);
+        if took > QUIET_FOR {
+            let took = took.as_secs();
+            return Err(failed(format!(
+                "liveness: the cell was healthy only {took} s after the last fault"
+            )));
+        }
+        if self.record.lost_one_for_good() {
+            self.asks_init(&plan).await?;
+        }
+        // Only now: a machine that starts again loses what a judge above looks for.
+        let cell = Box::pin(self.starts_again(&creator)).await?;
+        // For `true_health`: the two journals of the cell settled before.
+        for booking in [cell.control(), cell.election()] {
+            let journal = cell.describe(booking);
+            let old = self.lose_old_ids(&journal, self.far());
+            self.step(Part::Journals, "a journal of the cell loses old ids", old)
                 .await?;
-            let config = journal.config();
-            let chain = self.chain(config.journal, one.tenant.clone());
-            let settled = Box::pin(self.settles_with(&chain, &config, end, false, &[]));
-            Part::Journals.piece(settled).await?;
-            Part::Creation
-                .of(record, self.reads_by_name(one, end))
-                .await
-        });
-        future::try_join_all(created).await?;
+        }
+        let health = self.true_health(&cell);
+        self.step(Part::Health, "the health check says the truth", health)
+            .await?;
+        self.record.count(Part::Health.line());
+        self.all_declared()
+    }
+
+    /// The faults stopped: the cell does all that a healthy cell does, before `end`.
+    async fn is_healthy(
+        &self,
+        plan: &Plan,
+        creator: &Creator,
+        end: Duration,
+    ) -> SimulationResult<()> {
+        use Part::{Controller, Journals, State};
+        let served = self.all_in_service(end);
+        self.step(Controller, "every machine is in service", served)
+            .await?;
+        self.step(Journals, "every task has its seat", self.all_seated(end))
+            .await?;
+        let [control, election] = configs(&self.cell());
+        let settled = self.settles_alone(&election, Pen::Candidates, end, &[]);
+        let settled = self.step(Journals, "the election journal settles", settled);
+        let cell = Box::pin(self.controller_works(&control, creator, end));
+        let (cell, ()) = future::try_join(cell, settled).await?;
         // Only after the created journals settled: a machine that gets a question
         // reads the control journal, and then starts their tasks.
-        Part::State.piece(self.one_state(&cell, end)).await?;
-        Part::State.piece(self.stranger().after(end)).await?;
+        let same = self.one_state(&cell, end);
+        self.step(State, "each machine has one state", same).await?;
+        let stranger = self.stranger();
+        self.step(State, "a stranger learns nothing", stranger.after(end))
+            .await?;
         let shared = cell.bookings().filter_map(|one| shape::crowded(&cell, one));
         let shared: Vec<_> = shared.collect();
         if !shared.is_empty() {
-            return Err(Part::Journals.fails(&shared.join("; ")));
+            return Err(Journals.fails(&shared.join("; ")));
         }
-        Part::Journals
-            .of(record, self.whole_again(&cell, end))
+        let whole = self.whole_again(&cell, end);
+        self.step(Journals, "the journals are whole", whole).await?;
+        self.record.count(Journals.line());
+        self.step(State, "each machine has one plan", self.one_plan(plan, end))
             .await?;
-        Part::State.of(record, self.one_plan(&plan, end)).await?;
-        // Only now: a machine that starts again loses what a judge above looks for.
-        let cell = self.starts_again(&creator, [&control, &election]).await?;
-        // For `true_health`: the two journals of the cell settled before.
-        for booking in [cell.control(), cell.election()] {
-            Part::Journals
-                .piece(self.lose_old_ids(&cell.describe(booking), end))
-                .await?;
+        if !self.record.lost_one_for_good() {
+            self.asks_init(plan).await?;
         }
-        Part::Health.of(record, self.true_health(&cell)).await
+        self.record.count(State.line());
+        Ok(())
+    }
+
+    /// [`Runtime::init_is_true`], as a part of the judge.
+    async fn asks_init(&self, plan: &Plan) -> SimulationResult<()> {
+        let truth = self.init_is_true(plan);
+        let what = "cell init says the truth";
+        self.step(Part::State, what, truth).await
+    }
+
+    /// One controller serves, creates and truncates, and the created journals work.
+    /// Gives the state of the cell.
+    async fn controller_works(
+        &self,
+        control: &JournalConfig,
+        creator: &Creator,
+        end: Duration,
+    ) -> SimulationResult<Cell> {
+        use Part::{Controller, Creation, Journals};
+        let settled = self.settles_alone(control, Pen::Controller(creator), end, &[]);
+        self.step(Journals, "the control journal settles", settled)
+            .await?;
+        let refused = self.refuses_old_ids(end);
+        self.step(Controller, "the cell refuses old ids", refused)
+            .await?;
+        let journal = self.has_journal(creator, end);
+        self.step(Creation, "the cell creates a journal", journal)
+            .await?;
+        // Side by side, because a controller that stays takes a fixed time to see.
+        // The first error in time names the cause, and at `end` the first in order.
+        let stays = async {
+            let stays = self.one_stays(creator, end);
+            self.step(Controller, "one controller stays", stays).await?;
+            self.record.count(Controller.line());
+            Ok(())
+        };
+        let shorter = self.gets_shorter(control, creator, end);
+        let shorter = self.step(Journals, "the control journal gets shorter", shorter);
+        let created = self.created_work(end);
+        future::try_join3(Box::pin(stays), Box::pin(shorter), Box::pin(created)).await?;
+        self.step(Journals, "the state is read", self.reads_cell(control, end))
+            .await
+    }
+
+    /// Each created journal loses the ids of machines that left, settles and is
+    /// read by its name.
+    async fn created_work(&self, end: Duration) -> SimulationResult<()> {
+        use Part::{Creation, Journals};
+        let cell = self.cell();
+        let created = journals(&cell).map(|one| (cell.describe(&one.entry.booking), one));
+        let created = created.map(|(journal, one)| async move {
+            let old = self.lose_old_ids(&journal, end);
+            self.step(Journals, "a created journal loses old ids", old)
+                .await?;
+            let config = journal.config();
+            let chain = self.chain(config.journal, one.tenant.clone());
+            let settled = self.settles_with(&chain, &config, end, false, &[]);
+            self.step(Journals, "a created journal settles", settled)
+                .await?;
+            let read = self.reads_by_name(one, end);
+            self.step(Creation, "a created journal is read by name", read)
+                .await?;
+            self.record.count(Creation.line());
+            Ok::<(), SimulationError>(())
+        });
+        future::try_join_all(created).await?;
+        Ok(())
+    }
+
+    /// No new journal waits for its machines any more: each one that a controller
+    /// declared to the fault engine is in the cell, and its machines have its
+    /// stores, or the controller took the declaration back. A machine that is gone
+    /// for good can have left before it had them.
+    fn all_declared(&self) -> SimulationResult<()> {
+        if self.planted == Some(Break::LeavesDeclared) {
+            let mut config = self.cell().describe(self.cell().control()).config();
+            config.journal = JournalId(u64::MAX);
+            forming::book(&config, |_| true);
+        }
+        let waiting = still_declared(&self.record);
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        Err(failed(format!(
+            "declared: these journals still wait for their machines: {waiting:x?}"
+        )))
     }
 
     /// A client that has only the name of `created` reads the whole journal.
@@ -1293,17 +1608,72 @@ impl Runtime {
         cell.expect("the cell is formed")
     }
 
-    /// The cell has a created journal, and on some seeds the most that a run
-    /// creates.
+    /// The cell has the most journals that a run creates, and refuses the name of
+    /// one to a second client. On half of the seeds the last one is new: a cell that
+    /// healed still creates a journal.
     async fn has_journal(&self, creator: &Creator, end: Duration) -> SimulationResult<()> {
-        let least = self.ctx.random().random_range(1..JOURNALS + 1);
-        while journals(&self.cell()).count() < least {
+        // An older request can still wait for its answer: that one ends too.
+        while journals(&self.cell()).count() < JOURNALS || creator.waits_for_a_journal() {
             if self.over(end) || !creator.create_tenant(end).await? {
                 return Err(failed("liveness: the cell takes no command"));
             }
             let some = self.ctx.time().now() + Duration::from_secs(5);
+            let before = journals(&self.cell()).count();
+            // The answer can be the one of a journal that the cell already had.
             creator.create_journal(some.min(end)).await?;
+            if journals(&self.cell()).count() > before {
+                self.record.count("journal created after the faults");
+            }
         }
+        let cell = self.cell();
+        let created = journals(&cell).last().expect("a created journal");
+        let same = self.planted == Some(Break::SharesNames);
+        creator.name_is_taken(&created, same, end).await
+    }
+
+    /// While too few machines answer for a new journal, the controller says "not
+    /// ready". It creates the journal when they are back ([`Runtime::places_again`]).
+    /// One controller serves before and after, so the machines are the cause.
+    async fn cannot_place(&self) -> SimulationResult<()> {
+        let creator = self.creator();
+        let reigns = self.record.reigns();
+        let end = self.far();
+        let tries_for = if self.planted == Some(Break::PlacesTooEarly) {
+            STEP_FOR
+        } else {
+            Duration::from_secs(5)
+        };
+        while creator.create_tenant(end).await? {
+            let wins = reigns.wins();
+            let some = self.ctx.time().now() + tries_for;
+            if let Some(created) = creator.create_journal(some).await? {
+                let why = format!("create: a journal on too few machines: {created:?}");
+                return Err(failed(why));
+            }
+            if creator.create_tenant(end).await? && reigns.wins() == wins {
+                self.record.count("too few machines for a new journal");
+                return Ok(());
+            }
+            if self.over(end) {
+                return Err(failed("liveness: no controller stays"));
+            }
+        }
+        Err(failed("liveness: the cell creates no tenant"))
+    }
+
+    /// Enough machines answer again: the cell creates the journal that
+    /// [`Runtime::cannot_place`] asked for, and it takes a write.
+    async fn places_again(&self) -> SimulationResult<()> {
+        let end = self.far();
+        let Some(created) = self.creator().create_journal(end).await? else {
+            return Err(failed(
+                "liveness: enough machines answer again, and the cell creates no journal",
+            ));
+        };
+        let config = self.cell().describe(&created.entry.booking).config();
+        let chain = self.chain(config.journal, created.tenant);
+        self.settles_with(&chain, &config, end, false, &[]).await?;
+        self.record.count("journal created when machines came back");
         Ok(())
     }
 
@@ -1402,25 +1772,30 @@ impl Runtime {
     /// One machine stops and starts again after the control journal got shorter:
     /// its state comes from a checkpoint. The two journals of the cell settle
     /// again, and every machine has the state of the cell and runs its tasks.
-    async fn starts_again(
-        &self,
-        creator: &Creator,
-        [control, election]: [&JournalConfig; 2],
-    ) -> SimulationResult<Cell> {
-        let end = self.ctx.time().now() + QUIET_FOR;
+    async fn starts_again(&self, creator: &Creator) -> SimulationResult<Cell> {
+        use Part::{Journals, State};
+        let [control, election] = configs(&self.cell());
         let machines = self.running();
         let at = machines[self.ctx.random().random_range(0..machines.len())];
-        let id = Part::State.piece(self.id_at(at, end)).await?;
-        let again = self.stops_and_starts(at, id, end, || {});
-        Part::State.piece(again).await?;
+        let id = self.id_at(at, self.far());
+        let id = self.step(State, "a machine gives its id", id).await?;
+        let again = self.stops_and_starts(at, id, self.far(), || {});
+        self.step(State, "a machine stops and starts again", again)
+            .await?;
         self.record.count("machine started again in the quiet tail");
-        let settled = self.settles_alone(control, Pen::Controller(creator), end, &[]);
-        let others = self.settles_alone(election, Pen::Candidates, end, &[]);
+        let settled = self.settles_alone(&control, Pen::Controller(creator), self.far(), &[]);
+        let others = self.settles_alone(&election, Pen::Candidates, self.far(), &[]);
         let settled = future::try_join(Box::pin(settled), Box::pin(others));
-        Part::Journals.piece(settled).await?;
-        let cell = Part::Journals.piece(self.reads_cell(control, end)).await?;
-        Part::State.piece(self.one_state(&cell, end)).await?;
-        Part::Journals.piece(self.whole_again(&cell, end)).await?;
+        self.step(Journals, "the two journals settle again", settled)
+            .await?;
+        let read = self.reads_cell(&control, self.far());
+        let cell = self.step(Journals, "the state is read again", read).await?;
+        let same = self.one_state(&cell, self.far());
+        self.step(State, "each machine has one state again", same)
+            .await?;
+        let whole = self.whole_again(&cell, self.far());
+        self.step(Journals, "the journals are whole again", whole)
+            .await?;
         Ok(cell)
     }
 
@@ -1721,8 +2096,7 @@ impl Runtime {
         }
     }
 
-    /// Every machine gives `plan`, and `cell init` says that the cell is
-    /// formed.
+    /// Every machine gives `plan`.
     async fn one_plan(&self, plan: &Plan, end: Duration) -> SimulationResult<()> {
         for machine in self.running() {
             let calls = self.calls(vec![machine]);
@@ -1737,6 +2111,14 @@ impl Runtime {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// `cell init` says that the healthy cell of `plan` is formed. It does not say
+    /// it of a cell that lost a machine for good, and there it waits for that
+    /// machine for all of its own time. So only that wait is no part of the time to
+    /// heal.
+    async fn init_is_true(&self, plan: &Plan) -> SimulationResult<()> {
         // The journals of the cell answer now, also when they lost more
         // first machines than a quorum can.
         let mut formed = self.client.init(LIMITS).await;
@@ -1772,7 +2154,7 @@ impl Runtime {
             return Err(failed(format!("cell init answers for {sockets:?}")));
         }
         if self.planted == Some(Break::InitTrustsMachines) {
-            return self.outlives_its_cell(end).await;
+            return self.outlives_its_cell(self.far()).await;
         }
         Ok(())
     }
@@ -1875,6 +2257,9 @@ impl Runtime {
         }
         for (id, at) in lost {
             while self.id_at(at, end).await? == id {
+                if self.over(end) {
+                    return Err(failed(format!("the machine at {at} kept its disk")));
+                }
                 self.ctx.time().sleep(POLL).await.map_err(failed)?;
             }
         }
@@ -1894,7 +2279,7 @@ impl Runtime {
     /// Its journals often heal at that moment.
     async fn look_until_silent(&self, at: SocketAddr, end: Duration) -> SimulationResult<()> {
         loop {
-            let said = self.looker.look(&self.client).await;
+            let (said, _) = self.looker.look(&self.client).await;
             if said.asked.get(&at) == Some(&false) {
                 return Ok(());
             }
@@ -2384,6 +2769,21 @@ impl Runtime {
             }
         }
         if !short.is_empty() {
+            let enough = |truth: &BTreeMap<u64, Health>| {
+                let answer = truth.values().filter(|one| **one == Health::Answers);
+                answer.count() >= Shape::CELL.members()
+            };
+            let cannot = !enough(&truth);
+            if cannot {
+                if self.planted == Some(Break::PlacesTooEarly) {
+                    self.record.count("planted break");
+                    for on in &back {
+                        let at = cell.machines()[on].socket;
+                        self.record.give_back(&at.ip().to_string());
+                    }
+                }
+                self.cannot_place().await?;
+            }
             for on in &back {
                 let at = cell.machines()[on].socket;
                 self.record.give_back(&at.ip().to_string());
@@ -2392,12 +2792,16 @@ impl Runtime {
             let none = (BTreeSet::new(), BTreeSet::new());
             let each = self.each_journal(cell, bookings, &none.0, &none.1);
             Part::Journals.piece(each).await?;
-            let end = self.ctx.time().now() + QUIET_FOR;
+            let end = self.far();
             // The journals of the cell took records since `cell` was read.
             let cell = self.cell();
             Part::Journals.piece(self.whole_again(&cell, end)).await?;
             self.true_status(&cell, &truth).await?;
             self.record.count("cell settled with its machine back");
+            // A machine that is gone for good does not come back.
+            if cannot && enough(&truth) {
+                self.places_again().await?;
+            }
         }
         Ok(())
     }
@@ -2411,7 +2815,7 @@ impl Runtime {
         bookings: &[Booking],
         gone: &BTreeSet<MachineId>,
     ) -> SimulationResult<()> {
-        let end = self.ctx.time().now() + QUIET_FOR;
+        let end = self.far();
         for booking in bookings {
             loop {
                 let on = self.matchmakers_on(cell, booking);
@@ -2447,7 +2851,7 @@ impl Runtime {
         short: &BTreeSet<JournalId>,
         back: &BTreeSet<MachineId>,
     ) -> SimulationResult<()> {
-        let end = self.ctx.time().now() + QUIET_FOR;
+        let end = self.far();
         let plan = self.record.plan().expect("the cell is formed");
         let creator = self.creator();
         let each = bookings.iter().map(|booking| {
@@ -2731,12 +3135,36 @@ fn refused(error: &CallError) -> SimulationError {
 
 #[cfg(test)]
 mod tests {
+    use moonpool_sim::{buggify_init, buggify_reset};
     use paros_control::cell::{TenantId, WriteLimits};
 
     use super::*;
 
     #[test]
-    fn a_matchmaker_is_down_while_its_machine_is_kept_off() {
+    fn a_journal_waits_for_no_machine_that_left_before_its_format() {
+        buggify_init(0.0);
+        let cell = five_machines();
+        let config = cell.describe(cell.control()).config();
+        let journal = config.journal;
+        let record = Record::default();
+        forming::book(&config, |_| true);
+        let mut hosts = still_declared(&record)[&journal].clone();
+        assert!(hosts.len() > 1);
+        record.leaves("10.0.0.1");
+        assert!(hosts.remove("10.0.0.1:4500"));
+        assert_eq!(still_declared(&record)[&journal], hosts);
+
+        // Only the machine that left did not format its stores.
+        for host in hosts {
+            forming::formatted(journal, host.parse().expect("a socket"));
+        }
+        assert_eq!(forming::waiting().len(), 1);
+        assert_eq!(still_declared(&record), BTreeMap::new());
+        buggify_reset();
+    }
+
+    /// A cell of five machines, at 10.0.0.1 to 10.0.0.5.
+    fn five_machines() -> Cell {
         let ids = CellIds {
             tenant: TenantId(1),
             control: JournalId(2),
@@ -2747,7 +3175,12 @@ mod tests {
             (MachineId(n), SocketAddr::from((ip, 4500)))
         });
         let plan = Plan::new(ids, machines, WriteLimits::DEFAULT).expect("a plan");
-        let cell = Cell::formed(&plan);
+        Cell::formed(&plan)
+    }
+
+    #[test]
+    fn a_matchmaker_is_down_while_its_machine_is_kept_off() {
+        let cell = five_machines();
         let booking = cell.control();
         let none = |_| false;
         assert_eq!(kept_off(booking, none, none), Vec::new());

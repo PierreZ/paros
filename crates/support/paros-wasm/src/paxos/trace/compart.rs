@@ -15,7 +15,7 @@ use std::fmt::Write as _;
 use paros_consensus::batcher::{Batch, BatchLimits, Batcher, Unbatcher};
 use paros_consensus::contract::{Audience, MemStorage, ResultBatch};
 use paros_consensus::journal::{
-    ClientId, Command, Entry, JournalId, Op, Outcome, Request, RequestId, Seq, WriterMode,
+    ClientId, Command, Entry, JournalId, Op, Outcome, Request, RequestId, Seq,
 };
 use paros_consensus::membership::{ProxyId, ReaderId, ReplicaId, UnbatcherId};
 use paros_consensus::node::{Delegation, ProposeResult};
@@ -152,8 +152,6 @@ fn config(id: u64, layout: Layout) -> Config {
         peers: NODES.iter().copied().map(NodeId).collect(),
         proxy_count: if split { PROXIES } else { 0 },
         replica_count: if split { REPLICAS } else { 0 },
-        // Many writers, one journal: the batcher's journal (#145 (batchers)).
-        writer_mode: WriterMode::Multi,
         ..Config::new(NodeId(id), JournalId::UNSET)
     }
 }
@@ -1066,8 +1064,7 @@ impl Run {
         let outcomes = self.nodes[0]
             .replica()
             .outcomes_at(slot)
-            .expect("the leader applied the batch")
-            .to_vec();
+            .expect("the leader applied the batch");
         let committed = Committed {
             slot,
             ballot: self.nodes[0].ballot(),
@@ -1323,7 +1320,7 @@ fn waiting(replica: &ReplicaNode) -> Vec<Slot> {
         .collect()
 }
 
-/// A multi-writer write of `records`.
+/// An unfenced write of `records`.
 fn write_of(records: &[&str]) -> Entry {
     Entry {
         leader: paros_consensus::journal::LeaderUuid::UNSET,

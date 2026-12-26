@@ -13,6 +13,7 @@ Each module's doc (`//!`) says what it does and why; read it before you change t
 |---|---|
 | the configuration of a journal, its limits and tunables, the address of each node | `src/config.rs`, `src/config/address_book.rs` |
 | the storage, network, clock and random values that a program gives | `src/ports.rs` |
+| the numbers of a disk and of a network | `src/measured.rs` |
 | the packets between tasks and handles | `src/wire.rs` |
 | what the journal declares to a simulation (`shard!`), and when a declaration ends | `src/shard.rs` |
 | one loop for each role: node, matchmaker, controller, batcher, unbatcher | `src/task.rs`, `src/task/` |
@@ -21,9 +22,9 @@ Each module's doc (`//!`) says what it does and why; read it before you change t
 | the must-reach marks | `src/probe.rs` |
 
 `examples/journal.rs` is the main example, `examples/many_writers.rs` the one of a
-many-writer journal, `examples/proxy_leaders.rs` the one of proxy leaders and
-`examples/replicas.rs` the one of a replica tier; `examples/common/` holds the four ports in
-memory, a small executor and the machines. The `checks` job runs each of them.
+journal that many writers share, claim and release, `examples/proxy_leaders.rs` the one of proxy
+leaders and `examples/replicas.rs` the one of a replica tier; `examples/common/` holds the four
+ports in memory, a small executor and the machines. The `checks` job runs each of them.
 
 ## Rules
 

@@ -1,6 +1,6 @@
 //! The program of one member, in a process of its own.
 //!
-//! Until the quiet tail, a member draws its moves: it reads to the end of
+//! Until its attacks stop ([`Event::Finish`]), a member draws its moves: it reads to the end of
 //! the journal, proposes transfers, settles a write with no answer, takes
 //! the writer from another member, writes checkpoints and truncates. It
 //! also makes the calls that must be refused (a proposal of a member that
@@ -25,16 +25,19 @@ use journal_sim::level::Level;
 use journal_sim::operation::Writers;
 use journal_sim::under_test::{JournalHandle, Opened, ParosJournal};
 use moonpool_sim::{
-    Process, RandomProvider, SimContext, SimulationResult, TimeProvider, swarm_op_enabled,
+    Process, RandomProvider, SimContext, SimulationResult, TimeProvider, in_chaos, swarm_op_enabled,
 };
-use paros_consensus::journal::{JournalView, LeaderUuid, Seq, WriterMode};
+use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
 use paros_replicated_state_machine::journal::{CallError, Journal};
 use paros_replicated_state_machine::record::Record;
-use paros_replicated_state_machine::{Applied, Error, Member, Settled, StateMachine, Tunables};
+use paros_replicated_state_machine::{
+    Applied, Error, Member, Settled, StateMachine, Tunables, WriterMode,
+};
 
-use crate::event::{Event, MemberId, Outcome, Registry, Transfer};
+use crate::APPLIED_UNDER_FAULTS;
+use crate::event::{Event, Kind, MemberId, Outcome, Registry, Transfer, Work};
 use crate::foreign;
-use crate::ledger::{ACCOUNTS, Command, Ledger, START};
+use crate::ledger::{ACCOUNTS, Command, ENTRY as ENTRY_BYTES, Ledger, START, STATE_BYTES};
 use crate::line::Line;
 use crate::planted::{Break, Planted};
 use crate::reading::BEHIND;
@@ -51,6 +54,10 @@ pub const RECORD_FLOOR: u64 = 128;
 /// The bytes of a chunk record that are not the state: the format of a
 /// record, the run that the chunk names, and its offset.
 const CHUNK_HEADER: usize = 22;
+
+/// The odds that a move of a member that can write is one that the work of the
+/// run needs next.
+const WORKS: f64 = 0.2;
 
 /// The longest pause between two moves of a member, in milliseconds.
 const PAUSE_MS: u64 = 200;
@@ -80,17 +87,39 @@ pub struct Pace {
     /// Whether each checkpoint run is as many writes as it can be, and no
     /// write of one in the quiet tail gets an answer.
     pub slowest_runs: bool,
+    /// The members keep the history short enough for their turns
+    /// ([`Program::is_full`]). With one writer a member sends a chunk only when it
+    /// knows the fate of the one before, so a long history takes too long.
+    shortens: bool,
 }
 
-/// The odds of [`Pace::slowest_runs`], and the bytes of a chunk then. The state
-/// of a seed is then about seventy chunks.
+/// The odds of [`Pace::slowest_runs`], and the bytes of a chunk then.
 const SLOWEST_RUNS: f64 = 0.25;
 const SMALLEST_CHUNK: usize = 48;
+
+/// The most transfers that the work of such a seed asks for with one writer.
+const SHORT_WORK: u64 = 12;
+
+/// How long the turns of all the members may take in such a seed with one
+/// writer, by the estimate of [`turns`]: near the limit of the quiet tail
+/// (105 s when no work was left). It is an estimate and no bound.
+const TURNS: Duration = Duration::from_secs(80);
+
+/// An estimate of the time that the turns of `members` members take when each
+/// chunk of a state with `transfers` transfers is a write with no answer, and an
+/// answered write takes `write`. The member sends each one a second time, reads,
+/// and pauses in between. It fits what the runs of the slowest seeds take.
+fn turns(members: usize, transfers: u64, write: Duration) -> Duration {
+    let state = STATE_BYTES + ENTRY_BYTES * usize::try_from(transfers).unwrap_or(usize::MAX / 64);
+    // The first and the last record of a run are writes too.
+    let writes = members * (2 + state.div_ceil(SMALLEST_CHUNK));
+    (Duration::from_millis(700) + 3 * write) * u32::try_from(writes).unwrap_or(u32::MAX)
+}
 
 impl Pace {
     /// The pace of the seed of `ctx`.
     #[must_use]
-    pub fn of(ctx: &SimContext, planted: Option<Break>) -> Self {
+    pub fn of(ctx: &SimContext, writers: Writers, planted: Option<Break>) -> Self {
         if let Some(pace) = ctx.state().get::<Self>(PACE) {
             return pace;
         }
@@ -121,16 +150,41 @@ impl Pace {
             foreign: odds(FOREIGN, 0.1),
             odd: 0.05 + odds(ODD, 0.3),
             slowest_runs,
+            shortens: slowest_runs && writers == Writers::One,
         };
         ctx.state().publish(PACE, pace);
         pace
     }
 
+    /// The work of the seed of `ctx`: little on half of the seeds, so that
+    /// members under the most faults can end it before the faults stop. A seed
+    /// that turns the truncates off asks for none.
+    #[must_use]
+    pub fn work(&self, ctx: &SimContext) -> Work {
+        let random = ctx.random();
+        let most = if self.shortens { SHORT_WORK } else { u64::MAX };
+        let tens = random.random_range(0..4u64).saturating_sub(1);
+        Work {
+            transfers: random.random_range(1..4 + 10 * tens).min(most),
+            checkpoints: random.random_range(1..2 + tens),
+            truncates: if self.truncate > 0.0 {
+                random.random_range(1..2 + tens)
+            } else {
+                0
+            },
+        }
+    }
+
     /// The pace of one member, on a journal whose writes hold `write_bytes` at
     /// most: with no slowest runs, each member cuts its state into chunks of
     /// its own size.
-    fn of_member(ctx: &SimContext, write_bytes: usize, planted: Option<Break>) -> Self {
-        let mut pace = Self::of(ctx, planted);
+    fn of_member(
+        ctx: &SimContext,
+        write_bytes: usize,
+        writers: Writers,
+        planted: Option<Break>,
+    ) -> Self {
+        let mut pace = Self::of(ctx, writers, planted);
         if !pace.slowest_runs {
             let most = write_bytes.min(8 * 1024 + CHUNK_HEADER) - CHUNK_HEADER;
             // A state of the longest run fits in about a hundred chunks.
@@ -220,7 +274,7 @@ impl Process for MemberProcess {
     }
 }
 
-/// The life of a member. It ends only before the quiet tail: the member then
+/// The life of a member. It ends only before the attacks stop: the member then
 /// starts again with an empty memory and a new handle, as after a crash of
 /// its process. The faults of the low levels crash few processes, so this
 /// makes a restart frequent there.
@@ -230,7 +284,7 @@ async fn life(ctx: &SimContext, level: Level, me: MemberId) {
         let life = Duration::from_millis(random.random_range(1_000..LIFE_MS));
         let _ = ctx.time().sleep(life).await;
         let registry = Registry::of(ctx.state());
-        if !registry.phase().quiet {
+        if !registry.phase().finishes {
             registry.record(Event::Ends(me));
             return;
         }
@@ -260,7 +314,7 @@ async fn run(
         records: config.tunables.write_records,
         bytes: config.tunables.write_bytes,
     };
-    let slowest_runs = Pace::of(ctx, planted).slowest_runs;
+    let slowest_runs = Pace::of(ctx, writers, planted).slowest_runs;
     let line = Line::new(handle, me, limits, slowest_runs, ctx);
     let journal = Planted::new(line, planted, me, ctx);
     let mut program = Program::new(ctx, &journal, limits, writers, planted, me);
@@ -352,7 +406,7 @@ impl<'a> Program<'a> {
         planted: Option<Break>,
         me: MemberId,
     ) -> Self {
-        let pace = Pace::of_member(ctx, limits.bytes, planted);
+        let pace = Pace::of_member(ctx, limits.bytes, writers, planted);
         Self {
             ctx,
             registry: Registry::of(ctx.state()),
@@ -402,8 +456,12 @@ impl<'a> Program<'a> {
         loop {
             self.pause().await;
             let phase = self.registry.phase();
-            if !phase.quiet {
+            if !phase.quiet && self.planted == Some(Break::OnlyReads) {
+                self.sync().await;
+            } else if !phase.finishes {
                 self.any_move().await;
+            } else if !phase.quiet {
+                self.finish().await;
             } else if phase.turn == Some(self.me) {
                 self.turn().await;
             } else if self.waits.is_some() {
@@ -423,7 +481,7 @@ impl<'a> Program<'a> {
         }
     }
 
-    /// One move before the quiet tail.
+    /// One move before the attacks stop.
     async fn any_move(&mut self) {
         if self.draws(self.pace.foreign) {
             let per_write = self.journal.inner().part();
@@ -480,6 +538,8 @@ impl<'a> Program<'a> {
             } else {
                 self.sync().await;
             }
+        } else if self.has_work() && self.draws(WORKS) {
+            self.work().await;
         } else if self.draws(self.pace.checkpoint) {
             self.checkpoint().await;
         } else if self.draws(self.pace.truncate) {
@@ -487,8 +547,68 @@ impl<'a> Program<'a> {
         } else if self.draws(0.1) {
             self.sync().await;
         } else {
+            self.propose_or_read().await;
+        }
+    }
+
+    /// Is the history as long as the members can write it in their turns?
+    fn is_full(&self) -> bool {
+        self.pace.shortens
+            && self.registry.write_time().is_some_and(|write| {
+                let members = self.ctx.topology().ips_in_group(GROUP).len();
+                let transfers = self.registry.phase().work.transfers();
+                turns(members, transfers, write) > TURNS
+            })
+    }
+
+    /// Proposes a transfer with some padding, or reads when the history is full.
+    async fn propose_or_read(&mut self) {
+        if self.is_full() {
+            self.sync().await;
+        } else {
             let pad = self.ctx.random().random_range(0..64usize);
             self.propose(pad).await;
+        }
+    }
+
+    /// One move after the attacks stopped: the member does the work that is
+    /// left, and takes the writer from no member that holds it.
+    async fn finish(&mut self) {
+        let led = self.registry.phase().led;
+        if self.waits.is_some() {
+            self.settle().await;
+        } else if self.writers == Writers::Many || self.member.writer().is_some() {
+            self.work().await;
+        } else if led.is_none() || led == Some(self.me) {
+            self.lead().await;
+        } else {
+            self.sync().await;
+        }
+    }
+
+    /// Is work left in the run?
+    fn has_work(&self) -> bool {
+        self.registry.phase().work.next().is_some()
+    }
+
+    /// One step of the work that is left in the run.
+    async fn work(&mut self) {
+        match self.registry.phase().work.next() {
+            Some(Kind::Checkpoint) => {
+                self.checkpoint().await;
+            }
+            // The member may not know the checkpoint of another one, or lost
+            // its memory since it wrote one: only a read tells it.
+            Some(Kind::Truncate) if self.member.checkpoint_taken().is_none() => {
+                self.sync().await;
+            }
+            Some(Kind::Truncate) => {
+                self.truncate().await;
+            }
+            Some(Kind::Transfer) => {
+                self.propose(0).await;
+            }
+            None => self.propose_or_read().await,
         }
     }
 
@@ -501,7 +621,7 @@ impl<'a> Program<'a> {
     fn foreign_wrote(&self, answer: &Result<(), CallError>) {
         match answer {
             Ok(()) => self.count("foreign records"),
-            Err(CallError::Unexpected | CallError::WrongMode(_) | CallError::TooLarge) => {
+            Err(CallError::Unexpected | CallError::TooLarge) => {
                 self.broken("a foreign write", &"in a refusal of its shape");
             }
             Err(_) => {}
@@ -520,6 +640,11 @@ impl<'a> Program<'a> {
     /// writer or while a write waits, a record around the write limit, and
     /// a lead by the member that holds the writer.
     async fn odd(&mut self) {
+        let lands = self.member.writer().is_some() && self.waits.is_none();
+        if lands && self.is_full() {
+            self.sync().await;
+            return;
+        }
         match self.ctx.random().random_range(0..4u8) {
             0 | 1 => {
                 let pad = self.pad_at_the_limit();
@@ -703,6 +828,9 @@ impl<'a> Program<'a> {
 
     /// Records that the transfer `id` applied.
     fn applied(&self, id: u64, applied: &Settled<Outcome>) {
+        if in_chaos() {
+            self.count(APPLIED_UNDER_FAULTS);
+        }
         self.registry.record(Event::Applied {
             member: self.me,
             id,
@@ -736,7 +864,13 @@ impl<'a> Program<'a> {
             .record(Event::Proposed(self.me, command.transfer));
         let held = self.member.writer();
         let at = self.member.position().0;
-        match self.member.propose(&command).await {
+        let started = self.ctx.time().now();
+        let proposed = self.member.propose(&command).await;
+        if proposed.is_ok() {
+            let took = self.ctx.time().now().saturating_sub(started);
+            self.registry.wrote_in(took);
+        }
+        match proposed {
             Ok(Applied { seq, outcome }) => {
                 self.count(if outcome.taken {
                     "applied"
@@ -857,7 +991,7 @@ impl<'a> Program<'a> {
         }
         match answer {
             Ok(taken) => {
-                self.count("checkpoint");
+                self.count(crate::CHECKPOINT);
                 if self.cut.take() == Some(taken) {
                     self.count("checkpoint ended after a depose");
                 }

@@ -34,6 +34,7 @@ pub struct Campaign {
     seeds: usize,
     replay: Option<u64>,
     canary: bool,
+    faults_for: Duration,
     workload: Factory,
     /// The run comes in waves ([`Campaign::waves`]).
     in_waves: bool,
@@ -56,6 +57,7 @@ impl Campaign {
             seeds: 20,
             replay: None,
             canary: false,
+            faults_for: RUN_FOR + Duration::from_secs(10),
             workload: Arc::new(|system, level, tally| {
                 Box::new(JournalWorkload::new(system, level, tally))
             }),
@@ -100,6 +102,14 @@ impl Campaign {
         assert!(!self.in_waves, "only the journal workload runs in waves");
         self.workload = Arc::new(workload);
         self.custom = true;
+        self
+    }
+
+    /// Stops the faults after `faults_for` at the latest. They stop before
+    /// that when the workload ends its run.
+    #[must_use]
+    pub fn faults_for(mut self, faults_for: Duration) -> Self {
+        self.faults_for = faults_for;
         self
     }
 
@@ -183,7 +193,7 @@ impl Campaign {
                 .chaos_rounds(waves::COUNT..=waves::COUNT, waves::GAP[0]..=waves::GAP[1])
         } else {
             builder
-                .chaos_duration(RUN_FOR + Duration::from_secs(10))
+                .chaos_duration(self.faults_for)
                 .chaos_until_run_ends()
         };
         let builder = if self.canary {

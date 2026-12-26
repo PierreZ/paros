@@ -227,7 +227,7 @@ async fn four_calls(handle: &TokioHandle) -> Result<(), Error> {
     let writer = LeaderUuid(41);
     // A set leader asked again after an unknown answer may find itself
     // already applied: the journal then names this writer as the leader.
-    let view = match until_answered(|| handle.set_leader(writer, None)).await {
+    let view = match until_answered(|| handle.set_leader(Some(writer), None)).await {
         Ok(view) | Err(CallError::LeaderRefused(view)) => view,
         Err(error) => return Err(format!("set leader: {error:?}").into()),
     };

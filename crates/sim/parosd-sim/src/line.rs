@@ -1,8 +1,7 @@
 //! The line between a machine and a journal of its cell.
 //!
 //! It notes every call for the judges ([`crate::reigns`], [`crate::ledger`]).
-//! It holds planted breaks. And it brings five faults that are rare
-//! without help.
+//! It holds planted breaks. And it brings faults that are rare without help.
 //!
 //! The controller **stops** just after a write that it owes an answer for,
 //! just before it writes a new journal, or just after a checkpoint or the seats
@@ -16,7 +15,9 @@
 //! and then in the quiet tail until a creation landed. The controller must
 //! create all the same.
 //!
-//! The contract of [`Journal::set_leader`] allows the third fault: the call of
+//! A creation lands and the controller gets **no answer** for it.
+//!
+//! The contract of [`Journal::set_leader`] allows the next fault: the call of
 //! a machine that takes the control journal is **late**. That machine gets
 //! no answer, until it gives its turn up. On half of the tries it hears
 //! nothing from the journal of the election either, until it loses its turn.
@@ -36,7 +37,9 @@
 use std::time::Duration;
 
 use election_sim::event::Life;
-use moonpool_sim::{RandomProvider, RebootKind, SimContext, TimeProvider, swarm_op_enabled};
+use moonpool_sim::{
+    RandomProvider, RebootKind, SimContext, TimeProvider, in_chaos, swarm_op_enabled,
+};
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
 use paros_control::cell::{MachineId, Step};
@@ -48,13 +51,14 @@ use crate::machine::restart_delay;
 use crate::planted::Break;
 use crate::record::Record;
 use crate::reigns::{
-    Taking, creates_one, instead_of_request, other_request, registers, seats_one, without_spares,
+    Taking, creates_one, instead_of_request, on_a_lost_machine, other_request, registers,
+    same_request, seats_one, without_spares,
 };
 use crate::{GROUP, socket};
 
 /// The swarm id of the late call. Each seed has about half of the moves with an
-/// id. The odds of a stop count on that. The late call and the silence strike again
-/// at each takeover: with higher odds, no controller gets to serve.
+/// id. The odds of a stop count on that. After some late calls and
+/// silences in a row, the next one waits for a controller that works ([`ROW`]).
 const LATE: u8 = 14;
 
 /// The swarm id of the stop just after a write.
@@ -64,8 +68,7 @@ const HALT: u8 = 15;
 /// journal.
 const TAKE_STALL: u8 = 17;
 
-/// The swarm id of the controller that hears nothing while it serves. On a seed
-/// that has both, few controllers get to serve.
+/// The swarm id of the controller that hears nothing while it serves.
 const SERVE_STALL: u8 = 18;
 
 /// The odds that a controller hears nothing from a read on, when it takes the
@@ -112,6 +115,12 @@ pub(crate) fn fails_reads() -> bool {
 /// The odds that such a read fails.
 const READ_FAILS: f64 = 0.6;
 
+/// The swarm id of the creations that land and get no answer.
+const SILENT: u8 = 28;
+
+/// The odds of one.
+const SILENT_ODDS: f64 = 0.2;
+
 /// The odds that a controller stops between a write and its answer.
 const HALT_ODDS: f64 = 0.2;
 
@@ -136,6 +145,19 @@ const FIRST_HALT_ODDS: f64 = 0.9;
 
 /// The odds that a call which takes the control journal is late.
 const ODDS: f64 = 0.4;
+
+/// The counts of the late calls and the silences.
+pub const BEFORE_IT_SERVES: &str = "attack on a controller before it serves";
+/// See [`BEFORE_IT_SERVES`].
+pub const WHILE_IT_SERVES: &str = "attack on a controller that serves";
+/// See [`BEFORE_IT_SERVES`].
+pub const IN_A_ROW: &str = "two attacks before a controller works";
+
+/// Each of these ids that the seed draws adds one to the late calls and silences
+/// that may strike in a row, before a controller answers for a creation. A row with
+/// no end lets no controller work, so no work meets a fault: only the seeds that
+/// draw all three, one in eight, have it, and only while moonpool's faults run.
+const ROW: [u8; 3] = [24, 25, 27];
 
 /// The same odds until one call was late: a healthy cell makes few such calls.
 const FIRST_ODDS: f64 = 0.8;
@@ -183,10 +205,18 @@ impl<J: Journal> Line<J> {
         }
     }
 
-    /// Counts a refusal that names another writer than the caller, which has
-    /// the turn.
-    fn refused(&self, view: &JournalView, me: LeaderUuid) {
+    /// The journal refused a call of the writer `me`, which the start `life` sent.
+    /// Counts it when it names another writer, and the caller has the turn. A
+    /// refusal that names `me` is a win whose first answer was lost.
+    fn refused(&self, view: &JournalView, me: LeaderUuid, life: Life) {
         let reigns = self.record.reigns();
+        if life == self.life && view.leader != Some(me) {
+            let now = self.ctx.time().now();
+            reigns.refuses(life, now);
+            if self.planted == Some(Break::TakesAgainAtOnce) {
+                self.judge(reigns.tries(life, Step::Lead(me), now, Duration::MAX));
+            }
+        }
         self.judge(reigns.sees(view));
         if view.leader == Some(me) || !reigns.has_turn(self.life) {
             return;
@@ -201,14 +231,14 @@ impl<J: Journal> Line<J> {
     /// Sends `taking` to the journal.
     async fn take(&self, taking: Taking) -> Result<JournalView, CallError> {
         self.record.reigns().sends(taking);
-        let answer = self.inner.set_leader(taking.new, taking.old).await;
+        let answer = self.inner.set_leader(Some(taking.new), taking.old).await;
         match &answer {
             Ok(view) => {
                 self.judge(self.record.reigns().sees(view));
                 let what = format_args!("writer {:?} takes the control journal", taking.new);
                 self.record.note(&self.ctx, what);
             }
-            Err(CallError::LeaderRefused(view)) => self.refused(view, taking.new),
+            Err(CallError::LeaderRefused(view)) => self.refused(view, taking.new, taking.life),
             Err(_) => {}
         }
         answer
@@ -229,10 +259,35 @@ impl<J: Journal> Line<J> {
         } else {
             FIRST_ODDS
         };
-        reigns.is_late(taking)
-            || (has(LATE)
-                && self.ctx.random().random_bool(odds)
-                && reigns.delay(taking, self.ctx.random().random_bool(0.5)))
+        if reigns.is_late(taking) {
+            return true;
+        }
+        let random = self.ctx.random();
+        let strikes = has(LATE)
+            && self.may_strike()
+            && random.random_bool(odds)
+            && reigns.delay(taking, random.random_bool(0.5));
+        if strikes {
+            self.struck(BEFORE_IT_SERVES);
+        }
+        strikes
+    }
+}
+
+impl<J> Line<J> {
+    /// Whether one more late call or silence may strike ([`ROW`]).
+    fn may_strike(&self) -> bool {
+        let drawn = ROW.into_iter().filter(|id| swarm_op_enabled(*id)).count();
+        let has_no_end = drawn == ROW.len() && in_chaos();
+        has_no_end || self.record.reigns().strikes() <= drawn.min(2)
+    }
+
+    /// Counts the late call or the silence that just struck.
+    fn struck(&self, at: &'static str) {
+        self.record.count(at);
+        if self.record.reigns().strikes() > 1 {
+            self.record.count(IN_A_ROW);
+        }
     }
 }
 
@@ -263,6 +318,7 @@ impl<J: Journal> Line<J> {
         let late = self.planted == Some(Break::LeadsLate);
         let odds = match reigns.last_step(self.life) {
             Some(Step::Lead(_)) if late => 1.0,
+            _ if !self.may_strike() => 0.0,
             Some(Step::Lead(_)) if has(TAKE_STALL) => TAKE_STALLS,
             Some(Step::Serve) if !late && has(SERVE_STALL) => SERVE_STALLS,
             _ => 0.0,
@@ -272,7 +328,12 @@ impl<J: Journal> Line<J> {
             // one another machine has the turn.
             let longest = if random.random_bool(0.5) { 0.2 } else { 0.9 };
             let more = call.mul_f64(random.random_range(0.05..longest));
-            reigns.stall(self.life, self.longest_lease() + more);
+            if reigns.stall(self.life, self.longest_lease() + more) {
+                self.struck(match reigns.last_step(self.life) {
+                    Some(Step::Serve) => WHILE_IT_SERVES,
+                    _ => BEFORE_IT_SERVES,
+                });
+            }
         }
         let Some(left) = reigns.stalled(self.life, self.ctx.time().now()) else {
             return false;
@@ -330,14 +391,33 @@ impl<J: Journal> Line<J> {
         instead_of_request(record, &joins)
     }
 
+    /// What a controller that breaks a rule writes instead of `record`.
+    fn planted_record(&self, record: &[u8]) -> Option<Vec<u8>> {
+        let some = |odds| self.ctx.random().random_bool(odds);
+        match self.planted? {
+            Break::FewSpares if some(0.5) => without_spares(record),
+            Break::BooksLost => {
+                // One that the controller can still take for whole, if there
+                // is one: the case is rare.
+                let cell = self.record.reigns().cell()?;
+                let is_in = |id: &MachineId| cell.machines().get(id).is_some_and(|m| m.in_service);
+                let lost = self.record.all_gone(&self.ctx);
+                let one = lost.iter().copied().find(is_in);
+                on_a_lost_machine(record, one.or(lost.first().copied())?)
+            }
+            Break::TwoRecords => same_request(record, self.record.reigns().made()?),
+            Break::NewIdOnRepeat => other_request(record),
+            Break::RegistersUnasked if some(0.2) => self.unasked(record),
+            _ => None,
+        }
+    }
+
     async fn no_answer(&self) {
         // The sleep fails only when the process stops, which drops this
         // future.
         let _ = self.ctx.time().sleep(NO_ANSWER).await;
     }
-}
 
-impl<J> Line<J> {
     /// The records that the planted break never writes to the control journal.
     fn never_written(&self) -> Option<fn(&[u8]) -> bool> {
         match self.planted? {
@@ -348,10 +428,9 @@ impl<J> Line<J> {
             _ => None,
         }
     }
-}
 
-impl<J: Journal> Journal for Line<J> {
-    async fn write(
+    /// Sends a write to the journal, with the faults and the breaks.
+    async fn sends(
         &self,
         leader: LeaderUuid,
         seq: Seq,
@@ -377,27 +456,13 @@ impl<J: Journal> Journal for Line<J> {
             .await;
         }
         for record in &mut records {
-            if self.planted == Some(Break::FewSpares)
-                && self.is_control
-                && self.ctx.random().random_bool(0.5)
-                && let Some(other) = without_spares(record.as_bytes())
-            {
-                *record = Value::from(other);
-            }
-            if self.planted == Some(Break::NewIdOnRepeat)
-                && self.is_control
-                && let Some(other) = other_request(record.as_bytes())
-            {
-                *record = Value::from(other);
-            }
-            if self.planted == Some(Break::RegistersUnasked)
-                && self.is_control
-                && self.ctx.random().random_bool(0.2)
-                && let Some(other) = self.unasked(record.as_bytes())
+            if self.is_control
+                && let Some(other) = self.planted_record(record.as_bytes())
             {
                 *record = Value::from(other);
             }
             if self.is_control {
+                self.judge(reigns.books(self.life, record.as_bytes()));
                 self.ledger.sends(record.as_bytes());
             } else {
                 self.ledger.sends_one_more(record.as_bytes());
@@ -443,13 +508,39 @@ impl<J: Journal> Journal for Line<J> {
                             "controller stopped after a write that it owes an answer for",
                         )
                         .await;
+                        if !self.record.is_quiet()
+                            && has(SILENT)
+                            && self.ctx.random().random_bool(SILENT_ODDS)
+                        {
+                            self.record.count("creation landed with no answer");
+                            self.no_answer().await;
+                            return Err(CallError::Unknown);
+                        }
                     }
                 } else {
                     self.record.count("election write");
                 }
             }
-            Err(CallError::Refused(view)) if self.is_control => self.refused(view, leader),
+            Err(CallError::Refused(view)) if self.is_control => {
+                self.refused(view, leader, self.life);
+            }
             Err(_) => {}
+        }
+        answer
+    }
+}
+
+impl<J: Journal> Journal for Line<J> {
+    async fn write(
+        &self,
+        leader: LeaderUuid,
+        seq: Seq,
+        records: Vec<Value>,
+    ) -> Result<Written, CallError> {
+        let answer = self.sends(leader, seq, records).await;
+        if self.is_control && matches!(answer, Err(CallError::Unknown)) {
+            let now = self.ctx.time().now();
+            self.record.reigns().silent(self.life, now);
         }
         answer
     }
@@ -491,7 +582,7 @@ impl<J: Journal> Journal for Line<J> {
         if self.planted == Some(Break::LeadsLate)
             && let Some(Step::Lead(new)) = reigns.last_step(self.life)
         {
-            let _ = self.set_leader(new, page.view.leader).await;
+            let _ = self.set_leader(Some(new), page.view.leader).await;
         }
         if self.planted == Some(Break::LeadsWithoutTerm)
             && !reigns.has_turn(self.life)
@@ -507,16 +598,22 @@ impl<J: Journal> Journal for Line<J> {
                 self.judge(reigns.step(self.life, Step::Lead(taking.new)));
             }
             // The next writer sees what this one did.
-            let _ = self.set_leader(taking.new, taking.old).await;
+            let _ = self.set_leader(Some(taking.new), taking.old).await;
         }
         Ok(page)
     }
 
     async fn set_leader(
         &self,
-        new: LeaderUuid,
+        new: Option<LeaderUuid>,
         old: Option<LeaderUuid>,
     ) -> Result<JournalView, CallError> {
+        let Some(new) = new else {
+            // Then anyone could write the control journal.
+            self.record
+                .red("a machine released a journal of the cell".to_owned());
+            return self.inner.set_leader(None, old).await;
+        };
         let life = self.life;
         let taking = Taking { life, new, old };
         let reigns = self.record.reigns();

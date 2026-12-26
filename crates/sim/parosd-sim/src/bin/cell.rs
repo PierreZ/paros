@@ -26,13 +26,17 @@
 //!   `never-silent`, `health-hides-task`, `health-trusts-address`,
 //!   `status-trusts-silence`, `status-trusts-address`,
 //!   `status-keeps-controller`, `status-keeps-members`, `status-forgets-lost`,
-//!   `status-forgets-roles`,
+//!   `status-forgets-roles`, `status-keeps-lost-spares`, `status-keeps-records`,
+//!   `status-miscounts-records`,
+//!   `status-mistakes-the-writer`,
 //!   `status-has-no-limit`, `registers-unasked`, `chain-keeps-its-end`,
 //!   `chain-trusts-silence`, `never-truncates`, `truncates-at-once`,
-//!   `stops-with-no-fault`, `never-seats`, `never-books`, `few-spares`,
+//!   `stops-with-no-fault`, `never-seats`, `never-books`, `few-spares`, `books-lost`,
 //!   `opens-old`,
 //!   `opens-by-name-alone`, `lists-an-old-state`, `stores-another-value`,
-//!   `forgets-a-record`, `init-changes-the-plan`.
+//!   `forgets-a-record`, `init-changes-the-plan`,
+//!   `takes-again-at-once`, `never-settles`, `never-resigns`, `two-records`,
+//!   `shares-names`, `places-too-early`, `leaves-declared`.
 
 use std::process::ExitCode;
 
@@ -69,12 +73,15 @@ fn main() -> ExitCode {
              |health-hides-task|health-trusts-address\
              |status-trusts-silence|status-trusts-address|status-keeps-controller\
              |status-keeps-members|status-forgets-lost|status-forgets-roles\
-             |status-has-no-limit\
+             |status-keeps-lost-spares|status-keeps-records\
+             |status-miscounts-records\
+             |status-mistakes-the-writer|status-has-no-limit\
              |registers-unasked|chain-keeps-its-end|chain-trusts-silence\
              |never-truncates|truncates-at-once|stops-with-no-fault\
-             |never-seats|never-books|few-spares|opens-old\
+             |never-seats|never-books|few-spares|books-lost|opens-old\
              |opens-by-name-alone|lists-an-old-state|stores-another-value|forgets-a-record\
-             |init-changes-the-plan \
+             |init-changes-the-plan|takes-again-at-once|never-settles\
+             |never-resigns|two-records|shares-names|places-too-early|leaves-declared \
              <level> <seeds> [<machines>] \
              | cell replay|replay-waves|replay-aimed|replay-replaces <level> <seed> [<machines>] \
              | cell judge <report>..."
@@ -166,8 +173,9 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "never-silent" => Break::NeverSilent,
                 "health-hides-task" => Break::HealthHidesTask,
                 "health-trusts-address" => {
-                    // In waves a controller serves for longer.
-                    let campaign = Campaign::new(level, seeds).in_waves();
+                    // A controller must serve while a machine is back on a new
+                    // disk and did not register.
+                    let campaign = Campaign::new(level, seeds).replaces();
                     return Some(campaign.plant(Break::HealthTrustsAddress));
                 }
                 "status-trusts-silence" => Break::StatusTrustsSilence,
@@ -176,6 +184,10 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "status-keeps-members" => Break::StatusKeepsMembers,
                 "status-forgets-lost" => Break::StatusForgetsLostTasks,
                 "status-forgets-roles" => Break::StatusForgetsRoles,
+                "status-keeps-lost-spares" => Break::StatusKeepsLostSpares,
+                "status-keeps-records" => Break::StatusKeepsRecords,
+                "status-miscounts-records" => Break::StatusMiscountsRecords,
+                "status-mistakes-the-writer" => Break::StatusMistakesTheWriter,
                 "status-has-no-limit" => Break::StatusHasNoLimit,
                 "registers-unasked" => Break::RegistersUnasked,
                 "chain-keeps-its-end" => Break::ChainKeepsItsEnd,
@@ -183,7 +195,15 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "never-books" => Break::NeverBooks,
                 "never-seats" => Break::NeverSeats,
                 "few-spares" => Break::FewSpares,
+                "books-lost" => Break::BooksLost,
                 "opens-old" => Break::OpensOld,
+                "takes-again-at-once" => Break::TakesAgainAtOnce,
+                "never-settles" => Break::NeverSettles,
+                "never-resigns" => Break::NeverResigns,
+                "two-records" => Break::TwoRecords,
+                "shares-names" => Break::SharesNames,
+                "places-too-early" => Break::PlacesTooEarly,
+                "leaves-declared" => Break::LeavesDeclared,
                 "never-truncates" => Break::NeverTruncates,
                 "truncates-at-once" => Break::TruncatesAtOnce,
                 "stops-with-no-fault" => Break::StopsWithNoFault,

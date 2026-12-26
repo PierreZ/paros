@@ -51,6 +51,7 @@ use crate::ledger::Ledger;
 use crate::machine::Pace;
 use crate::program::waves;
 use crate::reigns::Reigns;
+use crate::whole::{Longest, keep_longest};
 use crate::{seats, shape, socket};
 
 pub(crate) const KEY: &str = "parosd-sim record";
@@ -114,6 +115,8 @@ struct Inner {
     phase: Phase,
     /// Do the faults come in waves?
     waves: bool,
+    /// See [`Record::attacks_go_on`].
+    attacks: bool,
     first_machines: FirstMachines,
     /// The machine that is gone for good ([`crate::departure`]).
     left: Option<String>,
@@ -134,6 +137,8 @@ struct Inner {
     /// the creation of the journal that it names, while it has no answer.
     opens: Vec<(IpAddr, Seq)>,
     counts: BTreeMap<&'static str, u64>,
+    /// The longest time of each step of the quiet tail.
+    longest: Longest,
     reds: Vec<String>,
     story: Vec<String>,
 }
@@ -346,6 +351,16 @@ impl Record {
         self.lock().counts.clone()
     }
 
+    /// The step `what` of the quiet tail took `time`.
+    pub(crate) fn took(&self, what: &'static str, time: Duration) {
+        keep_longest(&mut self.lock().longest, what, time);
+    }
+
+    /// The longest time of each step of the quiet tail.
+    pub(crate) fn longest(&self) -> Longest {
+        self.lock().longest.clone()
+    }
+
     /// Adds a line to the story of the run, which a replay prints.
     pub fn note(&self, ctx: &SimContext, what: impl std::fmt::Display) {
         let line = format!("{:>7} ms  {}  {what}", now_ms(ctx), ctx.my_ip());
@@ -413,6 +428,16 @@ impl Record {
         self.lock().ledgers.entry(journal).or_default().clone()
     }
 
+    /// The last position of each journal whose write had its answer.
+    pub(crate) fn written(&self) -> BTreeMap<JournalId, Option<u64>> {
+        let ledgers = self.lock().ledgers.clone();
+        let last = |ledger: &Ledger| ledger.acknowledged().last_key_value().map(|last| *last.0);
+        ledgers
+            .iter()
+            .map(|(id, ledger)| (*id, last(ledger)))
+            .collect()
+    }
+
     /// The plan of the cell, once `cell init` ended.
     #[must_use]
     pub fn plan(&self) -> Option<Plan> {
@@ -474,6 +499,11 @@ impl Record {
         self.lock().waves = true;
     }
 
+    /// The attacks of this crate go on after the last fault of moonpool, or end.
+    pub fn attacks_go_on(&self, on: bool) {
+        self.lock().attacks = on;
+    }
+
     /// The program works before moonpool restarts a machine.
     pub fn starts_early(&self) {
         self.lock().phase = Phase::Early;
@@ -517,7 +547,8 @@ impl Record {
     }
 
     /// Does the run wait between two waves of faults, or after the last one?
-    fn in_a_gap(&self) -> bool {
+    #[must_use]
+    pub fn in_a_gap(&self) -> bool {
         self.lock().waves && !in_chaos()
     }
 
@@ -649,22 +680,29 @@ impl Record {
     /// [`Self::is_quiet`] is `true`.
     #[must_use]
     pub fn is_over(&self) -> bool {
-        self.lock().phase == Phase::Quiet || (self.in_a_gap() && waves::is_last())
+        let waves = self.lock().waves;
+        self.is_quiet() && (!waves || waves::is_last())
     }
 
     /// Did the faults stop, for good or until the next wave? The faults that
-    /// this crate makes itself stop with the ones of moonpool.
+    /// this crate makes itself count too ([`Self::attacks_go_on`]).
     #[must_use]
     pub fn is_quiet(&self) -> bool {
-        self.lock().phase == Phase::Quiet || self.in_a_gap()
+        let inner = self.lock();
+        match inner.phase {
+            Phase::Early => false,
+            Phase::Faults => !in_chaos() && !inner.attacks,
+            Phase::Quiet => true,
+        }
     }
 
     /// The most time between two writes to a created journal. With no fault a
     /// write tests little, and each record makes the fault engine slower for
-    /// the rest of the run, so the writer is slow in a gap.
+    /// the rest of the run, so the writer is slow between two windows. After the last
+    /// one it ends the work of the run.
     #[must_use]
     pub fn between_writes(&self) -> Duration {
-        if self.in_a_gap() {
+        if self.in_a_gap() && !waves::is_last() {
             Duration::from_secs(3)
         } else {
             Duration::from_millis(300)
@@ -866,6 +904,24 @@ impl Record {
         let is_in = |id| cell.machines().get(&id).is_some_and(|one| one.in_service);
         let mut machines = inner.machines.values();
         machines.all(|one| one.id.is_some_and(is_in))
+    }
+
+    /// The ids that the machines had on the disks that they lost, also the one
+    /// of a machine that did not start again since.
+    ///
+    /// # Panics
+    ///
+    /// When a machine has no ip: moonpool gives each one.
+    #[must_use]
+    pub fn all_gone(&self, ctx: &SimContext) -> BTreeSet<MachineId> {
+        let faults = ctx.faults();
+        let inner = self.lock();
+        let gone = inner.machines.iter().flat_map(|(ip, one)| {
+            let ip = ip.parse().expect("moonpool gives each process an ip");
+            let now = one.id.filter(|_| faults.wipes(ip) > one.wipes);
+            one.gone.iter().copied().chain(now)
+        });
+        gone.collect()
     }
 
     /// The ids that the machine at `ip` had on the disks that it lost.

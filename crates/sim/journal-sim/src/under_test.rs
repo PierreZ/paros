@@ -92,12 +92,14 @@ pub mod held;
 pub mod journals;
 pub mod late_move;
 pub mod lossy;
+mod offers;
 pub mod older_state;
 pub mod owners;
 pub mod planted;
 pub mod record_rot;
 pub mod recorded;
 pub mod replica;
+pub mod slow_leaver;
 pub mod stale;
 pub mod starvation;
 mod translate;
@@ -123,7 +125,7 @@ use moonpool_sim::{
     assert_sometimes,
 };
 use paros_consensus::contract::Limits;
-use paros_consensus::journal::{JournalId, LeaderUuid, Seq as CoreSeq, WriterMode};
+use paros_consensus::journal::{JournalId, LeaderUuid, Seq as CoreSeq};
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, QuorumSystem};
 use paros_consensus::{NodeId, Value};
 use paros_journal::config::{Address, JournalConfig};
@@ -154,6 +156,7 @@ use lossy::{Loss, Lossy, LostBase};
 use planted::{Break, Edge, Planted};
 use recorded::{Framed, Ordered, RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage};
 use replica::{Borrowed, Relearned};
+use slow_leaver::Slowed;
 use stale::{SharedStorage, StaleAccepts};
 use starvation::Starving;
 use whole::WholeReports;
@@ -448,7 +451,7 @@ pub struct ParosJournal {
     /// The planted break of a writer rule ([`writers`]), if any. Such a
     /// journal has many writers on every seed.
     writer_break: Option<WriterBreak>,
-    /// The writer mode of every seed ([`ParosJournal::of_program`]). `None`:
+    /// How the clients of every seed write ([`ParosJournal::of_program`]). `None`:
     /// each seed draws it.
     writers: Option<Writers>,
     /// The least size of a record that one write always holds, in bytes:
@@ -490,7 +493,15 @@ impl ParosJournal {
             };
             // The controller holds the reconfigurer of the matchmaker set:
             // its future lives on the heap.
-            return Box::pin(controller(ctx, config, task, &network, clock, self.level)).await;
+            return Box::pin(controller(
+                ctx,
+                config,
+                task,
+                &network,
+                clock,
+                (self.level, self.planted),
+            ))
+            .await;
         }
         let index = stateless_index(topology, task);
         let _serving = recorder.serves();
@@ -515,12 +526,14 @@ impl ParosJournal {
         config: &JournalConfig,
         recorder: Recorder,
         retiring: Arc<dyn Fn() + Send + Sync>,
-    ) -> RecordedNetwork<Declared<Planted<Starving<N>>>> {
+    ) -> RecordedNetwork<Declared<Planted<Starving<Slowed<N>>>>> {
+        let (state, task) = (ctx.state(), node_task(id));
+        let slowed = Slowed::new(network, state, self.journal, task);
         RecordedNetwork::new(
             Declared {
                 recorder: recorder.clone(),
                 inner: Planted::new(
-                    Starving::new(network, ctx.state(), self.journal, node_task(id)),
+                    Starving::new(slowed, state, self.journal, task),
                     self.planted
                         .filter(|planted| *planted != Break::Lag || id == LAGS),
                 ),
@@ -645,15 +658,14 @@ impl ParosJournal {
         }
     }
 
-    /// The writer mode of the seed: many writers on every seed of a planted
-    /// break of a writer rule, else drawn once.
+    /// How the clients of the seed write: as many writers on every seed of a
+    /// planted break of a writer rule, else drawn once.
     fn writers(self, ctx: &SimContext) -> Writers {
         let forced = self.writer_break.map(|_| Writers::Many).or(self.writers);
         writers::mode(ctx, self.journal, forced)
     }
 
-    /// The journal of a program that needs the writer mode `writers`: every
-    /// seed has it. The write limits of every seed hold a record of
+    /// The journal of a program that writes it as `writers`, on every seed. The write limits of every seed hold a record of
     /// `record_floor` bytes: a program has a record that it cannot split.
     #[must_use]
     pub fn of_program(writers: Writers, record_floor: u64) -> Self {
@@ -674,7 +686,7 @@ impl ParosJournal {
             .iter()
             .filter(|task| task.role == REPLICA)
             .map(task_address);
-        let mut config = journal_config(ctx, self.id(), topology, self.writers(ctx))
+        let mut config = journal_config(ctx, self.id(), topology)
             .with_quorum(quorum_of(ctx, self.journal))
             .with_replicas(replicas);
         let floor = usize::try_from(self.record_floor).expect("a record of a few bytes");
@@ -1082,10 +1094,17 @@ struct Watched<'a, N> {
     registry: Registry,
     time: SimTimeProvider,
     beat: u64,
+    /// The judge of the nodes that this run moves the journal onto.
+    offers: offers::Offers,
+    /// The latest configuration that a report named, for the planted break
+    /// of a controller that takes the report of a member for the one of a
+    /// spare ([`Break::MemberIsSpare`]).
+    believes: Option<Mutex<planted::Latest>>,
 }
 
 impl<N: paros_journal::ports::Network> paros_journal::ports::Network for Watched<'_, N> {
     async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
+        self.offers.sends(&packet);
         if let Packet::Call {
             call: ClientCall::Reconfigure { members, .. },
             ..
@@ -1104,7 +1123,13 @@ impl<N: paros_journal::ports::Network> paros_journal::ports::Network for Watched
     }
 
     async fn receive(&self) -> io::Result<Packet> {
-        self.inner.receive().await
+        let mut packet = self.inner.receive().await?;
+        self.offers.received(&packet);
+        if let Some(latest) = &self.believes {
+            let mut latest = latest.lock().unwrap_or_else(PoisonError::into_inner);
+            latest.tell(&mut packet);
+        }
+        Ok(packet)
     }
 
     fn host(&self, address: &Address) -> String {
@@ -1127,7 +1152,7 @@ async fn controller<N: paros_journal::ports::Network>(
     task: &Task,
     network: &N,
     clock: MoonpoolClock<SimTimeProvider>,
-    level: Level,
+    (level, planted): (Level, Option<Break>),
 ) -> Result<(), paros_journal::task::TaskError> {
     let (policy, tick) = controller_pace(ctx, config.tunables.controller_tick);
     let mut config = config.clone();
@@ -1160,6 +1185,10 @@ async fn controller<N: paros_journal::ports::Network>(
             registry: registry.clone(),
             time: ctx.time().clone(),
             beat,
+            offers: offers::Offers::default(),
+            believes: planted
+                .filter(|planted| *planted == Break::MemberIsSpare)
+                .map(|_| Mutex::default()),
         };
         let run = run_controller(
             &config,
@@ -1249,12 +1278,7 @@ fn task_address(task: &Task) -> Address {
 /// the spares are the pool, the nodes the first configuration; the
 /// matchmakers and the spare matchmakers are the matchmaker pool, the
 /// matchmakers the first set.
-fn journal_config(
-    ctx: &SimContext,
-    journal: JournalId,
-    topology: &Topology,
-    writers: Writers,
-) -> JournalConfig {
+fn journal_config(ctx: &SimContext, journal: JournalId, topology: &Topology) -> JournalConfig {
     let limits = WriteLimits::of(ctx);
     let tasks = |roles: &'static [&'static str]| {
         topology
@@ -1284,10 +1308,6 @@ fn journal_config(
     config.tunables.batch_delay =
         batch_delay(ctx, config.tunables.batch_delay, config.tunables.tick);
     config.limits = core_pages(ctx);
-    config.writer_mode = match writers {
-        Writers::One => WriterMode::Single,
-        Writers::Many => WriterMode::Multi,
-    };
     config
 }
 
@@ -1566,6 +1586,9 @@ pub enum Aim {
     /// The nodes of one column of the grid lose their disks at one instant
     /// ([`column_wipe`]). It strikes on a grid only.
     Column,
+    /// The journal needs a spare while a node that left does not know it yet
+    /// ([`slow_leaver`]).
+    SlowLeaver,
 }
 
 /// The first configuration of the seeds of a campaign.
@@ -2292,9 +2315,11 @@ fn refused_blank(ran: Result<(), TaskError>, id: NodeId, task: &Task) -> Result<
 /// wipe level on, two strikes aim at the learners of the journal, in each of
 /// `journals`: one wipes the few members that alone learned new slots
 /// (`aimed_loss`), and one makes the journal move onto nodes that lag
-/// (`late_move`). Each is in half of the seeds that wipe disks. A run with an
-/// `aim` makes that strike in every seed: it has the late move only as its
-/// aim, and no aimed loss beside the late move. From the
+/// (`late_move`). Each is in half of the seeds that wipe disks. A third one, in
+/// a quarter of them, makes the journal need a spare while a node that left does
+/// not know it yet (`slow_leaver`). A run with an `aim` makes that strike in
+/// every seed: it has the late move and the slow leaver only as its aim, and no
+/// aimed loss beside them. From the
 /// torn-write level on, a disk also fills for a while (`full_disk`). The
 /// rot levels also rot every location of one record of a node (the case
 /// where a node store refuses on damage), and aim rot at the records of a
@@ -2312,7 +2337,7 @@ fn nemeses(
         for &journal in journals {
             // Each strike needs the spares, so a run that aims has no other
             // one, but for the aimed loss beside a column wipe.
-            if aim != Some(Aim::LateMove) {
+            if !matches!(aim, Some(Aim::LateMove | Aim::SlowLeaver)) {
                 let always = aim == Some(Aim::Learners);
                 builder = builder
                     .fault_factory(move || Box::new(aimed_loss::AimedLoss { journal, always }));
@@ -2321,6 +2346,11 @@ fn nemeses(
                 let always = aim.is_some();
                 builder = builder
                     .fault_factory(move || Box::new(late_move::LateMove { journal, always }));
+            }
+            if aim.is_none_or(|aim| aim == Aim::SlowLeaver) {
+                let always = aim.is_some();
+                builder = builder
+                    .fault_factory(move || Box::new(slow_leaver::SlowLeaver { journal, always }));
             }
             if aim == Some(Aim::Column) {
                 builder =
@@ -2654,7 +2684,6 @@ fn refusal(error: CallError) -> Answer {
         CallError::LeaderRefused(at) => Answer::LeaderRefused(view(at)),
         CallError::TruncateRefused(at) => Answer::TruncateRefused(view(at)),
         CallError::Unknown => Answer::Unknown,
-        CallError::WrongMode(at) => Answer::WrongMode(view(at)),
         CallError::TooLarge => Answer::TooLarge,
         error @ (CallError::Unexpected(_)
         | CallError::Unfit(_)
@@ -2716,8 +2745,8 @@ impl ParosClient {
                 }
             }
             Operation::SetLeader { new, old } => {
-                let old = old.map(|old| LeaderUuid(old.0));
-                match handle.set_leader(LeaderUuid(new.0), old).await {
+                let uuid = |leader: SimLeader| LeaderUuid(leader.0);
+                match handle.set_leader(new.map(uuid), old.map(uuid)).await {
                     Ok(at) => Answer::Leader(view(at)),
                     Err(error) => refusal(error),
                 }
@@ -2740,8 +2769,8 @@ impl ParosClient {
 }
 
 impl ParosClient {
-    /// A write of `records` at `seq` under the unset uuid (a many-writer
-    /// journal takes it at its next position, whatever `seq` names): under
+    /// A write of `records` at `seq` under the unset uuid (a journal
+    /// with no leader takes it at its next position, whatever `seq` names): under
     /// the ticket of the same write that ended unknown, or a new one. A
     /// wait that the call timeout of the workload drops keeps the ticket.
     async fn unfenced(
@@ -2758,7 +2787,7 @@ impl ParosClient {
         let ticket = if let Some(ticket) = held {
             assert_sometimes!(
                 true,
-                "journal-sim: a many-writer write waits on its ticket again"
+                "journal-sim: an unfenced write waits on its ticket again"
             );
             self.waits.fetch_add(1, Ordering::Relaxed);
             ticket

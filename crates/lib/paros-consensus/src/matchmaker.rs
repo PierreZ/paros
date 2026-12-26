@@ -627,9 +627,10 @@ impl Matchmaker {
     }
 
     /// The highest registration this matchmaker keeps whose configuration
-    /// names no node it holds retired: what a [`MatchRefusal::Released`] or
-    /// a [`MatchRefusal::Retired`] names, so the refused node campaigns next
-    /// with a configuration in use that this matchmaker still takes.
+    /// names no node it holds retired: what a [`MatchRefusal::Released`]
+    /// names, so the refused node campaigns next with a configuration in use
+    /// that this matchmaker still takes, and what its feedback reports
+    /// (`MatchmakerFeedback::unretired`).
     fn newest_registration(&self) -> Option<(Ballot, AcceptorConfig)> {
         self.registry()
             .iter()
@@ -720,10 +721,7 @@ impl Matchmaker {
                 reachable,
                 "matchmaker: a registration naming a retired node is refused"
             );
-            MatchOutcome::Refused(MatchRefusal::Retired {
-                node,
-                newest: self.newest_registration(),
-            })
+            MatchOutcome::Refused(MatchRefusal::Retired { node })
         } else if ballot < self.hard_state.gc_watermark() {
             MatchOutcome::Refused(MatchRefusal::BelowWatermark {
                 watermark: self.hard_state.gc_watermark(),

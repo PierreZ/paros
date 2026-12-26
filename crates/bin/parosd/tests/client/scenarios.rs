@@ -18,10 +18,11 @@ use paros_client::{
 };
 use paros_control::cell::{Description, MachineId, Task};
 use paros_protocol::{CatalogPlan, CatalogRef, PlanRequest, WHERE_IS, WhereIs, WhereRequest};
+use parosctl::status::{JournalFact, gather};
 
 use crate::cell::{
-    self, HEALS, MACHINES, Machines, POLL, failed, on_journal, parosctl, socket, with_client,
-    with_runtime,
+    self, HEALS, MACHINES, Machines, POLL, failed, on_journal, parosctl, socket, untimed,
+    with_client, with_runtime,
 };
 
 /// Longer than a scenario.
@@ -91,6 +92,8 @@ enum Case {
     Heals,
     /// `journal_goes_on_with_no_controller`
     NoController,
+    /// `status_keeps_the_members_when_its_time_ends`
+    StatusTime,
 }
 
 /// The one client process of a run.
@@ -121,6 +124,7 @@ impl Workload for Program {
                 }
                 Case::Heals => heals(ctx, machines, client).await,
                 Case::NoController => no_controller(ctx, machines, client).await,
+                Case::StatusTime => status_time(ctx, client).await,
             };
             done?;
             quiet(ctx, machines, client).await
@@ -286,42 +290,51 @@ async fn two_tenants(
     }
     // What a person sees.
     for (words, text) in [
-        (&["tenant", "list"][..], "  1. acme\n  2. beta\n"),
-        (&["list", "acme"], "  1. acme/bills\n  2. acme/orders\n"),
-        (&["list", "beta"], "  1. beta/orders\n"),
-        (&["read", "beta/orders"], "beta\n"),
+        (&["tenant", "list"][..], "TENANT\nacme\nbeta\n"),
+        (
+            &["journal", "list", "acme"],
+            "JOURNAL\nacme/bills\nacme/orders\n",
+        ),
+        (&["journal", "list", "beta"], "JOURNAL\nbeta/orders\n"),
+        (&["journal", "read", "beta/orders"], "beta\n"),
+        (
+            &["journal", "read", "beta/orders", "--json"],
+            "{\"position\":0,\"record\":\"beta\"}\n",
+        ),
     ] {
         assert_eq!(parosctl(ctx, words).await?, Ok(text.to_owned()));
     }
     // Another program asks for a name under a request id of its own.
     for (words, error) in [
         (
-            &["create", "acme/orders"][..],
-            "the journal `acme/orders' exists already",
+            &["journal", "create", "acme/orders"][..],
+            "journal acme/orders exists already",
+        ),
+        (&["tenant", "create", "acme"], "tenant acme exists already"),
+        (
+            &["status", "journal", "beta/bills"],
+            "journal beta/bills does not exist",
         ),
         (
-            &["tenant", "create", "acme"],
-            "the tenant `acme' exists already",
+            &["journal", "read", "beta/bills"],
+            "journal beta/bills does not exist",
         ),
         (
-            &["show", "beta/bills"],
-            "the cell has no journal `beta/bills'",
+            &["journal", "list", "nobody"],
+            "tenant nobody does not exist",
         ),
-        (&["list", "nobody"], "the cell has no tenant `nobody'"),
     ] {
         assert_eq!(parosctl(ctx, words).await?, Err(error.to_string()));
     }
     for (words, text) in [
+        (&["tenant", "create", "zeta"][..], "Tenant zeta created\n"),
         (
-            &["tenant", "create", "zeta"][..],
-            "The tenant `zeta' has been created\n",
-        ),
-        (
-            &["create", "zeta/orders"],
-            "The journal `zeta/orders' has been created\n",
+            &["journal", "create", "zeta/orders"],
+            "Journal zeta/orders created on 5 nodes, survives the loss of 1\n",
         ),
     ] {
-        assert_eq!(parosctl(ctx, words).await?, Ok(text.to_owned()));
+        let printed = parosctl(ctx, words).await?.map(|text| untimed(&text));
+        assert_eq!(printed, Ok(text.to_owned()));
     }
     Ok(())
 }
@@ -613,6 +626,35 @@ async fn no_controller(
     created.await?.map(|_| ()).map_err(failed)
 }
 
+/// The time of a `status` ends between the answer with the members of a journal
+/// and the one with its records. The members stay known.
+async fn status_time(ctx: &SimContext, client: &Client<SimProviders>) -> SimulationResult<()> {
+    let of = client.tenant(acme());
+    create(ctx, &of, &orders()).await?;
+    let read = write(&of, &orders(), "one").await;
+    read.map_err(|error| failed(format!("status time: {error}")))?;
+    // From no time at all to enough for every call. The two answers can be close,
+    // so each round looks two times closer.
+    for round in 0..8 {
+        let step = Duration::from_millis(5) / (1 << round);
+        for n in 0.. {
+            let facts = gather(client, step * n).await;
+            let named = facts.tenants.iter().flat_map(BTreeMap::values).flatten();
+            let mut all = vec![&facts.control, &facts.election];
+            all.extend(named.flat_map(BTreeMap::values));
+            let short = |fact: &&JournalFact| fact.members.is_some() && fact.records.is_none();
+            if all.iter().any(short) {
+                return Ok(());
+            }
+            // The two journals of the cell, and the created one.
+            if all.len() == 3 && all.iter().all(|fact| fact.records.is_some()) {
+                break;
+            }
+        }
+    }
+    Err(failed("status time: no status has members and no records"))
+}
+
 fn red(case: Case) -> Option<(u64, String)> {
     let machines = Machines::default();
     let program = Program(machines.clone(), case);
@@ -700,4 +742,9 @@ fn open_while_the_journal_heals() {
 #[test]
 fn journal_goes_on_with_no_controller() {
     holds(Case::NoController);
+}
+
+#[test]
+fn status_keeps_the_members_when_its_time_ends() {
+    holds(Case::StatusTime);
 }

@@ -14,9 +14,8 @@ use journal_sim::under_test::recorded::{
     RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage,
 };
 use journal_sim::under_test::whole::WholeReports;
-use moonpool_sim::SimContext;
+use moonpool_sim::{SimContext, TimeProvider};
 use paros_consensus::WriteOp;
-use paros_consensus::journal::WriterMode;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry, RegistryStorage, ToMatchmaker};
 use paros_control::cell::{Description, MachineId, Step, Task, View};
 use paros_journal::config::{Address, Role};
@@ -24,7 +23,7 @@ use paros_journal::ports::{Network, ReplicaImage, Scrub, Storage};
 use paros_journal::wire::{ClientCall, Packet};
 use paros_journal_moonpool::storage::{self, NodeImage};
 use paros_replicated_state_machine::journal::Journal;
-use parosd::{Found, Watch};
+use parosd::{CellJournal, Found, Watch};
 
 use crate::GROUP;
 use crate::journals::{Voted, forgets};
@@ -206,14 +205,19 @@ impl Watch for Watched {
         self.losing(task, store, |_| false, |_| false)
     }
 
-    fn journal<J: Journal>(&self, journal: &Description, handle: J) -> Line<J> {
+    fn journal<J: Journal>(
+        &self,
+        journal: CellJournal,
+        description: &Description,
+        handle: J,
+    ) -> Line<J> {
         Line {
             inner: handle,
             ctx: self.ctx.clone(),
             record: self.record.clone(),
-            ledger: self.record.ledger(journal.booking().journal),
+            ledger: self.record.ledger(description.booking().journal),
             life: self.life,
-            is_control: journal.config().writer_mode == WriterMode::Single,
+            is_control: journal == CellJournal::Control,
             has_reboots: self.level >= Level::Reboot,
             planted: self.planted,
         }
@@ -228,6 +232,23 @@ impl Watch for Watched {
         }
         if let Err(why) = self.record.reigns().step(self.life, step) {
             self.record.red(why);
+        }
+        if step == Step::Serve {
+            let lost = self.record.all_gone(&self.ctx);
+            self.record.reigns().looks(self.life, lost);
+        }
+        // This break never gives its turn up: another judge sees it.
+        if self.planted != Some(Break::StopsOnRefusal) {
+            let takeover = self.record.pace(&self.ctx).reign.takeover;
+            let now = self.ctx.time().now();
+            let step = match step {
+                Step::Settle if self.planted == Some(Break::NeverSettles) => Step::Serve,
+                step => step,
+            };
+            let tried = self.record.reigns().tries(self.life, step, now, takeover);
+            if let Err(why) = tried {
+                self.record.red(why);
+            }
         }
     }
 

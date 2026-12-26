@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::future::{Future, ready};
 
 use paros_consensus::Value;
-use paros_consensus::journal::{JournalView, LeaderUuid, Seq, WriterMode};
+use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
 
 use crate::{CallError, Journal, Page, Written};
 
@@ -57,7 +57,6 @@ impl Default for Limits {
 /// one is ready at its first poll.
 #[derive(Debug)]
 pub struct MemJournal {
-    mode: WriterMode,
     limits: Limits,
     state: RefCell<State>,
 }
@@ -69,8 +68,8 @@ struct State {
     first_seq: Seq,
     /// The records at `first_seq..next_seq`, in order.
     records: VecDeque<Value>,
-    /// Each write taken in the mode with one writer, by its first position,
-    /// at or above `first_seq`: what a retry is compared with.
+    /// Each write taken under a leader uuid, by its first position, at or
+    /// above `first_seq`: what a retry is compared with.
     writes: BTreeMap<Seq, (LeaderUuid, Vec<Value>)>,
 }
 
@@ -81,6 +80,12 @@ impl State {
             next_seq: self.next_seq,
             first_seq: self.first_seq,
         }
+    }
+
+    /// Whether `leader` is the writer in force: the unset uuid while anyone
+    /// writes.
+    fn takes(&self, leader: LeaderUuid) -> bool {
+        self.leader.unwrap_or(LeaderUuid::UNSET) == leader
     }
 
     /// Takes `records` at `next_seq`.
@@ -110,24 +115,23 @@ impl State {
 }
 
 impl MemJournal {
-    /// An empty journal in `mode`, with the write limits of
-    /// [`Limits::DEFAULT`].
+    /// An empty journal, which anyone writes until a `set_leader`, with the
+    /// write limits of [`Limits::DEFAULT`].
     #[must_use]
-    pub fn new(mode: WriterMode) -> Self {
-        Self::with_limits(mode, Limits::DEFAULT)
+    pub fn new() -> Self {
+        Self::with_limits(Limits::DEFAULT)
     }
 
-    /// An empty journal in `mode`, with `limits`.
+    /// An empty journal, with `limits`.
     ///
     /// # Panics
     ///
     /// When a limit is zero: a programmer error.
     #[must_use]
-    pub fn with_limits(mode: WriterMode, limits: Limits) -> Self {
+    pub fn with_limits(limits: Limits) -> Self {
         assert!(limits.write_records > 0, "a write carries a record");
         assert!(limits.write_bytes > 0, "a write carries a byte");
         Self {
-            mode,
             limits,
             state: RefCell::new(State::default()),
         }
@@ -137,6 +141,12 @@ impl MemJournal {
     #[must_use]
     pub fn view(&self) -> JournalView {
         self.state.borrow().view()
+    }
+}
+
+impl Default for MemJournal {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -151,39 +161,36 @@ impl MemJournal {
             return Err(CallError::TooLarge);
         }
         let mut state = self.state.borrow_mut();
-        let unset = leader == LeaderUuid::UNSET;
-        match self.mode {
-            WriterMode::Multi if !unset => Err(CallError::WrongMode(state.view())),
-            WriterMode::Multi if records.is_empty() => Err(CallError::Refused(state.view())),
-            WriterMode::Multi => Ok(state.append(&records)),
-            WriterMode::Single if unset => Err(CallError::WrongMode(state.view())),
-            WriterMode::Single if seq < state.first_seq => Err(CallError::Truncated(state.view())),
-            WriterMode::Single if seq < state.next_seq => {
-                // A retry is answered from the journal itself: exactly the
-                // write taken at this position, under the same writer, is a
-                // duplicate; anything else lost the position.
-                match state.writes.get(&seq) {
-                    Some((taken, original)) if *taken == leader && *original == records => {
-                        Ok(Written {
-                            seq,
-                            count: records.len() as u64,
-                            duplicate: true,
-                        })
-                    }
-                    _ => Err(CallError::Refused(state.view())),
-                }
-            }
-            WriterMode::Single
-                if state.leader != Some(leader) || seq != state.next_seq || records.is_empty() =>
-            {
-                Err(CallError::Refused(state.view()))
-            }
-            WriterMode::Single => {
-                let written = state.append(&records);
-                state.writes.insert(seq, (leader, records));
-                Ok(written)
-            }
+        // A write under the unset uuid names no position: it takes the next
+        // one.
+        let fenced = leader != LeaderUuid::UNSET;
+        if fenced && seq < state.first_seq {
+            return Err(CallError::Truncated(state.view()));
         }
+        if fenced && seq < state.next_seq {
+            // A retry is answered from the journal itself, before the fence:
+            // exactly the write taken at this position, under the same
+            // writer, is a duplicate; anything else lost the position.
+            return match state.writes.get(&seq) {
+                Some((taken, original)) if *taken == leader && *original == records => {
+                    Ok(Written {
+                        seq,
+                        count: records.len() as u64,
+                        duplicate: true,
+                    })
+                }
+                _ => Err(CallError::Refused(state.view())),
+            };
+        }
+        let ahead = fenced && seq != state.next_seq;
+        if !state.takes(leader) || ahead || records.is_empty() {
+            return Err(CallError::Refused(state.view()));
+        }
+        let written = state.append(&records);
+        if fenced {
+            state.writes.insert(seq, (leader, records));
+        }
+        Ok(written)
     }
 
     fn judge_read(&self, from: Seq, max: usize) -> Result<Page, CallError> {
@@ -213,19 +220,16 @@ impl MemJournal {
 
     fn judge_set_leader(
         &self,
-        new: LeaderUuid,
+        new: Option<LeaderUuid>,
         old: Option<LeaderUuid>,
     ) -> Result<JournalView, CallError> {
         let mut state = self.state.borrow_mut();
-        if self.mode == WriterMode::Multi {
-            return Err(CallError::WrongMode(state.view()));
-        }
-        // The unset uuid never leads, and the current writer cannot win its
+        // The unset uuid never leads, and the writer in force cannot win its
         // own term again.
-        if old != state.leader || new == LeaderUuid::UNSET || Some(new) == state.leader {
+        if old != state.leader || new == state.leader || new == Some(LeaderUuid::UNSET) {
             return Err(CallError::LeaderRefused(state.view()));
         }
-        state.leader = Some(new);
+        state.leader = new;
         Ok(state.view())
     }
 
@@ -236,15 +240,10 @@ impl MemJournal {
         seen: Seq,
     ) -> Result<JournalView, CallError> {
         let mut state = self.state.borrow_mut();
-        let unset = leader == LeaderUuid::UNSET;
-        match self.mode {
-            WriterMode::Multi if !unset => Err(CallError::WrongMode(state.view())),
-            WriterMode::Single if unset => Err(CallError::WrongMode(state.view())),
-            WriterMode::Single if state.leader != Some(leader) => {
-                Err(CallError::TruncateRefused(state.view()))
-            }
-            WriterMode::Single | WriterMode::Multi => Ok(state.trim(up_to, seen)),
+        if !state.takes(leader) {
+            return Err(CallError::TruncateRefused(state.view()));
         }
+        Ok(state.trim(up_to, seen))
     }
 }
 
@@ -265,7 +264,7 @@ impl Journal for MemJournal {
 
     fn set_leader(
         &self,
-        new: LeaderUuid,
+        new: Option<LeaderUuid>,
         old: Option<LeaderUuid>,
     ) -> impl Future<Output = Result<JournalView, CallError>> {
         ready(self.judge_set_leader(new, old))

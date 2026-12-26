@@ -80,9 +80,13 @@
 //! ([`Writers::Many`], drawn by the system under test), a write names the
 //! unset uuid and no position, and its blocks link to nothing: the journal
 //! gives the write its position, and the nonce of each block names its
-//! writer and its write ([`judge::writers`]). A `SetLeader`, a call under a
-//! leader uuid and a write that names a position are the odd inputs there.
-//! The log does not deduplicate there: a write that ends [`Answer::Unknown`]
+//! writer and its write ([`judge::writers`]). A client also claims the
+//! journal at times (a `SetLeader` from no leader to a fresh uuid): it then
+//! writes and truncates alone, under its uuid and at the position it names,
+//! until a client releases the journal (a `SetLeader` to no leader). The
+//! others learn of the leader from their refused calls. A write that names a
+//! wrong position is the odd input there.
+//! The log does not deduplicate a write under the unset uuid: a write that ends [`Answer::Unknown`]
 //! is sent again only as the same request of the client table, under the
 //! ticket of the handle (`Handle::append_ticket` of paros-journal), and the
 //! judge of the writers holds that it lands once. In the quiet tail, after
@@ -113,6 +117,7 @@
 //! read what a journal does while a slower one settles.
 
 pub mod gate;
+pub mod work;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -221,7 +226,7 @@ pub enum Kind {
     Read,
     /// `Truncate` below the last seen `next_seq`.
     Truncate,
-    /// `SetLeader` to a fresh uuid.
+    /// `SetLeader` to a fresh uuid, or to none with many writers.
     SetLeader,
 }
 
@@ -506,6 +511,8 @@ struct Client<'a> {
     limits: WriteLimits,
     /// Every leader uuid this client saw lead or tried to make the leader.
     seen: BTreeSet<LeaderUuid>,
+    /// An answer named a leader to this client.
+    saw_leader: bool,
     /// Records the input classes of its calls: off for the reads of the
     /// quiet tail, which measure no draw.
     classify: bool,
@@ -513,9 +520,9 @@ struct Client<'a> {
     turns: BTreeMap<Edge, usize>,
     /// How many times it took each edge.
     taken: BTreeMap<Edge, usize>,
-    /// The journal has many writers ([`Writers::Many`]): a write names the
-    /// unset uuid and no position, and is sent again only as the same
-    /// request of the client table (its ticket).
+    /// The journal has many writers ([`Writers::Many`]): while nobody leads,
+    /// a write names the unset uuid and no position, and is sent again only
+    /// as the same request of the client table (its ticket).
     many: bool,
 }
 
@@ -542,6 +549,7 @@ impl<'a> Client<'a> {
             tail: (Seq(0), Digest::EMPTY),
             limits: WriteLimits::of(ctx),
             seen: BTreeSet::new(),
+            saw_leader: false,
             classify: true,
             turns: BTreeMap::new(),
             taken: BTreeMap::new(),
@@ -567,7 +575,7 @@ impl Client<'_> {
                 self.registry.record(now_ms(self.ctx), Event::Input(class));
             }
         }
-        if let Operation::SetLeader { new, .. } = op {
+        if let Operation::SetLeader { new: Some(new), .. } = op {
             self.seen.insert(*new);
         }
         self.registry.record(
@@ -620,11 +628,43 @@ impl Client<'_> {
                 );
             }
         }
+        if self.many {
+            self.mark_switches(op, &answer);
+        }
         self.learn(op, &answer);
         if let Some(leader) = self.view.leader {
+            self.saw_leader = true;
             self.seen.insert(leader);
         }
         answer
+    }
+
+    /// One of many writers got `answer` to `op`: did it cross a claim or a
+    /// release?
+    fn mark_switches(&self, op: &Operation, answer: &Answer) {
+        let Operation::Write { leader, blocks, .. } = op else {
+            return;
+        };
+        match answer {
+            Answer::Written { .. } if leader.0 != 0 => {
+                assert_sometimes!(
+                    true,
+                    "journal-sim: one of many writers writes under its claim"
+                );
+            }
+            Answer::Written { .. } if self.saw_leader => {
+                assert_sometimes!(true, "journal-sim: anyone writes again after a release");
+            }
+            Answer::Refused(view)
+                if leader.0 == 0 && !blocks.is_empty() && view.leader.is_some() =>
+            {
+                assert_sometimes!(
+                    true,
+                    "journal-sim: a claim shuts out a write under no leader"
+                );
+            }
+            _ => {}
+        }
     }
 
     fn learn(&mut self, op: &Operation, answer: &Answer) {
@@ -662,7 +702,7 @@ impl Client<'_> {
             }
             (Operation::SetLeader { new, .. }, Answer::Leader(view)) => {
                 self.view = *view;
-                self.mine = Some(*new);
+                self.mine = *new;
             }
             (_, answer) => {
                 if let Some(view) = answer.view() {
@@ -695,10 +735,7 @@ impl Client<'_> {
         let leader = self.mine.or(self.view.leader);
         let (first, next) = (self.view.first_seq.0, self.view.next_seq.0);
         Some(match kind {
-            Kind::SetLeader => Operation::SetLeader {
-                new: self.fresh_leader(),
-                old: self.view.leader,
-            },
+            Kind::SetLeader => self.take_over(),
             Kind::Write if self.tail.0.0 != next => {
                 // H at `next` is not known: read the last block first.
                 Operation::Read {
@@ -737,18 +774,55 @@ impl Client<'_> {
         })
     }
 
-    /// The next call of `kind` on a many-writer journal: a write of a few
-    /// blocks under the unset uuid that names no position, a read, a
-    /// truncate under the unset uuid below the end it saw, or a `SetLeader`,
-    /// which such a journal refuses as the wrong mode.
+    /// A `SetLeader` from the leader that this client last saw to a fresh
+    /// uuid.
+    fn take_over(&self) -> Operation {
+        Operation::SetLeader {
+            new: Some(self.fresh_leader()),
+            old: self.view.leader,
+        }
+    }
+
+    /// The call that opens the journal to this client: a release of the
+    /// leader it last saw, when another writer leads.
+    fn release_other(&self) -> Option<Operation> {
+        self.view
+            .leader
+            .filter(|leader| Some(*leader) != self.mine)
+            .map(|leader| Operation::SetLeader {
+                new: None,
+                old: Some(leader),
+            })
+    }
+
+    /// The next call of `kind` of one of many writers. While nobody leads:
+    /// a write of a few blocks under the unset uuid that names no position,
+    /// a truncate under it below the end it saw, a read, or a claim. While
+    /// this client leads: the same calls under its uuid, the write at the
+    /// end it saw, or a release. While another writer leads: a call under
+    /// the unset uuid, which the journal refuses, or a release of that
+    /// leader, or a claim in its place.
     fn draw_many(&mut self, kind: Kind) -> Option<Operation> {
         let random = self.ctx.random();
         let (first, next) = (self.view.first_seq.0, self.view.next_seq.0);
+        let mine = self.mine.filter(|_| self.view.leader == self.mine);
+        let leader = mine.unwrap_or(LeaderUuid(0));
         Some(match kind {
-            Kind::SetLeader => Operation::SetLeader {
-                new: self.fresh_leader(),
-                old: None,
-            },
+            Kind::SetLeader if self.view.leader.is_some() && random.random_bool(0.75) => {
+                Operation::SetLeader {
+                    new: None,
+                    old: self.view.leader,
+                }
+            }
+            Kind::SetLeader => self.take_over(),
+            // A leader that left without a release shuts the others out: a
+            // writer that wants to write opens the journal again.
+            Kind::Write
+                if let Some(release) = self.release_other()
+                    && random.random_bool(0.25) =>
+            {
+                release
+            }
             Kind::Write => {
                 let page = self.limits.page();
                 let count = match random.random_range(0..8u8) {
@@ -757,8 +831,8 @@ impl Client<'_> {
                     _ => random.random_range(1..page.min(4) + 1),
                 };
                 Operation::Write {
-                    leader: LeaderUuid(0),
-                    seq: Seq(0),
+                    leader,
+                    seq: Seq(if mine.is_some() { next } else { 0 }),
                     blocks: self.blocks(0, Digest::EMPTY, count, self.limits.pad()),
                 }
             }
@@ -768,7 +842,7 @@ impl Client<'_> {
             },
             Kind::Truncate if next <= first => return None,
             Kind::Truncate => Operation::Truncate {
-                leader: LeaderUuid(0),
+                leader,
                 up_to: Seq(random.random_range(first..next)),
                 seen: Seq(next),
             },
@@ -812,16 +886,16 @@ impl Client<'_> {
         blocks
     }
 
-    /// A call of `kind` on `edge`: an input that a careful client never
-    /// sends. A write on an edge carries blocks that claim the position it
-    /// names, so that a journal that takes it by mistake breaks the chain.
-    fn odd(&mut self, edge: Edge, kind: Kind) -> Option<Operation> {
-        let random = self.ctx.random();
+    /// The read that a call of `kind` on `edge` needs first, if any.
+    ///
+    /// A write on these edges links to H at the next position: when this
+    /// client does not know it, the journal may take the write rightly (its
+    /// leader may lead after all) and the chain would break by the
+    /// workload's fault. So the client reads the last block first, as a
+    /// write does. A write of many writers links to nothing: the journal
+    /// gives it its position.
+    fn read_before(&self, edge: Edge, kind: Kind) -> Option<Operation> {
         let (first, next) = (self.view.first_seq.0, self.view.next_seq.0);
-        // A write on these edges links to H at `next`: when this client
-        // does not know it, the journal may take the write rightly (its
-        // leader may lead after all) and the chain would break by the
-        // workload's fault. Read the last block first, as a write does.
         let links = match edge {
             Edge::UnsetLeader | Edge::ForeignLeader => {
                 !matches!(kind, Kind::SetLeader | Kind::Truncate)
@@ -829,21 +903,37 @@ impl Client<'_> {
             Edge::HugeRecord => true,
             _ => false,
         };
-        // A many-writer write links to nothing: the journal gives it its
-        // position.
-        if links && !self.many && self.tail.0.0 != next {
-            return Some(Operation::Read {
-                from: Seq(next.saturating_sub(1).max(first)),
-                max: 1,
-            });
+        (links && !self.many && self.tail.0.0 != next).then(|| Operation::Read {
+            from: Seq(next.saturating_sub(1).max(first)),
+            max: 1,
+        })
+    }
+
+    /// A call of `kind` on `edge`: an input that a careful client never
+    /// sends. A write on an edge carries blocks that claim the position it
+    /// names, so that a journal that takes it by mistake breaks the chain.
+    fn odd(&mut self, edge: Edge, kind: Kind) -> Option<Operation> {
+        let random = self.ctx.random();
+        let (first, next) = (self.view.first_seq.0, self.view.next_seq.0);
+        if let Some(read) = self.read_before(edge, kind) {
+            return Some(read);
         }
         let leader = self.writer();
         let pad = self.limits.pad();
         Some(match (edge, kind) {
             (Edge::UnsetLeader, Kind::SetLeader) => Operation::SetLeader {
-                new: LeaderUuid(0),
+                new: Some(LeaderUuid(0)),
                 old: self.view.leader,
             },
+            // With one writer, every write links to the chain at the
+            // position it names. The journal takes a write under the unset
+            // uuid at its own next position while nobody leads, so a client
+            // sends one only after it saw a leader.
+            (Edge::UnsetLeader, Kind::Write | Kind::Read)
+                if !self.many && self.view.leader.is_none() =>
+            {
+                return None;
+            }
             (Edge::UnsetLeader, Kind::Truncate) => Operation::Truncate {
                 leader: LeaderUuid(0),
                 up_to: Seq(random.random_range(first..next + 1)),
@@ -855,7 +945,7 @@ impl Client<'_> {
                 blocks: self.blocks(next, self.tail.1, 1, pad),
             },
             (Edge::ForeignLeader, Kind::SetLeader) => Operation::SetLeader {
-                new: self.fresh_leader(),
+                new: Some(self.fresh_leader()),
                 old: Some(self.fresh_leader()),
             },
             (Edge::ForeignLeader, Kind::Truncate) => Operation::Truncate {
@@ -939,8 +1029,9 @@ impl Client<'_> {
         let (first, next) = (self.view.first_seq.0, self.view.next_seq.0);
         let pad = self.limits.pad();
         if self.many {
-            // A many-writer write that names a position anyway: the journal
-            // takes it at its next position, whatever it names.
+            // Under the unset uuid, a write that names a position anyway:
+            // a journal with no leader takes it at its next position,
+            // whatever it names. Under a leader, the journal judges it.
             let mut choices = vec![
                 next + 1,
                 next.saturating_add(1 << 40),
@@ -996,11 +1087,12 @@ impl Client<'_> {
         }
     }
 
-    /// The uuid that this client writes under: the unset uuid with many
-    /// writers, else the leader it set or last saw, if any.
+    /// The uuid that this client writes under. With many writers: the one
+    /// it leads under, else the unset uuid. With one: the leader it set or
+    /// last saw, if any.
     fn writer(&self) -> Option<LeaderUuid> {
         if self.many {
-            Some(LeaderUuid(0))
+            Some(self.mine.unwrap_or(LeaderUuid(0)))
         } else {
             self.mine.or(self.view.leader)
         }
@@ -1036,11 +1128,11 @@ impl Client<'_> {
     fn odd_set_leader(&mut self) -> Option<Operation> {
         Some(match self.turn(Edge::OddSetLeader, 4) {
             0 => Operation::SetLeader {
-                new: self.view.leader?,
+                new: self.view.leader,
                 old: self.view.leader,
             },
             1 => Operation::SetLeader {
-                new: self.fresh_leader(),
+                new: Some(self.fresh_leader()),
                 old: None,
             },
             2 => {
@@ -1048,7 +1140,7 @@ impl Client<'_> {
                 let old =
                     *replaced.get(self.ctx.random().random_range(0..replaced.len().max(1)))?;
                 Operation::SetLeader {
-                    new: self.fresh_leader(),
+                    new: Some(self.fresh_leader()),
                     old: Some(old),
                 }
             }
@@ -1057,11 +1149,17 @@ impl Client<'_> {
                 let new =
                     *replaced.get(self.ctx.random().random_range(0..replaced.len().max(1)))?;
                 Operation::SetLeader {
-                    new,
+                    new: Some(new),
                     old: self.view.leader,
                 }
             }
         })
+    }
+
+    /// The call of one of many writers whose draw had none: a write. With
+    /// one writer, the client takes the journal instead.
+    fn fallback(&mut self) -> Option<Operation> {
+        self.many.then(|| self.draw_many(Kind::Write)).flatten()
     }
 
     /// The calls of the faulty phase, until `until`.
@@ -1087,11 +1185,10 @@ impl Client<'_> {
                     if let Some((_, op)) = given_up {
                         self.journal.forget(&op);
                     }
-                    let leader_first = Operation::SetLeader {
-                        new: self.fresh_leader(),
-                        old: self.view.leader,
-                    };
-                    let op = self.draw(edges).unwrap_or(leader_first);
+                    let op = self
+                        .draw(edges)
+                        .or_else(|| self.fallback())
+                        .unwrap_or_else(|| self.take_over());
                     (self.new_call(), op)
                 }
             };
@@ -1154,9 +1251,10 @@ impl Client<'_> {
 impl Client<'_> {
     /// The last write of the quiet tail: one write, under a leader that
     /// this client sets if it knows none, sent again until it is
-    /// acknowledged. With many writers, the write goes under the unset uuid,
-    /// and a write sent again is the same request of the client table. A
-    /// settled journal still takes writes.
+    /// acknowledged. With many writers, this client first releases the
+    /// journal from a leader that the run left, the write goes under the
+    /// unset uuid, and a write sent again is the same request of the client
+    /// table. A settled journal still takes writes.
     async fn write_once(&mut self, end: u64) -> SimulationResult<()> {
         // An ordinary write: the tail takes no edge.
         let plain = Edges {
@@ -1191,11 +1289,10 @@ impl Client<'_> {
             }
             let again = unknown.is_some();
             let (call, op) = unknown.take().unwrap_or_else(|| {
-                let leader_first = Operation::SetLeader {
-                    new: LeaderUuid(self.ctx.random().random::<u128>().max(1)),
-                    old: self.view.leader,
-                };
-                let op = self.draw(&plain).unwrap_or(leader_first);
+                let open = self.many.then(|| self.release_other()).flatten();
+                let op = open
+                    .or_else(|| self.draw(&plain))
+                    .unwrap_or_else(|| self.take_over());
                 (self.new_call(), op)
             });
             match self.send(call, &op, again).await {
@@ -1318,7 +1415,8 @@ struct Seen {
     lost_matchmakers: BTreeSet<TaskId>,
     /// The nodes that a matchmaker reported it holds retired.
     held_retired: BTreeSet<TaskId>,
-    /// The last `whole` of each node's report.
+    /// Whether each node's last report says, as a spare, that its store is
+    /// whole ([`crate::event::NodeReport::is_whole_spare`]).
     whole: BTreeMap<AcceptorId, bool>,
     /// The nodes whose store refused on damage or whose disk was wiped.
     lost_nodes: BTreeSet<TaskId>,
@@ -1337,7 +1435,8 @@ impl Seen {
                     .extend(report.retired.iter().filter_map(|node| task(node.0)));
             }
             Event::NodeReport { acceptor, report } => {
-                self.whole.insert(*acceptor, report.whole);
+                self.whole
+                    .insert(*acceptor, report.is_whole_spare(*acceptor));
             }
             Event::Damaged { acceptor } | Event::Wiped { acceptor } => {
                 self.lost_nodes.extend(task(acceptor.0));
@@ -1962,28 +2061,28 @@ impl Operator<'_> {
 
     /// The nodes of [`Self::free`] that a move that starts may name: the
     /// members of `members`, and each other node whose last report says
-    /// that its store is whole (departure M12). Rot that struck a node
+    /// as a spare that its store is whole (departure M12). Rot that struck a node
     /// while it was out stays unread until its scrub ends a pass. A move
     /// that the leader refuses names no node that joins, so it draws from
     /// [`Self::free`].
     fn joinable(&self, pool: &[TaskId], members: &[TaskId]) -> Vec<TaskId> {
-        let whole = self.whole_nodes();
+        let whole = self.whole_spares();
         self.free(pool)
             .into_iter()
             .filter(|id| members.contains(id) || whole.contains(id))
             .collect()
     }
 
-    /// The nodes whose last report says that their store is whole: a scrub
+    /// The nodes whose last report says as a spare that their store is whole: a scrub
     /// read all of it, and the node repaired each record that its store
     /// handed over as faulty. A move names only such a node (departure
     /// M12): rot that struck a node out of every configuration stays unread
     /// until its scrub ends a pass.
-    fn whole_nodes(&self) -> BTreeSet<TaskId> {
+    fn whole_spares(&self) -> BTreeSet<TaskId> {
         self.seen()
             .whole
             .iter()
-            .filter(|(_, whole)| **whole)
+            .filter(|(_, spare)| **spare)
             .filter_map(|(acceptor, _)| u16::try_from(acceptor.0).ok().map(TaskId))
             .collect()
     }
@@ -2744,12 +2843,12 @@ pub struct Tail {
     declined: BTreeSet<TaskId>,
 }
 
-/// How many writers of a many-writer journal write at once in the quiet
+/// How many of many writers write at once in the quiet
 /// tail, and how many writes each one makes there.
 const TAIL_WRITERS: u32 = 3;
 const TAIL_WRITES: u32 = 2;
 
-/// The writers of a many-writer journal in the quiet tail, once the journal
+/// The many writers in the quiet tail, once the journal
 /// settled and took a write: [`TAIL_WRITERS`] writers write at once, and
 /// each one must see [`TAIL_WRITES`] of its writes acknowledged before
 /// `end`. A write that ends [`Answer::Unknown`] is sent again, as the same
@@ -2802,10 +2901,16 @@ async fn writers_answered(
                     unknown = Some((call, op));
                     let _ = ctx.time().sleep(PAUSE).await;
                 }
+                // A claim of the run that landed late: open the journal
+                // again, then write.
+                Answer::Refused(_) if writer.view.leader.is_some() => {
+                    let release = writer.release_other().expect("another writer leads");
+                    writer.send(writer.new_call(), &release, false).await;
+                }
                 answer => {
                     return Err(SimulationError::InvalidState(format!(
-                        "writer {} of the quiet tail got {} to call {}: a write of a \
-                         many-writer journal is acknowledged or unknown",
+                        "writer {} of the quiet tail got {} to call {}: a write under no \
+                         leader is acknowledged, unknown, or refused by a leader",
                         writer.id.0,
                         answer.kind(),
                         call.0

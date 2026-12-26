@@ -13,7 +13,7 @@ journal reads again on the clock of its program. The rules of each call
 are those of `docs/design/journal-calls.md`.
 
 `mem::MemJournal` is a journal in memory, in one process, that keeps the
-rules of the four calls in both writer modes, with write limits. It is for
+rules of the four calls, with write limits. It is for
 the tests and the examples of the libraries above; it replicates nothing
 and always answers.
 

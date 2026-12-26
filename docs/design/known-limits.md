@@ -123,6 +123,11 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
     frame when it starts, so a cell fixes the write limits once, for all its journals:
     `JournalRpc::network` refuses a journal above the frame. They share the queues of the
     runtime too.
+  - Nothing bounds the memory of the retained log (#2208 (memory grows with each write)). A
+    process keeps every record above the first position in memory, and only a truncation frees
+    it. Each write costs its bytes and a fixed part: one write of one record of 100 bytes
+    costs about 0.6 kB in a node and 0.6 kB in a replica. A restart loads the same records
+    again.
 - **L29. The scope of the journal library, stage 1** (the plan of the stage 1 close-out, agreed
   by Pierre on 2026-12-12). These limits are choices, not faults. Each one is lifted only for a
   user that needs it: parosd is their user. (Many writers, the first one, was lifted by #1837
@@ -279,8 +284,8 @@ here. Numbers are never used again: L1, L3 to L14, L16, L18, L22, L23, L24 and L
   forgotten client's request would run again), so it needs a
   simulation judge with a red control first.
 - **L33. A ticket lives in the memory of its handle** (#1872 (resume a request after
-  `Unknown`)). On a many-writer journal (`JournalConfig::writer_mode`) the log does not
-  deduplicate: only the client table runs a request once. A caller that waits on its `Ticket`
+  `Unknown`)). While a journal has no leader, the log does not
+  deduplicate a write: only the client table runs a request once. A caller that waits on its `Ticket`
   again after `CallError::Unknown` sends the same request, and the write runs once. A caller
   that restarts (a new handle) loses its tickets: its next try is a new request, and it writes
   the records two times when the first call lands. It must accept that, or read the journal to

@@ -81,9 +81,9 @@ impl FaultInjector for LateMove {
 }
 
 /// What the leader that reported last says of its configurations.
-struct Leading {
-    leader: TaskId,
-    members: BTreeSet<TaskId>,
+pub(super) struct Leading {
+    pub leader: TaskId,
+    pub members: BTreeSet<TaskId>,
     /// No recovery and no repair is open.
     settled: bool,
     /// Every earlier configuration is out of force: no move runs.
@@ -91,25 +91,24 @@ struct Leading {
 }
 
 impl Leading {
-    fn last(ctx: &FaultContext, journal: JournalRef) -> Option<Self> {
-        Registry::of(ctx.state(), journal).read(0, |events| {
-            events.iter().rev().find_map(|stamped| {
-                let Event::NodeReport { acceptor, report } = &stamped.event else {
-                    return None;
-                };
-                let leading = report.leading.as_ref()?;
-                Some(Self {
-                    leader: task(*acceptor)?,
-                    members: report.members.iter().copied().filter_map(task).collect(),
-                    settled: leading.settled,
-                    alone: leading.prior.is_empty(),
-                })
+    pub fn last(ctx: &FaultContext, journal: JournalRef) -> Option<Self> {
+        let events = Registry::of(ctx.state(), journal).since(0);
+        events.iter().rev().find_map(|stamped| {
+            let Event::NodeReport { acceptor, report } = &stamped.event else {
+                return None;
+            };
+            let leading = report.leading.as_ref()?;
+            Some(Self {
+                leader: task(*acceptor)?,
+                members: report.members.iter().copied().filter_map(task).collect(),
+                settled: leading.settled,
+                alone: leading.prior.is_empty(),
             })
         })
     }
 
     /// The leadership is settled, and no move runs.
-    fn at_rest(&self) -> bool {
+    pub fn at_rest(&self) -> bool {
         self.settled && self.alone
     }
 }
