@@ -25,6 +25,11 @@ program = ["moonpool-core/tokio-providers", "dep:tokio"]
 name = "parosctl"
 required-features = ["program"]
 
+# It starts the program.
+[[test]]
+name = "variables"
+required-features = ["program"]
+
 # Layer 8 of `scripts/layers.sh`: a program on top of paros-client. The
 # library holds the commands, and the program runs them on the tokio
 # providers. The rules of `status` read the types of the crates below

@@ -17,8 +17,8 @@ exclude = ["AGENTS.md", "CLAUDE.md"]
 
 [features]
 default = ["program"]
-# What only `main.rs` needs: the runtime, the signals, the log lines. The library
-# alone builds for the browser (`scripts/check-layers.sh --wasm`).
+# What only `main.rs` needs: the runtime, the signals, the limit of open files, the
+# log lines. The library alone builds for the browser (`scripts/check-layers.sh --wasm`).
 program = [
   "moonpool-core/compio-providers",
   "dep:compio",
@@ -29,6 +29,11 @@ program = [
 
 [[bin]]
 name = "parosd"
+required-features = ["program"]
+
+# It starts the program.
+[[test]]
+name = "flags"
 required-features = ["program"]
 
 # Layer 9 of `scripts/layers.sh`: the server stands on paros-client, because a
