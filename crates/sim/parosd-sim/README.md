@@ -253,7 +253,8 @@ state.
   it is the controller, and each one says how many tenants, journals and
   tasks there are, and how far it read. The machine of each leader says that it leads,
   and the machine of each journal controller says if it waits for a spare. The output must change nothing: a seed that
-  keeps the numbers and the same seed that drops them go the same way.
+  keeps the numbers and the same seed that drops them go the same way. In such a pair
+  the judge of the waits is off, because it takes time until the numbers are true.
 - A machine stops with no fault of its disk, or an assert fails. Any fault of its
   disk since its start, or damage that is there, explains a stop: the judge does
   not compare it with the error.

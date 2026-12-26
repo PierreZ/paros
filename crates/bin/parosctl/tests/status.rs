@@ -148,6 +148,7 @@ fn well() -> Facts {
             lost: BTreeSet::new(),
         }),
         named: Controller::None,
+        heard: BTreeMap::new(),
         control: journal([1, 2, 3, 5], 4),
         election: journal([1, 2, 3, 5], 4),
         tenants: Some(BTreeMap::from([
@@ -312,7 +313,7 @@ Node details:
     assert_eq!(json["universe"], "0000000000000a11");
     assert_eq!(json["can_lose_nodes"], 0);
     assert_eq!(json["controller"], "10.0.0.2:4500");
-    let four = json!({"node": "10.0.0.4:4500", "state": "down", "journals": 5});
+    let four = json!({"node": "10.0.0.4:4500", "state": "down", "heard_by_controller": false, "journals": 5});
     assert_eq!(json["nodes"][3], four);
     let users = json!({
         "journal": "acme/default/users", "state": "healing", "can_lose_nodes": 0, "spares": 1,
@@ -497,6 +498,7 @@ fn a_cell_that_is_well() {
 fn the_controller_gives_the_state_of_a_machine() {
     let mut facts = well();
     set_health(&mut facts, 3, Health::Silent);
+    facts.asked.insert(socket(3), Asked::Silent);
     set_health(&mut facts, 4, Health::Unknown);
     let controller = facts.controller.as_mut().expect("a controller");
     controller.health.remove(&id(5));
@@ -513,6 +515,68 @@ fn the_controller_gives_the_state_of_a_machine() {
     };
     let states: Vec<String> = (1..=5).map(state).collect();
     assert_eq!(states, ["up", "up", "DOWN", "unknown", "unknown"]);
+}
+
+/// The answer of a node to the tool is a fact. The word of the controller says only that
+/// it heard none.
+#[test]
+fn a_node_that_answers_is_up_when_the_controller_does_not_hear_it() {
+    let mut facts = well();
+    set_health(&mut facts, 3, Health::Silent);
+    // It answered before the controller did, so it can be gone since then.
+    assert_eq!(machine(&report(&facts), 3), MachineState::Silent);
+    facts.heard.insert(id(3), BTreeSet::new());
+    assert_eq!(machine(&report(&facts), 3), MachineState::Answers);
+    assert_eq!(state(&facts, "acme/default/users"), JournalState::Healthy);
+    let (text, _) = answer(&facts);
+    assert!(text.starts_with("The cell is available, but has issues."));
+    let issue = "Node 10.0.0.3:4500 is up, but the controller does not hear it.";
+    assert!(text.contains(issue), "{text}");
+    assert!(!text.contains("DOWN"), "{text}");
+    let row = row(&facts, "10.0.0.3:4500");
+    assert!(row.contains("(up; "), "{row}");
+    assert!(row.contains("not heard by the controller"), "{row}");
+    let heard = |facts: &Facts| answer(facts).1["nodes"][2]["heard_by_controller"].clone();
+    assert_eq!(heard(&facts), false);
+    let mut alone = facts.clone();
+    alone.controller = None;
+    assert_eq!(heard(&alone), json!(null));
+
+    // The controller puts no journal on a node that it does not hear.
+    let waits = "A create waits: the controller hears 3 nodes, and a new journal needs 4.";
+    assert!(!text.contains("A create waits"), "{text}");
+    set_health(&mut facts, 4, Health::Silent);
+    facts.heard.insert(id(4), BTreeSet::new());
+    let (text, _) = answer(&facts);
+    assert!(text.contains(waits), "{text}");
+}
+
+/// The controller has an old report of a node that it does not hear, or none.
+#[test]
+fn an_unheard_node_says_itself_which_store_it_lost() {
+    let mut facts = well();
+    set_health(&mut facts, 3, Health::Silent);
+    let description = facts.control.description.clone().expect("a booking");
+    let booking = description.booking();
+    let (role, _) = (booking
+        .tasks()
+        .find(|(role, on)| *on == id(3) && matches!(role, Role::Node(_))))
+    .expect("an acceptor on the node 3");
+    let task = Task {
+        tenant: booking.tenant,
+        journal: booking.journal,
+        role,
+    };
+    facts.heard.insert(id(3), BTreeSet::from([task.name()]));
+    let now = state(&facts, "paros/cell-00000000000000ce/control");
+    assert!(matches!(now, JournalState::Healing(_)), "{now:?}");
+
+    // It started again, and did not open its stores yet. The controller knows better.
+    facts.heard.insert(id(3), BTreeSet::new());
+    let controller = facts.controller.as_mut().expect("a controller");
+    controller.lost.insert(task.name());
+    let now = state(&facts, "paros/cell-00000000000000ce/control");
+    assert!(matches!(now, JournalState::Healing(_)), "{now:?}");
 }
 
 #[test]
@@ -1329,6 +1393,7 @@ fn dead(asked: RangeInclusive<u8>) -> Facts {
         machines: None,
         controller: None,
         named: Controller::Unknown,
+        heard: BTreeMap::new(),
         control: JournalFact::default(),
         election: JournalFact::default(),
         tenants: None,

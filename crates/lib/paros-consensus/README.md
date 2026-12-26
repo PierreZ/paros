@@ -133,6 +133,8 @@ The stages of `grow`:
    lets the matchmakers forget the old configurations.
 8. Each deployment reports its `feedback` as plain data. The leader sees a crashed member miss
    its quorum windows.
+9. A node restarts with no memory for old records (`Limits::window_bytes`). Its driver reads them
+   from its disk (`recalls`, `recalled`) when the writer sends an old write again.
 
 ## Features
 

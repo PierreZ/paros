@@ -59,6 +59,8 @@
 //!    and the matchmakers forget the configurations that no leader needs.
 //! 8. Each deployment reports its feedback as plain data. The leader sees
 //!    a crashed member miss its quorum windows.
+//! 9. A node restarts with no memory for old records. Its driver reads them
+//!    from its disk when the writer sends an old write again.
 //!
 //! Further reading: Lamport, *Paxos Made Simple* (2001); Whittaker et al.,
 //! *Matchmaker Paxos* (2020) and *Scaling Replicated State Machines with
@@ -140,6 +142,7 @@ fn main() {
     hand_over_the_matchmakers(&mut cluster, leader);
     crash_in_the_full_deployment(&mut cluster, leader);
     read_the_feedback(&mut cluster);
+    run_with_little_memory(&mut cluster);
 
     println!("\neach node and each replica serves the eight records");
 }
@@ -662,6 +665,41 @@ fn read_the_feedback(cluster: &mut Cluster) {
         .missed;
     assert!(missed.iter().all(|(id, _)| *id != N5), "{missed:?}");
     println!("   node 5 restarts and acks: the leader forgets its count");
+}
+
+// ---- 9. little memory ---------------------------------------------------------
+
+/// Stage 9: a limit on the memory of a node. The records past it are only on
+/// disk, and the node names the ones that it needs.
+fn run_with_little_memory(cluster: &mut Cluster) {
+    println!("== 9. a node keeps no old record in memory");
+    let limits = Limits {
+        window_bytes: 0,
+        ..Limits::DEFAULT
+    };
+    cluster.crash(N5);
+    cluster.restart_with(N5, limits);
+    for _ in 0..3 {
+        cluster.tick();
+    }
+    let window = cluster.node(N5).replica().window();
+    assert!(window > Slot(0), "the old records left the memory");
+    println!("   the records below slot {window} of node 5 are only on its disk");
+
+    // The journal compares a write that comes again with the first one.
+    let before = cluster.recalled;
+    let slot = cluster.write(N1, WRITER, 0, RECORDS[0]);
+    cluster.tick();
+    let verdict = cluster.outcome(N1, slot).expect("node 1 applied the slot");
+    assert!(matches!(verdict, Outcome::Duplicate { .. }), "{verdict:?}");
+    assert_eq!(cluster.outcome(N5, slot), Some(verdict));
+    let read = cluster.recalled - before;
+    assert_eq!(read, 1, "node 5 needs one old record");
+    println!(
+        "   slot {slot}: Write {:?} again; node 5 reads {read} record from its disk, and says duplicate too",
+        RECORDS[0]
+    );
+    assert_eq!(cluster.journal(N5), RECORDS);
 }
 
 /// The processes that `from` sent a message of `kind` to, in order.

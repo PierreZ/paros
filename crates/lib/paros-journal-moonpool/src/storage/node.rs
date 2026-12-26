@@ -249,8 +249,8 @@ async fn load_sealed<P: LocalStorageProvider>(
     journal: &mut Journal<P>,
     meta: &mut NodeMeta,
 ) -> io::Result<Sealed> {
-    let entries = journal
-        .replay(INTERIM..)
+    let replay = journal
+        .replay(INTERIM.., u64::MAX)
         .await
         .map_err(|e| device_failed("the sealed state of a node does not read", &e, &e))?;
     let (mut sealed, mut interim) = (None, None);
@@ -258,7 +258,7 @@ async fn load_sealed<P: LocalStorageProvider>(
     // The promise of the later of the two batches, also when a load does not
     // take the state of its entry.
     let mut promise = Ballot::zero();
-    for (key, read) in entries {
+    for (key, read) in replay.entries {
         match &read {
             Ok(entry) => promise = promise.max(id_ballot(&entry.id)),
             Err(ReadError::Damaged { id, .. }) => {
@@ -742,7 +742,7 @@ async fn rebase<P: LocalStorageProvider>(
     let floor = meta.learned_first;
     let held = |slot| {
         let state = journal.state(learned_key(Slot(slot)));
-        matches!(state, State::Live { .. })
+        matches!(state, State::Live)
     };
     if !(floor.0..lost.0).all(held) {
         return Ok(false);
@@ -797,7 +797,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         let mut learned = BTreeMap::new();
         let mut learned_faulty = Vec::new();
         let votes = journal
-            .replay(meta.first.0..LEARNED)
+            .replay(meta.first.0..LEARNED, u64::MAX)
             .await
             .map_err(|e| device_failed("the log of a node does not read", &e, &e))?;
         let gone = |slot| journal.state(learned_key(Slot(slot))) == State::Empty;
@@ -805,10 +805,10 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         let outrun = sealed.outrun.unwrap_or(floor).0..floor.0;
         let outrun = outrun.into_iter().any(gone);
         let records = journal
-            .replay(learned_key(floor)..INTERIM)
+            .replay(learned_key(floor)..INTERIM, u64::MAX)
             .await
             .map_err(|e| device_failed("the learned log of a node does not read", &e, &e))?;
-        for (position, read) in votes {
+        for (position, read) in votes.entries {
             let slot = Slot(position);
             match read {
                 Ok(entry) => {
@@ -821,7 +821,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
                 }
             }
         }
-        for (position, read) in records {
+        for (position, read) in records.entries {
             let slot = Slot(position - LEARNED);
             match read {
                 Ok(entry) => {

@@ -193,8 +193,9 @@ impl ColocatedNode {
             // We are behind: a `Commit` (and its `Accept`) for a decided slot never
             // reached us — the leader only re-sends `Accept`s for still-*pending*
             // slots, so that hole would be permanent. Pull the decided range from
-            // our first unchosen slot, unless an answer still brings it.
-            if pulls {
+            // our first unchosen slot, unless an answer still brings it, or
+            // the slot is held and its fold waits for this node's own disk.
+            if pulls && !self.replica.fold_waits() {
                 self.pull_gap(from, ci);
             }
         } else {

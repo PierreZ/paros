@@ -120,6 +120,12 @@
 //! borrow of the node. A second `ready()` before [`Ready::advance`] is a
 //! *compile* error, not a runtime panic.
 //!
+//! A deployment with a limit on its memory
+//! ([`contract::limits::Limits::window_bytes`]) has one more duty. After each
+//! batch, the driver asks [`ColocatedNode::recalls`] for the slots whose
+//! records the node needs back, reads them from its disk, and gives them with
+//! [`ColocatedNode::recalled`]. Without it, the node waits for them for ever.
+//!
 //! A restart is [`ColocatedNode::new`] on the storage that the crash left. A
 //! node always boots as a follower: leadership is never durable.
 //!
@@ -178,7 +184,7 @@
 //! | Example | Shows |
 //! |---|---|
 //! | `single_decree` | [`decree::Decree`] and [`acceptor::Acceptor`]: Phase 1, P2c, Phase 2 for one value, and a restart |
-//! | `grow` | one journal that grows from three nodes to five acceptors, a grid, [`ProxyLeader`]s and [`ReplicaNode`]s with [`ColocatedNode::reconfigure`], then a handover of the [`Matchmaker`]s ([`MatchmakerReconfigurer`]), two leader crashes and the `feedback` of each deployment |
+//! | `grow` | one journal that grows from three nodes to five acceptors, a grid, [`ProxyLeader`]s and [`ReplicaNode`]s with [`ColocatedNode::reconfigure`], then a handover of the [`Matchmaker`]s ([`MatchmakerReconfigurer`]), two leader crashes, the `feedback` of each deployment and a node with little memory |
 //!
 //! # Features
 //!

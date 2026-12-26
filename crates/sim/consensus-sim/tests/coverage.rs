@@ -78,35 +78,33 @@ const PAGED: &[&str] = &[
 /// byte budget.
 const BYTE_PAGED: &[&str] = &["disk-faults"];
 
+/// The flavors that also walk with no memory for old learned records
+/// ([`Flavor::small_memory`]): their truncations, retries and pulls need the
+/// records below the window. `tests/flavors.rs` walks every flavor so.
+const SMALL_MEMORY: &[&str] = &["compaction", "disk-faults"];
+
 /// Every flavor of the cluster ([`Flavor::all`]) with its own pages, the
-/// flavors of [`PAGED`] with the smallest pages, and the flavors of
-/// [`BYTE_PAGED`] with a byte budget, each with the name its report prints.
+/// flavors of [`PAGED`] with the smallest pages, the flavors of
+/// [`BYTE_PAGED`] with a byte budget, and the flavors of [`SMALL_MEMORY`] with
+/// no memory for old records, each with the name its report prints.
 fn flavors() -> Vec<(String, Flavor)> {
     let all = Flavor::all();
-    let paged: Vec<(String, Flavor)> = PAGED
-        .iter()
-        .map(|name| {
-            let flavor = all
-                .iter()
-                .find(|f| f.name == *name)
-                .unwrap_or_else(|| panic!("{name} is a flavor"));
-            (format!("{name} (paged)"), flavor.clone().paged())
-        })
-        .collect();
-    let byte_paged: Vec<(String, Flavor)> = BYTE_PAGED
-        .iter()
-        .map(|name| {
-            let flavor = all
-                .iter()
-                .find(|f| f.name == *name)
-                .unwrap_or_else(|| panic!("{name} is a flavor"));
-            (format!("{name} (byte pages)"), flavor.clone().byte_paged())
-        })
-        .collect();
+    let variants = |names: &[&str], suffix: &str, change: fn(Flavor) -> Flavor| {
+        let of = |name: &&str| {
+            let flavor = all.iter().find(|f| f.name == *name);
+            let flavor = flavor.unwrap_or_else(|| panic!("{name} is a flavor"));
+            (format!("{name} ({suffix})"), change(flavor.clone()))
+        };
+        names.iter().map(of).collect::<Vec<(String, Flavor)>>()
+    };
+    let paged = variants(PAGED, "paged", Flavor::paged);
+    let byte_paged = variants(BYTE_PAGED, "byte pages", Flavor::byte_paged);
+    let small_memory = variants(SMALL_MEMORY, "small memory", Flavor::small_memory);
     all.into_iter()
         .map(|f| (f.name.to_owned(), f))
         .chain(paged)
         .chain(byte_paged)
+        .chain(small_memory)
         .collect()
 }
 

@@ -19,6 +19,10 @@ use crate::types::{Ballot, Slot, Weigh};
 pub(crate) struct LearnedLog {
     /// Each retained learned record, with the ballot it was learned at.
     records: BTreeMap<Slot, (Ballot, Command)>,
+    /// Records below the window of the replica that a driver read back from
+    /// disk, for the work that waits for them. They leave after that step,
+    /// except those of a fold that waits for more.
+    recalled: BTreeMap<Slot, (Ballot, Command)>,
     /// The sum of the weights of `records` ([`Weigh`], #1153 (retained log
     /// memory)).
     retained_bytes: u64,
@@ -41,7 +45,8 @@ pub(crate) struct LearnedBoot {
 
 impl ChosenLog for LearnedLog {
     fn record(&self, slot: Slot) -> Option<(Ballot, &Command)> {
-        self.records.record(slot)
+        let held = self.records.record(slot);
+        held.or_else(|| self.recalled.record(slot))
     }
 }
 
@@ -96,6 +101,7 @@ impl LearnedLog {
         LearnedBoot {
             log: Self {
                 records: below,
+                recalled: BTreeMap::new(),
                 retained_bytes,
                 faulty,
                 floor,
@@ -104,7 +110,8 @@ impl LearnedLog {
         }
     }
 
-    /// The records, for the replica's boot rebuild.
+    /// The records in memory: every retained one, or those from the window
+    /// of the replica up.
     pub(crate) fn records(&self) -> &BTreeMap<Slot, (Ballot, Command)> {
         &self.records
     }
@@ -171,6 +178,50 @@ impl LearnedLog {
         self.retained_bytes += added;
     }
 
+    /// How far up the window of the replica goes, from `window` to at most
+    /// `end`, so that the records in memory weigh at most `limit` bytes.
+    pub(crate) fn window_for(&self, limit: u64, window: Slot, end: Slot) -> Slot {
+        let mut left = self.retained_bytes;
+        let mut to = window;
+        for (slot, (_, command)) in &self.records {
+            if left <= limit || *slot >= end {
+                break;
+            }
+            left -= command.weight();
+            to = Slot(slot.0 + 1);
+        }
+        to
+    }
+
+    /// Let go of the records below `window`, which are only on disk from now
+    /// on.
+    pub(crate) fn let_go(&mut self, window: Slot) {
+        if self.records.keys().next().is_none_or(|s| *s >= window) {
+            return;
+        }
+        let kept = self.records.split_off(&window);
+        let gone = std::mem::replace(&mut self.records, kept);
+        let weight: u64 = gone.values().map(|(_, command)| command.weight()).sum();
+        assert!(
+            weight <= self.retained_bytes,
+            "the retained bytes hold the weight of every record that leaves"
+        );
+        self.retained_bytes -= weight;
+    }
+
+    /// Take `records`, which a driver read from disk, for the work that waits.
+    /// One outside `[floor, window)` came too late and is ignored.
+    pub(crate) fn recall(&mut self, window: Slot, records: BTreeMap<Slot, (Ballot, Command)>) {
+        let old = self.floor..window;
+        let useful = records.into_iter().filter(|(slot, _)| old.contains(slot));
+        self.recalled.extend(useful);
+    }
+
+    /// Forget each recalled record that the fold does not wait for.
+    pub(crate) fn forget_recalled(&mut self, fold: &BTreeSet<Slot>) {
+        self.recalled.retain(|slot, _| fold.contains(slot));
+    }
+
     /// Drop every record and faulty slot below `first`, and raise the floor
     /// to it. The floor never moves backward.
     ///
@@ -194,6 +245,7 @@ impl LearnedLog {
         );
         self.retained_bytes -= dropped;
         self.records = kept;
+        self.recalled = self.recalled.split_off(&first);
         self.faulty = self.faulty.split_off(&first);
         self.floor = first;
         assert!(

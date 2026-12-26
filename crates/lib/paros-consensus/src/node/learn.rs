@@ -67,6 +67,19 @@ impl ColocatedNode {
         if slot < self.learned.floor() {
             return;
         }
+        if slot < self.replica.window() {
+            // Learned, folded and only on disk: no round is open there (the
+            // window stays at or below the acceptor floor). The slot still
+            // ends a campaign below its ballot and drives the walk, as every
+            // known slot does.
+            assert!(
+                !self.proposer.rounds().by_slot().contains_key(&slot),
+                "a slot below the window keeps no open round"
+            );
+            self.end_below(ballot);
+            self.advance_chosen_index();
+            return;
+        }
         if let Some(known) = self.replica.chosen_at(&self.learned, slot) {
             // Agreement, locally: a slot is chosen once. Relearning it (a
             // duplicated `Commit`, a catch-up replay) must bring the same value back; a different one is the

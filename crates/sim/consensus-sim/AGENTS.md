@@ -27,6 +27,8 @@ Test only: `publish = false`, never a dependency of another crate.
   every flavor, once. `Flavor::all`, the walks of `tests/flavors.rs`, the coverage gate and the
   differential check all read it, so a new flavor is one line there. A flavor that a second one
   covers (the same parties, a subset of its moves) goes: merge its sites into the larger one.
+- **Every flavor walks a second time with no memory for old records**
+  (`Flavor::small_memory`, `small_memory` in `tests/flavors.rs` and `tests/models/cluster.rs`).
 - **Every flavor names the sites it must reach** (`Flavor::reach`, from `reach::*`), and
   `campaign` fails when no seed reaches one. A site name is at most 63 bytes: the assertion table keeps no more, and a cut
   name never matches (`campaign::try_campaign` refuses a longer one).
