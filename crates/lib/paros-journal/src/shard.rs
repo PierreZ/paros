@@ -1967,13 +1967,16 @@ pub(crate) struct BookedTarget {
     pub(crate) holders: BTreeSet<MatchmakerId>,
     /// The size of the smallest quorum of the target.
     pub(crate) quorum: usize,
-    /// Whether the owner knows that the old set chose the target.
+    /// Whether the owner booked the target while it published it or met it
+    /// as the set of another owner. A target that it learned while it
+    /// stopped the old set counts through the booking of the run that
+    /// proposed it.
     pub(crate) chosen: bool,
 }
 
 impl BookedTarget {
-    /// Whether the old set can choose the target after the run that booked
-    /// it went down: an owner opens the decree only once a quorum of the
+    /// Whether the old set chose the target, or still can once the run that
+    /// booked it is down: an owner opens the decree only once a quorum of the
     /// target took its bootstrap.
     fn outlives_its_run(&self) -> bool {
         self.chosen || self.holders.len() >= self.quorum
@@ -2101,8 +2104,11 @@ pub(crate) fn book_owner(
         Listed::matchmakers(config, keep, [members.as_slice()], host),
     );
     let holders = booking.holders();
-    if !holders.is_empty() {
-        let name = matchmaker_owner_holders(config.journal, by, generation);
+    let name = matchmaker_owner_holders(config.journal, by, generation);
+    if holders.is_empty() {
+        // The holders of a dropped target.
+        end(config, &name);
+    } else {
         let keep = Keep::AllBut(booking.holder_slack());
         declare(
             config,
@@ -2385,6 +2391,13 @@ pub(crate) mod tests {
         assert!(book(proposed.clone(), false));
         assert!(book(chosen.clone(), false));
         assert_eq!(targets(), [below, proposed.clone(), chosen.clone()]);
+        let holders = matchmaker_owner_holders(config.journal, &by, first);
+        let names_holders = || {
+            let listed = with_ledger(config.journal, |ledger| {
+                ledger.listed.contains_key(&holders)
+            });
+            listed.expect("a simulation runs")
+        };
         assert!(book(own.clone(), true));
         assert_eq!(targets(), [proposed.clone(), chosen.clone(), own.clone()]);
         // A run that books only what stands declares the shards again when
@@ -2392,6 +2405,13 @@ pub(crate) mod tests {
         assert!(book(proposed.clone(), true));
         assert_eq!(targets(), [proposed.clone(), chosen]);
         assert!(!book(proposed, true), "nothing changed");
+        // The holders of a dropped target may be lost again.
+        assert!(names_holders());
+        end_matchmaker_owner_booking(&config, &by, first);
+        assert!(book(target(&[1, 2, 4], 1, 2, &[4]), true));
+        assert!(names_holders());
+        assert!(book(own, true));
+        assert!(!names_holders(), "no target left has a holder");
     }
 
     #[test]

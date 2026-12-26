@@ -647,16 +647,20 @@ fn a_restarted_controller_keeps_the_target_of_its_last_run() {
     for cut in 0..=steps {
         let mut world = start();
         world.deliver_some(cut, 0);
+        let chose = matches!(
+            world.controllers[&NodeId(100)].handover.phase(),
+            ReconfigurerPhase::Publishing { .. }
+        );
         world.stop(100);
         let told = |world: &World| {
             let mut successors = world.matchmakers.values().filter_map(Matchmaker::successor);
             successors.any(|set| set.contains(MatchmakerId(5)))
         };
-        let before = told(&world);
+        let known = chose || told(&world);
         world.boot(100, 7_000);
         world.run(100, &first, [0, 1, 2, 3, 4]);
         world.settle(0);
-        adopted += usize::from(!before && told(&world));
+        adopted += usize::from(!known && told(&world));
     }
     assert!(adopted > 0, "a next run adopts the target of the last one");
 }
