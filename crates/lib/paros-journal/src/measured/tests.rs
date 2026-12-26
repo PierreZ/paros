@@ -5,8 +5,12 @@ use std::pin::pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
-use paros_consensus::NodeId;
+use paros_consensus::contract::reply::Reply;
+use paros_consensus::journal::{
+    ClientId, Entry, JournalState, LeaderUuid, Op, Request, RequestId, Seq,
+};
 use paros_consensus::membership::MatchmakerId;
+use paros_consensus::{NodeId, Slot};
 use paros_metrics::{MemoryMetrics, check_definitions};
 
 use super::*;
@@ -191,6 +195,67 @@ impl Network for Echo {
     fn host(&self, address: &Address) -> String {
         format!("host of {address}")
     }
+}
+
+#[test]
+fn an_answer_to_a_client_is_counted_by_its_outcome() {
+    let metrics = MemoryMetrics::new();
+    let network = MeasuredNetwork::new(Echo::default(), &metrics, Role::Node(NodeId(1)));
+    let counts = || ANSWERS.map(|one| metrics.value(CALLS.definition(), &[one]));
+    assert_eq!(
+        counts(),
+        [Some(0); 4],
+        "each series is there from the start"
+    );
+    let answer = |answer| Packet::Answer { id: 1, answer };
+    let client = Address::from("client");
+    let send = |packet| now(network.send(&client, packet));
+    let view = JournalState::default().view();
+    let ends = |outcome| {
+        Packet::Reply(Reply {
+            client: ClientId(1),
+            id: RequestId(1),
+            reply_to: client.to_client(),
+            slot: Slot(1),
+            outcome,
+        })
+    };
+    let accepted = Outcome::Accepted {
+        seq: Seq(0),
+        count: 1,
+    };
+    for packet in [
+        ends(accepted),
+        ends(Outcome::Refused(view)),
+        ends(Outcome::TruncateRefused(view)),
+        answer(ClientAnswer::Truncated(view)),
+        answer(ClientAnswer::SteppedDown),
+        answer(ClientAnswer::NotLeader(None, None)),
+        answer(ClientAnswer::Busy),
+        answer(ClientAnswer::NotServed),
+        // Between two tasks: a batcher sends the requests again.
+        Packet::NotLeader {
+            from: NodeId(1),
+            hint: None,
+            at: None,
+            requests: vec![Request::anonymous(Op::Write(Entry {
+                leader: LeaderUuid(1),
+                seq: Seq(0),
+                records: Vec::new(),
+            }))],
+        },
+        Packet::AskFeedback {
+            reply_to: client.clone(),
+            ask: 1,
+        },
+    ] {
+        send(packet).expect("sent");
+    }
+    assert_eq!(counts(), [1, 3, 1, 1].map(Some));
+    // A client that is gone got no answer.
+    let gone = Address::from("gone");
+    now(network.send(&gone, answer(ClientAnswer::NotServed))).expect_err("nobody is there");
+    assert_eq!(counts(), [1, 3, 1, 1].map(Some));
 }
 
 #[test]

@@ -74,6 +74,24 @@ fn an_address_that_nobody_can_call_is_refused() {
 }
 
 #[test]
+fn the_metrics_have_a_port_of_their_own() {
+    let metrics = |at: &str| {
+        let line = format!("parosd --listen 127.0.0.1:4501 --data d --metrics {at}");
+        let flags = parse(&line).expect("flags");
+        flags.settings().map(|_| flags.metrics)
+    };
+    // To answer on every address of the host is fine here.
+    for at in ["127.0.0.1:5501", "0.0.0.0:5501"] {
+        assert_eq!(metrics(at), Ok(Some(socket(at))));
+    }
+    for at in ["127.0.0.1:0", "127.0.0.1:4501", "0.0.0.0:4501"] {
+        assert_eq!(metrics(at), Err(BadFlags::Metrics(socket(at))), "{at}");
+    }
+    let none = parse("parosd --listen 127.0.0.1:4501 --data d").expect("flags");
+    assert_eq!(none.metrics, None);
+}
+
+#[test]
 fn a_directory_that_is_not_text_is_refused() {
     let data = OsString::from_vec(b"cell/\xff".to_vec());
     let line = ["parosd", "--listen", "127.0.0.1:4501", "--data"].map(OsString::from);

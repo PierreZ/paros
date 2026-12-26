@@ -162,13 +162,24 @@ parosctl status cell                      # The cell is available.
   The memory grows with each write, and a restart does not free it: a write of one short
   record costs a node about 1 kB. Many records in one command cost far less for each
   record, because they share their writes.
+- `http://10.213.45.11:5500/metrics`, to `10.213.45.15`: the numbers of each machine
+  for a Prometheus server on this host (on Linux: Docker on macOS does not give the
+  host these addresses). `paros_cell_controller` is 1 on one machine,
+  `paros_cell_machines` says there how many answer, and the rate of
+  `paros_store_write_time_seconds_total` over the one of `paros_store_writes_total` is
+  the time of a disk write.
+- `docker compose --profile metrics up -d`: a Prometheus server that reads all five, at
+  <http://127.0.0.1:9090>. Its page *Alerts* has the alerts of `monitoring/alerts.yml`,
+  and each one says what to do. Stop a node: `ParosMachineDown` fires after a
+  minute. Once `status cell` says that the journals healed, stop another one: they
+  have no spare left, and `ParosJournalCannotHeal` fires after five minutes.
 - `docker compose stop`: the cell stops, and the records stay.
 - `docker compose down -v`: the cell and its records are deleted.
 
 ## With no Docker
 
 `nix run .#cell` runs the five nodes as processes of your host, at 127.0.0.1,
-with ports 4501 to 4505. It builds with cargo, so a small change of the code runs
+with ports 4501 to 4505, and their numbers at 5501 to 5505. It builds with cargo, so a small change of the code runs
 sooner, and it is the one for work on paros itself. Its shell has `parosctl` and
 `cell`:
 
@@ -177,6 +188,7 @@ cell kill 2                              # start, stop, restart, pause, resume, 
 cell kill controller
 cell ps                                  # process, CPU, memory and disk
 cell logs 1
+cell metrics controller                  # its numbers, as Prometheus reads them
 cell down                                # the records stay
 cell clean                               # the records are deleted
 ```

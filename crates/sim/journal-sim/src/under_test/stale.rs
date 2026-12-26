@@ -143,19 +143,34 @@ where
 /// and answers it: the planted break.
 pub struct StaleAccepts<N, S> {
     /// The network of the node.
-    pub inner: N,
+    inner: N,
     /// The storage of the node.
-    pub storage: SharedStorage<S>,
+    storage: SharedStorage<S>,
     /// The node.
-    pub me: NodeId,
+    me: NodeId,
     /// The journal, for the address of the proposer.
-    pub config: JournalConfig,
+    config: JournalConfig,
     /// The last accepts held back from the core, at most [`KEPT`].
-    pub kept: Mutex<Vec<Message>>,
+    kept: Mutex<Vec<Message>>,
     /// The slots of every accept held back.
-    pub held_back: Mutex<BTreeSet<Slot>>,
+    held_back: Mutex<BTreeSet<Slot>>,
     /// How many accepts reached the node.
-    pub accepts: AtomicU64,
+    accepts: AtomicU64,
+}
+
+impl<N, S> StaleAccepts<N, S> {
+    /// Breaks `inner`, the network of node `me` of `config` on `storage`.
+    pub fn new(inner: N, storage: SharedStorage<S>, me: NodeId, config: &JournalConfig) -> Self {
+        Self {
+            inner,
+            storage,
+            me,
+            config: config.clone(),
+            kept: Mutex::default(),
+            held_back: Mutex::default(),
+            accepts: AtomicU64::new(0),
+        }
+    }
 }
 
 impl<N, S, I> StaleAccepts<N, S>

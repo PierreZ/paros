@@ -42,6 +42,7 @@ use parosctl::status::{
 };
 
 use crate::neighbour;
+use crate::numbers::{NO_SPARE, NO_SPARE_MATCHMAKER};
 use crate::planted::Break;
 use crate::record::{Presence, Record};
 
@@ -541,9 +542,43 @@ pub(crate) struct InForce {
     pub(crate) index: Vec<(IndexRole, MachineId, bool)>,
     /// The machine of each controller.
     pub(crate) controllers: Vec<MachineId>,
+    /// The machine of the node that leads, when one leads.
+    pub(crate) leader: Option<MachineId>,
 }
 
 impl InForce {
+    /// How many members in force are down for good: no spare answers from its store.
+    fn short(
+        members: &[MachineId],
+        spares: &[MachineId],
+        lost: &BTreeSet<MachineId>,
+        states: &BTreeMap<MachineId, MachineState>,
+    ) -> usize {
+        let runs =
+            |id: &&MachineId| states.get(id) == Some(&MachineState::Answers) && !lost.contains(id);
+        if spares.iter().any(|id| runs(&id)) {
+            return 0;
+        }
+        members.len() - members.iter().filter(runs).count()
+    }
+
+    /// How many nodes in force no spare can replace.
+    fn short_nodes(&self, states: &BTreeMap<MachineId, MachineState>) -> usize {
+        Self::short(&self.nodes, &self.spare_nodes, &self.lost_nodes, states)
+    }
+
+    /// What a controller of the journal waits for, as the numbers call it.
+    pub(crate) fn wait(&self, states: &BTreeMap<MachineId, MachineState>) -> Option<&'static str> {
+        let (now, spares) = (&self.matchmakers, &self.spare_matchmakers);
+        if self.short_nodes(states) > 0 {
+            Some(NO_SPARE)
+        } else if Self::short(now, spares, &self.lost_matchmakers, states) > 0 {
+            Some(NO_SPARE_MATCHMAKER)
+        } else {
+            None
+        }
+    }
+
     /// Each task, as `status` must show it. A spare without its store and a
     /// spare or a controller on a machine that is gone are no tasks.
     fn roles(&self, cell: &Cell, state: &dyn Fn(&MachineId) -> MachineState) -> Vec<RoleLine> {
@@ -639,9 +674,8 @@ pub(crate) fn truth(
         let at = one.nodes.iter().map(|id| cell.machines()[id].socket);
         let mut members: Vec<SocketAddr> = at.collect();
         members.sort_unstable();
-        let down = (one.nodes.iter()).filter(|id| !runs(id, &one.lost_nodes));
         let spares = ready(&one.spare_nodes, &one.lost_nodes);
-        let short = if spares == 0 { down.count() } else { 0 };
+        let short = one.short_nodes(states);
         let (mut index_down, mut left) = (BTreeSet::new(), BTreeMap::new());
         for (role, on, lost) in &one.index {
             let up = !lost && state(on) == MachineState::Answers;

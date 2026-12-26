@@ -236,6 +236,15 @@ state.
   faults stop, it does not come to the truth: the machines with their members
   and spares, the controller, and each journal with its members, its spares, its
   roles that are down and its fault tolerance. Or it takes longer than its time limit.
+- **Numbers** (`src/numbers.rs`): what a machine records of itself is not what the
+  harness saw. At the end of a life of a machine that stops before the run
+  does, the writes of its stores and the
+  packets of its tasks are the ones that passed at the ports of the harness, and no
+  call, task or controller is left. When the cell is whole, one machine says that
+  it is the controller, and each one says how many tenants, journals and
+  tasks there are, and how far it read. The machine of each leader says that it leads,
+  and the machine of each journal controller says if it waits for a spare. The output must change nothing: a seed that
+  keeps the numbers and the same seed that drops them go the same way.
 - A machine stops with no fault of its disk, or an assert fails. Any fault of its
   disk since its start, or damage that is there, explains a stop: the judge does
   not compare it with the error.
@@ -338,7 +347,11 @@ that creates a journal. `ListsAnOldState` is a machine that lists the tenants
 without the last one. `FewSpares` books one new
 journal in two with no spares. `OpensOld` gives for ever the
 first description of a created journal. `NeverTruncates` writes no checkpoint.
-`TruncatesAtOnce` tries a truncate with no answer again before it takes a request. A judge
+`TruncatesAtOnce` tries a truncate with no answer again before it takes a request.
+`ForgetsAStore` does not count the writes of the matchmakers, `KeepsACall` counts
+one call in a hundred for ever, `HidesTheController` is a cell where no machine says
+that it is the controller, `KeepsALead` says of each node that led that it still
+leads, `HidesAWait` never says that a journal waits for a spare, and `RecordingDraws` draws a random value for each number. A judge
 must turn each one red.
 
 ## Run it

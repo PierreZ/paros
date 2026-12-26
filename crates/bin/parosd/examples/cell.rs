@@ -24,6 +24,7 @@ use paros_client::{
     rpc_config,
 };
 use paros_journal_moonpool::JournalRpc;
+use paros_metrics::NoMetrics;
 use parosd::{Reports, Settings};
 
 /// The machines of the cell: the processes `10.0.1.1` to `10.0.1.5`.
@@ -82,7 +83,10 @@ impl Process for Machine {
         let me: SocketAddr = format!("{}:4500", ctx.my_ip()).parse().map_err(failed)?;
         let others = (1..=MACHINES).map(socket).filter(|other| *other != me);
         let settings = Settings::new(me, "parosd", others.collect());
-        let watch = Reports(|machine, found| println!("{me}: {machine:?} starts, {found:?}"));
+        let watch = Reports(
+            |machine, found| println!("{me}: {machine:?} starts, {found:?}"),
+            NoMetrics,
+        );
         let death = self.0.until(ctx, |dead| dead.0 == Some(me));
         let runs = parosd::run(ctx.providers().clone(), &settings, &watch);
         match select(pin!(runs), pin!(death)).await {

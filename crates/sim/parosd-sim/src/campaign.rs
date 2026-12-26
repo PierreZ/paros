@@ -30,21 +30,32 @@ type Counts = BTreeMap<&'static str, u64>;
 /// How often each thing happened, over all the seeds, and the story of the
 /// last one.
 #[derive(Clone, Default)]
-pub(crate) struct Tally(Arc<Mutex<(Counts, Longest, Vec<String>)>>);
+pub(crate) struct Tally(Arc<Mutex<All>>);
+
+/// What all the seeds did.
+#[derive(Clone, Default)]
+struct All {
+    counts: Counts,
+    longest: Longest,
+    /// The one of the last seed.
+    story: Vec<String>,
+    seals: Vec<u64>,
+}
 
 impl Tally {
     pub(crate) fn add(&self, record: &Record) {
         let mut all = self.lock();
         for (what, count) in record.counts() {
-            *all.0.entry(what).or_default() += count;
+            *all.counts.entry(what).or_default() += count;
         }
         for (what, time) in record.longest() {
-            keep_longest(&mut all.1, what, time);
+            keep_longest(&mut all.longest, what, time);
         }
-        all.2 = record.story();
+        all.story = record.story();
+        all.seals.extend(record.sealed());
     }
 
-    fn lock(&self) -> MutexGuard<'_, (Counts, Longest, Vec<String>)> {
+    fn lock(&self) -> MutexGuard<'_, All> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -81,6 +92,7 @@ pub struct Campaign {
     canary: bool,
     mode: Mode,
     planted: Option<Break>,
+    counts: bool,
 }
 
 /// What a campaign found.
@@ -100,6 +112,9 @@ pub struct Report {
     pub longest: BTreeMap<&'static str, Duration>,
     /// What happened in the replayed seed, in order.
     pub story: Vec<String>,
+    /// One number for each seed that came to its end. Two runs of one seed with one
+    /// number went the same way.
+    pub seals: Vec<u64>,
 }
 
 impl Campaign {
@@ -114,6 +129,7 @@ impl Campaign {
             canary: false,
             mode: Mode::Long,
             planted: None,
+            counts: true,
         }
     }
 
@@ -184,6 +200,13 @@ impl Campaign {
         self
     }
 
+    /// The machines drop their numbers. The run must go the same way.
+    #[must_use]
+    pub fn without_numbers(mut self) -> Self {
+        self.counts = false;
+        self
+    }
+
     /// Runs every seed.
     #[must_use]
     pub fn run(self) -> Report {
@@ -200,16 +223,18 @@ impl Campaign {
             counts: Counts::new(),
             longest: Longest::new(),
             story: Vec::new(),
+            seals: Vec::new(),
         };
         for (seeds, red) in parts {
             report.seeds += seeds;
             report.red.extend(red);
         }
-        let (counts, longest, story) = tally.lock().clone();
-        report.longest = longest;
-        report.counts = counts;
+        let all = tally.lock().clone();
+        report.longest = all.longest;
+        report.counts = all.counts;
+        report.seals = all.seals;
         if self.replay.is_some() {
-            report.story = story;
+            report.story = all.story;
         }
         report
     }
@@ -245,6 +270,7 @@ impl Campaign {
             level,
             planted,
             mode,
+            counts,
             ..
         } = *self;
         let (waves, replaces) = (mode.is_in_waves(), mode == Mode::Replaces);
@@ -268,6 +294,7 @@ impl Campaign {
                             group,
                             level,
                             planted,
+                            counts,
                         })
                     })
                     .faults(GroupFaults::Dynamic)

@@ -5,24 +5,29 @@
 //! write of the first can still land. Whoever starts the program starts it
 //! again.
 
+use std::convert::Infallible;
 use std::fmt;
 use std::fs::{File, TryLockError};
+use std::future::pending;
 use std::io::{self, ErrorKind, IsTerminal as _};
 use std::net::{SocketAddr, TcpListener};
 use std::path::Path;
 use std::pin::pin;
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::Parser;
 use compio::driver::{DriverType, ProactorBuilder};
 use compio::runtime::{Runtime, RuntimeBuilder};
 use compio::signal::unix::signal;
 use futures::future::{Either, select};
-use moonpool_core::CompioProviders;
+use moonpool_core::{CompioProviders, LocalProviders as _};
 use paros_client::variables;
 use paros_control::cell::MachineId;
+use paros_metrics::MemoryMetrics;
+use paros_metrics_prometheus::{Limits, serve};
 use parosd::flags::Flags;
+use parosd::metrics::STARTED;
 use parosd::{Found, MachineError, Reports, Settings};
 use tracing::level_filters::LevelFilter;
 use tracing::{error, info, warn};
@@ -122,7 +127,7 @@ fn machine(flags: &Flags) -> Result<(), MachineError> {
         warn!("cannot raise the limit of open files: {error}");
     }
     let runtime = runtime()?;
-    let ended = runtime.block_on(until_a_signal(&settings));
+    let ended = runtime.block_on(until_a_signal(&settings, flags.metrics));
     // A call that the disk never ends must not hold the process.
     std::mem::forget(runtime);
     ended
@@ -159,13 +164,36 @@ fn no_runtime(error: &io::Error) -> MachineError {
 
 /// The stores are safe against a crash, so a signal ends the machine at
 /// once.
-async fn until_a_signal(settings: &Settings) -> Result<(), MachineError> {
+async fn until_a_signal(
+    settings: &Settings,
+    scraped_at: Option<SocketAddr>,
+) -> Result<(), MachineError> {
     let stop = pin!(signal(libc::SIGTERM));
     let interrupt = pin!(signal(libc::SIGINT));
-    let watch = Reports(found);
-    let run = parosd::run(CompioProviders::new(), settings, &watch);
-    match select(pin!(run), select(stop, interrupt)).await {
-        Either::Left((error, _)) => Err(error),
+    let providers = CompioProviders::new();
+    let metrics = MemoryMetrics::new();
+    // A clock before 1970 has no date to give.
+    if let Ok(date) = SystemTime::now().duration_since(UNIX_EPOCH) {
+        STARTED.set(
+            &metrics,
+            [],
+            u64::try_from(date.as_nanos()).unwrap_or(u64::MAX),
+        );
+    }
+    let watch = Reports(found, &metrics);
+    let run = pin!(parosd::run(providers.clone(), settings, &watch));
+    let scraped = pin!(async {
+        if let Some(at) = scraped_at {
+            let (network, time, at) = (providers.network(), providers.time(), at.to_string());
+            // It warns and tries again when it cannot answer. It ends only when the
+            // clock stopped, which ends the machine too.
+            let _ = serve(&metrics, network, time, &at, Limits::default()).await;
+        }
+        pending::<Infallible>().await
+    });
+    match select(select(run, scraped), select(stop, interrupt)).await {
+        Either::Left((Either::Left((error, _)), _)) => Err(error),
+        Either::Left((Either::Right((never, _)), _)) => match never {},
         Either::Right((signal, _)) => signal.factor_first().0.map_err(MachineError::Failed),
     }
 }
