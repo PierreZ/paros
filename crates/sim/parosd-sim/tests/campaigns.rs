@@ -14,6 +14,7 @@ use journal_sim::level::Level;
 use parosd_sim::MACHINES;
 use parosd_sim::campaign::{Campaign, Report};
 use parosd_sim::must_reach;
+use parosd_sim::neighbour;
 use parosd_sim::planted::Break;
 
 /// The seeds of one round.
@@ -218,6 +219,58 @@ fn a_cell_outlives_every_first_machine() {
     reaches(
         || vec![Campaign::new(Level::Calm, 2).replaces()],
         &must_reach::REPLACES,
+    );
+}
+
+/// Two cells in one run, under every fault. Each judge holds for both, no machine
+/// serves a call for the other cell, and a machine that lost its disk finds its own
+/// cell in a list with the machines of both.
+#[test]
+fn two_cells_live_beside_each_other() {
+    // Two seeds: such a seed costs the CPU of two.
+    let campaigns = || {
+        [Level::Wipe, Level::Top]
+            .map(|level| Campaign::new(level, 2).beside())
+            .to_vec()
+    };
+    reaches(campaigns, &neighbour::MUST);
+}
+
+#[test]
+fn a_machine_that_serves_a_call_for_another_cell_turns_red() {
+    turn_red(
+        || Campaign::new(Level::Calm, 2).beside(),
+        Break::ServesAnyCell,
+        // One call of the catalog, and one of the controller.
+        &["to `plan`", "to `create`"],
+    );
+}
+
+#[test]
+fn an_empty_machine_with_no_cell_id_that_enters_the_other_cell_turns_red() {
+    turn_red(
+        || Campaign::new(Level::Wipe, 2).beside(),
+        Break::NamesNoCell,
+        &["is a machine of the other cell"],
+    );
+}
+
+#[test]
+fn a_status_that_mistakes_a_cell_turns_red() {
+    // The id of its own cell, and the one of a machine of the other cell.
+    turn_red(
+        || Campaign::new(Level::Calm, 2).beside(),
+        Break::StatusMistakesTheCell,
+        &["it says the cell", "is in the cell"],
+    );
+}
+
+#[test]
+fn a_status_that_forgets_another_cell_turns_red() {
+    turn_red(
+        || Campaign::new(Level::Calm, 2).beside(),
+        Break::StatusForgetsAnotherCell,
+        &["status: the truth is"],
     );
 }
 

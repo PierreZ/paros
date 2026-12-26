@@ -56,6 +56,7 @@ pub async fn register<P: RpcProviders>(
     let request = RegisterRequest {
         machine: machine.0,
         socket: socket.to_string(),
+        ..RegisterRequest::default()
     };
     let reply = calls.controller(|at| at.register(), &request).await;
     reply.map(|_| ()).map_err(|error| match error {

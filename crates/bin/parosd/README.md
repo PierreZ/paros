@@ -13,6 +13,11 @@ parosd --listen 127.0.0.1:4501 --data ./cell/1 --cell 127.0.0.1:4501,127.0.0.1:4
   program locks the file `LOCK` in it.
 - `--cell`, or `PAROS_CELL`, names the machines of the cell. A machine that lost
   its disk asks them for the plan.
+- `--cell-id`, or `PAROS_CELL_ID`, is the id of the cell, 16 hexadecimal digits
+  that `parosctl status cell` prints. It is not needed. With it, the machine never
+  joins another cell: it ends with code 70 when its disk, or every other machine
+  of `--cell`, is of another one. When some of these machines are silent, it logs
+  a warning and asks again.
 
 The program logs on stderr, one line for each fact: what it found on its disk,
 which journals it runs tasks for, a task that ended, when it becomes the

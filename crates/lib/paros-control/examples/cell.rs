@@ -13,8 +13,8 @@ use std::task::{Context, Poll, Waker};
 
 use paros_consensus::journal::{JournalId, LeaderUuid};
 use paros_control::cell::{
-    Cell, CellIds, Creation, Done, JournalName, MachineId, Manifest, Plan, Refusal, RequestId,
-    Start, TenantId, TenantName, WriteLimits, work,
+    Cell, CellId, CellIds, Creation, Done, JournalName, MachineId, Manifest, Plan, Refusal,
+    RequestId, Start, TenantId, TenantName, UniverseId, WriteLimits, work,
 };
 use paros_replicated_state_machine::journal::Journal;
 use paros_replicated_state_machine::journal::mem::MemJournal;
@@ -74,6 +74,8 @@ async fn run<J: Journal + Copy>(journal: J) {
     let ids = [0xA1, 0xB2, 0xC3, 0xD4, 0xE5].map(MachineId);
     let first = ids.into_iter().zip((1..=5).map(socket));
     let own = CellIds {
+        universe: UniverseId(0x0A11),
+        cell: CellId(0xCE),
         tenant: TenantId(0xCE11),
         control: JournalId(0xC0),
         election: JournalId(0xE1),

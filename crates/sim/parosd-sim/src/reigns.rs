@@ -868,7 +868,7 @@ pub fn other_request(record: &[u8]) -> Option<Vec<u8>> {
 mod tests {
     use std::net::SocketAddr;
 
-    use paros_control::cell::{CellIds, JournalName, TenantId, WriteLimits};
+    use paros_control::cell::{CellId, CellIds, JournalName, TenantId, UniverseId, WriteLimits};
 
     use super::*;
 
@@ -931,6 +931,8 @@ mod tests {
     #[test]
     fn a_journal_on_a_machine_that_was_lost_before_the_look_is_red() {
         let ids = CellIds {
+            universe: UniverseId(0x0A11),
+            cell: CellId(0xCE),
             tenant: TenantId(1),
             control: JournalId(2),
             election: JournalId(3),

@@ -12,8 +12,8 @@ Then the program asks the controller of the cell for tenants and for one
 or two journals, with real calls. The seed draws how many of them, and how many
 blocks, the cell must hold. `run` tries again until all of that is done, so a wait
 ends on what the cell holds, not on a time. The faults run beside it for at most
-100 seconds, and the attacks of `src/line.rs` for 160. In the two other kinds of
-runs below both stop together. From the last fault, the cell has 180 seconds to end
+100 seconds, and the attacks of `src/line.rs` for 160. In waves, and when every
+first machine is replaced, both stop together. From the last fault, the cell has 180 seconds to end
 its work and to pass each judge of a healthy cell. Else the run is red and names
 what is left. The report prints the longest time of each step, so a cell that gets
 slower to heal shows before it reaches the limit. The controller is the one of `parosd`: every machine
@@ -77,6 +77,12 @@ end before the last first machine is gone. The test at `Calm` requires that it
 gets there (`a_cell_outlives_every_first_machine`). The client asks for the second
 journal just after a machine lost its disk, or 90 seconds later when none did, or
 when the faults stop: the controller must not book a member on that machine.
+
+In a fourth kind of run (`src/neighbour.rs`), a second whole cell is beside the
+first one on the same network, with its own program, faults and judges. Once `cell init` gave
+the cell its id, each machine starts with that id and the addresses of both cells, in a
+random order. A lost caller sends each call of a cell, with the id of its own cell, to
+machines of the other one. A client gets the addresses of both cells and one id.
 
 moonpool's fault engine chooses the faults. It takes down and wipes as many
 machines as the journals can lose, never more. After the faults stop, `cell init` must say that it is ready, also when a
@@ -179,6 +185,9 @@ state.
   does not have it. Every journal of a run has the same name. A stranger asks for
   that name in a tenant with no journal: on half of the seeds while the faults
   run, and on each seed after them.
+- **Cell** (`src/neighbour.rs`): a machine or a controller does a call that names
+  another cell, or answers it with anything else than the refusal. Or a machine of one
+  cell is in the state of the other one.
 - **Ledger**: a journal gives a record more times than it was sent, gives one
   that nobody sent, or loses an acknowledged one.
 - **Chain**: a block of a created journal does not carry its position, or does
@@ -302,9 +311,13 @@ an index (`StatusForgetsRoles`), shows the spares of a machine that lost its dis
 (`StatusKeepsLostSpares`), gives the first number of records for ever
 (`StatusKeepsRecords`), gives no number or one that is too large
 (`StatusMiscountsRecords`), mistakes who writes a journal
-(`StatusMistakesTheWriter`), and has no time limit (`StatusHasNoLimit`).
+(`StatusMistakesTheWriter`), says a wrong id of its cell or of the one of another
+machine (`StatusMistakesTheCell`), says that a machine of another cell is silent
+(`StatusForgetsAnotherCell`), and has no time limit (`StatusHasNoLimit`).
 `OpensByNameAlone` is a machine that opens a journal by its
-name, whatever the tenant. `StoresAnotherValue` is a node of the control journal
+name, whatever the tenant. `ServesAnyCell` is a machine that serves a call for another cell:
+the harness changes the id of the call, because `parosd` always checks it. `NamesNoCell` is an empty machine that starts with no cell id and the
+addresses of two cells: it enters the first one that answers. `StoresAnotherValue` is a node of the control journal
 whose store holds another value than its vote: the judges of the other journals
 stay green. `ForgetsARecord` is a journal whose nodes answer a read without its last
 record. `InitChangesThePlan` is a second `cell init` that gives another plan.
@@ -331,6 +344,7 @@ target/campaigns/cell replay wipe <seed>
 target/campaigns/cell waves wipe 4
 target/campaigns/cell replay-waves wipe <seed>
 target/campaigns/cell replaces calm 4
+target/campaigns/cell beside wipe 4
 target/campaigns/cell older-manifest reboot 8
 ```
 

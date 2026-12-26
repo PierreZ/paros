@@ -28,7 +28,8 @@ Rules of the command line:
 - A command is a thing and an action (`journal create`), or `status` and a level.
   A new command goes below its thing.
 - Each line of the output, and each error, names the thing that it is about, by its
-  name or address and never by an id.
+  name or address and never by an id. A cell and a universe have no name, so their
+  id is it.
 - Each command has its answer in JSON (`--json`) with the same facts, and each error
   has a code. A person can change the text, a program reads the JSON.
 - An error says the next step when there is one.
