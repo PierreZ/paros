@@ -15,7 +15,7 @@ use moonpool_sim::{
     Attrition, AttritionScope, Chaos, ChaosMode, NetworkProvider as _, Process,
     RandomProvider as _, SimContext, SimNetworkProvider, SimulationBuilder, SimulationError,
     SimulationReport, SimulationResult, TcpListenerTrait as _, TimeError, TimeProvider as _,
-    Workload,
+    Workload, assert_always,
 };
 use paros_metrics::{Counter, MemoryMetrics, Unit};
 use paros_metrics_prometheus::{Limits, serve, text};
@@ -85,7 +85,9 @@ impl Process for Machine {
                     sleep(ctx, Duration::from_secs(10)).await?;
                 }
                 let took = ctx.time().now().saturating_sub(before);
-                assert!(took < LATE, "the work waited for {took:?}");
+                // It records the stall and goes on: a machine that panics is gone,
+                // and then other judges fail too.
+                assert_always!(took < LATE, "the work of a machine waited");
                 if self.1 == Some(Plant::StopsBeating) {
                     std::future::pending::<()>().await;
                 }
@@ -297,7 +299,7 @@ fn an_endpoint_with_no_limit_turns_red() {
 
 #[test]
 fn a_machine_that_stalls_turns_red() {
-    turns_red(Plant::Stalls, "the work waited");
+    turns_red(Plant::Stalls, "the work of a machine waited");
 }
 
 #[test]
