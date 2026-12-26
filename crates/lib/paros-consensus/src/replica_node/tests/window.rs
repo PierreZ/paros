@@ -12,9 +12,9 @@ use crate::journal::{
     ClientAddress, ClientId, Command, Control, Entry, LeaderUuid, Op, Request, RequestId, Seq,
 };
 use crate::membership::ReplicaId;
-use crate::replica::{Committed, LogRead};
+use crate::replica::{ChosenLog, Committed, LogRead};
 use crate::replica_node::ReplicaNode;
-use crate::types::{Ballot, NodeId, Slot, Value};
+use crate::types::{Ballot, NodeId, Slot, Value, Weigh};
 use std::collections::BTreeMap;
 
 const SMALL: Limits = Limits {
@@ -417,4 +417,76 @@ fn a_recalled_record_serves_the_read_that_waits() {
     let ready = small.replica.ready();
     assert_eq!(ready.read_states().len(), 1);
     ready.advance();
+}
+
+/// A batch with two retries waits for two records. The disk gives one of them
+/// first, and the fold asks only for the other one.
+#[test]
+fn a_fold_keeps_the_part_that_the_disk_gave() {
+    let mut small = OnDisk::new(SMALL);
+    let writes = [0, 1].map(|seq| Request::anonymous(write_at(seq, 0)));
+    let single = writes.clone().map(Command::single);
+    for (slot, command) in (0..).zip([claim()].iter().chain(&single)) {
+        small.step(commit(slot, command));
+        small.step(heartbeat(0, 1, Some(Slot(slot)), None, None));
+    }
+    small.step(commit(3, &Command::Batch(writes.to_vec())));
+    assert_eq!(small.replica.recalls(), vec![Slot(1), Slot(2)]);
+    small.recall_all(1);
+    assert_eq!(
+        small.replica.replica().chosen_index(),
+        Some(Slot(3)),
+        "two reads of one record end the wait"
+    );
+    // The same with each step seen.
+    small.step(commit(4, &Command::Batch(writes.to_vec())));
+    let first = small.records(&[Slot(1)]);
+    small.replica.recalled(first);
+    assert_eq!(small.replica.recalls(), vec![Slot(2)], "slot 1 stays");
+    let second = small.records(&[Slot(2)]);
+    small.replica.recalled(second);
+    assert_eq!(small.replica.replica().chosen_index(), Some(Slot(4)));
+    let kept = small.replica.log.record(Slot(1));
+    assert!(kept.is_none(), "a record that nothing waits for goes");
+}
+
+/// While the fold waits, the window stays, also when newer records pass the
+/// limit: the set of records that the fold waits for does not change.
+#[test]
+fn the_window_stays_while_the_fold_waits() {
+    let write = |seq| Command::single(Request::anonymous(write_at(seq, 0)));
+    let mut small = OnDisk::new(Limits {
+        window_bytes: 2 * write(0).weight(),
+        ..Limits::DEFAULT
+    });
+    small.step(commit(0, &claim()));
+    for slot in 1..=5 {
+        small.step(commit(slot, &write(slot - 1)));
+        small.step(heartbeat(0, 1, Some(Slot(slot)), None, None));
+    }
+    let window = small.replica.replica().window();
+    assert_eq!(window, Slot(4), "two writes stay in memory");
+    assert_eq!(small.replica.chosen_at(Slot(3)), None, "only on disk");
+    assert_eq!(small.replica.chosen_at(window), Some(&write(3)));
+    small.step(commit(6, &write(0)));
+    for slot in 7..=9 {
+        small.step(commit(slot, &write(slot - 2)));
+        small.step(heartbeat(0, 1, Some(Slot(slot)), None, None));
+    }
+    assert!(small.replica.replica().fold_waits());
+    assert_eq!(small.replica.replica().window(), window);
+    small.recall_all(1);
+    assert!(small.replica.replica().window() > window);
+}
+
+/// A slot below the window that comes again is counted, and changes nothing.
+#[test]
+fn a_replica_learns_a_slot_below_the_window_again() {
+    let mut small = with_a_retry(2);
+    let before = small.replica.counters().relearned;
+    small.step(commit(
+        1,
+        &Command::single(Request::anonymous(write_at(0, 0))),
+    ));
+    assert_eq!(small.replica.counters().relearned, before + 1);
 }

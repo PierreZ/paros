@@ -478,12 +478,12 @@ impl Replica {
         // continuation left by the walk, or while the fold waits for an old
         // record — an iff, split into its two directions so a violation names
         // the side that broke.
-        if self.chosen.contains(&self.first_unchosen()) && !self.fold_waits() {
-            assert!(
-                self.advance_pending,
-                "a chosen first-unchosen slot has a deferred prefix continuation"
-            );
-        }
+        assert!(
+            self.advance_pending
+                || self.fold_waits()
+                || !self.chosen.contains(&self.first_unchosen()),
+            "a chosen first-unchosen slot has a deferred prefix continuation"
+        );
         if self.advance_pending {
             assert!(
                 self.walk_continues(),
@@ -507,12 +507,12 @@ impl Replica {
             "the journal fold lies at or below the first unchosen slot"
         );
         self.assert_window_invariants();
-        if self.folded < self.first_unchosen() && !self.fold_waits() {
-            assert!(
-                !self.chosen.contains(&self.folded),
-                "the journal fold stops only at a slot it does not hold"
-            );
-        }
+        assert!(
+            self.folded == self.first_unchosen()
+                || self.fold_waits()
+                || !self.chosen.contains(&self.folded),
+            "the journal fold stops only at a slot it does not hold"
+        );
         assert!(
             self.outcomes.keys().next().is_none_or(|s| *s >= floor),
             "no folded outcome survives below the floor"
@@ -781,15 +781,13 @@ impl Replica {
     #[must_use]
     pub fn fold_hole(&self) -> Option<Slot> {
         let mut hole = self.folded;
-        if self.fold_waits() && hole < self.first_unchosen() {
-            // A fold that waits for an old record holds its slot, and may hold
-            // more slots before the hole.
-            for held in self.chosen.range(self.folded..) {
-                if *held != hole {
-                    break;
-                }
-                hole = Slot(hole.0 + 1);
+        // A fold that waits for an old record holds its slot, and may hold
+        // more slots before the hole.
+        for held in self.chosen.range(self.folded..self.first_unchosen()) {
+            if *held != hole {
+                break;
             }
+            hole = Slot(hole.0 + 1);
         }
         let hole = (hole < self.first_unchosen()).then_some(hole);
         if let Some(hole) = hole {
@@ -1209,7 +1207,11 @@ impl Replica {
             let write = self
                 .write_holding(at)
                 .expect("every position below next_seq lies in a retained write");
-            if write.slot < self.window && log.record(write.slot).is_none() {
+            if log.record(write.slot).is_none() {
+                assert!(
+                    write.slot < self.window,
+                    "a record that is not in memory lies below the window"
+                );
                 if page.records.is_empty() && limit > 0 {
                     return LogRead::OnDisk(window::old_slots(write.slot, self.window));
                 }
