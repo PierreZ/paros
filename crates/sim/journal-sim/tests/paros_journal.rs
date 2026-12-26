@@ -688,7 +688,8 @@ fn a_node_that_hides_its_lost_floor_turns_red() {
 
 /// The seeds of each planted break of a change: about one seed in three
 /// draws the change that a break keeps from ending (6 of 20 seeds for the
-/// handover when measured), so 40 seeds miss it about one run in a million.
+/// handover and 35 of 96 for the move when measured), so 40 seeds miss it
+/// in one run in a million at most.
 const PLANTED_SEEDS: usize = 40;
 
 /// Runs the planted break `planted` at the calm level, and checks that a
@@ -1095,18 +1096,14 @@ fn a_handle_that_forgets_a_silent_batcher_turns_red() {
     }
 }
 
-/// The seeds of a control where the break turns every seed red (20 of 20
-/// measured), with a margin.
+/// The seeds of a control where the break turns almost every seed red (24 of
+/// 24 measured for two requests in flight, 22 of 24 for the stale accepts), so
+/// all of these are green in less than one run of 10,000.
 const CERTAIN_SEEDS: usize = 4;
 
-/// The seeds of the control of a move that never ends: more than half of the
-/// seeds are red (12 of 20 measured), so all of these are green in about one
-/// run of 60,000.
-const STUCK_SEEDS: usize = 12;
-
 /// The seeds of the control of a lossy store in the second journal: about
-/// one seed in three is red, as with one journal ([`LOSS_SEEDS`]), so all of
-/// these are green in about one run in a million.
+/// one seed in four is red (6 of 24 measured), so all of these are green in
+/// about one run in a million.
 const SECOND_LOSS_SEEDS: usize = 48;
 
 /// Two journals on the same machines, with every fault: one wipe, one crash
@@ -1121,9 +1118,12 @@ fn two_journals_on_the_same_machines_are_green() {
 
 /// Runs a correct journal beside `broken`, on the same machines, and checks
 /// that a seed turns red for `rule` in the second journal, and that no line
-/// of a red seed names the first one.
+/// of a red seed names the first one. A break can turn a seed red for
+/// another rule too, so `seeds` follows from the share of the seeds that are
+/// red for `rule`, and not from the share of all red seeds.
 fn only_the_broken_journal_turns_red(broken: ParosJournal, level: Level, seeds: usize, rule: &str) {
     let mut left = seeds;
+    let mut others = 0;
     while left > 0 {
         let batch = left.min(BATCH);
         left -= batch;
@@ -1144,8 +1144,12 @@ fn only_the_broken_journal_turns_red(broken: ParosJournal, level: Level, seeds: 
         if red.iter().any(|red| ruled(&red.cause)) {
             return;
         }
+        others += red.len();
     }
-    panic!("no seed of {seeds} turned red for {rule:?} in the second journal");
+    panic!(
+        "no seed of {seeds} turned red for {rule:?} in the second journal, and {others} for \
+         another rule"
+    );
 }
 
 /// The planted break of two requests in flight, in the second journal only:
@@ -1192,7 +1196,7 @@ fn a_move_that_never_ends_in_the_second_journal_turns_it_red() {
     only_the_broken_journal_turns_red(
         ParosJournal::planted(Break::StuckMove),
         Level::Calm,
-        STUCK_SEEDS,
+        PLANTED_SEEDS,
         "a move did not end",
     );
 }

@@ -531,8 +531,18 @@ pub async fn types(
     words: &[&str],
 ) -> SimulationResult<Result<(), String>> {
     let cell: Vec<String> = (1..=MACHINES).map(|n| socket(n).to_string()).collect();
-    let (cell, listen) = (cell.join(","), format!("{}:0", ctx.my_ip()));
-    let line = ["parosctl", "--cell", &cell, "--listen", &listen];
+    Box::pin(types_to(ctx, person, &cell.join(","), words)).await
+}
+
+/// As [`types()`], and the person names only the machines of `cell`.
+pub async fn types_to(
+    ctx: &SimContext,
+    person: &Person,
+    cell: &str,
+    words: &[&str],
+) -> SimulationResult<Result<(), String>> {
+    let listen = format!("{}:0", ctx.my_ip());
+    let line = ["parosctl", "--cell", cell, "--listen", &listen];
     let line = line.iter().chain(words);
     let cli = Cli::try_parse_from(line).map_err(failed)?;
     let ended = program::run(ctx.providers().clone(), &cli, person).await;
