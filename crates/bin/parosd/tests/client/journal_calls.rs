@@ -34,8 +34,8 @@ use paros_journal::handle::CallError;
 use parosctl::{Cli, CommandError, data, program};
 
 use crate::cell::{
-    self, HEALS, Machines, POLL, Person, cut, failed, heal, on_journal, parosctl, types, untimed,
-    with_client, with_runtime,
+    self, HEALS, Machines, POLL, Person, cut, failed, heal, on_journal, parosctl, types, types_to,
+    untimed, with_client, with_runtime,
 };
 
 /// The journal of every test.
@@ -1412,15 +1412,9 @@ async fn short_status(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     late_answers(ctx, run, &words, |shown| shown.contains("another cell")).await?;
 
     // Only the controller gives no answer: it can be slow, so it is not gone.
-    let at = (healthy.lines())
-        .find_map(|line| {
-            line.trim()
-                .strip_prefix("Controller")?
-                .split(['-', ':'])
-                .nth(1)
-        })
-        .ok_or_else(|| failed(format!("no controller: {healthy}")))?;
-    let pair = (ctx.my_ip().to_owned(), at.trim().to_owned());
+    let at = controller_in(&healthy);
+    let at = at.ok_or_else(|| failed(format!("no controller: {healthy}")))?;
+    let pair = (ctx.my_ip().to_owned(), at);
     let long = Duration::from_hours(1);
     run.machines.cut(ctx, [pair], long).await?;
     let person = Person::default();
@@ -1431,7 +1425,55 @@ async fn short_status(ctx: &SimContext, run: &Run) -> SimulationResult<()> {
     }
     let little = person.notes().contains("This status had little time.");
     assert!(little, "{shown}");
-    heal(ctx, &run.machines).await
+    heal(ctx, &run.machines).await?;
+    unheard_node(ctx, run, false).await?;
+    unheard_node(ctx, run, true).await
+}
+
+/// The address of the controller that `status cell` shows, with no port.
+fn controller_in(shown: &str) -> Option<String> {
+    let mut lines = shown.lines().map(str::trim);
+    let named = lines.find_map(|line| line.strip_prefix("Controller")?.split_once("- "));
+    Some(named?.1.split_once(':')?.0.to_owned())
+}
+
+/// The network between the controller and one node is cut, and both answer this
+/// client: `status` says that the node is up, and names the cut. With `alone` the
+/// person names only the controller, so only the cell knows the node.
+async fn unheard_node(ctx: &SimContext, run: &Run, alone: bool) -> SimulationResult<()> {
+    let end = ctx.time().now() + HEALS;
+    let mut pair = None;
+    loop {
+        // The controller calls a node silent after some rounds, and a call can be lost.
+        let person = Person::default();
+        let words = ["status", "cell"];
+        let _ = match &pair {
+            Some((controller, _)) if alone => {
+                types_to(ctx, &person, &format!("{controller}:4500"), &words).await?
+            }
+            _ => types(ctx, &person, &words).await?,
+        };
+        let shown = person.printed();
+        if let Some((controller, node)) = &pair {
+            let says = format!("Node {node}:4500 is up, but the controller does not hear it.");
+            if shown.contains(&says) {
+                let whole = [(String::clone(controller), String::clone(node))];
+                return run.machines.cut(ctx, whole, Duration::ZERO).await;
+            }
+        }
+        assert!(ctx.time().now() < end, "{pair:?} {shown}");
+        // Another node can become the controller at each time.
+        let now = controller_in(&shown);
+        if now.is_some() && now.as_ref() != pair.as_ref().map(|(controller, _)| controller) {
+            run.machines.cut(ctx, pair.take(), Duration::ZERO).await?;
+            let mut nodes = (1..=cell::MACHINES).map(|n| cell::socket(n).ip().to_string());
+            let node = nodes.find(|node| Some(node) != now.as_ref());
+            pair = now.zip(node);
+            let long = Duration::from_hours(1);
+            run.machines.cut(ctx, pair.clone(), long).await?;
+        }
+        ctx.time().sleep(POLL).await.map_err(failed)?;
+    }
 }
 
 /// No node answers. One second is too short to call that an outage, and the whole
@@ -1457,7 +1499,10 @@ async fn silent_status(ctx: &SimContext) -> SimulationResult<()> {
 /// journal does not answer once each node had its time.
 async fn one_node_status(ctx: &SimContext) -> SimulationResult<()> {
     for (seconds, says) in [
-        (3, "  Writer                 - unknown\n"),
+        (
+            3,
+            "Nobody could say if the journal acme/default/orders is available",
+        ),
         (14, "The journal acme/default/orders does not answer."),
     ] {
         let person = Person::default();

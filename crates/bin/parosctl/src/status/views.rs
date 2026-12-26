@@ -451,6 +451,9 @@ pub fn cell(report: &Report, records: Option<u64>) -> Answer {
         if line.controller {
             facts.push("controller".to_owned());
         }
+        if line.is_unheard() {
+            facts.push("not heard by the controller".to_owned());
+        }
         (line.socket.to_string(), facts)
     });
     let details = report.machines.is_some().then(|| details.collect());
@@ -492,6 +495,7 @@ pub fn cell(report: &Report, records: Option<u64>) -> Answer {
         json!({
             "node": line.socket.to_string(),
             "state": node_word(line.state),
+            "heard_by_controller": line.heard,
             "journals": held(report, line).map(|held| held.len()),
         })
     });
@@ -607,7 +611,7 @@ fn issues(report: &Report) -> Vec<String> {
             MachineState::New => Some(format!("Node {node} is new. The cell did not take it yet.")),
             MachineState::Unknown => Some(format!("Nobody could say if node {node} is up.")),
             MachineState::Lost => Some(format!("Node {node} lost its disk.")),
-            MachineState::Answers => None,
+            MachineState::Answers => unheard(line),
         });
     }
     if report.machines.is_none() {
@@ -634,10 +638,17 @@ fn issues(report: &Report) -> Vec<String> {
     }
     let machines = report.machines.as_deref().unwrap_or_default();
     let of = |state| machines.iter().filter(|line| line.state == state).count();
-    let (up, needed) = (of(MachineState::Answers), Shape::CELL.least_machines());
+    // The controller puts a journal only on the nodes that it hears.
+    let unheard = machines.iter().filter(|line| line.is_unheard()).count();
+    let up = of(MachineState::Answers) - unheard;
+    let needed = Shape::CELL.least_machines();
     // A node whose state is unknown can be up.
     if report.machines.is_some() && up + of(MachineState::Unknown) < needed {
-        let up = count(up, "node is up", "nodes are up");
+        let up = if unheard > 0 {
+            format!("the controller hears {}", count(up, "node", "nodes"))
+        } else {
+            count(up, "node is up", "nodes are up")
+        };
         issues.push(format!(
             "A create waits: {up}, and a new journal needs {needed}."
         ));
@@ -663,6 +674,18 @@ fn issues(report: &Report) -> Vec<String> {
     let others = report.others.iter().filter(|(at, _)| !is_down(at));
     issues.extend(others.map(|(at, cell)| in_other_cell(*at, *cell)));
     issues
+}
+
+/// The line of a node that answers here, and that the controller does not hear.
+fn unheard(line: &MachineLine) -> Option<String> {
+    let node = line.socket;
+    let why = if line.controller {
+        "It is the controller, so it can be slow."
+    } else {
+        "If this stays, look at the network between them."
+    };
+    let says = || format!("Node {node} is up, but the controller does not hear it. {why}");
+    line.is_unheard().then(says)
 }
 
 /// The line of a node that does not answer. When a node of another cell has its
@@ -774,7 +797,7 @@ fn node(node: SocketAddr, report: &Report) -> Result<(Answer, bool), CommandErro
         MachineState::Lost => format!("The node {node} lost its disk."),
         MachineState::Unknown => format!("Nobody could say if the node {node} is up."),
     };
-    let mut issues = Vec::new();
+    let mut issues: Vec<String> = unheard(line).into_iter().collect();
     if !unknown.is_empty() {
         let unknown = unknown.join(", ");
         issues.push(format!("Nobody could say its roles in: {unknown}."));
@@ -820,6 +843,7 @@ fn node(node: SocketAddr, report: &Report) -> Result<(Answer, bool), CommandErro
     let json = json!({
         "node": node.to_string(),
         "state": node_word(line.state),
+        "heard_by_controller": line.heard,
         "address_in_cell": report.others.get(&node).map(ToString::to_string),
         "controller": controls,
         "controller_state": controller_word(report.controller),

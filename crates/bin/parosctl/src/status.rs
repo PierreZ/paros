@@ -11,7 +11,9 @@
 //! value.
 //!
 //! - **A machine** answers when the controller says so and it did not leave
-//!   a call of the tool with no answer. With no controller, the call of the
+//!   a call of the tool with no answer. When the controller says that it is silent
+//!   and it still answers the tool after that, it answers, and the text says that the
+//!   controller does not hear it ([`Facts::heard`]). With no controller, the call of the
 //!   tool alone decides, and the answer must give the id of the machine: one
 //!   that lost its disk comes back at the same address as a new machine.
 //! - **A journal** is judged from its members in force, the nodes and the
@@ -69,6 +71,10 @@ pub struct Facts {
     pub controller: Option<ControllerFact>,
     /// With no [`Facts::controller`]: what the machines say of it.
     pub named: Controller,
+    /// The machines that answered the tool after [`Facts::controller`] called them
+    /// silent. Each one has the tasks whose store is gone, by its own word: what the
+    /// controller knows of them is old.
+    pub heard: BTreeMap<MachineId, BTreeSet<String>>,
     /// The control journal.
     pub control: JournalFact,
     /// The journal of the election.
@@ -201,6 +207,8 @@ pub struct MachineLine {
     pub socket: SocketAddr,
     /// Its state.
     pub state: MachineState,
+    /// Whether the controller hears it, or `None` when nobody could say.
+    pub heard: Option<bool>,
     /// The journals where it holds a member in force, and those where it
     /// holds a spare and no member. `None` when one journal is not known. A
     /// machine that lost its disk holds nothing. Only
@@ -209,6 +217,14 @@ pub struct MachineLine {
     pub journals: Option<(usize, usize)>,
     /// Whether it is the controller.
     pub controller: bool,
+}
+
+impl MachineLine {
+    /// Whether it answered the tool, and the controller got no answer from it: the
+    /// network between these two has a problem, or the controller is slow.
+    fn is_unheard(&self) -> bool {
+        self.state == MachineState::Answers && self.heard == Some(false)
+    }
 }
 
 /// One journal of a [`Report`].
@@ -604,6 +620,9 @@ impl Facts {
                 MachineState::Unknown
             }
             (_, Some(Asked::Is(other))) if *other != id => MachineState::New,
+            (Some(Some(Health::Silent)), _) if self.heard.contains_key(&id) => {
+                MachineState::Answers
+            }
             (Some(Some(Health::Silent)), _) => MachineState::Silent,
             (None, Some(Asked::Late)) => MachineState::Unknown,
             (None, _) if is_silent => MachineState::Silent,
@@ -624,10 +643,20 @@ impl Facts {
                 journal: booking.journal,
                 role,
             };
-            let lost = self.controller.as_ref().map(|one| &one.lost);
+            // A lost store never comes back, so the older word stays true.
+            let mut lost = (self.controller.iter().map(|one| &one.lost)).chain(self.heard.get(&on));
             self.machine(on, sockets[&on]) == MachineState::Answers
-                && lost.is_some_and(|lost| lost.contains(&task.name()))
+                && lost.any(|lost| lost.contains(&task.name()))
         })
+    }
+
+    /// Whether the controller hears the machine `id`.
+    fn is_heard(&self, id: MachineId) -> Option<bool> {
+        match self.controller.as_ref()?.health.get(&id)? {
+            Health::Answers => Some(true),
+            Health::Silent => Some(false),
+            Health::Unknown => None,
+        }
     }
 
     fn controller_knows(&self, id: MachineId) -> bool {
@@ -652,6 +681,7 @@ impl Facts {
                 id: *id,
                 socket: machine.socket,
                 state,
+                heard: self.is_heard(*id).filter(|_| state != MachineState::Lost),
                 journals: seats.map(count),
                 controller: machine.in_service && at == Some(machine.socket),
             }
