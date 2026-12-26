@@ -15,7 +15,7 @@ fn start(arguments: &[&str], name: &str, value: &str) -> (Option<i32>, String) {
 
 #[test]
 fn an_unknown_variable_is_refused_before_a_wrong_line() {
-    let right = ["--cell", "127.0.0.1:1", "tenant", "list"];
+    let right = ["--universe", "127.0.0.1:1", "tenant", "list"];
     for arguments in [&right[..], &["--wrong"], &["tenant", "list"]] {
         let (code, printed) = start(arguments, "PAROS_CEL", "x");
         assert_eq!(code, Some(2), "{printed}");
@@ -30,14 +30,16 @@ fn an_unknown_variable_is_refused_before_a_wrong_line() {
 
 #[test]
 fn an_empty_list_of_nodes_is_refused() {
-    let (code, printed) = start(&["status", "cell"], "PAROS_CELL", "");
-    assert_eq!(code, Some(2), "{printed}");
-    assert!(printed.contains("no address is there"), "{printed}");
+    for variable in ["PAROS_CELL", "PAROS_UNIVERSE"] {
+        let (code, printed) = start(&["status", "cell"], variable, "");
+        assert_eq!(code, Some(2), "{printed}");
+        assert!(printed.contains("no address is there"), "{printed}");
+    }
 }
 
 #[test]
 fn a_status_with_no_answer_ends_with_code_1_and_no_error() {
-    let arguments = ["--cell", "127.0.0.1:1", "status", "cell"];
+    let arguments = ["status", "cell", "--cell", "127.0.0.1:1"];
     let mut parosctl = Command::new(env!("CARGO_BIN_EXE_parosctl"));
     let ended = parosctl
         .args(arguments)
@@ -57,6 +59,7 @@ fn alone(arguments: &[&str]) -> (String, String, Option<i32>) {
     let ended = parosctl
         .args(arguments)
         .env_remove("PAROS_CELL")
+        .env_remove("PAROS_UNIVERSE")
         .env_remove("PAROS_TIMEOUT")
         .output();
     let ended = ended.expect("parosctl starts");
@@ -66,11 +69,11 @@ fn alone(arguments: &[&str]) -> (String, String, Option<i32>) {
 }
 
 #[test]
-fn a_command_with_no_cell_ends_with_code_2_and_a_hint() {
+fn a_command_with_no_node_ends_with_code_2_and_a_hint() {
     let (out, err, code) = alone(&["tenant", "list"]);
     assert_eq!((out.as_str(), code), ("", Some(2)));
-    assert!(err.starts_with("Error: which cell? "), "{err}");
-    assert!(err.contains("export PAROS_CELL="), "{err}");
+    assert!(err.starts_with("Error: which universe? "), "{err}");
+    assert!(err.contains("export PAROS_UNIVERSE="), "{err}");
     // The completion needs none.
     let (out, err, code) = alone(&["completion", "bash"]);
     assert_eq!((err.as_str(), code), ("", Some(0)));
@@ -78,9 +81,42 @@ fn a_command_with_no_cell_ends_with_code_2_and_a_hint() {
 }
 
 #[test]
+fn a_cell_at_a_wrong_place_gets_a_hint() {
+    for line in [
+        &["tenant", "list", "--cell", "127.0.0.1:1"][..],
+        &["--cell", "127.0.0.1:1", "cell", "init"],
+        &["status", "journal", "a/b/c", "--cell-id=00000000000000ce"],
+    ] {
+        let (out, err, code) = alone(line);
+        assert_eq!((out.as_str(), code), ("", Some(2)));
+        assert!(
+            err.starts_with("error: unexpected argument '--cell"),
+            "{err}"
+        );
+        assert!(
+            err.contains("name any node with --universe") && !err.contains("tip:"),
+            "{err}"
+        );
+        let (_, err, _) = alone(&[line, &["--json"]].concat());
+        let error: serde_json::Value = err.parse().expect("JSON");
+        assert!(
+            error["error"]["hint"].to_string().contains("--universe"),
+            "{err}"
+        );
+    }
+    // Another wrong option gets the text of clap.
+    let (_, err, _) = alone(&["tenant", "list", "--cel", "127.0.0.1:1"]);
+    assert!(err.contains("Usage:"), "{err}");
+}
+
+#[test]
 fn an_error_with_json_is_json_and_nothing_else() {
     for (arguments, code, names) in [
-        (&["--json", "tenant", "list"][..], "no_cell", "which cell?"),
+        (
+            &["--json", "tenant", "list"][..],
+            "no_universe",
+            "which universe?",
+        ),
         (&["--json", "tenant", "lost"], "usage", "'list'"),
         (
             &["journal", "read", "acme/orders", "--json"],
@@ -102,5 +138,27 @@ fn an_error_with_json_is_json_and_nothing_else() {
         let words = ["message", "hint"].map(|name| error["error"][name].to_string());
         assert!(words.concat().contains(names), "{err}");
         assert!(!err.contains("For more information"), "{err}");
+    }
+}
+
+/// A reader of stderr that left, as in `parosctl ... 2>&1 | true`, changes no exit
+/// code.
+#[test]
+fn a_reader_of_stderr_that_left_changes_no_exit_code() {
+    for arguments in [
+        &["tenant", "list"][..],
+        &["tenant", "list", "--json"],
+        &["--wrong"],
+        &["--wrong", "--json"],
+    ] {
+        let (reader, writer) = std::io::pipe().expect("a pipe");
+        drop(reader);
+        let mut parosctl = Command::new(env!("CARGO_BIN_EXE_parosctl"));
+        let parosctl = parosctl
+            .args(arguments)
+            .env_remove("PAROS_CELL")
+            .env_remove("PAROS_UNIVERSE");
+        let ended = parosctl.stderr(writer).status().expect("parosctl starts");
+        assert_eq!(ended.code(), Some(2), "{arguments:?}");
     }
 }

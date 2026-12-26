@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "The site's wasm tools: the Paxos step-through engine on paros-consensus (`paxos`)"
+description = "The site's wasm tools: the Paxos step-through engine on paros-consensus (`paxos`), and a live cell of parosd (`cell`)"
 publish = false
 
 [lib]
@@ -16,10 +16,24 @@ crate-type = ["cdylib", "rlib"]
 # Each feature is one wasm tool and one `.wasm` bundle, built alone
 # (`scripts/build-wasm.sh` builds with `--no-default-features --features <tool>`).
 [features]
-default = ["paxos"]
+default = ["paxos", "cell"]
 # The Paxos step-through engine (#308, #811): `paros-consensus` driven by hand, and
 # nothing else.
 paxos = ["dep:paros-consensus", "dep:serde", "dep:serde_json"]
+# A live cell (#2045): the libraries of `parosd` and `parosctl` on the simulated
+# network, disk and clock of moonpool.
+cell = [
+  "dep:async-trait",
+  "dep:clap",
+  "dep:futures",
+  "dep:moonpool-sim",
+  "dep:paros-metrics",
+  "dep:parosctl",
+  "dep:parosd",
+  "dep:serde",
+  "dep:serde_json",
+  "dep:shlex",
+]
 
 [[test]]
 name = "paxos_traces"
@@ -29,8 +43,28 @@ required-features = ["paxos"]
 name = "paxos_world"
 required-features = ["paxos"]
 
+[[test]]
+name = "paxos_tour"
+required-features = ["paxos"]
+
+[[test]]
+name = "cell"
+required-features = ["cell"]
+
 [dependencies]
 serde = { version = "1", features = ["derive"], optional = true }
+# The JSON the wasm exports take and answer.
+serde_json = { version = "1", optional = true }
+
+# `cell`: the libraries of the two programs, and no `*-sim` crate of paros.
+async-trait = { version = "0.1", optional = true }
+clap = { version = "4", optional = true }
+futures = { version = "0.3", optional = true }
+moonpool-sim = { version = "0.9.0", default-features = false, optional = true }
+parosctl = { path = "../../bin/parosctl", default-features = false, optional = true }
+paros-metrics = { path = "../../lib/paros-metrics", optional = true }
+parosd = { path = "../../bin/parosd", default-features = false, optional = true }
+shlex = { version = "2", optional = true }
 
 # `paxos`: the sans-IO core alone, with its serde derives.
 paros-consensus = { workspace = true, default-features = false, features = [
@@ -41,8 +75,6 @@ paros-consensus = { workspace = true, default-features = false, features = [
 # MUST stay exactly 0.2.130: the flake pins `wasm-bindgen-cli` 0.2.130, and the
 # CLI refuses a bundle produced by any other version of the crate.
 wasm-bindgen = "=0.2.130"
-# The JSON the wasm exports take and answer.
-serde_json = { version = "1", optional = true }
 console_error_panic_hook = "0.1"
 
 [dev-dependencies]

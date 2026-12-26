@@ -5,6 +5,8 @@ it stands on paros-journal-moonpool (layer 6).
 
 - `src/client.rs` → `Client`, `Namespace`, `ClientError`, `rpc_config`. Only the calls of a
   user: a call of a machine, such as `register`, lives in parosd.
+- `src/universe.rs` → `Universe`: the client of the cell that has a namespace, by the map. It
+  runs a call again only after "not here".
 - `src/journal.rs` → `Journal`, `Receiving`, `JournalError`: an open
   journal, its appends and its one writer. A write whose outcome is not certain
   ends the place of the writer. An append whose outcome is not certain keeps its
@@ -16,6 +18,8 @@ it stands on paros-journal-moonpool (layer 6).
 - `src/forming.rs` → what a cell that forms, or a new journal, declares to a simulation
   (`shard!`): the ids that a plan or a booking names are data before a store exists. It
   does nothing in production.
+- `src/connect.rs` → `connect`, the runtime and the clients of a program, on any
+  providers. parosctl and paros-bench use it.
 - `src/calls.rs` → `Calls`, `Patience`, `CallError`. It keeps no reference
   between two calls.
 - `src/election.rs` → `Election`, `Term`, `Lease`, `Config`: the election of one

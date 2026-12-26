@@ -1,13 +1,13 @@
 ---
 // A reading page: the title block, the text, and the pages of its section.
 import Base from "./Base.astro";
-import { REPO, url } from "../nav";
+import { url } from "../nav";
 import { LESSONS, check, lessonsOf, pathOf } from "../course";
 import { CHAPTERS, check as checkTour, played } from "../tour";
 
 interface Sibling { title: string; path: string }
 interface Props {
-  frontmatter?: { title: string; description?: string; kicker?: string; section?: string; siblings?: string; trace?: string; widget?: string; lab?: string; status?: string };
+  frontmatter?: { title: string; description?: string; kicker?: string; section?: string; siblings?: string; trace?: string; widget?: string; lab?: string };
   /** A live widget of public/engineering.js on this page (#812). */
   widget?: boolean;
   title?: string;
@@ -15,8 +15,6 @@ interface Props {
   kicker?: string;
   section?: string;
   siblings?: Sibling[];
-  /** A status callout under the title (`STATUS` below). */
-  status?: string;
 }
 const fm = Astro.props.frontmatter ?? {};
 const title = Astro.props.title ?? fm.title;
@@ -78,18 +76,6 @@ const course = fm.trace ? lessonsOf(fm.trace).map((l) => {
 // The engine that records the trace again in the browser: paros-consensus
 // (`paxos_trace`).
 const engine = { wasm: url("paxos/wasm/paros_paxos.js"), call: "paxos_trace", source: "paros-consensus" };
-// A page of a design that is checked but not built yet says so at the top (#1349).
-const STATUS: Record<string, { tag: string; html: string }> = {
-  parosd: {
-    tag: "design · not built",
-    html: `parosd is not built yet. Its <a href="${REPO}/milestone/1">MVP</a>, one cell that heals itself, is in progress.
-      The larger design is parked at commit
-      <a href="${REPO}/tree/7c5f3ab7ced44060aa6c352e1c66cf891621ee6d/docs/architecture"><code>7c5f3ab</code></a>.`,
-  },
-};
-const statusName = Astro.props.status ?? fm.status;
-const status = statusName ? STATUS[statusName] : undefined;
-if (statusName && !status) throw new Error(`no status "${statusName}" in Doc.astro`);
 const widget = Astro.props.widget ?? Boolean(fm.widget);
 const siblings = Astro.props.siblings ?? PAGES[section] ?? [];
 const here = Astro.url.pathname;
@@ -107,7 +93,6 @@ const next = i >= 0 && i < siblings.length - 1 ? siblings[i + 1] : undefined;
       <slot name="meta" />
     </div>
     <article class="prose">
-      {status && <div class="callout status" data-tag={status.tag}><p set:html={status.html} /></div>}
       <slot />
     </article>
     {trace && <script is:inline type="application/json" id="trace" data-wasm={engine.wasm} data-call={engine.call} data-source={engine.source} set:html={JSON.stringify(trace).replace(/</g, "\\u003c")} />}

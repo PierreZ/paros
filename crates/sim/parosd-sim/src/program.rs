@@ -56,7 +56,7 @@ use moonpool_sim::{
 };
 use paros_client::{
     CallError as CallsError, Calls, Client, ClientError, Formed, InitError, JournalHandle,
-    JournalReceiver, ListedTenant, Patience, forming, rpc_config,
+    JournalReceiver, ListedTenant, Patience, Universe, forming, rpc_config,
 };
 use paros_consensus::NodeId;
 use paros_consensus::journal::{JournalId, JournalView, Seq};
@@ -81,6 +81,7 @@ use crate::journals;
 use crate::line;
 use crate::neighbour::{self, LostCaller, NEIGHBOUR_PROGRAM, PROGRAM};
 use crate::numbers::{self, OF_A_CELL, OF_A_WAIT, OF_THE_JOURNALS};
+use crate::one_universe::Traveller;
 use crate::planted::Break;
 use crate::record::{LATE_REGISTER, Record};
 use crate::shape::{self, diskless};
@@ -814,6 +815,20 @@ impl Runtime {
         Creator::new(&self.ctx, calls.collect())
     }
 
+    fn traveller(&self) -> Traveller {
+        let machines = self.running().into_iter();
+        let machines = machines.map(|machine| (machine, self.calls_once(machine)));
+        let universe = Universe::new(
+            self.ctx.providers().clone(),
+            self.rpc.clone(),
+            self.journals.clone(),
+            self.me,
+            self.machines(),
+            self.record.pace(&self.ctx).patience,
+        );
+        Traveller::new(&self.ctx, machines.collect(), universe, self.planted)
+    }
+
     fn stranger(&self) -> Stranger {
         let machines = self.running().into_iter();
         let machines = machines.map(|machine| (machine, self.calls_once(machine)));
@@ -850,12 +865,13 @@ impl Runtime {
         let late = Box::pin(self.register_late(end));
         let stranger = self.stranger();
         let lost = LostCaller::new(&self.ctx, &self.rpc, self.planted);
+        let traveller = self.traveller();
         let guest = Guest::new(&self.ctx, &self.client, self.planted);
         let look = Box::pin(future::try_join5(
             self.look_often(end),
             stranger.work(end),
             self.init_again(end),
-            lost.work(end),
+            future::try_join(lost.work(end), traveller.work(end)),
             guest.work(end),
         ));
         future::try_join5(Box::pin(create), read, users, late, look)
@@ -1461,7 +1477,18 @@ impl Runtime {
         Ok(())
     }
 
-    /// Waits until the cell did all of `work`. After `limit` it names what is
+    /// `limit`, or [`QUIET_FOR`] after the last window of faults when that is
+    /// earlier. The planned end of the waves is only their latest end: the last
+    /// window can end before it, and the work and the quiet tail share one
+    /// [`QUIET_FOR`] from the real last fault. A run with no waves keeps `limit`,
+    /// which already counts from its last fault.
+    fn work_ends(&self, limit: Duration) -> Duration {
+        let last_window_ended = self.record.in_a_gap() && self.record.is_over();
+        let ended = chaos_ended_at().filter(|_| last_window_ended);
+        ended.map_or(limit, |ended| limit.min(ended + QUIET_FOR))
+    }
+
+    /// Waits until the cell did all of `work`. After [`Self::work_ends`] it names what is
     /// not done.
     async fn is_done(&self, work: Work, limit: Duration) -> SimulationResult<()> {
         loop {
@@ -1473,7 +1500,7 @@ impl Runtime {
                 }
                 return Ok(());
             }
-            if self.over(limit) {
+            if self.over(self.work_ends(limit)) {
                 let left = left.join(", ");
                 return Err(failed(format!("liveness: the work did not end: {left}")));
             }
@@ -1615,6 +1642,13 @@ impl Runtime {
         LostCaller::new(&self.ctx, &self.rpc, self.planted)
             .after()
             .await?;
+        let traveller = self.traveller().with_the_first_map();
+        self.step(
+            State,
+            "a client finds the cell of a namespace",
+            traveller.after(end),
+        )
+        .await?;
         let shared = cell.bookings().filter_map(|one| shape::crowded(&cell, one));
         let shared: Vec<_> = shared.collect();
         if !shared.is_empty() {

@@ -1,0 +1,87 @@
+---
+// The playground (#2045 (the demo of a cell in the browser)): a live cell of five
+// nodes in the browser. The scripts are public/playground/, and the engine is the
+// feature `cell` of crates/support/paros-wasm, which scripts/build-wasm.sh stages
+// into public/playground/wasm/.
+import { existsSync, readFileSync } from "node:fs";
+import { gzipSync } from "node:zlib";
+import Base from "../../layouts/Base.astro";
+import Panel from "../../components/Panel.astro";
+import { REPO, url } from "../../nav";
+import { ROOT, journalRoles, lineWith, repoFile, spelled } from "../../lib/source.mjs";
+
+const ROLES = journalRoles();
+const NODES = Number(/= (\d+);/.exec(lineWith(repoFile("crates/support/paros-wasm/src/cell.rs"), "pub const NODES"))![1]);
+// What the reader downloads. A build without the wasm has no size to show.
+const WASM = ROOT + "website/site/public/playground/wasm/paros_cell_bg.wasm";
+const megabytes = existsSync(WASM) ? (gzipSync(readFileSync(WASM)).length / 1e6).toFixed(1) : null;
+const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
+const SPEEDS = [1, 2, 5, 10];
+---
+<Base title="Playground" section="playground/" wide description="A live cell of parosd in your browser: create journals, crash nodes, and see the cell heal.">
+  <link slot="head" rel="stylesheet" href={url("playground/playground.css")} />
+  <div class="play">
+    <div class="titleblock">
+      <div class="kicker label">Playground</div>
+      <h1>Run a cell of paros in this page</h1>
+      <p class="lede">{cap(spelled(NODES))} nodes run the code of <code>parosd</code>, with nothing to install. Create a journal, write to it, crash a node, and see the cell heal.</p>
+    </div>
+
+    <p id="no-wasm" class="callout" data-tag="No cell here" hidden>This browser has no WebAssembly or no web workers. <a href={`${REPO}/blob/main/docs/demo.md`}>Run the cell on your machine</a>.</p>
+    <noscript><p class="callout" data-tag="No cell here">The cell needs JavaScript.</p></noscript>
+
+    <div id="app" hidden>
+      <div class="controls">
+        <button class="btn" type="button" id="start">▶ Start the cell</button>
+        {megabytes && <span class="aside" id="size">{megabytes} MB, compressed</span>}
+        <button class="btn" type="button" id="pause">❚❚ Pause</button>
+        <label>Speed <select id="speed">{SPEEDS.map((n) => <option value={n} selected={n === 2}>{n}×</option>)}</select></label>
+        <label title="The same seed and the same clicks at the same times give the same run">Seed <input id="seed" type="number" min="0" value="1" inputmode="numeric" /></label>
+      </div>
+      <div class="callout failed" id="failed" data-tag="The cell stopped" role="alert" hidden><p id="failed-say"></p><pre id="why"></pre></div>
+
+      <div class="tour" id="tour" hidden>
+        <span class="label" id="tour-count"></span>
+        <span id="tour-say"></span>
+        <button class="btn primary" type="button" id="tour-next"></button>
+        <button class="plain" type="button" id="tour-skip">Skip</button>
+        <span class="aside" id="tour-why" role="status"></span>
+      </div>
+
+      <Panel num="01" title="The cell">
+        <div class="health" id="health"></div>
+        <div class="nodes" id="nodes">
+          {Array.from({ length: NODES }, (_, i) => <div class="node off"><div class="node-head"><b>Node {i + 1}</b></div></div>)}
+        </div>
+        <div class="journals" id="journals" role="group" aria-label="The journal that the picture shows"></div>
+      </Panel>
+
+      <div class="hands">
+        <Panel num="02" title="Commands">
+          <div class="blocks" id="blocks"></div>
+        </Panel>
+        <Panel num="03" title="Terminal">
+          <div class="log" id="log" role="log" tabindex="0" aria-label="What the commands print"></div>
+          <div class="running" id="running" role="group" aria-label="The commands that run"></div>
+          <form class="terminal" id="terminal"><label for="line">$ parosctl</label><input id="line" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="send" placeholder="status cell" /></form>
+        </Panel>
+      </div>
+
+      <div class="dock"><span class="time" id="time">0.0 s</span><span class="aside" id="rate"></span><span class="last" id="last"></span></div>
+    </div>
+
+    <div class="about-page">
+      <aside class="callout" data-tag="What it does not do">
+        <ul>
+          <li>The network, the disks and the clock are simulated. Nothing here measures paros.</li>
+          <li>No fault comes by itself: a node fails only when you click.</li>
+          <li>A reload deletes the cell. A hidden tab stops its clock.</li>
+        </ul>
+      </aside>
+      <h2 class="label">The roles of a journal</h2>
+      <dl class="kv" data-from="docs/demo.md">{ROLES.map((one) => <><dt>{one.role}</dt><dd>{one.does}</dd></>)}</dl>
+      <p class="aside">The picture asks <code>parosctl status --json</code> again one second of the cell after its last answers. To do more on your machine, read <a href={`${REPO}/blob/main/docs/demo.md`}><code>docs/demo.md</code></a>.</p>
+    </div>
+  </div>
+  <script is:inline type="module" src={url("playground/main.js")}></script>
+</Base>

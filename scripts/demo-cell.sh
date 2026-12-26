@@ -140,7 +140,7 @@ print(*(one.getsockname()[1] for one in held))
 socket_of() { echo "127.0.0.1:$(cut -d' ' -f"$1" <<<"$ports")"; }
 numbers_of() { socket_of "$((5 + $1))"; }
 PAROS_CELL=$(for n in $MACHINES; do socket_of "$n"; done | paste -sd,)
-export PAROS_CELL
+export PAROS_CELL PAROS_UNIVERSE=$PAROS_CELL
 # The commands below are the ones of docs/demo.md, as a person types them
 # (scripts/check-demo.sh).
 export PATH="$programs:$PATH"

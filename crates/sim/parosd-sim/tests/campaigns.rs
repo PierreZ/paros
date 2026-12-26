@@ -248,6 +248,33 @@ fn a_machine_that_serves_a_call_for_another_cell_turns_red() {
 }
 
 #[test]
+fn a_machine_that_forgets_the_map_of_the_universe_turns_red() {
+    turn_red(
+        || Campaign::new(Level::Calm, 2).beside(),
+        Break::ForgetsTheMap,
+        &["of the other cell: Err(Refused(UnknownTenant))"],
+    );
+}
+
+#[test]
+fn a_controller_that_creates_for_the_other_cell_turns_red() {
+    turn_red(
+        || Campaign::new(Level::Calm, 2).beside(),
+        Break::CreatesForAnyCell,
+        &["place: the controller of "],
+    );
+}
+
+#[test]
+fn a_client_that_keeps_its_map_turns_red() {
+    turn_red(
+        || Campaign::new(Level::Calm, 2).beside(),
+        Break::KeepsItsMap,
+        &["for a client: the namespace is in another cell"],
+    );
+}
+
+#[test]
 fn an_empty_machine_with_no_cell_id_that_enters_the_other_cell_turns_red() {
     turn_red(
         || Campaign::new(Level::Wipe, 2).beside(),
@@ -444,6 +471,14 @@ fn a_controller_that_gives_no_seat_turns_red() {
 #[test]
 fn a_controller_that_books_no_journal_turns_red() {
     turns_red(Level::Calm, Break::NeverBooks, &["whole: a new journal: "]);
+}
+
+/// A cell whose controller gets no record after the last window of faults is red.
+#[test]
+fn a_cell_that_never_heals_after_the_faults_turns_red() {
+    let campaign = || Campaign::new(Level::Calm, CONTROL_ROUND).in_waves();
+    let rules = ["whole: one controller: liveness: a settled journal did not take a write"];
+    turn_red(campaign, Break::StopsAfterTheFaults, &rules);
 }
 
 #[test]

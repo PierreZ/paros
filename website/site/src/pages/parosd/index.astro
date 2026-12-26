@@ -1,28 +1,34 @@
 ---
-// parosd (#1439 (the parosd page group)): what the service will be, the goals of
-// paros, and how to run the version before the rewrite at the tag. The design of
-// the service is at commit 7c5f3ab (docs/architecture/); the page links it and
-// copies no rule.
+// parosd (#1439 (the parosd page group)): what the service is, how to run a cell,
+// the goals of paros, and the version before the rewrite at the tag. The larger
+// design is at commit 7c5f3ab (docs/architecture/); the page links it and copies
+// no rule.
 import Doc from "../../layouts/Doc.astro";
 import { REPO, url } from "../../nav";
-import { goals, spelled } from "../../lib/source.mjs";
+import { excerpt, goals, repoFile, spelled } from "../../lib/source.mjs";
 // The goals, read from the table "The goals" of docs/design/goals.md.
 const GOALS = goals();
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 const TAG = `${REPO}/tree/v0.2.0-alpha.1`;
 const A = `${REPO}/tree/7c5f3ab7ced44060aa6c352e1c66cf891621ee6d/docs/architecture`;
+// The command of the walk-through, read from it.
+const RUN = excerpt(repoFile("docs/demo.md"), "nix run .#compose", "```").replace(/\n```$/, "");
+const DEMO = `${REPO}/blob/main/docs/demo.md`;
 const GOALS_MD = `${REPO}/blob/main/docs/design/goals.md`;
 ---
-<Doc title="parosd" kicker="parosd · not built" section="parosd/" status="parosd"
-  description="The journal service that paros is for: one binary on the machines of a cell, many tenants, and a cell that heals itself. Its design is written; its code is not built.">
-  <h2 id="what">What it will be</h2>
-  <p>One binary, <code>parosd</code>, on the machines of a cell. It serves journals to many
-  tenants with four calls: <code>Write</code>, <code>Read</code>, <code>Truncate</code> and
-  <code>SetLeader</code>. When a disk or a machine is lost, the cell heals with no operator.</p>
-  <p>Its state lives in journals, and agreement comes from the flavors of
-  <a href={url("consensus/")}><code>paros-consensus</code></a>. The first step is one cell that
-  heals itself, in simulation. The larger design is parked at
-  <a href={A}>commit <code>7c5f3ab</code></a>.</p>
+<Doc title="parosd" kicker="parosd · one cell" section="parosd/"
+  description="The journal service of paros: one binary on the nodes of a cell, many tenants, and a cell that heals itself.">
+  <h2 id="what">What it is</h2>
+  <p>One binary, <code>parosd</code>, on the nodes of a cell. It serves journals to many
+  tenants: a journal is an ordered, durable list of records. When a node loses its disk, the
+  cell moves its journals to other nodes with no operator.</p>
+  <p>The state of the cell lives in journals too, and agreement comes from the flavors of{" "}
+  <a href={url("consensus/")}><code>paros-consensus</code></a>.</p>
+
+  <h2 id="run">Run a cell</h2>
+  <p><a class="btn primary" href={url("playground/")}>▶ In this browser</a></p>
+  <p>Or in a clone of paros on Linux, with Nix and Docker. <a href={DEMO}><code>docs/demo.md</code></a> is the walk-through.</p>
+  <pre><code>{RUN}</code></pre>
 
   <h2 id="goals">The goals</h2>
   <p>{cap(spelled(GOALS.length))} goals say what paros is for. Each rule of the design comes from
@@ -33,8 +39,9 @@ const GOALS_MD = `${REPO}/blob/main/docs/design/goals.md`;
 
   <aside class="callout" data-tag="What it does not do">
     <ul>
-      <li>parosd is not built. Of its parts, the tree holds the consensus core, its proofs, the journal controller, the journal library, a state kept on a journal, the cell rules (<code>paros-control</code>), its calls (<code>paros-protocol</code>), its client (<code>paros-client</code>, <code>parosctl</code>) and the Biscuit tokens (<code>paros-authz-biscuit</code>).</li>
-      <li>No page here shows a run of parosd. The layers, the machines, the tokens and the universe are in the parked design (<a href={`${A}/04-roles.md`}><code>04-roles.md</code></a> and the <code>03-*</code> files).</li>
+      <li>paros is a learning project, not for production.</li>
+      <li>One cell only. The design of many cells is parked at <a href={A}>commit <code>7c5f3ab</code></a>.</li>
+      <li>No TLS and no credential, and no command deletes a journal.</li>
     </ul>
   </aside>
 

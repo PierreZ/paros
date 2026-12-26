@@ -172,6 +172,9 @@ pub enum Break {
     NeverSeats,
     /// No record that creates a journal lands, and the controller gets no answer.
     NeverBooks,
+    /// Once the faults stopped, no record of a controller lands, and the
+    /// controller gets no answer: the cell never heals.
+    StopsAfterTheFaults,
     /// The controller books a new journal with no spares, one time in two.
     FewSpares,
     /// The controller books a new journal with a member on a machine that lost
@@ -201,6 +204,14 @@ pub enum Break {
     /// "wall" sees it on the seeds where the stranger asks during the faults, and "one
     /// state" on the other ones.
     ForgetsTheNamespace,
+    /// A machine never takes the map of the two cells, so it says that a namespace of the
+    /// other cell does not exist. It needs a second cell.
+    ForgetsTheMap,
+    /// A controller that creates something in a namespace of the other cell. It needs a
+    /// second cell.
+    CreatesForAnyCell,
+    /// A client of a universe that never reads the map again. It needs a second cell.
+    KeepsItsMap,
     /// The controller does not look at the owner of a tenant, so a person creates in
     /// the tenant `paros`. The harness changes the tenant of the question: it shows
     /// that the judge sees such an answer. The check itself has its tests in
@@ -293,6 +304,7 @@ impl Break {
             | Self::LeavesDeclared
             | Self::NeverSeats
             | Self::NeverBooks
+            | Self::StopsAfterTheFaults
             | Self::FewSpares
             | Self::BooksLost
             | Self::NeverTruncates
@@ -302,6 +314,9 @@ impl Break {
             | Self::ListsAnOldState
             | Self::ServesAnyCell
             | Self::ForgetsTheNamespace
+            | Self::ForgetsTheMap
+            | Self::CreatesForAnyCell
+            | Self::KeepsItsMap
             | Self::ServesAnyOwner
             | Self::WritesToAnyOwner
             | Self::NamesNoCell

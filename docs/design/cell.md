@@ -21,6 +21,7 @@ The crates of a cell have the shape of those of FoundationDB:
 | `paros-client` | the client: tenants, create, list, open, the writer of a journal | `fdbclient` |
 | `parosd` | the machine | `fdbserver` |
 | `parosctl` | the commands and what they print | `fdbcli` |
+| `paros-bench` | the load generator | `mako` |
 
 The rules are a crate of their own because the controller, the machine, the
 client and the simulation all use them, and none of them needs the network to
@@ -70,9 +71,10 @@ test them.
   and of the controller carries the id of the cell, and a machine that has a plan
   refuses a call that carries another id or none (`OtherCell`). So an address of
   another cell in a list never gives a wrong answer, and never registers a
-  machine in the wrong cell. Two calls carry no id. `WhereIs` answers with the
+  machine in the wrong cell. Three calls carry no id. `WhereIs` answers with the
   id, and a client that has none learns it there. `Formation` gives the plan to a
-  machine that has none. A client keeps the first id that it learned, so when
+  machine that has none. `Map` gives the map that says which cell has a namespace
+  (`docs/design/universe.md`). A client keeps the first id that it learned, so when
   its list mixes two cells and it names no id, the first machine that answers
   chooses the cell.
 - **A machine can name its cell.** `parosd --cell-id` starts a machine for one

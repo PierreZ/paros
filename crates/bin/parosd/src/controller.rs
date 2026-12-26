@@ -62,6 +62,7 @@ use prost::Message;
 use crate::events::Office;
 use crate::machine::{MachineError, Settings};
 use crate::metrics::{CONTROLLER, Called, Caller};
+use crate::place::Maps;
 use crate::watch::{CellJournal, Watch};
 use crate::{answer, journal};
 use create::{Asked, Declared};
@@ -79,6 +80,8 @@ pub struct Machinery<'a, P: RpcProviders, W> {
     /// How the controller asks the other machines. They know their cell
     /// ([`Calls::cell`]).
     pub calls: &'a Calls<P>,
+    /// The newest map of the universe that the machine has.
+    pub maps: &'a Maps,
     /// How the machine runs.
     pub settings: &'a Settings,
     /// What sees the calls of the controller.
@@ -133,7 +136,11 @@ pub async fn run_cell_controller<P: RpcProviders, W: Watch>(
     let cell = on.calls.cell().expect("a controller has a cell");
     let candidate = Candidate {
         on,
-        server: Requests { server, cell },
+        server: Requests {
+            server,
+            cell,
+            maps: on.maps.clone(),
+        },
         control: &control.0,
         formed: &formed,
     };
@@ -166,13 +173,14 @@ fn election_ended(error: &ElectionError) -> MachineError {
 struct Requests {
     server: CellControllerServer,
     cell: CellId,
+    maps: Maps,
 }
 
 /// A request to the controller, and who asked.
 type Request<'a, P, W> = (CallerOf<'a, P, W>, CellControllerRequest);
 
 impl Requests {
-    /// The next request for this cell. One for another cell gets its answer here.
+    /// The next request that this cell serves. Every other one gets its answer here.
     async fn next<'a, P: RpcProviders, W: Watch>(
         &mut self,
         on: &Machinery<'a, P, W>,
@@ -180,7 +188,9 @@ impl Requests {
         loop {
             let request = self.server.next().await?;
             let caller = on.caller_of(&request);
-            if let Some(request) = answer::controller_of(self.cell, request, caller) {
+            let newest = self.maps.newest();
+            let request = answer::controller_of(self.cell, newest.as_deref(), request, caller);
+            if let Some(request) = request {
                 return Some(request);
             }
         }

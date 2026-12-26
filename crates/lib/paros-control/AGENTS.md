@@ -39,6 +39,8 @@ paros-journal for `JournalConfig` and its types, never for a task.
   bookings of the control journal and of the journal of the election. `src/cell/id.rs` → the names
   and the ids. `src/cell/bytes.rs` → the bytes, version 3, by hand: a pure
   crate has no serde. A reader is total.
+- `src/universe.rs` → `Map`, `Bucket`, `Reason`: which cell has a namespace. The hash of a
+  bucket never changes.
 - `examples/cell.rs` → the one example, run by the `checks` job.
 - `src/cell/tests.rs` → the rules that need more shapes than
   `Shape::CELL`.
