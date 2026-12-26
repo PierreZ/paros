@@ -49,7 +49,8 @@ If you think that a case needs an exception, stop and ask Pierre. Do not add the
 - **Finish the work.** Work through ordinary obstacles (an error, a timeout, a failing tool).
   Stop only when the task needs Pierre, or the blocker is deliberate. Then say what you found.
 - **Never merge on red.** A PR merges on green CI and after an okay review. Fix the red in
-  the PR or in its own PR. A force-push or a delete on a branch you did not create needs
+  the PR or in its own PR. On `main` one set of campaigns runs at a time: a `campaigns`
+  job that GitHub cancelled there before its `build` started is normal and is not a red. A force-push or a delete on a branch you did not create needs
   Pierre's go-ahead.
 - **The builder never grades its own code.** An independent reviewer (a fresh agent or a
   person) gets the diff, the PR description and `main`, never the builder's chat. It follows
