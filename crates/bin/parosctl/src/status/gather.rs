@@ -21,6 +21,7 @@ use paros_client::{
     Client, ClientError, Description, JournalHandle, MachineId, Named, Owner, Patience, Seq,
     TenantName, UniverseId, Who,
 };
+use paros_control::cell::health::TaskHealth;
 use paros_journal::handle::{CallError, Page};
 use paros_protocol::{Health, HealthReply, MachinesRequest};
 
@@ -160,6 +161,7 @@ pub(crate) async fn gather_about<P: RpcProviders>(
         machines: None,
         controller: None,
         named: Controller::Unknown,
+        heard: BTreeMap::new(),
         control: JournalFact::default(),
         election: JournalFact::default(),
         tenants: None,
@@ -195,7 +197,25 @@ pub(crate) async fn gather_about<P: RpcProviders>(
         let more = more.into_iter().filter(|at| !asked.contains_key(at));
         // One that was too slow has a second chance.
         let more = more.chain(slow);
-        asked.extend(who(client, more, limits.answer).await);
+        let silent = controller.iter().flat_map(|one| &one.health);
+        let silent = silent.filter(|(_, health)| **health == Health::Silent);
+        // One that is gone gave no answer before, and it costs no second wait.
+        let silent = silent.filter_map(|(id, _)| {
+            let at = machines.as_ref()?.get(id)?.socket;
+            let can_answer = match asked.get(&at) {
+                Some(Asked::Is(other)) => other == id,
+                Some(Asked::Late | Asked::Answers) | None => true,
+                Some(Asked::Silent | Asked::OtherCell(_)) => false,
+            };
+            can_answer.then_some((*id, at))
+        });
+        let last = Until {
+            end: time.timer().saturating_add(limits.answer),
+            client: client.reaching(Vec::new(), TRY),
+        };
+        let (more, still) = join(who(client, more, limits.answer), heard(&last, silent)).await;
+        asked.extend(more);
+        facts.heard = still;
         (facts.machines, facts.controller, facts.tenants) = (machines, controller, tenants);
         facts.named = named;
         facts.universe = universe;
@@ -305,6 +325,35 @@ async fn machines<P: RpcProviders>(near: &Until<P>) -> Option<BTreeMap<MachineId
         Some((MachineId(one.machine), fact))
     };
     reply.ok()?.machines.into_iter().map(fact).collect()
+}
+
+/// The machines of `silent` that still answer, each with its tasks whose store is gone.
+/// The controller called them silent, so only an answer that comes after that counts.
+async fn heard<P: RpcProviders>(
+    until: &Until<P>,
+    silent: impl Iterator<Item = (MachineId, SocketAddr)>,
+) -> BTreeMap<MachineId, BTreeSet<String>> {
+    let calls = until.client.calls();
+    let time = calls.providers().time();
+    let ask = |(id, at)| {
+        until.get(async move {
+            // The network can refuse a try with no fault of the machine.
+            loop {
+                if let Some(report) = calls.report(at, until.left()).await {
+                    return (id, report);
+                }
+                let _ = time.sleep(TRY.pause).await;
+            }
+        })
+    };
+    let said = join_all(silent.map(ask)).await.into_iter().flatten();
+    let said = said.filter(|(id, report)| report.machine == *id);
+    said.map(|(id, report)| {
+        let lost = report.tasks.into_iter();
+        let lost = lost.filter(|(_, health)| *health == TaskHealth::Lost);
+        (id, lost.map(|(name, _)| name).collect())
+    })
+    .collect()
 }
 
 /// The controller that a machine names, when it answers as the controller.
