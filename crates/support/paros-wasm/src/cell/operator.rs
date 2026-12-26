@@ -62,14 +62,15 @@ const STOPPED: u8 = 130;
 /// Runs one command to its end, as `main` of `parosctl` does, and gives its exit
 /// status.
 async fn run(shared: &Shared, ctx: &SimContext, command: u32, mut cli: Cli) -> u8 {
+    let nodes = || (1..=NODES).map(socket).collect();
     if cli.reach.machines.is_empty() {
-        cli.reach.machines = (1..=NODES).map(socket).collect();
+        cli.reach.machines = nodes();
     }
     // A new cell names each of its nodes.
     if let Command::Cell(CellCommand::Init(cell)) = &mut cli.command
         && cell.machines.is_empty()
     {
-        cell.machines.clone_from(&cli.reach.machines);
+        cell.machines = nodes();
     }
     if cli.reach.listen.is_none() {
         cli.reach.listen = format!("{}:0", ctx.my_ip()).parse().ok();

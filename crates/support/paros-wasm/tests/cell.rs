@@ -392,6 +392,9 @@ fn a_request_that_is_not_possible_is_refused_with_its_bound() {
 #[test]
 fn a_quoted_record_keeps_its_signs_and_a_command_has_an_exit_status() {
     let mut page = Page::new(6);
+    // A new cell names each of its nodes, also when the line names one for the rest.
+    let (formed, note) = page.run("cell init --universe 10.0.1.1:4500");
+    assert!(formed.contains("5 nodes"), "{formed}{note}");
     page.until("tenant create acme", "acme");
     page.until(
         "journal create acme/default/orders",

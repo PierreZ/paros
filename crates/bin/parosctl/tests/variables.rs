@@ -154,7 +154,10 @@ fn a_reader_of_stderr_that_left_changes_no_exit_code() {
         let (reader, writer) = std::io::pipe().expect("a pipe");
         drop(reader);
         let mut parosctl = Command::new(env!("CARGO_BIN_EXE_parosctl"));
-        let parosctl = parosctl.args(arguments).env_remove("PAROS_CELL");
+        let parosctl = parosctl
+            .args(arguments)
+            .env_remove("PAROS_CELL")
+            .env_remove("PAROS_UNIVERSE");
         let ended = parosctl.stderr(writer).status().expect("parosctl starts");
         assert_eq!(ended.code(), Some(2), "{arguments:?}");
     }
