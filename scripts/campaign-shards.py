@@ -49,10 +49,19 @@ def read_seconds(text: str) -> dict[Test, float]:
     return seconds
 
 
+def plain(text: str) -> str:
+    """`text` without the color codes of a terminal."""
+    return re.sub(r"\x1b\[[0-9;]*m", "", text)
+
+
 def read_list(text: str) -> list[Test]:
-    """The tests of a `cargo nextest list --message-format oneline`."""
+    """The tests of a `cargo nextest list --message-format oneline`.
+
+    CI sets `CARGO_TERM_COLOR=always`, so nextest colors each name: the colors
+    are not part of a name.
+    """
     tests = []
-    for line in text.splitlines():
+    for line in plain(text).splitlines():
         if line.strip():
             binary, test = line.split()
             tests.append((binary, test))
@@ -109,6 +118,7 @@ def self_test() -> None:
     assert dealt[0][0] == tests[19]
     assert read_seconds(learn("x PASS [  12.4s] ( 3/20) a::b c::d\n")) == {("a::b", "c::d"): 12.0}
     assert read_list("a::b c\na::b d\n") == [("a::b", "c"), ("a::b", "d")]
+    assert read_list("\x1b[35;1ma::b\x1b[0m \x1b[34;1mc\x1b[0m\n") == [("a::b", "c")], "colors are no name"
     print("campaign-shards: the deal is right")
 
 
@@ -119,7 +129,7 @@ def main() -> None:
         case ["count", *args] if len(args) == 2:
             print(len(shard_of(args)))
         case ["learn"]:
-            SECONDS.write_text(learn(re.sub(r"\x1b\[[0-9;]*m", "", sys.stdin.read())))
+            SECONDS.write_text(learn(plain(sys.stdin.read())))
         case ["self-test"]:
             self_test()
         case _:
