@@ -1,0 +1,107 @@
+use std::cell::Cell;
+use std::future::{pending, ready};
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use futures::FutureExt as _;
+use futures::future::Either;
+
+use moonpool_core::TokioTimeProvider;
+use paros_client::{CellId, Named};
+
+use super::super::Asked;
+use super::{ANSWER, Controller, Limits, READS, every, named, until_one};
+
+/// 100 journals answer no read, and the last one is still read.
+#[test]
+fn a_silent_journal_takes_no_place_of_another() {
+    let read = Cell::new(false);
+    let each = (0..=100).map(|n| {
+        if n < 100 {
+            Either::Left(pending())
+        } else {
+            Either::Right(ready(()).inspect(|()| read.set(true)))
+        }
+    });
+    assert_eq!(every(READS, each).now_or_never(), None);
+    assert!(read.get());
+}
+
+/// A machine that just started names no controller, and the one that another machine
+/// names is slow.
+#[test]
+fn a_controller_that_had_little_time_is_not_gone() {
+    let at = "10.0.0.2:4500".parse().expect("an address");
+    let said = || vec![Named::Silent(at), Named::None];
+    assert_eq!(named(said(), true), (Controller::Unknown, None));
+    // The one that knows it can also be the one that is slow.
+    let slow = vec![Named::None, Named::Unknown];
+    assert_eq!(named(slow, true), (Controller::Unknown, None));
+    let all = vec![Named::None, Named::None];
+    assert_eq!(named(all, true), (Controller::None, None));
+    assert_eq!(named(said(), false), (Controller::Silent(at), None));
+}
+
+fn at(node: u8) -> SocketAddr {
+    SocketAddr::from(([10, 0, 0, node], 4500))
+}
+
+/// What the nodes 1 and 2 say when `parosctl` has `total`. Each try hears the answer
+/// that `says` gives for its node, after that time.
+async fn heard(total: u64, mut says: impl FnMut(SocketAddr) -> (u64, Asked)) -> Vec<Asked> {
+    let ask = |socket, within: Duration| {
+        let (after, asked) = says(socket);
+        async move {
+            let after = Duration::from_millis(after);
+            tokio::time::sleep(after.min(within)).await;
+            let silent = if within < ANSWER {
+                Asked::Late
+            } else {
+                Asked::Silent
+            };
+            (socket, if after < within { asked } else { silent })
+        }
+    };
+    let limits = Limits::within(Duration::from_secs(total));
+    let nodes = [at(1), at(2)].into_iter();
+    let asked = until_one(&TokioTimeProvider::new(), nodes, limits, ask).await;
+    asked.into_values().collect()
+}
+
+/// A slow node is heard with each limit that gives it the time. More time never makes
+/// an outage of it.
+#[tokio::test(start_paused = true)]
+async fn a_slow_node_is_no_outage() {
+    for total in 3..12 {
+        let slow = |_| (1300, Asked::Answers);
+        let asked = heard(total, slow).await;
+        assert!(asked.contains(&Asked::Answers), "{total} s: {asked:?}");
+        let gone = heard(total, |_| (60_000, Asked::Answers)).await;
+        assert_eq!(gone, [Asked::Silent; 2], "{total} s");
+    }
+    let gone = heard(1, |_| (60_000, Asked::Answers)).await;
+    assert_eq!(gone, [Asked::Late; 2]);
+}
+
+/// A node of another cell is not lost while the others are asked on.
+#[tokio::test(start_paused = true)]
+async fn another_cell_is_heard_once() {
+    let other = Asked::OtherCell(CellId(7));
+    let says = |socket| {
+        if socket == at(1) {
+            (10, other)
+        } else {
+            (60_000, other)
+        }
+    };
+    assert_eq!(heard(6, says).await, [other, Asked::Silent]);
+    // The network loses the first try to each node. It ends after the second one.
+    for total in 3..12 {
+        let mut tries = 0;
+        let lost_first = |_| {
+            tries += 1;
+            (if tries > 2 { 10 } else { 60_000 }, other)
+        };
+        assert_eq!(heard(total, lost_first).await, [other; 2], "{total} s");
+    }
+}
