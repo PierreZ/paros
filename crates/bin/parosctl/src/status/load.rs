@@ -1,6 +1,7 @@
 //! How `status` prints the load of a node: in the line of a node of the cell, in the
-//! section of one node, and in the JSON. A number that the node does not know is
-//! `unknown` or `null`, and never zero.
+//! section of one node, and in the JSON. A number that the node did not
+//! measure is absent, `not measured` or `null`, and never zero. It is not `unknown`: that
+//! word says that a longer `--timeout` can help.
 
 use paros_control::cell::{Load, Room};
 use serde_json::{Value as Json, json};
@@ -18,15 +19,14 @@ pub(super) fn facts(line: &MachineLine) -> Vec<String> {
     let Some(load) = line.load.as_ref().filter(|_| !is_old(line)) else {
         return Vec::new();
     };
-    let [cpu, disk] = [load.process_cpu, load.disk_busy].map(percent);
-    vec![
-        format!("cpu {cpu}"),
-        format!("disk {disk}"),
-        format!(
-            "{} free",
-            load.disk.map_or_else(unknown, |disk| bytes(disk.free))
-        ),
-    ]
+    let share = |name, share: Option<u32>| share.map(|share| format!("{name} {}", percent(share)));
+    let free = load.disk.map(|disk| format!("{} free", bytes(disk.free)));
+    let all = [
+        share("cpu", load.process_cpu),
+        share("disk", load.disk_busy),
+        free,
+    ];
+    all.into_iter().flatten().collect()
 }
 
 /// The section of the load of one node: its title, and a value for each name.
@@ -37,22 +37,24 @@ pub(super) fn section(line: &MachineLine) -> Option<(&'static str, [(&'static st
     } else {
         "Load"
     };
+    let share = |share: Option<u32>| share.map_or_else(not_measured, percent);
     let room = |room: Option<Room>| {
-        room.map_or_else(unknown, |room| {
+        room.map_or_else(not_measured, |room| {
             format!("{} free of {}", bytes(room.free), bytes(room.total))
         })
     };
+    let of_one_core = |share| format!("{} of one core", percent(share));
     let lines = [
         (
             "CPU of parosd",
-            format!("{} of one core", percent(load.process_cpu)),
+            load.process_cpu.map_or_else(not_measured, of_one_core),
         ),
-        ("CPU of the machine", percent(load.machine_cpu)),
-        ("Disk busy", percent(load.disk_busy)),
+        ("CPU of the machine", share(load.machine_cpu)),
+        ("Disk busy", share(load.disk_busy)),
         ("Disk space", room(load.disk)),
         (
             "Memory of parosd",
-            load.process_memory.map_or_else(unknown, bytes),
+            load.process_memory.map_or_else(not_measured, bytes),
         ),
         ("Memory of the machine", room(load.memory)),
     ];
@@ -91,17 +93,16 @@ pub(super) fn json(line: &MachineLine) -> Json {
     })
 }
 
-fn unknown() -> String {
-    "unknown".to_owned()
+fn not_measured() -> String {
+    "not measured".to_owned()
 }
 
 /// A share in thousandths, as a person reads it. Some work is never `0%`.
-fn percent(share: Option<u32>) -> String {
+fn percent(share: u32) -> String {
     match share {
-        None => unknown(),
-        Some(0) => "0%".to_owned(),
-        Some(1..10) => "<1%".to_owned(),
-        Some(share) => format!("{}%", share / 10),
+        0 => "0%".to_owned(),
+        1..10 => "<1%".to_owned(),
+        share => format!("{}%", share / 10),
     }
 }
 
@@ -142,16 +143,7 @@ mod tests {
             sizes,
             ["0 B", "999 B", "1.0 kB", "28.9 GB", "270 GB", "9.9 TB"]
         );
-        let shares = [
-            None,
-            Some(0),
-            Some(1),
-            Some(9),
-            Some(10),
-            Some(999),
-            Some(2800),
-        ];
-        let shares = shares.map(percent);
-        assert_eq!(shares, ["unknown", "0%", "<1%", "<1%", "1%", "99%", "280%"]);
+        let shares = [0, 1, 9, 10, 999, 2800].map(percent);
+        assert_eq!(shares, ["0%", "<1%", "<1%", "1%", "99%", "280%"]);
     }
 }

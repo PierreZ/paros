@@ -2,8 +2,8 @@
 //!
 //! The text has the layout of `status` in `fdbcli` ([`Page`]), and the JSON has
 //! the same facts. A fact that nobody could say is `unknown` in the text and
-//! `null` in the JSON. A value that no call gives, such as the load of a disk, is
-//! in neither.
+//! `null` in the JSON. The load of a node is what it
+//! measured (`load.rs`).
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;

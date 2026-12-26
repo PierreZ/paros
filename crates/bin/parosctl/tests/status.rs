@@ -312,11 +312,11 @@ Data:
   Fewest spares left     - 0
 
 Node details:
-  10.0.0.1:4500          (up; 5 journals)
-  10.0.0.2:4500          (up; 5 journals; controller)
+  10.0.0.1:4500          (up; 5 journals; cpu 4%; disk <1%; 28.9 GB free)
+  10.0.0.2:4500          (up; 5 journals; controller; cpu 4%; disk <1%; 28.9 GB free)
   10.0.0.3:4500          (up; 5 journals)
   10.0.0.4:4500          (DOWN; 5 journals)
-  10.0.0.5:4500          (up; 5 journals)
+  10.0.0.5:4500          (up; 5 journals; cpu 4%; disk <1%; 28.9 GB free)
 ";
     assert_eq!(text, expected);
     assert_eq!(json["state"], "healing");
@@ -324,8 +324,23 @@ Node details:
     assert_eq!(json["universe"], "0000000000000a11");
     assert_eq!(json["can_lose_nodes"], 0);
     assert_eq!(json["controller"], "10.0.0.2:4500");
-    let four = json!({"node": "10.0.0.4:4500", "state": "down", "journals": 5});
+    let four = json!({
+        "node": "10.0.0.4:4500", "state": "down", "journals": 5,
+        "load": {
+            "is_old": true, "parosd_cpu_percent": 4.4, "parosd_run_loop_percent": 3.0,
+            "machine_cpu_percent": 10.5, "disk_busy_percent": 0.3, "disk_operations": 1,
+            "disk": {"free_bytes": 28_991_029_248_u64, "total_bytes": 270_553_174_016_u64},
+            "parosd_memory_bytes": 81_000_000,
+            "memory": {"free_bytes": 15_100_000_000_u64, "total_bytes": 16_800_000_000_u64},
+        },
+    });
     assert_eq!(json["nodes"][3], four);
+    // Node 3 measured nothing, and that is no zero.
+    let three = &json["nodes"][2]["load"];
+    assert_eq!(three["is_old"], false);
+    for name in ["parosd_cpu_percent", "disk_busy_percent", "disk", "memory"] {
+        assert!(three[name].is_null(), "{three}");
+    }
     let users = json!({
         "journal": "acme/default/users", "state": "healing", "can_lose_nodes": 0, "spares": 1,
         "reason": "a spare takes the place of a member that is down or lost its disk",
@@ -371,6 +386,14 @@ Node:
   State                  - DOWN
   Controls the cell      - no
   Journals               - 5
+
+Load, when the node last answered:
+  CPU of parosd          - 4% of one core
+  CPU of the machine     - 10%
+  Disk busy              - <1%
+  Disk space             - 28.9 GB free of 270 GB
+  Memory of parosd       - 81.0 MB
+  Memory of the machine  - 15.1 GB free of 16.8 GB
 
 Role details:
   paros/cell-00000000000000ce/control  (spare acceptor; spare matchmaker)
@@ -1097,7 +1120,7 @@ fn a_list_that_no_machine_gave_is_never_an_available_cell() {
         assert_eq!(issues(&facts), [unknown]);
         let (text, json) = answer(&facts);
         assert!(
-            text.contains("10.0.0.1:4500          (up; journals unknown)"),
+            text.contains("10.0.0.1:4500          (up; journals unknown; cpu 4%;"),
             "{text}"
         );
         assert_eq!(json["every_journal_is_known"], false);
@@ -1742,4 +1765,29 @@ fn a_journal_says_who_writes_it() {
         assert!(of.text.contains(&line), "{}", of.text);
         assert_eq!(of.json["writer"], json);
     }
+}
+
+#[test]
+fn a_node_says_only_the_load_that_it_measured() {
+    let node = |facts: &Facts, n| {
+        let (answer, _) = view(&Level::Node { node: socket(n) }, facts).expect("an answer");
+        answer
+    };
+    // It is up, and it measured nothing: no longer time gives more.
+    let mut facts = well();
+    let three = node(&facts, 3);
+    assert!(three.text.contains("\nLoad:\n"), "{}", three.text);
+    let absent = three.text.matches("- not measured\n").count();
+    assert_eq!(absent, 6, "{}", three.text);
+    assert!(!three.has_unknown());
+    // No controller gave its load.
+    facts
+        .controller
+        .as_mut()
+        .expect("a controller")
+        .load
+        .clear();
+    let one = node(&facts, 1);
+    assert!(!one.text.contains("Load"), "{}", one.text);
+    assert!(one.json["load"].is_null());
 }
