@@ -171,6 +171,40 @@ fn a_truncation_below_the_target_keeps_the_record_a_retry_above_it_reads() {
     assert_eq!(rebooted.journal(), r.journal());
 }
 
+/// The fold notes the lowest position that the retries of a slot read, and
+/// nothing for a write that no slot below can hold: one that is accepted,
+/// ahead of the journal, or truncated before its slot.
+#[test]
+fn the_fold_notes_the_lowest_retry_of_a_slot() {
+    let batch = |writes: &[(u64, &[u8])]| {
+        let requests = writes
+            .iter()
+            .flat_map(|(seq, bytes)| write(*seq, &[*bytes]).requests().to_vec());
+        Command::Batch(requests.collect())
+    };
+    let r = replica(&[
+        claim(),
+        write(0, &[b"a"]),
+        write(1, &[b"b"]),
+        write(9, &[b"z"]),              // ahead of the journal
+        batch(&[(1, b"b"), (0, b"a")]), // two retries
+        batch(&[(2, b"c"), (2, b"c")]), // accepted, then again in its own slot
+        truncate_to(1, 1),
+        write(0, &[b"a"]), // truncated before its slot
+        write(1, &[b"b"]),
+    ]);
+    let noted: Vec<_> = r.retries.iter().map(|(slot, seq)| (*slot, *seq)).collect();
+    assert_eq!(noted, [(Slot(4), Seq(0)), (Slot(8), Seq(1))]);
+}
+
+#[test]
+#[should_panic(expected = "the fold noted every retry that a truncation keeps")]
+fn a_truncation_with_a_forgotten_retry_panics() {
+    let mut r = replica(&retry_below_the_first_record());
+    r.retries.clear();
+    let _ = r.truncate(Slot(2));
+}
+
 #[test]
 #[should_panic(expected = "a truncation keeps every record a retry above it reads")]
 fn a_truncation_between_a_retry_and_its_record_panics() {

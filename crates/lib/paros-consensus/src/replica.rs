@@ -273,6 +273,23 @@ struct Accepted {
     place: usize,
 }
 
+/// The lowest position that a retry in `command` reads, where `before` is the
+/// journal state before its slot. `None` when the slot holds no retry.
+///
+/// A write at or past the journal's position then (accepted, or refused
+/// ahead) is held at its own slot or above, never below it. `before` has the
+/// lowest first position of the batch, so a write that a `Truncate` earlier in
+/// the batch ruled out still counts: a compaction only keeps more. A write
+/// under the unset uuid is never compared with a retained record.
+fn lowest_retry(command: &Command, before: &JournalState) -> Option<Seq> {
+    let writes = command.requests().iter().filter_map(Request::write);
+    writes
+        .filter(|entry| entry.leader.is_set())
+        .map(|entry| entry.seq)
+        .filter(|seq| (before.first_seq..before.next_seq).contains(seq))
+        .min()
+}
+
 /// The replica: chosen log, applied prefix, journal fold. See the module doc.
 #[derive(Clone, Debug)]
 pub struct Replica {
@@ -311,6 +328,12 @@ pub struct Replica {
     /// where the next one starts, and the last one at the head's `next_seq`.
     /// It has one row for each write, so a row is small.
     accepted: VecDeque<Accepted>,
+    /// The retained slots with a retry: a write under a uuid at a position
+    /// that a slot below may hold, which the fold compares with the record
+    /// there. Each has the lowest position that its retries read, so a
+    /// compaction keeps those records ([`Replica::kept_from`]) and reads no
+    /// command to find them.
+    retries: BTreeMap<Slot, Seq>,
     /// A `Truncate` was folded since the last walk: the caller compacts to
     /// [`Replica::compaction_target`] after it.
     truncate_due: bool,
@@ -369,6 +392,7 @@ impl Replica {
             state: sealed,
             history: BTreeMap::new(),
             outcomes: BTreeMap::new(),
+            retries: BTreeMap::new(),
             accepted: VecDeque::new(),
             truncate_due: false,
             compaction_due: false,
@@ -1023,31 +1047,12 @@ impl Replica {
     fn kept_from<L: ChosenLog + ?Sized>(&self, log: &L, mut first: Slot) -> Slot {
         let start = first;
         loop {
+            // The index ascends by slot, so the lowest position of a slot's
+            // retries sits in the lowest slot that they read.
             let needed = self
-                .chosen
-                .range(first..self.folded)
-                .flat_map(|slot| {
-                    // A write at or past the journal's position when its
-                    // slot folded (accepted, or refused ahead) is held at
-                    // its own slot or above (`slot_holding`), never below
-                    // `first`: only a retry below that position can pull
-                    // the floor. The state before the slot keeps the
-                    // lowest first position of its batch, so a write that
-                    // a `Truncate` earlier in the batch ruled out still
-                    // counts: the floor only keeps more.
-                    let at = self.state_at(*slot);
-                    chosen_command(log, *slot)
-                        .1
-                        .requests()
-                        .iter()
-                        .filter_map(Request::write)
-                        // A write under the unset uuid is never compared
-                        // with a retained record.
-                        .filter(|entry| entry.leader.is_set())
-                        .filter(move |entry| entry.seq >= at.first_seq)
-                        .map(|entry| self.slot_holding(log, entry.seq))
-                        .collect::<Vec<_>>()
-                })
+                .retries
+                .range(first..)
+                .map(|(_, position)| self.slot_holding(log, *position))
                 .min()
                 .unwrap_or(first);
             if needed >= first {
@@ -1288,6 +1293,9 @@ impl Replica {
             "the journal fold advances one slot at a time"
         );
         let before = self.state.scalars();
+        if let Some(lowest) = lowest_retry(command, &before) {
+            self.retries.insert(slot, lowest);
+        }
         let mut outcomes = Vec::with_capacity(command.requests().len());
         for (place, request) in command.requests().iter().enumerate() {
             let mut state = std::mem::take(&mut self.state);
@@ -1551,6 +1559,15 @@ impl Replica {
             self.kept_from(log, first) == first,
             "a truncation keeps every record a retry above it reads"
         );
+        // Checked apart from the fold that noted them: the commands name the
+        // same retries.
+        for slot in self.chosen.range(first..self.folded) {
+            let command = chosen_command(log, *slot).1;
+            assert!(
+                self.retries.get(slot).copied() == lowest_retry(command, &self.state_at(*slot)),
+                "the fold noted every retry that a truncation keeps"
+            );
+        }
         let base = self.base_at(log, first);
         // Checked apart from `compaction_target` (#269): every record the
         // dropped prefix accepted lies below the journal's first position.
@@ -1598,6 +1615,7 @@ impl Replica {
         } else {
             self.history.clear();
             self.outcomes.clear();
+            self.retries.clear();
             self.accepted.clear();
             self.state = sealed.clone();
             self.folded = point;
@@ -1640,6 +1658,7 @@ impl Replica {
         self.chosen = self.chosen.split_off(&first);
         self.history = self.history.split_off(&first);
         self.outcomes = self.outcomes.split_off(&first);
+        self.retries = self.retries.split_off(&first);
         let kept = self.accepted.partition_point(|w| w.slot < first);
         self.accepted.drain(..kept);
         // A deque keeps the memory of its longest length.
@@ -1655,6 +1674,10 @@ impl Replica {
         assert!(
             self.outcomes.keys().next().is_none_or(|s| *s >= first),
             "no outcome survives below the floor"
+        );
+        assert!(
+            self.retries.keys().next().is_none_or(|s| *s >= first),
+            "no retry survives below the floor"
         );
     }
 }
