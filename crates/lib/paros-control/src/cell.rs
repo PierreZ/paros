@@ -33,7 +33,7 @@
 //! Every type here is data. The example `examples/cell.rs` runs a cell on
 //! a journal in memory.
 
-mod bytes;
+pub(crate) mod bytes;
 pub mod command;
 pub mod description;
 pub mod health;
