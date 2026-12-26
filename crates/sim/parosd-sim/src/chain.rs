@@ -32,7 +32,9 @@ use journal_sim::operation::{Block, Digest};
 use moonpool_sim::{
     RandomProvider, SimContext, SimProviders, SimulationResult, TimeProvider, in_chaos,
 };
-use paros_client::{Client, ClientError, Journal, JournalError, Patience, Seq, TenantName, Value};
+use paros_client::{
+    Client, ClientError, Journal, JournalError, NamespacePath, Patience, Seq, Value,
+};
 use paros_journal::handle::CallError;
 
 use crate::creator::journal_name;
@@ -84,7 +86,7 @@ pub(crate) struct Chain {
     ctx: SimContext,
     record: Record,
     ledger: Ledger,
-    tenant: TenantName,
+    path: NamespacePath,
     planted: Option<Break>,
 }
 
@@ -118,14 +120,14 @@ impl Chain {
     pub(crate) fn new(
         ctx: &SimContext,
         ledger: Ledger,
-        tenant: TenantName,
+        path: NamespacePath,
         planted: Option<Break>,
     ) -> Self {
         Self {
             ctx: ctx.clone(),
             record: Record::of(ctx),
             ledger,
-            tenant,
+            path,
             planted,
         }
     }
@@ -187,7 +189,7 @@ impl Chain {
         client: &Client<SimProviders>,
         work: impl AsyncFnOnce(Writer<'_>) -> SimulationResult<T>,
     ) -> Ended<T> {
-        let of = client.tenant(self.tenant.clone());
+        let of = client.namespace(self.path.clone());
         let Some((journal, receiving)) = seen(of.journal(&journal_name()).await)? else {
             return Ok(None);
         };
@@ -510,7 +512,12 @@ impl Writer<'_> {
         let up_to = Seq(chain.ctx.random().random_range(1..tail.next.0));
         let me = self.journal.writer().expect("a client with a tail writes");
         chain.ledger.truncates(up_to.0);
-        let ended = self.journal.handle().truncate(me, up_to, tail.next).await;
+        let ended = self
+            .journal
+            .handle()
+            .map_err(failed)?
+            .truncate(me, up_to, tail.next)
+            .await;
         match ended {
             Ok(view) if view.first_seq >= up_to && view.leader == Some(me) => {
                 chain.record.count("chain: truncate");

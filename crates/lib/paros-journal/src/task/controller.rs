@@ -567,11 +567,16 @@ impl<'a, N: Network> Controller<'a, N> {
         }
         let decision = evaluate(&self.view, &spares, &self.policy);
         mark_decision(&decision);
-        if replaces_with_no_leader(&self.view, &self.policy, &decision) {
-            probe!(
+        match replaces_for_campaigns(&self.view, &self.policy, &decision) {
+            Some(Campaigns::NoLeader) => probe!(
                 reachable,
                 "paros-journal: controller: heal the matchmakers with no leader"
-            );
+            ),
+            Some(Campaigns::AboveTheLeader) => probe!(
+                reachable,
+                "paros-journal: controller: heal the matchmakers for a campaign"
+            ),
+            None => {}
         }
         self.pass_leader_fence();
         self.follow(decision).await;
@@ -1229,22 +1234,46 @@ enum Sender {
     Matchmaker(MatchmakerId),
 }
 
-/// Whether `decision` is an order of item M2 of the rules with no leader:
-/// the handover of the set in force while no node reports that it leads. The
-/// handover that finishes a stopped set (item M1) is another order: it can
-/// name the set in force too, while a majority still serves it.
-fn replaces_with_no_leader(view: &View, policy: &Policy, decision: &Decision) -> bool {
+/// Where item M2 of the rules gives an order that a campaign may wait for
+/// ([`replaces_for_campaigns`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Campaigns {
+    /// No node reports that it leads (rule 1).
+    NoLeader,
+    /// A node reports a ballot of another leadership above the leader (rule 2);
+    /// a later step of the round of the leader is its own move.
+    AboveTheLeader,
+}
+
+/// Whether `decision` is an order of item M2 that a campaign may wait for:
+/// the handover of the set in force while no node reports that it leads, or
+/// while a node is above the leader. The handover that finishes a stopped set
+/// (item M1) is another order: it can name the set in force too, while a
+/// majority still serves it.
+fn replaces_for_campaigns(view: &View, policy: &Policy, decision: &Decision) -> Option<Campaigns> {
     let Decision::Order(Order::RunHandover { set, .. }) = decision else {
-        return false;
+        return None;
     };
-    let leads = view
-        .nodes()
+    let fresh = |age: u64| age <= policy.max_age;
+    let stopped = view
+        .matchmakers()
         .values()
-        .any(|aged| aged.age <= policy.max_age && aged.feedback.leading.is_some());
-    let stopped = view.matchmakers().values().any(|aged| {
-        aged.age <= policy.max_age && aged.feedback.stopped && aged.feedback.set == *set
-    });
-    !leads && !stopped && matchmakers_in_force(view, policy).as_ref() == Some(set)
+        .any(|aged| fresh(aged.age) && aged.feedback.stopped && aged.feedback.set == *set);
+    if stopped || matchmakers_in_force(view, policy).as_ref() != Some(set) {
+        return None;
+    }
+    let nodes = || {
+        let fresh = view.nodes().values().filter(|aged| fresh(aged.age));
+        fresh.map(|aged| &aged.feedback)
+    };
+    let leader = nodes().filter(|node| node.leading.is_some());
+    let Some(leads) = leader.map(|node| node.ballot).max() else {
+        return Some(Campaigns::NoLeader);
+    };
+    let above = |node: &paros_consensus::contract::feedback::NodeFeedback| {
+        (node.ballot.round, node.ballot.node) > (leads.round, leads.node)
+    };
+    nodes().any(above).then_some(Campaigns::AboveTheLeader)
 }
 
 /// Marks each decision of the rules of the controller (`paros-controller`):
@@ -2232,13 +2261,20 @@ mod tests {
         let mut view = View::new();
         view.observe_matchmaker(serves(0, true));
         view.observe_matchmaker(serves(1, true));
-        assert!(replaces_with_no_leader(&view, &POLICY, &order), "item M2");
+        let replaces =
+            |view: &View, decision: &Decision| replaces_for_campaigns(view, &POLICY, decision);
+        assert_eq!(replaces(&view, &order), Some(Campaigns::NoLeader));
         let mut led = view.clone();
         led.observe_node(leader(&journal(), 1, [1, 2, 3]));
-        assert!(!replaces_with_no_leader(&led, &POLICY, &order), "a leader");
-        assert!(!replaces_with_no_leader(&view, &POLICY, &Decision::Steady));
+        assert_eq!(replaces(&led, &order), None, "a leader");
+        let mut campaign = leader(&journal(), 2, [1, 2, 3]);
+        campaign.leading = None;
+        campaign.ballot.round += 1;
+        led.observe_node(campaign);
+        assert_eq!(replaces(&led, &order), Some(Campaigns::AboveTheLeader));
+        assert_eq!(replaces(&view, &Decision::Steady), None);
         view.observe_matchmaker(serves(2, false));
-        assert!(!replaces_with_no_leader(&view, &POLICY, &order), "item M1");
+        assert_eq!(replaces(&view, &order), None, "item M1");
     }
 
     /// The decision that orders the move onto `members`, as [`order`] does.

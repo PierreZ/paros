@@ -185,6 +185,9 @@ state.
   does not have it. Every journal of a run has the same name. A stranger asks for
   that name in a tenant with no journal: on half of the seeds while the faults
   run, and on each seed after them.
+- **Paros** (`src/guest.rs`): a person gets a reserved name, or creates or writes
+  something in the tenant `paros`, or the refusal does not name the reason. A
+  guest asks on half of the seeds while the faults run, and on each seed after them.
 - **Cell** (`src/neighbour.rs`): a machine or a controller does a call that names
   another cell, or answers it with anything else than the refusal. Or a machine of one
   cell is in the state of the other one.
@@ -316,7 +319,9 @@ machine (`StatusMistakesTheCell`), says that a machine of another cell is silent
 (`StatusForgetsAnotherCell`), and has no time limit (`StatusHasNoLimit`).
 `OpensByNameAlone` is a machine that opens a journal by its
 name, whatever the tenant. `ServesAnyCell` is a machine that serves a call for another cell:
-the harness changes the id of the call, because `parosd` always checks it. `NamesNoCell` is an empty machine that starts with no cell id and the
+the harness changes the id of the call, because `parosd` always checks it. `ServesAnyOwner` is a controller that creates for a person in the tenant `paros`:
+the harness changes the tenant of the question. `WritesToAnyOwner` is a client that
+does not look at the owner of a journal. `NamesNoCell` is an empty machine that starts with no cell id and the
 addresses of two cells: it enters the first one that answers. `StoresAnotherValue` is a node of the control journal
 whose store holds another value than its vote: the judges of the other journals
 stay green. `ForgetsARecord` is a journal whose nodes answer a read without its last

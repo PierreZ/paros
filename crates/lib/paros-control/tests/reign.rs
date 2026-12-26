@@ -298,7 +298,7 @@ async fn two_controllers<J: Journal + Copy>(journal: J) {
 
     let tenants = new.member.state().expect("the state").tenants();
     let names: Vec<&str> = tenants.keys().map(TenantName::as_str).collect();
-    assert_eq!(names, ["acme", "zeta"]);
+    assert_eq!(names, ["acme", "paros", "zeta"]);
 }
 
 #[test]

@@ -13,8 +13,9 @@ use paros_control::cell::plan::PlanError;
 use paros_control::cell::team::TEAMS_PER_MACHINE;
 use paros_control::cell::{
     BadId, Booking, Cell, CellId, CellIds, Command, Created, Creation, Description, Done, Entry,
-    IndexRole, IndexSeat, JournalEntry, JournalName, MachineId, Manifest, Plan, Refusal, RequestId,
-    Start, Task, TenantId, TenantName, UniverseId, WriteLimits, lost, work,
+    IndexRole, IndexSeat, JournalEntry, JournalName, MachineId, Manifest, NamespaceName,
+    NamespacePath, Owner, Plan, Refusal, RequestId, Start, Task, TenantId, TenantName, UniverseId,
+    WriteLimits, lost, work,
 };
 use paros_journal::config::Role;
 use paros_journal::wire::Members;
@@ -29,7 +30,7 @@ fn plan(machines: u8) -> Plan {
     Plan::new(IDS, first, WriteLimits::DEFAULT).expect("a plan")
 }
 
-/// The cell tenant.
+/// The tenant `paros`.
 const CELL: TenantId = TenantId(0xCE11);
 
 /// The ids of the cell.
@@ -46,6 +47,19 @@ const ACME: TenantId = TenantId(0xACE);
 
 fn tenant(text: &str) -> TenantName {
     TenantName::new(text).expect("a name")
+}
+
+/// The namespace `default` of the tenant `text`.
+fn default_of(text: &str) -> NamespacePath {
+    NamespacePath::default_of(tenant(text))
+}
+
+/// The namespace `text` of the tenant `of`.
+fn namespace(of: &str, text: &str) -> NamespacePath {
+    NamespacePath {
+        tenant: tenant(of),
+        namespace: NamespaceName::new(text).expect("a name"),
+    }
 }
 
 /// The cell of `plan`, with the tenant `acme`.
@@ -68,7 +82,8 @@ fn found(cell: &mut Cell, text: &str, id: TenantId) -> Result<Done, Refusal> {
 
 /// The journal `text` of `acme`.
 fn entry<'a>(cell: &'a Cell, text: &str) -> &'a JournalEntry {
-    &cell.tenants()[&tenant("acme")].journals[&name(text)]
+    let namespace = cell.namespace(&default_of("acme"));
+    &namespace.expect("a namespace").journals[&name(text)]
 }
 
 fn name(text: &str) -> JournalName {
@@ -91,7 +106,13 @@ fn drawn(text: &str) -> JournalId {
 /// answers.
 fn ask(cell: &Cell, text: &str, request: u128) -> Result<Creation<JournalId>, Refusal> {
     let request = RequestId(request);
-    cell.create(&tenant("acme"), &name(text), request, drawn(text), |_| true)
+    cell.create(
+        &default_of("acme"),
+        &name(text),
+        request,
+        drawn(text),
+        |_| true,
+    )
 }
 
 /// Folds `command` at a position that most rules do not read.
@@ -316,7 +337,12 @@ fn the_least_limits_carry_the_largest_command() {
     let machines = (1..=5).map(|n| (MachineId(u64::from(n)), socket(n)));
     let plan = Plan::new(IDS, machines, WriteLimits::LEAST).expect("a plan");
     let cell = formed(&plan);
-    let create = creation(&cell, &"x".repeat(64), u128::MAX).to_bytes();
+    let mut create = creation(&cell, &"x".repeat(64), u128::MAX);
+    let Command::Create { namespace, .. } = &mut create else {
+        panic!("a creation");
+    };
+    *namespace = NamespaceName::new(&"x".repeat(64)).expect("a name");
+    let create = create.to_bytes();
     let least = usize::try_from(WriteLimits::LEAST.bytes).expect("a small limit");
     let chunk = paros_replicated_state_machine::Tunables::DEFAULT.chunk_bytes;
     // Each is one record of the state machine, with its header.
@@ -362,8 +388,8 @@ fn two_tenants_use_one_name() {
     let zeta = TenantId(0x2E7A);
     assert!(found(&mut cell, "zeta", zeta).is_ok());
     let mine = create(&mut cell, "orders");
-    // The same request id too: a request names a journal of its tenant.
-    let (zeta_name, orders) = (tenant("zeta"), name("orders"));
+    // The same request id too: a request names a journal of its namespace.
+    let (zeta_name, orders) = (default_of("zeta"), name("orders"));
     let draw = |id| cell.create(&zeta_name, &orders, RequestId(1), id, |_| true);
     // An id of a journal is new in the cell, not only in the tenant.
     assert_eq!(draw(mine), Err(Refusal::UsedId));
@@ -374,7 +400,7 @@ fn two_tenants_use_one_name() {
     let done = Done::Created(first(JournalId(7)));
     assert_eq!(apply(&mut cell, command), Ok(done));
     for (text, id, journal) in [("acme", ACME, mine), ("zeta", zeta, JournalId(7))] {
-        let opened = cell.open(&tenant(text), &name("orders"));
+        let opened = cell.open(&default_of(text), &name("orders"));
         let opened = opened.expect("a tenant").expect("a journal");
         let booking = opened.booking();
         assert_eq!((booking.tenant, booking.journal), (id, journal));
@@ -385,20 +411,193 @@ fn two_tenants_use_one_name() {
 }
 
 #[test]
+fn two_namespaces_of_a_tenant_use_one_name() {
+    let mut cell = formed(&plan(5));
+    let mine = create(&mut cell, "orders");
+    let (eu, orders) = (namespace("acme", "eu"), name("orders"));
+    // The namespace comes first, for the controller and for the fold.
+    let ask = |cell: &Cell| cell.create(&eu, &orders, RequestId(1), JournalId(7), |_| true);
+    assert_eq!(ask(&cell), Err(Refusal::UnknownNamespace));
+    assert_eq!(cell.open(&eu, &orders), Err(Refusal::UnknownNamespace));
+    let mut early = creation(&cell, "early", 1);
+    if let Command::Create { namespace, .. } = &mut early {
+        *namespace = eu.namespace.clone();
+    }
+    let refused = apply(&mut cell, early);
+    assert_eq!(refused, Err(Refusal::UnknownNamespace));
+
+    let Ok(Creation::Write(born)) = cell.create_namespace(&eu, RequestId(1)) else {
+        panic!("a new namespace");
+    };
+    let known = first(());
+    let done = Ok(Done::CreatedNamespace(known));
+    assert_eq!(apply(&mut cell, born), done);
+    // The same request, and the same name: it is another journal.
+    let Ok(Creation::Write(command)) = ask(&cell) else {
+        panic!("a new name in this namespace");
+    };
+    let created = Ok(Done::Created(first(JournalId(7))));
+    assert_eq!(apply(&mut cell, command), created);
+    for (path, journal) in [(default_of("acme"), mine), (eu, JournalId(7))] {
+        let opened = cell.open(&path, &orders).expect("a namespace");
+        assert_eq!(opened.expect("a journal").booking().journal, journal);
+        let held = &cell.namespace(&path).expect("a namespace").journals;
+        assert_eq!(held.len(), 1, "{path} lists its own journal");
+    }
+    let of_acme = cell.tenants()[&tenant("acme")].journals();
+    let names: Vec<String> = of_acme.map(|(of, one, _)| format!("{of}/{one}")).collect();
+    assert_eq!(names, ["default/orders", "eu/orders"]);
+}
+
+#[test]
+fn a_namespace_is_safe_to_repeat() {
+    let mut cell = formed(&plan(5));
+    let eu = namespace("acme", "eu");
+    let asked = |cell: &Cell, path: &NamespacePath, request| {
+        cell.create_namespace(path, RequestId(request))
+    };
+    let nobody = asked(&cell, &namespace("nobody", "eu"), 1);
+    assert_eq!(nobody, Err(Refusal::UnknownTenant));
+    let record = |request, tenant| Command::CreateNamespace {
+        name: eu.namespace.clone(),
+        request: RequestId(request),
+        tenant,
+    };
+    assert_eq!(asked(&cell, &eu, 1), Ok(Creation::Write(record(1, ACME))));
+    let known = first(());
+    let done = Ok(Done::CreatedNamespace(known));
+    assert_eq!(apply(&mut cell, record(1, ACME)), done);
+    let after = cell.clone();
+    assert_eq!(apply(&mut cell, record(1, ACME)), done);
+    assert_eq!(asked(&cell, &eu, 1), Ok(Creation::Done(known)));
+    assert_eq!(asked(&cell, &eu, 2), Err(Refusal::NameTaken));
+    assert_eq!(apply(&mut cell, record(2, ACME)), Err(Refusal::NameTaken));
+    // The tenant is born with `default`, and nobody makes it again.
+    let taken = asked(&cell, &default_of("acme"), 2);
+    assert_eq!(taken, Err(Refusal::NameTaken));
+    let refused = apply(&mut cell, record(1, TenantId(99)));
+    assert_eq!(refused, Err(Refusal::UnknownTenant));
+    assert_eq!(cell, after);
+}
+
+#[test]
 fn a_journal_needs_a_known_tenant() {
     let mut cell = formed(&plan(5));
-    let (nobody, orders) = (tenant("nobody"), name("orders"));
+    let (nobody, orders) = (default_of("nobody"), name("orders"));
     let asked = cell.create(&nobody, &orders, RequestId(1), JournalId(7), |_| true);
     assert_eq!(asked, Err(Refusal::UnknownTenant));
     assert_eq!(cell.open(&nobody, &orders), Err(Refusal::UnknownTenant));
-    // No client creates a journal in the cell tenant.
     let mut record = creation(&cell, "orders", 1);
-    for unknown in [CELL, TenantId(99)] {
-        if let Command::Create { booking, .. } = &mut record {
-            booking.tenant = unknown;
+    if let Command::Create { booking, .. } = &mut record {
+        booking.tenant = TenantId(99);
+    }
+    assert_eq!(apply(&mut cell, record), Err(Refusal::UnknownTenant));
+}
+
+/// The journals of the cell itself are entries of the state as any other, and
+/// two fields of the state say the difference.
+#[test]
+fn the_cell_has_its_own_journals_in_the_tenant_paros() {
+    let cell = formed(&plan(5));
+    let own = NamespacePath::of_cell(IDS.cell);
+    assert_eq!(own.to_string(), format!("paros/cell-{}", IDS.cell));
+    let names: Vec<&str> = cell.tenants().keys().map(TenantName::as_str).collect();
+    assert_eq!(names, ["acme", "paros"]);
+    let of = |owner| cell.tenants_of(owner).map(|(name, _)| name.as_str());
+    assert!(of(Owner::Paros).eq(["paros"]) && of(Owner::Person).eq(["acme"]));
+    let (paros, acme) = (
+        &cell.tenants()[&own.tenant],
+        &cell.tenants()[&tenant("acme")],
+    );
+    assert_eq!((paros.id, paros.born), (CELL, None));
+    let namespaces: Vec<_> = paros.namespaces.iter().collect();
+    let [(of_cell, namespace)] = namespaces[..] else {
+        panic!("one namespace: {namespaces:?}");
+    };
+    assert_eq!(*of_cell, own.namespace);
+    assert!(namespace.pinned && !acme.namespaces[&NamespaceName::default()].pinned);
+    let journals: Vec<&str> = namespace.journals.keys().map(JournalName::as_str).collect();
+    assert_eq!(journals, ["control", "election"]);
+    // They open by name as any other journal.
+    for (text, booking) in [("control", cell.control()), ("election", cell.election())] {
+        let opened = cell.open(&own, &name(text)).expect("a namespace");
+        assert_eq!(opened, Some(cell.describe(booking)));
+    }
+    let first: Vec<&Booking> = cell.bookings().take(2).collect();
+    assert_eq!(first, [cell.control(), cell.election()]);
+}
+
+#[test]
+fn a_person_gets_no_name_of_paros() {
+    let mut cell = Cell::formed(&plan(5));
+    let before = cell.clone();
+    for text in ["paros", "paros-", "paros-tools"] {
+        let (name, request) = (tenant(text), RequestId(1));
+        let refused = cell.create_tenant(&name, request, TenantId(7));
+        assert_eq!(refused, Err(Refusal::ReservedName));
+        let record = Command::CreateTenant {
+            name,
+            request,
+            tenant: TenantId(7),
+        };
+        assert_eq!(apply(&mut cell, record), Err(Refusal::ReservedName));
+    }
+    assert_eq!(cell, before);
+    for (id, text) in (7..).zip(["parosd", "my-paros", "Paros"]) {
+        assert!(found(&mut cell, text, TenantId(id)).is_ok(), "{text}");
+    }
+}
+
+/// The fold takes a record that creates in the tenant `paros`: the controller
+/// decides who may ask for one. The two journals of the cell stay the first ones,
+/// so their lost seats are given first.
+#[test]
+fn a_record_creates_in_the_tenant_paros() {
+    let mut cell = formed(&plan(5));
+    let own = NamespacePath::of_cell(IDS.cell);
+    let universe = Command::CreateNamespace {
+        name: NamespaceName::new("universe").expect("a name"),
+        request: RequestId(1),
+        tenant: CELL,
+    };
+    assert!(apply(&mut cell, universe).is_ok());
+    // Its name is before `control`.
+    let mut catalog = creation(&cell, "catalog", 1);
+    let Command::Create {
+        namespace, booking, ..
+    } = &mut catalog
+    else {
+        panic!("a creation");
+    };
+    *namespace = own.namespace.clone();
+    booking.tenant = CELL;
+    assert!(apply(&mut cell, catalog).is_ok());
+    let opened = cell.open(&own, &name("catalog")).expect("a namespace");
+    assert!(opened.is_some());
+    let universe = NamespaceName::new("universe").expect("a name");
+    let universe = &cell.tenants()[&own.tenant].namespaces[&universe];
+    assert!(!universe.pinned && universe.born.is_some());
+    assert_eq!(Cell::restore(&cell.checkpoint()), Some(cell.clone()));
+    let journals = [cell.control(), cell.election()].map(|one| one.journal);
+    assert!(register(&mut cell, 50, 5).is_ok());
+    let missing: Vec<JournalId> = cell.missing().iter().map(|one| one.journal).collect();
+    assert_eq!(missing[..2], journals);
+    assert_eq!(cell.bookings().count(), 3);
+}
+
+/// The controller refuses before it writes, for a name that is there too.
+#[test]
+fn a_person_creates_nothing_in_the_tenant_paros() {
+    let cell = formed(&plan(5));
+    let own = NamespacePath::of_cell(IDS.cell);
+    for path in [own, namespace("paros", "eu"), default_of("paros")] {
+        for text in ["control", "orders"] {
+            let journal = JournalId(7);
+            let asked = cell.create(&path, &name(text), RequestId(1), journal, |_| true);
+            assert_eq!(asked, Err(Refusal::OfParos), "{path}/{text}");
         }
-        let refused = apply(&mut cell, record.clone());
-        assert_eq!(refused, Err(Refusal::UnknownTenant));
+        let asked = cell.create_namespace(&path, RequestId(1));
+        assert_eq!(asked, Err(Refusal::OfParos), "{path}");
     }
 }
 
@@ -474,7 +673,7 @@ fn an_id_is_used_once_in_the_life_of_the_cell() {
 fn a_journal_id_is_drawn_once() {
     let mut cell = formed(&plan(5));
     let used = create(&mut cell, "orders");
-    let (acme, bills) = (tenant("acme"), name("bills"));
+    let (acme, bills) = (default_of("acme"), name("bills"));
     let before = cell.clone();
     for id in [JournalId(0), IDS.control, IDS.election, used] {
         let asked = cell.create(&acme, &bills, RequestId(1), id, |_| true);
@@ -512,7 +711,7 @@ fn a_copy_knows_the_records_that_it_read() {
 fn only_machines_that_answer_get_a_journal() {
     let mut cell = formed(&plan(6));
     create(&mut cell, "before");
-    let (acme, orders) = (tenant("acme"), name("orders"));
+    let (acme, orders) = (default_of("acme"), name("orders"));
     let with = |answers: &[u64]| {
         let answers = |id: MachineId| answers.contains(&id.0);
         cell.create(&acme, &orders, RequestId(1), JournalId(7), answers)
@@ -611,7 +810,7 @@ fn teams(cell: &Cell) -> Vec<Machines> {
 
 /// The description of the journal `text` of `acme`.
 fn opened(cell: &Cell, text: &str) -> Description {
-    let opened = cell.open(&tenant("acme"), &name(text));
+    let opened = cell.open(&default_of("acme"), &name(text));
     opened.expect("a known tenant").expect("a known journal")
 }
 
@@ -711,7 +910,7 @@ fn a_new_machine_gets_journals_after_a_silent_one() {
         create_many(&mut cell, "before", 100);
         for n in 0..10 {
             let text = format!("silent-{n}");
-            let (acme, one) = (tenant("acme"), name(&text));
+            let (acme, one) = (default_of("acme"), name(&text));
             let answers = |id| id != MachineId(1);
             let asked = cell.create(&acme, &one, RequestId(1), drawn(&text), answers);
             let Ok(Creation::Write(record)) = asked else {
@@ -758,10 +957,10 @@ fn a_new_journal_goes_to_the_replacement_of_a_lost_machine() {
     create_many(&mut cell, "after", 50);
     let lost = MachineId(9);
     let carries = |(on, spares): &Machines| on.contains(&lost) || spares.contains(&lost);
-    let after = cell.tenants()[&tenant("acme")].journals.iter();
-    let after = after.filter(|(name, _)| name.as_str().starts_with("after"));
+    let after = cell.tenants()[&tenant("acme")].journals();
+    let after = after.filter(|(_, name, _)| name.as_str().starts_with("after"));
     let mut teams_after = BTreeSet::new();
-    for (_, entry) in after {
+    for (_, _, entry) in after {
         assert!(entry.booking.tasks().all(|(_, on)| on != lost));
         let on: BTreeSet<MachineId> = entry.booking.nodes.members.values().copied().collect();
         teams_after.insert(on);
@@ -781,11 +980,12 @@ fn a_state_that_no_record_builds_is_refused() {
         bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
         Cell::restore(&bytes)
     };
-    // The version and the limits, then the next id, then the last position.
-    assert_eq!(with(9, u64::MAX), None);
+    // The version, the id of the cell and the limits, then the next id, then the
+    // last position.
+    assert_eq!(with(17, u64::MAX), None);
     let mut unread = bytes.clone();
-    assert_eq!(unread[17], 1);
-    unread[17] = 0;
+    assert_eq!(unread[25], 1);
+    unread[25] = 0;
     assert_eq!(Cell::restore(&unread), None);
     // Machine 5 lost its disk, and machine 50 is at its address: only one of
     // them is in service. Its flag is the byte before the next machine.
@@ -796,11 +996,12 @@ fn a_state_that_no_record_builds_is_refused() {
     assert_eq!(both[flag], 0);
     both[flag] = 1;
     assert_eq!(Cell::restore(&both), None);
-    // The two journals of the cell have one tenant, and it is not zero.
+    // The two journals of the cell have the id of their tenant, and it is not
+    // zero.
     let tenant = CELL.0.to_le_bytes();
     let is_tenant = |at: &usize| bytes[*at..*at + 8] == tenant;
     let at: Vec<usize> = (0..bytes.len() - 8).filter(is_tenant).collect();
-    assert_eq!(at.len(), 2);
+    assert_eq!(at.len(), 3);
     assert_eq!(with(at[1], CELL.0 + 1), None);
     let mut zero = bytes.clone();
     for at in at {
@@ -822,6 +1023,77 @@ fn a_state_that_no_record_builds_is_refused() {
     let at = find(other);
     twice[at..at + 8].copy_from_slice(&used.0.to_le_bytes());
     assert_eq!(Cell::restore(&twice), None);
+}
+
+/// The record that creates a tenant creates its `default` too.
+#[test]
+fn a_state_with_a_tenant_without_default_is_refused() {
+    let bytes = formed(&plan(5)).checkpoint();
+    let default = b"default";
+    let at: Vec<usize> = (0..=bytes.len() - default.len())
+        .filter(|at| bytes[*at..].starts_with(default))
+        .collect();
+    let [at] = at[..] else {
+        panic!("one tenant has one namespace");
+    };
+    let mut other = bytes.clone();
+    other[at..at + default.len()].copy_from_slice(b"another");
+    assert!(Cell::restore(&bytes).is_some());
+    assert_eq!(Cell::restore(&other), None);
+}
+
+/// Each entry of the state is of a record that this copy read, and `default` is
+/// of the record of its tenant.
+#[test]
+fn a_state_with_an_entry_of_no_record_is_refused() {
+    // No other bytes of the state look like these positions.
+    let at = [0xA1, 0xB1, 0xC1, 0xD1].map(|n: u64| Seq(n * 0x0101_0101_0101));
+    let mut cell = Cell::formed(&plan(5));
+    let mut write = |at, asked: &dyn Fn(&Cell) -> Command| {
+        let command = asked(&cell);
+        assert!(cell.apply(at, command).is_ok());
+    };
+    write(at[0], &|cell| {
+        let created = cell.create_tenant(&tenant("acme"), RequestId(1), ACME);
+        let Ok(Creation::Write(command)) = created else {
+            panic!("a new tenant");
+        };
+        command
+    });
+    write(at[1], &|cell| {
+        let created = cell.create_namespace(&namespace("acme", "eu"), RequestId(2));
+        let Ok(Creation::Write(command)) = created else {
+            panic!("a new namespace");
+        };
+        command
+    });
+    write(at[2], &|cell| creation(cell, "orders", 3));
+    write(at[3], &|cell| creation(cell, "bills", 4));
+    let bytes = cell.checkpoint();
+    assert!(Cell::restore(&bytes).is_some());
+    // The tenant and its `default` have one position.
+    for (at, count) in [(at[0], 2), (at[1], 1), (at[2], 1)] {
+        let old = at.0.to_le_bytes();
+        let places: Vec<usize> = (0..=bytes.len() - 8)
+            .filter(|from| bytes[*from..].starts_with(&old))
+            .collect();
+        assert_eq!(places.len(), count);
+        let later = |places: &[usize]| {
+            let mut other = bytes.clone();
+            for from in places {
+                other[*from..from + 8].copy_from_slice(&(u64::MAX - 1).to_le_bytes());
+            }
+            Cell::restore(&other)
+        };
+        assert_eq!(later(&places), None);
+    }
+    // `default` at the position of another record that the copy read.
+    let (tenant, other) = (at[0].0.to_le_bytes(), at[1].0.to_le_bytes());
+    let from = bytes.windows(8).rposition(|eight| eight == tenant);
+    let from = from.expect("the position of `default`");
+    let mut moved = bytes.clone();
+    moved[from..from + 8].copy_from_slice(&other);
+    assert_eq!(Cell::restore(&moved), None);
 }
 
 /// The cell finds a tenant and a journal by id, so each id is there once.
@@ -849,7 +1121,13 @@ fn a_state_with_an_id_of_two_tenants_or_journals_is_refused() {
             panic!("a new tenant");
         };
         write(&mut cell, command);
-        let created = cell.create(&owner, &orders, RequestId(2), journals[index], |_| true);
+        let created = cell.create(
+            &NamespacePath::default_of(owner),
+            &orders,
+            RequestId(2),
+            journals[index],
+            |_| true,
+        );
         let Ok(Creation::Write(command)) = created else {
             panic!("a new journal");
         };
@@ -941,7 +1219,7 @@ fn a_configuration_names_each_task_at_its_machine() {
         };
         assert_eq!(address.0, format!("{at}/{}", task.name()));
     }
-    let acme = tenant("acme");
+    let acme = default_of("acme");
     assert_eq!(cell.open(&acme, &name("unknown")), Ok(None));
 }
 
@@ -1121,6 +1399,16 @@ fn full() -> Cell {
     let seat = cell.seat(missing.first().expect("the control journal"));
     assert_eq!(apply(&mut cell, seat), Ok(Done::Seated));
     create(&mut cell, "bills");
+    let eu = namespace("acme", "eu");
+    let Ok(Creation::Write(command)) = cell.create_namespace(&eu, RequestId(1)) else {
+        panic!("a new namespace");
+    };
+    assert!(apply(&mut cell, command).is_ok());
+    let asked = cell.create(&eu, &name("bills"), RequestId(1), drawn("eu"), |_| true);
+    let Ok(Creation::Write(command)) = asked else {
+        panic!("a new journal: {asked:?}");
+    };
+    assert!(apply(&mut cell, command).is_ok());
     cell
 }
 
@@ -1152,6 +1440,11 @@ fn a_command_reads_back_from_its_bytes() {
         },
         Command::CreateTenant {
             name: tenant("zeta"),
+            request: RequestId(3),
+            tenant: TenantId(4),
+        },
+        Command::CreateNamespace {
+            name: NamespaceName::default(),
             request: RequestId(3),
             tenant: TenantId(4),
         },
@@ -1189,9 +1482,16 @@ fn a_cell_reads_back_from_its_checkpoint() {
                 for booking in cell.bookings() {
                     let _ = cell.describe(booking).config();
                 }
-                for tenant in cell.tenants().keys() {
-                    let id = JournalId(3);
-                    let _ = cell.create(tenant, &name("new"), RequestId(3), id, |_| true);
+                for (tenant, one) in cell.tenants() {
+                    for namespace in one.namespaces.keys() {
+                        let path = NamespacePath {
+                            tenant: tenant.clone(),
+                            namespace: namespace.clone(),
+                        };
+                        let id = JournalId(3);
+                        let asked = cell.create(&path, &name("new"), RequestId(3), id, |_| true);
+                        assert_ne!(asked, Err(Refusal::UnknownNamespace));
+                    }
                 }
             }
         }

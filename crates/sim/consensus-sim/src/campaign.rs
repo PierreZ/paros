@@ -8,13 +8,26 @@
 //! it returns: `tests/coverage.rs` judges the core's probes over the union
 //! of every flavor's coverage.
 
+use std::fmt::Debug;
+
 use moonpool_assertions::AssertKind;
-use moonpool_walk::{Model, Report, Walk};
+use moonpool_walk::{Model, Report, System, Walk, World};
 
 /// The bytes of a message that an assertion slot keeps: a longer site is
 /// cut, and its name in the table no longer matches the name a flavor
 /// expects.
 const SITE_LEN: usize = 63;
+
+/// The walk of a system of machines, with four restarts for each crash that the
+/// walk draws. A machine of `moonpool-walk` also crashes inside a step, so with
+/// the weights of the kit a quorum is down for more than half of the walk, and
+/// the protocol does too little.
+#[must_use]
+pub fn walk_of<Msg: Clone + Debug + 'static, L: Default + 'static>(
+    system: System<Msg, L>,
+) -> Walk<World<Msg, L>> {
+    system.walk().crash_weights(3, 12)
+}
 
 /// What a campaign reached.
 #[derive(Debug)]

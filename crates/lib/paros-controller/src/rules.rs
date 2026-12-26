@@ -10,10 +10,10 @@
 //! | M1 | A fresh matchmaker of the latest generation that the fresh matchmakers report, a member of its set, reports its set stopped with no successor; read first | Order: [`Order::RunHandover`] of that set toward the controller's own target (below) |
 //! | M1b | `S` is the chosen set of item M3 (below), no majority of its members sends a fresh feedback that it serves `S`, `S` was first reported at least [`Policy::install_ticks`] ticks ago ([`View::known_for`]), and a fresh member of the set before `S` reports that set stopped; read after item M1 | Order: [`Order::RunHandover`] of the set before `S` toward `S` |
 //! | 1 | No fresh feedback of a leader | The order of item M2, if any; else the order of item M3, if any; else the order of rule 1b, if any; else hold: [`HoldReason::NoLeader`] |
-//! | 1b | Rule 1 holds and items M2 and M3 give no order, or rule 2 would hold on [`HoldReason::LeadershipMoves`]; rule 3 gives a set in force `S`, a fresh node that does not lead and whose retire mark is not checked has a **blocked** campaign configuration (below), and a fresh active member of `S` keeps a registration `(at, c)` that names no node it holds retired ([`MatchmakerFeedback::unretired`]) where `c` is not blocked, is drawn from the pool of that node, is not its campaign configuration, and the fresh nodes are a Phase-1 quorum of `c` that holds a Phase-2 quorum of each column | Order: [`Order::Adopt`] to the lowest such node, of the candidate with the highest `at` |
-//! | 2 | A fresh node or proxy reports a ballot above the ballot of `L`, or a fresh, active member of the matchmaker set in force keeps a registration above it ([`MatchmakerFeedback::registered`]; a later step of the round of `L` is its own move and does not count) while a campaign above it can win: the fresh nodes hold a Phase 1 quorum of the configuration of `L` and of the newest reconfiguration above `L` that each such member reports ([`MatchmakerFeedback::reconfigured`]) | Order: [`Order::StepDown`] of `L` when each such node is **stranded** above `L` and no such proxy reports (the controller takes a registration with no node above `L` as stranded), with the highest such registration as `above`, when a matchmaker set is in force and the fresh nodes hold that Phase 1 quorum (else rule 2 gives nothing: rules 3 to 14); else hold: [`HoldReason::LeadershipMoves`] |
+//! | 1b | Rule 1 holds and items M2 and M3 give no order, or rule 2 would hold on [`HoldReason::LeadershipMoves`] and items M2 and M3 give no order; rule 3 gives a set in force `S`, a fresh node that does not lead and whose retire mark is not checked has a **blocked** campaign configuration (below), and a fresh active member of `S` keeps a registration `(at, c)` that names no node it holds retired ([`MatchmakerFeedback::unretired`]) where `c` is not blocked, is drawn from the pool of that node, is not its campaign configuration, and the fresh nodes are a Phase-1 quorum of `c` that holds a Phase-2 quorum of each column | Order: [`Order::Adopt`] to the lowest such node, of the candidate with the highest `at` |
+//! | 2 | A fresh node or proxy reports a ballot above the ballot of `L`, or a fresh, active member of the matchmaker set in force keeps a registration above it ([`MatchmakerFeedback::registered`]; a later step of the round of `L` is its own move and does not count) while a campaign above it can win: the fresh nodes hold a Phase 1 quorum of the configuration of `L` and of the newest reconfiguration above `L` that each such member reports ([`MatchmakerFeedback::reconfigured`]) | Order: [`Order::StepDown`] of `L` when each such node is **stranded** above `L` and no such proxy reports (the controller takes a registration with no node above `L` as stranded), with the highest such registration as `above`, when a matchmaker set is in force and the fresh nodes hold that Phase 1 quorum (else rule 2 gives nothing: rules 3 to 14); else the order of item M2, if any; else the order of item M3, if any; else the order of rule 1b, if any; else hold: [`HoldReason::LeadershipMoves`] |
 //! | 3 | No set of the latest generation that the fresh, active matchmakers report has a majority of its own members that report it, or one of them reports a configuration in force above the one `L` believes | Hold: [`HoldReason::Matchmakers`] |
-//! | M2 | A member of the set in force `S` of rule 3 sends a fresh feedback that it does not serve `S`, or sent no feedback for more than [`Policy::install_ticks`] ticks (silent), and `S` served for at least [`Policy::install_ticks`] ticks ([`View::serving_for`]); read after rules 7 to 14, before rule 6, and in rule 1, where only its order counts | Order: [`Order::RunHandover`] of `S` to `S` with the first spare matchmaker outside `S` that answers and whose store is not lost, in place of the lowest such member; else, when a member that does not serve `S` sends a fresh feedback and its store is not lost ([`MatchmakerFeedback::lost`]), [`Order::RunHandover`] of `S` to `S` itself; else the order of rule 6, if any; else the hold of rules 7 to 13, if any; else hold: [`HoldReason::NoSpareMatchmaker`] |
+//! | M2 | A member of the set in force `S` of rule 3 sends a fresh feedback that it does not serve `S`, or sent no feedback for more than [`Policy::install_ticks`] ticks (silent), and `S` served for at least [`Policy::install_ticks`] ticks ([`View::serving_for`]); read after rules 7 to 14, before rule 6, and in rules 1 and 2, where only its order counts | Order: [`Order::RunHandover`] of `S` to `S` with the first spare matchmaker outside `S` that answers and whose store is not lost, in place of the lowest such member; else, when a member that does not serve `S` sends a fresh feedback and its store is not lost ([`MatchmakerFeedback::lost`]), [`Order::RunHandover`] of `S` to `S` itself; else the order of rule 6, if any; else the hold of rules 7 to 13, if any; else hold: [`HoldReason::NoSpareMatchmaker`] |
 //! | 4 | The fresh members of `C` are not a Phase-1 quorum of `C` | Hold: [`HoldReason::Phase1Lost`] |
 //! | 5 | A column of `C` has no Phase-2 quorum of fresh members | No hold by itself: a lost column is a hold only when Phase 1 is lost too, which is rule 4 (Pierre, 2026-11-26) |
 //! | 6 | `L` made the GC floor `w` effective, a fresh node outside `C` that is not a spare of the caller may retire at `w` and the matchmakers have not checked it at `w`, and rules 7 to 14 give no [`Order::Configure`] | Order: [`Order::Retire`] |
@@ -25,7 +25,7 @@
 //! | 12 | For each spare of rule 11, `C'` is `C` with the spare in place of the silent member: the same size, quorum system, `f` and counts. When rules 10 to 13 keep no such `C'` and several members are silent, `C'` replaces all of them with the first choice of spares that rule 11 admits together | An assertion, never a hold: such a `C'` is always well formed |
 //! | 13 | For no `C'` of rule 12 are the fresh nodes a Phase-1 quorum of `C'` that holds a Phase-2 quorum of each column of `C'` | Hold: [`HoldReason::NewConfigurationLost`] |
 //! | 14 | Else | Order: [`Order::Configure`] to the first `C'` that rule 13 keeps |
-//! | M3 | `S` is the set of the latest generation (above 0) that a fresh, active member of `S` reports, or that a fresh member of the set before `S` reports as its recorded successor ([`MatchmakerFeedback::successor`]), and a fresh matchmaker or node missed it: a member of `S` that reports an older set, or `S` and inactive and not stopped, or a member of the set before `S` that froze and knows no successor, or a node that believes an older set (a lost store never counts); and rules 3 to 14 give no order, or rule 1 holds, or rule 6 orders a [`Order::Retire`] and the turn is of a member of `S` (the check needs every member of `S`) | Order: [`Order::Publish`] of `S` to a matchmaker that missed it, each in turn (the first at or after the matchmaker of the view at position [`View::known_for`] `S` modulo their count; the lowest when `S` is not the latest generation reported), else to the lowest node that missed it |
+//! | M3 | `S` is the set of the latest generation (above 0) that a fresh, active member of `S` reports, or that a fresh member of the set before `S` reports as its recorded successor ([`MatchmakerFeedback::successor`]), and a fresh matchmaker or node missed it: a member of `S` that reports an older set, or `S` and inactive and not stopped, or a member of the set before `S` that froze and knows no successor, or a node that believes an older set (a lost store never counts); and rules 3 to 14 give no order, or rule 1 or rule 2 holds, or rule 6 orders a [`Order::Retire`] and the turn is of a member of `S` (the check needs every member of `S`) | Order: [`Order::Publish`] of `S` to a matchmaker that missed it, each in turn (the first at or after the matchmaker of the view at position [`View::known_for`] `S` modulo their count; the lowest when `S` is not the latest generation reported), else to the lowest node that missed it |
 //!
 //! A node is **stranded** above `L` when it reports a ballot above the
 //! ballot of `L`, does not lead, and the configuration of its next
@@ -181,6 +181,17 @@
 //! before `S` that knows no successor, and item M3 tells such a member only
 //! the next set. So item M3 tells the nodes with no leader too: a node takes
 //! any later set, whatever set it believes.
+//!
+//! Rule 2 reads items M2 and M3 and rule 1b in the same order where it would
+//! hold on [`HoldReason::LeadershipMoves`] (#2222 (a campaign above the
+//! leader and the controller wait for each other)). A matchmaker that keeps
+//! only its GC floor refuses a campaign with an older bound as released.
+//! When the set also has members that are lost, the matchmakers that take
+//! the campaign are no majority, and it waits for a lost one. The node that
+//! campaigns refuses the beats of the leader, so it learns no newer bound,
+//! and the hold would last for ever. The handover gives the next campaign a
+//! set that answers. With no spare matchmaker that answers, and each stuck
+//! member silent or lost, item M2 gives no order, and the hold can stay.
 //!
 //! Rule 6 is read after rules 7 to 14 (#1589 (a retirement check that
 //! never ends hides a silent member)): a `Retire` takes the place of a
@@ -878,26 +889,10 @@ pub fn evaluate(view: &View, spares: &Spares, policy: &Policy) -> Decision {
     if let Some((set, target)) = unserved_set(view, policy) {
         return Decision::Order(Order::RunHandover { set, target });
     }
-    // Rule 1. With no leader, item M2 still runs: the stuck member may be
-    // what the campaigns need. Its hold gives way to the hold `NoLeader`.
-    // Item M3 still runs: a member of the set before the set in force that
-    // froze refuses every campaign until one tells it the successor, a
-    // member of the set in force that missed its `Chosen` may be what keeps
-    // the set from a majority that serves, and a node that believes an
-    // older set asks matchmakers that may know no later one.
+    // Rule 1.
     let Some((leader, leading)) = fresh_leader(view, policy) else {
-        let stuck = set_in_force(view, policy)
-            .and_then(|(set, _)| stuck_matchmaker(view, policy, set, &spares.matchmakers));
-        if let Some(order @ Decision::Order(_)) = stuck {
-            return order;
-        }
-        if let Some((set, to)) = lagging(view, policy) {
-            return Decision::Order(Order::Publish { set, to });
-        }
-        if let Some(adopt) = adoption(view, policy) {
-            return Decision::Order(adopt);
-        }
-        return Decision::Hold(HoldReason::NoLeader);
+        return frees_campaigns(view, spares, policy)
+            .map_or(Decision::Hold(HoldReason::NoLeader), Decision::Order);
     };
     // Rule 2.
     match leadership_moves(view, policy, leader) {
@@ -910,13 +905,11 @@ pub fn evaluate(view: &View, spares: &Spares, policy: &Policy) -> Decision {
             });
         }
         Some(Moves::Live) => {
-            // A node above the leader whose campaign configuration is
-            // blocked campaigns for good and never wins, and the leader's
-            // beats are below its promise: only an adoption ends that hold.
-            if let Some(adopt) = adoption(view, policy) {
-                return Decision::Order(adopt);
-            }
-            return Decision::Hold(HoldReason::LeadershipMoves);
+            // The leader's beats are below the promise of the node that
+            // campaigns, so the hold can last as long as that campaign, and no
+            // later rule can help it.
+            return frees_campaigns(view, spares, policy)
+                .map_or(Decision::Hold(HoldReason::LeadershipMoves), Decision::Order);
         }
     }
     // Rules 3 to 14, then item M3: a `Publish` takes the place of a
@@ -938,6 +931,30 @@ pub fn evaluate(view: &View, spares: &Spares, policy: &Policy) -> Decision {
         }
         _ => decision,
     }
+}
+
+/// The order that a campaign may need before it can win, for rule 1 (no
+/// leader) and rule 2 (a campaign above the leader): the first of the
+/// orders of items M2 and M3 and of rule 1b.
+///
+/// - Item M2: the stuck member may be the matchmaker whose answer the
+///   campaign waits for. Its hold gives way to the hold of the caller.
+/// - Item M3: a member of the set before the set in force that froze refuses
+///   every campaign until one tells it the successor, a member of the set in
+///   force that missed its `Chosen` may be what keeps the set from a majority
+///   that serves, and a node that believes an older set asks matchmakers that
+///   may know no later one.
+/// - Rule 1b: a node whose campaign configuration is blocked campaigns for
+///   good and never wins.
+fn frees_campaigns(view: &View, spares: &Spares, policy: &Policy) -> Option<Order> {
+    let stuck = set_in_force(view, policy)
+        .and_then(|(set, _)| stuck_matchmaker(view, policy, set, &spares.matchmakers));
+    if let Some(Decision::Order(order)) = stuck {
+        return Some(order);
+    }
+    lagging(view, policy)
+        .map(|(set, to)| Order::Publish { set, to })
+        .or_else(|| adoption(view, policy))
 }
 
 /// Whether `config` is blocked by the members of the set in force `set`
