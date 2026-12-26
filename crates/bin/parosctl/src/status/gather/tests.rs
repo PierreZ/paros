@@ -10,9 +10,9 @@ use moonpool_core::TokioTimeProvider;
 use paros_client::{CellId, Named};
 
 use super::super::Asked;
-use super::{ANSWER, Controller, Limits, READS, every, named, until_one};
+use super::{ANSWER, Controller, Limits, every, in_rounds, named, until_one};
 
-/// 100 journals answer no read, and the last one is still read.
+/// 100 calls have no answer, and the last one still runs.
 #[test]
 fn a_silent_journal_takes_no_place_of_another() {
     let read = Cell::new(false);
@@ -23,7 +23,7 @@ fn a_silent_journal_takes_no_place_of_another() {
             Either::Right(ready(()).inspect(|()| read.set(true)))
         }
     });
-    assert_eq!(every(READS, each).now_or_never(), None);
+    assert_eq!(every(each).now_or_never(), None);
     assert!(read.get());
 }
 
@@ -103,5 +103,37 @@ async fn another_cell_is_heard_once() {
             (if tries > 2 { 10 } else { 60_000 }, other)
         };
         assert_eq!(heard(total, lost_first).await, [other; 2], "{total} s");
+    }
+}
+
+/// The leader of a journal is gone, and the nodes elect another one while `status` asks.
+#[tokio::test(start_paused = true)]
+async fn a_leader_elected_since_is_found() {
+    let started = tokio::time::Instant::now();
+    let ask = |elected: u64| async move {
+        // A call before the election follows the old hint, and stays there.
+        if started.elapsed() < Duration::from_millis(elected) {
+            pending::<()>().await;
+        }
+        tokio::time::sleep(Duration::from_millis(280)).await;
+        Ok::<_, ()>(elected)
+    };
+    let time = TokioTimeProvider::new();
+    let whole = Duration::from_secs(8);
+    let heard = in_rounds(&time, whole, || ask(1300)).await;
+    assert_eq!(heard, (Some(1300), false));
+}
+
+/// A journal with no leader gets half of the time. Its silence means nothing when that
+/// is too short to elect a leader.
+#[tokio::test(start_paused = true)]
+async fn a_silent_journal_leaves_time_for_the_reads() {
+    let time = TokioTimeProvider::new();
+    for (left, is_silent) in [(8000, true), (4000, true), (3900, false), (1500, false)] {
+        let started = tokio::time::Instant::now();
+        let left = Duration::from_millis(left);
+        let heard = in_rounds(&time, left, pending::<Result<(), ()>>).await;
+        assert_eq!(heard, (None, is_silent), "{left:?}");
+        assert_eq!(started.elapsed(), left / 2);
     }
 }

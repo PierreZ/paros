@@ -303,6 +303,7 @@ impl Looker {
                 if let Some(controller) = &mut facts.controller {
                     controller.lost.clear();
                 }
+                facts.heard.values_mut().for_each(BTreeSet::clear);
             }
             Some(Break::StatusKeepsMembers) => {
                 let mut first = self.election.lock().unwrap_or_else(PoisonError::into_inner);
@@ -652,6 +653,11 @@ pub(crate) fn truth(
             id: *id,
             socket: machine.socket,
             state: state(id),
+            heard: match state(id) {
+                MachineState::Answers => Some(true),
+                MachineState::Silent => Some(false),
+                _ => None,
+            },
             journals: Some((
                 journals.iter().filter(holds).count(),
                 journals.iter().filter(waits).count(),

@@ -46,7 +46,9 @@
 //! answer. A node that does not lead answers
 //! [`ClientAnswer::NotLeader`] with a hint, and the handle asks the hinted
 //! node. Such a call that gets no answer in time is
-//! [`CallError::Unknown`], and the handle never sends it again.
+//! [`CallError::Unknown`], and the handle never sends it again. Only
+//! [`Handle::members_from_any`] goes to every node at the same time: it is a
+//! read, so many copies of it change nothing.
 //!
 //! Every node that a handle knows may be lost for good while the journal
 //! lives on new ones. So a handle that gets no answer within a re-send
@@ -577,7 +579,47 @@ impl<N: Network, C: Clock> Handle<N, C> {
     ///
     /// [`CallError::Unknown`] when no leader answered in time.
     pub async fn members(&self) -> Result<Members, CallError> {
-        match self.ask(ClientCall::Members).await? {
+        self.learn(self.ask(ClientCall::Members).await?)
+    }
+
+    /// As [`Self::members`], asked at every node of the journal at the same time. The
+    /// first answer counts. A silent node costs no time while a node that leads, or that
+    /// knows the leader, answers. When the nodes know only a leader that is gone, every
+    /// one of these calls waits there: drop this call then, and ask again. The next call
+    /// starts at the node that answered.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::members`].
+    pub async fn members_from_any(&self) -> Result<Members, CallError> {
+        let nodes = self.inner.nodes().into_iter().enumerate();
+        // One of them asks the matchmakers for them all.
+        let ask = |(at, node)| Box::pin(self.ask_from(node, ClientCall::Members, at == 0));
+        let mut asks: Vec<_> = nodes.map(ask).collect();
+        let first = std::future::poll_fn(|cx| {
+            let mut answer = None;
+            asks.retain_mut(|ask| match ask.as_mut().poll(cx) {
+                Poll::Ready(said) => {
+                    answer = answer.take().or(said.ok());
+                    false
+                }
+                Poll::Pending => true,
+            });
+            if answer.is_none() && !asks.is_empty() {
+                return Poll::Pending;
+            }
+            Poll::Ready(answer.take())
+        });
+        let (node, answer) = first.await.ok_or(CallError::Unknown)?;
+        // A call that ends with no answer moves the handle on, so this comes last.
+        drop(asks);
+        *self.inner.first_mut() = Some(node);
+        self.learn(answer)
+    }
+
+    /// Learns the configuration in force from `answer`.
+    fn learn(&self, answer: ClientAnswer) -> Result<Members, CallError> {
+        match answer {
             ClientAnswer::Members(members) => {
                 for (node, at) in &members.addresses {
                     self.admit(*node, at.clone());
@@ -1031,11 +1073,24 @@ impl<N: Network, C: Clock> Handle<N, C> {
     /// and follows the hints of the nodes that do not lead, until an answer
     /// comes or the call timeout passes.
     async fn ask(&self, call: ClientCall) -> Result<ClientAnswer, CallError> {
+        let start = self.inner.first();
+        let start = start.unwrap_or_else(|| self.inner.nodes()[0]);
+        let (_, answer) = self.ask_from(start, call, true).await?;
+        Ok(answer)
+    }
+
+    /// As [`Self::ask`], from the node `target` on. It gives the node that answered too.
+    /// With `learns`, it asks the matchmakers for the nodes while no answer comes.
+    async fn ask_from(
+        &self,
+        mut target: NodeId,
+        call: ClientCall,
+        learns: bool,
+    ) -> Result<(NodeId, ClientAnswer), CallError> {
         let inner = &self.inner;
         let tunables = inner.config.tunables;
         let deadline = inner.clock.now() + tunables.call_timeout;
         let nodes = inner.nodes();
-        let mut target = inner.first().unwrap_or(nodes[0]);
         loop {
             let left = deadline.saturating_sub(inner.clock.now());
             if left.is_zero() {
@@ -1075,9 +1130,10 @@ impl<N: Network, C: Clock> Handle<N, C> {
                 left -= wait;
                 match first(mailbox.take(), inner.clock.sleep(wait)).await {
                     First::Left(answer) => break Some(answer),
-                    First::Right(()) => {
+                    First::Right(()) if learns => {
                         ask_matchmakers(&inner.network, inner.matchmakers(), &inner.me).await;
                     }
+                    First::Right(()) => {}
                 }
             };
             // A call that left and got no answer may be applied: never send
@@ -1128,7 +1184,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
                 }
                 // An answer or a refusal that any node can give: the node
                 // that the next call asks stays.
-                answer => return Ok(answer),
+                answer => return Ok((target, answer)),
             }
         }
     }
@@ -2058,7 +2114,7 @@ mod tests {
     use paros_consensus::Slot;
     use paros_consensus::contract::message::ReadAt;
     use paros_consensus::journal::JournalId;
-    use paros_consensus::membership::{MatchmakerId, QuorumSystem};
+    use paros_consensus::membership::{MatchmakerId, MatchmakerSet, QuorumSystem};
     use paros_consensus::quorum_read::ReadBasis;
 
     use super::*;
@@ -2111,9 +2167,9 @@ mod tests {
         }
     }
 
-    /// A clock whose sleeps end at once, or never.
+    /// A clock whose sleeps end at once, up to the longest one, and else never.
     struct Still {
-        sleeps_end: bool,
+        longest: Duration,
     }
 
     impl Clock for Still {
@@ -2121,8 +2177,8 @@ mod tests {
             Duration::ZERO
         }
 
-        async fn sleep(&self, _duration: Duration) {
-            if !self.sleeps_end {
+        async fn sleep(&self, duration: Duration) {
+            if duration > self.longest {
                 std::future::pending::<()>().await;
             }
         }
@@ -2138,6 +2194,14 @@ mod tests {
     }
 
     fn handle(sleeps_end: bool) -> (Handle<Silent, Still>, Receiver<Silent, Still>) {
+        handle_at(if sleeps_end {
+            Duration::MAX
+        } else {
+            Duration::ZERO
+        })
+    }
+
+    fn handle_at(longest: Duration) -> (Handle<Silent, Still>, Receiver<Silent, Still>) {
         let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
         let matchmakers = [(MatchmakerId(0), Address::from("matchmaker-0"))];
         let config = JournalConfig::new(JournalId(7), nodes, matchmakers);
@@ -2145,7 +2209,7 @@ mod tests {
             config,
             Address::from("client"),
             Silent::default(),
-            Still { sleeps_end },
+            Still { longest },
             &Zero,
         )
     }
@@ -2270,6 +2334,53 @@ mod tests {
     }
 
     #[test]
+    fn a_call_to_every_node_waits_for_no_silent_one() {
+        // The beat between two hops ends, and the wait for an answer does not.
+        let (handle, _receiver) = handle_at(crate::config::Tunables::default().tick);
+        let mut call = Box::pin(handle.members_from_any());
+        let mut cx = Context::from_waker(Waker::noop());
+        let says = |at: usize, answer| {
+            let mailbox = handle.inner.waiting().values().nth(at).cloned();
+            mailbox.expect("a call").put(answer);
+        };
+        assert!(call.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(sent(&handle), ["node-1", "node-2", "node-3"]);
+        // Node 1 is silent. Node 3 names node 2, so a second call waits there.
+        says(2, ClientAnswer::NotLeader(Some(NodeId(2)), None));
+        assert!(call.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(sent(&handle)[3..], ["node-2"]);
+        let members = Members {
+            since: Ballot::zero(),
+            members: vec![NodeId(2)],
+            pool: vec![NodeId(2)],
+            moving: false,
+            matchmakers: MatchmakerSet::new(MatchmakerGeneration(0), vec![MatchmakerId(0)]),
+            addresses: BTreeMap::new(),
+        };
+        says(1, ClientAnswer::Members(Box::new(members.clone())));
+        assert_eq!(call.as_mut().poll(&mut cx), Poll::Ready(Ok(members)));
+        drop(call);
+        assert!(handle.inner.waiting().is_empty(), "no mailbox is left");
+        // The call that lost at node 2 does not move the handle away from it.
+        assert_eq!(handle.inner.first(), Some(NodeId(2)));
+    }
+
+    #[test]
+    fn a_call_to_every_node_asks_the_matchmakers_once() {
+        let (handle, _receiver) = self::handle(true);
+        let to_matchmakers = |handle: &Handle<Silent, Still>| {
+            let sent = handle.inner.network.0.lock().unwrap();
+            sent.iter().filter(|to| is_matchmaker(to)).count()
+        };
+        let answer = poll_once(handle.members());
+        assert_eq!(answer, Poll::Ready(Err(CallError::Unknown)));
+        let of_one = to_matchmakers(&handle);
+        let answer = poll_once(handle.members_from_any());
+        assert_eq!(answer, Poll::Ready(Err(CallError::Unknown)));
+        assert_eq!(to_matchmakers(&handle), 2 * of_one);
+    }
+
+    #[test]
     fn a_node_that_refuses_at_once_does_not_hold_the_handle() {
         let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
         let matchmakers = [(MatchmakerId(0), Address::from("matchmaker-0"))];
@@ -2283,7 +2394,9 @@ mod tests {
             config,
             Address::from("client"),
             network,
-            Still { sleeps_end: true },
+            Still {
+                longest: Duration::MAX,
+            },
             &Zero,
         );
         *handle.inner.network.answers.lock().unwrap() = Some(Arc::clone(&handle.inner));
