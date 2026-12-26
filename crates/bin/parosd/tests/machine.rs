@@ -469,8 +469,8 @@ async fn parosctl_init(
     let machines: Vec<String> = (1..=MACHINES).map(|n| socket(n).to_string()).collect();
     let (machines, listen) = (machines.join(","), format!("{}:6001", ctx.my_ip()));
     let id = cell.map(|cell| cell.to_string());
-    let mut line = vec!["parosctl", "--cell", &machines, "--listen", &listen];
-    line.extend(["cell", "init"]);
+    let mut line = vec!["parosctl", "--listen", &listen];
+    line.extend(["cell", "init", "--cell", &machines]);
     line.extend(id.iter().flat_map(|id| ["--cell-id", id]));
     let cli = Cli::try_parse_from(line).expect("a good command line");
     parosctl::program::run(ctx.providers().clone(), &cli, person).await

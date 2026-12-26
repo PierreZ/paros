@@ -11,6 +11,7 @@
 //! - [`init`]: how [`Client::init`] forms a cell.
 //! - [`known`](mod@known): the plan and the two journals of a cell, from any machine.
 //! - [`forming`]: what a cell or a journal that is being formed declares to a simulation.
+//! - [`universe`]: [`Universe`], the client of a namespace in any cell of a universe.
 //! - [`variables`]: the environment variables of the programs of a cell.
 
 pub mod calls;
@@ -20,6 +21,7 @@ pub mod forming;
 pub mod init;
 pub mod journal;
 pub mod known;
+pub mod universe;
 pub mod variables;
 
 pub use calls::{CallError, Calls, Named, Patience, Who};
@@ -36,3 +38,4 @@ pub use paros_control::cell::{
     BadId, CellId, Description, JournalName, MachineId, NamespaceName, NamespacePath, Owner,
     RequestId, TenantId, TenantName, UniverseId, WriteLimits,
 };
+pub use universe::Universe;

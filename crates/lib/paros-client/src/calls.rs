@@ -19,10 +19,11 @@ use moonpool_rpc::{
 use paros_consensus::journal::Seq;
 use paros_control::cell::health::TaskHealth;
 use paros_control::cell::{CellId, MachineId, Report};
+use paros_control::universe::Map;
 use paros_protocol::{
     CatalogClient, CellControllerClient, CreateReply, FormationClient, HealthReply, HealthRequest,
-    IdentifyRequest, ListReply, MachinesReply, OpenReply, PlanReply, RegisterReply, ReportRequest,
-    Status, TaskReport, ToCell, WHERE_IS, WhereIs, WhereReply, WhereRequest,
+    IdentifyRequest, ListReply, MachinesReply, MapRequest, OpenReply, PlanReply, RegisterReply,
+    ReportRequest, Status, TaskReport, ToCell, WHERE_IS, WhereIs, WhereReply, WhereRequest,
 };
 
 /// How long a call is tried.
@@ -62,6 +63,9 @@ impl Patience {
 pub(crate) const NOT_READY: &str =
     "the nodes answer, but the cell is not ready: it may have no controller now";
 
+/// The text of [`CallError::NotHere`].
+pub(crate) const NOT_HERE: &str = "the namespace is in another cell of the universe";
+
 /// The text of [`CallError::OtherCell`] and [`CallError::NoneOfCell`], before the
 /// id.
 pub(crate) const OTHER_CELL: &str =
@@ -95,6 +99,10 @@ pub enum CallError {
     OtherCell(CellId),
     /// No machine of the cell answered in time, and one of this other cell did.
     NoneOfCell(CellId),
+    /// The namespace of the call is in another cell, says the map of a machine. This is
+    /// the version of that map. This try has no effect, but an earlier one of the same
+    /// call, whose answer was lost, may have one.
+    NotHere(u64),
     /// The cell refused the call.
     Refused(Status),
     /// The answer has no meaning: the two sides have different versions.
@@ -107,6 +115,7 @@ impl fmt::Display for CallError {
             Self::NoAnswer => f.write_str("no machine of the cell answered in time"),
             Self::NotReady => f.write_str(NOT_READY),
             Self::OtherCell(cell) | Self::NoneOfCell(cell) => write!(f, "{OTHER_CELL} {cell}"),
+            Self::NotHere(_) => f.write_str(NOT_HERE),
             Self::Refused(status) => write!(f, "the cell refused the call: {status:?}"),
             Self::Version => f.write_str("this program and the cell have different versions"),
         }
@@ -119,26 +128,35 @@ impl std::error::Error for CallError {}
 pub trait Answer {
     /// The [`Status`] on the wire.
     fn status(&self) -> i32;
+
+    /// With [`Status::NotHere`]: the version of the map of the machine.
+    fn map(&self) -> u64 {
+        0
+    }
 }
 
 macro_rules! answer {
-    ($($reply:ty),*) => {
+    ($($reply:ty $(: $map:ident)?),* $(,)?) => {
         $(impl Answer for $reply {
             fn status(&self) -> i32 {
                 self.status
             }
+
+            $(fn map(&self) -> u64 {
+                self.$map
+            })?
         })*
     };
 }
 
 answer!(
-    OpenReply,
-    ListReply,
-    CreateReply,
+    OpenReply: map,
+    ListReply: map,
+    CreateReply: map,
     RegisterReply,
     HealthReply,
     PlanReply,
-    MachinesReply
+    MachinesReply,
 );
 
 /// What one try of a call gave.
@@ -495,6 +513,76 @@ impl<P: RpcProviders> Calls<P> {
         said
     }
 
+    /// The map of the universe, from any machine. When these calls have a cell, only a map
+    /// with that cell is an answer, so a machine of another universe gives none.
+    ///
+    /// With `above`, the map that the caller has, a map of another universe is no answer
+    /// either, and a round goes on until a machine gives a newer one. When every machine of a
+    /// round has an older map or the same one, the answer is the newest of them.
+    ///
+    /// # Errors
+    ///
+    /// [`CallError::NoAnswer`], or [`CallError::NotReady`] when machines answer and none
+    /// is in a cell.
+    pub async fn map(&self, above: Option<&Map>) -> Result<Map, CallError> {
+        let end = self.end();
+        loop {
+            let mut newest: Option<Map> = None;
+            let mut answers = false;
+            let mut asked: FuturesUnordered<_> =
+                self.machines.iter().map(|at| self.map_of(*at)).collect();
+            while let Some(said) = asked.next().await {
+                answers |= said.is_some();
+                let is_ours = |map: &Map| above.is_none_or(|one| one.universe() == map.universe());
+                let Some(map) = said.flatten().filter(is_ours) else {
+                    continue;
+                };
+                if above.is_none_or(|above| map.version() > above.version()) {
+                    return Ok(map);
+                }
+                if newest
+                    .as_ref()
+                    .is_none_or(|held| held.version() < map.version())
+                {
+                    newest = Some(map);
+                }
+            }
+            if let Some(map) = newest {
+                return Ok(map);
+            }
+            if !self.pause(end).await {
+                return Err(if answers {
+                    CallError::NotReady
+                } else {
+                    CallError::NoAnswer
+                });
+            }
+        }
+    }
+
+    /// The map of the machine at `socket`, asked one time. `None` without an answer, and
+    /// `Some(None)` from a machine that has no map for these calls.
+    async fn map_of(&self, socket: SocketAddr) -> Option<Option<Map>> {
+        let at = self.where_is(socket).await?;
+        let Some(catalog) = at.catalog.as_ref() else {
+            return Some(None);
+        };
+        let Ok(service) = CatalogClient::bind(catalog, &self.rpc) else {
+            return Some(None);
+        };
+        let service = service.map();
+        let asked = service.try_get_reply_within(&MapRequest {}, self.patience.call);
+        let map = asked
+            .await
+            .ok()
+            .and_then(|reply| Map::from_bytes(&reply.map));
+        let is_ours = |map: &Map| {
+            self.cell()
+                .is_none_or(|cell| map.cells().contains_key(&cell))
+        };
+        Some(map.filter(is_ours))
+    }
+
     /// Sends `request` to a call of the catalog of a machine.
     ///
     /// # Errors
@@ -647,6 +735,7 @@ impl<P: RpcProviders> Calls<P> {
                         }
                     }
                     Ok(Status::Done) => return Ok(reply),
+                    Ok(Status::NotHere) => return Err(CallError::NotHere(reply.map())),
                     Ok(status) => return Err(CallError::Refused(status)),
                     Err(_) => return Err(CallError::Version),
                 }
