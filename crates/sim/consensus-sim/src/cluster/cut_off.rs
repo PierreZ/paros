@@ -1,18 +1,28 @@
 //! The cut of [`Steer::CutOffNode`]: a member campaigns, and the network
 //! loses every message between it and the other parties, except the
 //! `PreRead`s it gets and the answers it sends. Its campaign never wins. The
-//! leader has no open round and gets no write, so it opens no later ballot:
-//! the promise of the cut-off node stays above the leadership in force (the
-//! walk asserts it), and the node refuses every read on its basis. The other members hold a quorum of each read:
-//! a grid has another row, and a majority has another majority.
+//! leader has no open round and gets no write, and no slot to fill that needs
+//! the cut-off node, so it opens no later ballot: the promise of the cut-off
+//! node stays above the leadership in force (the walk asserts it),
+//! and the node refuses every read on its basis. The other members hold a
+//! quorum of each read: a grid has another row, and a majority has another
+//! majority.
+//!
+//! A leader fills the slots up to a vote of an earlier ballot that its Phase 1
+//! did not see (`fill_to_watermark` in `paros_consensus::node`). A majority
+//! closes that round in the cut. On a grid, the column of the round can hold
+//! the cut-off node: the round then never closes, and the leader takes a later
+//! ballot, as it must.
 //!
 //! The cut opens on the first settle round with one leader that every member
-//! follows, and closes after [`CUT_TICKS`]. While it is open, no reader goes
-//! [`SILENT_TICKS`] with no answer ([`READ_PAST_REFUSAL`]). Then the network
-//! heals, and the walk must converge as any other.
+//! follows, and on a grid with no such vote, and closes after [`CUT_TICKS`].
+//! While it is open, no reader goes [`SILENT_TICKS`] with no answer
+//! ([`READ_PAST_REFUSAL`]). Then the network heals, and the walk must converge
+//! as any other.
 
 use moonpool_walk::{Cx, sometimes};
 use paros_consensus::contract::limits::READ_TTL_TICKS;
+use paros_consensus::membership::QuorumSystem;
 use paros_consensus::{Ballot, Message, NodeId};
 
 use super::{Cluster, Envelope, Party, Steer, Wire, reach};
@@ -74,6 +84,11 @@ impl Cluster {
         match self.cut_off {
             CutOff::Returned { .. } | CutOff::Healed => {}
             CutOff::Waits => {
+                // The beats tell the leader of each vote past its log, so the
+                // fill ends this wait.
+                if self.fill_needs_every_member() {
+                    return;
+                }
                 let Some((node, above)) = self.follower_to_cut(cx) else {
                     return;
                 };
@@ -129,6 +144,24 @@ impl Cluster {
                 node.0
             );
         }
+    }
+
+    /// Whether a member of a grid holds a vote at a slot that a leader did not
+    /// allocate: a leader that hears of it opens a round there, and the round
+    /// needs its whole column.
+    fn fill_needs_every_member(&self) -> bool {
+        self.leaders().into_iter().any(|leader| {
+            let live = self.node(leader).live.as_ref().expect("a leader runs");
+            let next = live.proposer().next_slot();
+            let grid = matches!(live.acceptors().quorum_system(), QuorumSystem::Grid { .. });
+            grid && live.acceptors().members().iter().any(|id| {
+                self.node(*id).live.as_ref().is_some_and(|node| {
+                    let acceptor = node.acceptor();
+                    let voted = acceptor.records().keys().next_back();
+                    voted.max(acceptor.faulty().keys().next_back()) >= Some(&next)
+                })
+            })
+        })
     }
 
     /// A member to cut off, and the ballot of the only leader: every member

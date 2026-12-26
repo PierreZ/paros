@@ -20,7 +20,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use moonpool_sim::{SimContext, SimulationBuilder, SimulationResult};
 
-use crate::event::JournalRef;
+use crate::event::{CallId, JournalRef};
 use crate::level::Level;
 use crate::operation::{Answer, Change, ChangeAnswer, Operation, Writers};
 use crate::topology::TaskId;
@@ -243,15 +243,16 @@ pub trait JournalClient: Send + Sync {
     /// The system may send copies of one call by itself (the handle sends
     /// a request again under the same id), and runs them at most once; the
     /// workload decides when a call is sent again under a new event of the
-    /// stream. A retry has the same operation, and the system must see it
-    /// as the same call.
-    async fn call(&self, op: &Operation, timeout: Duration) -> Answer;
+    /// stream. A retry has the same `call` and the same operation, and the
+    /// system must see it as the same call. Two calls can have equal
+    /// operations (two empty writes): only `call` tells them apart.
+    async fn call(&self, call: CallId, op: &Operation, timeout: Duration) -> Answer;
 
-    /// The workload gives up the call `op` that ended [`Answer::Unknown`]:
+    /// The workload gives up `call`, which ended [`Answer::Unknown`]:
     /// it never sends it again. A system that kept something to send it
     /// again as the same call lets go of it.
-    fn forget(&self, op: &Operation) {
-        let _ = op;
+    fn forget(&self, call: CallId) {
+        let _ = call;
     }
 
     /// Sends one change of members and waits for its answer, at most

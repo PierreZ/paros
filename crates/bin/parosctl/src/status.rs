@@ -403,9 +403,9 @@ struct Seats {
     nodes: BTreeMap<u64, Seat>,
     /// The matchmakers in force.
     matchmakers: BTreeMap<u64, Seat>,
-    /// The nodes that can replace one.
+    /// The other nodes that the cell booked.
     spare_nodes: Vec<MachineId>,
-    /// The matchmakers that can replace one.
+    /// The other matchmakers that the cell booked.
     spare_matchmakers: Vec<MachineId>,
     /// The tasks of each role with an index.
     index: BTreeMap<IndexRole, Vec<Seat>>,
@@ -437,15 +437,15 @@ impl Seats {
             of_role.push(placed(seat.task(), on));
         }
         let set = now.matchmakers.members();
-        let pool: BTreeSet<_> = now.pool.iter().collect();
-        let spare_nodes = pool.into_iter().filter(|id| !now.members.contains(id));
+        if !now.pool.iter().all(|id| nodes.contains_key(id)) {
+            return None;
+        }
+        // The pool can miss a node that the cell booked, until the leader learns of
+        // it. The node is a spare already, and its machine can be down.
+        let spare_nodes = nodes.iter().filter(|(id, _)| !now.members.contains(id));
         let spare_matchmakers = matchmakers.iter().filter(|(id, _)| !set.contains(id));
         Some(Self {
-            spare_nodes: with_store(
-                spare_nodes
-                    .map(|id| nodes.get(id).copied())
-                    .collect::<Option<Vec<_>>>()?,
-            ),
+            spare_nodes: with_store(spare_nodes.map(|(_, seat)| *seat).collect()),
             spare_matchmakers: with_store(spare_matchmakers.map(|(_, seat)| *seat).collect()),
             nodes: (now.members.iter())
                 .map(|id| Some((id.0, *nodes.get(id)?)))
