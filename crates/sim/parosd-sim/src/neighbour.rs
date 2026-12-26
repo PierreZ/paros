@@ -117,10 +117,9 @@ pub(crate) fn others(ctx: &SimContext) -> Vec<SocketAddr> {
     sockets(ctx.topology(), other(group(ctx)))
 }
 
-/// The id of the other cell, once its program knows it.
-pub(crate) fn other_cell(ctx: &SimContext) -> Option<CellId> {
-    let record = Record::known(ctx.state(), other(group(ctx)))?;
-    record.plan().map(|plan| plan.cell())
+/// The record of the other cell, once there is one.
+pub(crate) fn other_record(ctx: &SimContext) -> Option<Record> {
+    Record::known(ctx.state(), other(group(ctx)))
 }
 
 fn sockets(topology: &WorkloadTopology, group: &str) -> Vec<SocketAddr> {

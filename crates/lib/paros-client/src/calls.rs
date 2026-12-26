@@ -4,6 +4,7 @@
 use std::fmt;
 use std::net::SocketAddr;
 use std::pin::pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -230,7 +231,15 @@ pub struct Calls<P: RpcProviders> {
     patience: Patience,
     /// The cell of these calls. The calls to other machines of the same cell
     /// ([`Calls::reaching`]) share it.
-    cell: Arc<OnceLock<CellId>>,
+    cell: Arc<Kept>,
+}
+
+/// The cell that some calls keep to.
+#[derive(Default)]
+struct Kept {
+    cell: OnceLock<CellId>,
+    /// Whether a machine said this id. Else only the caller did.
+    is_said: AtomicBool,
 }
 
 impl<P: RpcProviders> Calls<P> {
@@ -270,7 +279,14 @@ impl<P: RpcProviders> Calls<P> {
     /// The cell of these calls, once it is known.
     #[must_use]
     pub fn cell(&self) -> Option<CellId> {
-        self.cell.get().copied()
+        self.cell.cell.get().copied()
+    }
+
+    /// Whether a machine of [`Calls::cell`] answered. Without one, the id is only the
+    /// one that [`Calls::keep_to`] got.
+    #[must_use]
+    pub fn found_the_cell(&self) -> bool {
+        self.cell.is_said.load(Ordering::Relaxed)
     }
 
     /// Makes `cell` the cell of these calls, for ever.
@@ -279,7 +295,7 @@ impl<P: RpcProviders> Calls<P> {
     ///
     /// The other cell that these calls are for already.
     pub fn keep_to(&self, cell: CellId) -> Result<(), CellId> {
-        let kept = *self.cell.get_or_init(|| cell);
+        let kept = *self.cell.cell.get_or_init(|| cell);
         if kept == cell { Ok(()) } else { Err(kept) }
     }
 
@@ -293,7 +309,9 @@ impl<P: RpcProviders> Calls<P> {
         let Some(cell) = said.cell.map(CellId) else {
             return Ok(self.cell().map_or(0, |cell| cell.0));
         };
-        self.keep_to(cell).map(|()| cell.0).map_err(|_| cell)
+        self.keep_to(cell).map_err(|_| cell)?;
+        self.cell.is_said.store(true, Ordering::Relaxed);
+        Ok(cell.0)
     }
 
     /// The providers of these calls.

@@ -406,12 +406,19 @@ impl CommandError {
         }
     }
 
-    /// The journal that is not there, and the place of the nearest name.
-    fn no_journal(&mut self) -> Option<(&JournalPath, &mut Option<JournalPath>)> {
+    /// The error itself, without the addresses of other cells.
+    #[must_use]
+    pub fn cause(&self) -> &Self {
         match self {
-            Self::NoJournal { path, near } => Some((path, near)),
-            Self::AmongOthers { error, .. } => error.no_journal(),
-            _ => None,
+            Self::AmongOthers { error, .. } => error.cause(),
+            error => error,
+        }
+    }
+
+    fn cause_mut(&mut self) -> &mut Self {
+        match self {
+            Self::AmongOthers { error, .. } => error.cause_mut(),
+            error => error,
         }
     }
 
@@ -654,7 +661,7 @@ impl Command {
         let Err(mut error) = self.answer(client, &out).await else {
             return Ok(());
         };
-        if let Some((path, near)) = error.no_journal() {
+        if let CommandError::NoJournal { path, near } = error.cause_mut() {
             // The nearest name is a help only: with no list, there is none.
             let names = client.tenant(path.tenant.clone()).list().await;
             let names = names.unwrap_or_default().into_iter().map(|(name, _)| name);

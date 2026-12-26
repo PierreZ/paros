@@ -289,7 +289,8 @@ an index (`StatusForgetsRoles`), shows the spares of a machine that lost its dis
 (`StatusKeepsRecords`), gives no number or one that is too large
 (`StatusMiscountsRecords`), mistakes who writes a journal
 (`StatusMistakesTheWriter`), says a wrong id of its cell or of the one of another
-machine (`StatusMistakesTheCell`), and has no time limit (`StatusHasNoLimit`).
+machine (`StatusMistakesTheCell`), says that a machine of another cell is silent
+(`StatusForgetsAnotherCell`), and has no time limit (`StatusHasNoLimit`).
 `OpensByNameAlone` is a machine that opens a journal by its
 name, whatever the tenant. `ServesAnyCell` is a machine that serves a call for another cell:
 the harness changes the id of the call, because `parosd` always checks it. `NamesNoCell` is an empty machine that starts with no cell id and the

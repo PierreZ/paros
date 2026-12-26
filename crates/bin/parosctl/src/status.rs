@@ -291,7 +291,8 @@ pub enum Controller {
 /// The state of a cell.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
-    /// The cell, or `None` when no machine said it.
+    /// The cell, or `None` when no machine said it. When nothing of the cell
+    /// answered, it is the one that the person asked for.
     pub cell: Option<CellId>,
     /// The universe of the cell.
     pub universe: Option<UniverseId>,

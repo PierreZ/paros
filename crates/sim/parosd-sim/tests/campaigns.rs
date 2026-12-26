@@ -249,6 +249,15 @@ fn a_status_that_mistakes_a_cell_turns_red() {
 }
 
 #[test]
+fn a_status_that_forgets_another_cell_turns_red() {
+    turn_red(
+        || Campaign::new(Level::Calm, 2).beside(),
+        Break::StatusForgetsAnotherCell,
+        &["status: the truth is"],
+    );
+}
+
+#[test]
 fn a_seed_in_waves_replays() {
     let report = Campaign::new(Level::Top, 2)
         .in_waves()

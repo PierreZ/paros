@@ -22,7 +22,7 @@ use moonpool_sim::{
     StorageProvider, TimeProvider, Workload,
 };
 use paros_client::{
-    CallError, Calls, Client, Formed, InitError, JournalHandle, Patience, rpc_config,
+    CallError, Calls, Client, Formed, InitError, JournalHandle, Patience, Who, rpc_config,
 };
 use paros_consensus::NodeId;
 use paros_consensus::journal::JournalId;
@@ -1404,6 +1404,13 @@ async fn waits_for(
         let said = where_is(ctx, rpc, socket(n), |_| true).await?;
         assert_eq!(said.cell, None, "machine {n}");
     }
+    // Its answer makes no fact of an id that only the caller said.
+    let (providers, patience) = (calls.providers().clone(), calls.patience());
+    let named = Calls::new(providers, rpc.clone(), vec![socket(1)], patience);
+    named.keep_to(plan.cell()).expect("new calls have no cell");
+    let who = named.who(socket(1), Duration::from_secs(5)).await;
+    assert!(matches!(who, Who::Machine(_)), "{who:?}");
+    assert!(calls.found_the_cell() && !named.found_the_cell());
     machines.start(ctx, socket(3), new).await?;
     parosctl_init(ctx, &person, None).await.map_err(failed)?;
     // The new cell is another one, and no id is wrong only a little.

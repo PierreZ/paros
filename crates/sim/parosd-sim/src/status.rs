@@ -89,6 +89,7 @@ impl Looker {
     /// that it gives.
     pub(crate) async fn look(&self, client: &Client<SimProviders>) -> (Report, Positions) {
         let before = self.record.presence();
+        let theirs = self.theirs();
         let written = self.record.written();
         let began = self.ctx.time().timer();
         let facts_for = match self.planted {
@@ -116,7 +117,7 @@ impl Looker {
             }
             said.tolerance = said.journals.iter().filter_map(|line| line.tolerance).min();
         }
-        self.apart(&mut said);
+        self.apart(&mut said, &theirs);
         self.record.count("status");
         for (id, Seen { first, next, .. }) in journals(&facts).filter_map(positions) {
             let last = written.get(&id).copied().flatten();
@@ -184,11 +185,31 @@ impl Looker {
         (said, self::journals(&facts).filter_map(positions).collect())
     }
 
+    /// The machines of the other cell that are in it now, each with its presence.
+    fn theirs(&self) -> BTreeMap<SocketAddr, Presence> {
+        let Some(record) = neighbour::other_record(&self.ctx) else {
+            return BTreeMap::new();
+        };
+        let cell = record.reigns().cell();
+        let is_in = |presence: &Presence| {
+            let known = cell.as_ref().zip(presence.id);
+            presence.up && known.is_some_and(|(cell, id)| cell.machines().contains_key(&id))
+        };
+        let presence = record.presence();
+        let theirs = neighbour::others(&self.ctx).into_iter();
+        let theirs = theirs.filter_map(|at| Some((at, *presence.get(&at.ip().to_string())?)));
+        theirs.filter(|(_, one)| is_in(one)).collect()
+    }
+
     /// Judges the ids that `said` gives, and takes the machines of the other cell out of
-    /// it: what is left must be true of the own cell.
-    fn apart(&self, said: &mut Report) {
+    /// it: what is left must be true of the own cell. A machine that was in the other
+    /// cell from `before` the `status` until now, and that `said` does not name, stays
+    /// in [`Report::asked`]. The faults can excuse that, and in the quiet tail it is not
+    /// the truth.
+    fn apart(&self, said: &mut Report, before: &BTreeMap<SocketAddr, Presence>) {
         let red = |why: String| self.record.red(format!("status: {why}"));
-        if let Some(plan) = self.record.plan() {
+        let plan = self.record.plan();
+        if let Some(plan) = &plan {
             let cell = said.cell.filter(|cell| *cell != plan.cell());
             if let Some(cell) = cell {
                 red(format!(
@@ -203,10 +224,14 @@ impl Looker {
             }
         }
         let theirs = neighbour::others(&self.ctx);
-        let known = neighbour::other_cell(&self.ctx);
-        for (at, cell) in std::mem::take(&mut said.others) {
+        let known = neighbour::other_record(&self.ctx).and_then(|record| record.plan());
+        let known = known.map(|plan| plan.cell());
+        let own = plan.map(|plan| plan.cell());
+        let others = std::mem::take(&mut said.others);
+        for (at, cell) in &others {
             // The other program can still wait for the end of its `cell init`.
-            if !theirs.contains(&at) || known.is_some_and(|known| known != cell) {
+            let is_wrong = Some(*cell) == own || known.is_some_and(|known| known != *cell);
+            if !theirs.contains(at) || is_wrong {
                 let known = known.map_or_else(|| "no other one".to_owned(), |id| id.to_string());
                 red(format!(
                     "it says that {at} is in the cell {cell}, not in {known}"
@@ -214,9 +239,17 @@ impl Looker {
             }
             self.record.count(neighbour::STATUS_AMONG_BOTH);
         }
+        let now = self.theirs();
         for at in theirs {
-            if said.asked.remove(&at) == Some(true) {
+            // A machine that lost its disk is in no cell until it has a plan again.
+            let was_in = before
+                .get(&at)
+                .is_some_and(|then| now.get(&at) == Some(then));
+            if was_in && said.asked.get(&at) == Some(&true) {
                 red(format!("it says that {at} of the other cell is its own"));
+            }
+            if !was_in || others.contains_key(&at) {
+                said.asked.remove(&at);
             }
         }
     }
@@ -274,6 +307,12 @@ impl Looker {
                 let mut first = self.election.lock().unwrap_or_else(PoisonError::into_inner);
                 if facts.election.members.is_some() {
                     facts.election = first.get_or_insert(facts.election.clone()).clone();
+                }
+            }
+            Some(Break::StatusForgetsAnotherCell) => {
+                let mut asked = facts.asked.values_mut();
+                if let Some(other) = asked.find(|asked| matches!(asked, Asked::OtherCell(_))) {
+                    *other = Asked::Silent;
                 }
             }
             Some(Break::StatusMistakesTheCell) => {
