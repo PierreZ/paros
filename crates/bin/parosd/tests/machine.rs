@@ -16,7 +16,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use clap::Parser;
 use futures::future::{self, Either, select};
-use moonpool_rpc::{AccessClass, BootstrapAddress, RpcConfig, RpcDriver, RpcHandle, WellKnownRef};
+use moonpool_rpc::{
+    AccessClass, BootstrapAddress, Execution, RpcConfig, RpcDriver, RpcHandle, WellKnownRef,
+};
 use moonpool_sim::{
     Process, SimContext, SimProviders, SimulationBuilder, SimulationError, SimulationResult,
     StorageProvider, TimeProvider, Workload,
@@ -1101,6 +1103,88 @@ async fn failed_read(
     Ok(())
 }
 
+/// Sends `$request` to `$service.$call()` until `$times` answers came, each with
+/// `$status`. Gives how many answers the machine must count, and how many it can.
+/// [`Calls`] cannot say it: it also says "not ready" when the network loses the call.
+macro_rules! answers {
+    ($ctx:ident, $service:ident . $call:ident, $request:expr, $status:expr, $times:expr) => {{
+        let request = $request;
+        let (mut heard, mut most) = (0, 0);
+        while heard < $times {
+            let service = $service.$call();
+            let asked = service.try_get_reply_within(&request, Patience::DEFAULT.call);
+            match asked.await {
+                Ok(reply) => {
+                    assert_eq!(reply.status(), $status, stringify!($call));
+                    heard += 1;
+                    most += 1;
+                }
+                Err(error) => {
+                    most += i128::from(error.execution() != Execution::NotAdmitted);
+                    $ctx.time().sleep(POLL).await.map_err(failed)?;
+                }
+            }
+        }
+        heard..=most
+    }};
+}
+
+/// `machine`, which cannot read the control journal, counts each answer that it gives,
+/// with its outcome, and no other one. No other client makes the calls of its loop.
+async fn counts_its_answers(
+    ctx: &SimContext,
+    rpc: &RpcHandle<SimProviders>,
+    machine: SocketAddr,
+    metrics: &MemoryMetrics,
+) -> SimulationResult<()> {
+    let at = where_is(ctx, rpc, machine, |said| said.catalog.is_some()).await?;
+    let cell = at.cell.expect("a formed machine");
+    let catalog = at.catalog.expect("the loop waits for it");
+    let catalog = CatalogClient::bind(&catalog, rpc).map_err(failed)?;
+    let request = ListNamespacesRequest {
+        cell,
+        tenant: "acme".to_owned(),
+        ..ListNamespacesRequest::default()
+    };
+    let again = answers!(ctx, catalog.list_namespaces, request, Status::NotReady, 10);
+    let request = ListRequest {
+        cell,
+        ..ListRequest::default()
+    };
+    let listed = answers!(ctx, catalog.list, request, Status::BadRequest, 10);
+    let request = OpenRequest {
+        cell,
+        ..OpenRequest::default()
+    };
+    let opened = answers!(ctx, catalog.open, request, Status::BadRequest, 10);
+    let ended = |call, outcome| metrics.value(CALLS.definition(), &[call, outcome]);
+    for (call, outcome, answers) in [
+        ("Catalog.list_namespaces", "again", again),
+        ("Catalog.list", "refused", listed),
+        ("Catalog.open", "refused", opened),
+    ] {
+        for one in ["ok", "refused", "again", "dropped"] {
+            let counted = ended(call, one).expect("a series");
+            let right = if one == outcome {
+                answers.contains(&counted)
+            } else {
+                counted == 0
+            };
+            assert!(right, "{call}: {counted} {one}, {answers:?} {outcome}");
+        }
+    }
+    // The clients of before listed the tenants too, one of them from a whole read.
+    let request = ListTenantsRequest {
+        cell,
+        ..ListTenantsRequest::default()
+    };
+    let again = answers!(ctx, catalog.list_tenants, request, Status::NotReady, 1);
+    assert!(ended("Catalog.list_tenants", "again") >= Some(*again.start()));
+    assert!(ended("Catalog.list_tenants", "ok") >= Some(1));
+    assert_eq!(ended("Catalog.list_tenants", "refused"), Some(0));
+    Ok(())
+}
+
 /// A machine that cannot read the control journal says "not ready" before
 /// the call of the client ends.
 async fn no_majority(
@@ -1147,21 +1231,13 @@ async fn no_majority(
         let answered = ctx.time().now() < asked + once.call;
         assert!(answered, "the call ended with no answer");
     }
-    let ended = |call, outcome| {
-        let metrics = machines.with(&up.ip().to_string(), |one| Arc::clone(&one.metrics));
-        metrics.value(CALLS.definition(), &[call, outcome])
-    };
-    assert!(ended("Catalog.list_tenants", "again") >= Some(10));
-    assert!(ended("Catalog.list_tenants", "ok") >= Some(1));
-    assert_eq!(ended("Catalog.list_tenants", "refused"), Some(0));
-    // This answer needs no read.
+    let metrics = machines.with(&up.ip().to_string(), |one| Arc::clone(&one.metrics));
+    counts_its_answers(ctx, rpc, up, &metrics).await?;
+    // These answers need no read.
     let bad = calls.catalog(|at| at.open(), &OpenRequest::default()).await;
     assert_eq!(bad.err(), Some(CallError::Refused(Status::BadRequest)));
     let bad = calls.catalog(|at| at.list(), &ListRequest::default()).await;
     assert_eq!(bad.err(), Some(CallError::Refused(Status::BadRequest)));
-    for call in ["Catalog.open", "Catalog.list"] {
-        assert_eq!(ended(call, "refused"), Some(1), "{call}");
-    }
     for node in &nodes {
         machines.start(ctx, *node, FIRST).await?;
     }
