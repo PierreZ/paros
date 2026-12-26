@@ -10,7 +10,7 @@ use std::time::Duration;
 use futures::future::{Either, join_all, select, select_all};
 use moonpool_core::{LocalTimeProvider, RandomProvider as _};
 use moonpool_rpc::RpcProviders;
-use paros_client::connect::{LOCAL, connect};
+use paros_client::connect::{Connected, LOCAL, connect};
 use paros_client::{
     Client, ClientError, Journal, JournalError, JournalName, NamespacePath, Patience, Receiving,
     TenantName,
@@ -106,7 +106,7 @@ pub async fn run<P: RpcProviders>(
         return Err(Error::Listen(listen));
     }
     let connected = connect(providers.clone(), listen, nodes.clone(), Patience::DEFAULT).await;
-    let (client, driver) = connected.map_err(Error::Network)?;
+    let Connected { client, driver, .. } = connected.map_err(Error::Network)?;
     if let Some(cell) = cell_id {
         // These calls worked with no cell yet, so none is kept.
         let _ = client.calls().keep_to(*cell);

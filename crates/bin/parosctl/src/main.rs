@@ -14,7 +14,7 @@ use paros_client::connect::this_host;
 use paros_client::{WriteLimits, variables};
 use parosctl::program::{self, Error};
 use parosctl::terminal::Terminal;
-use parosctl::{Cli, Command, CommandError, JournalCommand};
+use parosctl::{Cli, Command, CommandError, JournalCommand, misplaced};
 
 /// A wrong command line, or a variable that no program reads.
 const USAGE: u8 = 2;
@@ -154,8 +154,14 @@ fn main() -> ExitCode {
                     let ends = ends.iter().filter_map(|end| text.find(end));
                     let wrong = &text[..ends.min().unwrap_or(text.len())];
                     let wrong = wrong.strip_prefix("error: ").unwrap_or(wrong);
-                    usage(wrong.trim_end(), "See the options: --help");
+                    let hint = misplaced(&error).unwrap_or("See the options: --help");
+                    usage(wrong.trim_end(), hint);
                 }
+            } else if let Some(hint) = misplaced(&error) {
+                // The tip of clap is wrong here.
+                let text = error.to_string();
+                let wrong = text.lines().next().unwrap_or_default();
+                eprintln!("{wrong}\n{hint}");
             } else {
                 let _ = error.print();
             }
@@ -163,7 +169,12 @@ fn main() -> ExitCode {
         }
     };
     if cli.reach.listen.is_none() {
-        cli.reach.listen = cli.reach.machines.iter().copied().find_map(this_host);
+        cli.reach.listen = cli
+            .nodes()
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .find_map(this_host);
     }
     let types = matches!(&cli.command, Command::Journal(JournalCommand::Write { records, .. }) if records.is_empty());
     if types && !cli.json && io::stdin().is_terminal() {
@@ -206,7 +217,7 @@ fn main() -> ExitCode {
             if let Some(hint) = error.hint(&cli) {
                 terminal.note(&format!("{hint}\n"));
             }
-            if matches!(error, Error::NoCell(_)) {
+            if matches!(error, Error::NoNodes(_)) {
                 return ExitCode::from(USAGE);
             }
             ExitCode::FAILURE

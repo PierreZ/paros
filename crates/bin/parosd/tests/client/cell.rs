@@ -13,21 +13,20 @@ use std::time::Duration;
 use async_trait::async_trait;
 use clap::Parser;
 use futures::future::{Either, select};
-use moonpool_rpc::{RpcConfig, RpcDriver, RpcHandle};
+use moonpool_rpc::RpcHandle;
 use moonpool_sim::{
     FaultContext, FaultInjector, Process, SimContext, SimProviders, SimTimeProvider,
     SimulationBuilder, SimulationError, SimulationResult, TimeProvider,
 };
 use paros_client::{
-    Client, JournalError, JournalName, LeaderUuid, Namespace, Patience, Seq, Value, WriteLimits,
-    connect, rpc_config,
+    Client, JournalError, JournalName, LeaderUuid, Namespace, Patience, Seq, Universe, Value,
+    connect::{Connected, connect},
 };
 use paros_consensus::WriteOp;
 use paros_consensus::journal::JournalView;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, RegistryStorage};
 use paros_control::cell::{Cell, Command, Description, MachineId, Step, Task, View};
 use paros_journal::ports::{Network, Storage};
-use paros_journal_moonpool::JournalRpc;
 use paros_journal_moonpool::storage::NodeImage;
 use paros_metrics::NoMetrics;
 use paros_replicated_state_machine::journal::{CallError, Journal, Page, Written};
@@ -404,32 +403,29 @@ pub async fn with_client<T>(
     patience: Patience,
     work: impl AsyncFnOnce(&Client<SimProviders>) -> SimulationResult<T>,
 ) -> SimulationResult<T> {
-    let me = format!("{}:0", ctx.my_ip()).parse().map_err(failed)?;
-    let machines = (1..=MACHINES).map(socket).collect();
-    let connected = connect(ctx.providers().clone(), me, machines, patience).await;
-    let (client, driver) = connected.map_err(failed)?;
-    match select(pin!(work(&client)), pin!(driver.run())).await {
-        Either::Left((done, _)) => done,
-        Either::Right((error, _)) => Err(failed(error)),
-    }
+    with_runtime(ctx, patience, async |client, _, _| work(client).await).await
 }
 
-/// Runs `work` with a client of the cell and its runtime.
+/// Runs `work` with a client of the cell, one of its universe, and their runtime.
 pub async fn with_runtime<T>(
     ctx: &SimContext,
     patience: Patience,
-    work: impl AsyncFnOnce(&Client<SimProviders>, &RpcHandle<SimProviders>) -> SimulationResult<T>,
+    work: impl AsyncFnOnce(
+        &Client<SimProviders>,
+        &Universe<SimProviders>,
+        &RpcHandle<SimProviders>,
+    ) -> SimulationResult<T>,
 ) -> SimulationResult<T> {
-    let config = rpc_config(WriteLimits::DEFAULT, RpcConfig::default());
-    let providers = ctx.providers().clone();
-    let at = format!("{}:0", ctx.my_ip());
-    let listening = RpcDriver::listen(providers.clone(), &at, config.clone());
-    let (driver, rpc) = listening.await.map_err(failed)?;
-    let me = rpc.address().expect("the runtime listens");
-    let journals = JournalRpc::register(&rpc, &config).map_err(failed)?;
+    let me = format!("{}:0", ctx.my_ip()).parse().map_err(failed)?;
     let machines = (1..=MACHINES).map(socket).collect();
-    let client = Client::new(providers, rpc.clone(), journals, me, machines, patience);
-    match select(pin!(work(&client, &rpc)), pin!(driver.run())).await {
+    let connected = connect(ctx.providers().clone(), me, machines, patience).await;
+    let Connected {
+        client,
+        universe,
+        rpc,
+        driver,
+    } = connected.map_err(failed)?;
+    match select(pin!(work(&client, &universe, &rpc)), pin!(driver.run())).await {
         Either::Left((done, _)) => done,
         Either::Right((error, _)) => Err(failed(error)),
     }
@@ -532,25 +528,30 @@ impl Terminal for Person {
     }
 }
 
+/// Every machine, as a person names them to `parosctl`.
+pub fn nodes() -> String {
+    let nodes: Vec<String> = (1..=MACHINES).map(|n| socket(n).to_string()).collect();
+    nodes.join(",")
+}
+
 /// Runs the program `parosctl` with `words`, as `person` types them.
 pub async fn types(
     ctx: &SimContext,
     person: &Person,
     words: &[&str],
 ) -> SimulationResult<Result<(), String>> {
-    let cell: Vec<String> = (1..=MACHINES).map(|n| socket(n).to_string()).collect();
-    Box::pin(types_to(ctx, person, &cell.join(","), words)).await
+    Box::pin(types_to(ctx, person, &nodes(), words)).await
 }
 
-/// As [`types()`], and the person names only the machines of `cell`.
+/// As [`types()`], and the person names only the machines of `nodes`.
 pub async fn types_to(
     ctx: &SimContext,
     person: &Person,
-    cell: &str,
+    nodes: &str,
     words: &[&str],
 ) -> SimulationResult<Result<(), String>> {
     let listen = format!("{}:0", ctx.my_ip());
-    let line = ["parosctl", "--cell", cell, "--listen", &listen];
+    let line = ["parosctl", "--universe", nodes, "--listen", &listen];
     let line = line.iter().chain(words);
     let cli = Cli::try_parse_from(line).map_err(failed)?;
     let ended = program::run(ctx.providers().clone(), &cli, person).await;

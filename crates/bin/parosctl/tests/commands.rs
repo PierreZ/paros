@@ -12,8 +12,8 @@ use paros_client::{CellId, Formed, Seq, TenantName, Value};
 use parosctl::data::{committed, escaped, lines, numbered, objects};
 use parosctl::program::Error;
 use parosctl::{
-    CellCommand, Cli, Command, CommandError, JournalCommand, JournalPath, Level, NoCell, Range,
-    Reach, TenantCommand, completion, formed,
+    CellCommand, CellReach, Cli, Command, CommandError, JournalCommand, JournalPath, Level,
+    NoNodes, Range, Reach, TenantCommand, completion, formed,
 };
 use serde_json::json;
 
@@ -51,7 +51,10 @@ fn a_person_types_a_command() {
         })
     };
     for (line, command) in [
-        ("cell init", Command::Cell(CellCommand::Init)),
+        (
+            "cell init",
+            Command::Cell(CellCommand::Init(CellReach::default())),
+        ),
         (
             "tenant create acme",
             Command::Tenant(TenantCommand::Create { name: acme() }),
@@ -95,10 +98,16 @@ fn a_person_types_a_command() {
             }),
         ),
         ("status universe", Command::Status(Level::Universe)),
-        ("status cell", Command::Status(Level::Cell)),
+        (
+            "status cell",
+            Command::Status(Level::Cell(CellReach::default())),
+        ),
         (
             "status node 10.0.1.2:4500",
-            Command::Status(Level::Node { node: socket(2) }),
+            Command::Status(Level::Node {
+                node: socket(2),
+                cell: CellReach::default(),
+            }),
         ),
         (
             "status tenant acme",
@@ -109,14 +118,10 @@ fn a_person_types_a_command() {
             Command::Status(Level::Journal { journal: journal() }),
         ),
     ] {
-        let line = format!("parosctl --cell 10.0.1.1:4500,10.0.1.2:4500 {line}");
+        let line = format!("parosctl --universe 10.0.1.1:4500,10.0.1.2:4500 {line}");
         let machines = vec![socket(1), socket(2)];
         let listen = None;
-        let reach = Reach {
-            machines,
-            cell_id: None,
-            listen,
-        };
+        let reach = Reach { machines, listen };
         let cli = Cli {
             reach,
             timeout: Duration::from_secs(30),
@@ -130,14 +135,14 @@ fn a_person_types_a_command() {
 #[test]
 fn an_option_can_come_after_the_command() {
     for line in [
-        "parosctl --cell 10.0.1.1:4500 --timeout 7 journal list acme",
-        "parosctl --cell 10.0.1.1:4500 journal list acme --timeout 7",
-        "parosctl --cell 10.0.1.1:4500 tenant list --timeout 7",
+        "parosctl --universe 10.0.1.1:4500 --timeout 7 journal list acme",
+        "parosctl --universe 10.0.1.1:4500 journal list acme --timeout 7",
+        "parosctl --universe 10.0.1.1:4500 tenant list --timeout 7",
     ] {
         let limit = parse(line).map(|cli| cli.timeout);
         assert_eq!(limit, Ok(Duration::from_secs(7)), "{line}");
     }
-    let after = parse("parosctl tenant list --cell 10.0.1.1:4500");
+    let after = parse("parosctl tenant list --universe 10.0.1.1:4500");
     assert_eq!(after.map(|cli| cli.reach.machines), Ok(vec![socket(1)]));
     for line in ["parosctl --json tenant list", "parosctl tenant list --json"] {
         assert_eq!(parse(line).map(|cli| cli.json), Ok(true), "{line}");
@@ -147,7 +152,7 @@ fn an_option_can_come_after_the_command() {
 #[test]
 fn a_person_gives_a_time_limit() {
     let limit = |text: &str| {
-        let line = format!("parosctl --cell 10.0.1.1:4500 --timeout {text} cell init");
+        let line = format!("parosctl --timeout {text} cell init --cell 10.0.1.1:4500");
         parse(&line).map(|cli| cli.timeout)
     };
     assert_eq!(limit("5"), Ok(Duration::from_secs(5)));
@@ -159,25 +164,28 @@ fn a_person_gives_a_time_limit() {
 #[test]
 fn a_bad_line_is_refused() {
     for (line, kind) in [
-        ("--cell machine-1 tenant list", ErrorKind::ValueValidation),
         (
-            "--cell 10.0.1.1:4500 journal create",
+            "--universe machine-1 tenant list",
+            ErrorKind::ValueValidation,
+        ),
+        (
+            "--universe 10.0.1.1:4500 journal create",
             ErrorKind::MissingRequiredArgument,
         ),
         (
-            "--cell 10.0.1.1:4500 journal create orders",
+            "--universe 10.0.1.1:4500 journal create orders",
             ErrorKind::ValueValidation,
         ),
         (
-            "--cell 10.0.1.1:4500 journal create acme/orders",
+            "--universe 10.0.1.1:4500 journal create acme/orders",
             ErrorKind::ValueValidation,
         ),
         (
-            "--cell 10.0.1.1:4500 journal create a/b/c/d",
+            "--universe 10.0.1.1:4500 journal create a/b/c/d",
             ErrorKind::ValueValidation,
         ),
         (
-            "--cell 10.0.1.1:4500 journal read acme/default/orders --limit 0",
+            "--universe 10.0.1.1:4500 journal read acme/default/orders --limit 0",
             ErrorKind::ValueValidation,
         ),
         (
@@ -187,19 +195,25 @@ fn a_bad_line_is_refused() {
         // The commands with no thing.
         ("init", ErrorKind::InvalidSubcommand),
         ("status details", ErrorKind::InvalidSubcommand),
+        // A name can be in any cell of the universe.
+        (
+            "tenant list --cell 10.0.1.1:4500",
+            ErrorKind::UnknownArgument,
+        ),
+        ("--cell 10.0.1.1:4500 cell init", ErrorKind::UnknownArgument),
         ("completion", ErrorKind::MissingRequiredArgument),
         ("--version", ErrorKind::DisplayVersion),
         ("help journal write", ErrorKind::DisplayHelp),
         (
-            "--cell 10.0.1.1:4500 journal read acme/default/orders --from -1",
+            "--universe 10.0.1.1:4500 journal read acme/default/orders --from -1",
             ErrorKind::UnknownArgument,
         ),
         (
-            "--cell 10.0.1.1:4500 tenant create a/b",
+            "--universe 10.0.1.1:4500 tenant create a/b",
             ErrorKind::ValueValidation,
         ),
         (
-            "--cell 10.0.1.1:4500 delete a",
+            "--universe 10.0.1.1:4500 delete a",
             ErrorKind::InvalidSubcommand,
         ),
     ] {
@@ -208,13 +222,64 @@ fn a_bad_line_is_refused() {
 }
 
 #[test]
-fn a_command_with_no_cell_says_how_to_name_one() {
-    let cli = parse("parosctl tenant list").expect("a right line");
-    assert_eq!(cli.reach.nodes(), Err(NoCell));
-    let error = Error::NoCell(NoCell);
-    assert_eq!(error.to_string(), "which cell? No node of it is named");
-    let hint = error.hint(&cli).expect("a hint");
-    assert!(hint.contains("--cell ") && hint.contains("PAROS_CELL="));
+fn a_command_asks_the_nodes_of_its_option() {
+    let nodes = |line: &str| {
+        let cli = parse(line).expect("a right line");
+        cli.nodes().map(<[SocketAddr]>::to_vec)
+    };
+    let (one, two) = ("10.0.1.1:4500", "10.0.1.2:4500");
+    for command in ["status cell", "status node 10.0.1.2:4500"] {
+        // The cell that a person names, else any node of the universe.
+        let line = format!("parosctl --universe {one} {command}");
+        assert_eq!(nodes(&line), Ok(vec![socket(1)]), "{line}");
+        let line = format!("{line} --cell {two}");
+        assert_eq!(nodes(&line), Ok(vec![socket(2)]), "{line}");
+        assert_eq!(nodes(&format!("parosctl {command}")), Err(NoNodes::Cell));
+    }
+    // A new cell is made of the nodes that a person names for it, and of no other ones.
+    let line = format!("parosctl --universe {one} cell init");
+    assert_eq!(nodes(&line), Err(NoNodes::NewCell));
+    assert_eq!(nodes(&format!("{line} --cell {two}")), Ok(vec![socket(2)]));
+    let names = ["tenant list", "journal list acme", "status universe"];
+    for command in names {
+        assert_eq!(
+            nodes(&format!("parosctl {command}")),
+            Err(NoNodes::Universe)
+        );
+    }
+}
+
+#[test]
+fn a_command_with_no_node_says_how_to_name_one() {
+    for (line, text, code, option) in [
+        (
+            "tenant list",
+            "which universe? No node of it is named",
+            "no_universe",
+            "--universe ",
+        ),
+        (
+            "status cell",
+            "which cell? No node of it is named",
+            "no_cell",
+            "--cell ",
+        ),
+        (
+            "cell init",
+            "which nodes form the cell? None is named",
+            "no_cell",
+            "--cell ",
+        ),
+    ] {
+        let cli = parse(&format!("parosctl {line}")).expect("a right line");
+        let error = Error::NoNodes(cli.nodes().expect_err("no node"));
+        assert_eq!(error.to_string(), text);
+        assert_eq!(error.json(&cli)["error"]["code"], code);
+        let hint = error.hint(&cli).expect("a hint");
+        assert!(hint.contains(option), "{hint}");
+        let every = hint.contains("export PAROS_UNIVERSE=");
+        assert_eq!(every, line != "cell init", "{hint}");
+    }
 }
 
 #[test]

@@ -36,6 +36,7 @@ use paros_protocol::{
 };
 
 use crate::failed;
+use crate::one_universe::name_here;
 use crate::record::Record;
 
 /// The count of the tenants that the controller answered for.
@@ -93,10 +94,15 @@ pub(crate) fn journal_name() -> JournalName {
 
 /// The namespaces that the program creates in a tenant, beside `default`: the first one
 /// stays empty, and the second one gets a journal.
-fn more_of(tenant: &TenantName) -> [NamespacePath; 2] {
-    ["empty", "second"].map(|name| NamespacePath {
-        tenant: tenant.clone(),
-        namespace: NamespaceName::new(name).expect("a good name"),
+fn more_of(ctx: &SimContext, tenant: &TenantName) -> [NamespacePath; 2] {
+    ["empty", "second"].map(|name| {
+        name_here(ctx, name, |name| {
+            let path = NamespacePath {
+                tenant: tenant.clone(),
+                namespace: NamespaceName::new(name).expect("a good name"),
+            };
+            (path.clone(), path)
+        })
     })
 }
 
@@ -258,8 +264,12 @@ impl Creator {
             state.tenants
         });
         let request = self.request();
+        let name = name_here(&self.ctx, &format!("tenant-{number}"), |name| {
+            let tenant = TenantName::new(name).expect("a good name");
+            (name.to_owned(), NamespacePath::default_of(tenant))
+        });
         let ask = Ask::Tenant(CreateTenantRequest {
-            name: format!("tenant-{number}"),
+            name,
             request: request.0.to_le_bytes().to_vec(),
             ..CreateTenantRequest::default()
         });
@@ -287,11 +297,11 @@ impl Creator {
     }
 
     /// The namespace of the next journal: it has none, and it may not exist yet.
-    fn place(cell: &Cell) -> Option<NamespacePath> {
+    fn place(&self, cell: &Cell) -> Option<NamespacePath> {
         if swarm_op_enabled(NAMESPACES)
             && let Some(first) = journals(cell).next()
         {
-            let [_, second] = more_of(&first.path.tenant);
+            let [_, second] = more_of(&self.ctx, &first.path.tenant);
             if journals(cell).all(|one| one.path != second) {
                 return Some(second);
             }
@@ -341,12 +351,12 @@ impl Creator {
         let asks = self.record.asks();
         let asked = asks
             .with(|state| state.journal.clone())
-            .or_else(|| Some((Self::place(&self.cell())?, self.request())));
+            .or_else(|| Some((self.place(&self.cell())?, self.request())));
         let Some((path, request)) = asked else {
             return Ok(None);
         };
         if path.namespace != NamespaceName::default() {
-            for one in more_of(&path.tenant) {
+            for one in more_of(&self.ctx, &path.tenant) {
                 // With an open request, the creation can be there and its answer not.
                 let is_open = asks.with(|state| state.namespaces.contains_key(&one));
                 if (is_open || self.cell().namespace(&one).is_err())

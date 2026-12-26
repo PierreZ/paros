@@ -1,5 +1,5 @@
 //! The program `parosctl`, apart from its process: a network runtime, a
-//! [`Client`](paros_client::Client) on it, and one command. It takes the providers from its
+//! [`Client`](paros_client::Client) and a [`Universe`](paros_client::Universe) on it, and one command. It takes the providers from its
 //! caller, so a simulation runs the same program.
 
 use std::fmt;
@@ -13,11 +13,11 @@ use std::time::Duration;
 use futures::future::{Either, select};
 use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::RpcProviders;
-use paros_client::connect::{LOCAL, connect};
+use paros_client::connect::{Connected, LOCAL, connect};
 use paros_client::{ClientError, Patience};
 
 use crate::terminal::Terminal;
-use crate::{Cli, Command, CommandError, JournalCommand, NoCell, print_completion};
+use crate::{Cli, Command, CommandError, JournalCommand, NoNodes, print_completion};
 
 #[cfg(test)]
 mod tests;
@@ -31,8 +31,8 @@ const TICK: Duration = Duration::from_millis(250);
 /// Why a command failed.
 #[derive(Debug)]
 pub enum Error {
-    /// The person named no cell.
-    NoCell(NoCell),
+    /// The person named no node.
+    NoNodes(NoNodes),
     /// The nodes cannot call the address of `--listen`.
     Listen(SocketAddr),
     /// The network of the program failed.
@@ -51,7 +51,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoCell(error) => error.fmt(f),
+            Self::NoNodes(error) => error.fmt(f),
             Self::Listen(socket) => {
                 write!(
                     f,
@@ -75,7 +75,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Listen(_) | Self::TimedOut { .. } => None,
-            Self::NoCell(error) => Some(error),
+            Self::NoNodes(error) => Some(error),
             Self::Network(error) => Some(error),
             Self::Command(error) => Some(error),
         }
@@ -87,7 +87,7 @@ impl Error {
     #[must_use]
     pub fn json(&self, cli: &Cli) -> serde_json::Value {
         let code = match self {
-            Self::NoCell(_) => "no_cell",
+            Self::NoNodes(error) => error.code(),
             Self::Listen(_) => "listen",
             Self::Network(_) => "network",
             Self::TimedOut { .. } => "timed_out",
@@ -117,12 +117,16 @@ impl Error {
     #[must_use]
     pub fn hint(&self, cli: &Cli) -> Option<String> {
         match self {
-            Self::NoCell(_) => Some(NoCell::HINT.to_owned()),
+            Self::NoNodes(error) => Some(error.hint().to_owned()),
             Self::Command(CommandError::Client(ClientError::NoAnswer)) => {
-                let nodes = cli.reach.machines.iter().map(ToString::to_string);
-                let nodes: Vec<String> = nodes.collect();
+                let nodes = cli.nodes().unwrap_or_default();
+                let nodes: Vec<String> = nodes.iter().map(ToString::to_string).collect();
+                let others = match cli.command.cell() {
+                    Some(cell) if !cell.machines.is_empty() => "--cell or PAROS_CELL",
+                    _ => "--universe or PAROS_UNIVERSE",
+                };
                 Some(format!(
-                    "These nodes were asked: {}\nName others with --cell or PAROS_CELL",
+                    "The command named these nodes: {}\nName others with {others}",
                     nodes.join(", ")
                 ))
             }
@@ -223,7 +227,7 @@ pub async fn run<P: RpcProviders>(
     if let Command::Completion { shell } = cli.command {
         return print_completion(shell, terminal, cli.json).map_err(Error::Command);
     }
-    let nodes = cli.reach.nodes().map_err(Error::NoCell)?;
+    let nodes = cli.nodes().map_err(Error::NoNodes)?.to_vec();
     let listen = cli.reach.listen.unwrap_or(LOCAL);
     if listen.ip().is_unspecified() {
         return Err(Error::Listen(listen));
@@ -234,11 +238,17 @@ pub async fn run<P: RpcProviders>(
         ..Patience::DEFAULT
     };
     let time = providers.time().clone();
-    let connected = connect(providers, listen, nodes, patience).await;
-    let (client, driver) = connected.map_err(Error::Network)?;
-    if let Some(cell) = cli.reach.cell_id {
+    let Connected {
+        client: near,
+        universe,
+        driver,
+        ..
+    } = connect(providers, listen, nodes, patience)
+        .await
+        .map_err(Error::Network)?;
+    if let Some(cell) = cli.command.cell().and_then(|cell| cell.cell_id) {
         // It fails only for a client that knows another cell, and this one is new.
-        let _ = client.calls().keep_to(cell);
+        let _ = near.calls().keep_to(cell);
     }
     let terminal = Watched {
         inner: terminal,
@@ -247,7 +257,7 @@ pub async fn run<P: RpcProviders>(
     };
     let ended = async {
         match select(
-            pin!(cli.command.run(&client, &terminal, cli.json)),
+            pin!(cli.command.run(&near, &universe, &terminal, cli.json)),
             pin!(driver.run()),
         )
         .await
