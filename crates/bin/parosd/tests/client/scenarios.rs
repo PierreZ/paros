@@ -102,6 +102,11 @@ enum Case {
     StatusTime,
     /// `a_map_that_no_machine_has_ends_the_call_in_time`
     LostMap,
+    /// `a_slow_new_store_costs_the_controller_no_term`
+    SlowStore {
+        /// The candidate of the slow machine waits for the disk too.
+        candidate_waits: bool,
+    },
 }
 
 /// The one client process of a run.
@@ -137,6 +142,9 @@ impl Workload for Program {
                 Case::NoController => no_controller(ctx, machines, client).await,
                 Case::StatusTime => status_time(ctx, client).await,
                 Case::LostMap => lost_map(ctx, universe).await,
+                Case::SlowStore { candidate_waits } => {
+                    slow_store(ctx, machines, client, candidate_waits).await
+                }
             };
             done?;
             quiet(ctx, machines, client).await
@@ -915,6 +923,41 @@ async fn lost_map(ctx: &SimContext, universe: &Universe<SimProviders>) -> Simula
     Ok(())
 }
 
+/// The disk of the machine of the controller takes longer than a term lives to make a
+/// store of a new journal. The machine waits for it, and its controller goes on in
+/// its term.
+async fn slow_store(
+    ctx: &SimContext,
+    machines: &Machines,
+    client: &Client<SimProviders>,
+    candidate_waits: bool,
+) -> SimulationResult<()> {
+    let of = client.namespace(NamespacePath::default_of(acme()));
+    create(ctx, &of, &orders()).await?;
+    let led = machines.lock().led.clone();
+    {
+        let mut faults = machines.lock();
+        faults.slow = led.last().cloned();
+        faults.candidate_waits = candidate_waits;
+    }
+    create(ctx, &of, &journal("late")).await?;
+    let end = ctx.time().now() + HEALS;
+    while machines.lock().waited == 0 {
+        if ctx.time().now() >= end {
+            return Err(failed("slow store: the machine made no store"));
+        }
+        ctx.time().sleep(POLL).await.map_err(failed)?;
+    }
+    machines.lock().slow = None;
+    let now = machines.lock().led.clone();
+    if now != led {
+        return Err(failed(format!(
+            "slow store: {now:?} asked for the control journal, and it was {led:?}"
+        )));
+    }
+    Ok(())
+}
+
 fn red(case: Case) -> Option<(u64, String)> {
     let machines = Machines::default();
     let program = Program(machines.clone(), case);
@@ -1023,4 +1066,19 @@ fn status_keeps_the_members_when_its_time_ends() {
 #[test]
 fn a_map_that_no_machine_has_ends_the_call_in_time() {
     holds(Case::LostMap);
+}
+
+#[test]
+fn a_slow_new_store_costs_the_controller_no_term() {
+    holds(Case::SlowStore {
+        candidate_waits: false,
+    });
+}
+
+#[test]
+fn a_candidate_that_waits_for_a_slow_new_store_turns_red() {
+    let case = Case::SlowStore {
+        candidate_waits: true,
+    };
+    turns_red(case, "asked for the control journal");
 }
