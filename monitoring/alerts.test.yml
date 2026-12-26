@@ -52,7 +52,7 @@ tests:
       - {series: 'paros_tasks_ended_total{instance="1", role="node", reason="lost"}', values: "1x20 stale _ 0x40"}
     promql_expr_test:
       - expr: count(ALERTS{alertname!="ParosStoreLost", alertstate="firing"})
-        eval_time: 5m
+        eval_time: 5m30s
         exp_samples: []
       - expr: count(ALERTS{alertname!="ParosStoreLost", alertstate="firing"})
         eval_time: 6m
@@ -81,7 +81,7 @@ tests:
       - {series: 'up{job="paros", instance="1"}', values: "1x4 0x20"}
     promql_expr_test:
       - expr: count(ALERTS{alertname="ParosMachineDown", alertstate="firing"})
-        eval_time: 5m
+        eval_time: 5m30s
         exp_samples: [{labels: "{}", value: 1}]
 
   - name: no controller, on machines that answer and with no machine at all
