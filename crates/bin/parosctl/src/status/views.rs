@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
-use paros_client::{Description, TenantName};
+use paros_client::{Description, NamespacePath, TenantName};
 use paros_consensus::membership::QuorumSystem;
 use paros_control::cell::{CellId, IndexRole, Shape};
 use serde_json::{Value as Json, json};
@@ -17,7 +17,7 @@ use super::layout::Page;
 use super::load;
 use super::{
     Controller, Duty, Facts, Healing, JournalFact, JournalLine, JournalState, MachineLine,
-    MachineState, Report, RoleLine, report,
+    MachineState, NamespaceFact, Report, RoleLine, note, report,
 };
 use crate::{Answer, CommandError, JournalPath, Level};
 
@@ -54,7 +54,7 @@ fn view_of_a_cell(
         Level::Cell(_) => Ok((cell(report, records(facts)), report.is_available())),
         Level::Node { node, .. } => self::node(*node, report),
         Level::Tenant { tenant } if *tenant == TenantName::paros() => {
-            Ok(self::tenant(tenant, facts, report))
+            Ok(part(&Part::Tenant(tenant), facts, report))
         }
         Level::Tenant { tenant } => {
             let tenants = facts.tenants.as_ref();
@@ -64,7 +64,36 @@ fn view_of_a_cell(
             if journals.is_none() {
                 return Err(CommandError::Unknown("which journals the tenant has"));
             }
-            Ok(self::tenant(tenant, facts, report))
+            Ok(part(&Part::Tenant(tenant), facts, report))
+        }
+        Level::Namespace { namespace } => {
+            let pinned = match facts.namespace {
+                NamespaceFact::There { pinned } => pinned,
+                // The list of the namespaces comes from the control journal. The cell
+                // knows its own namespace without it, when that journal is out too.
+                NamespaceFact::Unknown
+                    if report.cell.map(NamespacePath::of_cell).as_ref() == Some(namespace) =>
+                {
+                    true
+                }
+                NamespaceFact::NoTenant => {
+                    return Err(CommandError::NoTenant(namespace.tenant.clone()));
+                }
+                NamespaceFact::Missing => {
+                    return Err(CommandError::NoNamespace(namespace.clone()));
+                }
+                NamespaceFact::Unknown => {
+                    return Err(CommandError::Unknown("whether the cell has this namespace"));
+                }
+            };
+            let journals = facts
+                .tenants
+                .as_ref()
+                .and_then(|all| all.get(&namespace.tenant));
+            if namespace.tenant != TenantName::paros() && journals.is_none_or(Option::is_none) {
+                return Err(CommandError::Unknown("which journals the namespace has"));
+            }
+            Ok(part(&Part::Namespace(namespace, pinned), facts, report))
         }
         Level::Journal { journal } => self::journal(journal, facts, report),
     }
@@ -126,19 +155,6 @@ pub(crate) fn in_other_cell(node: SocketAddr, cell: CellId) -> String {
     format!("The address {node} is in another cell: {cell}.")
 }
 
-/// The word for a state, in the JSON and in most of the text.
-fn word(state: JournalState) -> &'static str {
-    match state {
-        JournalState::Healthy => "healthy",
-        JournalState::Short => "short",
-        JournalState::Healing(_) => "healing",
-        JournalState::CannotHeal => "stuck",
-        JournalState::Unavailable => "unavailable",
-        JournalState::NoAnswer => "no_answer",
-        JournalState::Unknown => "unknown",
-    }
-}
-
 /// Why the journal of `line` is not healthy, or `None` when it is, or when
 /// nobody could say.
 fn reason(line: &JournalLine) -> Option<&'static str> {
@@ -172,7 +188,7 @@ fn health(worst: Option<&JournalLine>) -> String {
     let word = match state {
         JournalState::Healthy => "Healthy".to_owned(),
         JournalState::NoAnswer | JournalState::Unknown => "unknown".to_owned(),
-        state => word(state).to_uppercase(),
+        state => state.word().to_uppercase(),
     };
     let Some(why) = worst.and_then(reason) else {
         return word;
@@ -235,7 +251,7 @@ fn works(lines: &[JournalLine], all: bool) -> Option<bool> {
 fn word_of_all(state: JournalState) -> &'static str {
     match state {
         JournalState::Unavailable | JournalState::NoAnswer => "degraded",
-        state => word(state),
+        state => state.word(),
     }
 }
 
@@ -506,7 +522,7 @@ pub fn cell(report: &Report, records: Option<u64>) -> Answer {
     let journals = report.journals.iter().map(|line| {
         json!({
             "journal": line.name,
-            "state": word(line.state),
+            "state": line.state.word(),
             "reason": reason(line),
             "can_lose_nodes": line.tolerance,
             "spares": line.spares,
@@ -721,7 +737,7 @@ fn sick(report: &Report) -> Vec<String> {
         let what = if lines[0].state == JournalState::NoAnswer {
             count(n, "journal does not answer", "journals do not answer")
         } else {
-            let state = word(lines[0].state);
+            let state = lines[0].state.word();
             format!("{} {state}", count(n, "journal is", "journals are"))
         };
         format!("{what}: {}{more}.", names.join(", "))
@@ -866,14 +882,26 @@ fn node(node: SocketAddr, report: &Report) -> Result<(Answer, bool), CommandErro
     Ok((Answer { text, json }, line.state == MachineState::Answers))
 }
 
-fn tenant(tenant: &TenantName, facts: &Facts, report: &Report) -> (Answer, bool) {
-    let start = format!("{tenant}/");
+/// A part of the names of a cell: it holds journals.
+enum Part<'a> {
+    Tenant(&'a TenantName),
+    /// A namespace, and whether it stays in its cell.
+    Namespace(&'a NamespacePath, bool),
+}
+
+/// The page of `part`, with the health of its journals.
+fn part(part: &Part<'_>, facts: &Facts, report: &Report) -> (Answer, bool) {
+    let (kind, name, tenant, pinned) = match part {
+        Part::Tenant(tenant) => ("tenant", tenant.to_string(), *tenant, false),
+        Part::Namespace(path, pinned) => ("namespace", path.to_string(), &path.tenant, *pinned),
+    };
+    let start = format!("{name}/");
     let facts = facts.named().into_iter();
     let facts: BTreeMap<String, &JournalFact> =
         facts.filter(|(name, _)| name.starts_with(&start)).collect();
     let lines = report.journals.iter();
     let lines = lines.filter(|line| facts.contains_key(&line.name)).cloned();
-    // The same report, of this tenant alone.
+    // The same report, of this part alone.
     let of = Report {
         journals: lines.collect(),
         ..report.clone()
@@ -897,7 +925,7 @@ fn tenant(tenant: &TenantName, facts: &Facts, report: &Report) -> (Answer, bool)
     let details = lines.iter().map(|line| {
         let records = facts[&line.name].len();
         let of = vec![
-            word(line.state).replace('_', " "),
+            line.state.word().replace('_', " "),
             records.map_or_else(
                 || "records unknown".to_owned(),
                 |n| {
@@ -916,9 +944,10 @@ fn tenant(tenant: &TenantName, facts: &Facts, report: &Report) -> (Answer, bool)
     let records = facts.values().map(|fact| fact.len()).sum::<Option<u64>>();
     let mut issues = sick(&of);
     issues.extend(in_other_cells(report));
-    let sentence = verdict(&format!("tenant {tenant}"), lines, true, &issues);
+    let sentence = verdict(&format!("{kind} {name}"), lines, true, &issues);
     let is_own = *tenant == TenantName::paros();
-    let note = is_own.then(|| ("Note", "used by paros".to_owned()));
+    let note = Some(note(is_own, pinned)).filter(|note| !note.is_empty());
+    let note = note.map(|note| ("Note", note));
     let values = [
         ("Journal health", health_of_all),
         ("Journals", lines.len().to_string()),
@@ -926,10 +955,10 @@ fn tenant(tenant: &TenantName, facts: &Facts, report: &Report) -> (Answer, bool)
         ("Fault tolerance", tolerance),
     ];
     let page = Page::says(&sentence, &issues)
-        .section("Tenant", note.into_iter().chain(values))
+        .section(&capital(kind), note.into_iter().chain(values))
         .details("Journal details", Some(details.collect()));
-    let json = json!({
-        "tenant": tenant.to_string(),
+    let mut json = json!({
+        (kind): name,
         "used_by_paros": is_own,
         "available": works(lines, true),
         "state": worst.map(|_| word_of_all(state)),
@@ -939,11 +968,14 @@ fn tenant(tenant: &TenantName, facts: &Facts, report: &Report) -> (Answer, bool)
         "records": records,
         "journals": lines.iter().map(|line| json!({
             "journal": line.name,
-            "state": word(line.state),
+            "state": line.state.word(),
             "records": facts[&line.name].len(),
             "can_lose_nodes": line.tolerance,
         })).collect::<Vec<_>>(),
     });
+    if let Part::Namespace(..) = part {
+        json["pinned"] = pinned.into();
+    }
     let text = page.end();
     (Answer { text, json }, available)
 }
@@ -1073,7 +1105,7 @@ fn journal(
     let json = json!({
         "journal": name,
         "available": works(std::slice::from_ref(line), true),
-        "state": word(line.state),
+        "state": line.state.word(),
         "reason": reason(line),
         "issues": issues,
         "writer": if path.is_own() { Some("paros") } else { fact.claimed.map(crate::data::writer) },
