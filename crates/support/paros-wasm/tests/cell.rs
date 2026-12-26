@@ -137,28 +137,34 @@ fn went(reply: Reply) -> Step {
 fn tour(seed: u64) -> Page {
     let mut page = Page::new(seed);
     page.until("tenant create acme", "acme");
-    page.until("journal create acme/orders", "acme/orders created");
-    let (_, note) = page.run("journal write acme/orders hello");
+    page.until(
+        "journal create acme/default/orders",
+        "acme/default/orders created",
+    );
+    let (_, note) = page.run("journal write acme/default/orders hello");
     assert!(!note.contains("Error"), "{note}");
-    page.until("journal read acme/orders", "hello\n");
+    page.until("journal read acme/default/orders", "hello\n");
     page.until("status cell", "Healthy");
-    page.until("journal claim acme/orders", "claimed");
-    let (_, note) = page.run("journal write acme/orders no");
+    page.until("journal claim acme/default/orders", "claimed");
+    let (_, note) = page.run("journal write acme/default/orders no");
     assert!(note.contains("claimed"), "{note}");
-    page.until("journal release acme/orders", "released");
+    page.until("journal release acme/default/orders", "released");
 
     // One node down.
     page.act(Fault::Kill, 2);
     assert_eq!(page.state(2), State::Down);
     page.until("status cell", "10.0.1.2:4500 is DOWN");
-    page.until("journal write acme/orders 'one node is dead'", "1 record");
+    page.until(
+        "journal write acme/default/orders 'one node is dead'",
+        "1 record",
+    );
     page.act(Fault::Start, 2);
     page.until("status cell", "Healthy");
 
     // The controller down: another one creates a journal.
     let dead = page.controller();
     page.act(Fault::Kill, dead);
-    page.until("journal create acme/bills", "acme/bills");
+    page.until("journal create acme/default/bills", "acme/default/bills");
     assert_ne!(page.controller(), dead, "another controller");
     page.act(Fault::Start, dead);
     page.until("status cell", "Healthy");
@@ -174,7 +180,10 @@ fn tour(seed: u64) -> Page {
     let shown = page.text.len();
     page.act(Fault::Wipe, 4);
     assert_eq!(page.last.nodes[3].disks, 2);
-    page.until("journal create acme/refunds", "acme/refunds");
+    page.until(
+        "journal create acme/default/refunds",
+        "acme/default/refunds",
+    );
     page.until("status cell", "Healthy");
     assert_eq!(page.state(4), State::Up);
     // `parosd` says so when it finds no manifest, and it then makes a new id.
@@ -190,7 +199,7 @@ fn tour(seed: u64) -> Page {
     for node in 1..=NODES {
         page.act(Fault::Start, node);
     }
-    let records = page.until("journal read acme/orders", "one node is dead\n");
+    let records = page.until("journal read acme/default/orders", "one node is dead\n");
     assert!(records.contains("  hello\n"), "{records}");
     page.until("status cell", "Healthy");
     page
@@ -225,9 +234,12 @@ fn the_same_seed_and_the_same_clicks_give_the_same_text() {
 fn a_command_that_follows_runs_beside_another_and_stops() {
     let mut page = Page::new(3);
     page.until("tenant create acme", "acme");
-    page.until("journal create acme/orders", "acme/orders created");
-    let follow = page.start("parosctl journal read acme/orders --follow");
-    page.run("journal write acme/orders 'a new record'");
+    page.until(
+        "journal create acme/default/orders",
+        "acme/default/orders created",
+    );
+    let follow = page.start("parosctl journal read acme/default/orders --follow");
+    page.run("journal write acme/default/orders 'a new record'");
     let end = page.last.now_ms + NEVER_MS;
     while !page.text.contains("  a new record\n") {
         assert!(
@@ -381,9 +393,12 @@ fn a_request_that_is_not_possible_is_refused_with_its_bound() {
 fn a_quoted_record_keeps_its_signs_and_a_command_has_an_exit_status() {
     let mut page = Page::new(6);
     page.until("tenant create acme", "acme");
-    page.until("journal create acme/orders", "acme/orders created");
-    page.run("journal write acme/orders 'a | b; $c' \"d > 'e'\"");
-    let records = page.until("journal read acme/orders", "d > 'e'\n");
+    page.until(
+        "journal create acme/default/orders",
+        "acme/default/orders created",
+    );
+    page.run("journal write acme/default/orders 'a | b; $c' \"d > 'e'\"");
+    let records = page.until("journal read acme/default/orders", "d > 'e'\n");
     assert!(records.contains("a | b; $c\n"), "{records}");
 
     let status = |page: &mut Page, line: &str| {
@@ -395,15 +410,15 @@ fn a_quoted_record_keeps_its_signs_and_a_command_has_an_exit_status() {
             }
         }
     };
-    assert_eq!(status(&mut page, "journal read acme/orders"), 0);
-    assert_eq!(status(&mut page, "journal read acme/none"), 1);
+    assert_eq!(status(&mut page, "journal read acme/default/orders"), 0);
+    assert_eq!(status(&mut page, "journal read acme/default/none"), 1);
 
     // As in the binary, a command with --json says nothing but JSON.
     for node in 2..=NODES {
         page.act(Fault::Kill, node);
     }
     for line in [
-        "journal write acme/orders x --json --timeout 20s",
+        "journal write acme/default/orders x --json --timeout 20s",
         "status cell --bogus --json",
     ] {
         let (answer, note) = page.run(line);

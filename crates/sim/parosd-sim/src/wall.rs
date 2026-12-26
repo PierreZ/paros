@@ -1,11 +1,11 @@
-//! The judge **wall**: a tenant sees its own journals, and none of another one.
+//! The judge **wall**: a namespace shows its own journals, and none of another one.
 //!
-//! Every journal of a run has the same name ([`journal_name`]), and most tenants
-//! have none. A stranger asks one machine at a time for that name in a tenant
-//! that has no journal, and for the journals of that tenant. It does so while the
+//! Every journal of a run has the same name ([`journal_name`]), and most namespaces
+//! have none. A stranger asks one machine at a time for that name in a namespace
+//! that has no journal, and for the journals of that namespace. It does so while the
 //! faults run on half of the seeds, and on each seed after them. While the faults
 //! run, the cell can create one there at any moment, so the judge holds each
-//! answer to the tenant that the journal belongs to. After they stop, each
+//! answer to the namespace that the journal belongs to. After they stop, each
 //! machine must say that there is no journal, and give an empty list.
 //!
 //! The records that cross from one journal to another one are for the ledger: no
@@ -20,7 +20,7 @@ use moonpool_sim::{
 };
 use paros_client::{CallError, Calls};
 use paros_consensus::journal::JournalId;
-use paros_control::cell::{Cell, Description, NamespaceName, Owner, TenantName};
+use paros_control::cell::{Cell, Description, NamespacePath, Owner};
 use paros_protocol::{ListRequest, OpenRequest, Status};
 
 use crate::creator::{journal_name, journals};
@@ -36,7 +36,7 @@ const PAUSE: Duration = Duration::from_secs(4);
 /// for the whole run, because [`Stranger::work`] can run two times in it.
 const ASKS: u8 = 22;
 
-/// The client that knows the name of a journal and not the tenant that has it.
+/// The client that knows the name of a journal and not the namespace that has it.
 pub(crate) struct Stranger {
     ctx: SimContext,
     record: Record,
@@ -45,9 +45,9 @@ pub(crate) struct Stranger {
     planted: Option<Break>,
 }
 
-/// The journals of `tenant` in `cell`.
-fn of(cell: &Cell, tenant: &TenantName) -> Vec<JournalId> {
-    let own = journals(cell).filter(|one| one.path.tenant == *tenant);
+/// The journals of the namespace `path` in `cell`.
+fn of(cell: &Cell, path: &NamespacePath) -> Vec<JournalId> {
+    let own = journals(cell).filter(|one| one.path == *path);
     own.map(|one| one.entry.booking.journal).collect()
 }
 
@@ -59,6 +59,11 @@ fn answered<T>(answer: Result<T, CallError>) -> SimulationResult<Option<T>> {
         Err(CallError::NoAnswer | CallError::NotReady | CallError::NoneOfCell(_)) => Ok(None),
         Err(error) => Err(failed(format!("wall: {error}"))),
     }
+}
+
+/// Whether the stranger asks while the faults run, and not only after them.
+pub(crate) fn asks_often() -> bool {
+    swarm_op_enabled(ASKS)
 }
 
 impl Stranger {
@@ -80,42 +85,71 @@ impl Stranger {
         cell.expect("the stranger asks a cell that is formed")
     }
 
-    /// Judges a journal that a machine showed for `tenant`, against the state
+    /// Judges a journal that a machine showed for `path`, against the state
     /// after the answer.
-    fn judge(&self, tenant: &TenantName, shown: JournalId) -> SimulationResult<()> {
-        if of(&self.cell(), tenant).contains(&shown) {
+    fn judge(&self, path: &NamespacePath, shown: JournalId) -> SimulationResult<()> {
+        if of(&self.cell(), path).contains(&shown) {
             return Ok(());
         }
         let id = shown.0;
-        let why = format!("wall: {tenant} is shown {id:x}, which it does not have");
+        let why = format!("wall: {path} is shown {id:x}, which it does not have");
         Err(failed(why))
     }
 
-    /// A tenant with no journal, while another tenant has one.
-    fn tenant(&self) -> Option<TenantName> {
-        let cell = self.cell();
-        journals(&cell).next()?;
+    /// The namespaces with no journal in `cell`.
+    fn empty(cell: &Cell) -> Vec<NamespacePath> {
         let tenants = cell.tenants_of(Owner::Person);
-        let without = tenants.filter(|(_, one)| one.journals().next().is_none());
-        let without: Vec<_> = without.map(|(name, _)| name).collect();
-        let some = without.len().checked_sub(1)?;
-        Some(without[self.ctx.random().random_range(0..some + 1)].clone())
+        let every = tenants.flat_map(|(tenant, one)| {
+            one.namespaces.keys().map(|namespace| NamespacePath {
+                tenant: tenant.clone(),
+                namespace: namespace.clone(),
+            })
+        });
+        every.filter(|path| of(cell, path).is_empty()).collect()
     }
 
-    /// Judges the journals that a machine opens and lists for `tenant`, each
+    /// A namespace with no journal, while another one has one.
+    fn some_empty(&self) -> Option<NamespacePath> {
+        let cell = self.cell();
+        journals(&cell).next()?;
+        let mut without = Self::empty(&cell);
+        if without.is_empty() {
+            return None;
+        }
+        let one = self.ctx.random().random_range(0..without.len());
+        Some(without.swap_remove(one))
+    }
+
+    /// A namespace with no journal, in a tenant that has one.
+    fn sibling(&self) -> Option<NamespacePath> {
+        let cell = self.cell();
+        let used: Vec<_> = journals(&cell).map(|one| one.path.tenant).collect();
+        let mut without = Self::empty(&cell).into_iter();
+        without.find(|path| used.contains(&path.tenant))
+    }
+
+    /// Judges the journals that a machine opens and lists for `path`, each
     /// answer alone. Did the machine answer both questions?
     async fn ask(
         &self,
         calls: &Calls<SimProviders>,
-        tenant: &TenantName,
+        path: &NamespacePath,
     ) -> SimulationResult<bool> {
-        // The planted break looks the journal up by its name alone: it is the one
-        // of the first tenant that has this name.
-        let first = journals(&self.cell()).next().map(|one| one.path.tenant);
-        let asked = first.filter(|_| self.planted == Some(Break::OpensByNameAlone));
+        let first = || journals(&self.cell()).next().map(|one| one.path);
+        // One break changes the question of `open`, and the other one the one of `list`.
+        let (opens, lists) = match self.planted {
+            // It looks the journal up by its name alone: it is the one of the first
+            // namespace that has this name.
+            Some(Break::OpensByNameAlone) => (first(), None),
+            Some(Break::ForgetsTheNamespace) => {
+                (None, Some(NamespacePath::default_of(path.tenant.clone())))
+            }
+            _ => (None, None),
+        };
+        let asked = opens.as_ref().unwrap_or(path);
         let request = OpenRequest {
-            tenant: asked.as_ref().unwrap_or(tenant).to_string(),
-            namespace: NamespaceName::default().to_string(),
+            tenant: asked.tenant.to_string(),
+            namespace: asked.namespace.to_string(),
             name: journal_name().to_string(),
             position: None,
             ..OpenRequest::default()
@@ -128,13 +162,14 @@ impl Stranger {
                 };
                 let opened = Description::from_bytes(&opened.description);
                 let opened = opened.ok_or_else(|| failed("wall: a journal with no booking"))?;
-                self.judge(tenant, opened.booking().journal)?;
+                self.judge(path, opened.booking().journal)?;
             }
         }
+        let asked = lists.as_ref().unwrap_or(path);
         let request = ListRequest {
             after: String::new(),
-            tenant: tenant.to_string(),
-            namespace: NamespaceName::default().to_string(),
+            tenant: asked.tenant.to_string(),
+            namespace: asked.namespace.to_string(),
             position: None,
             ..ListRequest::default()
         };
@@ -143,7 +178,7 @@ impl Stranger {
             return Ok(false);
         };
         for one in &listed.page {
-            self.judge(tenant, JournalId(one.id))?;
+            self.judge(path, JournalId(one.id))?;
         }
         Ok(true)
     }
@@ -154,41 +189,51 @@ impl Stranger {
     /// ([`Break::StopsReading`]).
     pub(crate) async fn work(&self, end: Duration) -> SimulationResult<()> {
         let (time, random) = (self.ctx.time(), self.ctx.random());
-        if !swarm_op_enabled(ASKS) {
+        if !asks_often() {
             return Ok(());
         }
         while time.now() < end {
             let pause = PAUSE.mul_f64(random.random_ratio());
             time.sleep(pause).await.map_err(failed)?;
-            let Some(tenant) = self.tenant() else {
+            // Half of the questions are about a namespace beside one with a journal.
+            let sibling = self.sibling().filter(|_| random.random_bool(0.5));
+            let Some(path) = sibling.or_else(|| self.some_empty()) else {
                 continue;
             };
             let (_, calls) = &self.machines[random.random_range(0..self.machines.len())];
-            let asked = self.ask(calls, &tenant).await?;
+            let asked = self.ask(calls, &path).await?;
             if asked && self.record.has_faults() {
-                self.record.count("tenant with no journal asked for one");
+                self.record.count("namespace with no journal asked for one");
             }
         }
         Ok(())
     }
 
-    /// Each machine says that a tenant has no journal. The cell creates nothing
-    /// now.
+    /// Each machine says that a namespace has no journal, and that one beside a namespace
+    /// with a journal has none. The cell creates nothing now.
     pub(crate) async fn after(&self, end: Duration) -> SimulationResult<()> {
-        let tenant = self.tenant();
-        let tenant = tenant.ok_or_else(|| failed("wall: every tenant has a journal"))?;
-        for (machine, calls) in &self.machines {
-            while !self.ask(calls, &tenant).await? {
-                if self.ctx.time().now() >= end {
-                    let why = format!("liveness: {machine} says nothing of {tenant}");
-                    return Err(failed(why));
+        let path = self.some_empty();
+        let path = path.ok_or_else(|| failed("wall: every namespace has a journal"))?;
+        let sibling = self.sibling();
+        for path in [Some(&path), sibling.as_ref()].into_iter().flatten() {
+            for (machine, calls) in &self.machines {
+                while !self.ask(calls, path).await? {
+                    if self.ctx.time().now() >= end {
+                        let why = format!("liveness: {machine} says nothing of {path}");
+                        return Err(failed(why));
+                    }
                 }
             }
+        }
+        if sibling.is_some() {
+            self.record
+                .count("every machine keeps two namespaces of one tenant apart");
         }
         if !neighbour::others(&self.ctx).is_empty() {
             self.record.count(neighbour::CLIENT_AMONG_BOTH);
         }
-        self.record.count("every machine keeps the tenants apart");
+        self.record
+            .count("every machine keeps the namespaces apart");
         Ok(())
     }
 }

@@ -82,11 +82,15 @@ fn an_error_with_json_is_json_and_nothing_else() {
     for (arguments, code, names) in [
         (&["--json", "tenant", "list"][..], "no_cell", "which cell?"),
         (&["--json", "tenant", "lost"], "usage", "'list'"),
-        (&["journal", "read", "orders", "--json"], "usage", "orders"),
+        (
+            &["journal", "read", "acme/orders", "--json"],
+            "usage",
+            "acme/default/orders",
+        ),
         (
             &["--json", "journal", "create"],
             "usage",
-            "<TENANT/JOURNAL>",
+            "<TENANT/NAMESPACE/JOURNAL>",
         ),
         (&["--json", "status"], "usage", "universe"),
     ] {

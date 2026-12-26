@@ -38,20 +38,21 @@ mod views;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 
-use paros_client::{CellId, Description, JournalName, MachineId, TenantName, UniverseId};
+use paros_client::{
+    CellId, Description, JournalName, MachineId, NamespacePath, TenantName, UniverseId,
+};
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
 use paros_control::cell::{IndexRole, Task};
 use paros_journal::config::Role;
 use paros_journal::wire::Members;
 use paros_protocol::Health;
 
+use crate::JournalPath;
+
 pub use gather::{FACTS, LONGEST, gather};
 pub(crate) use gather::{Limits, gather_about};
 pub(crate) use views::in_other_cell;
 pub use views::{cell, view};
-
-/// What stands for the tenant of the two journals of the cell.
-const OF_CELL: &str = "(cell)";
 
 /// What the calls answered.
 #[derive(Clone, Debug)]
@@ -72,9 +73,9 @@ pub struct Facts {
     pub control: JournalFact,
     /// The journal of the election.
     pub election: JournalFact,
-    /// The tenants, each with its journals. `None` is a list that no machine
-    /// gave.
-    pub tenants: Option<BTreeMap<TenantName, Option<BTreeMap<JournalName, JournalFact>>>>,
+    /// The tenants of the persons, each with its journals. `None` is a list that no
+    /// machine gave.
+    pub tenants: Option<BTreeMap<TenantName, Option<BTreeMap<JournalPath, JournalFact>>>>,
 }
 
 /// What answered the tool at an address.
@@ -213,8 +214,7 @@ pub struct MachineLine {
 /// One journal of a [`Report`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JournalLine {
-    /// Its name with the one of its tenant. The tenant of the two journals
-    /// of the cell is `(cell)`.
+    /// Its whole name, `tenant/namespace/journal`.
     pub name: String,
     /// Its state.
     pub state: JournalState,
@@ -563,16 +563,27 @@ fn worst(config: &AcceptorConfig<u64>, up: &BTreeSet<u64>) -> Option<usize> {
 impl Facts {
     /// Each journal with its name, those of the cell first.
     fn named(&self) -> Vec<(String, &JournalFact)> {
-        let mut named = vec![
-            (format!("{OF_CELL}/control"), &self.control),
-            (format!("{OF_CELL}/election"), &self.election),
-        ];
-        for (tenant, journals) in self.tenants.iter().flatten() {
-            for (name, fact) in journals.iter().flatten() {
-                named.push((format!("{tenant}/{name}"), fact));
+        let mut named = self.own().to_vec();
+        for journals in self.tenants.iter().flat_map(BTreeMap::values) {
+            for (path, fact) in journals.iter().flatten() {
+                named.push((path.to_string(), fact));
             }
         }
         named
+    }
+
+    /// The two journals of the cell itself, in a namespace of the tenant of paros. No
+    /// call of a tenant gives them, because they answer also with no control journal.
+    fn own(&self) -> [(String, &JournalFact); 2] {
+        let of = self.cell.map_or_else(
+            || format!("{}/cell-unknown", TenantName::paros()),
+            |cell| NamespacePath::of_cell(cell).to_string(),
+        );
+        let own = [
+            (JournalName::control(), &self.control),
+            (JournalName::election(), &self.election),
+        ];
+        own.map(|(name, fact)| (format!("{of}/{name}"), fact))
     }
 
     /// The state of the machine `id` at `socket`.

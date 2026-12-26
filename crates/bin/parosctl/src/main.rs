@@ -189,7 +189,7 @@ fn main() -> ExitCode {
         .and_then(|runtime| runtime.block_on(program::run(TokioProviders::new(), &cli, &terminal)));
     match ended {
         Ok(()) => ExitCode::SUCCESS,
-        // A reader that left, as in `parosctl journal read acme/orders | head`, is
+        // A reader that left, as in `parosctl journal read acme/default/orders | head`, is
         // not a bug. A write that ends early is: records are not written.
         Err(Error::Command(CommandError::Terminal(error)))
             if error.kind() == io::ErrorKind::BrokenPipe
