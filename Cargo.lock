@@ -1446,6 +1446,7 @@ dependencies = [
  "paros-consensus",
  "paros-controller",
  "paros-journal-port",
+ "paros-metrics",
  "serde",
 ]
 
@@ -1473,6 +1474,22 @@ name = "paros-journal-port"
 version = "0.3.0"
 dependencies = [
  "paros-consensus",
+]
+
+[[package]]
+name = "paros-metrics"
+version = "0.3.0"
+
+[[package]]
+name = "paros-metrics-prometheus"
+version = "0.3.0"
+dependencies = [
+ "async-trait",
+ "futures",
+ "moonpool-core",
+ "moonpool-sim",
+ "paros-metrics",
+ "tracing",
 ]
 
 [[package]]
