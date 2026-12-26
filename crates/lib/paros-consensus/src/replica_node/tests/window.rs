@@ -182,7 +182,7 @@ fn next_command(rng: &mut u64, slot: u64, (first, next): (u64, u64), old: &[Comm
         let client = draw(rng, 4);
         let any = usize::try_from(draw(rng, old.len() as u64)).expect("an index");
         let held = first + draw(rng, next - first + 1);
-        requests.push(match draw(rng, 20) {
+        requests.push(match draw(rng, 21) {
             0..=10 => request(client, id, write_at(next, id)),
             11..=14 => old[any].requests()[0].clone(),
             15 => request(client, id, write_at(held, id)),
@@ -191,7 +191,15 @@ fn next_command(rng: &mut u64, slot: u64, (first, next): (u64, u64), old: &[Comm
                 again.client = ClientId(0);
                 again
             }
-            _ => request(client, id, truncate(held)),
+            19 => request(client, id, truncate(held)),
+            // An append names position 0 and compares with no record.
+            _ => {
+                let mut append = write_at(0, id);
+                if let Op::Write(entry) = &mut append {
+                    entry.leader = LeaderUuid::UNSET;
+                }
+                request(client, id, append)
+            }
         });
     }
     Command::Batch(requests)
@@ -479,14 +487,18 @@ fn the_window_stays_while_the_fold_waits() {
     assert!(small.replica.replica().window() > window);
 }
 
-/// A slot below the window that comes again is counted, and changes nothing.
+/// A slot below the window that comes again is counted, and nothing waits or
+/// moves for it.
 #[test]
 fn a_replica_learns_a_slot_below_the_window_again() {
     let mut small = with_a_retry(2);
     let before = small.replica.counters().relearned;
+    let (window, waits) = (small.replica.replica().window(), small.replica.recalls());
     small.step(commit(
         1,
         &Command::single(Request::anonymous(write_at(0, 0))),
     ));
     assert_eq!(small.replica.counters().relearned, before + 1);
+    assert_eq!(small.replica.replica().window(), window);
+    assert_eq!(small.replica.recalls(), waits);
 }

@@ -101,10 +101,15 @@ impl Replica {
     }
 
     /// The slots below the window whose records the fold of `command`, at the
-    /// fold's head, compares with.
-    fn reads_of(&self, command: &Command) -> BTreeSet<Slot> {
+    /// fold's head, compares with. An append names no position, and a write
+    /// below the first position is answered with no record
+    /// ([`JournalState::apply`](crate::journal::JournalState::apply)): neither
+    /// waits, because a truncation can drop what it would wait for.
+    pub(super) fn reads_of(&self, command: &Command) -> BTreeSet<Slot> {
+        let held = self.state.first_seq..self.state.next_seq;
         let writes = command.requests().iter().filter_map(Request::write);
         writes
+            .filter(|entry| entry.leader.is_set() && held.contains(&entry.seq))
             .filter_map(|entry| {
                 let row = self.accepted.binary_search_by_key(&entry.seq, |w| w.seq);
                 row.ok().map(|at| self.accepted[at].slot)
