@@ -3836,6 +3836,17 @@ mod tests {
             told.contains(&Address::from("node-9")),
             "node 1 announced itself to {told:?}"
         );
+        // The node still announces itself to the controller, and it asks it
+        // once in each period, not at each beat.
+        let controller = Address::from("controller");
+        assert!(
+            told.contains(&controller),
+            "node 1 announced itself to {told:?}"
+        );
+        let asked = network.asked.lock().unwrap();
+        let asked = asked.iter().filter(|to| **to == controller).count();
+        let told = told.iter().filter(|to| **to == controller).count();
+        assert_eq!(asked, told, "one ask and one announcement in each period");
     }
 
     /// A node that follows a leader asks no matchmaker, so a quiet journal

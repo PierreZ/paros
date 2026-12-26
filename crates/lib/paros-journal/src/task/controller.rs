@@ -517,13 +517,14 @@ impl<'a, N: Network> Controller<'a, N> {
     /// and that may know only lost matchmakers ([`AddressBook::guides`]).
     ///
     /// The view keeps the feedback of every matchmaker that this run heard,
-    /// the lost ones too. So three are enough: the one with the newest set,
-    /// the one with the newest reconfiguration and the one with the newest
-    /// registration ([`learn_members`](crate::task::learn_members)). They tell
-    /// the task whom to contact, and decide nothing.
+    /// the lost ones too. So it passes on three at most: the one that names the
+    /// newest set, the one with the newest reconfiguration and the one with
+    /// the newest registration ([`learn_members`](crate::task::learn_members)).
+    /// They are enough, because the newest set lets the task ask the live
+    /// matchmakers itself. They tell it whom to contact, and decide nothing.
     ///
-    /// A controller gets no answer: it would take an old feedback for a new
-    /// one.
+    /// A controller that this one knows gets no answer: it would take an old
+    /// feedback for a new one.
     async fn guide(&self, to: &Address, ask: u64) {
         if self.addresses.controllers().contains(to) {
             return;
@@ -531,7 +532,10 @@ impl<'a, N: Network> Controller<'a, N> {
         let heard = || self.view.matchmakers().values().map(|aged| &aged.feedback);
         let ballot = |of: &Option<(Ballot, _)>| of.as_ref().map(|(ballot, _)| *ballot);
         let newest = [
-            heard().max_by_key(|feedback| feedback.set.generation),
+            heard().max_by_key(|feedback| {
+                let successor = feedback.successor.as_ref();
+                successor.unwrap_or(&feedback.set).generation
+            }),
             heard().max_by_key(|feedback| ballot(&feedback.reconfigured)),
             heard().max_by_key(|feedback| ballot(&feedback.registered)),
         ];
@@ -1779,10 +1783,21 @@ mod tests {
         }
         let each = [0, 1, 2].map(MatchmakerId);
         assert_eq!(answers(&mut controller), each);
+        // Matchmaker 0 names the successor of the newest set: matchmaker 2
+        // has nothing newer.
+        let mut chosen = controller.view.matchmakers()[&MatchmakerId(0)]
+            .feedback
+            .clone();
+        let mut successor = chosen.set.clone();
+        successor.generation = MatchmakerGeneration(2);
+        chosen.successor = Some(successor);
+        controller.view.observe_matchmaker(chosen);
+        assert_eq!(answers(&mut controller), [0, 1].map(MatchmakerId));
         // A later answer of matchmaker 2 is the newest in all three.
         let mut newest = controller.view.matchmakers()[&MatchmakerId(2)]
             .feedback
             .clone();
+        newest.set.generation = MatchmakerGeneration(3);
         newest.reconfigured = at(10);
         newest.registered = at(10);
         controller.view.observe_matchmaker(newest);
