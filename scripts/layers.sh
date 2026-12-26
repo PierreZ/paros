@@ -48,6 +48,18 @@ LAYER_TABLE='
 # The highest pure layer.
 PURE_TOP=5
 
+# The crates above the pure ones whose library builds for wasm32-unknown-unknown
+# too, with no default feature: the facade, and what a cell in the browser runs
+# (#2045 (the demo of a cell in the browser)).
+BROWSER='
+paros
+paros-client
+paros-journal-moonpool
+paros-protocol
+parosctl
+parosd
+'
+
 # The pure crates that may mark fault points (`hint!`, `shard!`, `buggify!`)
 # with `moonpool-buggify`, their one crate outside the workspace. moonpool-buggify has no dependency and no runtime, and each of
 # its marks does nothing outside a simulation. The core and the controller

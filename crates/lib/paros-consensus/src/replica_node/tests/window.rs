@@ -15,7 +15,7 @@ use crate::membership::ReplicaId;
 use crate::replica::{ChosenLog, Committed, LogRead};
 use crate::replica_node::ReplicaNode;
 use crate::types::{Ballot, NodeId, Slot, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const SMALL: Limits = Limits {
     window_bytes: 0,
@@ -598,7 +598,11 @@ fn a_read_takes_a_healed_record_from_memory() {
     let mut small = stopped_at_a_damaged_slot();
     let write = Command::single(Request::anonymous(write_at(3, 0)));
     small.replica.step(commit(4, &write));
-    assert_eq!(small.replica.healed().len(), 1, "no fsync covers it yet");
+    assert_eq!(
+        *small.replica.healed(),
+        BTreeSet::from([Slot(4)]),
+        "no fsync covers it yet"
+    );
     while !small.replica.recalls().is_empty() {
         let records = small.records(&small.replica.recalls());
         small.replica.recalled(records);
@@ -634,7 +638,11 @@ fn a_truncation_takes_a_healed_record_from_memory() {
     small
         .replica
         .step(heartbeat(0, 1, Some(Slot(9)), None, None));
-    assert_eq!(small.replica.healed().len(), 1, "no fsync covers it yet");
+    assert_eq!(
+        *small.replica.healed(),
+        BTreeSet::from([Slot(4)]),
+        "no fsync covers it yet"
+    );
     assert_eq!(small.replica.recalls(), [0, 1, 2, 3].map(Slot));
     give(&mut small);
     assert_eq!(small.replica.recalls(), [5, 6].map(Slot));

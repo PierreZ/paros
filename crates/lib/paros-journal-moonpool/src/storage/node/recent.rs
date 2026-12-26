@@ -11,18 +11,15 @@ use std::collections::BTreeMap;
 use std::io;
 
 use moonpool_core::LocalStorageProvider;
-use moonpool_journal::{Journal, ReadError, State};
+use moonpool_journal::{Journal, ReadError};
 use paros_consensus::journal::Command;
 use paros_consensus::{Ballot, Slot};
 
 use super::super::files::{device_failed, read_failed};
 use super::{INTERIM, LEARNED, learned_key, record_of};
 
-/// The bytes of the entries that a load reads at once, about.
+/// The bytes on the disk that a load reads at once, one entry at least.
 const PART_BYTES: u64 = 1024 * 1024;
-
-/// The most slots of one part.
-const PART_SLOTS: u64 = 4096;
 
 /// What a load keeps of the learned log.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -51,17 +48,13 @@ impl Recent {
             window: floor,
             ..Self::default()
         };
-        let log = learned_key(floor)..INTERIM;
-        let last = journal.keys().map(|(key, _)| *key);
-        let last = last.filter(|key| log.contains(key)).max();
-        let mut from = log.start;
-        while last.is_some_and(|last| from <= last) {
-            let to = part_end(journal, from);
+        let mut next = Some(learned_key(floor));
+        while let Some(from) = next {
             let part = journal
-                .replay(from..to)
+                .replay(from..INTERIM, PART_BYTES)
                 .await
                 .map_err(|e| device_failed("the learned log of a node does not read", &e, &e))?;
-            for (key, read) in part {
+            for (key, read) in part.entries {
                 let slot = Slot(key - LEARNED);
                 match read {
                     Ok(entry) => recent.hold(slot, record_of(&entry)?),
@@ -74,7 +67,7 @@ impl Recent {
                 }
             }
             recent.let_go(end, limit);
-            from = to;
+            next = part.next;
         }
         Ok(recent)
     }
@@ -97,17 +90,4 @@ impl Recent {
             self.window = Slot(self.window.0 + 1);
         }
     }
-}
-
-/// The key after the part of the learned log that starts at `from`.
-fn part_end<P: LocalStorageProvider>(journal: &Journal<P>, from: u64) -> u64 {
-    let mut bytes = 0;
-    let mut to = from;
-    while to < INTERIM && to - from < PART_SLOTS && bytes < PART_BYTES {
-        if let State::Live { len, .. } = journal.state(to) {
-            bytes += u64::from(len);
-        }
-        to += 1;
-    }
-    to
 }

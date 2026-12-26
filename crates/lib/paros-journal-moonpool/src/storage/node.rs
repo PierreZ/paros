@@ -265,8 +265,8 @@ async fn load_sealed<P: LocalStorageProvider>(
     journal: &mut Journal<P>,
     meta: &mut NodeMeta,
 ) -> io::Result<Sealed> {
-    let entries = journal
-        .replay(INTERIM..)
+    let replay = journal
+        .replay(INTERIM.., u64::MAX)
         .await
         .map_err(|e| device_failed("the sealed state of a node does not read", &e, &e))?;
     let (mut sealed, mut interim) = (None, None);
@@ -274,7 +274,7 @@ async fn load_sealed<P: LocalStorageProvider>(
     // The promise of the later of the two batches, also when a load does not
     // take the state of its entry.
     let mut promise = Ballot::zero();
-    for (key, read) in entries {
+    for (key, read) in replay.entries {
         match &read {
             Ok(entry) => promise = promise.max(id_ballot(&entry.id)),
             Err(ReadError::Damaged { id, .. }) => {
@@ -773,7 +773,7 @@ async fn rebase<P: LocalStorageProvider>(
     let floor = meta.learned_first;
     let held = |slot| {
         let state = journal.state(learned_key(Slot(slot)));
-        matches!(state, State::Live { .. })
+        matches!(state, State::Live)
     };
     if !(floor.0..lost.0).all(held) {
         return Ok(false);
@@ -826,7 +826,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         let mut log = BTreeMap::new();
         let mut faulty = Vec::new();
         let votes = journal
-            .replay(meta.first.0..LEARNED)
+            .replay(meta.first.0..LEARNED, u64::MAX)
             .await
             .map_err(|e| device_failed("the log of a node does not read", &e, &e))?;
         let gone = |slot| journal.state(learned_key(Slot(slot))) == State::Empty;
@@ -835,7 +835,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         let outrun = outrun.into_iter().any(gone);
         let learned =
             Recent::load(&mut journal, (floor, meta.window_end()), self.recent_bytes).await?;
-        for (position, read) in votes {
+        for (position, read) in votes.entries {
             let slot = Slot(position);
             match read {
                 Ok(entry) => {
