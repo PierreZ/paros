@@ -15,13 +15,14 @@ use crate::MACHINES;
 use crate::creator::TENANT_UNDER_FAULTS;
 use crate::guest;
 use crate::line::{BEFORE_IT_SERVES, IN_A_ROW, WHILE_IT_SERVES};
+use crate::load::{IDLE, NO_WINDOW, OF_A_WINDOW, OF_THE_CPU, OF_THE_SPACE};
 use crate::neighbour;
 use crate::numbers::{OF_A_CELL, OF_A_LIFE, OF_A_WAIT, OF_THE_JOURNALS};
 use crate::program::DONE_UNDER_FAULTS;
 use crate::whole::Part;
 
 /// What every level must do.
-const ALWAYS: [&str; 48] = [
+const ALWAYS: [&str; 51] = [
     "journal created after the faults",
     "chain: a client lost its place",
     "chain: a client left in a write",
@@ -70,6 +71,9 @@ const ALWAYS: [&str; 48] = [
     Part::Health.line(),
     OF_A_CELL,
     OF_THE_JOURNALS,
+    OF_A_WINDOW,
+    NO_WINDOW,
+    IDLE,
 ];
 
 /// What `status` must say of a journal with a member that is down, in a cell of
@@ -96,7 +100,14 @@ struct Wanted {
     counts: &'static [&'static str],
 }
 
-const WANTED: [Wanted; 11] = [
+const WANTED: [Wanted; 12] = [
+    // A disk has a size only while the faults run, and a controller seldom ends a round
+    // of its health check then at the other levels.
+    Wanted {
+        level: Level::Calm,
+        machines: MACHINES,
+        counts: &[OF_THE_SPACE],
+    },
     Wanted {
         level: Level::Calm,
         machines: MACHINES,
@@ -231,7 +242,11 @@ const WANTED: [Wanted; 11] = [
     Wanted {
         level: Level::Top,
         machines: MACHINES,
-        counts: &["machine asked for a restart", "status with no answer"],
+        counts: &[
+            "machine asked for a restart",
+            "status with no answer",
+            OF_THE_CPU,
+        ],
     },
 ];
 
