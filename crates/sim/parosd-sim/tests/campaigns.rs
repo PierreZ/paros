@@ -562,6 +562,13 @@ fn a_call_that_stays_in_the_numbers_turns_red() {
     turn_red(campaign, Break::KeepsACall, rules);
 }
 
+#[test]
+fn numbers_with_no_controller_turn_red() {
+    let campaign = || Campaign::new(Level::Calm, 2);
+    let rules = &["numbers: 0 machines say that they are the controller"];
+    turn_red(campaign, Break::HidesTheController, rules);
+}
+
 /// Runs new seeds at `level` with the numbers and without them. Gives, for each
 /// seed, whether both runs went the same way up to their quiet end.
 fn goes_the_same_way(level: Level, planted: Option<Break>) -> Vec<bool> {

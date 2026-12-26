@@ -343,7 +343,7 @@ list() {
 }
 
 numbers() {
-  local n at line is_text='' silent
+  local n at line silent size='' text='' is_text='' LC_ALL=C
   needs_a_cell
   n=$(named "$1")
   [ "$1" != all ] || fail "\`metrics' takes one machine"
@@ -355,10 +355,20 @@ numbers() {
   # A frozen machine takes the call and never answers.
   while IFS= read -r -t 5 line <&3; do
     # The text comes after the first empty line.
-    if [ -n "$is_text" ]; then echo "$line"; elif [ "$line" = $'\r' ]; then is_text=yes; fi
+    if [ -n "$is_text" ]; then
+      text+=$line$'\n'
+      continue
+    fi
+    case "$line" in
+      "Content-Length: "*) size=${line//[!0-9]/} ;;
+      $'\r') is_text=yes ;;
+    esac
   done
   [ -n "$is_text" ] || fail "$silent"
+  [ "${#text}" = "$size" ] || fail "machine $n gave only a part of its numbers: run the command again"
+  printf %s "$text"
 }
+
 logs() {
   local n machines files=()
   needs_a_cell

@@ -170,8 +170,9 @@ impl<P: RpcProviders, S: LocalStorageProvider, W: Watch> Runner<'_, P, S, W> {
             }
             // First: what is left of the store is no copy of the log.
             shard::lose_replica(config, index);
-            self.loss(&dir, &ended).await?;
-            self.tell(task, Ended::StartsEmpty);
+            let why = self.loss(&dir, &ended).await?;
+            let damaged = matches!(why, Some(Ended::Damaged));
+            self.tell(task, Ended::StartsEmpty { damaged });
             format_replica(storage, &dir, store, task, config, index).await?;
         }
     }

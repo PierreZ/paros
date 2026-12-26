@@ -9,7 +9,8 @@
 //! - **What is taken is given back.** At the end of a life no call waits, no task runs
 //!   and no controller serves.
 //! - **The gauges show the cell.** Once it is whole, one machine says that it is the
-//!   controller, and each one says the tenants and the journals that there are.
+//!   controller, and each one says the tenants, the journals and the tasks that
+//!   there are, and how far it read.
 //!
 //! A fourth rule needs two runs: to record changes nothing
 //! ([`Report::seals`](crate::campaign::Report::seals)).
@@ -27,7 +28,7 @@ use paros_journal::measured::{NETWORK_PACKETS, STORE_WRITES};
 use paros_journal::ports::Network;
 use paros_journal::wire::Packet;
 use paros_metrics::{Definition, MemoryMetrics, Metrics};
-use parosd::metrics::{CALLS_ACTIVE, CONTROLLER, JOURNALS, MACHINES, TASKS, TENANTS};
+use parosd::metrics::{CALLS_ACTIVE, CONTROLLER, JOURNALS, MACHINES, POSITION, TASKS, TENANTS};
 
 use crate::planted::Break;
 
@@ -156,6 +157,7 @@ impl Numbers {
         self.false_count()
             .or_else(|| differs(TENANTS.definition(), &[], tenants.len() as i128))
             .or_else(|| differs(JOURNALS.definition(), &[], journals as i128))
+            .or_else(|| differs(POSITION.definition(), &[], i128::from(cell.position().0)))
             .or_else(|| differs(CALLS_ACTIVE.definition(), &[], 0))
             .or_else(|| {
                 ROLES.iter().find_map(|role| {
@@ -177,20 +179,34 @@ pub(crate) fn false_number(
             return Some(format!("{ip}: {why}"));
         }
     }
-    let kept = || machines.values().filter_map(|one| one.kept.as_ref());
-    let mut controllers = kept().filter(|one| one.total(CONTROLLER.definition()) == 1);
-    let (controller, other) = (controllers.next(), controllers.next());
-    kept().next()?;
-    let (Some(controller), None) = (controller, other) else {
-        return Some("the machines do not say that there is one controller".to_owned());
+    let kept: Vec<_> = machines
+        .values()
+        .filter_map(|one| one.kept.as_ref())
+        .collect();
+    if kept.is_empty() && !machines.is_empty() {
+        // This campaign keeps no numbers.
+        return None;
+    }
+    let says = |one: &&MemoryMetrics| one.total(CONTROLLER.definition());
+    let leading: Vec<_> = kept.into_iter().filter(|one| says(one) != 0).collect();
+    let [controller] = leading[..] else {
+        return Some(format!(
+            "{} machines say that they are the controller",
+            leading.len()
+        ));
     };
-    let sees = |health| controller.value(MACHINES.definition(), &[health]);
-    let in_service = cell.machines().values().filter(|one| one.in_service);
+    if says(&controller) != 1 {
+        return Some("a machine says that it is more than one controller".to_owned());
+    }
     let up = machines.len() as i128;
-    let there = (Some(up), Some(in_service.count() as i128 - up));
-    let says = (sees("answers"), sees("silent"));
-    (says != there).then(|| {
-        format!("the controller says {says:?} machines answer and are silent, and it is {there:?}")
+    let in_service = cell.machines().values().filter(|one| one.in_service);
+    let there = [up, in_service.count() as i128 - up, 0].map(Some);
+    let seen = ["answers", "silent", "unknown"]
+        .map(|health| controller.value(MACHINES.definition(), &[health]));
+    (seen != there).then(|| {
+        format!(
+            "the controller says {seen:?} machines (answers, silent, unknown), and it is {there:?}"
+        )
     })
 }
 
@@ -215,8 +231,11 @@ impl Metrics for Numbers {
             && level == CALLS_ACTIVE.definition()
             && by < 0
             && self.ctx.random().random_bool(0.01);
+        let is_hidden =
+            self.planted == Some(Break::HidesTheController) && level == CONTROLLER.definition();
         if let Some(kept) = &self.kept
             && !is_kept
+            && !is_hidden
         {
             kept.change(level, labels, by);
         }

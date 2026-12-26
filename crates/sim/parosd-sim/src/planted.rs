@@ -16,7 +16,7 @@
 //! The breaks of `status` change what
 //! `parosctl` read, and [`Break::HealthHidesTask`] what the judge of the health
 //! read (`status.rs`). The breaks of the chain are in its clients (`chain.rs`).
-//! [`Break::ForgetsAStore`], [`Break::KeepsACall`] and [`Break::RecordingDraws`] are in
+//! [`Break::ForgetsAStore`], [`Break::KeepsACall`], [`Break::HidesTheController`] and [`Break::RecordingDraws`] are in
 //! `numbers.rs`.
 //! The other ones change the calls of the control journal ([`crate::line`]). The
 //! machine itself runs
@@ -178,6 +178,8 @@ pub enum Break {
     ForgetsAStore,
     /// One call in a hundred is still there in the numbers after its end.
     KeepsACall,
+    /// No machine says that it is the controller.
+    HidesTheController,
     /// To record a number draws a random value, so the run is another one.
     RecordingDraws,
 }
@@ -236,6 +238,7 @@ impl Break {
             | Self::InitChangesThePlan
             | Self::ForgetsAStore
             | Self::KeepsACall
+            | Self::HidesTheController
             | Self::RecordingDraws => false,
         }
     }

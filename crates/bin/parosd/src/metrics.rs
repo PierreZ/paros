@@ -57,7 +57,7 @@ pub static CALLS_ACTIVE: UpDown = UpDown::new(
 /// `paros.cell.controller`
 pub static CONTROLLER: UpDown = UpDown::new(
     "paros.cell.controller",
-    "1 on the machine that is the controller of the cell, 0 on every other one.",
+    "1 on the machine that is the controller of the cell, 0 on every other one. For some seconds two can say 1: an old one that is cut off does not know the new one.",
     Unit::Count,
     &[],
 );
@@ -113,7 +113,7 @@ pub static TASKS_ENDED: Counter<2> = Counter::new(
 /// `paros.machine.beats`
 pub static BEATS: Counter = Counter::new(
     "paros.machine.beats",
-    "Turns of the main loop of the machine. It turns at each call, and at each check of its manifest. When it stands still, no number of this machine is alive.",
+    "Turns of the main loop of the machine, at least one for each check of its manifest. When it stands still, the machine follows its cell no more, and its tasks can still go on.",
     Unit::Count,
     &[],
 );
@@ -415,8 +415,8 @@ pub(crate) fn read(metrics: &impl Metrics, cell: &Cell) {
 pub(crate) fn ended(metrics: &impl Metrics, role: &'static str, why: Ended) {
     let reason = match why {
         Ended::Retired => "retired",
-        Ended::Lost | Ended::StartsEmpty => "lost",
-        Ended::Damaged => "damaged",
+        Ended::Lost | Ended::StartsEmpty { damaged: false } => "lost",
+        Ended::Damaged | Ended::StartsEmpty { damaged: true } => "damaged",
     };
     TASKS_ENDED.add(metrics, [role, reason], 1);
 }
@@ -456,6 +456,9 @@ const SAMPLE: Duration = Duration::from_secs(5);
 
 /// Records what the host says of its disk and its CPU, again and again. `dir`
 /// is on the disk that counts.
+///
+/// The call blocks the thread, and it asks the filesystem for its size. A disk of
+/// the host answers from memory. A dead network filesystem can never answer.
 pub(crate) async fn sample<P: LocalProviders>(
     providers: &P,
     dir: &str,
