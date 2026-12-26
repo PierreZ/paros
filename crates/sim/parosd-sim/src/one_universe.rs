@@ -20,7 +20,7 @@ use moonpool_sim::{
     RandomProvider, SimContext, SimProviders, SimulationResult, TimeProvider, swarm_op_enabled,
 };
 use paros_client::{CallError, Calls, Client, ClientError, Universe};
-use paros_control::cell::NamespacePath;
+use paros_control::cell::{NamespacePath, TenantName};
 use paros_control::universe::{Bucket, Map};
 use paros_protocol::{
     CreateNamespaceRequest, CreateRequest, CreateTenantRequest, ListNamespacesRequest, ListRequest,
@@ -76,13 +76,26 @@ pub(crate) fn name_here<T>(
     base: &str,
     path: impl Fn(&str) -> (T, NamespacePath),
 ) -> T {
-    let near = neighbour::group(ctx) == NEIGHBOUR;
-    let is_here = |at: &NamespacePath| !is_one(ctx) || (Bucket::of(at).number() >= HALF) == near;
+    let is_here = |at: &NamespacePath| !is_one(ctx) || is_of_the_cell(ctx, at);
+    first_name(base, path, is_here)
+}
+
+/// Whether `at` is a namespace of the cell of `ctx`, in a run with one universe.
+fn is_of_the_cell(ctx: &SimContext, at: &NamespacePath) -> bool {
+    (Bucket::of(at).number() >= HALF) == (neighbour::group(ctx) == NEIGHBOUR)
+}
+
+/// `base`, or the first `base-1`, `base-2`.. for which `path` gives a namespace that is `right`.
+fn first_name<T>(
+    base: &str,
+    path: impl Fn(&str) -> (T, NamespacePath),
+    right: impl Fn(&NamespacePath) -> bool,
+) -> T {
     let more = (1..).map(|n| format!("{base}-{n}"));
     let mut names = std::iter::once(base.to_owned()).chain(more);
     let found = names.find_map(|name| {
         let (name, at) = path(&name);
-        is_here(&at).then_some(name)
+        right(&at).then_some(name)
     });
     found.expect("half of the names are of each cell")
 }
@@ -194,20 +207,27 @@ impl Traveller {
         journals(&there).next()
     }
 
-    /// Asks the machine at `at` of its own cell for a journal of the other one. Did the machine
+    /// A namespace of the other cell that nobody creates.
+    fn nobody_there(&self) -> NamespacePath {
+        let path = |name: &str| {
+            let tenant = TenantName::new(name).expect("a name");
+            let at = NamespacePath::default_of(tenant);
+            (at.clone(), at)
+        };
+        first_name("nobody", path, |at| !is_of_the_cell(&self.ctx, at))
+    }
+
+    /// Asks the machine at `at` of its own cell for `path`, a namespace of the other cell. Did the machine
     /// refuse each question? A machine that has only its first map is not asked.
     async fn asks(
         &self,
         (at, calls): &(SocketAddr, Calls<SimProviders>),
-        journal: &Created,
+        path: &NamespacePath,
     ) -> SimulationResult<bool> {
         if !has_map(&self.ctx, &at.ip().to_string()) {
             return Ok(false);
         }
-        let (tenant, namespace) = (
-            journal.path.tenant.to_string(),
-            journal.path.namespace.to_string(),
-        );
+        let (tenant, namespace) = (path.tenant.to_string(), path.namespace.to_string());
         let open = OpenRequest {
             tenant: tenant.clone(),
             namespace: namespace.clone(),
@@ -227,16 +247,16 @@ impl Traveller {
         let listed = calls.catalog(|at| at.list(), &list).await.map(|_| "list");
         let all = calls.catalog(|at| at.list_namespaces(), &namespaces).await;
         let all = all.map(|_| "list_namespaces");
-        all_refused(&at.to_string(), &journal.path, [opened, listed, all])
+        all_refused(&at.to_string(), path, [opened, listed, all])
     }
 
     /// Asks the controller that the machine at `at` names to create the tenant, the namespace
-    /// and the journal of `journal`. Did it refuse each one? Any machine of the cell can be the
+    /// and a journal in `there`. Did it refuse each one? Any machine of the cell can be the
     /// controller, so nobody is asked before all of them have the map.
     async fn creates(
         &self,
         (at, calls): &(SocketAddr, Calls<SimProviders>),
-        journal: &Created,
+        there: &NamespacePath,
     ) -> SimulationResult<bool> {
         if !self.all_have_the_map() {
             return Ok(false);
@@ -246,7 +266,7 @@ impl Traveller {
         let here = self.record.reigns().cell();
         let here = here.and_then(|cell| journals(&cell).next());
         let here = here.filter(|_| self.planted == Some(Break::CreatesForAnyCell));
-        let path = here.map_or_else(|| journal.path.clone(), |here| here.path);
+        let path = here.map_or_else(|| there.clone(), |here| here.path);
         let request = || {
             let id: u128 = self.ctx.random().random();
             id.to_le_bytes().to_vec()
@@ -280,7 +300,7 @@ impl Traveller {
             journal_made.map(|_| "create"),
         ];
         let who = format!("the controller of {at}");
-        let is_refused = all_refused(&who, &journal.path, answers)?;
+        let is_refused = all_refused(&who, there, answers)?;
         if is_refused {
             self.record.count(NOT_CREATED);
         }
@@ -336,17 +356,22 @@ impl Traveller {
         while is_one(&self.ctx) && time.now() < end {
             let pause = PAUSE.mul_f64(random.random_ratio());
             time.sleep(pause).await.map_err(failed)?;
-            let Some(journal) = self.journal_there() else {
-                // It reads the map while its cell is alone in it.
-                let _ = self.universe.map().await;
-                continue;
-            };
+            let journal = self.journal_there();
+            // A machine refuses every namespace of the other cell, also one that does not exist.
+            // So it does not wait for the first journal there, which can come after the faults.
+            let there = journal.as_ref();
+            let there = there.map_or_else(|| self.nobody_there(), |journal| journal.path.clone());
             let one = &self.machines[random.random_range(0..self.machines.len())];
-            if self.asks(one, &journal).await? && self.record.has_faults() {
+            if self.asks(one, &there).await? && self.record.has_faults() {
                 self.record.count(REFUSED);
             }
-            self.creates(one, &journal).await?;
-            self.finds(&journal).await?;
+            self.creates(one, &there).await?;
+            if let Some(journal) = journal {
+                self.finds(&journal).await?;
+            } else {
+                // It reads the map while its cell is alone in it.
+                let _ = self.universe.map().await;
+            }
         }
         Ok(())
     }
@@ -362,7 +387,9 @@ impl Traveller {
         let journal = self.journal_there();
         let journal = journal.ok_or_else(|| late("the other cell has no journal".to_owned()))?;
         for one in &self.machines {
-            while !(self.asks(one, &journal).await? && self.creates(one, &journal).await?) {
+            while !(self.asks(one, &journal.path).await?
+                && self.creates(one, &journal.path).await?)
+            {
                 if self.ctx.time().now() >= end {
                     return Err(late(format!("{} does not say \"not here\"", one.0)));
                 }
