@@ -12,7 +12,7 @@ use std::net::SocketAddr;
 use std::pin::{Pin, pin};
 use std::time::Duration;
 
-use futures::future::{Either, join, join_all, join4, ready, select};
+use futures::future::{Either, join, join_all, join4, select};
 use futures::stream::{self, FuturesUnordered, StreamExt};
 use moonpool_core::LocalTimeProvider;
 use moonpool_rpc::RpcProviders;
@@ -148,9 +148,8 @@ pub(crate) async fn gather_about<P: RpcProviders>(
         // when the command has it.
         let all = ANSWER.min(limits.answer + limits.facts);
         let more = all.saturating_sub(limits.answer);
-        if let Some((socket, first)) = first(client, more).await {
-            asked.insert(socket, first);
-        } else if all == ANSWER {
+        asked.extend(until_first(client, more).await);
+        if all == ANSWER && asked.values().all(|asked| asked.is_silent()) {
             let late = asked.values_mut().filter(|asked| **asked == Asked::Late);
             late.for_each(|asked| *asked = Asked::Silent);
         }
@@ -171,7 +170,8 @@ pub(crate) async fn gather_about<P: RpcProviders>(
         tenants: None,
     };
     if !up.is_empty() {
-        let late = asked.values().any(|asked| *asked == Asked::Late);
+        let slow = asked.iter().filter(|(_, asked)| **asked == Asked::Late);
+        let slow: BTreeSet<SocketAddr> = slow.map(|(socket, _)| *socket).collect();
         let near = Until {
             end: (time.timer().saturating_add(limits.facts))
                 .min(started.saturating_add(limits.answer + limits.facts)),
@@ -179,7 +179,7 @@ pub(crate) async fn gather_about<P: RpcProviders>(
         };
         let (machines, (controller, named), (universe, journals), tenants) = Box::pin(join4(
             machines(&near),
-            controller(&near, limits.answer, late),
+            controller(&near, limits.answer, !slow.is_empty()),
             async {
                 match about {
                     Some(_) => Default::default(),
@@ -197,6 +197,8 @@ pub(crate) async fn gather_about<P: RpcProviders>(
         let more = machines.iter().flat_map(BTreeMap::values);
         let more: BTreeSet<SocketAddr> = more.map(|machine| machine.socket).collect();
         let more = more.into_iter().filter(|at| !asked.contains_key(at));
+        // One that was too slow has a second chance.
+        let more = more.chain(slow);
         asked.extend(who(client, more, limits.answer).await);
         (facts.machines, facts.controller, facts.tenants) = (machines, controller, tenants);
         facts.named = named;
@@ -224,20 +226,26 @@ fn every<F: Future>(
     stream::iter(each).buffered(at_once).collect()
 }
 
-/// The first machine of the cell that answers in `within`.
-async fn first<P: RpcProviders>(
+/// What answers in `within`, until the first machine of the cell does.
+async fn until_first<P: RpcProviders>(
     client: &Client<P>,
     within: Duration,
-) -> Option<(SocketAddr, Asked)> {
+) -> Vec<(SocketAddr, Asked)> {
+    let mut all = Vec::new();
     if within.is_zero() {
-        return None;
+        return all;
     }
     let asks = client.calls().machines().iter();
-    let asks: FuturesUnordered<_> = (asks.copied())
+    let mut asks: FuturesUnordered<_> = (asks.copied())
         .map(|socket| async move { (socket, answers_at(client, socket, within).await) })
         .collect();
-    let mut up = pin!(asks.filter(|(_, asked)| ready(!asked.is_silent())));
-    up.next().await
+    while let Some((socket, asked)) = asks.next().await {
+        all.push((socket, asked));
+        if !asked.is_silent() {
+            break;
+        }
+    }
+    all
 }
 
 /// What answers at `socket` in `within`.
@@ -293,6 +301,7 @@ async fn controller<P: RpcProviders>(
 ) -> (Option<ControllerFact>, Controller) {
     let calls = near.client.calls();
     let asks = calls.machines().iter();
+    let within = within.min(near.left());
     let mut said = join_all(asks.map(|machine| calls.health(*machine, within))).await;
     said.extend(late.then_some(Named::Unknown));
     let (named, reply) = named(said, within < ANSWER);

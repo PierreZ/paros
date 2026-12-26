@@ -77,7 +77,7 @@ Node details:
 seconds at most, and a fact that it did not read by then prints as `unknown`. A
 `--timeout` below 16 seconds makes it shorter. Then a node that gives no answer is
 `unknown`, because it can be only slow, and it is `DOWN` only when the controller says
-so. A journal does not answer when each of its nodes had half a second or more and said
+so. When no node answered in 2 seconds, the cell is unavailable. A journal does not answer when each of its nodes had half a second or more and said
 nothing. The exit code is 0 when the
 thing that it asked about is available, and 1 when it is not: a journal does not
 answer, a node is down, or nobody could say.
