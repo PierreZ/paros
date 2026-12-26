@@ -2,8 +2,12 @@
 """Deal the campaigns out over the `journal-sim` shards of `campaigns.yml`.
 
 The slowest shard sets the time that a pull request waits, and one campaign
-takes from 1 second to 19 minutes. So a shard does not take every n-th test:
+takes from 1 second to 25 minutes. So a shard does not take every n-th test:
 this script gives each shard the same sum of measured seconds.
+
+A campaign draws new seeds in each run, and its time changes by a quarter from
+one run to the next, so the seconds of a test are its mean over several runs.
+No deal makes a shard shorter than its longest campaign.
 
     campaign-shards.py filter <k> <n> < list   # the nextest filter of shard k of n
     campaign-shards.py count <k> <n> < list    # how many tests shard k of n runs
@@ -21,7 +25,8 @@ median, so a new campaign needs no line. The deal puts the slowest test that is
 left in the shard with the smallest sum, and ties go by name, so it depends
 only on the list and on the file.
 
-To measure again, give `learn` the logs of the ten shards of one green run:
+To measure again, give `learn` the logs of the ten shards of several runs (the
+file holds the mean of seven):
 
     for id in <job ids>; do gh api repos/PierreZ/paros/actions/jobs/$id/logs; done \\
       | scripts/campaign-shards.py learn
@@ -96,13 +101,15 @@ def shard_of(args: list[str]) -> list[Test]:
 
 
 def learn(logs: str) -> str:
-    """The lines of the seconds file, from the `PASS` lines of nextest."""
-    found = {}
+    """The lines of the seconds file: the mean of the `PASS` lines of each test."""
+    found: dict[Test, list[float]] = {}
     for match in re.finditer(r"PASS \[\s*([\d.]+)s\]\s+\(\s*\d+/\d+\)\s+(\S+)\s+(\S+)", logs):
-        found[(match[2], match[3])] = float(match[1])
+        found.setdefault((match[2], match[3]), []).append(float(match[1]))
     if not found:
         sys.exit("campaign-shards: no PASS line in the logs")
-    return "".join(f"{time:.0f} {binary} {test}\n" for (binary, test), time in sorted(found.items()))
+    return "".join(
+        f"{statistics.mean(times):.0f} {binary} {test}\n" for (binary, test), times in sorted(found.items())
+    )
 
 
 def self_test() -> None:
@@ -116,7 +123,8 @@ def self_test() -> None:
     # The slowest test is alone at the start of its shard, and a test with no
     # line counts as the median.
     assert dealt[0][0] == tests[19]
-    assert read_seconds(learn("x PASS [  12.4s] ( 3/20) a::b c::d\n")) == {("a::b", "c::d"): 12.0}
+    two_runs = "x PASS [  12.4s] ( 3/20) a::b c::d\ny PASS [  20.0s] ( 1/20) a::b c::d\n"
+    assert read_seconds(learn(two_runs)) == {("a::b", "c::d"): 16.0}, "the mean of the runs"
     assert read_list("a::b c\na::b d\n") == [("a::b", "c"), ("a::b", "d")]
     assert read_list("\x1b[35;1ma::b\x1b[0m \x1b[34;1mc\x1b[0m\n") == [("a::b", "c")], "colors are no name"
     print("campaign-shards: the deal is right")

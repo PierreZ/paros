@@ -52,8 +52,11 @@ jobs:
   # campaigns fill the four cores of one runner for about 190 minutes. The
   # slowest shard sets the time that a pull request waits, so each of the ten
   # shards gets the same sum of measured seconds
-  # (`scripts/campaign-shards.py`, `scripts/campaign-seconds.txt`): about 18
-  # to 23 minutes on a normal runner, and up to twice as long on a slow one.
+  # (`scripts/campaign-shards.py`, `scripts/campaign-seconds.txt`). A
+  # campaign draws new seeds in each run, so a shard takes 13 to 26 minutes on
+  # a normal runner, about 19 in the mean, and up to twice as long on a slow
+  # one. The longest campaign alone takes 21 to 26 minutes: no deal makes its
+  # shard shorter.
   # Every shard reads the same list of tests from the archive, so each
   # campaign is in exactly one shard (`scripts/campaign-shard.sh`). The step
   # that runs them has 50 minutes of the 60 of the job: a step that runs out
