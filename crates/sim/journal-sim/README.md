@@ -371,6 +371,7 @@ node).
 | mark | `paros-journal: controller: order a step down` | rule 2: the leader steps down above a ballot outside (#1711) |
 | mark | `paros-journal: controller: run a matchmaker handover` | items M1 and M2: a stopped set is finished, a stuck member is replaced (#1766) |
 | mark | `paros-journal: controller: heal the matchmakers with no leader` | rule 1: item M2 runs with no leader, which a stuck member can be the cause of |
+| mark | `paros-journal: controller: heal the matchmakers under a campaign` | rule 2: item M2 runs under a campaign above the leader, which can wait for a stuck member |
 | mark | `paros-journal: controller: publish the set to a matchmaker` | item M3: a matchmaker that missed the publication is told the set (#1727) |
 | mark | `paros-journal: controller: publish the set to a node` | item M3: a node that believes an older set is told the set (#1762) |
 | mark | `paros-journal: controller: hold, no leader` | rule 1: no fresh leader, no order |
