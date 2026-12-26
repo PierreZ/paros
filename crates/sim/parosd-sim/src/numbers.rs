@@ -251,18 +251,20 @@ pub(crate) fn false_number(
     })
 }
 
+/// Does this campaign judge the waits of `machines` ([`Keeps::Judged`])?
+pub(crate) fn is_judged(machines: &BTreeMap<String, Arc<Numbers>>) -> bool {
+    machines.values().all(|one| one.keeps == Keeps::Judged)
+}
+
 /// Why the numbers of `machines`, all that run, are false now about the leaders and the
-/// waits of `journals`, all of `cell`, whose machines are in `states`. It says nothing
-/// in a run of a pair ([`Keeps::Compared`]).
+/// waits of `journals`, all of `cell`, whose machines are in `states`.
+/// Ask only when [`is_judged`].
 pub(crate) fn false_wait(
     cell: &Cell,
     states: &BTreeMap<MachineId, MachineState>,
     journals: &[InForce],
     machines: &BTreeMap<String, Arc<Numbers>>,
 ) -> Option<String> {
-    if machines.values().any(|one| one.keeps != Keeps::Judged) {
-        return None;
-    }
     if let Some(one) = journals.iter().find(|one| one.leader.is_none()) {
         return Some(format!("no node leads {}", one.name));
     }

@@ -719,24 +719,10 @@ fn a_wait_that_the_numbers_hide_turns_red() {
 /// seed whose two runs did not go the same way up to their quiet end, where they part.
 fn parted(level: Level, planted: Option<Break>) -> Vec<String> {
     let part = |n: usize| {
-        let seed = RandomState::new().hash_one(n);
-        let campaign = || {
-            let campaign = Campaign::new(level, 1).replay(seed);
-            planted.into_iter().fold(campaign, Campaign::plant)
-        };
-        let (with, without) = (
-            campaign().compared(true).run(),
-            campaign().compared(false).run(),
-        );
-        for report in [&with, &without] {
-            assert!(report.is_green(), "{}", report.text());
-            assert_eq!(report.seals.len(), 1, "{level:?} {seed} came to its end");
-        }
-        (with.seals != without.seals).then(|| {
-            let mut lines = with.story.iter().zip(&without.story);
-            let first = lines.find(|(with, without)| with != without);
-            format!("{level:?} {seed} parts at (with, without): {first:?}")
-        })
+        let campaign = Campaign::new(level, 1);
+        let campaign = planted.into_iter().fold(campaign, Campaign::plant);
+        let parted = campaign.parts(RandomState::new().hash_one(n));
+        parted.unwrap_or_else(|why| panic!("{why}"))
     };
     thread::scope(|scope| {
         let runs = (0..2).map(|n| scope.spawn(move || part(n)));

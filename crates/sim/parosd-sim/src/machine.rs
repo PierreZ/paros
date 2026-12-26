@@ -52,7 +52,7 @@ pub struct Machine {
     pub(crate) group: &'static str,
     pub(crate) level: Level,
     pub(crate) planted: Option<Break>,
-    /// It keeps its numbers.
+    /// What becomes of its numbers.
     pub(crate) keeps: Keeps,
 }
 

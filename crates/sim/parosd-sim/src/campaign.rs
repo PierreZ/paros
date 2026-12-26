@@ -201,16 +201,33 @@ impl Campaign {
         self
     }
 
-    /// One run of a pair that must go the same way: in one of them the machines keep
-    /// their numbers, and in the other they drop them. Compare the seals of the two.
-    #[must_use]
-    pub fn compared(mut self, with_numbers: bool) -> Self {
-        self.keeps = if with_numbers {
-            Keeps::Compared
-        } else {
-            Keeps::Nothing
+    /// Runs `seed` two times: the machines keep their numbers,
+    /// then they drop them. Gives where the two runs part before their quiet end, or
+    /// `None` when they go the same way.
+    ///
+    /// # Errors
+    ///
+    /// Why one of the two runs has no quiet end.
+    pub fn parts(self, seed: u64) -> Result<Option<String>, String> {
+        let run = |keeps| {
+            let report = Self { keeps, ..self }.replay(seed).run();
+            if report.is_green() && report.seals.len() == 1 {
+                Ok(report)
+            } else {
+                Err(report.text())
+            }
         };
-        self
+        let (with, without) = (run(Keeps::Compared)?, run(Keeps::Nothing)?);
+        if with.seals == without.seals {
+            return Ok(None);
+        }
+        let mut lines = with.story.iter().zip(&without.story);
+        // No line, or one after the quiet end: only a count or the time differs.
+        let first = lines.find(|(with, without)| with != without);
+        let level = self.level;
+        Ok(Some(format!(
+            "{level:?} {seed} parts at (with, without): {first:?}"
+        )))
     }
 
     /// Runs every seed.
