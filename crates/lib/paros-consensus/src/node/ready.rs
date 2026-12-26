@@ -325,6 +325,7 @@ impl<'a> Ready<'a> {
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.node.config().id.0)))]
     pub fn advance(self) {
         self.node.clear_pending();
+        self.node.shrink_window();
     }
 
     /// Let go of the buckets before their flush is done: clears them like

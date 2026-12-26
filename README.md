@@ -99,6 +99,8 @@ Each one prints a trace and asserts each claim of it.
       lets the matchmakers forget the old configurations.
    8. Each deployment reports its `feedback` as plain data. The leader sees a crashed member miss
       its quorum windows.
+   9. A node restarts with no memory for old records. Its driver reads them from its disk when the
+      writer sends an old write again.
 
 ```sh
 cargo run -p paros-consensus --example single_decree

@@ -60,6 +60,7 @@ use crate::quorum_read::{HeldReads, ReadBasis, ReadState};
 use crate::replica::catch_up::CatchUp;
 use crate::replica::learned::LearnedLog;
 use crate::replica::report::{Reports, TierReport};
+use crate::replica::window::OldPulls;
 use crate::replica::{ChosenLog, Replica, UnbatcherTurn};
 use crate::types::{Ballot, NodeId, Slot};
 
@@ -427,6 +428,9 @@ pub struct ColocatedNode {
     /// incarnation, synced before it left (`WriteOp::Report`). Volatile: a
     /// restart reports again, with a sync.
     reported: Slot,
+    /// The requests of learners that wait for records below the window.
+    /// Volatile: a learner asks again.
+    old_pulls: OldPulls,
     /// The reports of the learners this node heard ([`Reports`]): what its
     /// floor point counts while it leads.
     reports: Reports,
@@ -762,7 +766,8 @@ impl ColocatedNode {
     /// reads),
     /// which makes the call safe to over-request and idempotent (a floor never
     /// moves backward). When the floor would not rise it is a no-op that emits
-    /// no [`WriteOp::Truncate`].
+    /// no [`WriteOp::Truncate`]. One that needs records below the window
+    /// ([`Replica::window`]) waits for them.
     ///
     /// The journal state the dropped slots folded to is **sealed** on the
     /// [`WriteOp::Truncate`] and read back through [`Storage::sealed_state`]
@@ -791,6 +796,9 @@ impl ColocatedNode {
         // A faulty entry below the floor is dropped with the prefix: only
         // chosen slots are dropped, and a trim is decided, so no peer will
         // ever need this node's copy of a slot below it.
+        if !self.replica.may_cut(&self.learned, first) {
+            return old_floor;
+        }
         let sealed = self.replica.truncate(&self.learned, first);
         self.learned.drop_below(first);
         self.pending_writes
@@ -799,6 +807,7 @@ impl ColocatedNode {
         // below `first` are needed until `f + 1` learners hold the slots, and
         // here one learner is known to.
         self.drop_work_below(first);
+        self.answer_old_pulls();
         // Postconditions: the floor strictly rose (the no-op path returned
         // above) and stayed clamped inside the chosen prefix.
         assert!(
@@ -1162,6 +1171,7 @@ impl ColocatedNode {
         );
         self.flight = None;
         assert!(self.flight.is_none(), "a durable batch ends its flight");
+        self.shrink_window();
         self.assert_invariants();
     }
 
