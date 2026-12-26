@@ -1,0 +1,19 @@
+# The Prometheus server of the cell of compose.yaml:
+# `docker compose --profile metrics up -d'. For another cell, change the
+# addresses: one for each machine, as its `--metrics' says.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files: [alerts.yml]
+
+scrape_configs:
+  # The alerts look for this name.
+  - job_name: paros
+    static_configs:
+      - targets:
+          - 10.213.45.11:5500
+          - 10.213.45.12:5500
+          - 10.213.45.13:5500
+          - 10.213.45.14:5500
+          - 10.213.45.15:5500

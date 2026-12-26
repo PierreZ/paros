@@ -119,6 +119,15 @@ pub enum Break {
     /// `parosctl status` does not look at the replicas, the proxy leaders, the
     /// batchers and the unbatchers.
     StatusForgetsRoles,
+    /// `parosctl status` shows the spare tasks of a machine that lost its disk.
+    StatusKeepsLostSpares,
+    /// `parosctl status` gives the first number of records that it saw for ever.
+    StatusKeepsRecords,
+    /// `parosctl status` does not say the records, or counts one too many.
+    StatusMiscountsRecords,
+    /// `parosctl status` says that a journal which one program claimed is open
+    /// to everyone, and the other way round.
+    StatusMistakesTheWriter,
     /// `parosctl status` has no time limit for its facts.
     StatusHasNoLimit,
     /// A client of a created journal that takes the place again links to the
@@ -224,6 +233,10 @@ impl Break {
             | Self::StatusKeepsMembers
             | Self::StatusForgetsLostTasks
             | Self::StatusForgetsRoles
+            | Self::StatusKeepsLostSpares
+            | Self::StatusKeepsRecords
+            | Self::StatusMiscountsRecords
+            | Self::StatusMistakesTheWriter
             | Self::StatusHasNoLimit
             | Self::ChainKeepsItsEnd
             | Self::ChainTrustsSilence

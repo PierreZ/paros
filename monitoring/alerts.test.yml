@@ -162,3 +162,13 @@ tests:
       - expr: count(ALERTS{alertname="ParosDiskAlmostFull", alertstate="firing"})
         eval_time: 10m
         exp_samples: [{labels: "{}", value: 1}]
+
+  - name: a host with little memory
+    interval: 15s
+    input_series:
+      - {series: 'paros_machine_memory_available_bytes{instance="1"}', values: "9x60"}
+      - {series: 'paros_machine_memory_size_bytes{instance="1"}', values: "100x60"}
+    promql_expr_test:
+      - expr: count(ALERTS{alertname="ParosMemoryAlmostFull", alertstate="firing"})
+        eval_time: 10m
+        exp_samples: [{labels: "{}", value: 1}]

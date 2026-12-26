@@ -85,7 +85,7 @@ pub struct Recorded {
 /// When a value of the trace cannot be written (an integer above 32 bits, a
 /// field that is no identifier).
 pub fn ndjson(trace: &Trace) -> Result<String, moonpool_tla::ValueError> {
-    trace.to_specular_ndjson()
+    trace.to_ndjson()
 }
 
 /// What [`Harness::traces`] found: the kept traces, and the rules that no

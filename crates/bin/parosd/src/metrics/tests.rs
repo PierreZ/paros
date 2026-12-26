@@ -90,6 +90,8 @@ fn sample_of(process: u64, disk_free: Option<u64>) -> SystemSample {
         machine_busy: Duration::ZERO,
         machine_total: Duration::from_nanos(50),
         run_loop_busy: None,
+        process_resident_bytes: disk_free.map(|_| 30),
+        machine_memory: None,
         disk: None,
         space: disk_free.map(|free_bytes| DiskSpace {
             total_bytes: 100,
@@ -106,6 +108,7 @@ fn a_counter_of_the_host_takes_what_came_since_the_last_reading() {
     }
     assert_eq!(metrics.value(PROCESS_CPU.definition(), &[]), Some(12));
     assert_eq!(metrics.value(DISK_FREE.definition(), &[]), Some(80));
+    assert_eq!(metrics.value(PROCESS_MEMORY.definition(), &[]), Some(30));
     // A host that gives a smaller sum does not take the counter back.
     host.says(&metrics, &sample_of(3, None));
     assert_eq!(metrics.value(PROCESS_CPU.definition(), &[]), Some(12));

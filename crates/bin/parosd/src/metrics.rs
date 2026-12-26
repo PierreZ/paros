@@ -167,6 +167,30 @@ pub static NETWORK_TRAFFIC: Counter<1> = Counter::new(
     &["direction"],
 );
 
+/// `paros.process.memory`
+pub static PROCESS_MEMORY: Gauge = Gauge::new(
+    "paros.process.memory",
+    "Memory of this process that is in RAM.",
+    Unit::Bytes,
+    &[],
+);
+
+/// `paros.machine.memory.size`
+pub static MACHINE_MEMORY: Gauge = Gauge::new(
+    "paros.machine.memory.size",
+    "RAM of the host, also in a container with a limit of its own.",
+    Unit::Bytes,
+    &[],
+);
+
+/// `paros.machine.memory.available`
+pub static MACHINE_MEMORY_AVAILABLE: Gauge = Gauge::new(
+    "paros.machine.memory.available",
+    "RAM that the programs of the host can still take.",
+    Unit::Bytes,
+    &[],
+);
+
 /// `paros.process.cpu.time`
 pub static PROCESS_CPU: Counter = Counter::new(
     "paros.process.cpu.time",
@@ -219,6 +243,9 @@ pub fn definitions() -> impl Iterator<Item = &'static Definition> {
         DISK_BUSY.definition(),
         DISK_ACTIVE.definition(),
         NETWORK_TRAFFIC.definition(),
+        PROCESS_MEMORY.definition(),
+        MACHINE_MEMORY.definition(),
+        MACHINE_MEMORY_AVAILABLE.definition(),
         PROCESS_CPU.definition(),
         RUN_LOOP_BUSY.definition(),
         MACHINE_CPU.definition(),
@@ -544,6 +571,13 @@ impl Host {
         if let Some(disk) = &now.disk {
             grows(&DISK_BUSY, &mut self.disk, disk.io_ticks);
             DISK_ACTIVE.set(metrics, [], disk.in_flight);
+        }
+        if let Some(bytes) = now.process_resident_bytes {
+            PROCESS_MEMORY.set(metrics, [], bytes);
+        }
+        if let Some(memory) = now.machine_memory {
+            MACHINE_MEMORY.set(metrics, [], memory.total_bytes);
+            MACHINE_MEMORY_AVAILABLE.set(metrics, [], memory.available_bytes);
         }
         if let Some(space) = now.space {
             DISK_SIZE.set(metrics, [], space.total_bytes);

@@ -1913,32 +1913,32 @@ impl Operator<'_> {
 
     /// The nodes of [`Self::free`] that a move that starts may name: the
     /// members of `members`, and each other node whose last report says
-    /// that its store is whole (departure M12). Rot that struck a node
+    /// as a spare that its store is whole (departure M12). Rot that struck a node
     /// while it was out stays unread until its scrub ends a pass. A move
     /// that the leader refuses names no node that joins, so it draws from
     /// [`Self::free`].
     fn joinable(&self, pool: &[TaskId], members: &[TaskId]) -> Vec<TaskId> {
-        let whole = self.whole_nodes();
+        let whole = self.whole_spares();
         self.free(pool)
             .into_iter()
             .filter(|id| members.contains(id) || whole.contains(id))
             .collect()
     }
 
-    /// The nodes whose last report says that their store is whole: a scrub
+    /// The nodes whose last report says as a spare that their store is whole: a scrub
     /// read all of it, and the node repaired each record that its store
     /// handed over as faulty. A move names only such a node (departure
     /// M12): rot that struck a node out of every configuration stays unread
     /// until its scrub ends a pass.
-    fn whole_nodes(&self) -> BTreeSet<TaskId> {
+    fn whole_spares(&self) -> BTreeSet<TaskId> {
         let mut last = BTreeMap::new();
         for event in self.registry.since(0) {
             if let Event::NodeReport { acceptor, report } = &event.event {
-                last.insert(*acceptor, report.whole);
+                last.insert(*acceptor, report.is_whole_spare(*acceptor));
             }
         }
         last.into_iter()
-            .filter(|(_, whole)| *whole)
+            .filter(|(_, spare)| *spare)
             .filter_map(|(acceptor, _)| u16::try_from(acceptor.0).ok().map(TaskId))
             .collect()
     }

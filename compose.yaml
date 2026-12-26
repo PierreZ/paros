@@ -68,7 +68,7 @@ services:
     networks: {cell: {ipv4_address: 10.213.45.15}}
 
   # The host of the operator. It forms the cell, then waits for commands:
-  # `docker compose exec shell parosctl status'.
+  # `docker compose exec shell parosctl status cell'.
   shell:
     image: paros:local
     pull_policy: never
@@ -76,8 +76,17 @@ services:
     networks: [cell]
     init: true
     entrypoint: [/bin/bash, -c]
-    command: ["until parosctl init; do sleep 1; done; exec sleep infinity"]
+    command: ["until parosctl cell init; do sleep 1; done; exec sleep infinity"]
     depends_on: [parosd1, parosd2, parosd3, parosd4, parosd5]
+
+  # A Prometheus server that reads the numbers of the machines and has the
+  # alerts, at http://127.0.0.1:9090. Only with `--profile metrics'.
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    profiles: [metrics]
+    volumes: ["./monitoring:/etc/prometheus:ro"]
+    networks: [cell]
+    ports: ["127.0.0.1:9090:9090"]
 
 # One disk for each machine. `docker compose down' keeps them, and `down -v'
 # deletes them.

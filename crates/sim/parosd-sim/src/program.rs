@@ -81,7 +81,7 @@ use crate::numbers::{self, OF_A_CELL, OF_A_WAIT, OF_THE_JOURNALS};
 use crate::planted::Break;
 use crate::record::{LATE_REGISTER, Record};
 use crate::shape::{self, diskless};
-use crate::status::{self, InForce, Looker};
+use crate::status::{self, InForce, Looker, Positions, Seen};
 use crate::wall::Stranger;
 use crate::whole::Part;
 use crate::{LIMITS, failed, socket};
@@ -1000,6 +1000,29 @@ impl Runtime {
         })
     }
 
+    /// The positions of each journal of `cell` that answers a read now.
+    async fn positions(&self, cell: &Cell) -> SimulationResult<Positions> {
+        let mut all = Positions::new();
+        for booking in cell.bookings() {
+            let config = cell.describe(booking).config();
+            let (journal, receiver) = self.client.handle(config).map_err(failed)?;
+            let read = async { Ok(journal.read(Seq(0), 1).await) };
+            let view = match receiving(read, receiver).await? {
+                Ok(page) => page.view,
+                Err(CallError::Truncated(view)) => view,
+                Err(CallError::Unknown) => continue,
+                Err(error) => return Err(refused(&error)),
+            };
+            let seen = Seen {
+                first: view.first_seq.0,
+                next: view.next_seq.0,
+                claimed: view.leader.is_some(),
+            };
+            all.insert(booking.journal, seen);
+        }
+        Ok(all)
+    }
+
     /// `status` comes to the truth: `health` says of each machine of `cell` in
     /// service whether it answers. One that does not is held down, or gone for good.
     async fn true_status(
@@ -1018,11 +1041,28 @@ impl Runtime {
         let states: BTreeMap<MachineId, MachineState> = states.collect();
         let end = self.ctx.time().now() + HEALTH_FOR;
         loop {
-            let said = self.looker.look(&self.client).await;
-            let Some(why) = status::untrue(&said, &self.truth(cell, &states)) else {
+            let before = self.positions(cell).await?;
+            let (said, counted) = self.looker.look(&self.client).await;
+            let after = self.positions(cell).await?;
+            let truth = self.truth(cell, &states);
+            let why = status::untrue(&said, &truth)
+                .or_else(|| status::miscounted(&counted, &before, &after))
+                .or_else(|| {
+                    let count = cell.bookings().count();
+                    let every = before.len() == count && after.len() == count;
+                    (!every).then(|| "a journal gives no positions".to_owned())
+                });
+            let Some(why) = why else {
                 if self.knows_a_lost_store(cell, &states) {
                     self.record
                         .count("status with a lost store on a machine that answers");
+                }
+                for seen in counted.values() {
+                    self.record.count(if seen.claimed {
+                        "status of a claimed journal"
+                    } else {
+                        "status of a journal that everyone writes"
+                    });
                 }
                 let down = states.values().any(|one| *one == MachineState::Silent);
                 self.record.count(match (down, is_whole(cell)) {
@@ -2250,7 +2290,7 @@ impl Runtime {
     /// Its journals often heal at that moment.
     async fn look_until_silent(&self, at: SocketAddr, end: Duration) -> SimulationResult<()> {
         loop {
-            let said = self.looker.look(&self.client).await;
+            let (said, _) = self.looker.look(&self.client).await;
             if said.asked.get(&at) == Some(&false) {
                 return Ok(());
             }

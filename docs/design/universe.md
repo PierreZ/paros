@@ -214,7 +214,7 @@ while the directory does not answer. `open`, `list` and `create` in a namespace 
 here need the control journal and the catalog only. So the loss of the directory journal stops no
 namespace. A journal that is open needs none of the three for a write or a read.
 
-**The birth.** `parosctl init` forms the cell, and the tenant `paros` exists from then on. Its plan
+**The birth.** `parosctl cell init` forms the cell, and the tenant `paros` exists from then on. Its plan
 books two journals today, `control` and `election`, and will book three: the catalog of their
 namespace too. The first cell of a universe also makes the universe, and **the plan says so**: a
 cell that joins has a plan with the same two ids, so nothing else tells the two apart. In a cell

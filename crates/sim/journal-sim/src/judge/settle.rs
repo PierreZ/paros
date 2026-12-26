@@ -491,14 +491,15 @@ impl Settle {
             .map_or_default(|(_, _, report)| self.not_whole(&report.members))
     }
 
-    /// The spares, next to `members`, whose last report is not whole.
+    /// The spares, next to `members`, whose last report is not the one of a
+    /// spare with a whole store.
     fn not_whole(&self, members: &[AcceptorId]) -> Vec<u64> {
         self.spares(members)
             .into_iter()
             .filter(|node| {
                 self.nodes
                     .get(&AcceptorId(*node))
-                    .is_some_and(|(_, report)| !report.whole)
+                    .is_some_and(|(_, report)| !report.is_whole_spare(AcceptorId(*node)))
             })
             .collect()
     }
@@ -657,14 +658,14 @@ impl Settle {
             .collect()
     }
 
-    /// Does the last report of `node` say that its store is whole? A move
-    /// names a node outside the configuration in force only then
+    /// Does the last report of `node` say as a spare that its store is whole?
+    /// A move names a node outside the configuration in force only then
     /// (departure M12).
     #[must_use]
     pub fn whole(&self, node: AcceptorId) -> bool {
         self.nodes
             .get(&node)
-            .is_some_and(|(_, report)| report.whole)
+            .is_some_and(|(_, report)| report.is_whole_spare(node))
     }
 
     /// The nodes that left: live, named once by a leader, not a member of

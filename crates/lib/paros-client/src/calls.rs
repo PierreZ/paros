@@ -59,12 +59,12 @@ impl Patience {
 
 /// The text of [`CallError::NotReady`].
 pub(crate) const NOT_READY: &str =
-    "the machines answer, but the cell is not ready: it may have no controller now";
+    "the nodes answer, but the cell is not ready: it may have no controller now";
 
 /// The text of [`CallError::OtherCell`] and [`CallError::NoneOfCell`], before the
 /// id.
 pub(crate) const OTHER_CELL: &str =
-    "no machine of the right cell answered. One that did is in the cell";
+    "no node of the right cell answered. One that did is in the cell";
 
 /// The controller that a machine names ([`Calls::health`]).
 #[derive(Clone, Debug, PartialEq)]

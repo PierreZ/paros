@@ -37,7 +37,7 @@ pub struct Flags {
         value_delimiter = ','
     )]
     pub cell: Vec<SocketAddr>,
-    /// The id of the cell, as `parosctl status` prints it. With it, a new
+    /// The id of the cell, as `parosctl status cell` prints it. With it, a new
     /// machine enters no other cell, also when --cell names the wrong machines.
     #[arg(long, env = "PAROS_CELL_ID", value_name = "ID")]
     pub cell_id: Option<CellId>,

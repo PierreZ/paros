@@ -14,7 +14,7 @@ parosd --listen 127.0.0.1:4501 --data ./cell/1 --cell 127.0.0.1:4501,127.0.0.1:4
 - `--cell`, or `PAROS_CELL`, names the machines of the cell. A machine that lost
   its disk asks them for the plan.
 - `--cell-id`, or `PAROS_CELL_ID`, is the id of the cell, 16 hexadecimal digits
-  that `parosctl status` prints. It is not needed. With it, the machine never
+  that `parosctl status cell` prints. It is not needed. With it, the machine never
   joins another cell: it ends with code 70 when its disk, or every other machine
   of `--cell`, is of another one. When some of these machines are silent, it logs
   a warning and asks again.
@@ -103,7 +103,7 @@ The rules of a cell are in `crates/lib/paros-control`, and the design is in
 ## The life of a machine
 
 1. A machine with an empty disk draws a random id and waits.
-2. `parosctl init` gives it the plan of the cell. The machine writes the plan
+2. `parosctl cell init` gives it the plan of the cell. The machine writes the plan
    in its manifest, formats the stores that the plan gives to its id, and
    answers. Its tasks run.
 3. It reads the control journal again and again. It formats and runs each task

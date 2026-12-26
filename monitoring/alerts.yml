@@ -20,7 +20,7 @@ groups:
         for: 1m
         annotations:
           summary: "No machine that answers Prometheus says that it is the controller of the cell"
-          action: "Ask `parosctl status`. If it knows no controller either, nobody can create a journal or replace a machine now: start the machines that do not answer."
+          action: "Ask `parosctl status cell`. If it knows no controller either, nobody can create a journal or replace a machine now: start the machines that do not answer."
 
       # A process that stands still can still answer Prometheus.
       - alert: ParosMachineStuck
@@ -58,7 +58,7 @@ groups:
               and on (instance) time() - paros_machine_started_seconds < 600
         annotations:
           summary: "{{ $labels.instance }} found a store that is {{ $labels.reason }}"
-          action: "The journal heals by itself when it has a spare, and `parosctl status` says when it did. If it stays, add a machine. A second time on the same machine is a bad disk."
+          action: "The journal heals by itself when it has a spare, and `parosctl status cell` says when it did. If it stays, add a machine. A second time on the same machine is a bad disk."
 
       # Only the reasons that a person can end: a journal passes the others while it heals.
       - alert: ParosJournalCannotHeal
@@ -66,7 +66,7 @@ groups:
         for: 5m
         annotations:
           summary: "A journal lost a member, and no machine can take its place ({{ $labels.reason }})"
-          action: "`parosctl status` names the journals and the machines. Start a machine that is down, or add a new one: the journal then heals by itself."
+          action: "`parosctl status cell` names the journals and the machines. Start a machine that is down, or add a new one: the journal then heals by itself."
 
       - alert: ParosDiskAlmostFull
         expr: paros_disk_free_bytes < 0.1 * paros_disk_size_bytes
@@ -74,3 +74,12 @@ groups:
         annotations:
           summary: "The disk of {{ $labels.instance }} has less than 10 % free"
           action: "Give the machine a larger disk, or let the programs that own the largest journals truncate them."
+
+      # A node that needs more memory than there is ends without a word in its
+      # log. In a container with a memory limit, look at that limit too.
+      - alert: ParosMemoryAlmostFull
+        expr: paros_machine_memory_available_bytes < 0.1 * paros_machine_memory_size_bytes
+        for: 5m
+        annotations:
+          summary: "The host of {{ $labels.instance }} has less than 10 % of its memory left"
+          action: "Compare with paros_process_memory_bytes: it says how much parosd takes. That grows with the writes of the journals. Give the host more memory, or move the other programs away."
