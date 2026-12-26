@@ -37,8 +37,12 @@ pub(crate) struct LearnedLog {
 /// durable first unchosen slot, which the replica learns again in slot order
 /// once its prefix is rebuilt.
 pub(crate) struct LearnedBoot {
-    /// The log with every record below the first unchosen slot.
+    /// The log with the records from the window up to the first unchosen
+    /// slot.
     pub(crate) log: LearnedLog,
+    /// The first slot whose record the boot read into memory
+    /// ([`Storage::learned_window`]).
+    pub(crate) window: Slot,
     /// The records at or above it.
     pub(crate) above: BTreeMap<Slot, (Ballot, Command)>,
 }
@@ -57,7 +61,8 @@ impl LearnedLog {
     ///
     /// If a retained slot below `first_unchosen` has no durable record,
     /// readable or faulty: the prefix a restart resumes from would have a
-    /// silent hole. Or if the floor is above `first_unchosen`.
+    /// silent hole. Or if the floor or the window of the image is above
+    /// `first_unchosen`.
     pub(crate) fn boot<S: Storage>(
         storage: &S,
         owner: impl core::fmt::Display,
@@ -69,12 +74,18 @@ impl LearnedLog {
             "{owner}: the durable floor never outruns the durable chosen index \
              (learned floor {floor}, first unchosen slot {first_unchosen})"
         );
+        let window = storage.learned_window();
+        assert!(
+            floor <= window && window <= first_unchosen,
+            "{owner}: only chosen records stay on the disk at a boot \
+             (learned floor {floor}, window {window}, first unchosen slot {first_unchosen})"
+        );
         let mut below = BTreeMap::new();
         let mut above = BTreeMap::new();
         let scan = storage
             .learned_last()
             .into_iter()
-            .flat_map(|last| floor.0..=last.0);
+            .flat_map(|last| window.0..=last.0);
         for s in scan {
             if let Some(record) = storage.learned(Slot(s)) {
                 if Slot(s) < first_unchosen {
@@ -89,7 +100,7 @@ impl LearnedLog {
             .into_iter()
             .filter(|slot| *slot >= floor && *slot < first_unchosen)
             .collect();
-        for s in floor.0..first_unchosen.0 {
+        for s in window.0..first_unchosen.0 {
             assert!(
                 below.contains_key(&Slot(s)) || faulty.contains(&Slot(s)),
                 "{owner}: every retained slot below the chosen prefix has a durable \
@@ -106,6 +117,7 @@ impl LearnedLog {
                 faulty,
                 floor,
             },
+            window,
             above,
         }
     }
@@ -138,7 +150,8 @@ impl LearnedLog {
     }
 
     /// Hold the record of `slot`, learned chosen at `ballot`, and emit its
-    /// durable [`WriteOp::Learned`]. The slot is no longer faulty.
+    /// durable [`WriteOp::Learned`]. The slot is no longer faulty. A record
+    /// that heals a slot below `window` stays only until its batch is durable.
     ///
     /// # Panics
     ///
@@ -146,6 +159,7 @@ impl LearnedLog {
     /// once.
     pub(crate) fn learn(
         &mut self,
+        window: Slot,
         slot: Slot,
         ballot: Ballot,
         command: &Command,
@@ -160,7 +174,16 @@ impl LearnedLog {
             ballot,
             command: command.clone(),
         });
-        self.hold(slot, (ballot, command.clone()));
+        if slot < window {
+            assert!(
+                self.faulty.contains(&slot),
+                "a slot below the window is learned again only to heal it"
+            );
+            probe!(reachable, "window: a learn heals an old record");
+            self.recalled.insert(slot, (ballot, command.clone()));
+        } else {
+            self.hold(slot, (ballot, command.clone()));
+        }
         if self.faulty.remove(&slot) {
             probe!(reachable, "learn: a learn heals a faulty learned record");
         }

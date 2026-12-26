@@ -362,6 +362,8 @@ pub struct Replica {
     /// The slots below the window that the fold waits for, with those it got
     /// already. Empty while the fold does not wait.
     fold_reads: BTreeSet<Slot>,
+    /// The first slot at or above the fold that is not held chosen.
+    held_to: Slot,
     /// The truncation that waits for records below the window.
     cut: Option<window::Cut>,
     /// A `Truncate` was folded since the last walk: the caller compacts to
@@ -392,7 +394,9 @@ impl Replica {
     /// The fold starts from the sealed state at the floor and replays the
     /// retained chosen records in slot order, stopping at the first one the
     /// scan could not read (a faulty record): a restarted node reaches
-    /// exactly the state a node that never restarted holds. When the replay
+    /// exactly the state a node that never restarted holds. When the scan kept
+    /// only the records from `window` on in memory, the fold waits for the
+    /// older ones from the start ([`window`]). When the replay
     /// passes a truncation whose cut the crash lost, the first walk cuts the
     /// log.
     ///
@@ -405,12 +409,15 @@ impl Replica {
         chosen_index: Option<Slot>,
         floor: Slot,
         sealed: JournalState,
-        records: &BTreeMap<Slot, (Ballot, Command)>,
+        log: &learned::LearnedLog,
+        window: Slot,
     ) -> Self {
-        let chosen: BTreeSet<Slot> = records
-            .keys()
-            .filter(|slot| chosen_index.is_some_and(|ci| **slot <= ci))
-            .copied()
+        // The boot scan read each slot below the window, and kept no value.
+        let old = (floor.0..window.0).map(Slot);
+        let old = old.filter(|slot| !log.faulty().contains(slot));
+        let kept = log.records().keys().copied();
+        let chosen: BTreeSet<Slot> = old
+            .chain(kept.filter(|slot| chosen_index.is_some_and(|ci| *slot <= ci)))
             .collect();
         let mut replica = Self {
             chosen,
@@ -423,7 +430,8 @@ impl Replica {
             history: BTreeMap::new(),
             outcomes: BTreeMap::new(),
             retries: BTreeMap::new(),
-            window: floor,
+            window,
+            held_to: floor,
             aged: None,
             fold_reads: BTreeSet::new(),
             cut: None,
@@ -433,12 +441,13 @@ impl Replica {
             committed: Vec::new(),
             apply_page: APPLY_BATCH,
         };
-        replica.refold(records);
+        replica.extend_held();
+        replica.refold(log);
         // A truncation that waited for old records did not land before the
         // restart: the next walk cuts the log.
         replica.compaction_due = std::mem::take(&mut replica.truncate_due)
             && replica
-                .compaction_target(records)
+                .compaction_target(log)
                 .is_some_and(|target| target >= floor);
         // The boot read-back of the walk's durable writes: everything the
         // chosen index covers is chosen, and the fold lands between the
@@ -782,18 +791,15 @@ impl Replica {
     /// fails: a programmer error, never an operating condition.
     #[must_use]
     pub fn fold_hole(&self) -> Option<Slot> {
-        let mut hole = self.folded;
-        if self.fold_waits() && hole < self.first_unchosen() {
-            // A fold that waits for an old record holds its slot, and may hold
-            // more slots before the hole.
-            for held in self.chosen.range(self.folded..) {
-                if *held != hole {
-                    break;
-                }
-                hole = Slot(hole.0 + 1);
-            }
-        }
-        let hole = (hole < self.first_unchosen()).then_some(hole);
+        // A fold that waits for an old record holds its slot, and may hold
+        // more slots before the hole.
+        assert!(
+            self.fold_waits()
+                || self.held_to == self.folded
+                || self.folded >= self.first_unchosen(),
+            "a fold that does not wait stops at the hole"
+        );
+        let hole = (self.held_to < self.first_unchosen()).then_some(self.held_to);
         if let Some(hole) = hole {
             // The fold stops only at a slot of the prefix it does not hold.
             assert!(
@@ -1321,6 +1327,9 @@ impl Replica {
         );
         let folded = self.folded;
         self.chosen.insert(slot);
+        if slot == self.held_to {
+            self.extend_held();
+        }
         // The fold resumes from its head through every chosen slot it now
         // holds: a no-op unless `slot` filled the head.
         self.refold(log);
@@ -1393,6 +1402,7 @@ impl Replica {
             self.outcomes.insert(slot, outcomes.clone());
         }
         self.folded = Slot(slot.0 + 1);
+        self.note_window_table();
         assert!(self.folded > slot, "the fold moves past the slot it folded");
         assert!(
             outcomes.len() == command.requests().len(),
@@ -1413,6 +1423,24 @@ impl Replica {
         !self.fold_waits() && self.chosen.contains(&self.first_unchosen())
     }
 
+    /// Move `held_to` over the chosen slots that follow it.
+    fn extend_held(&mut self) {
+        let mut end = self.held_to;
+        for held in self.chosen.range(end..) {
+            if *held != end {
+                break;
+            }
+            end = Slot(end.0 + 1);
+        }
+        self.held_to = end;
+    }
+
+    /// The folded slots from `from` on, which is at or above the window. None
+    /// while the fold is below the window, after a restart.
+    fn folded_in_memory(&self, from: Slot) -> impl Iterator<Item = &Slot> {
+        self.chosen.range(from.min(self.folded)..self.folded)
+    }
+
     /// Resume the fold below the first unchosen slot, through every chosen
     /// slot it now holds.
     fn refold<L: ChosenLog + ?Sized>(&mut self, log: &L) {
@@ -1422,10 +1450,9 @@ impl Replica {
             if !self.chosen.contains(&slot) {
                 break;
             }
-            let command = chosen_command(log, slot).1;
-            if !self.may_fold(log, command) {
+            let Some((_, command)) = self.may_fold(log) else {
                 break;
-            }
+            };
             self.fold_one(log, slot, command);
         }
         // The loop stops at `end` or at a hole: `assert_invariants` checks
@@ -1474,10 +1501,9 @@ impl Replica {
                 );
                 // The chosen/accepted coupling, per applied slot: the log
                 // holds the record of every slot known chosen.
-                let (ballot, command) = chosen_command(log, next);
-                if !self.may_fold(log, command) {
+                let Some((ballot, command)) = self.may_fold(log) else {
                     break;
-                }
+                };
                 self.chosen_index = Some(next);
                 writes.push(WriteOp::SetChosenIndex(next));
                 let outcomes = self.fold_one(log, next, command);
@@ -1587,7 +1613,7 @@ impl Replica {
             );
             pinned |= at_floor(*position);
         }
-        for slot in self.chosen.range(self.window..self.folded) {
+        for slot in self.folded_in_memory(self.window) {
             // A write at or past the journal's position when its slot
             // folded reads no earlier record, and its own record is
             // retained (the same test as `kept_from`).
@@ -1634,7 +1660,7 @@ impl Replica {
         );
         // Checked apart from the fold that noted them: the commands name the
         // same retries. Those below the window were checked when they left it.
-        for slot in self.chosen.range(first.max(self.window)..self.folded) {
+        for slot in self.folded_in_memory(first.max(self.window)) {
             self.assert_retry_noted(*slot, chosen_command(log, *slot).1);
         }
         let base = self.base_at(log, first);
@@ -1689,7 +1715,12 @@ impl Replica {
             self.accepted.clear();
             self.state = sealed.clone();
             self.folded = point;
-            self.window = point;
+            // After a restart the window can lie above the point: the records
+            // from the point up to it stay on disk.
+            self.window = self.window.max(point);
+            self.aged = None;
+            self.held_to = point;
+            self.extend_held();
             sealed
         };
         self.drop_prefix(point, base.clone());

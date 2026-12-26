@@ -94,13 +94,15 @@ impl ColocatedNode {
         let first_unchosen = hard_state.chosen_index.map_or(Slot(0), |ci| Slot(ci.0 + 1));
         let LearnedBoot {
             log: learned,
+            window,
             above: learned_above,
         } = LearnedLog::boot(storage, format_args!("node {}", config.id), first_unchosen);
         let mut replica = Replica::from_boot(
             hard_state.chosen_index,
             learned.floor(),
             storage.sealed_state(),
-            learned.records(),
+            &learned,
+            window,
         );
         replica.set_apply_page(limits.apply_page);
 

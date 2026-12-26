@@ -9,7 +9,7 @@ use crate::contract::storage::Storage;
 use crate::contract::write::{AcceptorWrite, RetireMark, StoredConfig, WriteOp};
 use crate::journal::Command;
 use crate::journal::state::JournalState;
-use crate::types::{Ballot, Slot};
+use crate::types::{Ballot, Slot, Weigh};
 
 /// An in-memory store: the durable scalars, the accepted log, the
 /// compaction floor and the sealed journal state of one deployment, as a
@@ -57,6 +57,9 @@ pub struct MemStorage {
     /// The stored configuration (#1777 (campaign with the stored
     /// configuration)).
     pub(crate) stored_config: Option<StoredConfig>,
+    /// The bytes of learned records that a boot reads into memory
+    /// ([`MemStorage::keep_recent`]).
+    pub(crate) recent_bytes: u64,
 }
 
 impl MemStorage {
@@ -78,7 +81,15 @@ impl MemStorage {
             phase2_opened: Ballot::zero(),
             retire_mark: RetireMark::default(),
             stored_config: None,
+            recent_bytes: u64::MAX,
         }
+    }
+
+    /// From now on a boot from this store reads only the newest learned
+    /// records into memory, about `bytes` of them, and the core asks its driver
+    /// for the older ones ([`Storage::learned_window`]).
+    pub fn keep_recent(&mut self, bytes: u64) {
+        self.recent_bytes = bytes;
     }
 
     /// Persists one `Ready`'s writes, in order.
@@ -259,6 +270,26 @@ impl Storage for MemStorage {
         let readable = self.learned.keys().next_back().copied();
         readable.max(self.learned_faulty.iter().max().copied())
     }
+    fn learned_window(&self) -> Slot {
+        let mut end = self
+            .hard_state
+            .chosen_index
+            .map_or(Slot(0), |ci| Slot(ci.0 + 1));
+        if self.config.pool().contains(&self.config.id) {
+            end = end.min(self.first_slot);
+        }
+        let mut window = self.learned_last().map_or(Slot(0), |last| Slot(last.0 + 1));
+        let mut left = self.recent_bytes;
+        for (slot, (_, command)) in self.learned.iter().rev() {
+            let Some(rest) = left.checked_sub(command.weight()) else {
+                break;
+            };
+            left = rest;
+            window = *slot;
+        }
+        window.min(end).max(self.learned_first)
+    }
+
     fn learned_faulty(&self) -> Vec<Slot> {
         self.learned_faulty.clone()
     }
