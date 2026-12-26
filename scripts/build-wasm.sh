@@ -5,10 +5,11 @@
 #   paxos   bundle paros_paxos: the engine of the step-through diagrams of the
 #           Paxos, Consensus and Engineering pages, on paros-consensus only
 #   cell    bundle paros_cell: a live cell (#2045), five parosd and parosctl on
-#           a simulated network, disk and clock
+#           a simulated network, disk and clock, for the playground
 #
 #   scripts/build-wasm.sh              build, then stage paxos into
-#                                      website/site/public/paxos/wasm/
+#                                      website/site/public/paxos/wasm/ and cell
+#                                      into website/site/public/playground/wasm/
 #                                      (run it before `npm run build` in
 #                                      website/site)
 #   scripts/build-wasm.sh --wasm-only  only the wasm-bindgen output
@@ -49,8 +50,13 @@ if [ "${1:-}" = "--wasm-only" ]; then
   exit 0
 fi
 
-PAXOS=website/site/public/paxos/wasm
-echo "staging paros-consensus (paxos) into $PAXOS/ for the Paxos pages (#811)…"
-rm -rf "$PAXOS"
-mkdir -p "$PAXOS"
-cp target/wasm-tools/paxos/paros_paxos.js target/wasm-tools/paxos/paros_paxos_bg.wasm "$PAXOS/"
+# stage <bundle dir> <name> <dir of the site>
+stage() {
+  echo "staging $2 into $3/…"
+  rm -rf "$3"
+  mkdir -p "$3"
+  cp "$1/$2.js" "$1/$2_bg.wasm" "$3/"
+}
+
+stage target/wasm-tools/paxos paros_paxos website/site/public/paxos/wasm
+stage target/wasm-tools/cell paros_cell website/site/public/playground/wasm
