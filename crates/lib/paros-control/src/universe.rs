@@ -226,8 +226,14 @@ impl Map {
     /// whether it does.
     #[must_use]
     pub fn cell_of(&self, path: &NamespacePath) -> CellId {
-        let chosen = self.overrides.get(path).map(|(cell, _)| *cell);
+        let chosen = self.override_of(path);
         chosen.unwrap_or_else(|| self.cell_of_bucket(Bucket::of(path)))
+    }
+
+    /// The cell that an override gives to the namespace `path`, if there is one.
+    #[must_use]
+    pub fn override_of(&self, path: &NamespacePath) -> Option<CellId> {
+        self.overrides.get(path).map(|(cell, _)| *cell)
     }
 
     fn cell_of_bucket(&self, bucket: Bucket) -> CellId {

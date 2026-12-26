@@ -112,7 +112,7 @@ impl Workload for Program {
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let Self(machines, case) = self;
-        with_runtime(ctx, Patience::DEFAULT, async |client, rpc| {
+        with_runtime(ctx, Patience::DEFAULT, async |client, _, rpc| {
             client.init(WriteLimits::DEFAULT).await.map_err(failed)?;
             create_tenant(ctx, client, &acme()).await?;
             let done = match *case {

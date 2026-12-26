@@ -56,7 +56,7 @@ use moonpool_sim::{
 };
 use paros_client::{
     CallError as CallsError, Calls, Client, ClientError, Formed, InitError, JournalHandle,
-    JournalReceiver, ListedTenant, Patience, forming, rpc_config,
+    JournalReceiver, ListedTenant, Patience, Universe, forming, rpc_config,
 };
 use paros_consensus::NodeId;
 use paros_consensus::journal::{JournalId, JournalView, Seq};
@@ -80,6 +80,7 @@ use crate::guest::Guest;
 use crate::journals;
 use crate::line;
 use crate::neighbour::{self, LostCaller, NEIGHBOUR_PROGRAM, PROGRAM};
+use crate::one_universe::Traveller;
 use crate::planted::Break;
 use crate::record::{LATE_REGISTER, Record};
 use crate::shape::{self, diskless};
@@ -800,6 +801,20 @@ impl Runtime {
         Creator::new(&self.ctx, calls.collect())
     }
 
+    fn traveller(&self) -> Traveller {
+        let machines = self.running().into_iter();
+        let machines = machines.map(|machine| (machine, self.calls_once(machine)));
+        let universe = Universe::new(
+            self.ctx.providers().clone(),
+            self.rpc.clone(),
+            self.journals.clone(),
+            self.me,
+            self.machines(),
+            self.record.pace(&self.ctx).patience,
+        );
+        Traveller::new(&self.ctx, machines.collect(), universe)
+    }
+
     fn stranger(&self) -> Stranger {
         let machines = self.running().into_iter();
         let machines = machines.map(|machine| (machine, self.calls_once(machine)));
@@ -836,12 +851,13 @@ impl Runtime {
         let late = Box::pin(self.register_late(end));
         let stranger = self.stranger();
         let lost = LostCaller::new(&self.ctx, &self.rpc, self.planted);
+        let traveller = self.traveller();
         let guest = Guest::new(&self.ctx, &self.client, self.planted);
         let look = Box::pin(future::try_join5(
             self.look_often(end),
             stranger.work(end),
             self.init_again(end),
-            lost.work(end),
+            future::try_join(lost.work(end), traveller.work(end)),
             guest.work(end),
         ));
         future::try_join5(Box::pin(create), read, users, late, look)
@@ -1546,6 +1562,13 @@ impl Runtime {
         LostCaller::new(&self.ctx, &self.rpc, self.planted)
             .after()
             .await?;
+        let traveller = self.traveller();
+        self.step(
+            State,
+            "a client finds the cell of a namespace",
+            traveller.after(end),
+        )
+        .await?;
         let shared = cell.bookings().filter_map(|one| shape::crowded(&cell, one));
         let shared: Vec<_> = shared.collect();
         if !shared.is_empty() {

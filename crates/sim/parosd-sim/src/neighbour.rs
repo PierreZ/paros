@@ -21,8 +21,9 @@
 //!   `parosctl status` has the same list and the same id, and must say which machines
 //!   are of the other cell ([`crate::status`]).
 //!
-//! Every created journal has the same name in both cells, and the first tenants too,
-//! so an answer of the wrong cell looks like a right one.
+//! Every created journal has the same name in both cells, and the first tenants too in a
+//! run whose cells are two universes, so an answer of the wrong cell looks like a right
+//! one. In the other runs the two cells are one universe (`one_universe`).
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -40,6 +41,7 @@ use paros_protocol::{
 };
 
 use crate::creator::{journal_name, journals};
+use crate::one_universe;
 use crate::planted::Break;
 use crate::record::Record;
 use crate::{GROUP, failed, socket};
@@ -60,7 +62,7 @@ const PAUSE: Duration = Duration::from_secs(4);
 const CALL: Duration = Duration::from_secs(3);
 
 /// What the runs with two cells must do.
-pub const MUST: [&str; 16] = [
+pub const MUST: [&str; 19] = [
     "`plan` for another cell refused",
     "`report` for another cell refused",
     "`machines` for another cell refused",
@@ -77,6 +79,9 @@ pub const MUST: [&str; 16] = [
     EMPTY_AMONG_BOTH,
     CLIENT_AMONG_BOTH,
     STATUS_AMONG_BOTH,
+    one_universe::MUST[0],
+    one_universe::MUST[1],
+    one_universe::MUST[2],
 ];
 
 /// The count of a machine that refuses a call when the faults are over.

@@ -198,6 +198,9 @@ pub enum Break {
     /// "wall" sees it on the seeds where the stranger asks during the faults, and "one
     /// state" on the other ones.
     ForgetsTheNamespace,
+    /// A machine never takes the map of the two cells, so it says that a namespace of the
+    /// other cell does not exist. It needs a second cell.
+    ForgetsTheMap,
     /// The controller does not look at the owner of a tenant, so a person creates in
     /// the tenant `paros`. The harness changes the tenant of the question: it shows
     /// that the judge sees such an answer. The check itself has its tests in
@@ -286,6 +289,7 @@ impl Break {
             | Self::ListsAnOldState
             | Self::ServesAnyCell
             | Self::ForgetsTheNamespace
+            | Self::ForgetsTheMap
             | Self::ServesAnyOwner
             | Self::WritesToAnyOwner
             | Self::NamesNoCell

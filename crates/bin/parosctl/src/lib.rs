@@ -1,12 +1,13 @@
 //! **parosctl**: the command line of a parosd cell.
 //!
 //! ```text
-//! $ parosctl --cell 10.0.1.1:4500,10.0.1.2:4500 journal create acme/default/orders
+//! $ parosctl --universe 10.0.1.1:4500 journal create acme/default/orders
 //! Journal acme/default/orders created on 5 nodes, survives the loss of 1 (17 ms)
 //! ```
 //!
-//! The library holds the commands and runs them on a [`Client`]. [`program`]
-//! makes that client and runs one command. Each line of the output names the
+//! The library holds the commands. One on a name finds the cell of its namespace with a
+//! [`Universe`], and one on nodes asks the nodes that the person names, with a [`Client`].
+//! [`program`] makes both and runs one command. Each line of the output names the
 //! thing that it is about, by its name or its address and never by an id. [`data`] writes a journal, claims it and reads it.
 //! [`status`] holds the calls, the rules and the text of `status`. [`terminal`] is what a command reads and
 //! where it prints.
@@ -29,7 +30,7 @@ use moonpool_core::LocalTimeProvider as _;
 use moonpool_rpc::RpcProviders;
 use paros_client::{
     CellId, Client, ClientError, Formed, InitError, JournalError, JournalName, ListedTenant,
-    NamespaceName, NamespacePath, Owner, TenantName, WriteLimits,
+    NamespaceName, NamespacePath, Owner, TenantName, Universe, WriteLimits,
 };
 use paros_control::cell::Shape;
 use serde_json::{Value as Json, json};
@@ -40,7 +41,7 @@ use crate::terminal::Terminal;
 #[derive(Clone, Debug, PartialEq, Eq, Parser)]
 #[command(name = "parosctl", version)]
 pub struct Cli {
-    /// How to reach the cell.
+    /// How to reach the universe.
     #[command(flatten)]
     pub reach: Reach,
     /// Give up after this time with no progress
@@ -62,13 +63,39 @@ pub struct Cli {
     pub command: Command,
 }
 
-/// How to reach a cell.
-#[derive(Clone, Debug, PartialEq, Eq, Args)]
+/// How to reach a universe.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Args)]
 pub struct Reach {
-    /// Nodes to ask, with commas between them: one that answers is enough
+    /// Nodes to ask, of any cell, with commas between them: one that answers is enough
     #[arg(
-        long = "cell",
+        id = "universe",
+        long,
         global = true,
+        hide_env_values = true,
+        env = "PAROS_UNIVERSE",
+        value_name = "IP:PORT",
+        value_delimiter = ',',
+        value_parser = address
+    )]
+    pub machines: Vec<SocketAddr>,
+    /// The address where the nodes reach this command
+    ///
+    /// A journal sends its answers there. The default is the address of this host on the
+    /// network of the first node, with a free port.
+    #[arg(long, global = true, value_name = "IP:PORT", value_parser = address)]
+    pub listen: Option<SocketAddr>,
+}
+
+/// Which cell a command on nodes is for.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Args)]
+pub struct CellReach {
+    /// Nodes of the cell, with commas between them
+    ///
+    /// `cell init` needs every node of the new cell. `status` needs one that answers, and
+    /// without --cell it asks the nodes of --universe.
+    #[arg(
+        id = "cell",
+        long,
         hide_env_values = true,
         env = "PAROS_CELL",
         value_name = "IP:PORT",
@@ -78,56 +105,101 @@ pub struct Reach {
     pub machines: Vec<SocketAddr>,
     /// The id of the cell, as `parosctl status cell` prints it
     ///
-    /// With it, the command works with no other cell, also when --cell names the wrong
-    /// nodes.
-    #[arg(
-        long,
-        global = true,
-        hide_env_values = true,
-        env = "PAROS_CELL_ID",
-        value_name = "ID"
-    )]
+    /// With it, the command works with no other cell, also when the nodes are the wrong
+    /// ones.
+    #[arg(long, hide_env_values = true, env = "PAROS_CELL_ID", value_name = "ID")]
     pub cell_id: Option<CellId>,
-    /// The address where the nodes reach this command
-    ///
-    /// A journal sends its answers there. The default is the address of this host on the
-    /// network of the first node, with a free port.
-    #[arg(long, global = true, value_name = "IP:PORT", value_parser = address)]
-    pub listen: Option<SocketAddr>,
 }
 
-impl Reach {
-    /// The nodes to ask.
+impl Cli {
+    /// The nodes to ask first.
     ///
     /// # Errors
     ///
-    /// [`NoCell`], when the person named none.
-    pub fn nodes(&self) -> Result<Vec<SocketAddr>, NoCell> {
-        if self.machines.is_empty() {
-            Err(NoCell)
+    /// [`NoNodes`], when the person named none.
+    pub fn nodes(&self) -> Result<&[SocketAddr], NoNodes> {
+        let near = self.command.cell().map(|cell| cell.machines.as_slice());
+        let any = self.reach.machines.as_slice();
+        let (nodes, none) = match (&self.command, near) {
+            (Command::Cell(_), near) => (near.unwrap_or_default(), NoNodes::NewCell),
+            (_, Some([])) => (any, NoNodes::Cell),
+            (_, Some(near)) => (near, NoNodes::Cell),
+            (_, None) => (any, NoNodes::Universe),
+        };
+        if nodes.is_empty() {
+            Err(none)
         } else {
-            Ok(self.machines.clone())
+            Ok(nodes)
         }
     }
 }
 
-/// The person did not say which cell the command is for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NoCell;
-
-impl NoCell {
-    /// What the person can do now.
-    pub const HINT: &str = "Name a node of it: parosctl --cell 127.0.0.1:4501 ...\n\
-        Or for every command: export PAROS_CELL=127.0.0.1:4501";
+/// What a person can do after the wrong line of `error`, when it has an option of a
+/// cell at a wrong place: clap knows no better place.
+#[must_use]
+pub fn misplaced(error: &clap::Error) -> Option<&'static str> {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+    let Some(ContextValue::String(option)) = error.get(ContextKind::InvalidArg) else {
+        return None;
+    };
+    let is_of_cell = matches!(option.as_str(), "--cell" | "--cell-id");
+    (error.kind() == ErrorKind::UnknownArgument && is_of_cell).then_some(
+        "--cell and --cell-id go after `cell init', `status cell' or `status node'\n\
+         Every other command finds the cell itself: name any node with --universe",
+    )
 }
 
-impl fmt::Display for NoCell {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("which cell? No node of it is named")
+/// The person did not say where the command goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoNodes {
+    /// The command forms a cell.
+    NewCell,
+    /// The command is about a cell or a node.
+    Cell,
+    /// The command is about a name.
+    Universe,
+}
+
+impl NoNodes {
+    /// What the person can do now.
+    #[must_use]
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::NewCell => {
+                "Name every node of it: parosctl cell init --cell 127.0.0.1:4501,127.0.0.1:4502,..."
+            }
+            Self::Cell => {
+                "Name a node of it with --cell, as in --cell 127.0.0.1:4501\n\
+                 Or a node of the universe for every command: export PAROS_UNIVERSE=127.0.0.1:4501"
+            }
+            Self::Universe => {
+                "Name any node of it with --universe, as in --universe 127.0.0.1:4501\n\
+                 Or for every command: export PAROS_UNIVERSE=127.0.0.1:4501"
+            }
+        }
+    }
+
+    /// The name of this error for a program.
+    #[must_use]
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::NewCell | Self::Cell => "no_cell",
+            Self::Universe => "no_universe",
+        }
     }
 }
 
-impl std::error::Error for NoCell {}
+impl fmt::Display for NoNodes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NewCell => "which nodes form the cell? None is named",
+            Self::Cell => "which cell? No node of it is named",
+            Self::Universe => "which universe? No node of it is named",
+        })
+    }
+}
+
+impl std::error::Error for NoNodes {}
 
 /// The name of a journal as a person types it: `tenant/namespace/journal`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -233,7 +305,7 @@ pub enum CellCommand {
     ///
     /// `--cell` names every node of it. Run the command again when it stopped
     /// in the middle.
-    Init,
+    Init(CellReach),
 }
 
 /// A command on the journals.
@@ -307,12 +379,15 @@ pub enum Level {
     /// Every cell
     Universe,
     /// The nodes and the journals of the cell
-    Cell,
+    Cell(CellReach),
     /// One node, and its roles in each journal
     Node {
         /// The address of the node.
         #[arg(value_name = "IP:PORT", value_parser = address)]
         node: SocketAddr,
+        /// Its cell.
+        #[command(flatten)]
+        cell: CellReach,
     },
     /// One tenant, and its journals
     Tenant {
@@ -659,7 +734,7 @@ impl Command {
     #[must_use]
     pub fn changes(&self) -> bool {
         match self {
-            Self::Cell(CellCommand::Init)
+            Self::Cell(CellCommand::Init(_))
             | Self::Tenant(TenantCommand::Create { .. })
             | Self::Journal(
                 JournalCommand::Create { .. }
@@ -674,32 +749,99 @@ impl Command {
         }
     }
 
+    /// The cell that the command names. `None`: the command is on a name, or on the
+    /// whole universe.
+    #[must_use]
+    pub fn cell(&self) -> Option<&CellReach> {
+        match self {
+            Self::Cell(CellCommand::Init(cell))
+            | Self::Status(Level::Cell(cell) | Level::Node { cell, .. }) => Some(cell),
+            Self::Tenant(_) | Self::Journal(_) | Self::Status(_) | Self::Completion { .. } => None,
+        }
+    }
+
+    /// The namespace that the command is about: it runs in the cell of it.
+    fn namespace(&self) -> Option<NamespacePath> {
+        match self {
+            Self::Tenant(TenantCommand::Create { name: tenant })
+            | Self::Journal(JournalCommand::List { tenant })
+            | Self::Status(Level::Tenant { tenant }) => {
+                Some(NamespacePath::default_of(tenant.clone()))
+            }
+            Self::Journal(
+                JournalCommand::Create { journal }
+                | JournalCommand::Write { journal, .. }
+                | JournalCommand::Claim { journal }
+                | JournalCommand::Release { journal }
+                | JournalCommand::Read { journal, .. },
+            )
+            | Self::Status(Level::Journal { journal }) => Some(journal.of.clone()),
+            Self::Cell(_)
+            | Self::Tenant(TenantCommand::List)
+            | Self::Status(Level::Universe | Level::Cell(_) | Level::Node { .. })
+            | Self::Completion { .. } => None,
+        }
+    }
+
     /// Runs the command, and prints its answer on `terminal`, as JSON when
-    /// `json` says so.
+    /// `json` says so. `near` asks the nodes that the person named, and `universe`
+    /// finds the cell of a namespace.
     ///
     /// # Errors
     ///
     /// [`CommandError`]
     pub async fn run<P: RpcProviders>(
         &self,
-        client: &Client<P>,
+        near: &Client<P>,
+        universe: &Universe<P>,
         terminal: &impl Terminal,
         json: bool,
     ) -> Result<(), CommandError> {
-        let time = client.calls().providers().time();
+        let time = near.calls().providers().time();
         let now = || time.now();
-        let out = Out {
+        let out = &Out {
             terminal,
             now: &now,
             json,
         };
-        let Err(mut error) = self.answer(client, &out).await else {
+        let ended = match (self, self.namespace()) {
+            (_, None) => self.answer(near, out).await,
+            (Self::Status(_), Some(path)) => {
+                // `status` says by itself which node is silent, so it waits for the map no
+                // longer than for a node.
+                let wait = status::Limits::within(near.calls().patience().total).answer;
+                let found = time.timeout(wait, universe.client_of(&path)).await;
+                match found {
+                    Ok(Ok(there)) => self.answer(&there, out).await,
+                    Ok(Err(_)) | Err(_) => self.answer(near, out).await,
+                }
+            }
+            (_, Some(path)) => {
+                let called = universe.call(&path, |there| async move {
+                    match self.answer(&there, out).await {
+                        Err(CommandError::Client(ClientError::NotHere(map))) => {
+                            Err(ClientError::NotHere(map))
+                        }
+                        ended => Ok(ended),
+                    }
+                });
+                called.await?
+            }
+        };
+        let Err(mut error) = ended else {
             return Ok(());
         };
         if let CommandError::NoJournal { path, near } = error.cause_mut() {
             // The nearest name is a help only: with no list, there is none.
-            let names = client.namespace(path.of.clone()).list().await;
-            let names = names.unwrap_or_default().into_iter().map(|(name, _)| name);
+            let of = &path.of;
+            let names = universe.call(of, |there| async move {
+                there.namespace(of.clone()).list().await
+            });
+            let names = names
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(name, _)| name);
             *near = nearest(&path.journal, names).map(|journal| {
                 Box::new(JournalPath {
                     of: path.of.clone(),
@@ -718,7 +860,7 @@ impl Command {
         let start = out.clock();
         let millis = || out.clock().saturating_sub(start).as_millis();
         let answer = match self {
-            Self::Cell(CellCommand::Init) => formed(&client.init(WriteLimits::DEFAULT).await?),
+            Self::Cell(CellCommand::Init(_)) => formed(&client.init(WriteLimits::DEFAULT).await?),
             Self::Tenant(TenantCommand::Create { name }) => {
                 let created = client.create_tenant(name).await;
                 created.map_err(|error| CommandError::of_tenant(error, name))?;

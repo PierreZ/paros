@@ -63,7 +63,8 @@ TEXT
 
 socket_of() { echo "127.0.0.1:$((base + $1))"; }
 PAROS_CELL=$(for n in $MACHINES; do socket_of "$n"; done | paste -sd, -)
-export PAROS_CELL
+# `cell init' takes the first one, and every other command the second one.
+export PAROS_CELL PAROS_UNIVERSE=$PAROS_CELL
 
 # say N TEXT: what happened to machine N.
 say() { echo "Machine $1 ($(socket_of "$1")) $2"; }
@@ -381,7 +382,7 @@ case "$command" in
     up
     echo
     echo "The cell runs. The same command with no \`up' gives a shell on it, or type:"
-    echo "  export PATH=\"$(real "$programs"):\$PATH\" PAROS_CELL=$PAROS_CELL"
+    echo "  export PATH=\"$(real "$programs"):\$PATH\" PAROS_UNIVERSE=$PAROS_UNIVERSE"
     ;;
   shell) in_a_shell ;;
   down) each stop TERM stopped all ;;

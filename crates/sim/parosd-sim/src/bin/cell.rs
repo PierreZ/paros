@@ -165,6 +165,7 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 Break::InitTrustsPlan | Break::HealthTrustsAddress => campaign.replaces(),
                 Break::NamesNoCell
                 | Break::ServesAnyCell
+                | Break::ForgetsTheMap
                 | Break::StatusMistakesTheCell
                 | Break::StatusForgetsAnotherCell => campaign.beside(),
                 _ => campaign,
@@ -235,6 +236,7 @@ fn planted(name: &str) -> Option<Break> {
         "init-changes-the-plan" => Break::InitChangesThePlan,
         "lists-an-old-state" => Break::ListsAnOldState,
         "forgets-the-namespace" => Break::ForgetsTheNamespace,
+        "forgets-the-map" => Break::ForgetsTheMap,
         "serves-any-owner" => Break::ServesAnyOwner,
         "writes-to-any-owner" => Break::WritesToAnyOwner,
         "opens-by-name-alone" => Break::OpensByNameAlone,

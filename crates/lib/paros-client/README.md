@@ -47,6 +47,11 @@ next one. `src/init.rs` explains why two machines never keep two plans.
 The program owns the moonpool-rpc runtime. It runs with `rpc_config`, whose
 frame carries the largest write of the cell.
 
+`Universe` is the client of many cells. It reads the map of the universe from any machine, and
+`Universe::call(path, call)` runs `call` with the `Client` of the cell that has the namespace
+`path`. When a machine says "not here", one of the two maps is old: `Universe` reads the map
+again, or waits for that machine, and runs `call` again. Such a call had no effect.
+
 `Calls` is the layer below: it finds the service, sends the call, and repeats
 it until a machine answers. A machine of the cell uses it too. moonpool-rpc
 delivers a call at most once and never repeats it. Every call of a cell is

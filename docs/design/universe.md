@@ -248,8 +248,16 @@ A client holds the map, with the addresses of each cell, and not the list of the
 it holds does not grow with them. Any machine gives the map. A machine that is asked for a
 namespace of another cell answers "not here", with the version of the map that it knows:
 
-- The client has an older map: it reads the map again, and asks again one time.
-- The client has a newer map: it takes the answer as "not ready", and asks another machine.
+- The client has an older map: it reads the map again, and asks the cell that this one gives.
+- The client has a newer map: it takes the answer as "not ready", waits, and asks again until its
+  patience ends.
+
+An override places each namespace of the tenant `paros`, and nobody creates another one. So every
+cell answers by itself for any other path of a reserved tenant.
+
+Today no machine reads a directory. Its map is the one of its plan, with its own cell in every
+row, and the addresses of the machines in service. The simulation gives machines a map of two
+cells (`crates/sim/parosd-sim/src/one_universe.rs`).
 
 **"No such" is never said from an old state.** Decision 8 of `docs/design/cell.md` holds for each
 journal, with reads that began after the call. A machine says "no such tenant" from such a read of
@@ -338,8 +346,9 @@ the tenant and the namespace.
   journal.
 - The namespaces of Paros have a catalog too, so that no reader of a name has a second way.
 - The election of the universe comes before those of the namespaces.
-- The client library is the router, CRC16-XMODEM is the variant of the hash, "not here" has one
-  repeat, and the namespaces of Paros are a reason for an override.
+- The client library is the router, CRC16-XMODEM is the variant of the hash, a client
+  that gets "not here" asks again until its patience ends, and the namespaces of Paros are a
+  reason for an override.
 - A namespace works while the directory is down, and another cell keeps the map only.
 - The shape of a creation and of a delete: the name first, as `Creating`, and a controller that
   finishes it. A client keeps one position for each journal that it creates in.

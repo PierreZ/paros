@@ -12,7 +12,10 @@ x-machine: &machine
   # Only nix builds the image: `nix run .#compose'.
   pull_policy: never
   environment: &cell
-    PAROS_CELL: 10.213.45.11:4500,10.213.45.12:4500,10.213.45.13:4500,10.213.45.14:4500,10.213.45.15:4500
+    # The first one is for parosd and `parosctl cell init', the second one for every
+    # other command.
+    PAROS_CELL: &nodes 10.213.45.11:4500,10.213.45.12:4500,10.213.45.13:4500,10.213.45.14:4500,10.213.45.15:4500
+    PAROS_UNIVERSE: *nodes
     PAROSD_LOG: ${PAROSD_LOG:-info}
   # parosd ends with 75 when its disk or its network failed: start it again. Each
   # other code (70: a wrong flag or a bug) ends the container. Compose cannot

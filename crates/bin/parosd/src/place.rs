@@ -77,14 +77,20 @@ impl Maps {
 /// The cell of the namespace `default` knows the other namespaces of the tenant. So a
 /// machine of another cell cannot say that the tenant does not exist: it says
 /// [`Status::NotReady`].
+///
+/// An override places each namespace of the tenant `paros`, and no person creates one or
+/// takes a reserved name. So every cell can say what is wrong with any other path of them.
 #[must_use]
 pub fn refusal(map: &Map, cell: CellId, path: &NamespacePath) -> Option<Status> {
+    if path.tenant.is_reserved() {
+        let elsewhere = map.override_of(path).is_some_and(|place| place != cell);
+        return elsewhere.then_some(Status::NotHere);
+    }
     let is_here = |path: &NamespacePath| map.cell_of(path) == cell;
     if !is_here(path) {
         return Some(Status::NotHere);
     }
-    let tenant = path.tenant.clone();
-    let knows = tenant.is_reserved() || is_here(&NamespacePath::default_of(tenant));
+    let knows = is_here(&NamespacePath::default_of(path.tenant.clone()));
     (!knows).then_some(Status::NotReady)
 }
 
@@ -125,7 +131,15 @@ mod tests {
         for cell in [ONE, TWO] {
             let own = NamespacePath::of_cell(cell);
             assert_eq!(refusal(&map, cell, &own), None);
+            // The bucket of these names is in one of the two cells.
+            for name in ["paros", "paros-tools"] {
+                let name = TenantName::new(name).expect("a name");
+                let path = NamespacePath::default_of(name);
+                assert_eq!(refusal(&map, cell, &path), None);
+            }
         }
+        let own = NamespacePath::of_cell(TWO);
+        assert_eq!(refusal(&map, ONE, &own), Some(Status::NotHere));
     }
 
     #[test]

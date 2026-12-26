@@ -23,12 +23,12 @@ use paros_consensus::journal::Seq;
 use paros_control::cell::{Booking, Cell};
 use paros_journal::handle::{CallError, Handle};
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, address};
-use parosctl::Reach;
+use parosctl::CellReach;
 
 #[derive(Parser)]
 struct Flags {
     #[command(flatten)]
-    reach: Reach,
+    reach: CellReach,
 }
 
 /// The network of this program.
@@ -79,20 +79,18 @@ impl Network {
     }
 }
 
-async fn run(reach: Reach) -> Result<(), Box<dyn Error>> {
+async fn run(reach: CellReach) -> Result<(), Box<dyn Error>> {
     let providers = TokioProviders::new();
     let config = rpc_config(WriteLimits::DEFAULT, RpcConfig::default());
     // A cell of this host: the script gives no other one.
-    let at = reach
-        .listen
-        .map_or_else(|| "127.0.0.1:0".to_owned(), |at| at.to_string());
-    let (driver, rpc) = RpcDriver::listen(providers.clone(), &at, config.clone()).await?;
+    let listening = RpcDriver::listen(providers.clone(), "127.0.0.1:0", config.clone());
+    let (driver, rpc) = listening.await?;
     let network = Network {
         providers: providers.clone(),
         journals: JournalRpc::register(&rpc, &config)?,
         me: rpc.address().ok_or("the runtime has no address")?,
     };
-    let calls = Calls::new(providers, rpc, reach.nodes()?, Patience::DEFAULT);
+    let calls = Calls::new(providers, rpc, reach.machines, Patience::DEFAULT);
     let work = async {
         let plan = parosd::join::plan(&calls).await?;
         let cell = Cell::formed(&plan);

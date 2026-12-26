@@ -19,6 +19,7 @@ use paros_journal_moonpool::storage::{JournalConfig, clear};
 use parosd::{MachineError, Settings};
 
 use crate::neighbour;
+use crate::one_universe;
 use crate::planted::Break;
 use crate::record::{Record, disk_explains_restart, disk_faults};
 use crate::watch::Watched;
@@ -149,6 +150,7 @@ fn settings(ctx: &SimContext, record: &Record, planted: Option<Break>) -> Settin
         }
     }
     Settings {
+        maps: one_universe::first(ctx, planted),
         cell: cell.filter(|_| planted != Some(Break::NamesNoCell)),
         limits: LIMITS,
         store: store(),
@@ -217,7 +219,14 @@ impl Process for Machine {
             }
             let watch = Watched::new(ctx, &record, self.level, self.planted);
             let settings = settings(ctx, &record, self.planted);
-            let run = Box::pin(parosd::run(ctx.providers().clone(), &settings, &watch));
+            let run = parosd::run(ctx.providers().clone(), &settings, &watch);
+            let learns = one_universe::learns(ctx, &settings.maps, self.planted);
+            let run = Box::pin(async {
+                moonpool_sim::select! {
+                    error = run => error,
+                    () = learns => unreachable!("it never returns"),
+                }
+            });
             if self.planted != Some(Break::StopsWithNoFault) {
                 return Err::<(), _>(run.await);
             }
