@@ -5,6 +5,74 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-26
+
+### 🚀 Features
+
+- Only recent records stay in memory ([#2208](https://github.com/PierreZ/paros/pull/2208)) ([#2230](https://github.com/PierreZ/paros/pull/2230))
+- **paros-consensus**: A slot of accepted writes costs a replica one small row ([#2211](https://github.com/PierreZ/paros/pull/2211))
+- The leader value is the writer mode of a journal, with parosctl claim and release ([#1430](https://github.com/PierreZ/paros/pull/1430)) ([#2203](https://github.com/PierreZ/paros/pull/2203))
+- **paros-consensus**: Only the journal controller heals a retired configuration (#1875 step 2) ([#2199](https://github.com/PierreZ/paros/pull/2199))
+- Paros-consensus, paros-journal: a move ends on slow disks ([#2189](https://github.com/PierreZ/paros/pull/2189)) ([#2196](https://github.com/PierreZ/paros/pull/2196))
+- A learner asks for the next catch-up page at once ([#2178](https://github.com/PierreZ/paros/pull/2178)) ([#2185](https://github.com/PierreZ/paros/pull/2185))
+- **paros-controller**: The journal controller gives a blocked node a registered configuration (#1875 step 1) ([#2150](https://github.com/PierreZ/paros/pull/2150))
+- Paros-consensus, paros-journal: the handover registry comes in pages (#1873 parts 2 to 4) ([#2107](https://github.com/PierreZ/paros/pull/2107))
+- The leader feedback reports one page of prior configurations (#1873 PR 1) ([#2066](https://github.com/PierreZ/paros/pull/2066))
+- A node whose jump closed its campaign campaigns again at once ([#2016](https://github.com/PierreZ/paros/pull/2016))
+
+### 🐛 Bug Fixes
+
+- **paros-consensus**: A leader skips a dead column in every other round ([#2174](https://github.com/PierreZ/paros/pull/2174))
+- **paros-consensus**: Fill a read's watermark with a fixed page of 64 ([#2158](https://github.com/PierreZ/paros/pull/2158)) ([#2169](https://github.com/PierreZ/paros/pull/2169))
+- **paros-consensus**: One catch-up request brings many small table pages ([#2087](https://github.com/PierreZ/paros/pull/2087))
+- **paros-journal**: A leader outside its configuration waits like a member ([#2023](https://github.com/PierreZ/paros/pull/2023))
+
+### 📚 Documentation
+
+- Specular runs are postponed, a simulation judge decides ([#1951](https://github.com/PierreZ/paros/pull/1951))
+- Agent files keep the rules and leave the code tour to the module docs ([#1920](https://github.com/PierreZ/paros/pull/1920))
+
+### 🧪 Testing
+
+- **consensus-sim**: Quint models follow the walks of the consensus (#2191, #2192, #2193) ([#2219](https://github.com/PierreZ/paros/pull/2219))
+
+### 📦 Other
+
+- A leader repeats its beat while it waits for its disk ([#2147](https://github.com/PierreZ/paros/pull/2147))
+- A leader skips a grid column with a silent member ([#2027](https://github.com/PierreZ/paros/pull/2027)) ([#2069](https://github.com/PierreZ/paros/pull/2069))
+- Link parts 1 and 2 from part 4, and record three departures from the paper (D16 to D18) ([#2063](https://github.com/PierreZ/paros/pull/2063))
+- A reader goes past a row of the grid with a silent acceptor ([#2051](https://github.com/PierreZ/paros/pull/2051)) ([#2054](https://github.com/PierreZ/paros/pull/2054))
+- A read asks the members before the lost nodes, and a judge checks it (#2046, #2043, #2042) ([#2049](https://github.com/PierreZ/paros/pull/2049))
+- A leader skips a proxy leader that is behind ([#2026](https://github.com/PierreZ/paros/pull/2026)) ([#2047](https://github.com/PierreZ/paros/pull/2047))
+- A journal runs on an acceptor grid (#1868 step 2) ([#1998](https://github.com/PierreZ/paros/pull/1998))
+- End the duel of the journal controllers on the next matchmaker set ([#1995](https://github.com/PierreZ/paros/pull/1995))
+- A replica seated again counts at the report of its new store ([#1994](https://github.com/PierreZ/paros/pull/1994)) ([#1999](https://github.com/PierreZ/paros/pull/1999))
+- The website says what the code does, and the game stops on no late message ([#2015](https://github.com/PierreZ/paros/pull/2015))
+- Bound the client table and the calls a node holds ([#1874](https://github.com/PierreZ/paros/pull/1874)) ([#1944](https://github.com/PierreZ/paros/pull/1944))
+- The controller replaces every silent member of a grid in one move (#1868 step 2) ([#2004](https://github.com/PierreZ/paros/pull/2004))
+- Every replica answers a copy of a request ([#1990](https://github.com/PierreZ/paros/pull/1990)) ([#1996](https://github.com/PierreZ/paros/pull/1996))
+- One cut-off node stops no read; a removed leader leaves under load; a proxy forgets a finished round ([#1982](https://github.com/PierreZ/paros/pull/1982))
+- The f of a configuration follows its size ([#1997](https://github.com/PierreZ/paros/pull/1997))
+- GC waits for f + 1 learners that stay ([#1965](https://github.com/PierreZ/paros/pull/1965))
+- A spare's Prepare keeps a member's election clock ([#1946](https://github.com/PierreZ/paros/pull/1946))
+- A deployed replica tier keeps its size ([#1983](https://github.com/PierreZ/paros/pull/1983))
+- A batcher waits 1 ms, not a beat; journal-sim: two judges that compare the tasks ([#1961](https://github.com/PierreZ/paros/pull/1961))
+- Tell the spares of a campaign that reads a long suffix ([#1955](https://github.com/PierreZ/paros/pull/1955))
+- Fix a leader panic, a dead order after a restart and a stuck repair probe ([#1930](https://github.com/PierreZ/paros/pull/1930))
+- A candidate passes a GC floor on to a matchmaker that missed it ([#1917](https://github.com/PierreZ/paros/pull/1917)) ([#1925](https://github.com/PierreZ/paros/pull/1925))
+- Raise an acceptor floor only at the floor point of f + 1 learners ([#1937](https://github.com/PierreZ/paros/pull/1937)) ([#1938](https://github.com/PierreZ/paros/pull/1938))
+- Keep a client table of any size in the node store ([#1914](https://github.com/PierreZ/paros/pull/1914))
+- A matchmaker set carries the address of each member (#1869 step 4, part 1) ([#1923](https://github.com/PierreZ/paros/pull/1923))
+- A task that knows only lost nodes finds the live ones through the matchmakers ([#1916](https://github.com/PierreZ/paros/pull/1916))
+- Configurations carry addresses; the journal learns new nodes (#1869 part A) ([#1902](https://github.com/PierreZ/paros/pull/1902))
+- Rule 2 steps the leader down past a registration above it ([#1891](https://github.com/PierreZ/paros/pull/1891))
+- Strict settle rule 5: red on any wiped member, kept by a node pool ([#1858](https://github.com/PierreZ/paros/pull/1858))
+- Replace the hand TLA+ with Specular, on demand ([#1861](https://github.com/PierreZ/paros/pull/1861))
+- A spare that only a campaign that lost named stays a spare ([#1718](https://github.com/PierreZ/paros/pull/1718)) ([#1855](https://github.com/PierreZ/paros/pull/1855))
+- Let a later owner bootstrap a chosen matchmaker set again ([#1847](https://github.com/PierreZ/paros/pull/1847))
+- Model many writers in paros-consensus ([#1838](https://github.com/PierreZ/paros/pull/1838))
+
+
 ## [0.3.0] - 2026-12-18
 
 ### 🚀 Features
