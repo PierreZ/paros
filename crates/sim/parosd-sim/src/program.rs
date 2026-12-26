@@ -288,6 +288,19 @@ fn away(booking: &Booking, down: &BTreeSet<MachineId>) -> Vec<Event> {
     events.collect()
 }
 
+/// The state that `status` shows of each machine whose health is `health`.
+fn states_of(health: &BTreeMap<u64, Health>) -> BTreeMap<MachineId, MachineState> {
+    let states = health.iter().map(|(id, health)| {
+        let state = if *health == Health::Answers {
+            MachineState::Answers
+        } else {
+            MachineState::Silent
+        };
+        (MachineId(*id), state)
+    });
+    states.collect()
+}
+
 /// What the judge of the quiet tail reads of the tasks of `booking` on the
 /// machines that the harness keeps off. The stores of a machine that `left` for
 /// good are gone. The record of the run does not hold that, because `status` must
@@ -1071,15 +1084,7 @@ impl Runtime {
         cell: &Cell,
         health: &BTreeMap<u64, Health>,
     ) -> SimulationResult<()> {
-        let states = health.iter().map(|(id, health)| {
-            let state = if *health == Health::Answers {
-                MachineState::Answers
-            } else {
-                MachineState::Silent
-            };
-            (MachineId(*id), state)
-        });
-        let states: BTreeMap<MachineId, MachineState> = states.collect();
+        let states = states_of(health);
         let end = self.ctx.time().now() + HEALTH_FOR;
         loop {
             let before = self.positions(cell).await?;
@@ -1112,7 +1117,7 @@ impl Runtime {
                     (false, false) => "status showed a replaced machine",
                     (false, true) => "status showed a whole cell",
                 });
-                return self.true_waits(cell, &states).await;
+                return Ok(());
             };
             if self.over(end) {
                 return Err(failed(format!("status: {why}")));
@@ -1122,12 +1127,17 @@ impl Runtime {
     }
 
     /// The numbers come to the truth of the journals of `cell`, whose machines are in
-    /// `states`: one node leads each, and its controllers wait for what it misses.
+    /// `health`: one node leads each, and its controllers wait for what it misses.
+    ///
+    /// Only after the matchmakers left the machines that are down
+    /// ([`Self::matchmakers_leave`]): a controller moves them before it waits for a
+    /// node.
     async fn true_waits(
         &self,
         cell: &Cell,
-        states: &BTreeMap<MachineId, MachineState>,
+        health: &BTreeMap<u64, Health>,
     ) -> SimulationResult<()> {
+        let states = &states_of(health);
         let end = self.ctx.time().now() + HEALTH_FOR;
         loop {
             let journals = self.in_force(cell);
@@ -2434,11 +2444,13 @@ impl Runtime {
             in_service.map(|(id, _)| (id.0, health(*id))).collect();
         // Before a machine stops, `status` knows the cell as it is.
         self.true_status(cell, &truth).await?;
+        self.true_waits(cell, &truth).await?;
         let bookings: Vec<Booking> = cell.bookings().cloned().collect();
         // Apart, so that the replicas take nothing from the members.
         for replicas in [false, true] {
             if (self.lose_one_store(cell, &bookings, &truth, replicas)).await? {
                 self.true_status(cell, &truth).await?;
+                self.true_waits(cell, &truth).await?;
             }
         }
         let end = self.ctx.time().now() + HEALTH_FOR;
@@ -2843,7 +2855,7 @@ impl Runtime {
     ) -> SimulationResult<()> {
         let gone = silent(cell, &truth);
         if gone.is_empty() {
-            return Ok(());
+            return self.true_waits(cell, &truth).await;
         }
         let short: BTreeSet<JournalId> = (bookings.iter())
             .filter(|booking| !self.record.heals_without(booking, &gone))
@@ -2886,6 +2898,7 @@ impl Runtime {
             });
         let leave = self.matchmakers_leave(cell, bookings, &gone);
         Part::Journals.piece(leave).await?;
+        self.true_waits(cell, &truth).await?;
         if short.is_empty() {
             // Each journal healed, so its quorums can lose one more member. The
             // journals of the cell took records since `cell` was read.
@@ -2928,6 +2941,7 @@ impl Runtime {
             let cell = self.cell();
             Part::Journals.piece(self.whole_again(&cell, end)).await?;
             self.true_status(&cell, &truth).await?;
+            self.true_waits(&cell, &truth).await?;
             self.record.count("cell settled with its machine back");
             // A machine that is gone for good does not come back.
             if cannot && enough(&truth) {
