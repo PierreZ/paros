@@ -32,6 +32,7 @@ use paros_journal::config::Role;
 use paros_journal::shard;
 use paros_journal::wire::Members;
 use paros_journal_moonpool::JournalRpc;
+use paros_metrics::MemoryMetrics;
 use paros_protocol::{
     CatalogClient, CellControllerClient, CreateNamespaceRequest, CreateRequest,
     CreateTenantRequest, FormRequest, FormationClient, HealthRequest, ListNamespacesRequest,
@@ -41,6 +42,7 @@ use paros_protocol::{
 use parosctl::Cli;
 use parosctl::terminal::Terminal;
 use parosd::join::JoinError;
+use parosd::metrics::CALLS;
 use parosd::{Found, MachineError, Reports, Settings, join};
 
 /// The machines of the cell: the processes `10.0.1.1` to `10.0.1.5`.
@@ -132,6 +134,8 @@ struct Started {
     found: Option<(MachineId, Found)>,
     /// How many stores held files just before the last start.
     stores: usize,
+    /// What all its starts recorded.
+    metrics: Arc<MemoryMetrics>,
 }
 
 impl Machines {
@@ -144,6 +148,7 @@ impl Machines {
             ended: None,
             found: None,
             stores: 0,
+            metrics: Arc::default(),
         }))
     }
 
@@ -288,9 +293,13 @@ impl Process for Machine {
                     if life.fault == Some(Fault::Down) {
                         return pending().await;
                     }
-                    let finds = Reports(|id, found| {
-                        machines.with(me, |started| started.found = Some((id, found)));
-                    });
+                    let metrics = machines.with(me, |started| Arc::clone(&started.metrics));
+                    let finds = Reports(
+                        |id, found| {
+                            machines.with(me, |started| started.found = Some((id, found)));
+                        },
+                        metrics,
+                    );
                     let error = {
                         let mut run = pin!(parosd::run(ctx.providers().clone(), &settings, &finds));
                         let cut = life.fault == Some(Fault::Damaged);
@@ -1141,11 +1150,21 @@ async fn no_majority(
         let answered = ctx.time().now() < asked + once.call;
         assert!(answered, "the call ended with no answer");
     }
+    let ended = |call, outcome| {
+        let metrics = machines.with(&up.ip().to_string(), |one| Arc::clone(&one.metrics));
+        metrics.value(CALLS.definition(), &[call, outcome])
+    };
+    assert!(ended("Catalog.list_tenants", "again") >= Some(10));
+    assert!(ended("Catalog.list_tenants", "ok") >= Some(1));
+    assert_eq!(ended("Catalog.list_tenants", "refused"), Some(0));
     // This answer needs no read.
     let bad = calls.catalog(|at| at.open(), &OpenRequest::default()).await;
     assert_eq!(bad.err(), Some(CallError::Refused(Status::BadRequest)));
     let bad = calls.catalog(|at| at.list(), &ListRequest::default()).await;
     assert_eq!(bad.err(), Some(CallError::Refused(Status::BadRequest)));
+    for call in ["Catalog.open", "Catalog.list"] {
+        assert_eq!(ended(call, "refused"), Some(1), "{call}");
+    }
     for node in &nodes {
         machines.start(ctx, *node, FIRST).await?;
     }

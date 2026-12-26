@@ -251,6 +251,12 @@ impl Settle {
         }
     }
 
+    /// The one live node that leads, if exactly one leads.
+    #[must_use]
+    pub fn leads(&self) -> Option<AcceptorId> {
+        self.leader().ok().map(|(leader, ..)| leader)
+    }
+
     /// The members of the configuration that the one live leader binds;
     /// empty when no single live node leads.
     #[must_use]

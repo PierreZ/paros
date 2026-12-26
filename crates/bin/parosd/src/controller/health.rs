@@ -19,9 +19,9 @@ use paros_control::cell::{Cell, MachineId, Report, View};
 use paros_protocol::HealthReply;
 
 use super::{Machinery, gone};
-use crate::answer;
 use crate::machine::MachineError;
 use crate::watch::Watch;
+use crate::{answer, metrics};
 
 /// The view of one reign.
 #[derive(Default)]
@@ -80,6 +80,7 @@ impl Checks {
         on: &Machinery<'_, P, W>,
     ) -> MachineError {
         let time = on.providers.time();
+        let counts = metrics::Seen(on.watch.metrics());
         loop {
             let began = time.timer();
             let in_service = self.lock().as_ref().map(|seen| seen.in_service.clone());
@@ -90,6 +91,7 @@ impl Checks {
                     if let Some(seen) = &mut *self.lock() {
                         seen.view.round(round);
                         on.watch.round(&seen.view);
+                        counts.round(&seen.view);
                     }
                     on.settings.health
                 }

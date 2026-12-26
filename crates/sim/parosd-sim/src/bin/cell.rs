@@ -40,7 +40,9 @@
 //!   `names-no-cell`, `status-mistakes-the-cell`,
 //!   `status-forgets-another-cell`,
 //!   `takes-again-at-once`, `never-settles`, `never-resigns`, `two-records`,
-//!   `shares-names`, `places-too-early`, `leaves-declared`.
+//!   `shares-names`, `places-too-early`, `leaves-declared`,
+//!   `forgets-a-store`, `keeps-a-call`, `keeps-a-lead`, `hides-a-wait`,
+//!   `hides-the-controller`.
 
 use std::process::ExitCode;
 
@@ -88,7 +90,8 @@ fn main() -> ExitCode {
              |serves-any-owner|writes-to-any-owner\
              |status-mistakes-the-cell|status-forgets-another-cell\
              |takes-again-at-once|never-settles\
-             |never-resigns|two-records|shares-names|places-too-early|leaves-declared \
+             |never-resigns|two-records|shares-names|places-too-early|leaves-declared\
+             |forgets-a-store|keeps-a-call|keeps-a-lead|hides-a-wait|hides-the-controller \
              <level> <seeds> [<machines>] \
              | cell replay|replay-beside|replay-waves|replay-aimed|replay-replaces <level> <seed> [<machines>] \
              | cell judge <report>..."
@@ -236,9 +239,21 @@ fn campaign(command: &str, level: &str, number: &str) -> Option<Campaign> {
                 "opens-by-name-alone" => Break::OpensByNameAlone,
                 "stores-another-value" => Break::StoresAnotherValue,
                 "forgets-a-record" => Break::ForgetsARecord,
-                _ => return None,
+                _ => wrong_numbers(command)?,
             };
             Some(Campaign::new(level, seeds).plant(planted))
         }
+    }
+}
+
+/// The break of the numbers that a machine records, that `command` names.
+fn wrong_numbers(command: &str) -> Option<Break> {
+    match command {
+        "forgets-a-store" => Some(Break::ForgetsAStore),
+        "hides-the-controller" => Some(Break::HidesTheController),
+        "hides-a-wait" => Some(Break::HidesAWait),
+        "keeps-a-lead" => Some(Break::KeepsALead),
+        "keeps-a-call" => Some(Break::KeepsACall),
+        _ => None,
     }
 }

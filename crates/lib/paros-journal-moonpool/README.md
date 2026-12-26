@@ -26,7 +26,8 @@ not publish yet.
    as `ip:port/task` (`address(socket, "node-1")`). One runtime can carry
    many tasks: the name after the socket picks the task.
 4. It gives each task, and each handle, its network:
-   `JournalRpc::network(&config, &address)`.
+   `JournalRpc::network(&config, &address)`. `JournalRpc::traffic` gives the
+   bytes that it sent and received.
 
 The endpoints are well-known, so a task keeps its address across a
 restart. They are public: there is no tenant and no token.

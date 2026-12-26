@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # A cell of five parosd processes on this host: real sockets, a real disk.
 #
-#   scripts/demo-cell.sh [DIR_OF_THE_PROGRAMS]     (default: target/release)
+#   scripts/demo-cell.sh [DIR_OF_THE_PROGRAMS]
 #
+# The default is where Cargo puts a release build.
 # It forms the cell with `parosctl cell init`, kills the five processes with -9,
 # starts them again at once, and waits until the cell is back, three times.
 # "Back" means that each of the two journals of the cell has a leader and
@@ -10,6 +11,7 @@
 # Between the two, it runs the commands of docs/demo.md: it creates a journal,
 # writes to it, kills one machine and then the controller. After each step the
 # journal must hold every record, one time.
+# promtool of Prometheus reads the numbers of each machine.
 # Each parosd starts with a low limit of open files, which it must raise.
 # It also checks that a parosd which cannot listen starts again, what a
 # parosd refuses, and how it stops. On Linux it needs strace, which the Nix dev
@@ -22,7 +24,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-programs=$(realpath "${1:-target/release}")
+programs=$(realpath "${1:-${CARGO_TARGET_DIR:-target}/release}")
 parosd=$programs/parosd
 parosctl=$programs/parosctl
 journals=$programs/examples/cell_journals
@@ -121,12 +123,12 @@ wipe_machine() {
   start "$1"
 }
 
-# Five free ports. They are below the ports that the system gives to a
+# Ten free ports: the machines, then their numbers. They are below the ports that the system gives to a
 # program that names none, so no parosctl takes the port of a dead parosd.
 ports=$(python3 -c '
 import random, socket
 held = []
-while len(held) < 5:
+while len(held) < 10:
     one = socket.socket()
     try:
         one.bind(("127.0.0.1", random.randrange(15000, 30000)))
@@ -136,6 +138,7 @@ while len(held) < 5:
 print(*(one.getsockname()[1] for one in held))
 ')
 socket_of() { echo "127.0.0.1:$(cut -d' ' -f"$1" <<<"$ports")"; }
+numbers_of() { socket_of "$((5 + $1))"; }
 PAROS_CELL=$(for n in $MACHINES; do socket_of "$n"; done | paste -sd,)
 export PAROS_CELL
 # The commands below are the ones of docs/demo.md, as a person types them
@@ -151,7 +154,7 @@ machine() {
   local n=$1 code=0
   while [ ! -e stopping ]; do
     # FEW files are not enough for a machine: parosd must raise the limit.
-    (ulimit -Sn "$FEW" && exec "$parosd" --listen "$(socket_of "$n")" --data "./cell/$n") 2>>"$n.log" &
+    (ulimit -Sn "$FEW" && exec "$parosd" --listen "$(socket_of "$n")" --metrics "$(numbers_of "$n")" --data "./cell/$n") 2>>"$n.log" &
     echo $! >"$n.pid"
     code=0
     wait $! || code=$?
@@ -258,6 +261,31 @@ echo "a controller is there $(since "$began") after the last start"
 parosctl tenant create later
 says "$AVAILABLE" parosctl status cell
 
+echo "== Prometheus reads the numbers of each machine"
+# number N NAME: a number of machine N with no label.
+number() { sed -n "s/^$2 //p" "numbers.$1"; }
+one_controller() {
+  local n sum=0
+  for n in $MACHINES; do
+    python3 -c 'import sys, urllib.request as web
+no_proxy = web.build_opener(web.ProxyHandler({}))
+print(no_proxy.open(sys.argv[1], timeout=10).read().decode(), end="")' \
+      "http://$(numbers_of "$n")/metrics" >"numbers.$n" || return
+    sum=$((sum + $(number "$n" paros_cell_controller)))
+  done
+  [ "$sum" -eq 1 ]
+}
+end=$((SECONDS + LIMIT))
+until one_controller; do
+  [ "$SECONDS" -lt "$end" ] || fail "the numbers do not name one controller in $LIMIT seconds"
+  sleep 0.1
+done
+for n in $MACHINES; do
+  promtool check metrics <"numbers.$n" || fail "promtool refuses the numbers of machine $n"
+done
+grep -q '^paros_store_writes_total{store="node",outcome="ok"} [1-9]' numbers.? ||
+  fail "no machine counts the writes of its nodes"
+
 echo "== a parosd whose port is taken starts again until it is free"
 stop TERM 5
 mv 5.log 5-before.log
@@ -266,7 +294,7 @@ import socket, sys, time
 one = socket.create_server(("127.0.0.1", int(sys.argv[1])))
 print("held", flush=True)
 time.sleep(float(sys.argv[2]))
-' "${ports##* }" "$LIMIT" >holder.out &
+' "$(cut -d' ' -f5 <<<"$ports")" "$LIMIT" >holder.out &
 holder=$!
 wait_until "cat holder.out" held "$LIMIT"
 start 5
@@ -275,9 +303,28 @@ kill "$holder"
 wait_until "parosctl cell init" "^Cell formed with 5 nodes$" "$LIMIT"
 journals_work
 
+echo "== a machine whose port for the numbers is taken runs, and gets it later"
+stop TERM 5
+mv 5.log 5-before-numbers.log
+python3 -c '
+import socket, sys, time
+one = socket.create_server(("127.0.0.1", int(sys.argv[1])))
+print("held", flush=True)
+time.sleep(float(sys.argv[2]))
+' "$(numbers_of 5 | cut -d: -f2)" "$LIMIT" >holder-numbers.out &
+holder=$!
+wait_until "cat holder-numbers.out" held "$LIMIT"
+start 5
+wait_until "cat 5.log" "no metrics at" "$LIMIT"
+wait_until "parosctl cell init" "^Cell formed with 5 nodes$" "$LIMIT"
+kill "$holder"
+wait_until "cat 5.log" "INFO metrics at" "$LIMIT"
+journals_work
+
 echo "== what a parosd refuses"
 refused "another parosd uses $work/cell/1" --listen "$(socket_of 1)" --data ./cell/1
 refused "is not a path in UTF-8" --listen "$(socket_of 1)" --data $'./cell/\xff'
+refused "needs a port of its own" --listen "$(socket_of 1)" --metrics "$(socket_of 1)" --data ./cell/6
 refused "is not an address" --listen 127.0.0.1:0 --data ./cell/6
 refused "invalid value" --listen not-an-address --data ./cell/6
 
