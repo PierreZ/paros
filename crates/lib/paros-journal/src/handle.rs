@@ -434,8 +434,10 @@ impl<N: Network, C: Clock> Handle<N, C> {
         let inner = &self.inner;
         let tunables = inner.config.tunables;
         let deadline = inner.clock.now() + tunables.call_timeout;
-        // A node holds a read for one read window: past it, the node gives
-        // no page to that try.
+        // A node holds a read for one read window at most, and the page can take
+        // longer: the node reads old records from its disk. So a try stays open
+        // until the call ends, and its page counts whenever it comes: every try
+        // reads at a point after the start of the call.
         let window = tunables.tick * u32::try_from(READ_TTL_TICKS).unwrap_or(u32::MAX);
         let every = tunables.resend.min(window);
         let mut start = ReadStart::new(inner);
@@ -450,7 +452,6 @@ impl<N: Network, C: Clock> Handle<N, C> {
             if now >= deadline {
                 return Err(CallError::Unknown);
             }
-            tries.retain(|open| now < open.until);
             if now >= next_try {
                 if asked.any() {
                     if silent {
@@ -465,7 +466,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
                     target = inner.next_reader(target, &mut asked);
                 }
                 asked.ask(target);
-                tries.push(Try::open(inner, target, from, max, now + window));
+                tries.push(Try::open(inner, target, from, max));
                 inner.pump_reader().await;
                 next_try = now + every;
                 silent = true;
@@ -1536,8 +1537,6 @@ impl<N, C> Drop for Asked<'_, N, C> {
 /// answer to a try that ended finds no call, and is dropped.
 struct Try<'a, N, C> {
     target: NodeId,
-    /// When the node drops the read.
-    until: Duration,
     mailbox: Mailbox<ClientAnswer>,
     _pending: Pending<'a, N, C>,
     _asked: Asked<'a, N, C>,
@@ -1545,13 +1544,7 @@ struct Try<'a, N, C> {
 
 impl<'a, N: Network, C: Clock> Try<'a, N, C> {
     /// Opens a read at `target` in the reader of the handle.
-    fn open(
-        inner: &'a Inner<N, C>,
-        target: NodeId,
-        from: Seq,
-        max: usize,
-        until: Duration,
-    ) -> Self {
+    fn open(inner: &'a Inner<N, C>, target: NodeId, from: Seq, max: usize) -> Self {
         // The reader drops its expired reads on its ticks: a handle whose
         // reads end inside one tick ticks it here.
         inner.tick_reader();
@@ -1562,7 +1555,6 @@ impl<'a, N: Network, C: Clock> Try<'a, N, C> {
             let mailbox = Mailbox::new();
             let opened = Self {
                 target,
-                until,
                 _pending: Pending::new(inner, id, None, mailbox.clone()),
                 _asked: Asked::new(inner, PageAsk { ctx: id, from, max }),
                 mailbox,
@@ -3609,11 +3601,17 @@ mod tests {
 
         /// A handle that asks node `first` first.
         fn handle(self, first: u64) -> Handle<Path, Ticking> {
+            let respond = Box::new(move |to: &Address, packet: &Packet| self.answer(to, packet));
+            self.handle_on(first, respond)
+        }
+
+        /// The same, on nodes that answer as `respond` does.
+        fn handle_on(self, first: u64, respond: Respond) -> Handle<Path, Ticking> {
             let nodes = (1..=9).map(|n| (NodeId(n), Address(format!("node-{n}"))));
             let matchmakers = [(MatchmakerId(0), Address::from("matchmaker-0"))];
             let network = Path {
                 sent: Mutex::new(Vec::new()),
-                respond: Box::new(move |to, packet| self.answer(to, packet)),
+                respond,
                 noise: std::sync::atomic::AtomicBool::new(false),
                 handle: Mutex::new(None),
             };
@@ -3724,7 +3722,7 @@ mod tests {
         };
         let inner = &handle.inner;
         let tries: Vec<_> = [1, 2]
-            .map(|node| Try::open(inner, NodeId(node), Seq(0), 1, Duration::MAX))
+            .map(|node| Try::open(inner, NodeId(node), Seq(0), 1))
             .into();
         let first = *inner.waiting().keys().next().expect("two tries wait");
         inner.deliver(Packet::Answer {
@@ -3734,6 +3732,36 @@ mod tests {
         assert_eq!(poll_once(any_answer(&tries)), Poll::Ready((0, page)));
         drop(tries);
         assert!(inner.waiting().is_empty(), "no mailbox is left");
+        close(&handle);
+    }
+
+    /// The page of a node on a slow disk comes after the read window, and before
+    /// the end of the call: the read takes it.
+    #[test]
+    fn a_read_takes_a_page_that_comes_after_the_read_window() {
+        let scene = Scene {
+            basis: &[1, 2, 3],
+            in_force: &[1, 2, 3],
+            named: &[],
+            live: &[1, 2, 3, 4, 5, 6, 7, 8, 9],
+        };
+        let pages = Mutex::new(Vec::new());
+        let respond = move |to: &Address, packet: &Packet| {
+            let answer = scene.answer(to, packet)?;
+            if !matches!(answer, Packet::Answer { .. }) {
+                return Some(answer);
+            }
+            // The read asks one more node each half second: the first page
+            // comes with the fifth ask, after two seconds.
+            let mut pages = pages.lock().unwrap();
+            pages.push(answer);
+            (pages.len() == 5).then(|| pages.remove(0))
+        };
+        let handle = scene.handle_on(1, Box::new(respond));
+        let answer = poll_once(handle.read(Seq(3), 1));
+        assert!(matches!(answer, Poll::Ready(Ok(_))), "{answer:?}");
+        let took = *handle.inner.clock.now.lock().unwrap();
+        assert!(took >= Duration::from_secs(2), "{took:?}");
         close(&handle);
     }
 

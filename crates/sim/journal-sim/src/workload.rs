@@ -25,6 +25,10 @@
 //!   `SetLeader`. Each one is judged against its exact refusal
 //!   ([`crate::judge::inputs`]).
 //!
+//! On hard disks ([`System::reads_beside_writes`]) the quiet tail also has one
+//! program that writes block after block, and beside it readers of the journal:
+//! the reads must get their answers while the writes go on.
+//!
 //! **The operator.** Beside the clients, an operator changes the members
 //! of the journal, when the swarm of the seed turns it on
 //! (`Operator`). It reads the configuration in force, then moves the
@@ -1231,6 +1235,12 @@ impl Client<'_> {
     /// the largest pages it can. The reads end when they are done, not at a
     /// time; only [`LAST_READS_STALL`] bounds a journal that stops answering.
     async fn read_all(&mut self) -> SimulationResult<()> {
+        self.read_up_to(Seq(u64::MAX)).await
+    }
+
+    /// Reads the journal from its start as [`Client::read_all`], and stops at `end`
+    /// when the journal goes on past it.
+    async fn read_up_to(&mut self, end: Seq) -> SimulationResult<()> {
         let mut answered = now_ms(self.ctx);
         let mut from = Seq(0);
         let mut call = self.new_call();
@@ -1250,7 +1260,7 @@ impl Client<'_> {
                 Answer::Records { blocks, view, .. } => {
                     answered = now_ms(self.ctx);
                     from = Seq(from.0 + blocks.len() as u64);
-                    if from >= view.next_seq {
+                    if from >= view.next_seq.min(end) {
                         return Ok(());
                     }
                 }
@@ -1274,6 +1284,27 @@ impl Client<'_> {
     }
 }
 
+/// The size of a write of the quiet tail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Size {
+    /// The size that the client draws.
+    Drawn,
+    /// One block.
+    OneBlock,
+}
+
+impl Size {
+    /// `op`, with one block at most when that is the size.
+    fn cut(self, mut op: Operation) -> Operation {
+        if self == Self::OneBlock
+            && let Operation::Write { blocks, .. } = &mut op
+        {
+            blocks.truncate(1);
+        }
+        op
+    }
+}
+
 impl Client<'_> {
     /// The last write of the quiet tail: one write, under a leader that
     /// this client sets if it knows none, sent again until it is
@@ -1281,7 +1312,7 @@ impl Client<'_> {
     /// journal from a leader that the run left, the write goes under the
     /// unset uuid, and a write sent again is the same request of the client
     /// table. A settled journal still takes writes.
-    async fn write_once(&mut self, end: u64) -> SimulationResult<()> {
+    async fn write_once(&mut self, end: u64, size: Size) -> SimulationResult<()> {
         // An ordinary write: the tail takes no edge.
         let plain = Edges {
             on: Vec::new(),
@@ -1318,6 +1349,7 @@ impl Client<'_> {
                 let open = self.many.then(|| self.release_other()).flatten();
                 let op = open
                     .or_else(|| self.draw(&plain))
+                    .map(|op| size.cut(op))
                     .unwrap_or_else(|| self.take_over());
                 (self.new_call(), op)
             });
@@ -2387,13 +2419,29 @@ async fn settle_and_read(
         )
         .await
         {
-            Ok(()) => match reader.write_once(end).await {
+            Ok(()) => match reader.write_once(end, Size::Drawn).await {
                 Ok(()) if writers == Writers::Many => {
                     writers_answered(ctx, &registry, connection.client.as_ref(), &calls, end).await
                 }
                 written => written,
             },
             Err(error) => Err(error),
+        };
+        let beside = system.reads_beside_writes();
+        let settled = match settled {
+            Ok(()) if beside => {
+                let journal = connection.client.as_ref();
+                read_beside_writes(ctx, &registry, journal, &calls, writers).await
+            }
+            settled => settled,
+        };
+        // The time that the reads of a slow disk took is not a time to settle.
+        let end_from_now = || {
+            if beside {
+                now_ms(ctx) + millis(QUIET_FOR)
+            } else {
+                end
+            }
         };
         // The second settle can write too (a spare that is not whole
         // again), so the last reads come after it: they read every
@@ -2407,7 +2455,7 @@ async fn settle_and_read(
                     connection.client.as_ref(),
                     &mut reader,
                     &mut tail,
-                    end,
+                    end_from_now(),
                 )
                 .await
             }
@@ -2439,7 +2487,7 @@ async fn settle_and_read(
                 connection.client.as_ref(),
                 &mut reader,
                 &mut tail,
-                end,
+                end_from_now(),
             )
             .await;
             read = reader.read_all().await;
@@ -2569,7 +2617,7 @@ pub trait OneWrite: Send {
 #[async_trait]
 impl OneWrite for Client<'_> {
     async fn try_write(&mut self, end: u64) {
-        let _ = self.write_once(end).await;
+        let _ = self.write_once(end, Size::Drawn).await;
     }
 }
 
@@ -2957,6 +3005,71 @@ async fn writers_answered(
         .into_iter()
         .collect::<SimulationResult<Vec<()>>>()
         .map(|_| ())
+}
+
+/// How many blocks the program of [`read_beside_writes`] writes before the reads
+/// start: more than a node reads one by one from a hard disk before a call ends.
+const BESIDE_BLOCKS: u64 = 300;
+
+/// How many times each reader of [`read_beside_writes`] reads the journal.
+const BESIDE_ROUNDS: u32 = 3;
+
+/// The readers of [`read_beside_writes`]. Each one asks its own nodes, so the
+/// disks serve several pages at once.
+const BESIDE_READERS: u32 = 3;
+
+/// A program writes one block after the other, and beside it a few readers read
+/// all that the journal held at the start, again and again. The writes never stop
+/// before the readers are done, so a journal that answers reads only once nobody
+/// writes is red: a reader waits [`LAST_READS_STALL`] at most for an answer
+/// ([`Client::read_all`]), each write [`QUIET_FOR`], and the judge of prompt
+/// answers ([`crate::judge::answered`]) holds each call to its timeout.
+async fn read_beside_writes(
+    ctx: &SimContext,
+    registry: &Registry,
+    journal: &dyn JournalClient,
+    calls: &AtomicU64,
+    writers: Writers,
+) -> SimulationResult<()> {
+    // The nonce of a block names its client: no other client has these ids.
+    let client = |below| {
+        let id = ClientId(GAP_CLIENT - below);
+        let mut client = Client::new(id, ctx, registry, journal, calls, writers);
+        client.classify = false;
+        client
+    };
+    let mut writer = client(1);
+    let readers: Vec<Client> = (0..BESIDE_READERS).map(|at| client(2 + at)).collect();
+    for _ in 0..BESIDE_BLOCKS {
+        let end = now_ms(ctx) + millis(QUIET_FOR);
+        writer.write_once(end, Size::OneBlock).await?;
+    }
+    // A reader whose pages hold one block is no faster than the writer, so it
+    // never reaches an end that moves.
+    let written = writer.view.next_seq;
+    let writes = async {
+        loop {
+            let end = now_ms(ctx) + millis(QUIET_FOR);
+            if let Err(red) = writer.write_once(end, Size::OneBlock).await {
+                return Err(red);
+            }
+        }
+    };
+    let reads = readers.into_iter().map(|mut reader| async move {
+        for _ in 0..BESIDE_ROUNDS {
+            reader.read_up_to(written).await?;
+        }
+        Ok(())
+    });
+    moonpool_sim::select! {
+        red = writes => red,
+        read = futures::future::try_join_all(reads) => read.map(drop),
+    }?;
+    assert_sometimes!(
+        true,
+        "journal-sim: a reader reads the journal while a program writes"
+    );
+    Ok(())
 }
 
 /// The key under which the run phase leaves its next call id for the quiet

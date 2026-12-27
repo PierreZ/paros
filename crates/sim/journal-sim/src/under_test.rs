@@ -462,7 +462,12 @@ pub struct ParosJournal {
     /// The least size of a record that one write always holds, in bytes:
     /// the write limits of a seed are raised to it.
     record_floor: u64,
+    /// Every machine has a hard disk ([`ParosJournal::on_hard_disks`]).
+    hard_disks: bool,
 }
+
+/// The operations that a hard disk does each second.
+const HARD_DISK: u64 = 100;
 
 impl ParosJournal {
     /// The same journal as journal `journal` of a run.
@@ -642,6 +647,18 @@ impl ParosJournal {
         }
     }
 
+    /// The same journal on machines whose disks do [`HARD_DISK`] operations each
+    /// second in every seed, and whose learners keep no old record in memory.
+    /// The quiet tail reads it while a program writes one block after the other:
+    /// each page is many old records, read beside the commits.
+    #[must_use]
+    pub fn on_hard_disks(self) -> Self {
+        Self {
+            hard_disks: true,
+            ..self
+        }
+    }
+
     /// The journal with the planted break of a wiped node that comes back
     /// under its old id. The judge of votes must turn red on it.
     #[must_use]
@@ -696,6 +713,9 @@ impl ParosJournal {
             .with_replicas(replicas);
         let floor = usize::try_from(self.record_floor).expect("a record of a few bytes");
         config.tunables.write_bytes = config.tunables.write_bytes.max(floor);
+        if self.hard_disks {
+            config.limits.window_bytes = 0;
+        }
         // The break of a lost page needs a bootstrap of more than one page.
         if self.planted == Some(Break::LostPage) {
             config.limits.registry_page = 1;
@@ -2596,7 +2616,16 @@ impl System for ParosJournal {
             Members::Grid => Some(Aim::Column),
             Members::Five(aim) => Some(aim),
         };
-        nemeses(builder, self.level, &[self.journal], aim)
+        let builder = nemeses(builder, self.level, &[self.journal], aim);
+        if self.hard_disks {
+            builder.tune_storage_chaos(|disk| disk.iops = HARD_DISK)
+        } else {
+            builder
+        }
+    }
+
+    fn reads_beside_writes(&self) -> bool {
+        self.hard_disks
     }
 
     async fn connect(&self, ctx: &SimContext) -> SimulationResult<Connection> {

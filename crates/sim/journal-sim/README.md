@@ -119,6 +119,14 @@ every run. The walk `the_journal_settles_between_waves_of_faults` runs the
 top level in waves, and its red control is a move that never ends
 (`a_move_that_never_ends_turns_red_in_a_quiet_gap`).
 
+A journal on hard disks (`ParosJournal::on_hard_disks`) gives every machine a disk
+of 100 operations each second and keeps no old record in memory. In its quiet
+tail, a program writes one block after the other, and three readers read the
+journal beside it. The walk
+`readers_beside_a_writer_get_their_pages_from_hard_disks` runs it, and its red
+control is a store that reads each old record with a disk call of its own
+(`a_page_read_one_record_at_a_time_turns_red`).
+
 The fault levels stay inside what the journal can heal (Pierre,
 2026-12-12: no excuses, and the system always converges), but at the edge
 of what its F allows. No process is lost for good at any level, and moonpool
@@ -152,7 +160,8 @@ level. Each level also runs 20 seeds twice under moonpool's determinism
 canary (`nightly canary`): a seed that draws differently the second time
 fails the night. A share of the seeds runs two journals on the same machines
 (`nightly two`), and each journal is judged alone. One more job at rot runs a
-strike that needs some hundred seeds of its own (`nightly old-base`). It records only what failed: each red seed is named in the
+strike that needs some hundred seeds of its own (`nightly old-base`), and one more
+at top runs a journal on hard disks (`nightly hard-disks`). It records only what failed: each red seed is named in the
 log, to replay with `Campaign::replay`. Nothing starts a fix by itself.
 
 To run it locally:
@@ -328,6 +337,7 @@ node).
 | mark | `paros-journal: a node reads old records from its disk` | the core of a node waits for records below its window (`Limits::window_bytes`) |
 | mark | `paros-journal: a replica reads old records from its disk` | the core of a replica waits for records below its window |
 | mark | `paros-journal: a page needs records on disk` | a reader asks for records that left the memory of its learner |
+| mark | `journal-sim: a reader reads the journal while a program writes` | the quiet tail reads old records from hard disks beside steady small writes |
 | mark | `window: a fold waits for an old record` | a client writes again at an old position, and the verdict needs the record that is there |
 | mark | `window: a truncation waits for old records` | a truncation keeps slots below the window, so the client table at its floor comes from the disk |
 | mark | `window: a catch-up answer waits for old records` | a peer that is behind asks for slots below the window |
