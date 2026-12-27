@@ -74,7 +74,8 @@ const _: () = assert!(CATCHUP_ANSWER > 0);
 /// obligation, and the driver owns the client reply (its retry sweep
 /// answers first, inside this window). A watermark raised by an accept
 /// that never decided needs the next leader's gap fill to be covered, which
-/// is why the window is not shorter than an election.
+/// is why the window is not shorter than an election. A reader may wait longer
+/// for its row (`crate::reader::Reader::with_window`).
 pub const READ_TTL_TICKS: u64 = 20;
 
 /// The ticks after which a reader takes an acceptor that did not answer a round

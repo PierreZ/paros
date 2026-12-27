@@ -1361,10 +1361,10 @@ impl Client<'_> {
             let again = unknown.is_some();
             let (call, op) = unknown.take().unwrap_or_else(|| {
                 let open = self.many.then(|| self.release_other()).flatten();
-                let op = open
-                    .or_else(|| self.draw(&plain))
-                    .map(|op| size.cut(op))
-                    .unwrap_or_else(|| self.take_over());
+                let op = match open.or_else(|| self.draw(&plain)) {
+                    Some(op) => size.cut(op),
+                    None => self.take_over(),
+                };
                 (self.new_call(), op)
             });
             match self.send(call, &op, again).await {
@@ -2396,6 +2396,17 @@ async fn tail(ctx: &SimContext, system: &dyn System, gate: &Gate) -> SimulationR
     ended
 }
 
+/// When a settle of the quiet tail must be over: at `end`, or after a time of its
+/// own when the tail read `beside` its writes. The time that those reads of a slow
+/// disk took is not a time to settle.
+fn settle_end(ctx: &SimContext, beside: bool, end: u64) -> u64 {
+    if beside {
+        now_ms(ctx) + millis(QUIET_FOR)
+    } else {
+        end
+    }
+}
+
 /// The work of [`tail`].
 async fn settle_and_read(
     ctx: &SimContext,
@@ -2460,14 +2471,6 @@ async fn settle_and_read(
             }
             settled => settled,
         };
-        // The time that the reads of a slow disk took is not a time to settle.
-        let end_from_now = || {
-            if beside {
-                now_ms(ctx) + millis(QUIET_FOR)
-            } else {
-                end
-            }
-        };
         // The second settle can write too (a spare that is not whole
         // again), so the last reads come after it: they read every
         // block that the tail wrote.
@@ -2480,7 +2483,7 @@ async fn settle_and_read(
                     connection.client.as_ref(),
                     &mut reader,
                     &mut tail,
-                    end_from_now(),
+                    settle_end(ctx, beside, end),
                 )
                 .await
             }
@@ -2512,7 +2515,7 @@ async fn settle_and_read(
                 connection.client.as_ref(),
                 &mut reader,
                 &mut tail,
-                end_from_now(),
+                settle_end(ctx, beside, end),
             )
             .await;
             read = reader.read_all().await;
@@ -3072,23 +3075,21 @@ async fn read_beside_writes(
     // A reader whose pages hold one block is no faster than the writer, so it
     // never reaches an end that moves.
     let written = writer.view.next_seq;
-    let writes = async {
+    let writing = async {
         loop {
             let end = now_ms(ctx) + millis(QUIET_FOR);
-            if let Err(red) = writer.write_once(end, Size::OneBlock).await {
-                return Err(red);
-            }
+            writer.write_once(end, Size::OneBlock).await?;
         }
     };
-    let reads = readers.into_iter().map(|mut reader| async move {
+    let reading = readers.into_iter().map(|mut reader| async move {
         for _ in 0..BESIDE_ROUNDS {
             reader.read_up_to(written).await?;
         }
-        Ok(())
+        Ok::<(), SimulationError>(())
     });
     moonpool_sim::select! {
-        red = writes => red,
-        read = futures::future::try_join_all(reads) => read.map(drop),
+        red = writing => red,
+        read = futures::future::try_join_all(reading) => read.map(drop),
     }?;
     assert_sometimes!(
         true,

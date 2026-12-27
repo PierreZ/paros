@@ -102,6 +102,7 @@ pub mod record_rot;
 pub mod recorded;
 pub mod replica;
 pub mod slow_leaver;
+pub mod slow_watermarks;
 pub mod stale;
 pub mod starvation;
 mod translate;
@@ -164,6 +165,7 @@ use planted::{Break, Edge, Planted};
 use recorded::{Framed, Ordered, RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage};
 use replica::{Borrowed, Relearned};
 use slow_leaver::Slowed;
+use slow_watermarks::{SlowWatermarks, Watermarks};
 use stale::{SharedStorage, StaleAccepts};
 use starvation::Starving;
 use whole::WholeReports;
@@ -492,6 +494,9 @@ pub struct ParosJournal {
     record_floor: u64,
     /// Every machine has a hard disk ([`ParosJournal::on_hard_disks`]).
     hard_disks: bool,
+    /// Each watermark reaches the readers late, once the faults stopped
+    /// ([`slow_watermarks`]).
+    watermarks: Option<Watermarks>,
 }
 
 /// The operations that a hard disk does each second.
@@ -777,6 +782,17 @@ impl ParosJournal {
         }
     }
 
+    /// The journal whose acceptors answer each reader after the read window,
+    /// once the faults stopped ([`slow_watermarks`]). With
+    /// [`Watermarks::Forgotten`], the judge of prompt answers must turn red.
+    #[must_use]
+    pub fn with_watermarks(watermarks: Watermarks) -> Self {
+        Self {
+            watermarks: Some(watermarks),
+            ..Self::default()
+        }
+    }
+
     /// The journal with the planted break of a wiped node that comes back
     /// under its old id. The judge of votes must turn red on it.
     #[must_use]
@@ -893,7 +909,12 @@ impl ParosJournal {
             paros_journal::shard::declare_first(&config, paros_journal_moonpool::address::host);
         }
         let network = writers::Writers::new(
-            Crossed::new(network, self.crossing, ctx, self.journal),
+            Crossed::new(
+                SlowWatermarks::new(network, self.watermarks, ctx, self.journal, &config),
+                self.crossing,
+                ctx,
+                self.journal,
+            ),
             self.writer_break,
             number,
             ctx,
@@ -2874,7 +2895,7 @@ struct ParosClient {
 }
 
 type Tickets = std::collections::BTreeMap<CallId, Ticket<WorkloadNetwork, WorkloadClock>>;
-type WorkloadNetwork = writers::Writers<Crossed<SimNetwork>>;
+type WorkloadNetwork = writers::Writers<Crossed<SlowWatermarks<SimNetwork>>>;
 type WorkloadClock = MoonpoolClock<SimTimeProvider>;
 
 /// The view of the simulation for a view of the journal.

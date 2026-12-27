@@ -32,6 +32,7 @@ use journal_sim::under_test::held::Late;
 use journal_sim::under_test::journals::ParosJournals;
 use journal_sim::under_test::lossy::Loss;
 use journal_sim::under_test::planted::Break;
+use journal_sim::under_test::slow_watermarks::Watermarks;
 use journal_sim::under_test::writers::WriterBreak;
 use journal_sim::under_test::{Aim, ParosJournal};
 use journal_sim::workload::JournalWorkload;
@@ -633,6 +634,33 @@ fn a_page_read_one_record_at_a_time_turns_red() {
         red.iter().any(unanswered),
         "every read got its page: {red:#?}"
     );
+}
+
+/// Every acceptor answers a reader after the read window: the reads still end in
+/// their call.
+#[test]
+fn watermarks_that_come_after_the_read_window_serve_the_reads() {
+    let journal = ParosJournal::with_watermarks(Watermarks::Slow);
+    let report = Campaign::new(journal, Level::Calm).seeds(BATCH).run();
+    assert!(report.is_green(), "{}\n{report:#?}", report.red_lines());
+}
+
+/// The planted break of a handle that forgets its question after the read
+/// window: no read of the quiet tail gets a page, so every seed is red.
+#[test]
+fn a_handle_that_forgets_a_late_watermark_turns_red() {
+    let seeds = 2;
+    let journal = ParosJournal::with_watermarks(Watermarks::Forgotten);
+    let red = Campaign::new(journal, Level::Calm).seeds(seeds).run().red;
+    assert_eq!(red.len(), seeds, "a read got its page: {red:#?}");
+    for red in &red {
+        assert!(
+            red.cause.contains("judge answered: "),
+            "red without the judge of prompt answers, seed {}: {}",
+            red.seed,
+            red.cause
+        );
+    }
 }
 
 /// The planted break of a node store that loses the chosen index.

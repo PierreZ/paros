@@ -192,7 +192,9 @@ impl Replica {
             return fold;
         }
         let cut = self.cut.as_ref();
-        cut.map_or_else(Vec::new, |cut| slots_on_disk(log, cut.rolled, cut.first))
+        cut.map_or_else(Vec::new, |cut| {
+            slots_on_disk(log, cut.rolled, cut.first, CATCHUP_BATCH)
+        })
     }
 
     /// Raise the window to `to`, whose records below the caller then drops
@@ -422,7 +424,7 @@ impl OldPulls {
         if own.is_empty()
             && let Some(from) = oldest()
         {
-            return slots_on_disk(log, from, replica.window());
+            return slots_on_disk(log, from, replica.window(), CATCHUP_BATCH);
         }
         own
     }
@@ -434,10 +436,15 @@ fn waits(replica: &Replica, log: &LearnedLog, slot: Slot) -> bool {
     (log.floor()..replica.window()).contains(&slot) && log.on_disk(slot)
 }
 
-/// The first of [`old_slots`] whose records a driver can read from its disk, up
-/// to one that it can not ([`ChosenLog::on_disk`]).
-pub(super) fn slots_on_disk<L: ChosenLog + ?Sized>(log: &L, from: Slot, end: Slot) -> Vec<Slot> {
-    let slots = old_slots(from, end).into_iter();
+/// The slots from `from` up to `end`, `most` at most, whose records a driver can
+/// read from its disk, up to one that it can not ([`ChosenLog::on_disk`]).
+pub(super) fn slots_on_disk<L: ChosenLog + ?Sized>(
+    log: &L,
+    from: Slot,
+    end: Slot,
+    most: usize,
+) -> Vec<Slot> {
+    let slots = (from.0..end.0).take(most).map(Slot);
     slots.take_while(|slot| log.on_disk(*slot)).collect()
 }
 

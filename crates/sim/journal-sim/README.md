@@ -112,6 +112,9 @@ rule.
   leadership is answered within the call timeout of its handle. One that
   ends `Unknown` then is red (#1844 (batcher walks through dead nodes),
   #2043 (a read asks spares before members)).
+  One walk makes every acceptor answer the readers after the read window
+  (`under_test/slow_watermarks.rs`), and its control, a handle that forgets the
+  question by then, turns this judge red.
 
 A campaign in waves (`Campaign::waves`, #1870 (several chaos windows))
 runs three windows of faults with a quiet gap of 120 to 150 s between two

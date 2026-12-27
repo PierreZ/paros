@@ -281,7 +281,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
             "the address of a handle fits a reply address"
         );
         config.tunables.assert_valid();
-        let reader = Reader::new(ReaderId(random.between(0, u64::MAX)), 1);
+        // A call takes a late answer of an acceptor until it ends.
+        let reader = Reader::new(ReaderId(random.between(0, u64::MAX)), 1)
+            .with_window(config.tunables.reader_window());
         let started = clock.now();
         let book = Mutex::new(AddressBook::new(&config));
         let inner = Arc::new(Inner {
@@ -1718,9 +1720,9 @@ impl<N: Network, C: Clock> Inner<N, C> {
         let tick = self.config.tunables.tick;
         let now = self.clock.now();
         let mut reader = self.reader();
-        // A handle that slept long ticks a read window at most: past it,
-        // every read of the reader has expired.
-        for _ in 0..=READ_TTL_TICKS {
+        // A handle that slept long ticks a window of the reader at most: past
+        // it, every read of the reader has expired.
+        for _ in 0..=self.config.tunables.reader_window() {
             if now.saturating_sub(reader.1) < tick {
                 break;
             }
@@ -3791,6 +3793,43 @@ mod tests {
         assert!(matches!(answer, Poll::Ready(Ok(_))), "{answer:?}");
         let took = *handle.inner.clock.now.lock().unwrap();
         assert!(took >= Duration::from_secs(2), "{took:?}");
+        close(&handle);
+    }
+
+    /// The only acceptor is on a slow disk, and each of its answers to a
+    /// `PreRead` comes 1.5 s later, after the read window: the read takes it.
+    #[test]
+    fn a_read_takes_a_watermark_that_comes_after_the_read_window() {
+        let scene = Scene {
+            basis: &[1],
+            in_force: &[1],
+            named: &[],
+            live: &[1, 2, 3, 4, 5, 6, 7, 8, 9],
+        };
+        let acks = Mutex::new(Vec::new());
+        let respond = move |to: &Address, packet: &Packet| {
+            let answer = scene.answer(to, packet)?;
+            let pre_read = matches!(
+                packet,
+                Packet::Read {
+                    message: Message::PreRead { .. },
+                    ..
+                }
+            );
+            if !pre_read {
+                return Some(answer);
+            }
+            // The read opens one more round each half second: the answer to a
+            // round comes when the third round after it opens.
+            let mut acks = acks.lock().unwrap();
+            acks.push(answer);
+            (acks.len() == 4).then(|| acks.remove(0))
+        };
+        let handle = scene.handle_on(1, Box::new(respond));
+        let answer = poll_once(handle.read(Seq(3), 1));
+        assert!(matches!(answer, Poll::Ready(Ok(_))), "{answer:?}");
+        let took = *handle.inner.clock.now.lock().unwrap();
+        assert!(took >= Duration::from_millis(1500), "{took:?}");
         close(&handle);
     }
 
