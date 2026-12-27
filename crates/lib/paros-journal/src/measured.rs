@@ -251,6 +251,10 @@ impl<N: Network, M: Metrics> Network for MeasuredNetwork<N, M> {
     fn host(&self, address: &Address) -> String {
         self.network.host(address)
     }
+
+    fn moving(&self, address: &Address) -> Option<paros_consensus::links::Moving> {
+        self.network.moving(address)
+    }
 }
 
 #[cfg(test)]

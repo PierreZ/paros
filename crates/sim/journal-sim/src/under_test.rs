@@ -1350,6 +1350,10 @@ impl<N: paros_journal::ports::Network> paros_journal::ports::Network for Watched
     fn host(&self, address: &Address) -> String {
         self.inner.host(address)
     }
+
+    fn moving(&self, address: &Address) -> Option<paros_consensus::links::Moving> {
+        self.inner.moving(address)
+    }
 }
 
 /// Runs the controller `task` until its network fails. The task logs each
@@ -2158,7 +2162,8 @@ impl ParosJournal {
                 };
                 let store = HeldBack::new(store, self.late());
                 let clock = MoonpoolClock(ctx.time().clone());
-                match run_replica(&config, index, store, Borrowed(&network), clock).await {
+                let run = run_replica(&config, index, store, Borrowed(&network), clock);
+                match Box::pin(run).await {
                     Err(TaskError::Storage(error))
                         if storage::is_damage(&error) && self.level.damages_disks() =>
                     {
@@ -3075,7 +3080,7 @@ impl ParosClient {
     /// The write `call` of `records` at `seq` under the unset uuid (a journal
     /// with no leader takes it at its next position, whatever `seq` names): under
     /// the ticket of `call` when it has one, or a new one. A
-    /// wait that the call timeout of the workload drops keeps the ticket.
+    /// wait that ends with no reply keeps the ticket.
     async fn unfenced(
         &self,
         call: CallId,
@@ -3461,6 +3466,10 @@ impl<N: paros_journal::ports::Network> paros_journal::ports::Network for Declare
     fn host(&self, address: &Address) -> String {
         self.inner.host(address)
     }
+
+    fn moving(&self, address: &Address) -> Option<paros_consensus::links::Moving> {
+        self.inner.moving(address)
+    }
 }
 
 /// The answer of the simulation for a refused change.
@@ -3495,11 +3504,8 @@ fn change_refusal(error: CallError) -> ChangeAnswer {
 
 #[async_trait]
 impl JournalClient for ParosClient {
-    async fn call(&self, call: CallId, op: &Operation, timeout: Duration) -> Answer {
-        self.time
-            .timeout(timeout, Box::pin(self.answer(call, op)))
-            .await
-            .unwrap_or(Answer::Unknown)
+    async fn call(&self, call: CallId, op: &Operation) -> Answer {
+        Box::pin(self.answer(call, op)).await
     }
 
     fn forget(&self, call: CallId) {
@@ -3508,11 +3514,8 @@ impl JournalClient for ParosClient {
         self.tickets().remove(&call);
     }
 
-    async fn change(&self, change: &Change, timeout: Duration) -> ChangeAnswer {
-        self.time
-            .timeout(timeout, self.change_answer(change))
-            .await
-            .unwrap_or(ChangeAnswer::Unknown)
+    async fn change(&self, change: &Change) -> ChangeAnswer {
+        self.change_answer(change).await
     }
 }
 

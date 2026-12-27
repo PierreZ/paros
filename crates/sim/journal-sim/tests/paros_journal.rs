@@ -36,7 +36,7 @@ use journal_sim::under_test::slow_watermarks::Watermarks;
 use journal_sim::under_test::writers::WriterBreak;
 use journal_sim::under_test::{Aim, ParosJournal};
 use journal_sim::workload::JournalWorkload;
-use moonpool_sim::{SimContext, SimulationError, SimulationResult, Workload, select};
+use moonpool_sim::{SimContext, SimulationError, SimulationResult, TimeProvider, Workload, select};
 
 /// The seeds of the calm level and of the cuts. The rarest answer is
 /// "retired": about one seed in four has one at both (122 of 464 when
@@ -1465,13 +1465,13 @@ impl EqualWrites {
             seq: Seq(0),
             blocks: Vec::new(),
         };
-        let first = client
-            .call(CallId(1), &empty, Duration::from_micros(1))
-            .await;
-        assert_eq!(first, Answer::Unknown, "no journal answers so fast");
+        // The caller gives up at once.
+        let first = client.call(CallId(1), &empty);
+        let first = ctx.time().timeout(Duration::from_micros(1), first).await;
+        assert!(first.is_err(), "no journal answers so fast");
         // The second call is a new request, and the first one stays the same.
         for call in [CallId(2), CallId(1)] {
-            while client.call(call, &empty, Duration::from_secs(5)).await == Answer::Unknown {}
+            while client.call(call, &empty).await == Answer::Unknown {}
             assert_eq!(self.requests(ctx), 2, "one request for each call");
         }
     }

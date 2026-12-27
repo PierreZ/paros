@@ -14,6 +14,7 @@ use paros_consensus::replica::LogRead;
 
 use crate::config::{Address, Tunables};
 use crate::ports::{LearnedStorage, Records};
+use crate::task::underway::Wanted;
 use crate::wire::{ClientAnswer, PageAsk};
 
 /// A read that the learner holds until its replica executed the read's
@@ -95,6 +96,12 @@ impl Reads {
         }
         self.readers.insert(reader, (reply_to, now));
         Taken::Step(message)
+    }
+
+    /// Each read that waits, with the handle that waits for it.
+    pub(crate) fn waiting(&self) -> impl Iterator<Item = (Address, Wanted)> {
+        let reading = self.reading.values();
+        reading.map(|reading| (reading.reply_to.clone(), Wanted::Call(reading.page.ctx)))
     }
 
     /// The address that `reader` last sent from.

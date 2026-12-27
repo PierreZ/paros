@@ -182,6 +182,15 @@ impl ColocatedNode {
             );
             return;
         }
+        if !self.pace.counts() {
+            // The round of the slot still moves: a new one puts a second copy
+            // of its value behind the first.
+            probe!(
+                reachable,
+                "recover: a Recover waits while the round of its slot still moves"
+            );
+            return;
+        }
         if self.replica.fold_waits() && self.replica.is_chosen(slot) {
             // The slot is chosen here, and the walk waits for this node's own
             // disk below it: the next beats name it.

@@ -15,6 +15,7 @@ use super::{
 use crate::belief::Belief;
 use crate::contract::limits::Limits;
 use crate::contract::write::{RetireMark, StoredConfig};
+use crate::links::{Links, Pace};
 use crate::matchmaking::RetiredHeard;
 use crate::membership::{MatchmakerGeneration, MatchmakerSet};
 use crate::quorum_read::HeldReads;
@@ -150,6 +151,8 @@ impl ColocatedNode {
             pending_recovery_batch: None,
             limits,
             tick_count: 0,
+            links: Links::default(),
+            pace: Pace::default(),
             role: NodeRole::Follower,
             leader: None,
             ballot,
@@ -159,6 +162,7 @@ impl ColocatedNode {
             pull_index: None,
             pull_beats: 0,
             answered: super::proxies::Answered::default(),
+            relays: super::proxies::Relays::default(),
             heard: super::columns::Heard::default(),
             recover: RecoverClock::default(),
             catch_up: CatchUp::default(),

@@ -111,8 +111,10 @@ rule.
   Registrations and bookings are not judged yet (#1853).
 - **answered**: once the quiet tail finds the journal settled in one
   leadership, every write and every read sent while it stays in that
-  leadership is answered within the call timeout of its handle. One that
-  ends `Unknown` then is red, also while a replica learns a later write (#1844 (batcher walks through dead nodes),
+  leadership is answered before the call timeout of its handle: 3 s in which
+  nothing of the call moves (#2331 (large writes on a slow link)). One that
+  ends `Unknown` then is red, also while a replica learns a later write
+  (#1844 (batcher walks through dead nodes),
   #2043 (a read asks spares before members)).
   One walk makes every acceptor answer the readers after the read window
   (`under_test/slow_watermarks.rs`), and its control, a handle that forgets the
@@ -559,6 +561,10 @@ node).
 
 | Kind | Name | Proves |
 |---|---|---|
+| mark | `links: the clocks of a node stand still while its data moves` | a node waits for a peer while large data moves on the link: it counts no tick, and sends nothing again (#2331 (large writes on a slow link)) |
+| mark | `paros-journal: a wait does not count the time while data moves` | a call, a batch or a read waits while its data moves, and that time is no silence |
+| mark | `paros-journal: a page does not go again while its first copy moves` | a peer asks again for a page that is still on its way, and gets no second copy |
+| mark | `paros-journal: a task tells a client that its call is on its way` | the task that holds a call tells the client that its data moves, so that the client does not give up |
 | count | `store batch durable` | the store of a node returns for a batch |
 | count | `store read` | a node reads its store back at a boot |
 | count | `matchmaker store batch durable` | the store of a matchmaker returns for a batch |

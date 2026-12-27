@@ -251,16 +251,18 @@ pub struct Connection {
 /// The client of one journal, as the workload calls it.
 #[async_trait]
 pub trait JournalClient: Send + Sync {
-    /// Sends one call and waits for its answer, at most `timeout`.
+    /// Sends one call and waits for its answer.
     ///
-    /// The client gives up after `timeout` and returns [`Answer::Unknown`].
+    /// The client gives up after a time with no progress and returns
+    /// [`Answer::Unknown`]: while the data of the call moves, it waits
+    /// (`Tunables::call_timeout` of paros-journal).
     /// The system may send copies of one call by itself (the handle sends
     /// a request again under the same id), and runs them at most once; the
     /// workload decides when a call is sent again under a new event of the
     /// stream. A retry has the same `call` and the same operation, and the
     /// system must see it as the same call. Two calls can have equal
     /// operations (two empty writes): only `call` tells them apart.
-    async fn call(&self, call: CallId, op: &Operation, timeout: Duration) -> Answer;
+    async fn call(&self, call: CallId, op: &Operation) -> Answer;
 
     /// The workload gives up `call`, which ended [`Answer::Unknown`]:
     /// it never sends it again. A system that kept something to send it
@@ -269,8 +271,8 @@ pub trait JournalClient: Send + Sync {
         let _ = call;
     }
 
-    /// Sends one change of members and waits for its answer, at most
-    /// `timeout`. Like [`JournalClient::call`], it never sends it again by
+    /// Sends one change of members and waits for its answer, as
+    /// [`JournalClient::call`] does. Like [`JournalClient::call`], it never sends it again by
     /// itself.
-    async fn change(&self, change: &Change, timeout: Duration) -> ChangeAnswer;
+    async fn change(&self, change: &Change) -> ChangeAnswer;
 }

@@ -41,6 +41,7 @@ use moonpool_rpc::{
     RpcProviders, WellKnownRef,
 };
 use paros_consensus::journal::JournalId;
+use paros_consensus::links::Moving;
 use paros_journal::config::{Address, JournalConfig};
 use paros_journal::ports::Network;
 use paros_journal::wire::Packet;
@@ -51,7 +52,8 @@ use crate::frame::frame_bytes;
 use crate::methods::{
     AskFeedbackMethod, CallAnswerMethod, CleanUpMethod, Envelope, FeedbackMethod, Kind,
     MatchMethod, MatchmakerAnswerMethod, NotLeaderMethod, OperateMethod, PeerMethod, ProposeMethod,
-    ReadMethod, ReconfigureMethod, ReplyMethod, ResultsMethod, SubmitMethod, decode, encode,
+    ReadMethod, ReconfigureMethod, ReplyMethod, ResultsMethod, SubmitMethod, UnderwayMethod,
+    decode, encode,
 };
 
 /// The most packets that wait for one task. A packet beyond it is dropped,
@@ -94,6 +96,8 @@ pub struct JournalRpc<P: RpcProviders> {
     rpc: RpcHandle<P>,
     /// The `max_frame_bytes` of the runtime of `rpc`.
     max_frame_bytes: u32,
+    /// The bytes that wait on one connection of that runtime at most.
+    queue_bytes: u64,
     shared: Arc<Shared>,
 }
 
@@ -102,6 +106,7 @@ impl<P: RpcProviders> Clone for JournalRpc<P> {
         Self {
             rpc: self.rpc.clone(),
             max_frame_bytes: self.max_frame_bytes,
+            queue_bytes: self.queue_bytes,
             shared: Arc::clone(&self.shared),
         }
     }
@@ -132,10 +137,12 @@ impl<P: RpcProviders> JournalRpc<P> {
             inlet::<P, NotLeaderMethod>(rpc, Kind::NotLeader)?,
             inlet::<P, ResultsMethod>(rpc, Kind::Results)?,
             inlet::<P, ReplyMethod>(rpc, Kind::Reply)?,
+            inlet::<P, UnderwayMethod>(rpc, Kind::Underway)?,
         ];
         Ok(Self {
             rpc: rpc.clone(),
             max_frame_bytes: config.max_frame_bytes,
+            queue_bytes: config.limits.max_queued_bytes_per_connection,
             shared: Arc::new(Shared {
                 router: Mutex::new(Router {
                     inlets,
@@ -204,6 +211,7 @@ impl<P: RpcProviders> JournalRpc<P> {
         Ok(RpcNetwork {
             journal,
             frame: self.max_frame_bytes as usize,
+            queue_bytes: self.queue_bytes,
             key,
             owner,
             rpc: self.rpc.clone(),
@@ -426,6 +434,9 @@ pub struct RpcNetwork<P: RpcProviders> {
     /// The `max_frame_bytes` of the runtime: a larger packet is refused
     /// with [`PacketTooLarge`].
     frame: usize,
+    /// The bytes that wait on one connection of the runtime at most. Each
+    /// runtime of the journal has the same bound.
+    queue_bytes: u64,
     key: Key,
     /// The number of this network on its runtime.
     owner: u64,
@@ -508,6 +519,7 @@ impl<P: RpcProviders> RpcNetwork<P> {
             kind @ Kind::NotLeader => self.send_as::<NotLeaderMethod>(kind, socket, envelope),
             kind @ Kind::Results => self.send_as::<ResultsMethod>(kind, socket, envelope),
             kind @ Kind::Reply => self.send_as::<ReplyMethod>(kind, socket, envelope),
+            kind @ Kind::Underway => self.send_as::<UnderwayMethod>(kind, socket, envelope),
         };
         sent.map_err(io::Error::other)?;
         self.shared.sent.fetch_add(len as u64, Ordering::Relaxed);
@@ -541,6 +553,13 @@ impl<P: RpcProviders> Network for RpcNetwork<P> {
     /// knows it. An address that does not parse names itself.
     fn host(&self, address: &Address) -> String {
         address::host(address)
+    }
+
+    fn moving(&self, address: &Address) -> Option<Moving> {
+        let (socket, _) = address::parse(address).ok()?;
+        let carried = self.rpc.moving(socket)?;
+        let most = self.queue_bytes.saturating_mul(2);
+        Some(Moving { carried, most })
     }
 
     async fn receive(&self) -> io::Result<Packet> {

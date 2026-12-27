@@ -4408,7 +4408,7 @@ fn a_write_with_no_answer_while_every_batcher_is_down_is_green() {
 fn a_write_with_no_answer_while_the_journal_is_settled_is_red() {
     let mut h = settled_with(&Journal::new());
     let at = h.call(WRITER, fifth_write(), Answer::Unknown);
-    h.assert_red("answered", at, "got no answer within the call timeout");
+    h.assert_red("answered", at, "got no answer before the call timeout");
 }
 
 fn first_read() -> Operation {
@@ -4422,7 +4422,7 @@ fn first_read() -> Operation {
 fn a_read_with_no_answer_while_the_journal_is_settled_is_red() {
     let mut h = settled_with(&Journal::new());
     let at = h.call(WRITER, first_read(), Answer::Unknown);
-    h.assert_red("answered", at, "got no answer within the call timeout");
+    h.assert_red("answered", at, "got no answer before the call timeout");
 }
 
 #[test]
@@ -4467,7 +4467,7 @@ fn a_write_sent_again_while_the_journal_is_settled_with_no_answer_is_red() {
         op: fifth_write(),
     });
     let at = h.answer(WRITER, call, fifth_write(), Answer::Unknown);
-    h.assert_red("answered", at, "got no answer within the call timeout");
+    h.assert_red("answered", at, "got no answer before the call timeout");
 }
 
 #[test]

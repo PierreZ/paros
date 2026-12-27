@@ -286,6 +286,11 @@ impl<N: Network> Network for Writers<N> {
                     self.back(&mut request.client, &mut request.id);
                 }
             }
+            Packet::Underway { requests, .. } => {
+                for (client, id) in requests {
+                    self.back(client, id);
+                }
+            }
             _ => {}
         }
         Ok(packet)
@@ -293,5 +298,9 @@ impl<N: Network> Network for Writers<N> {
 
     fn host(&self, address: &Address) -> String {
         self.inner.host(address)
+    }
+
+    fn moving(&self, address: &Address) -> Option<paros_consensus::links::Moving> {
+        self.inner.moving(address)
     }
 }

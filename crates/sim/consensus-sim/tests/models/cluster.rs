@@ -43,6 +43,7 @@ follows! {
     grid: RECOVERED, AHEAD;
     proxies: RECOVERED, AHEAD;
     lost_proxy: RECOVERED, AHEAD;
+    slow_links: RECOVERED, AHEAD;
     lost_member: RECOVERED, AHEAD, FILLED;
     lost_member_direct: RECOVERED, AHEAD, FILLED;
     compartments: RECOVERED, AHEAD;

@@ -260,7 +260,8 @@ fn is_answer(packet: &Packet) -> bool {
         | Packet::NotLeader { .. }
         | Packet::FromMatchmaker(_)
         | Packet::Answer { .. }
-        | Packet::Reply(_) => true,
+        | Packet::Reply(_)
+        | Packet::Underway { .. } => true,
         Packet::Peer { .. }
         | Packet::ToMatchmaker { .. }
         | Packet::Read { .. }
@@ -442,5 +443,9 @@ impl<N: Network> Network for Hears<N> {
 
     fn host(&self, address: &Address) -> String {
         self.inner.host(address)
+    }
+
+    fn moving(&self, address: &Address) -> Option<paros_consensus::links::Moving> {
+        self.inner.moving(address)
     }
 }

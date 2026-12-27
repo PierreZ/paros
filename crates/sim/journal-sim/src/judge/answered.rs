@@ -1,5 +1,8 @@
 //! The judge of prompt answers: once the journal is steady, every write and
-//! every read is answered within one call timeout.
+//! every read is answered, with no call timeout of silence
+//! (`Tunables::call_timeout` of paros-journal) before its answer. The time while
+//! the data of the call still moves does not count: on a slow link a large
+//! write takes longer, and that is no fault of the journal.
 //!
 //! After the faults stop, the journal settles in one leader
 //! ([`Settle`]), each batcher, unbatcher, proxy leader and replica runs
@@ -12,8 +15,8 @@
 //! members that its handle heard of first, until a node that serves gives
 //! the page. A send of a write or of a read in that time (its
 //! first send, or a send again of a call that ended `Unknown` before) that
-//! ends [`Answer::Unknown`] (no answer within the call timeout of its
-//! handle) is red: the journal was steady and still did not answer.
+//! ends [`Answer::Unknown`] (nothing moved for the call timeout of its
+//! handle, and no answer came) is red: the journal was steady and still did not answer.
 //!
 //! A call sent before the journal settled, or whose leadership ended
 //! before it was answered, is not judged: a change of leader may cost a
@@ -70,7 +73,7 @@ impl Judge for Answered {
                         event.seq,
                         format!(
                             "{kind} {} was sent while the journal was settled in one leadership, \
-                             and it got no answer within the call timeout",
+                             and it got no answer before the call timeout",
                             call.0
                         ),
                     );

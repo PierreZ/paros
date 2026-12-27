@@ -220,6 +220,10 @@ mod tests {
         fn host(&self, address: &Address) -> String {
             address.0.clone()
         }
+
+        fn moving(&self, _address: &Address) -> Option<paros_consensus::links::Moving> {
+            None
+        }
     }
 
     /// Node 1 of a journal of `nodes` nodes, just after it campaigned.

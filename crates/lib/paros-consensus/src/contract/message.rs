@@ -8,6 +8,7 @@ use std::fmt;
 
 use crate::journal::state::JournalState;
 use crate::journal::{ClientId, Command};
+use crate::links::Moving;
 use crate::membership::{AcceptorConfig, ProxyId, ReaderId, ReplicaId};
 use crate::types::{Ballot, NodeId, Slot};
 
@@ -722,6 +723,10 @@ pub enum Message {
         ballot: Ballot,
         /// The heartbeat's number, echoed.
         beat: u64,
+        /// The links between the proxy leader and the acceptors of its open
+        /// rounds, while data still moves on one of them ([`crate::links`]).
+        /// The leader does not see those links.
+        moving: Option<Moving>,
     },
 }
 

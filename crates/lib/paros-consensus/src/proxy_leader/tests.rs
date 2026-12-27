@@ -642,6 +642,7 @@ fn a_proxy_answers_a_beat_and_no_older_one() {
             from: ProxyId(2),
             ballot: ballot(2, 1),
             beat: 1,
+            moving: None,
         };
         assert_eq!(answer.sender(), Party::Proxy(ProxyId(2)));
         assert_eq!(answer.kind(), "ProxyHeartbeatAck");

@@ -202,9 +202,6 @@ impl Until {
     }
 }
 
-/// How long a client waits for one answer.
-const CALL_TIMEOUT: Duration = Duration::from_secs(3);
-
 /// How long the journal may take, once the faults stop, to settle and take
 /// writes again (the liveness rule of the quiet tail). The last reads come
 /// after it and are bounded only by [`LAST_READS_STALL`].
@@ -603,7 +600,7 @@ impl Client<'_> {
             },
         );
         let moves_before = self.ctx.shards().counts().moves_done;
-        let answer = self.journal.call(call, op, CALL_TIMEOUT).await;
+        let answer = self.journal.call(call, op).await;
         // A shard move (of the nodes or of the matchmakers) that ended
         // while the call was out: the call crossed a move.
         if self.ctx.shards().counts().moves_done > moves_before {
@@ -1710,7 +1707,7 @@ impl Operator<'_> {
         for class in inputs::of_change(&change, &self.belief) {
             self.registry.record(now_ms(self.ctx), Event::Input(class));
         }
-        let answer = self.journal.change(&change, CALL_TIMEOUT).await;
+        let answer = self.journal.change(&change).await;
         match (&change, &answer) {
             (
                 Change::Members,
@@ -2631,8 +2628,9 @@ fn record_pause(ctx: &SimContext, system: &dyn System, pause: Event) {
 /// The one write that [`settle`] asks for while a spare is not whole.
 #[async_trait]
 pub trait OneWrite: Send {
-    /// Tries to write to the journal until `end`, in milliseconds of
-    /// simulated time. A write that gets no answer fails nothing.
+    /// Tries to write to the journal, and starts nothing after `end`, in
+    /// milliseconds of simulated time. A write that gets no answer fails
+    /// nothing.
     async fn try_write(&mut self, end: u64);
 }
 
@@ -2839,7 +2837,7 @@ pub async fn settle(
         for node in judge.to_retire() {
             if let Ok(node) = u16::try_from(node.0) {
                 let change = Change::Retire(TaskId(node));
-                let answer = journal.change(&change, CALL_TIMEOUT).await;
+                let answer = journal.change(&change).await;
                 unknown |= answer == ChangeAnswer::Refused("unknown member");
                 registry.record(now_ms(ctx), Event::Change { change, answer });
             }
@@ -2849,7 +2847,7 @@ pub async fn settle(
         // operator reads it, and asks again at the next poll.
         if unknown {
             let change = Change::Members;
-            let answer = journal.change(&change, CALL_TIMEOUT).await;
+            let answer = journal.change(&change).await;
             registry.record(now_ms(ctx), Event::Change { change, answer });
         }
         // A move names a spare only once it reports a whole store
@@ -2863,11 +2861,14 @@ pub async fn settle(
         }
         // A spare that is not whole may wait for the journal to choose
         // more slots ([`Settle::spares_not_whole`]): the tail tries one
-        // write, within one call time. A write that gets no answer fails
+        // write, for the time of one silent call. A write that gets no answer fails
         // nothing here: the next poll names what is still open, and the
         // write after the settle must be acknowledged.
         if !judge.spares_not_whole().is_empty() {
-            let call = u64::try_from(CALL_TIMEOUT.as_millis()).unwrap_or(u64::MAX);
+            let call = paros_journal::config::Tunables::DEFAULT
+                .call_timeout
+                .as_millis();
+            let call = u64::try_from(call).unwrap_or(u64::MAX);
             writer.try_write(end.min(now_ms(ctx) + call)).await;
         }
         let _ = ctx.time().sleep(PAUSE).await;
@@ -2886,7 +2887,7 @@ async fn book_again(
     spare: TaskId,
     tail: &mut Tail,
 ) -> Option<TaskId> {
-    let answer = journal.change(&Change::Members, CALL_TIMEOUT).await;
+    let answer = journal.change(&Change::Members).await;
     registry.record(
         now_ms(ctx),
         Event::Change {
@@ -2920,7 +2921,7 @@ async fn book_again(
             since,
             members: chosen,
         };
-        let answer = journal.change(&change, CALL_TIMEOUT).await;
+        let answer = journal.change(&change).await;
         let started = matches!(answer, ChangeAnswer::Started(_));
         if started {
             assert_sometimes!(true, "journal-sim: a node that left is booked again");

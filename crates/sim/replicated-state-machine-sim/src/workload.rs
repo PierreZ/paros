@@ -189,13 +189,13 @@ struct OneBlock<'a> {
 }
 
 impl OneBlock<'_> {
-    async fn call(&mut self, op: &Operation, timeout: Duration) -> Answer {
+    async fn call(&mut self, op: &Operation) -> Answer {
         self.calls += 1;
-        self.journal.call(CallId(self.calls), op, timeout).await
+        self.journal.call(CallId(self.calls), op).await
     }
 
     /// Writes one block at `seq` as `leader`.
-    async fn write(&mut self, leader: LeaderUuid, seq: Seq, timeout: Duration) {
+    async fn write(&mut self, leader: LeaderUuid, seq: Seq) {
         let block = Block {
             n: seq.0 + 1,
             prev: Digest::EMPTY,
@@ -207,18 +207,17 @@ impl OneBlock<'_> {
             seq,
             blocks: vec![block],
         };
-        self.call(&write, timeout).await;
+        self.call(&write).await;
     }
 }
 
 #[async_trait]
 impl OneWrite for OneBlock<'_> {
-    async fn try_write(&mut self, end: u64) {
-        let timeout = Duration::from_millis(end.saturating_sub(now_ms(self.ctx)));
+    async fn try_write(&mut self, _end: u64) {
         if self.writers == Writers::Many {
             // Zero is the unset uuid. The journal takes the write at its
             // end, whatever position it names.
-            return self.write(LeaderUuid(0), Seq(0), timeout).await;
+            return self.write(LeaderUuid(0), Seq(0)).await;
         }
         let new = LeaderUuid(self.ctx.random().random::<u128>().max(1));
         // The refusal names the writer, and the next call replaces it.
@@ -228,20 +227,15 @@ impl OneWrite for OneBlock<'_> {
                 new: Some(new),
                 old,
             };
-            match self.call(&lead, timeout).await {
+            match self.call(&lead).await {
                 Answer::LeaderRefused(view) => old = view.leader,
                 Answer::Leader(view) => {
-                    return self.write(new, view.next_seq, timeout).await;
+                    return self.write(new, view.next_seq).await;
                 }
                 _ => return,
             }
         }
     }
-}
-
-/// The time now, in milliseconds of simulated time.
-fn now_ms(ctx: &SimContext) -> u64 {
-    u64::try_from(ctx.time().now().as_millis()).unwrap_or(u64::MAX)
 }
 
 #[async_trait]
