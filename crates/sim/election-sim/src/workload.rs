@@ -272,7 +272,7 @@ impl Workload for ElectionWorkload {
         let registry = Registry::of(ctx.state());
         let work = Work::of(ctx);
         // The members start after this. It is a part of the work: a journal that lost
-        // its only batcher takes no record before the faults stop, and `until_done`
+        // its only batcher may take no record before the faults stop, and `until_done`
         // says when they did.
         let starts = async {
             // This break shows only when every register is in force at the start.
