@@ -361,6 +361,22 @@ paros for a change of members, a disk fault or a compaction is paper-silent.
   changes no safety rule: a batcher orders nothing, and the client table runs each request once
   (D9). Check: the judge `silent batchers` of journal-sim, red with the control
   `WriterBreak::ForgetsSilence`.
+- **D21. A proxy leader, a batcher or an unbatcher moves under its index, with a generation.** SRSM
+  §3.1 says that failures are "mitigated by fast reconfiguration", and gives no way to replace a
+  machine of these three roles; frankenpaxos has fixed lists. paros-journal: the **generation** of a place counts the
+  machines that had it, and the highest one wins (`config/places.rs`). The journal controller
+  names a helper that answered no ask for `Tunables::helper_silence`. The program that runs the
+  journal starts the next one elsewhere and tells its tasks and its handles, which change the
+  address while they run (`JournalConfig::move_helper`). A message of a proxy leader also carries
+  its place (`Packet::FromProxy`), so that an acceptor answers the sender, as in the paper, also when
+  its own list is old. Why: with no replacement, the lost machines add up until no batcher is
+  left. The number of helpers, the pair rule (D1) and the ballots do not change. The choice
+  changes no safety rule: a helper holds no state that survives a crash, so a new one is a restart at another
+  address. Two that run under one index are safe: each decides a round only on a Phase-2 quorum
+  of votes that it got itself, and the client table runs each request once (D9). A task with an old list
+  loses time, since its packets go to a machine that is gone. Check: journal-sim loses these
+  tasks for good and moves them while the clients write; its judge `places` is red with the
+  control `Break::KeepsOldList`.
 
 ## Matchmaker Paxos
 

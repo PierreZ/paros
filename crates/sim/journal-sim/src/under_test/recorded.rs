@@ -43,6 +43,8 @@ use paros_consensus::{Message, NodeId, Slot, Storage as _, WriteOp};
 use paros_journal::config::Address;
 use paros_journal::ports::{LearnedStorage, Network, Records, Scrub, Storage};
 use paros_journal::wire::{ClientAnswer, ClientCall, Feedback, Packet};
+
+use super::helpers::Program;
 use paros_journal_moonpool::PacketTooLarge;
 use paros_journal_moonpool::storage::{NodeImage, NodeRecord};
 
@@ -637,13 +639,18 @@ impl<N: Network> Network for Ordered<N> {
 /// The network of a task or a client, checked: a packet larger than one
 /// frame of the runtime ([`PacketTooLarge`]) would be lost on every try,
 /// so it fails the seed. Every packet of a correct journal fits its frame.
+/// Its program sees each packet to a helper that moved, for the judge of the
+/// places ([`crate::judge::places`]).
 pub struct Framed<N> {
     /// The network.
     pub inner: N,
+    /// The program that the task or the client runs in.
+    pub program: Program,
 }
 
 impl<N: Network> Network for Framed<N> {
     async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
+        self.program.sends(to, &packet);
         let sent = self.inner.send(to, packet).await;
         if let Err(error) = &sent
             && let Some(too_large) = error

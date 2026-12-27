@@ -33,14 +33,21 @@
 //! (`AcceptorConfig::endpoints`), so the matchmakers record them with the
 //! configuration, and each task learns where a new node is from the
 //! configurations it sees ([`AddressBook`]).
+//!
+//! **A helper moves** (#2286 (replace dead roles)). A batcher, an unbatcher
+//! or a proxy leader keeps nothing, so another machine takes its place under
+//! the same index. The program tells its running tasks and handles with
+//! [`JournalConfig::move_helper`], and no task restarts ([`Places`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::Duration;
 
 mod address_book;
+mod places;
 
 pub use address_book::{AddressBook, address_of, endpoint_of};
+pub use places::{Place, Places};
 
 use paros_consensus::Config;
 use paros_consensus::journal::{ClientAddress, JournalId, Op, Request};
@@ -108,6 +115,7 @@ pub const WINDOW_BYTES: u64 = 8 << 20;
 
 /// One task of a journal: the consensus role that it runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Role {
     /// A node: a `ColocatedNode` of paros-consensus. It votes (it is an
     /// acceptor), it can lead, and it answers the calls of a handle.
@@ -240,6 +248,17 @@ pub struct Tunables {
     /// asks every task for its feedback and evaluates its rules once.
     /// Floor: above zero.
     pub controller_tick: Duration,
+    /// How long a batcher, an unbatcher or a proxy leader leaves the asks of
+    /// a journal controller with no answer before the controller calls it
+    /// silent ([`Observer::decided`](crate::task::Observer::decided)): the
+    /// program may then start it on another machine. It keeps no data, so a
+    /// shorter time only starts it again more often. Floor: two beats of a
+    /// controller.
+    pub helper_silence: Duration,
+    /// As [`Tunables::helper_silence`], for a replica. A new replica copies
+    /// the whole log, so a machine that only restarts keeps its replica.
+    /// Floor: [`Tunables::helper_silence`].
+    pub replica_silence: Duration,
     /// The most records one write carries. A node drops a batch whose
     /// writes carry more ([`Tunables::fits_batch`]), and a read page carries at most this many records. Floor: above
     /// zero.
@@ -357,6 +376,8 @@ impl Tunables {
         held_calls: 4096,
         handover_stall_ticks: 100,
         controller_tick: Duration::from_millis(250),
+        helper_silence: Duration::from_secs(10),
+        replica_silence: Duration::from_mins(1),
         write_records: 1024,
         write_bytes: 10_000_000,
         batch_requests: 16,
@@ -447,6 +468,14 @@ impl Tunables {
         assert!(
             !self.controller_tick.is_zero(),
             "a controller beat is above zero"
+        );
+        assert!(
+            self.helper_silence >= 2 * self.controller_tick,
+            "a helper has two beats of a controller to answer"
+        );
+        assert!(
+            self.replica_silence >= self.helper_silence,
+            "a replica has the time of a helper to answer"
         );
         assert!(self.write_records > 0, "a write carries a record");
         assert!(self.write_bytes > 0, "a write carries a byte");
@@ -544,6 +573,10 @@ pub struct JournalConfig {
     pub limits: Limits,
     /// The tunables of the loops.
     pub tunables: Tunables,
+    /// The later places of the batchers, the unbatchers and the proxy
+    /// leaders ([`JournalConfig::move_helper`]); the lists above are where
+    /// they start. The clones of a configuration share it.
+    pub places: Places,
 }
 
 /// How many copies of its data a journal keeps. Its first configuration
@@ -603,6 +636,7 @@ impl JournalConfig {
                 ..Limits::DEFAULT
             },
             tunables: Tunables::DEFAULT,
+            places: Places::default(),
         };
         assert!(!config.nodes.is_empty(), "a journal has a node");
         assert!(!config.matchmakers.is_empty(), "a journal has a matchmaker");
@@ -732,11 +766,12 @@ impl JournalConfig {
     /// §3.1), each by its index. Every configuration of the journal names
     /// as many: the first one, and each one that a move or the controller
     /// makes from it. A journal runs no proxy leader alone: zero, or two
-    /// or more (a configuration deploys no role alone). The list is fixed
-    /// for the life of the journal: each configuration in force carries
-    /// its count, and the controller orders a move with the count of the
-    /// configuration in force, so a restart with another list is refused
-    /// by the controller's check on each order.
+    /// or more (a configuration deploys no role alone). Their number
+    /// is fixed for the life of the journal: each configuration in force
+    /// carries it, and the controller orders a move with the count of the
+    /// configuration in force, so a restart with another number is refused
+    /// by the controller's check on each order. A proxy leader keeps its
+    /// index when it moves ([`JournalConfig::move_helper`]).
     ///
     /// # Panics
     ///
@@ -867,7 +902,41 @@ impl JournalConfig {
             .collect()
     }
 
-    /// The address of `role`, if the journal has it.
+    /// Tells every task and every handle that got a clone of this
+    /// configuration that `role` runs at `place`. Returns whether that is
+    /// news: a place of a generation that is not above the known one changes
+    /// nothing, and so does a role that is not a batcher, an unbatcher or a
+    /// proxy leader of the journal. A node or a matchmaker moves with a
+    /// change of members, and a replica holds data that a move must not
+    /// lose.
+    ///
+    /// The tasks do not restart: each reads the place again when it next
+    /// sends to the role.
+    #[must_use]
+    pub fn move_helper(&self, role: Role, place: Place) -> bool {
+        let moves = matches!(
+            role,
+            Role::Batcher(_) | Role::Unbatcher(_) | Role::ProxyLeader(_)
+        );
+        let known = self.place(role).filter(|_| moves);
+        if known.is_none_or(|known| place.generation <= known.generation) {
+            return false;
+        }
+        self.places.set(role, place);
+        true
+    }
+
+    /// Where `role` runs, as far as this configuration knows, if the journal
+    /// has it: the place of the highest generation
+    /// ([`JournalConfig::move_helper`]), or its first address.
+    #[must_use]
+    pub fn place(&self, role: Role) -> Option<Place> {
+        let first = self.address(role)?;
+        let moved = self.places.get(role);
+        Some(moved.unwrap_or_else(|| Place::first(first.clone())))
+    }
+
+    /// The first address of `role`, if the journal has it.
     #[must_use]
     pub fn address(&self, role: Role) -> Option<&Address> {
         match role {

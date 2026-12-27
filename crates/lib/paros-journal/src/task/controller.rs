@@ -29,6 +29,10 @@
 mod handover;
 #[cfg(test)]
 mod owners;
+mod silence;
+
+use silence::Silence;
+pub use silence::Silent;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -54,16 +58,21 @@ pub struct Observer<M, D> {
     /// What the rules wait for goes to
     /// [`numbers::HOLDING`](crate::numbers::HOLDING).
     pub metrics: M,
-    /// Gets the decision of each beat.
+    /// Gets the decision of each beat, and the helpers and the replicas that
+    /// do not answer ([`Tunables::helper_silence`]). The rules do nothing
+    /// for these: the program may start each one on another machine, and say so with
+    /// [`JournalConfig::move_helper`].
+    ///
+    /// [`Tunables::helper_silence`]: crate::config::Tunables::helper_silence
     pub decided: D,
 }
 
-impl<M: Metrics> Observer<M, fn(&Decision)> {
+impl<M: Metrics> Observer<M, fn(&Decision, &Silent)> {
     /// One that only records `metrics`.
     pub fn of(metrics: M) -> Self {
         Self {
             metrics,
-            decided: |_| {},
+            decided: |_, _| {},
         }
     }
 }
@@ -129,7 +138,7 @@ where
     C: Clock,
     R: Random,
     M: Metrics + Clone,
-    D: Fn(&Decision),
+    D: Fn(&Decision, &Silent),
 {
     let Some(me) = config.controllers.get(&id).cloned() else {
         return Err(TaskError::NotInJournal(Role::Controller(id)));
@@ -142,9 +151,9 @@ where
     let beat = config.tunables.controller_tick;
     let mut controller = Controller::new(config, id, me, network, &random, policy);
     let mut holding = Holding::new(observer.metrics);
-    let mut decides = |decision: &Decision| {
+    let mut decides = |(decision, silent): (Decision, Silent)| {
         holding.set(decision.kind());
-        (observer.decided)(decision);
+        (observer.decided)(&decision, &silent);
     };
     let mut next_beat = clock.now();
     loop {
@@ -152,7 +161,7 @@ where
         // A due beat goes first: `first` polls the network before the clock,
         // so steady feedback would otherwise starve the beats.
         if wait.is_zero() {
-            decides(&controller.beat(&random).await);
+            decides(controller.beat(&random).await);
             next_beat = next_beat_after(next_beat, beat, clock.now());
             continue;
         }
@@ -161,7 +170,7 @@ where
                 controller.take(packet.map_err(TaskError::Network)?).await;
             }
             First::Right(()) => {
-                decides(&controller.beat(&random).await);
+                decides(controller.beat(&random).await);
                 next_beat = next_beat_after(next_beat, beat, clock.now());
             }
         }
@@ -247,6 +256,8 @@ struct Controller<'a, N> {
     /// The newest ask that each sender answered: the view keeps the
     /// feedback of a sender in the order of the asks ([`Self::in_order`]).
     answered: BTreeMap<Sender, u64>,
+    /// The asks that each helper and each replica answered.
+    silence: Silence,
     /// The move that the rules order since the last beat: only this move
     /// may leave ([`Self::send_proven`]).
     ordered: Option<Move>,
@@ -365,6 +376,7 @@ impl<'a, N: Network> Controller<'a, N> {
             asked: first_ask,
             first_ask,
             answered: BTreeMap::new(),
+            silence: Silence::default(),
             ordered: None,
             booked: BTreeMap::new(),
             called: BTreeMap::new(),
@@ -484,15 +496,26 @@ impl<'a, N: Network> Controller<'a, N> {
                 }
             }
             Packet::Feedback {
-                feedback: Feedback::Proxy(feedback),
-                ..
-            } if usize::try_from(feedback.id.0)
-                .is_ok_and(|index| index < self.config.proxy_leaders.len()) =>
-            {
-                // Rule 2 reads it: a proxy leader that works above the
-                // leader keeps the leader.
-                self.view.observe_proxy(feedback);
+                ask,
+                feedback:
+                    Feedback::Proxy {
+                        proxy: feedback,
+                        generation,
+                    },
+            } => {
+                let index = usize::try_from(feedback.id.0).unwrap_or(usize::MAX);
+                if index < self.config.proxy_leaders.len() && self.sent(ask) {
+                    self.silence
+                        .heard(Role::ProxyLeader(index), generation, ask);
+                    // Rule 2 reads it: a proxy leader that works above the
+                    // leader keeps the leader.
+                    self.view.observe_proxy(feedback);
+                }
             }
+            Packet::Feedback {
+                ask,
+                feedback: Feedback::Alive { role, generation },
+            } if self.sent(ask) => self.silence.heard(role, generation, ask),
             Packet::Feedback {
                 ask,
                 feedback: Feedback::Matchmaker(feedback),
@@ -601,6 +624,11 @@ impl<'a, N: Network> Controller<'a, N> {
         self.view.observe_matchmaker(feedback);
     }
 
+    /// Whether this run sent the ask `ask`.
+    fn sent(&self, ask: u64) -> bool {
+        (self.first_ask..=self.asked).contains(&ask)
+    }
+
     /// Whether the feedback of `sender` to the ask `ask` is no older than
     /// the last one that the view took from it; its ask is remembered. The
     /// network can deliver an answer late, and the view takes the feedback
@@ -609,7 +637,7 @@ impl<'a, N: Network> Controller<'a, N> {
     /// again. An ask that this run did not send comes from an earlier run at
     /// the same address, and says nothing about now.
     fn in_order(&mut self, sender: Sender, ask: u64) -> bool {
-        if !(self.first_ask..=self.asked).contains(&ask) {
+        if !self.sent(ask) {
             return false;
         }
         let newest = self.answered.entry(sender).or_insert(ask);
@@ -625,8 +653,9 @@ impl<'a, N: Network> Controller<'a, N> {
     }
 
     /// One beat: age the view, ask every task again, and carry the order
-    /// of the rules, if any. Returns what the rules decided.
-    async fn beat(&mut self, random: &impl Random) -> Decision {
+    /// of the rules, if any. Returns what the rules decided, and the tasks
+    /// that no rule replaces and that do not answer.
+    async fn beat(&mut self, random: &impl Random) -> (Decision, Silent) {
         self.view.tick();
         self.end_passed_bookings();
         self.beat_handover(random).await;
@@ -635,14 +664,27 @@ impl<'a, N: Network> Controller<'a, N> {
             reply_to: self.me.clone(),
             ask: self.asked,
         };
+        let others = self.silence.asks(self.config, self.asked);
         let tasks = self
             .addresses
             .nodes()
             .values()
-            .chain(self.addresses.matchmakers().values())
-            .chain(&self.config.proxy_leaders);
+            .chain(self.addresses.matchmakers().values());
         for address in tasks {
             let _ = self.network.send(address, ask.clone()).await;
+        }
+        for role in others {
+            // A task can move while the packets before this one leave.
+            if let Some(place) = self.config.place(role) {
+                let _ = self.network.send(&place.address, ask.clone()).await;
+            }
+        }
+        let silent = self.silence.silent(&self.config.tunables, self.asked);
+        if !silent.is_empty() {
+            probe!(
+                reachable,
+                "paros-journal: controller: finds a helper or a replica silent"
+            );
         }
         let spares = self.spares();
         if moonpool_buggify::shard::is_active() {
@@ -667,7 +709,7 @@ impl<'a, N: Network> Controller<'a, N> {
         }
         self.pass_leader_fence();
         self.follow(decision.clone()).await;
-        decision
+        (decision, silent)
     }
 
     /// Carries what the rules decided at this beat. The move of an earlier
@@ -1843,6 +1885,50 @@ mod tests {
         };
         take(&mut controller, ask);
         assert!(controller.network.0.borrow().is_empty());
+    }
+
+    /// The controller names the helpers and the replicas that answer none of its
+    /// asks for a whole window. An answer to an ask of an earlier run of the
+    /// controller says nothing of now.
+    #[test]
+    fn a_controller_names_the_tasks_that_do_not_answer() {
+        let mut config = journal()
+            .with_batchers(
+                ["b-0", "b-1", "b-2"].map(Address::from),
+                ["u-0", "u-1"].map(Address::from),
+            )
+            .with_replicas(["r-0", "r-1"].map(Address::from));
+        let window = config.tunables.controller_tick * 4;
+        config.tunables.helper_silence = window;
+        config.tunables.replica_silence = window;
+        let mut controller = controller(&config);
+        let alive = |ask, role| Packet::Feedback {
+            ask,
+            feedback: Feedback::Alive {
+                role,
+                generation: 1,
+            },
+        };
+        let live = [Role::Batcher(0), Role::Unbatcher(0), Role::Replica(0)];
+        let mut silent = Silent::new();
+        for _ in 0..5 {
+            assert!(silent.is_empty(), "too early: {silent:?}");
+            (_, silent) = done(controller.beat(&Counter::default()));
+            let asked = controller.asked;
+            for role in live {
+                take(&mut controller, alive(asked, role));
+            }
+            let earlier = controller.first_ask - 1;
+            take(&mut controller, alive(earlier, Role::Batcher(1)));
+            take(&mut controller, alive(asked + 1, Role::Batcher(2)));
+        }
+        let named = [
+            Role::Batcher(1),
+            Role::Batcher(2),
+            Role::Unbatcher(1),
+            Role::Replica(1),
+        ];
+        assert_eq!(silent, named.map(|role| (role, 1)).into());
     }
 
     /// A matchmaker that joined the journal under a new id announces

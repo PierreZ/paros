@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use journal_sim::event::store::NodeWrite;
 use journal_sim::event::{
-    AcceptorId, Ballot, CallId, ClientId, DamagedRecord, Event, JournalRef, LeadReport,
+    AcceptorId, Ballot, CallId, ClientId, DamagedRecord, Event, HelperRef, JournalRef, LeadReport,
     MatchmakerRef, MatchmakerReport, NodeReport, Registry, Stamped, VoteRecord,
 };
 use journal_sim::judge::settle::{STEADY_WINDOWS, Settle};
@@ -4944,6 +4944,7 @@ impl History {
                 connection: 0,
                 wire: (request, 0),
                 batcher,
+                generation: 1,
                 batchers: 2,
                 resend: Duration::from_millis(RESEND_MS),
                 at: Duration::from_millis(time_ms),
@@ -5096,4 +5097,126 @@ fn a_refusal_that_names_a_uuid_that_nobody_claimed_is_red() {
         Answer::Refused(view(L2, 3, 0)),
     );
     h.assert_red("views", at, "which no SetLeader named");
+}
+
+/// The unbatcher that moves in the histories of the places.
+const MOVES: HelperRef = HelperRef {
+    role: "unbatcher",
+    index: 1,
+};
+
+impl History {
+    fn moved(&mut self, generation: u64) -> u64 {
+        self.push(Event::HelperMoved {
+            helper: MOVES,
+            generation,
+        })
+    }
+
+    fn told(&mut self, program: u64, generation: u64) -> u64 {
+        self.push(Event::HelperTold {
+            program,
+            helper: MOVES,
+            generation,
+        })
+    }
+
+    fn sends_to(&mut self, program: u64, generation: u64) -> u64 {
+        self.push(Event::ToHelper {
+            program,
+            helper: MOVES,
+            generation,
+        })
+    }
+}
+
+#[test]
+fn a_program_that_was_not_told_sends_to_the_old_place() {
+    let mut h = History::default();
+    h.moved(2);
+    h.sends_to(1, 1);
+    h.told(1, 2);
+    h.sends_to(1, 2);
+    // Another program hears later, and a place can be news before it is told.
+    h.sends_to(2, 1);
+    h.moved(3);
+    h.sends_to(1, 2);
+    h.told(1, 3);
+    h.sends_to(1, 3);
+    h.assert_green();
+}
+
+#[test]
+fn a_packet_to_a_place_known_to_be_old_is_red() {
+    let mut h = History::default();
+    h.moved(2);
+    h.told(1, 2);
+    let at = h.sends_to(1, 1);
+    h.assert_red(
+        "places",
+        at,
+        "sent a packet to the old place 1 of unbatcher 1",
+    );
+}
+
+#[test]
+fn a_helper_that_moves_twice_for_one_loss_is_red() {
+    let mut h = History::default();
+    h.moved(2);
+    let at = h.moved(2);
+    h.assert_red("places", at, "moved to generation 2 after 2");
+}
+
+#[test]
+fn a_place_that_nobody_booked_is_red() {
+    let mut h = History::default();
+    let at = h.told(1, 2);
+    h.assert_red("places", at, "which is booked at 1");
+}
+
+/// A batcher that moved is another machine: the silence of the old one does
+/// not count against it.
+#[test]
+fn a_copy_to_the_new_place_of_a_silent_batcher_is_green() {
+    let mut h = silent_batcher();
+    h.push_at(
+        1600,
+        Event::Copy {
+            connection: 0,
+            wire: (2, 0),
+            batcher: 0,
+            generation: 2,
+            batchers: 2,
+            resend: Duration::from_millis(RESEND_MS),
+            at: Duration::from_millis(1600),
+            waits: 0,
+        },
+    );
+    h.assert_green();
+}
+
+/// The reply to a copy that went to the old place of a batcher says nothing of
+/// the new one, which stays silent.
+#[test]
+fn a_reply_from_the_old_place_does_not_end_the_silence_of_the_new_one() {
+    let copy = |time_ms, request, batcher, generation| Event::Copy {
+        connection: 0,
+        wire: (request, 0),
+        batcher,
+        generation,
+        batchers: 2,
+        resend: Duration::from_millis(RESEND_MS),
+        at: Duration::from_millis(time_ms),
+        waits: 0,
+    };
+    let mut h = History::default();
+    // Request 1 goes to batcher 0, which moves then and leaves request 2 with
+    // no reply. Batcher 1 answers.
+    h.push_at(1000, copy(1000, 1, 0, 1));
+    h.push_at(1010, copy(1010, 2, 0, 2));
+    h.push_at(1510, copy(1510, 2, 1, 1));
+    h.replied(1520, 2);
+    h.replied(1530, 1);
+    let at = h.push_at(1540, copy(1540, 3, 0, 2));
+    h.assert_red("silent batchers", at, "had no reply, and batcher 1 answers");
 }

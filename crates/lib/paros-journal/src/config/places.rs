@@ -1,0 +1,137 @@
+//! The places of the helpers of a journal: where each batcher, unbatcher and
+//! proxy leader runs now (#2286 (replace dead roles)).
+//!
+//! A helper keeps no protocol state, so another machine can take its place
+//! under the same index: no acceptor moves, and no ballot changes. The
+//! machines that had the place are counted: the count is the **generation**
+//! of the place ([`Place::generation`]), and the highest generation wins. A
+//! task that knows an old place loses time (its packet goes to a task that
+//! does not answer, and is sent again), never safety.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use super::{Address, Role};
+
+/// Where a helper of a journal runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Place {
+    /// How many machines had this place, this one included: 1 for the place
+    /// that the journal starts with ([`Place::first`]).
+    pub generation: u64,
+    /// The address of the task there.
+    pub address: Address,
+}
+
+impl Place {
+    /// The first place of a helper, at `address`.
+    #[must_use]
+    pub fn first(address: Address) -> Self {
+        Self {
+            generation: 1,
+            address,
+        }
+    }
+}
+
+/// The places that a program learned while its tasks run, by role. A clone
+/// is the same list: a program that gives one
+/// [`JournalConfig`](super::JournalConfig) to all its tasks and handles of a
+/// journal tells them all of a new place with one call
+/// ([`JournalConfig::move_helper`](super::JournalConfig::move_helper)). Two
+/// configurations that a program builds apart share nothing.
+#[derive(Clone, Debug, Default)]
+pub struct Places(Arc<Mutex<BTreeMap<Role, Place>>>);
+
+impl Places {
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<Role, Place>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The learned place of `role`, if any.
+    pub(super) fn get(&self, role: Role) -> Option<Place> {
+        self.lock().get(&role).cloned()
+    }
+
+    /// Keeps `place` for `role`.
+    pub(super) fn set(&self, role: Role, place: Place) {
+        self.lock().insert(role, place);
+    }
+}
+
+impl PartialEq for Places {
+    fn eq(&self, other: &Self) -> bool {
+        // One lock at a time: the two can be the same list.
+        let mine = self.lock().clone();
+        mine == *other.lock()
+    }
+}
+
+impl Eq for Places {}
+
+#[cfg(test)]
+mod tests {
+    use paros_consensus::NodeId;
+    use paros_consensus::journal::JournalId;
+    use paros_consensus::membership::MatchmakerId;
+
+    use super::*;
+    use crate::config::JournalConfig;
+
+    fn journal() -> JournalConfig {
+        let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        JournalConfig::new(JournalId(1), nodes, matchmakers)
+            .with_batchers(["batcher-0", "batcher-1"].map(Address::from), [])
+            .with_replicas(["replica-0", "replica-1"].map(Address::from))
+    }
+
+    fn place(generation: u64, address: &str) -> Place {
+        let address = Address::from(address);
+        Place {
+            generation,
+            address,
+        }
+    }
+
+    #[test]
+    fn the_highest_generation_wins_in_every_clone() {
+        let config = journal();
+        let (role, other) = (Role::Batcher(1), Role::Batcher(0));
+        let task = config.clone();
+        assert_eq!(task.place(role), Some(place(1, "batcher-1")));
+
+        assert!(config.move_helper(role, place(3, "third")));
+        // The second machine is told late, the third one twice.
+        assert!(!config.move_helper(role, place(2, "second")));
+        assert!(!config.move_helper(role, place(3, "another third")));
+        assert_eq!(task.place(role), Some(place(3, "third")));
+        assert_eq!(task.place(other), Some(place(1, "batcher-0")));
+        // The program that starts a task gives it its first address.
+        assert_eq!(config.address(role), Some(&Address::from("batcher-1")));
+
+        // A configuration that is built apart learns nothing.
+        assert_eq!(journal().place(role), Some(place(1, "batcher-1")));
+        assert_ne!(journal(), config);
+        assert_eq!(task, config);
+    }
+
+    #[test]
+    fn only_a_helper_of_the_journal_moves() {
+        let config = journal();
+        for role in [
+            Role::Batcher(2),
+            Role::Unbatcher(0),
+            Role::ProxyLeader(0),
+            Role::Replica(0),
+            Role::Node(NodeId(1)),
+        ] {
+            assert!(!config.move_helper(role, place(2, "new")), "{role:?}");
+        }
+        assert_eq!(config, journal());
+        // The place of a role that has another way to move is its address.
+        assert_eq!(config.place(Role::Replica(0)), Some(place(1, "replica-0")));
+        assert_eq!(config.place(Role::Unbatcher(0)), None);
+    }
+}

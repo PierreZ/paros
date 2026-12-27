@@ -91,6 +91,10 @@ leader of paros handles three as proposer and learner, and its node also votes (
   leader hands no round to one while another one answered a newer beat. It gets slots again once
   it answers the newest beat too. The leader skips in every other round, so
   that a slot also gets past a proxy that answers first and reaches no acceptor (`node/proxies.rs`, D14 of [`paper-departures.md`](../../design/paper-departures.md)).
+- **A proxy whose machine is gone for good.** The journal gives its index to another machine, with
+  a higher generation (D21 of [`paper-departures.md`](../../design/paper-departures.md)). The new
+  proxy starts empty, as after a crash, and the proxy count and the pair rule do not change. Its
+  messages carry its address, so an acceptor whose list is old still answers it.
 - **A round that never decides.** It stays pending until a delegation or a beat carries a
   chosen watermark above its slot, until a later ballot reaches the proxy, or until the proxy
   crashes. Forgetting is not a decision: no `Commit`.
@@ -194,8 +198,8 @@ quorum chose (controls `code_belief` in `proxy-leader/` and `proxy_belief` in [`
 - The departures from SRSM are in [`paper-departures.md`](../../design/paper-departures.md):
   the proxy of a round follows the slot and the round, and the driver may name another (D1), a
   proxy forgets rounds (D3), a delegation carries its configuration (D4), some rounds run
-  on the leader (D10), the leader skips a proxy that is behind (D14), and a proxy tells every
-  node, the leader included (D17).
+  on the leader (D10), the leader skips a proxy that is behind (D14), a proxy tells every
+  node, the leader included (D17), and a proxy moves to another machine under its index (D21).
 - frankenpaxos's proxy sends to a thrifty `f + 1` subset. paros's proxy addresses the whole
   column or membership (D16).
 - On plain Multi-Paxos the proxy count is zero, and the wire carries exactly the plain
