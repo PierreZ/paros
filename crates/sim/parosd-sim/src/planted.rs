@@ -138,6 +138,8 @@ pub enum Break {
     StatusMistakesTheCell,
     /// `parosctl status` says of one machine of another cell that it is silent.
     StatusForgetsAnotherCell,
+    /// `parosctl status namespace` shows the journals of the whole tenant.
+    StatusMixesNamespaces,
     /// `parosctl status` has no time limit for its facts.
     StatusHasNoLimit,
     /// A client of a created journal that takes the place again links to the
@@ -308,6 +310,7 @@ impl Break {
             | Self::StatusMistakesTheWriter
             | Self::StatusMistakesTheCell
             | Self::StatusForgetsAnotherCell
+            | Self::StatusMixesNamespaces
             | Self::StatusHasNoLimit
             | Self::ChainKeepsItsEnd
             | Self::ChainTrustsSilence
